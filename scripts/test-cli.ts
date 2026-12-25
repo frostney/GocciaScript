@@ -6377,7 +6377,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // proxy as its target, without calling a getter or a trap (#2834). The
     // expected lines are Node's util.inspect output for the same script,
     // without the class name Node puts in front of Object.create(Date.prototype)
-    // (Date {}) and of a DOMException (DOMException [AbortError]), and each on
+    // (Date {}), of Object.create(RegExp.prototype) (RegExp {}) and of a
+    // DOMException (DOMException [AbortError]), and each on
     // one line where Node breaks a long one over several. The default depth
     // here, 5, prints what Node prints at its depth 4.
     const forms = join(tmp, "node-forms.js");

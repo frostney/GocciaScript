@@ -531,12 +531,16 @@
     if (t === 'number') return { text: consoleForm && ObjectIs(v, -0) ? '-0' : StringCtor(v), multi: false };
     if (t === 'bigint') return { text: StringCtor(v) + 'n', multi: false };
     if (v === null || (t !== 'object' && t !== 'function')) return { text: StringCtor(v), multi: false };
-    let kinds = ownKeyKinds(v);
+    // past the depth an object prints by its kind alone, so its keys are not scanned; only a Date, a RegExp or a boxed
+    // primitive in the console form asks which it has there (renderSlot)
+    const past = depth >= DEPTH;
+    let kinds = ownKeyKinds(v, past);
     if ((kinds & PROXY_KEYS) !== 0) {
       v = inspectTarget(v);
       if (v === null) return { text: !consoleForm && t === 'function' ? '[Function]' : '<Revoked Proxy>', multi: false };
-      kinds = ownKeyKinds(v);
+      kinds = ownKeyKinds(v, past);
     }
+    if (past && consoleForm && (kinds >> SLOT_SHIFT) >= SLOT_DATE && (kinds >> SLOT_SHIFT) <= SLOT_SYMBOL) kinds = ownKeyKinds(v);
     if (!consoleForm) return renderObject(v, t, depth, false, kinds);
     for (let i = 0; i < SEEN.length; i++) {
       if (SEEN[i] !== v) continue;
@@ -663,6 +667,13 @@
   shared.displayFull = (v, named) => displayAs(v, true, undefined, named);
   // a function as a failure message prints it, for the test library's text of a matcher's sample
   shared.displayFunction = displayFunction;
+  // what the test library names a value by without calling its code: a data property on its prototype chain
+  // (chainData), and an object's own string name as displayFunction reads it, a proxy's from its target
+  shared.chainData = chainData;
+  shared.ownName = (o) => {
+    if ((ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) o = inspectTarget(o);
+    return o === null ? '' : ownName(o);
+  };
 
   // ---------------- console ----------------
   let groupDepth = 0;

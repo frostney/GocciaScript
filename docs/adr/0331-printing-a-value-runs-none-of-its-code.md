@@ -37,8 +37,10 @@ ISO text, a boxed primitive as its value, a hole as `undefined` and a cycle as `
   `Symbol.toStringTag`, and the tag Object.prototype.toString gives, are read as data properties along the prototype
   chain; an accessor there counts as none, and a proxy or a module namespace ends the walk. A `DOMException`'s `name`
   and `message`, which are getters on its prototype, are read from the exception's internal slots instead, without
-  calling them. Two reads the test library makes outside the printer still call code: the `Name: message` it reads
-  from a thrown object that is not an error, and a matcher's sample, which it reads to name the matcher.
+  calling them. The test library reads the `Name: message` of a thrown object that is not an error, and the
+  constructor `.toBeInstanceOf()` names a subject by, the same way. One read outside the printer still calls code: a
+  matcher's sample, which the test library reads to name the matcher, and prints the matcher by its name alone when
+  that throws.
 - **The console form prints what Node 24 prints** for a `Date`, a `RegExp` and a boxed primitive (by its internal
   slot, not its prototype, then its own enumerable properties in braces), for holes (`<1 empty item>`, runs counted),
   for a key that is not an identifier of ASCII letters, digits and underscores (in quotes, `['__proto__']` for an own

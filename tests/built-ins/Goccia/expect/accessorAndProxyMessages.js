@@ -81,4 +81,29 @@ describe("a failure message runs none of the printed value's code", () => {
     expect(() => expect(values).toEqual(1)).toThrow();
     expect(ran).toEqual([]);
   });
+
+  test(".toBeInstanceOf() names the subject and the class without calling a getter or trap", () => {
+    const ran = [];
+    const trap = (name) => () => { ran.push(name); throw new Error(name); };
+    class Plain {}
+    class Sibling {}
+    class Nameless {}
+    Object.defineProperty(Nameless, "name", { get: trap("static name") });
+    const ctorGetter = Object.defineProperty(new Plain(), "constructor", { get: trap("constructor") });
+    const named = Object.defineProperties({}, { name: { get: trap("name") }, message: { get: trap("message") } });
+    // no getPrototypeOf trap: instanceof itself would call it
+    const proxied = new Proxy(new Plain(), { get: trap("get"), getOwnPropertyDescriptor: trap("descriptor"),
+      ownKeys: trap("ownKeys"), has: trap("has") });
+    const proxiedClass = new Proxy(Sibling, { getOwnPropertyDescriptor: trap("class descriptor") });
+    expect(messageOf(() => expect(new Plain()).toBeInstanceOf(Nameless))).toBe(
+      "Expected Plain{} to be an instance of [Function]",
+    );
+    expect(messageOf(() => expect(ctorGetter).toBeInstanceOf(Sibling))).toBe("Expected {} to be an instance of Sibling");
+    expect(messageOf(() => expect(named).toBeInstanceOf(Sibling))).toBe("Expected {} to be an instance of Sibling");
+    expect(messageOf(() => expect(proxied).toBeInstanceOf(Sibling))).toBe("Expected {} to be an instance of Sibling");
+    expect(messageOf(() => expect(new Plain()).toBeInstanceOf(proxiedClass))).toBe(
+      "Expected Plain{} to be an instance of Sibling",
+    );
+    expect(ran).toEqual([]);
+  });
 });
