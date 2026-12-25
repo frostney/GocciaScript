@@ -18580,6 +18580,25 @@ begin
         Exit;
       end;
 
+      // Nor does TypeScript continue a complete type with `as`, `in`,
+      // `instanceof`, `satisfies` or `is` on the next line: none of them is
+      // type syntax after a type, and its `is` of a type predicate needs the
+      // line of the name before it, except after `asserts x`. The type ends
+      // and the word starts what follows it, such as a method named `as` on
+      // the line after a field's type, rather than being taken into the type.
+      if not AInExpression and HasLineTerminatorBeforePeek and
+         (PreviousIndex >= StartIndex) and
+         not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) and
+         ((TokenType in [gttAs, gttIn, gttInstanceof]) or
+          ((TokenType = gttIdentifier) and
+           ((Peek.Lexeme = KEYWORD_SATISFIES) or
+            ((Peek.Lexeme = KEYWORD_IS) and
+             (FunctionTypeStage <> ftsAfterAssertsTarget))))) then
+      begin
+        CheckConditionalTypeComplete;
+        Exit;
+      end;
+
       IsTerminator := False;
       for I := 0 to High(ATerminators) do
         if TokenType = ATerminators[I] then

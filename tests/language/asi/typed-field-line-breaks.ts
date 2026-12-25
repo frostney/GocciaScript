@@ -56,6 +56,25 @@ describe("typed fields under ASI", () => {
     expect(Object.keys(new C())).toEqual(["x"]);
   });
 
+  test("members named as, in, instanceof, is and satisfies on the lines after typed fields", () => {
+    class C { a: number
+      as(): number { return 1 }
+      b: number
+      in = 2
+      c: number
+      instanceof(v: number): number { return v }
+      d: number
+      satisfies(): number { return 3 }
+      e: number
+      is }
+    const c = new C();
+    expect(Object.keys(c)).toEqual(["a", "b", "in", "c", "d", "e", "is"]);
+    expect(c.as()).toBe(1);
+    expect(c.in).toBe(2);
+    expect(c.instanceof(4)).toBe(4);
+    expect(c.satisfies()).toBe(3);
+  });
+
   test("a definite assignment assertion before a line break", () => {
     class C { x!: number
       y = 1 }

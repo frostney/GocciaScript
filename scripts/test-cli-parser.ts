@@ -3161,6 +3161,19 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // type before it, and refuses a conditional type without `?` or `:`.
     ["a method named extends on the line after a typed field without ASI", "class C {\nx: string\nextends(a) { return a; }\n}\n", [],
       MEMBER, 3, 1],
+    // Nor does it continue a type with `as`, `in`, `instanceof`, `satisfies`
+    // or `is` on the next line: each starts the next member, which a missing
+    // ';' would erase with the type.
+    ["a method named as on the line after a typed field without ASI", "class C { x: number\nas() { return 1; } }\n", [],
+      MEMBER, 2, 1],
+    ["a field named in on the line after a typed field without ASI", "class C { x: number\nin = 5 }\n", [],
+      MEMBER, 2, 1],
+    ["a method named instanceof as the last member after a typed field without ASI", "class C { x: number\ninstanceof(a) { return a; } }\n", [],
+      MEMBER, 2, 1],
+    ["a method named satisfies on the line after a typed field without ASI", "class C { x: number\nsatisfies() { return 1; } }\n", [],
+      MEMBER, 2, 1],
+    ["a field named is as the last member after a typed field without ASI", "class C { x: number\nis }\n", [],
+      MEMBER, 2, 1],
     ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
       'Expected "?" in a conditional type', 1, 32],
     ["a conditional type without its : at a class field's end", "class C { x: number extends {} ? 1 }\n", [],

@@ -409,7 +409,7 @@ A line break ends a complete type before a `(`, so a parenthesized statement on 
 
 A line break ends a complete type before a `[` too, as in TypeScript, which reads `T[]` and `T[K]` only on one line: in a class body `x: string` followed by `[key] = 1` on the next line is two fields. Without ASI, and inside a type's brackets with it (`Array<string` followed by `[]>`), the `[` is `Unexpected "[" after the type "string"`.
 
-A line break before a conditional type's `extends` ends a complete type too, with or without ASI, as TypeScript reads `extends` only on the line of the type before it: under ASI `x: string` followed by `extends(a) {}` on the next line is a field and a method named `extends`, and without ASI the `extends` is a missing `;`. A conditional type left without its `?` or its `:` where an annotation ends (`x: number extends {} }`) is a `SyntaxError`.
+A line break before a conditional type's `extends` ends a complete type too, with or without ASI, as TypeScript reads `extends` only on the line of the type before it: under ASI `x: string` followed by `extends(a) {}` on the next line is a field and a method named `extends`, and without ASI the `extends` is a missing `;`. So does a line break before `as`, `in`, `instanceof`, `satisfies` or `is`, none of which continues a type in TypeScript on the next line, except `is` after `asserts x`: `x: number` followed by `as() {}` is a field and a method named `as` under ASI, and a missing `;` without it. A conditional type left without its `?` or its `:` where an annotation ends (`x: number extends {} }`) is a `SyntaxError`.
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
