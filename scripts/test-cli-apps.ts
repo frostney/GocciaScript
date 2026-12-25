@@ -6838,6 +6838,28 @@ await section("Loader: --globals from JS module...", async () => {
   }
 });
 
+// #3507: the host parses a later --globals JSON file and a --global value with
+// the engine's own JSON.parse, not the one a --globals JS module left on the
+// global object
+await section("Loader: a --globals JS module that replaces JSON.parse changes no later --globals file or --global...", async () => {
+  const tmp = makeTmp();
+  try {
+    const modulePath = join(tmp, "module.js");
+    writeFileSync(modulePath, 'JSON.parse = () => ({ fromScript: "the module\'s JSON.parse ran" });\nexport const fromModule = 1;\n');
+    const dataPath = join(tmp, "data.json");
+    writeFileSync(dataPath, '{"limit": 10}\n');
+    const { json } = runLoaderJson(
+      '[typeof limit === "undefined" ? "no limit" : limit, typeof fromScript, typeof retries, retries, fromModule].join(" ");\n',
+      [`--globals=${modulePath}`, `--globals=${dataPath}`, "--global=retries=3"],
+    );
+    const result = json.files?.[0]?.result;
+    if (result !== "10 undefined number 3 1")
+      throw new Error(`the module's JSON.parse reached the host's data: ${result} ${JSON.stringify(json.files?.[0]?.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: CLI and config globals modules load before tests...", async () => {
   const tmp = makeTmp();
   try {

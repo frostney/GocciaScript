@@ -2230,18 +2230,12 @@ begin
   PopRoots(1);
 end;
 
-{ the parse function of a data format: JSON.parse, or the parse of goccia:json5, goccia:toml or goccia:yaml }
+{ the parse function of a data format other than JSON: the parse of goccia:json5, goccia:toml or goccia:yaml }
 function DataParser(const Ext: UnicodeString; var F: TValue): Boolean;
 var Key: UnicodeString; Mods, Factory, M: TValue;
 begin
   Result := False;
   Key := LowerCase(Ext);
-  if Key = '.json' then
-  begin
-    if not GetV(GlobalObj, AtomOf('JSON'), M) or not IsObject(M) then Exit;
-    Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
-    Exit;
-  end;
   if (Key = '.json5') or (Key = '.jsonc') then Key := 'goccia:json5'
   else if Key = '.toml' then Key := 'goccia:toml'
   else if (Key = '.yaml') or (Key = '.yml') then Key := 'goccia:yaml'
@@ -2252,10 +2246,13 @@ begin
   Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
 end;
 
-{ Text parsed as a data file with extension Ext }
+{ Text parsed as a data file with extension Ext. JSON is parsed by the realm's own JSON.parse (Goccia.JSON, as a JSON
+  module is), never by what the global object's JSON holds now: a script of an earlier run may have replaced JSON or
+  its parse, or made either an accessor, and the host's data is still the text it passed (ADRs 0343 and 0352) }
 function DataValue(const Text, Ext: UnicodeString; var V: TValue): Boolean;
 var F, A: TValue;
 begin
+  if LowerCase(Ext) = '.json' then Exit(JSONTextHook(Text, V));
   if not DataParser(Ext, F) then
   begin
     Pending := VUndefined;
@@ -2607,12 +2604,24 @@ end;
 function DefineConfigVirtualModulesAt(const ConfigPath: UnicodeString; Depth: Integer;
   var Err: UnicodeString; Held: Boolean = False; const HeldBytes: RawByteString = ''): Boolean; forward;
 
+{ the own data property Name of an object a data file held (a config), undefined when it has none: never a value an
+  object the file did not hold gives it, such as one a script of an earlier run put on Object.prototype (ADR 0352) }
+function OwnDataValue(O: TValue; const Name: UnicodeString; var V: TValue): Boolean;
+var D: TPropDesc; Found: Boolean;
+begin
+  V := VUndefined;
+  Found := False;
+  D := Default(TPropDesc);
+  Result := GetOwnPropertyV(O, AtomOf(Name), D, Found);
+  if Result and Found and D.HasValue then V := D.Value;
+end;
+
 { the configs a config extends ("extends": a path or an array of paths, against its directory), first }
 function DefineExtendedConfigs(Cfg: TValue; const Dir: UnicodeString; Depth: Integer; var Err: UnicodeString): Boolean;
 var X, E: TValue; I, N: Integer; P: UnicodeString;
 begin
   Result := True;
-  if not GetV(Cfg, AtomOf('extends'), X) then begin Pending := VUndefined; Exit; end;
+  if not OwnDataValue(Cfg, 'extends', X) then begin Pending := VUndefined; Exit; end;
   if IsString(X) then
   begin
     P := StrToUnicode(StrOf(X));
@@ -2671,8 +2680,8 @@ begin
     if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, Err) then Exit;
     { judged against the config that names them }
     GuestScopeDir := CanonicalCapabilityPath(UTF8Encode(Dir));
-    { "modules": a module map, a manifest path, or an array of manifest paths }
-    if GetV(RootAt(TempTop - 1), AtomOf('modules'), M) and (M <> VUndefined) then
+    { "modules": a module map, a manifest path, or an array of manifest paths; each key read as the config's own }
+    if OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
@@ -2700,7 +2709,7 @@ begin
     end
     else Pending := VUndefined;
     { "module": one definition string, or an array of them }
-    if GetV(RootAt(TempTop - 1), AtomOf('module'), M) and (M <> VUndefined) then
+    if OwnDataValue(RootAt(TempTop - 1), 'module', M) and (M <> VUndefined) then
     begin
       if IsString(M) then
       begin
