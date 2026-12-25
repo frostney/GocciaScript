@@ -177,6 +177,22 @@ for (const [what, code] of [
   });
 }
 
+test("a signal stops a script that is starting", async () => {
+  await run("0;"); // the module is loaded, and a worker is there
+  for (const afterMs of [0, 2, 5, 10]) {
+    const controller = new AbortController();
+    const running = run(ENDLESS, {
+      signal: controller.signal,
+      timeoutMs: 30_000,
+    });
+    setTimeout(() => controller.abort(), afterMs);
+    const { aborted, exitCode } = await running;
+    assert.equal(aborted, true);
+    // null for a run whose worker had to be stopped, which loses its files
+    assert.notEqual(exitCode, null, `aborted after ${afterMs} ms`);
+  }
+});
+
 test("a signal stops a script that waits for the network", async () => {
   const controller = new AbortController();
   setTimeout(() => controller.abort(), 100);
