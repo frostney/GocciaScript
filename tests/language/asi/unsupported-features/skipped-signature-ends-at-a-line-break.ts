@@ -3,8 +3,9 @@ description: >
   Under ASI a line break ends the complete return type of a function that
   warning mode skips, as it ends one that is read: an overload signature,
   after which a regular expression starts the next statement, and a body on
-  the next line. A line break ends a declaration's type too, before a
-  regular expression on the next line.
+  the next line. A line break ends a declaration's type and a type alias's
+  too, before a regular expression or a function declaration on the next
+  line.
 features: [automatic-semicolon-insertion, parser-warnings, unsupported-features, types-as-comments]
 ---*/
 
@@ -32,5 +33,25 @@ describe.runIf(hasGoccia)("under ASI a skipped signature ends at a line break", 
     }
     const after = 12 / 4
     expect(after).toBe(3)
+  })
+
+  test("a type alias, and a declaration after a type that ends in > or void", () => {
+    function f(x: string): void {
+      type T = number
+      /re}/.test(x)
+      type U<V> = Array<V>
+      /re}/.test(x)
+      let a: Array<number>
+      function g() {}
+      /re}/.test(x)
+      let cb: () => void
+      function h() {}
+      /re}/.test(x)
+      function k(a: number): void
+      function k(a) {}
+      /re}/.test(x)
+    }
+    const after = 14 / 7
+    expect(after).toBe(2)
   })
 })

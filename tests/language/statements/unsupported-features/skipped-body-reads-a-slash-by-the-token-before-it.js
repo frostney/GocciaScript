@@ -4,7 +4,8 @@ description: >
   and begins a regular expression after a token that ends none: an operator,
   the `}` of a block, the `)` of a statement's head and keywords such as
   `typeof`. After the `}` of a function expression it divides, and after a
-  function declaration's it begins one. The code after the body runs.
+  function declaration's it begins one. A property named `debugger` is no
+  statement. The code after the body runs.
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -74,6 +75,16 @@ describe.runIf(hasGoccia)("a skipped body reads a slash by the token before it",
       return g;
     }
     const after = 16 / 8;
+    expect(after).toBe(2);
+  });
+
+  test("a property named debugger divides", () => {
+    const o = { debugger: 4 };
+    let n = 0;
+    while (o.debugger / 2 > 3) { n++; }
+    function f() { return o.debugger / 2 + o?.debugger / 2; }
+    const after = 18 / 9;
+    expect(n).toBe(0);
     expect(after).toBe(2);
   });
 });

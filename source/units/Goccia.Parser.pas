@@ -914,7 +914,7 @@ type
     procedure SkipUntilSemicolon(
       const AMode: TSkipSemicolonMode = ssmTypeDeclaration);
     procedure SkipToGroupClose(const AOpenType, ACloseType: TGocciaTokenType;
-      const ABlock: Boolean);
+      const ABlock, AKindFollowsAsync: Boolean);
     procedure SkipBlock;
     procedure SkipBalancedParens;
     procedure SkipStatementOrBlock;
@@ -9188,11 +9188,11 @@ end;
 // expected, or after a token that ends none (the `}` of a block, the `)` of a
 // statement's head, a keyword such as `typeof`), starts a regular expression,
 // and a `/` after an operand divides. Where the parse asks for a token by name
-// and gives a `/` back (ADR 0332), after a declaration's binding, its type,
-// `debugger` or the label of `break` or `continue`, a `/` starts a regular
-// expression too, and after the `}` of a function expression a `/` divides. A
-// template literal is stepped over whole, each substitution as a group of its
-// own (SkipTemplate). ABlock says the group is a block, as
+// and gives a `/` back (ADR 0332), after a declaration's binding, its type
+// or a type alias's, `debugger` or the label of `break` or `continue`, a `/`
+// starts a regular expression too, and after the `}` of a function expression
+// a `/` divides. A template literal is stepped over whole, each substitution
+// as a group of its own (SkipTemplate). ABlock says the group is a block, as
 // a function's body is, whose `:` ends a label or a case clause.
 //
 // `await` and `yield` read as operators, so that a `/` after one starts a
@@ -9202,9 +9202,13 @@ end;
 // `*`) in its body, which may begin a method or arrow of that kind. A method or
 // arrow has no kind of its own here: one of either kind has an `async` or a
 // `*` before its body, and in one of neither kind inside an async function or
-// a generator `await` and `yield` still read as operators.
+// a generator `await` and `yield` still read as operators. AKindFollowsAsync
+// says an `async` or a `*` makes them operators outside a `function`'s body
+// too, as in a block, which was read as regular expressions throughout; in a
+// statement's head, which was read by the kind of the place it stands in, it
+// does not.
 procedure TGocciaParser.SkipToGroupClose(const AOpenType,
-  ACloseType: TGocciaTokenType; const ABlock: Boolean);
+  ACloseType: TGocciaTokenType; const ABlock, AKindFollowsAsync: Boolean);
 type
   // The body of a function declared with `function`: the bracket depth while
   // it is open (FScanBracketTop), whether the function is an expression, whose
@@ -9220,9 +9224,10 @@ type
   TSkipFunctionHead = (sfhNone, sfhKeyword, sfhName, sfhTypeParameters,
     sfhAfterTypeParameters, sfhParameters, sfhAfterParameters, sfhReturnType);
   // Where a declaration is, at one bracket depth: where a binding goes, after
-  // one, in its type, or in its initializer.
+  // one, in its type, or in its initializer; or where a type alias's name
+  // goes, and after it, up to its `=`.
   TSkipDeclarationPlace = (sdpNone, sdpBinding, sdpAfterBinding, sdpType,
-    sdpInitializer);
+    sdpInitializer, sdpAliasName, sdpAfterAliasName);
   TSkipDeclaration = record
     Place: TSkipDeclarationPlace;
     TypeStart, AngleDepth: Integer;
@@ -9291,7 +9296,9 @@ var
        (Declarations[FScanBracketTop].Place in [sdpAfterBinding, sdpType]) then
       Exit(glgInputElementRegExp);
     // `debugger`, and the label of `break` or `continue`, end their statement
-    if IsWordAt(FCurrent - 1, KEYWORD_DEBUGGER) or
+    if (IsWordAt(FCurrent - 1, KEYWORD_DEBUGGER) and
+        not (TypeAt(FCurrent - 2) in [gttDot, gttOptionalChaining,
+          gttHash])) or
        ((TypeAt(FCurrent - 1) = gttIdentifier) and
         (TypeAt(FCurrent - 2) in [gttBreak, gttContinue]) and
         not HasLineTerminatorBetween(FTokens[FCurrent - 2],
@@ -9426,6 +9433,17 @@ var
       Declarations[Level].Place := sdpBinding;
       Exit;
     end;
+    // `type T = ...` where a statement starts, whose type a line break ends
+    // under ASI as a declaration's does
+    if IsWordAt(FCurrent, KEYWORD_TYPE) and
+       ((TypeAt(FCurrent - 1) in [gttEOF, gttSemicolon, gttLeftBrace,
+          gttRightBrace, gttExport]) or
+        IsWordAt(FCurrent - 1, KEYWORD_DECLARE) or
+        (FAutomaticSemicolonInsertion and LineBreakBeforeCurrent)) then
+    begin
+      Declarations[Level].Place := sdpAliasName;
+      Exit;
+    end;
     case Declarations[Level].Place of
       sdpBinding:
         if IsIdentifierBindingToken(AType) then
@@ -9473,6 +9491,24 @@ var
           Declarations[Level].Place := sdpBinding
         else if AType = gttSemicolon then
           Declarations[Level].Place := sdpNone;
+      sdpAliasName:
+        if IsIdentifierBindingToken(AType) and not LineBreakBeforeCurrent then
+        begin
+          Declarations[Level].Place := sdpAfterAliasName;
+          Declarations[Level].AngleDepth := 0;
+        end
+        else
+          Declarations[Level].Place := sdpNone;
+      sdpAfterAliasName:
+        if (Declarations[Level].AngleDepth = 0) and (AType = gttAssign) then
+        begin
+          Declarations[Level].Place := sdpType;
+          Declarations[Level].TypeStart := FCurrent + 1;
+        end
+        else if (Declarations[Level].AngleDepth > 0) or (AType = gttLess) then
+          CountAngle(AType, Declarations[Level].AngleDepth)
+        else
+          Declarations[Level].Place := sdpNone;
     end;
   end;
 
@@ -9492,12 +9528,21 @@ var
         not HasLineTerminatorBetween(FTokens[FCurrent - 1],
           FTokens[FCurrent]);
       HeadGenerator := False;
-      // Where an operand goes and no statement starts, the function is an
-      // expression: `x = function () {} / 2` divides after its `}`
-      HeadExpression := ScanState.NeedsOperand and
-        not (TypeAt(FCurrent - Ord(HeadAsync) - 1) in [gttEOF, gttSemicolon,
-          gttLeftBrace, gttRightBrace, gttRightParen, gttColon, gttElse, gttDo,
-          gttDefault]);
+      // After a token that only an operand follows, the function is an
+      // expression: `x = function () {} / 2` divides after its `}`. A type's
+      // `>` or `void` may end a statement before a declaration under ASI.
+      HeadExpression := TypeAt(FCurrent - Ord(HeadAsync) - 1) in [gttAssign,
+        gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
+        gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
+        gttLogicalAndAssign, gttLogicalOrAssign, gttBitwiseAndAssign,
+        gttBitwiseOrAssign, gttBitwiseXorAssign, gttLeftShiftAssign,
+        gttRightShiftAssign, gttUnsignedRightShiftAssign, gttLeftParen,
+        gttLeftBracket, gttComma, gttQuestion, gttArrow, gttReturn, gttThrow,
+        gttNot, gttAnd, gttOr, gttNullishCoalescing, gttPlus, gttMinus,
+        gttStar, gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
+        gttLooseNotEqual, gttLess, gttLessEqual, gttGreaterEqual,
+        gttBitwiseAnd, gttBitwiseOr, gttBitwiseXor, gttBitwiseNot,
+        gttLeftShift, gttTypeof, gttIn, gttInstanceof, gttNew];
     end;
   end;
 
@@ -9520,7 +9565,8 @@ var
       repeat
         EnterNesting;
         try
-          SkipToGroupClose(gttLeftBrace, gttRightBrace, False);
+          SkipToGroupClose(gttLeftBrace, gttRightBrace, False,
+            AKindFollowsAsync or (FrameCount > 0));
         finally
           LeaveNesting;
         end;
@@ -9564,10 +9610,10 @@ var
     end;
     // An `async` or a `*` may begin a method or arrow of that kind, whose
     // `await` or `yield` is an operator
-    if (AType = gttStar) or
+    if (AKindFollowsAsync or (FrameCount > 0)) and ((AType = gttStar) or
        ((AType = gttIdentifier) and IsWordAt(FCurrent, KEYWORD_ASYNC) and
         not (TypeAt(FCurrent - 1) in [gttDot, gttOptionalChaining,
-          gttHash])) then
+          gttHash]))) then
       if AType = gttStar then
         FInGeneratorFunction := 1
       else
@@ -9658,7 +9704,7 @@ procedure TGocciaParser.SkipBlock;
 begin
   Consume(gttLeftBrace, 'Expected "{"',
     SSuggestOpenBraceBlock);
-  SkipToGroupClose(gttLeftBrace, gttRightBrace, True);
+  SkipToGroupClose(gttLeftBrace, gttRightBrace, True, True);
   Consume(gttRightBrace, 'Expected "}"',
     SSuggestCloseBlock);
 end;
@@ -9667,7 +9713,7 @@ procedure TGocciaParser.SkipBalancedParens;
 begin
   Consume(gttLeftParen, 'Expected "("',
     SSuggestOpenParenExpression);
-  SkipToGroupClose(gttLeftParen, gttRightParen, False);
+  SkipToGroupClose(gttLeftParen, gttRightParen, False, False);
   Consume(gttRightParen, 'Expected ")"',
     SSuggestCloseParenExpression);
 end;
