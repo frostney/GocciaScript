@@ -9,7 +9,7 @@ uses
   Classes,
   SysUtils,
 
-  FPCSafeSEH in 'source/shared/FPCSafeSEH.pas';
+  Goccia.FPCSafeSEH in 'source/shared/Goccia.FPCSafeSEH.pas';
 
 var
   Report: TStringList;

@@ -96,7 +96,7 @@ _Avoid_: Package manifest, lock (unqualified).
 
 **Host environment**:
 The engine-owned module that supplies JavaScript-observable time, time zone, and randomness. Hosts may inject its clock and RNG adapters; infrastructure timing is not part of the host environment.
-_Avoid_: Runtime surface, global clock, `TimingUtils` when referring to script-visible values.
+_Avoid_: Runtime surface, global clock, `Goccia.TimingUtils` when referring to script-visible values.
 
 **Capability audit event**:
 A versioned structured host event emitted when source reaches a capability boundary. It records the capability kind, allow-or-deny decision, subject, reason, and active source location. The decision describes capability policy, not the eventual success of the requested operation.

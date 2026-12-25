@@ -143,7 +143,7 @@ function checkDirectoryRun(testRunner) {
 
 // FreePascal's runtime takes the first preopened directory as the current one and has none without: asking it for one
 // (SysUtils.GetCurrentDir) then leaves an I/O error pending that drops the output that follows or ends the run
-// (HostCurrentDirectory in source/shared/FileUtils.pas)
+// (HostCurrentDirectory in source/shared/Goccia.FileUtils.pas)
 function checkNoDirectory(runner, testRunner) {
   const logs = 'console.log("from stdin", 1 + 1);\n';
   const throws = 'console.log("before");\nthrow new TypeError("boom");\n';
@@ -191,7 +191,7 @@ function checkNoDirectory(runner, testRunner) {
 
 // FreePascal's runtime keeps a preopened directory's name as the host spells it, so under a relative one an expanded
 // path was not absolute, and the module loader took an imported data file for JavaScript
-// (source/shared/WASIPreopens.pas). Its ExpandFileName also got the first component of a path wrong.
+// (source/shared/Goccia.WASIPreopens.pas). Its ExpandFileName also got the first component of a path wrong.
 function checkDirectoryNames(runner, testRunner) {
   const names = ['data.json', 'data.toml', 'data.yaml', 'table.csv', 'module.js'];
   const imports = (prefix) => ['{ json }', '{ toml }', '{ yaml }', '{ "0" as row }', '{ js }']
@@ -267,7 +267,7 @@ function checkDirectoryNames(runner, testRunner) {
 }
 
 // FreePascal's runtime finds what lies below a preopened directory, but not the directory at its own name
-// (HostDirectoryExists in source/shared/FileUtils.pas)
+// (HostDirectoryExists in source/shared/Goccia.FileUtils.pas)
 function checkPreopenedDirectory(runner, testRunner) {
   withScratch({
     'main.js': 'console.log("ran", typeof first);\n',

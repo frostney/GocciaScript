@@ -4,7 +4,7 @@ unit NetworkCancellation;
 // steps and in every wait on a socket. Socket-free, so HTTPTypes can carry
 // one in a request policy.
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -58,8 +58,8 @@ function RequestWaitMilliseconds(const ADeadlineNanoseconds: Int64;
 implementation
 
 uses
-  CriticalSections,
-  TimingUtils;
+  Goccia.CriticalSections,
+  Goccia.TimingUtils;
 
 const
   NANOSECONDS_PER_MILLISECOND = 1000000;

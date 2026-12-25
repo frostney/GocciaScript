@@ -7,10 +7,10 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  TextEncoding,
 
   Goccia.Packages.Crawl,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TextEncoding;
 
 type
   TCrawlTests = class(TTestSuite)

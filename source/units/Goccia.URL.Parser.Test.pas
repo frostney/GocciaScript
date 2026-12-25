@@ -5,9 +5,9 @@ program Goccia.URL.Parser.Test;
 uses
   SysUtils,
 
-  AllocationCounter,
   TestingPascalLibrary,
 
+  Goccia.AllocationCounter,
   Goccia.URL.Parser;
 
 const

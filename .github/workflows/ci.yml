@@ -182,7 +182,7 @@ jobs:
           bun run scripts/generate-thread-state.ts --check
 
       - name: Check that the Windows manifest resource matches its generator
-        # every program that links FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
+        # every program that links Goccia.FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
         run: node scripts/generate-windows-manifest.js --check
 
       - name: Check parallel CI compilation
@@ -380,7 +380,7 @@ jobs:
           fpc -Pi386 -Twin32 -O- -gw -godwarfsets -gl -Ct -Cr -Sa -B -Xm \
             -Fusource/shared -Fisource/shared -Fusource/generated \
             -FUbuild/ci-debug-compiled -FEci-artifacts -oWin32Exceptions.Debug.exe \
-            source/shared/Win32Exceptions.Test.pas
+            source/shared/Goccia.Win32Exceptions.Test.pas
           build/tools/safeseh --apply ci-artifacts/Win32Exceptions.Debug.exe \
             ci-artifacts/Win32Exceptions.Debug.map build/ci-debug-compiled
           mv ci-artifacts/Win32Exceptions.Debug.map{,.safeseh-inputs} build/

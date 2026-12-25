@@ -3,10 +3,10 @@ program Goccia.Float16.Test;
 {$I Goccia.inc}
 
 uses
-  NumberBits,
   TestingPascalLibrary,
 
   Goccia.Float16,
+  Goccia.NumberBits,
   Goccia.TestSetup;
 
 type

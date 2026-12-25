@@ -3,7 +3,7 @@ unit BrotliDecoder;
 { Decodes Brotli data (RFC 7932). See CompressedData for how hostile input is
   bounded. The whole output is kept, so it is its own sliding window. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

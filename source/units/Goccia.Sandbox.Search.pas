@@ -17,10 +17,9 @@ interface
 uses
   SysUtils,
 
-  SandboxGlob,
-  SandboxVirtualFileSystem,
-
-  Goccia.RegExp.&Program;
+  Goccia.RegExp.&Program,
+  Goccia.SandboxGlob,
+  Goccia.SandboxVirtualFileSystem;
 
 const
   DEFAULT_SANDBOX_GREP_MAX_RESULTS = 1000;
@@ -104,14 +103,13 @@ function SandboxGrep(const AFileSystem: TSandboxVirtualFileSystem;
 implementation
 
 uses
-  TextEncoding,
-  TextSemantics,
-
   Goccia.EngineFault,
   Goccia.NativeLimits,
   Goccia.RegExp.Compiler,
   Goccia.RegExp.Engine,
-  Goccia.RegExp.VM;
+  Goccia.RegExp.VM,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
 
 const
   REGEXP_SYNTAX_CHARACTERS = '\^$.*+?()[]{}|/';

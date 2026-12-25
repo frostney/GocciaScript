@@ -8,7 +8,7 @@ uses
   Math,
   SysUtils,
 
-  NativeStackBounds,
+  Goccia.NativeStackBounds,
   TestingPascalLibrary,
 
   Goccia.DataTree,

@@ -6,14 +6,14 @@ uses
   Classes,
   SysUtils,
 
-  ProcessEncoding,
   TestingPascalLibrary,
 
   Goccia.Modules.Virtual,
+  Goccia.ProcessEncoding,
   Goccia.TestSetup;
 
 type
-  { Under the applications' string manager (ProcessEncoding, which this program uses) a character outside the code
+  { Under the applications' string manager (Goccia.ProcessEncoding, which this program uses) a character outside the code
     page converts to '?' in an `in` test, so a virtual address once took its first non-ASCII character for the start
     of a query. }
   TVirtualModuleAddressTests = class(TTestSuite)

@@ -25,7 +25,7 @@ uses
   Goccia.VM,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
-  TimingUtils;
+  Goccia.TimingUtils;
 
 const
   SCRIPTS: array[0..3] of UnicodeString = (

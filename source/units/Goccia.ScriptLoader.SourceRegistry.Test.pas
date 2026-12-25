@@ -7,10 +7,10 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  TextSemantics,
 
   Goccia.ScriptLoader.SourceRegistry,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TextSemantics;
 
 type
   TSourceRegistryTests = class(TTestSuite)

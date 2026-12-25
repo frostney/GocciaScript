@@ -72,8 +72,7 @@ implementation
   with the full implementation. }
 
 uses
-  CriticalSections,
-
+  Goccia.CriticalSections,
   Goccia.Temporal.Utils,
   Goccia.ThreadState;
 
@@ -161,10 +160,10 @@ end;
 {$ELSE}
 
 uses
-  CriticalSections,
-  FileUtils,
-  ProcessEncoding,
-  TextEncoding,
+  Goccia.CriticalSections,
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.TextEncoding,
 
   Goccia.EngineFault,
   Goccia.Temporal.Utils,
@@ -172,13 +171,13 @@ uses
   Goccia.Temporal.TimeZoneData,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
-  TimeZoneInformationFile,
+  Goccia.TimeZoneInformationFile,
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  DynamicLibraries,
-  ICU,
+  Goccia.DynamicLibraries,
+  Goccia.ICU,
   {$ENDIF}
   Classes;
 
@@ -685,13 +684,13 @@ begin
           (TransitionCount < ICU_MAX_TRANSITION_COUNT) do
     begin
       Status := ICU_SUCCESS;
-      ICU.SetMillis(Calendar, EpochSecondsToICUMilliseconds(CurrentEpochSeconds), Status);
+      Goccia.ICU.SetMillis(Calendar, EpochSecondsToICUMilliseconds(CurrentEpochSeconds), Status);
       if not ICUSucceeded(Status) then
         Exit;
 
       Status := ICU_SUCCESS;
       TransitionMilliseconds := 0;
-      if not ICU.GetTimeZoneTransitionDate(Calendar, ICU_TZ_TRANSITION_NEXT,
+      if not Goccia.ICU.GetTimeZoneTransitionDate(Calendar, ICU_TZ_TRANSITION_NEXT,
         TransitionMilliseconds, Status) then
         Break;
 
@@ -714,7 +713,7 @@ begin
 
     Result := True;
   finally
-    ICU.CloseCalendar(Calendar);
+    Goccia.ICU.CloseCalendar(Calendar);
   end;
 end;
 
@@ -733,7 +732,7 @@ begin
 
   FillChar(Buffer, SizeOf(Buffer), 0);
   Status := ICU_SUCCESS;
-  ResultLength := ICU.GetDefaultTimeZone(@Buffer[0], ICU_TIMEZONE_ID_CAPACITY, Status);
+  ResultLength := Goccia.ICU.GetDefaultTimeZone(@Buffer[0], ICU_TIMEZONE_ID_CAPACITY, Status);
   if (not ICUSucceeded(Status)) or (ResultLength <= 0) or
      (ResultLength >= ICU_TIMEZONE_ID_CAPACITY) then
     Exit;

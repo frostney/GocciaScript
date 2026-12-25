@@ -227,12 +227,12 @@ The `GocciaBenchmarkRunner` program:
 2. Scans the provided path for script files (`.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.mts`), skipping anything under a `helpers/` directory.
 3. For each file, creates a fresh `TGocciaEngine` (`Goccia.Embed`) on a thread of its own, with the loader's host (no timer globals) and the benchmark API (`InstallBenchmarkAPI`, which `Goccia.HostAPI` implements with the `goccia:microbench` prelude, `source/engine/prelude/microbench.js`).
 4. Loads and executes the source so benchmark files import `"goccia:microbench"` and register groups and benchmarks.
-5. Measures compile time (lexing and parsing included) and execution time (the script and its benchmarks) with nanosecond precision via `TimingUtils.GetNanoseconds`. Lexing and parsing are not timed on their own, so the report's lex and parse fields are 0.
+5. Measures compile time (lexing and parsing included) and execution time (the script and its benchmarks) with nanosecond precision via `Goccia.TimingUtils.GetNanoseconds`. Lexing and parsing are not timed on their own, so the report's lex and parse fields are 0.
 6. `group()` calls execute immediately, registering nested `bench()` entries.
 7. After the script finishes, the runner auto-runs any benchmarks that were registered but not already consumed by a script-callable `run()`:
    - **Setup:** Advances generator callbacks to their first `yield` (timed) when a benchmark uses generator-style setup.
    - **Warmup:** Configurable iterations to stabilize (default 5). The yielded function or plain benchmark function is called for each iteration.
-   - **Calibrate:** Scales batch size until it runs for at least the target calibration time (default 200ms). Uses nanosecond-resolution timing via `TimingUtils` (`clock_gettime` with `CLOCK_MONOTONIC` on Linux and `CLOCK_MONOTONIC_RAW` on macOS, where `CLOCK_MONOTONIC` only advances in whole microseconds; `QueryPerformanceCounter` on Windows).
+   - **Calibrate:** Scales batch size until it runs for at least the target calibration time (default 200ms). Uses nanosecond-resolution timing via `Goccia.TimingUtils` (`clock_gettime` with `CLOCK_MONOTONIC` on Linux and `CLOCK_MONOTONIC_RAW` on macOS, where `CLOCK_MONOTONIC` only advances in whole microseconds; `QueryPerformanceCounter` on Windows).
    - **Measure:** Runs multiple measurement rounds (default 7, `GOCCIA_BENCH_ROUNDS`, at most 50). A full collection runs before the warm-up and again after calibration, so the rounds start from a collected heap; the collector is not paused during the rounds. After all rounds, IQR-based outlier filtering removes noise spikes before computing the coefficient of variation (CV%) and median values.
    - **Sample:** Individually times at most 10,000 calibrated invocations. This separate pass leaves historical ops/sec and variance semantics unchanged and cannot add more invocations than calibration selected.
    - **Teardown:** Closes generator callbacks after measurement (timed), running `finally` cleanup when present.
@@ -338,7 +338,7 @@ Benchmark Summary
 The excerpt comes from the old engine. The phase line now also shows `Compile:`, a figure
 that includes lexing and parsing, and its `Lex:` and `Parse:` figures are zero.
 
-Phase durations are auto-formatted by `FormatDuration` from `TimingUtils`: values below 0.5µs display as `ns`, values below 0.5ms as `µs`, values below 10s as `ms` with two decimal places, and larger values as `s`.
+Phase durations are auto-formatted by `FormatDuration` from `Goccia.TimingUtils`: values below 0.5µs display as `ns`, values below 0.5ms as `µs`, values below 10s as `ms` with two decimal places, and larger values as `s`.
 
 The `±X.XX%` column shows the coefficient of variation across measurement rounds. It is omitted when variance is zero (e.g., with a single measurement round).
 

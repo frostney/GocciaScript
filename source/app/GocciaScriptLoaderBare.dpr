@@ -22,7 +22,7 @@ uses
   CLI.Options,
   CLI.Parser,
   CLI.Units,
-  TextSemantics,
+  Goccia.TextSemantics,
 
   Goccia.Capabilities,
   Goccia.CLI.FileEngine,

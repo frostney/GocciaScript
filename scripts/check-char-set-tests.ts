@@ -5,7 +5,7 @@
  *
  * FPC tests a `WideChar` against a set of `AnsiChar` by converting the character
  * through the string manager first. A character the conversion cannot map
- * becomes `'?'`: under the applications' string manager (ProcessEncoding, a
+ * becomes `'?'`: under the applications' string manager (Goccia.ProcessEncoding, a
  * UTF-8 system code page) that is every character above U+007F, under FPC's
  * default one every character above U+00FF. So `C in ['/', '?', '#']` is true
  * for `ä` and for `日`, and `C in [#128..#255]` is false for `é` under a UTF-8
@@ -26,7 +26,7 @@
  * `string` passed to them is converted first, so under a UTF-8 code page the
  * index they take or answer counts bytes, and a character above U+007F before
  * the delimiter moves it. The check fails on every call: for `LastDelimiter`
- * use StringIndex's `LastCharIndex`; for `IsDelimiter` test the character at
+ * use Goccia.StringIndex's `LastCharIndex`; for `IsDelimiter` test the character at
  * the index itself, `(I >= 1) and (I <= Length(S)) and CharInSet(S[I], [...])`.
  *
  * Usage:
@@ -198,7 +198,7 @@ function check(text: string): Finding[] {
       findings.push({
         line: t.line,
         message: word === "lastdelimiter"
-          ? "LastDelimiter converts a string to the code page and counts its bytes: use LastCharIndex (StringIndex)"
+          ? "LastDelimiter converts a string to the code page and counts its bytes: use LastCharIndex (Goccia.StringIndex)"
           : "IsDelimiter converts a string to the code page and indexes its bytes: test the character at the index " +
             "with a bounds check and CharInSet",
       });

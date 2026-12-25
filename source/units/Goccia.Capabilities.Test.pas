@@ -9,7 +9,7 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
+  Goccia.FileUtils,
   TestingPascalLibrary,
 
   Goccia.Capabilities,

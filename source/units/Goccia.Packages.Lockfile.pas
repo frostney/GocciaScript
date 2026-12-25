@@ -112,14 +112,13 @@ implementation
 uses
   Classes,
 
-  FileUtils,
-  JSONParser,
-  StringBuffer,
-  StringIndex,
-  TextEncoding,
-
   Goccia.EngineFault,
-  Goccia.JSON.Utils;
+  Goccia.FileUtils,
+  Goccia.JSON.Utils,
+  Goccia.JSONParser,
+  Goccia.StringBuffer,
+  Goccia.StringIndex,
+  Goccia.TextEncoding;
 
 type
   TLockValueKind = (lvkObject, lvkArray, lvkString, lvkInteger, lvkOther);
