@@ -104,11 +104,11 @@ export function verifyModuleIdentity() {
       // hard links unavailable here
     }
     if (hardLinked) {
+      // Each spelling is linked only where the volume does not already take it for the other.
       const caseSensitive = !existsSync(join(real, "HARD.mjs"));
-      if (caseSensitive) {
-        linkSync(join(real, "hard.mjs"), join(real, "HARD.mjs"));
-        linkSync(join(real, "\u00d6l.mjs"), join(real, "\u00f6l.mjs"));
-      }
+      const accentFolded = existsSync(join(real, "\u00f6l.mjs"));
+      if (caseSensitive) linkSync(join(real, "hard.mjs"), join(real, "HARD.mjs"));
+      if (!accentFolded) linkSync(join(real, "\u00d6l.mjs"), join(real, "\u00f6l.mjs"));
       write("hard-links.mjs", [
         'import * as lower from "./real/hard.mjs";',
         'import * as upper from "./real/HARD.mjs";',
@@ -123,10 +123,10 @@ export function verifyModuleIdentity() {
       assert.ok(hardOutput.includes("hard link case aliases match: true\n"), hardOutput);
       assert.ok(hardOutput.includes("hard link of another name matches: false\n"), hardOutput);
       assert.equal(hardOutput.match(/^hard link evaluated$/gm)?.length, 2, hardOutput);
-      // On a case-insensitive volume the two spellings are one name of one file; on a case-sensitive one they are
-      // two hard links, which the loader's ASCII-only case judgement keeps apart.
-      assert.ok(hardOutput.includes(`non-ASCII case hard links match: ${!caseSensitive}\n`), hardOutput);
-      assert.equal(hardOutput.match(/^non-ASCII hard link evaluated$/gm)?.length, caseSensitive ? 2 : 1, hardOutput);
+      // Where the volume folds the accented letter the two spellings are one name of one file; where it does not they
+      // are two hard links, which the loader's ASCII-only case judgement keeps apart.
+      assert.ok(hardOutput.includes(`non-ASCII case hard links match: ${accentFolded}\n`), hardOutput);
+      assert.equal(hardOutput.match(/^non-ASCII hard link evaluated$/gm)?.length, accentFolded ? 1 : 2, hardOutput);
     }
 
     // import.meta names the real file, whichever spelling loaded the module first, and resolves from its directory.
@@ -420,8 +420,8 @@ export function verifyModuleIdentity() {
   }
 }
 
-// A rewritten module is loaded again (ADR 0139): the record it replaces stops being found, so every later import
-// of the file, a new importer's included, gets the newest record and not one it replaced (#3016).
+// A rewritten module is loaded again (ADR 0139), and every later import of the file, a new importer's included, gets
+// the newest record and not one it replaced, now that records are found through tables (#3016).
 export function verifyReloadedModuleRecord() {
   console.log("A rewritten module's newest record is the one later imports find...");
   const tmp = mkdtemp("goccia-module-reload-");

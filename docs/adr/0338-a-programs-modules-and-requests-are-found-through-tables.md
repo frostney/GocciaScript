@@ -20,18 +20,20 @@ Loading a program walked lists that grow with it:
 - the walks of the graph kept the records they had met in lists searched from the start (`CollectGraph`,
   `ExportedNames`, `InnerModuleEvaluation`, the asynchronous ancestors and dependencies), and `ResolveExport` its
   resolveSet;
-- a namespace resolved each of its names on its own, and each resolution asked every `export *` of the module;
+- a namespace resolved each of its names on its own, and each resolution asked every `export *` of the module, as
+  linking did for each import and each re-export by name;
 - `ExportedNames` returned each `export *` module's names to the module that names it, as GetExportedNames does
   (16.2.1.7.2.1), so a chain of n `export *` passed each name up every level of it.
 
 So a load grew with the square of the module count. On `main` at `3e141f8b`, a production build on Linux x86_64, a
-tree of 1,000, 2,000, 4,000 and 8,000 modules, each importing two others, loaded in 0.33, 0.91, 3.7 and 13.6 s, and
-`import * as ns` of a module of 2,000 `export *` declarations took 10.9 s.
+tree of 1,000, 2,000, 4,000 and 8,000 modules, each importing two others, loaded in 0.26, 0.94, 3.5 and 13.8 s, and
+`import * as ns` of a module of 2,000 `export *` declarations took 12.4 s (the run under Consequences).
 
 ## Decision
 
-**Every search for a module record, for one of a module's requests and for a record a walk has met goes through a
-table, and a namespace's names are resolved together, each module's names once.**
+**On the load path, every search for a module record, for one of a module's requests and for a record a walk has met
+goes through a table, and the names of a module with `export *` declarations are resolved together, each module's
+names once.**
 
 ### The records of a program
 
@@ -41,10 +43,14 @@ table, and a namespace's names are resolved together, each module's names once.*
   only in case share a key, and the host's identity of the file (`SameHostFileIdentity`) still decides between them.
   The table holds the first of a key's records, and each record names the next one under its key (`NextByKey`), in the
   order they were made; `FindModule` applies its old test to them, so it finds the record the walk of every record
-  found. Most keys have one record, so the chain costs two fields of a record and no list. The table is built again when the system code page has changed since its keys
-  were folded.
-- `PathTable` holds the records by the name each was loaded under, chained the same way (`NextByPath`), for `FindModuleByPath` and an `import()` made by
-  eval code, and `HostRecords` the records made for the host, for `SameFileAsHostModule`.
+  found. Most keys have one record, so the chain costs two fields of a record and no list. The table is built again
+  when the system code page has changed since its keys were folded.
+- `PathTable` holds the records by the name each was loaded under, chained the same way (`NextByPath`), for
+  `FindModuleByPath` and an `import()` made by eval code, and `HostRecords` the records made for the host since the
+  entry, for `SameFileAsHostModule`, which still walks the host's records made before the entry: their number is the
+  host's, not the program's.
+- Left as walks, off the load path: `ModSlotName`, which names a cell for a diagnostic, and the fallback of
+  `ModuleSourcePathSince`.
 - A record that becomes superseded (a changed file, [ADR 0139](0139-a-reload-links-into-the-cached-module-record.md), or an
   aborted run's record) leaves both tables at once (`Supersede`).
 
@@ -54,7 +60,9 @@ The host keeps, for each module key, the first specifier that resolved to it, wh
 stays, and an index beside it holds each entry under its name lowered with `AnsiLowerCase`; a search compares only the
 entries under the name's lowered form, with the `AnsiCompareText` the list compared with. On Unix both functions go
 through the run-time library's one case table, so two names compare equal exactly when they lower alike, and the
-search finds the entry the list's walk found. The search is counted as a module-record lookup.
+search finds the entry the list's walk found. The list splits an entry at its first `=`, so a key holding `=` is
+never found and each resolution of it adds an entry, as before; the index keeps each name's last entry, so adding one
+costs no walk. The search is counted as a module-record lookup.
 
 ### One module's requests
 
@@ -68,7 +76,8 @@ table again. The bytecode format does not change.
 The records a walk has met are a `TRecordSet`: a list in the order they were met, searched through a table from 16
 records on. `ResolveExport`'s resolveSet is searched through a table the same way. `CollectGraph` no longer searches
 its list at all: a record in it is linking, which the walk tests first. The ancestors an asynchronous module's end
-makes ready are sorted with a merge sort.
+makes ready are sorted by their evaluation order with a stable merge sort, in place of an insertion sort; no counter
+guards the sort.
 
 ### A namespace
 
@@ -91,6 +100,10 @@ answer at the start is decided by the set of bindings reachable from there, whic
 module's answer for a name is the same wherever the resolution started. When the `export *` declarations reached form
 a cycle, no tables are made and each name is resolved on its own, as before.
 
+Linking resolves each import and each re-export by name the same way: the first that names a module with `export *`
+declarations makes that module's table, which the rest of the link reads and which is freed when the link ends. So n
+names imported from a module of n `export *` cost the names and the modules, not their product.
+
 ### The counters
 
 The compile profile counts the searches for a module record (`moduleRecordLookups`) and the records each compared
@@ -108,7 +121,8 @@ function open at the time, the loader's in the totals only.
 - **A list of records under each key.** Two list objects for each module, one in each table, for keys that almost
   always hold one record.
 - **A table of a module's resolutions kept with its record.** A record's dependencies change when one of them is
-  superseded and loaded again, and a kept table would have to follow; one made for one namespace holds no such state.
+  superseded and loaded again, and a kept table would have to follow; one made for one namespace or one link holds no
+  such state.
 
 ## Consequences
 
@@ -120,22 +134,25 @@ function open at the time, the loader's in the totals only.
   | a tree, each module importing two others: 1,000 / 2,000 / 4,000 / 8,000 modules | 255 / 944 / 3,518 / 13,799 ms | 60 / 108 / 222 / 420 ms |
   | 2,000 imports of one name each, in one module | 909 ms | 150 ms |
   | one name through 2,000 `export *` | 990 ms | 117 ms |
+  | 2,000 names imported through 2,000 `export *` (another run, both builds) | 18,291 ms | 123 ms |
   | `import * as ns` through 2,000 `export *` | 12,359 ms | 127 ms |
   | `import * as ns` through a chain of 4,000 `export *` | 9,832 ms | 214 ms |
   | `GocciaBundler` on 32,000 `import` lines | 2,510 ms | 119 ms |
 
   A program of one module runs as fast as on `main`: 200 runs of each build, alternating, gave medians of 8.01 and
   8.01 ms.
-- The tables hold about 460 bytes for each module whose real path is 100 characters long: the record key, the
-  record and path table entries, the specifier index entry, and the two chain fields of the record. That is 1.5 KiB
-  for a program of one module and 3.5 MiB for 8,000, measured as heap in use by the same tables filled the same way.
-  The peak memory of the tree of 8,000 modules is 57.8 MiB against 52.6 MiB on `main`; the rest of the difference is
-  what the walks of the graph keep while they run. A program of one module peaks at 21.1 MiB against 20.8 MiB.
-- `scripts/test-cli-profiling.ts` holds the cost without a clock: seven programs (a tree, a module of n imports, one
-  name and a namespace through n `export *`, a namespace through a chain of n `export *`, n modules importing one with
-  top-level await, n deferred imports) load at 1,000 and 2,000 modules, and the records, requests and names each
-  compares stay within 2.5 times from the first size to the second.
+- The tables that last as long as the program hold about 460 bytes for each module whose real path is 100 characters
+  long: the record key, the record and path table entries, the specifier index entry, and the two chain fields of the
+  record. Measured as heap in use by the same tables filled the same way, that is 1.5 KiB for a program of one module
+  (most of it the tables' first allocation) and 3.5 MiB for 8,000. The tree of 8,000 modules peaks at 57.8 MiB against
+  52.6 MiB on `main`; the part beyond the tables was not traced. A program of one module peaks at 21.1 MiB against
+  20.8 MiB, and the production runner is 288 KiB larger, mostly the new generic types.
+- `scripts/test-cli-profiling.ts` holds the cost without a clock: eight programs (a tree, a module of n imports, one
+  name, n names imported and re-exported, and a namespace through n `export *`, a namespace through a chain of n
+  `export *`, n modules importing one with top-level await, n deferred imports) load at 1,000 and 2,000 modules, and
+  the records, requests and names each compares stay within 2.5 times from the first size to the second.
 - A namespace through `export *` declarations that form a cycle still resolves each name on its own.
-- Windows compares the specifier list's names with the user's locale, which can call two names equal that lower
-  differently (such as `ß` and `ss`); those names now keep an entry each, where the list kept the first. Only a run on
-  Windows can show it.
+- On Windows the run-time library compares the specifier list's names with `CompareStringA` under the user's locale
+  and lowers them with `CharLowerBuffA`, reading their UTF-8 bytes in the ANSI code page. Two names the comparison
+  calls equal but that lower differently now keep an entry each, where the list kept the first; the names the index
+  finds are a subset of those the list found. Only a run on Windows can show such a pair.

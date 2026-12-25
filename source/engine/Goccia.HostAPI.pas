@@ -2078,6 +2078,9 @@ threadvar
     entry, so a program's resolutions cost time in the square of its modules }
   ImportSpecifierIndex: TDictionary<AnsiString, Integer>;
   ImportSpecifierNext: TList<Integer>;
+  { the last entry under each lowered name, where the next one is chained: a name holding '=' is never found (the
+    list splits an entry at its first '='), so each resolution of it adds an entry under the same lowered name }
+  ImportSpecifierLast: TDictionary<AnsiString, Integer>;
 
 { ImportSpecifiers.IndexOfName(Name): the first entry whose name AnsiCompareText calls equal to Name, as a
   TStringList compares names without regard to case. Only the entries whose names lower to Name's are compared: on
@@ -2113,23 +2116,22 @@ begin
   begin
     ImportSpecifierIndex := TDictionary<AnsiString, Integer>.Create;
     ImportSpecifierNext := TList<Integer>.Create;
+    ImportSpecifierLast := TDictionary<AnsiString, Integer>.Create;
   end;
   I := ImportSpecifiers.Add(Entry);
   { the list is only appended to, so an entry's index is its place in ImportSpecifierNext }
   ImportSpecifierNext.Add(-1);
   Key := AnsiLowerCase(AnsiString(ImportSpecifiers.Names[I]));
-  if not ImportSpecifierIndex.TryGetValue(Key, Last) then ImportSpecifierIndex.Add(Key, I)
-  else
-  begin
-    while ImportSpecifierNext[Last] >= 0 do Last := ImportSpecifierNext[Last];
-    ImportSpecifierNext[Last] := I;
-  end;
+  if ImportSpecifierLast.TryGetValue(Key, Last) then ImportSpecifierNext[Last] := I
+  else ImportSpecifierIndex.Add(Key, I);
+  ImportSpecifierLast.AddOrSetValue(Key, I);
 end;
 
 procedure FreeImportSpecifiers;
 begin
   FreeAndNil(ImportSpecifierIndex);
   FreeAndNil(ImportSpecifierNext);
+  FreeAndNil(ImportSpecifierLast);
   FreeAndNil(ImportSpecifiers);
 end;
 

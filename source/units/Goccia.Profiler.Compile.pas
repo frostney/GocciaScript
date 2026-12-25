@@ -94,9 +94,10 @@ type
     ccModuleNameProbes,
     // The module loader's searches for a module record: a loaded module by its
     // address (FindModule) or by the name it was loaded under
-    // (FindModuleByPath), a record of the host's for the same file, and a
-    // record in a set of records a graph walk keeps (the modules met so far,
-    // the resolutions asked so far). The second counts the records each
+    // (FindModuleByPath), a record of the host's for the same file, the
+    // specifier a module was first imported by, and a record in a set of
+    // records a graph walk keeps (the modules met so far, the resolutions
+    // asked so far). The second counts the records each
     // compared: 1 through a table, the records walked below that.
     ccModuleRecordLookups,
     ccModuleRecordProbes,

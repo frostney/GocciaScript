@@ -253,7 +253,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
-  Goccia.ThreadState, UnicodeStringList, OrderedStringMap, HashMap;
+  Goccia.ThreadState, UnicodeStringList, BaseMap, OrderedStringMap, HashMap;
 
 
 const
@@ -2103,7 +2103,7 @@ end;
 
 { whether RS_ holds (M, Name); it does afterwards }
 function ResolveAsked(var RS_: TResolveSet; M: TModRec; const Name: UnicodeString): Boolean;
-var I: Integer;
+var I: Integer; Key: UnicodeString;
 begin
   Result := False;
   if RS_.Count < NAME_INDEX_MIN_COUNT then
@@ -2124,8 +2124,9 @@ begin
       for I := 0 to RS_.Count - 1 do RS_.Index.AddOrSetValue(ResolveSetKey(RS_.Items[I].M, RS_.Items[I].N), True);
     end;
     CountModuleRecordLookup(1);
-    if RS_.Index.ContainsKey(ResolveSetKey(M, Name)) then Exit(True);
-    RS_.Index.Add(ResolveSetKey(M, Name), True);
+    Key := ResolveSetKey(M, Name);
+    if RS_.Index.ContainsKey(Key) then Exit(True);
+    RS_.Index.Add(Key, True);
   end;
   if RS_.Count >= Length(RS_.Items) then SetLength(RS_.Items, RS_.Count * 2 + 8);
   RS_.Items[RS_.Count].M := M;
@@ -2627,10 +2628,32 @@ begin
   Result := True;
 end;
 
+{ ResolveExport(D, Name) with a fresh resolveSet, as Resolve answers it. For a module with export * declarations the
+  answer is read from its resolution table (ResolutionTableOf), made once for the link that asks and kept in Tables, so
+  n names imported through n export * cost the n names and the n modules, not their product (ADR 0338) }
+function ResolveForLink(D: TModRec; const Name: UnicodeString; Tables: THashMap<TModRec, TResolutionTable>): TResolution;
+var T: TResolutionTable;
+begin
+  if Length(D.Info.StarExports) = 0 then Exit(Resolve(D, Name));
+  if not Tables.TryGetValue(D, T) then
+  begin
+    T := ResolutionTableOf(D);
+    Tables.Add(D, T);
+  end;
+  if T = nil then Exit(Resolve(D, Name));   { the export * declarations form a cycle }
+  CountModuleNameLookup(1);
+  if not T.TryGetValue(Name, Result) then
+  begin
+    Result.Kind := rkNull; Result.Module := nil; Result.Slot := -1;
+  end;
+end;
+
 function Link(Root: TModRec): Boolean;
 var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TResolution; D: TModRec; U: PUpval;
+  Tables: THashMap<TModRec, TResolutionTable>; Pair: TBaseMap<TModRec, TResolutionTable>.TKeyValuePair;
 begin
   L := TList<TModRec>.Create;
+  Tables := THashMap<TModRec, TResolutionTable>.Create;
   try
     if not LoadWholeGraph(Root, L) then Exit(False);
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
@@ -2678,7 +2701,7 @@ begin
             Exit(NoSourceFail(L, M, M.Info.IndirectExports[I]));
           Continue;
         end;
-        R := Resolve(DepOf(M, M.Info.IndirectExports[I].Request), M.Info.IndirectExports[I].ImportName);
+        R := ResolveForLink(DepOf(M, M.Info.IndirectExports[I].Request), M.Info.IndirectExports[I].ImportName, Tables);
         if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then
         begin
           ThrowLinkSyntaxError(M, M.Info.IndirectExports[I], MissingExportMessage(M.Info.IndirectExports[I].Request,
@@ -2699,7 +2722,7 @@ begin
         end
         else
         begin
-          R := Resolve(D, M.Info.Imports[I].ImportName);
+          R := ResolveForLink(D, M.Info.Imports[I].ImportName, Tables);
           if (R.Kind = rkSource) and not HasModuleSource(R.Module) then Exit(NoSourceFail(L, M, M.Info.Imports[I]));
           if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then
           begin
@@ -2721,6 +2744,8 @@ begin
     for M in L do M.Status := msLinked;
     Result := True;
   finally
+    for Pair in Tables do Pair.Value.Free;
+    Tables.Free;
     L.Free;
   end;
 end;

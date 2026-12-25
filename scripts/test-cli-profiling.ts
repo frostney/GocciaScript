@@ -561,6 +561,24 @@ export function verifyModuleNameLookupBound(): void {
     const total: number = profile.counters.moduleNameLookups;
     if (recorded !== want.f + want.g + want.main + want.dep || !(total > recorded))
       throw new Error(`the loader's module-name lookups must be in the totals only: the records hold ${recorded}, the totals ${total}`);
+    // The searches among a module's requests the compiler makes as it adds
+    // one are in that module's `<module>` record, and the loader's, for the
+    // module a request names, in the totals only; the searches for a module
+    // record are all the loader's (#3016).
+    const sumOf = (counter: string, keep: (record: FunctionRecord) => boolean): number =>
+      records.filter(keep).reduce((sum, record) => sum + (record.counters[counter] ?? 0), 0);
+    const requestsIn = {
+      main: sumOf("moduleRequestLookups", (record) => record.name === "<module>" && record.sourceFile.endsWith("main.mjs")),
+      dep: sumOf("moduleRequestLookups", (record) => record.name === "<module>" && record.sourceFile.endsWith("dep.mjs")),
+      functions: sumOf("moduleRequestLookups", (record) => record.name !== "<module>"),
+      all: sumOf("moduleRequestLookups", () => true),
+    };
+    if (!(requestsIn.main > 0) || requestsIn.dep !== 0 || requestsIn.functions !== 0 ||
+      !(profile.counters.moduleRequestLookups > requestsIn.all))
+      throw new Error(`module-request lookups must be in the <module> record of the module that makes the request and the loader's in the totals only: records ${JSON.stringify(requestsIn)}, totals ${profile.counters.moduleRequestLookups}`);
+    const recordLookupsInRecords = sumOf("moduleRecordLookups", () => true);
+    if (recordLookupsInRecords !== 0 || !(profile.counters.moduleRecordLookups > 0))
+      throw new Error(`module-record lookups must be in the totals only: the records hold ${recordLookupsInRecords}, the totals ${profile.counters.moduleRecordLookups}`);
   } finally {
     clean(tmp);
   }
@@ -610,6 +628,18 @@ export function verifyModuleRecordLookupBound(): void {
           "main.mjs": `import { a${n - 1} } from "./stars.mjs";\nconsole.log(a${n - 1});\n`,
         }),
         expected: (n) => `${n - 1}`,
+      },
+      {
+        // a barrel: each of n names linked through the n export * of one module, and re-exported by name through it
+        what: "n names imported and re-exported through n export *",
+        files: (n) => ({
+          ...leaves(n),
+          "stars.mjs": range(n).map((i) => `export * from "./m/m${i}.mjs";\n`).join(""),
+          "again.mjs": `export { ${range(n).map((i) => `a${i} as b${i}`).join(", ")} } from "./stars.mjs";\n`,
+          "main.mjs": `import { ${range(n).map((i) => `a${i}`).join(", ")} } from "./stars.mjs";\n` +
+            `import { b${n - 1} } from "./again.mjs";\nconsole.log(a0 + a${n - 1}, b${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1} ${n - 1}`,
       },
       {
         what: "a namespace read through n export *",
