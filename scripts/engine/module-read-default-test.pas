@@ -96,6 +96,7 @@ begin
     Prepare(Engine);
     R := RunEntry(Engine, Source);
     Check(R.Ok and (R.ResultText = 'inside'), What + ' did not load: ' + R.ErrorMessage + R.ResultText);
+    Check(Host.Reads = 1, What + ' loaded without the content check that counts the files read');
   finally
     Engine.Free;
   end;
@@ -233,14 +234,14 @@ begin
       WriteFile('outside/globals.mjs', 'import { value } from "./value.mjs"; export const fromGlobals = value;');
 
       CheckRefused(TGocciaEngine.Create, STATIC_IMPORT, 'a static import with nothing set', 'ProjectRoot', '--allow-read');
-      CheckRefused(TGocciaEngine.Create, LITERAL_IMPORT, 'a literal import() with nothing set', 'gcRead', '--allow-read');
+      CheckRefused(TGocciaEngine.Create, LITERAL_IMPORT, 'a literal import() with nothing set', 'ProjectRoot', '--allow-read');
       CheckRefused(WithNoCapability, STATIC_IMPORT, 'an import with an empty capability set', 'ProjectRoot', '--allow-read');
       CheckRefused(TGocciaEngine.Create, COMPUTED_IMPORT, 'a computed import() with nothing set', 'allow gcRead for', '--allow-read');
       CheckLoads(WithRoot(Dir + 'app'), STATIC_IMPORT, 'a static import inside ProjectRoot');
       CheckLoads(WithRoot(Dir + 'app'), LITERAL_IMPORT, 'a literal import() inside ProjectRoot');
       CheckLoads(WithRoot(DiscoverProjectRoot(Dir + 'app/main.mjs')), STATIC_IMPORT, 'an import inside a discovered project');
       CheckRefused(WithRoot(Dir + 'app'), OUTSIDE_IMPORT, 'an import outside ProjectRoot', 'read capability', 'ProjectRoot');
-      CheckRefused(WithRoot(Dir + 'app'), COMPUTED_IMPORT, 'a computed import() inside ProjectRoot', 'read grant', 'ProjectRoot');
+      CheckRefused(WithRoot(Dir + 'app'), COMPUTED_IMPORT, 'a computed import() inside ProjectRoot', '--allow-read', 'ProjectRoot');
       CheckLoads(WithRead(Dir + 'app'), STATIC_IMPORT, 'a static import under a read grant');
       CheckLoads(WithRead(Dir + 'app'), COMPUTED_IMPORT, 'a computed import() under a read grant');
       CheckRefused(WithRead(Dir + 'app'), OUTSIDE_IMPORT, 'an import outside a read grant', 'ProjectRoot', '--allow-read');

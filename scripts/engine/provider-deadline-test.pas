@@ -386,6 +386,7 @@ begin
     RunResult := RunProject(Dir, Transport, Host, 0, 0, 'import x from "lib"; console.log("loaded " + x);', Elapsed, False);
     Check(not RunResult.Ok and (RunResult.ErrorName = 'PermissionDenied') and (Host.Lines.Count = 0),
       'no read grant: ' + UTF8Encode(RunResult.ErrorMessage) + Host.Lines.Text);
+    Check(Transport.Calls >= 1, 'no read grant: the package was not downloaded');
   finally
     Transport.Free;
     Host.Free;
