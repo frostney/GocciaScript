@@ -638,6 +638,12 @@ jobs:
             -obuild/injected-globals-test scripts/engine/injected-globals-test.pas
           timeout 60 build/injected-globals-test
 
+      - name: The host parses the JSON it is given whatever a script did to the global JSON
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/host-data-parse-test scripts/engine/host-data-parse-test.pas
+          timeout 60 build/host-data-parse-test
+
       - name: Engines one after another on one thread run under GCStress
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

@@ -177,7 +177,10 @@
       if (descriptor === null || typeof descriptor !== 'object' || ArrayIsArray(descriptor) ||
           !ObjectHasOwn(descriptor, 'content'))
         throw new TypeError(`Virtual module "${address}" must be an object with content`);
-      const type = descriptor.type === undefined ? 'javascript' : descriptor.type;
+      // the descriptor's own type, as its content is: a type a script of an earlier run put on Object.prototype is
+      // not this module's
+      const ownType = ObjectHasOwn(descriptor, 'type') ? descriptor.type : undefined;
+      const type = ownType === undefined ? 'javascript' : ownType;
       const content = descriptor.content;
       const path = isRelative(address) && base ? joinPath(base, address) : address;
       const isFile = n.isAbsolutePath(path);
