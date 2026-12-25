@@ -143,6 +143,7 @@ const
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';
+  SSuggestDefiniteAssignmentInstanceField = 'Remove the ''!'' — only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)';
 
   // Imports and exports
   SSuggestImportMetaSyntax = 'Use import.meta to access module metadata (e.g., import.meta.url)';

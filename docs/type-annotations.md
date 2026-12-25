@@ -9,7 +9,8 @@
 - **Extension decides `<`** — A leading `<` is read as JSX or as a type parameter list by file extension, modeled on TypeScript with GocciaScript-specific extension rules (JSX is also recognized in `.js` and `.mjs`, and never in `.ts` or `.mts`)
 - **Restricted `!` productions** — Definite assignment and non-null assertions must sit on the same line as their operand, so ASI code keeps its usual meaning
 - **Namespaces run as tsc emits them** — `namespace N { ... }` is not a type: it runs as the code TypeScript compiles it to, with a lexical binding ([Namespaces](#namespaces))
-- **Bounded surface** — Parameter properties, angle-bracket assertions, and class-field definite assignment are deliberately unsupported
+- **Class members as TypeScript reads them** — A field's `!` is read where TypeScript's parser reads it ([Class Members](#class-members))
+- **Bounded surface** — Parameter properties and angle-bracket assertions are deliberately unsupported
 
 The annotation surface is part of GocciaScript's language profile; see
 [Language](language.md) for the ECMAScript baseline it sits on and
@@ -70,9 +71,11 @@ const also = "id-42" as `id-${number}`;
 const user = load<`user-${string}`>(key);
 const handlers = listen<{ [K in keyof Events as `on${Capitalize<K>}`]?: Events[K] }>(target);
 
-// Definite assignment assertions (require an annotation, forbid an initializer)
+// Definite assignment assertions (require an annotation, forbid an initializer),
+// on a variable and on an instance field (see Class Members)
 let pending!: number;
 pending = 5;
+class Session { token!: string; }
 
 // Non-null assertions (postfix !, erased — the chain continues unchanged)
 const nonNull = { v: "x" };
@@ -404,7 +407,11 @@ This only applies when ASI is enabled; see [Language](language.md#automatic-semi
 
 `as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
 
-Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
+Both `!` forms are restricted productions: the `!` must appear on the same line as the binding or field name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
+
+## Class Members
+
+A field's definite assignment assertion (`x!: number`) is erased with its type, and the field is defined as without it. The rules are TypeScript's (`checkGrammarProperty`), as for a variable: the `!` is on the name's line, after no `?`, and needs a type (TS1264); a field with it takes no initializer (TS1263) and is not static, abstract or `declare` (TS1255).
 
 ## Namespaces
 
@@ -437,4 +444,3 @@ The name is a lexical binding of the block the namespace is in, as `let`'s is, s
 
 - Parameter properties in constructors (`constructor(public x: number)`).
 - Angle-bracket type assertions (`<string>value`) — use `value as string` instead.
-- Definite assignment assertions on class fields (`class C { x!: number }`) — only variable declarations accept `!`.

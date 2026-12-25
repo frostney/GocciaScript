@@ -3112,6 +3112,44 @@ console.log("Definite assignment assertion rules...");
     throw new Error(`${label}: expected "ran\\nundefined", got ${JSON.stringify(res.json.output)}`);
 }
 
+// -- Class member modifiers, declare fields and a field's `!` -------------------
+
+console.log("Class member modifiers, declare fields and a field's definite assignment...");
+{
+  // What stays a SyntaxError among the class members TypeScript reads
+  // (docs/type-annotations.md, Class Members): TypeScript's checker refuses
+  // each, and accepting it would drop code or misread the source. The forms
+  // that run are in tests/language/types-as-comments/ and tests/language/asi/.
+  const ASI = ["--compat-asi"];
+  const MEMBER = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
+  const cases: [string, string, string[], string, number, number][] = [
+    // A field's `!` (#2768): TypeScript's TS1263, TS1264 and TS1255.
+    ["definite assignment on a field with an initializer", "class C { x! = 1; }\n", [],
+      "Declarations with initializers cannot also have definite assignment assertions", 1, 14],
+    ["definite assignment on a typed field with an initializer", "class C { x!: number = 1; }\n", [],
+      "Declarations with initializers cannot also have definite assignment assertions", 1, 22],
+    ["definite assignment on a field without a type", "class C { x!; }\n", [],
+      "Declarations with definite assignment assertions must also have type annotations", 1, 12],
+    ["definite assignment on a field without a type before the closing brace", "class C { x! }\n", [],
+      "Declarations with definite assignment assertions must also have type annotations", 1, 12],
+    ["definite assignment on a static field", "class C { static x!: number; }\n", [],
+      "A definite assignment assertion is not permitted on a static, abstract or \"declare\" field", 1, 19],
+    ["definite assignment on an abstract field", "abstract class C { abstract x!: number; }\n", [],
+      "A definite assignment assertion is not permitted on a static, abstract or \"declare\" field", 1, 30],
+    ["definite assignment on a declare field", "class C { declare x!: number; }\n", [],
+      "A definite assignment assertion is not permitted on a static, abstract or \"declare\" field", 1, 20],
+    ["a `!` after a method's name", "class C { m!() {} }\n", [], MEMBER, 1, 12],
+    ["a `!` after a generic method's name", "class C { m!<T>() {} }\n", [], MEMBER, 1, 12],
+    ["a `!` after an optional field's `?`", "class C { x?!: number; }\n", [], MEMBER, 1, 13],
+    ["a `!` after a getter's name", "class C { get x!() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `!` on the line after a field's name", "class C {\nx\n!: number;\n}\n", [], MEMBER, 3, 1],
+    ["a `!` on the line after a field's name under ASI", "class C {\nx\n!: number;\n}\n", ASI,
+      "Expected method or property name", 3, 1],
+  ];
+  for (const [desc, source, flags, messageIncludes, line, column] of cases)
+    assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
+}
+
 // -- Type alias skipping across line breaks under ASI ---------------------------
 
 console.log("Type alias skipping under ASI...");

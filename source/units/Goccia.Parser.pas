@@ -12634,18 +12634,21 @@ var
   IsAbstract, IsAccessor: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
+  HasDefiniteAssignment, HasFieldType: Boolean;
   MemberStartLine, MemberStartColumn: Integer;
+  DefiniteLine, DefiniteColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
   SavedStrictModeActive: Boolean;
   SavedStrictModeSourceActive: Boolean;
   BodyParsed: Boolean;
 
-  // Whether the token after the current keyword can only follow a class
-  // member's name, making the keyword itself the member's name rather than a
+  // Whether the token after the current word can only follow a class
+  // member's name, making the word itself the member's name rather than a
   // modifier: `=` and `;` (ES2026 §15.7), `(` (ES2026 §15.4 MethodDefinition),
   // `}` (semicolon always inserted before it, ES2026 §12.10.1), and `<`, `:`,
-  // `?` (TypeScript type parameters, annotations, and optional members).
+  // `?`, `!` (TypeScript type parameters, annotations, optional members and
+  // definite assignment assertions).
   function NextTokenFollowsClassMemberName: Boolean;
   begin
     EnsureToken(FCurrent, glgInputElementDiv);
@@ -12654,7 +12657,7 @@ var
       Exit(False);
     Result := FTokens[FCurrent + 1].TokenType in [
       gttLeftParen, gttLess, gttAssign, gttSemicolon,
-      gttColon, gttQuestion, gttRightBrace
+      gttColon, gttQuestion, gttNot, gttRightBrace
     ];
   end;
 
@@ -12864,15 +12867,12 @@ begin
       // ES2026 §15.8 / §15.6: AsyncMethod and AsyncGeneratorMethod are
       // `async [no LineTerminator here] ...`; after a line break `async` is
       // the element's name; a following parameter list still continues a method.
+      // A `,` after `async`, `get` or `set` makes the word a name too, as in
+      // an object literal's shorthand (`{ get, set }`), so the error names the
+      // comma.
       if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
-         not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) and
+         not NextTokenFollowsClassMemberName and
          (FCurrent + 1 < FTokens.Count) and
          not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -12917,14 +12917,8 @@ begin
       // accessor prefixes.
       else if not IsAccessor and not IsAsync and not IsGenerator and
         CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
-        not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) then
+        not NextTokenFollowsClassMemberName then
       begin
         Advance;
         IsGetter := True;
@@ -12952,14 +12946,8 @@ begin
       end
       else if not IsAccessor and not IsAsync and not IsGenerator and
         CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
-        not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) then
+        not NextTokenFollowsClassMemberName then
       begin
         Advance;
         IsSetter := True;
@@ -13006,21 +12994,66 @@ begin
         MemberKey := KeyRangeAtPrevious(IsPrivate);
 
       FieldType := '';
+      HasDefiniteAssignment := False;
+      HasFieldType := False;
+      DefiniteLine := 0;
+      DefiniteColumn := 0;
       // No expression starts after a class member's name, so the token there
       // is read under the Div goal (#3136).
       if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) and
          ((not IsAsync and not IsGenerator) or
           CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
           CheckNextWithLexicalGoal(gttLess, glgInputElementDiv)) then
+        Advance
+      // TypeScript's definite assignment assertion on a field (`x!: number`),
+      // erased with the type it needs. As on a `let`, the `!` is on the
+      // name's line (parsePropertyDeclaration reads it only there), and no
+      // `?` comes before it. A method takes none: before a parameter list or
+      // a type parameter list the `!` is left to the error it is (`m!() {}`).
+      else if not IsGetter and not IsSetter and not IsAsync and
+        not IsGenerator and CheckWithLexicalGoal(gttNot, glgInputElementDiv) and
+        not HasLineTerminatorBeforePeek and
+        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) then
+      begin
+        HasDefiniteAssignment := True;
+        DefiniteLine := Peek.StartLine;
+        DefiniteColumn := Peek.Column;
         Advance;
+      end;
+
       if IsAsync or IsGenerator then
         EnsureMethodParameterList(True);
       if CheckWithLexicalGoal(gttColon, glgInputElementDiv) and
          not IsGetter and not IsSetter then
       begin
         Advance;
+        HasFieldType := True;
         FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
           FieldTypeRanges);
+      end;
+
+      // TypeScript's checker (checkGrammarProperty) refuses the `!` without
+      // a type (TS1264), with an initializer (TS1263), and on a field that
+      // is static, abstract or declare (TS1255), the rules a `let` keeps:
+      // a field that takes it is one a constructor or a method assigns.
+      if HasDefiniteAssignment then
+      begin
+        if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
+          raise TGocciaSyntaxError.Create(
+            'Declarations with initializers cannot also have definite assignment assertions',
+            CursorLine, CursorColumn, FFileName, FSourceLines,
+            SSuggestDefiniteAssignmentNoInitializer);
+        if not HasFieldType then
+          raise TGocciaSyntaxError.Create(
+            'Declarations with definite assignment assertions must also have type annotations',
+            DefiniteLine, DefiniteColumn, FFileName, FSourceLines,
+            SSuggestDefiniteAssignmentNeedsAnnotation);
+        if IsStatic or IsAbstract then
+          raise TGocciaSyntaxError.Create(
+            'A definite assignment assertion is not permitted on a static, abstract or "declare" field',
+            DefiniteLine, DefiniteColumn, FFileName, FSourceLines,
+            SSuggestDefiniteAssignmentInstanceField);
       end;
 
       // An abstract member without a body or an initializer is a
