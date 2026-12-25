@@ -626,7 +626,9 @@ end;
   some of the difference and less than half of it. A parser that does not poll charges nothing before its end, or
   all of it there. The second is the time. The parse is timed without a request as the fastest of three runs, since
   a busy machine can lengthen a run but not shorten it, and its text doubles until that fastest run takes 300 ms, so
-  one slow run does not settle the size; the stopped run must end in less than half that time after the request. A
+  one slow run does not settle the size; the stopped run must end in less than half that time after the request. The
+  request comes a quarter of that time after "ready": the parser first copies its text, in which nothing is charged,
+  and the copy grows with the text, so a fixed delay falls into it on a machine that needs a longer text (#3503). A
   request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
 procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
 const
@@ -681,7 +683,7 @@ begin
   end;
   for Attempt := 1 to 3 do
   begin
-    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle);
+    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', ParseMs div 4);
     try
       AEngine.OnConsole := Requester.Console;
       RunResult := AEngine.Run('parse.js', Source);
