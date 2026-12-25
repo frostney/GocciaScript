@@ -3480,20 +3480,21 @@ console.log("A type alias's type parameter list across line breaks...");
     { desc: "the list's < on the line after the name", head: "type T\n<A> = A;" },
   ];
   const prefixes = ["", "export ", "declare ", "export declare "];
+  // The forms run as modules, with and without ASI, in
+  // tests/language/asi/type-alias-parameter-list-line-breaks.ts and
+  // tests/language/types-as-comments/type-alias-parameter-list-line-breaks.ts,
+  // so here they run as scripts, which a test file cannot be.
   const modes = [
-    { name: "ASI", args: ["--compat-asi", "--source-type=module"] },
-    { name: "no ASI", args: ["--source-type=module"] },
     { name: "ASI, script", args: ["--compat-asi", "--source-type=script"] },
     { name: "no ASI, script", args: ["--source-type=script"] },
   ];
-  // The other line terminators and what else holds a line break. The reader
-  // looks at no line break, so these run once each, under ASI in a module.
+  const asiModule = ["--compat-asi", "--source-type=module"];
+  // The line terminators a test file's own lines cannot show. The reader
+  // looks at no line break, so these run once each, under ASI.
   // The line ends of the whole source are those of the break.
   const otherBreaks = [
     { name: "CRLF", text: "\r\n", end: "\r\n" },
     { name: "U+2028", text: "\u2028", end: "\n" },
-    { name: "a comment that holds a line break", text: " /* c\n */ ", end: "\n" },
-    { name: "empty lines", text: "\n\n\n", end: "\n" },
   ];
 
   const tmp = mkdtemp("goccia-alias-parameter-list-");
@@ -3517,30 +3518,27 @@ console.log("A type alias's type parameter list across line breaks...");
     for (const { desc, head } of heads)
       for (const brk of otherBreaks) {
         const source = `${head.replace("\n", brk.text)}${brk.end}console.log("after");${brk.end}`;
-        expectAfter(`${desc}, broken by ${brk.name} (ASI): ${JSON.stringify(source)}`, source, modes[0].args,
+        expectAfter(`${desc}, broken by ${brk.name} (ASI): ${JSON.stringify(source)}`, source, asiModule,
           "after\n");
       }
 
     // At the end of the source, with nothing after the alias.
     for (const { desc, head } of heads)
-      for (const mode of [modes[0], modes[3]]) {
+      for (const mode of [{ name: "ASI", args: asiModule }, modes[1]]) {
         const source = `console.log("after");\n${head.replace(/;$/, "")}`;
         expectAfter(`${desc} at the end of the source (${mode.name}): ${JSON.stringify(source)}`,
           source, mode.args, "after\n");
       }
 
-    // The line after the complete alias is a statement of its own under ASI.
-    for (const { desc, head } of heads) {
-      const source = `let ran = 0\n${head.replace(/;$/, "")}\nran = 1\nconsole.log("ran", ran)\n`;
-      expectAfter(`${desc}, then a statement (ASI): ${JSON.stringify(source)}`,
-        source, ["--compat-asi"], "ran 1\n");
-    }
 
     // The list is held to type syntax, as a generic arrow function's is, so a
     // slip that leaves it open does not take the statements after it up to
-    // the next '>' before an '=' and erase them with the alias: on main the
-    // line break or the ';' ended the alias and its '<' was unclosed. TypeScript
-    // 5.9.3 refuses each source, at the same token or as `',' expected`.
+    // the next '>' before an '=' and erase them with the alias. On main a ';',
+    // or under ASI the line break, ended the alias and its '<' was unclosed;
+    // without ASI and without ';' main erased the statements. What the list
+    // holds is checked too: the last rows ran on main or were an unclosed
+    // '<'. TypeScript 5.9.3 refuses each source, at the same token or as
+    // `',' expected`.
     const slip = "const limit = 3;\nlet big = 5 >= limit;\nconsole.log(typeof limit);\n";
     const heldToTypeSyntax = [
       { desc: "a ';' in a list that never closes", source: `type T<A;\n${slip}`, message: 'Unexpected ";" in type syntax', line: 1, column: 9 },
@@ -3564,9 +3562,15 @@ console.log("A type alias's type parameter list across line breaks...");
       { desc: "a '}' that closes nothing", source: "{ type T<U }\n", message: 'Unexpected "}" in type syntax', line: 1, column: 12 },
       // `const` is a modifier only before a name on its line, in TypeScript too.
       { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Unexpected "A" after the type "const"', line: 2, column: 1 },
+      { desc: "a comparison in parentheses in a default", source: "type F<X = (a > b)> = X;\n", message: 'Unexpected ">" in type syntax', line: 1, column: 15 },
+      { desc: "a comparison in brackets in a default", source: "type F<X = [a<b]> = X;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 16 },
+      { desc: "a '<<' that opens no head", source: "type F<X extends Array<<T>>> = X;\n", message: '"<<" is not valid type syntax', line: 1, column: 23 },
+      { desc: "a '<<' between two names", source: "type F<X = A << B> = X;\n", message: '"<<" is not valid type syntax', line: 1, column: 14 },
+      { desc: "a ';' for a default", source: "type T<A = ;> = A;\n", message: 'Unexpected ";" in type syntax', line: 1, column: 12 },
     ];
+    const moduleModes = [{ name: "ASI", args: asiModule }, { name: "no ASI", args: ["--source-type=module"] }];
     for (const { desc, source, message, line, column } of heldToTypeSyntax)
-      for (const mode of [modes[0], modes[1]]) {
+      for (const mode of source.replace(/\n$/, "").includes("\n") ? moduleModes : moduleModes.slice(1)) {
         writeFileSync(path, source);
         assertSyntaxError("", `${desc} (${mode.name})`, [...mode.args, path], { message, line, column });
       }
@@ -3575,10 +3579,12 @@ console.log("A type alias's type parameter list across line breaks...");
     // it on the next line; after type parameters, which an `import type` does
     // not take, the statement ends before the '='.
     writeFileSync(path, 'import type X<T>\n= require("x")\nconsole.log("after")\n');
-    assertSyntaxError("", "an import type with type parameters before an = on the next line (ASI)", [...modes[0].args, path],
+    assertSyntaxError("", "an import type with type parameters before an = on the next line (ASI)", [...asiModule, path],
       { message: "Expected expression", line: 2, column: 1 });
     expectAfter("an import type before an = on the next line (ASI)",
-      'import type X\n= require("x")\nconsole.log("after")\n', modes[0].args, "after\n");
+      'import type X\n= require("x")\nconsole.log("after")\n', asiModule, "after\n");
+    expectAfter("an import type with type parameters and its = on one line (ASI)",
+      'import type X<T> = require("x");\nconsole.log("after");\n', asiModule, "after\n");
   } finally {
     clean(tmp);
   }

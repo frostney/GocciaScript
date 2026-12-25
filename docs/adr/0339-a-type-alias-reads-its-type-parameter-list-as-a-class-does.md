@@ -11,6 +11,7 @@ type alias, erased whole, was not checked: its type parameters now are. The rest
 [#3071](https://github.com/frostney/GocciaScript/issues/3071),
 [#2828](https://github.com/frostney/GocciaScript/issues/2828),
 [#3495](https://github.com/frostney/GocciaScript/issues/3495),
+[#3519](https://github.com/frostney/GocciaScript/issues/3519),
 [ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
 [ADR 0289](0289-a-left-shift-after-a-type-name-opens-two-lists-when-a-generic-function-type-head-follows.md),
 [ADR 0329](0329-a-declaration-head-reads-the-token-after-its-name-as-a-punctuator.md),
@@ -68,7 +69,6 @@ inside a generic function type's list (`type F = <T extends Array<number>=` and 
   it rarely reads as valid code; an alias needs only an `=`, so the slip above would delete code without a word,
   against the rule that code taken into a type is a `SyntaxError` (Type annotations).
 - **Stopping the list at a `;`.** It covers the source with semicolons only, not the same slip under ASI without them.
-
 - **Teaching the skip's line-break rule that a break inside an open list continues it.** That keeps two bracket models
   for one list, the shared reader for a class and a counter for an alias, which is what made the alias differ.
 - **Reading the list with `SkipDeclarationTypeList`, the interface's reader.** It steps the same tokens with the same
@@ -89,12 +89,18 @@ inside a generic function type's list (`type F = <T extends Array<number>=` and 
   never closes is read to the end of the source, as a class's is, so a closing bracket after it that closes nothing
   is reported at that bracket.
 - What the list holds is checked as an arrow function's list is, so sources that TypeScript 5.9.3 refuses and that
-  ran are refused at the token that is wrong: `type T<A = f()> = A;` (`Unexpected "(" after the type "f"`),
-  `type F<X = (a > b)> = X;`, `type F<X = [a<b]> = X;`, `type F<X extends Array<<T>>> = X;`
-  (`"<<" is not valid type syntax`), and, with or without ASI, `type T<const` and then `A> = A;`, since `const` is a
-  modifier only before a name on its line. Sources that were refused as an unclosed `<` now report their own token:
+  ran are refused: `type T<A = f()> = A;` (`Unexpected "(" after the type "f"` at the `(`),
+  `type F<X = (a > b)> = X;` (at the `>`), `type F<X = [a<b]> = X;` (at the `]`), `type F<X extends Array<<T>>> = X;`
+  (`"<<" is not valid type syntax`), and, without ASI, `type T<const` and then `A> = A;`, since `const` is a modifier
+  only before a name on its line. That one is reported at the `A` on the next line, where TypeScript reports the
+  `const`; under ASI it was refused before as an unclosed `<`. Sources that were refused as an unclosed `<` now report their own token:
   `type F<X = A << B> = X;` (`"<<" is not valid type syntax`), `type T<A = ;> = A;` (`Unexpected ";"`). No source
-  that TypeScript accepts is refused in the generated comparison the change was checked with.- The limit of ADR 0289 now holds in an alias's type parameters as in an arrow function's: where 33 generic function
+  that TypeScript accepts is refused in the generated comparison the change was checked with.
+- A `[` that starts a line inside the list still continues the type that ends the line before, as in a class's list
+  and a generic arrow function's, so a line of type tokens there is erased with the list: `type T<A = {a: 1}` and then
+  `[k] >= 0` under ASI, which was refused as an unclosed `<`. TypeScript continues a type with `[` only on its own
+  line. The rule is the shared type scanner's, and #3519 tracks it for every list.
+- The limit of ADR 0289 now holds in an alias's type parameters as in an arrow function's: where 33 generic function
   types nest at the start of a type argument list in a constraint or a default
   (`type Q<F extends Array<<T0>(x: …) => T0>> = F;`), that is `"<<" nests at most 32 deep at the start of a type
   argument list`, where the alias's own counter erased it and the next statement ran. TypeScript has no such limit;
