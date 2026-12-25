@@ -42,9 +42,11 @@ const keepUntilRefused = (make) => {
 // Object.prototype.toString, join of a typed array, an Error's stack, the
 // test of a result made when twice its size does not fit, import() with a
 // type attribute, String of a symbol and a function's name from a computed
-// key fail. The other cases pass on main too, so they guard the change rather
-// than prove it: the case conversions, normalize, the URI functions, btoa, the
-// RegExp replace, import.meta.resolve, the TypeError and a HEAD response.
+// key fail, and the test that the program goes on fails after them (alone it
+// passes there). The other cases pass on main too, so they guard the change
+// rather than prove it: the case conversions, normalize, the URI functions,
+// btoa, the RegExp replace, import.meta.resolve, the TypeError and a HEAD
+// response.
 // scripts/test-cli-apps.ts catches main on the last three: by the count for
 // import.meta.resolve, by the peak for the other two.
 describe("a string result is reserved before it is made", () => {
