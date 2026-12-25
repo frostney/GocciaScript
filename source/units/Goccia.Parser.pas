@@ -12631,12 +12631,13 @@ var
   MemberDecorators: TGocciaDecoratorList;
   Elements: TGocciaClassElementArray;
   FieldOrder: TGocciaFieldOrderEntryArray;
-  IsAbstract, IsAccessor: Boolean;
+  IsAbstract, IsAccessor, IsDeclare: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
   HasDefiniteAssignment, HasFieldType: Boolean;
   MemberStartLine, MemberStartColumn: Integer;
-  DefiniteLine, DefiniteColumn: Integer;
+  DecoratorLine, DecoratorColumn, DeclareLine, DeclareColumn: Integer;
+  ComputedLine, ComputedColumn, DefiniteLine, DefiniteColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
   SavedStrictModeActive: Boolean;
@@ -12674,6 +12675,22 @@ var
         (FCurrent + 1 < FTokens.Count) and
         HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
         (FTokens[FCurrent + 1].TokenType = gttAt));
+  end;
+  // The name of a `declare` field is never evaluated, as TypeScript emits
+  // nothing for the field: a computed name is accepted only when evaluating
+  // it would do nothing either, a literal or a dotted name
+  // (`[Symbol.iterator]`), which is what TypeScript's checker asks of it (a
+  // literal or `unique symbol` type, TS1166).
+  function IsInertComputedName(const AExpression: TGocciaExpression): Boolean;
+  begin
+    if AExpression is TGocciaLiteralExpression then
+      Exit(True);
+    if AExpression is TGocciaIdentifierExpression then
+      Exit(True);
+    Result := (AExpression is TGocciaMemberExpression) and
+      not TGocciaMemberExpression(AExpression).Computed and
+      not TGocciaMemberExpression(AExpression).Optional and
+      IsInertComputedName(TGocciaMemberExpression(AExpression).ObjectExpr);
   end;
 begin
   SetLength(Elements, 0);
@@ -12786,6 +12803,8 @@ begin
       // A member's range starts at its first decorator.
       EnsureToken(FCurrent, glgInputElementDiv);
       MemberRangeStart := Peek.Span.StartOffset;
+      DecoratorLine := Peek.StartLine;
+      DecoratorColumn := Peek.Column;
       MemberDecorators := ParseDecorators;
       EnsureToken(FCurrent, glgInputElementDiv);
       IsAccessor := False;
@@ -12825,18 +12844,29 @@ begin
 
       // TypeScript's member modifiers, erased. A word is the member's name
       // instead when what follows it can only follow a name, as for `static`
-      // above: `abstract = 1` and `readonly() {}` are members so named.
+      // above: `abstract = 1`, `readonly() {}` and `declare = 1` are members
+      // so named.
       IsAbstract := False;
+      IsDeclare := False;
+      DeclareLine := 0;
+      DeclareColumn := 0;
       while Check(gttIdentifier) and not Peek.ContainsEscape and
         ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or (Peek.Lexeme = KEYWORD_PRIVATE) or
-         (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT)) do
+         (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT) or
+         (Peek.Lexeme = KEYWORD_DECLARE)) do
       begin
         if NextTokenFollowsClassMemberName or
            (FAutomaticSemicolonInsertion and (FCurrent + 1 < FTokens.Count) and
             HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1])) then
           Break;
         if Peek.Lexeme = KEYWORD_ABSTRACT then
-          IsAbstract := True;
+          IsAbstract := True
+        else if (Peek.Lexeme = KEYWORD_DECLARE) and not IsDeclare then
+        begin
+          IsDeclare := True;
+          DeclareLine := Peek.StartLine;
+          DeclareColumn := Peek.Column;
+        end;
         Advance;
       end;
 
@@ -12888,6 +12918,8 @@ begin
       end;
 
       IsPrivate := MatchWithLexicalGoal(gttHash, glgInputElementDiv);
+      ComputedLine := 0;
+      ComputedColumn := 0;
       IsGetter := False;
       IsSetter := False;
       IsComputed := False;
@@ -12975,6 +13007,8 @@ begin
       end
       else if Check(gttLeftBracket) then
       begin
+        ComputedLine := Peek.StartLine;
+        ComputedColumn := Peek.Column;
         Advance;
         ComputedKeyExpression := AssignmentAllowIn;
         Consume(gttRightBracket, 'Expected "]" after computed property name',
@@ -13022,6 +13056,18 @@ begin
         Advance;
       end;
 
+      // TypeScript emits nothing for a `declare` field (TS1031 refuses the
+      // modifier on any other member, TS18019 on a private name): the
+      // member must be a field with a name of its own.
+      if IsDeclare and
+         (IsGetter or IsSetter or IsAccessor or IsAsync or IsGenerator or
+          IsPrivate or CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
+          CheckWithLexicalGoal(gttLess, glgInputElementDiv)) then
+        raise TGocciaSyntaxError.Create(
+          '"declare" can only be used on a field without a private name',
+          DeclareLine, DeclareColumn, FFileName, FSourceLines,
+          SSuggestDeclareFieldOnly);
+
       if IsAsync or IsGenerator then
         EnsureMethodParameterList(True);
       if CheckWithLexicalGoal(gttColon, glgInputElementDiv) and
@@ -13051,11 +13097,38 @@ begin
             'Declarations with definite assignment assertions must also have type annotations',
             DefiniteLine, DefiniteColumn, FFileName, FSourceLines,
             SSuggestDefiniteAssignmentNeedsAnnotation);
-        if IsStatic or IsAbstract then
+        if IsStatic or IsAbstract or IsDeclare then
           raise TGocciaSyntaxError.Create(
             'A definite assignment assertion is not permitted on a static, abstract or "declare" field',
             DefiniteLine, DefiniteColumn, FFileName, FSourceLines,
             SSuggestDefiniteAssignmentInstanceField);
+      end;
+
+      // A `declare` field states a property's type and defines nothing, on
+      // an instance or on the class: TypeScript emits nothing for it. What
+      // the emitted program would lose is refused instead (TS1039, TS1206,
+      // TS1166): an initializer, decorators, and a computed name whose
+      // evaluation could do anything.
+      if IsDeclare then
+      begin
+        if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
+          raise TGocciaSyntaxError.Create(
+            'A "declare" field cannot have an initializer',
+            CursorLine, CursorColumn, FFileName, FSourceLines,
+            SSuggestDeclareFieldNoInitializer);
+        if Length(MemberDecorators) > 0 then
+          raise TGocciaSyntaxError.Create(
+            'Decorators cannot be applied to a "declare" field',
+            DecoratorLine, DecoratorColumn, FFileName, FSourceLines,
+            SSuggestDeclareFieldNoDecorators);
+        if IsComputed and not IsInertComputedName(ComputedKeyExpression) then
+          raise TGocciaSyntaxError.Create(
+            'The computed name of a "declare" field must be a literal or a dotted name',
+            ComputedLine, ComputedColumn, FFileName, FSourceLines,
+            SSuggestDeclareFieldComputedName);
+        ConsumeSemicolonOrASI('Expected ";" after a "declare" field',
+          SSuggestAddSemicolon);
+        Continue;
       end;
 
       // An abstract member without a body or an initializer is a

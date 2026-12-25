@@ -3122,6 +3122,7 @@ console.log("Class member modifiers, declare fields and a field's definite assig
   // that run are in tests/language/types-as-comments/ and tests/language/asi/.
   const ASI = ["--compat-asi"];
   const MEMBER = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
+  const DECLARE_KIND = '"declare" can only be used on a field without a private name';
   const cases: [string, string, string[], string, number, number][] = [
     // A field's `!` (#2768): TypeScript's TS1263, TS1264 and TS1255.
     ["definite assignment on a field with an initializer", "class C { x! = 1; }\n", [],
@@ -3151,6 +3152,31 @@ console.log("Class member modifiers, declare fields and a field's definite assig
       "Unexpected", 1, 21],
     ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
       "Unexpected", 2, 1],
+
+    // `declare` (#2727): what TypeScript's output for it would drop, and the
+    // members TypeScript's checker refuses it on (TS1031, TS1243, TS18019).
+    ["a declare field with an initializer", "class C { declare x = 1; }\n", [],
+      'A "declare" field cannot have an initializer', 1, 21],
+    ["a declare typed field with an initializer", "class C { declare x: number = 1; }\n", [],
+      'A "declare" field cannot have an initializer', 1, 29],
+    ["a decorated declare field", "const dec = (v) => v;\nclass C { @dec declare x: number; }\n", [],
+      'Decorators cannot be applied to a "declare" field', 2, 11],
+    ["a declare field with a called computed name", 'const f = () => "k";\nclass C { declare [f()]: number; }\n', [],
+      'The computed name of a "declare" field must be a literal or a dotted name', 2, 19],
+    ["a declare field with a computed element access name", 'const o = { k: "k" };\nclass C { declare [o["k"]]: number; }\n', [],
+      'The computed name of a "declare" field must be a literal or a dotted name', 2, 19],
+    ["a declare private field", "class C { declare #x: number; }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare method signature", "class C { declare m(): void; }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare method", "class C { declare m() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare generic method", "class C { declare m<T>() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare getter", "class C { declare get g() { return 1; } }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare setter", "class C { declare set s(v) {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare accessor field", "class C { declare accessor a: number; }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare async method", "class C { declare async m() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare generator method", "class C { declare *g() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a static declare method", "class C { static declare m() {} }\n", [], DECLARE_KIND, 1, 18],
+    ["two declare fields with no semicolon between them", "class C { declare x: number y: string }\n", [],
+      "Unexpected", 1, 29],
   ];
   for (const [desc, source, flags, messageIncludes, line, column] of cases)
     assertSyntaxError(source, desc, flags, { messageIncludes, line, column });

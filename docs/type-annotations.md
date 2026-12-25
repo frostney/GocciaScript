@@ -9,7 +9,7 @@
 - **Extension decides `<`** — A leading `<` is read as JSX or as a type parameter list by file extension, modeled on TypeScript with GocciaScript-specific extension rules (JSX is also recognized in `.js` and `.mjs`, and never in `.ts` or `.mts`)
 - **Restricted `!` productions** — Definite assignment and non-null assertions must sit on the same line as their operand, so ASI code keeps its usual meaning
 - **Namespaces run as tsc emits them** — `namespace N { ... }` is not a type: it runs as the code TypeScript compiles it to, with a lexical binding ([Namespaces](#namespaces))
-- **Class members as TypeScript reads them** — A field's `!` is read where TypeScript's parser reads it ([Class Members](#class-members))
+- **Class members as TypeScript reads them** — `declare` fields and a field's `!`, each read where TypeScript's parser reads it ([Class Members](#class-members))
 - **Bounded surface** — Parameter properties and angle-bracket assertions are deliberately unsupported
 
 The annotation surface is part of GocciaScript's language profile; see
@@ -202,6 +202,7 @@ class Box<T> implements Container {
   public value: T;
   private label?: string;
   readonly id: number = 1;
+  declare tag: string;                   // a declare field defines nothing
   constructor(value: T) { this.value = value; }
   get(): T { return this.value; }
 }
@@ -410,6 +411,8 @@ This only applies when ASI is enabled; see [Language](language.md#automatic-semi
 Both `!` forms are restricted productions: the `!` must appear on the same line as the binding or field name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
 
 ## Class Members
+
+A `declare` field (`declare x: number;`, `declare static y?: string`) defines nothing, on an instance or on the class, as TypeScript emits nothing for it; it can narrow an inherited property's type without replacing its value. What TypeScript's output would drop is a `SyntaxError` instead: an initializer (TS1039), a decorator (TS1206), and a computed name other than a literal or a dotted name such as `[Symbol.iterator]`, since the name is never evaluated (TS1166). `declare` on a method, an accessor, an `accessor` field or a private name is a `SyntaxError`, as in TypeScript's checker (TS1031, TS1243, TS18019).
 
 A field's definite assignment assertion (`x!: number`) is erased with its type, and the field is defined as without it. The rules are TypeScript's (`checkGrammarProperty`), as for a variable: the `!` is on the name's line, after no `?`, and needs a type (TS1264); a field with it takes no initializer (TS1263) and is not static, abstract or `declare` (TS1255).
 

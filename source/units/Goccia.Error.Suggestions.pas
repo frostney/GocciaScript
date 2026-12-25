@@ -144,6 +144,10 @@ const
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';
   SSuggestDefiniteAssignmentInstanceField = 'Remove the ''!'' — only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)';
+  SSuggestDeclareFieldOnly = 'Use ''declare'' only on a field (e.g., declare x: number;); remove it from methods, accessors and private names';
+  SSuggestDeclareFieldNoInitializer = 'Remove the initializer, or the ''declare'': a declare field defines nothing, so its value would never be set';
+  SSuggestDeclareFieldNoDecorators = 'Remove the decorators, or the ''declare'': a declare field defines nothing for them to decorate';
+  SSuggestDeclareFieldComputedName = 'Name a declare field with a literal or a dotted name (e.g., declare [Symbol.iterator]: () => Iterator<T>): its name is never evaluated';
 
   // Imports and exports
   SSuggestImportMetaSyntax = 'Use import.meta to access module metadata (e.g., import.meta.url)';
