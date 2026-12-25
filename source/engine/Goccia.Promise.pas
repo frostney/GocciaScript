@@ -60,6 +60,16 @@ procedure MarkRejectionNotified(P: TValue; Canceled: Boolean);
 procedure DiscardRejectionTasks;
 { the jobs queued and not yet run }
 function PendingJobCount: Integer;
+{ the first exception a queued callback threw that was kept (JobErrorsToHost), taken off the list; False for none }
+function TakeJobError(out E: TValue): Boolean;
+function JobErrorHeld: Boolean;
+{ the first promise rejected with no handler, as TakeUnhandledRejection finds it, no longer tracked, nor those before
+  it: a host that runs pending work in steps reports each once }
+function TakeFirstRejection(out Reason: TValue): Boolean;
+{ the tracked rejections forgotten; the events about them still fire }
+procedure ForgetRejections;
+{ P's rejection, made or still to come, is the host's: no longer reported as one without a handler, by event or error }
+procedure HandleRejection(P: TValue);
 threadvar
   JobErrorsToHost: Boolean;
   { while a test file's suites are collected, a recorded job error drops the jobs behind it (the runner's own work
@@ -430,6 +440,41 @@ begin
   end;
 end;
 
+function TakeFirstRejection(out Reason: TValue): Boolean;
+var I, J, N: Integer; E: PValueArray; P: TValue;
+begin
+  Reason := VUndefined;
+  Result := False;
+  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
+  N := ArrayLen(ObjOf(Rejected));
+  I := 0;
+  while (I < N) and not Result do
+  begin
+    P := ObjOf(Rejected)^.Elements^.Data[I];
+    Result := IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0);
+    if Result then Reason := ObjOf(P)^.Aux1;
+    Inc(I);
+  end;
+  if I = 0 then Exit;
+  E := ObjOf(Rejected)^.Elements;
+  for J := I to N - 1 do E^.Data[J - I] := E^.Data[J];
+  ArraySetLength(ObjOf(Rejected), N - I);
+end;
+
+procedure ForgetRejections;
+begin
+  if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+end;
+
+procedure HandleRejection(P: TValue);
+begin
+  if not IsPromise(P) or ((ObjOf(P)^.OFlags and pfHandled) <> 0) then Exit;
+  ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfHandled;
+  if ObjOf(P)^.Pad <> psRejected then Exit;
+  UntrackRejection(P);
+  RejectionHandled(P);
+end;
+
 procedure DiscardRejections;
 begin
   if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
@@ -476,6 +521,24 @@ begin
   if not SameEngine(JobErrorsRootedGen) then Exit;
   Result := JobErrors;
   JobErrors := VUndefined;
+end;
+
+function JobErrorHeld: Boolean;
+begin
+  Result := SameEngine(JobErrorsRootedGen) and IsObject(JobErrors) and (ArrayLen(ObjOf(JobErrors)) > 0);
+end;
+
+function TakeJobError(out E: TValue): Boolean;
+var D: PValueArray; I, N: Integer;
+begin
+  E := VUndefined;
+  Result := JobErrorHeld;
+  if not Result then Exit;
+  N := ArrayLen(ObjOf(JobErrors));
+  D := ObjOf(JobErrors)^.Elements;
+  E := D^.Data[0];
+  for I := 1 to N - 1 do D^.Data[I - 1] := D^.Data[I];
+  ArraySetLength(ObjOf(JobErrors), N - 1);
 end;
 
 procedure DiscardJobs;

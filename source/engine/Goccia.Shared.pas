@@ -79,6 +79,11 @@ function SharedAsyncCancel(Token: Integer): Boolean;
 
 { waits up to TimeoutMs for this thread's async waiters to be notified; returns their tokens }
 function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArray;
+{ whether an async waiter of this thread was notified and not yet polled for }
+function SharedAsyncNotified: Boolean;
+{ while a host that runs pending work in steps waits for every kind of work at once, a notified async waiter of this
+  thread sets its event E too; nil once it waits no longer }
+procedure SharedAsyncAlsoWakes(E: PRTLEvent);
 { drops this thread's async waiters and notifications without settling their promises }
 procedure SharedAsyncDiscard;
 { Atomics.notify: wakes up to Count (negative: all) waiters on (Block, ByteIndex), oldest first, sync and
@@ -309,6 +314,7 @@ type
     Event: PRTLEvent;
     Done: TBoundArray;   { tokens of notified async waiters, guarded by WaitLock }
     DoneCount: Integer;
+    AlsoWakes: PRTLEvent;   { SharedAsyncAlsoWakes' event, guarded by WaitLock }
   end;
 
   TWaiter = record
@@ -337,6 +343,7 @@ begin
     MyMailbox^.Event := RTLEventCreate;
     MyMailbox^.Done := nil;
     MyMailbox^.DoneCount := 0;
+    MyMailbox^.AlsoWakes := nil;
   end;
   Result := MyMailbox;
 end;
@@ -455,6 +462,22 @@ begin
   LeaveCriticalSection(WaitLock);
 end;
 
+function SharedAsyncNotified: Boolean;
+begin
+  if MyMailbox = nil then Exit(False);
+  EnterCriticalSection(WaitLock);
+  Result := MyMailbox^.DoneCount > 0;
+  LeaveCriticalSection(WaitLock);
+end;
+
+procedure SharedAsyncAlsoWakes(E: PRTLEvent);
+begin
+  if MyMailbox = nil then Exit;
+  EnterCriticalSection(WaitLock);
+  MyMailbox^.AlsoWakes := E;
+  LeaveCriticalSection(WaitLock);
+end;
+
 function SharedNotify(Block: PSharedBlock; ByteIndex: Int64; Count: Int64): Int64;
 var P, Nx: PWaiter; M: PMailbox;
 begin
@@ -475,6 +498,7 @@ begin
         M^.Done[M^.DoneCount] := P^.Token;
         Inc(M^.DoneCount);
         RTLEventSetEvent(M^.Event);
+        if M^.AlsoWakes <> nil then RTLEventSetEvent(M^.AlsoWakes);
         Dispose(P);
       end
       else

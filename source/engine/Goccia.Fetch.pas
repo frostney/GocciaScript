@@ -48,6 +48,8 @@ procedure DiscardFetchTasks;
   since and still waiting }
 function FetchTaskMark: Int64;
 procedure DiscardFetchTasksFrom(Mark: Int64);
+{ whether a fetch task queued before Mark still waits }
+function FetchTaskPendingBefore(Mark: Int64): Boolean;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
@@ -60,6 +62,15 @@ procedure DiscardFetches;
   (whose signals are then observed), for the run's interrupt, or until the tick Until_ (0: none). False when script
   failed or the run ended }
 function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
+{ whether FetchPump would settle something without waiting (a request that finished, a signal deadline that passed);
+  otherwise Due is the tick of the next signal deadline, High(QWord) for none }
+function FetchReady(out Due: QWord): Boolean;
+{ while a host that runs pending work in steps waits for every kind of work at once, a request that finishes sets its
+  event E too; nil once it waits no longer }
+procedure FetchAlsoWakes(E: PRTLEvent);
+{ On: the time limit of the call or step that starts a request ends that call alone, and the request goes on after it
+  (a host that runs pending work in steps); off, a request has the time its run has left }
+procedure SetFetchOutlivesCall(On: Boolean);
 { the engine is torn down: its requests in flight are detached, their answers dropped }
 procedure FetchDone;
 { performs ARequest over the network as fetch() does with no transport (the net capability checked on every redirect
@@ -154,6 +165,8 @@ type
   public
     Lock: TRTLCriticalSection;
     Wake: PRTLEvent;
+    { FetchAlsoWakes' event, read and set under Lock }
+    AlsoWakes: PRTLEvent;
     Done: TList;
     { closed when the engine ends; a worker still running then closes its own as it finishes }
     Connections: THTTPConnections;
@@ -161,6 +174,7 @@ type
     Refs: LongInt;
     constructor Create;
     destructor Destroy; override;
+    procedure List(Finished: TObject);
     procedure Release;
   end;
 
@@ -255,6 +269,8 @@ threadvar
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
   Charge: THeapExternalCharge;
+  { SetFetchOutlivesCall }
+  OutlivesCall: Boolean;
   { the URL fetchCheck last allowed, as the script gave it and normalized: fetchStart, called next for the same
     fetch(), takes the normalized one rather than normalizing the URL again (#2466) }
   CheckedURL, CheckedNormalizedURL: string;
@@ -278,6 +294,13 @@ begin
   RTLEventDestroy(Wake);
   DoneCriticalSection(Lock);
   inherited Destroy;
+end;
+
+{ a finished request listed, under Lock }
+procedure TFetchOwner.List(Finished: TObject);
+begin
+  Done.Add(Finished);
+  if AlsoWakes <> nil then RTLEventSetEvent(AlsoWakes);
 end;
 
 procedure TFetchOwner.Release;
@@ -395,7 +418,7 @@ begin
         the engine frees it and its slot (its entry names it until then) }
       if Cancelled then Response := Default(THTTPResponse);
       if O.Detached then FreeOnTerminate := True
-      else O.Done.Add(Self);
+      else O.List(Self);
     finally
       LeaveCriticalSection(O.Lock);
     end;
@@ -585,7 +608,7 @@ begin
       ErrorMessage := AError;
       DeniedScope := AScope;
       Hold;
-      Owner.Done.Add(Self);
+      Owner.List(Self);
       Listed := True;
     end;
   finally
@@ -609,7 +632,7 @@ begin
     if I < 0 then
     begin
       Hold;
-      Owner.Done.Add(Self);
+      Owner.List(Self);
     end;
   finally
     LeaveCriticalSection(Owner.Lock);
@@ -871,6 +894,12 @@ begin
     if Started(Pendings[I]) then Inc(Result);
 end;
 
+{ the milliseconds the run's time limit leaves a request that starts now, 0 for no end }
+function RequestTimeLeft: Int64;
+begin
+  if OutlivesCall then Result := 0 else Result := LimitRemainingMs;
+end;
+
 { the waiting request P handed to the engine's transport ATransport, with an exchange for its answer: the time left
   before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
   fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
@@ -904,7 +933,7 @@ begin
     run's ends the run, whose discard cancels the exchange, and the signal's aborts the request when the pump observes
     it }
   if LimitDeadlinePassed then Exit;
-  Timeout := LimitRemainingMs;
+  Timeout := RequestTimeLeft;
   if P.SignalDeadline <> 0 then
   begin
     Now_ := GetTickCount64;
@@ -940,7 +969,7 @@ begin
     StartExchange(P, T);
     Exit;
   end;
-  Timeout := LimitRemainingMs;
+  Timeout := RequestTimeLeft;
   if Timeout > 0 then Timeout := Timeout + FETCH_DEADLINE_SLACK_MS;
   if P.SignalDeadline <> 0 then
   begin
@@ -1289,6 +1318,11 @@ begin
   ArraySetLength(ObjOf(FetchTasks), Integer(Keep));
 end;
 
+function FetchTaskPendingBefore(Mark: Int64): Boolean;
+begin
+  Result := FetchTaskPending and (FetchTasksGone < Mark);
+end;
+
 { fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
   response (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
   error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends). tasks:
@@ -1494,6 +1528,32 @@ begin
       Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS;
 end;
 
+function FetchReady(out Due: QWord): Boolean;
+var I: Integer;
+begin
+  Due := High(QWord);
+  if Owner = nil then Exit(False);
+  EnterCriticalSection(Owner.Lock);
+  Result := Owner.Done.Count > 0;
+  LeaveCriticalSection(Owner.Lock);
+  for I := 0 to High(Pendings) do
+    if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
+  if Due <= GetTickCount64 then Result := True;
+end;
+
+procedure FetchAlsoWakes(E: PRTLEvent);
+begin
+  if Owner = nil then Exit;
+  EnterCriticalSection(Owner.Lock);
+  Owner.AlsoWakes := E;
+  LeaveCriticalSection(Owner.Lock);
+end;
+
+procedure SetFetchOutlivesCall(On: Boolean);
+begin
+  OutlivesCall := On;
+end;
+
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
 var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Refused: array of THop;
@@ -1677,6 +1737,7 @@ begin
   FetchTasks := VUndefined;
   { the transport goes with its engine: a pooled thread's next engine installs its own }
   Transport := nil;
+  OutlivesCall := False;
   { so does a URL fetchCheck kept for a fetch() that never started }
   CheckedURL := '';
   CheckedNormalizedURL := '';

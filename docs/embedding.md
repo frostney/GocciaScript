@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-- **Quick start** — `TGocciaEngine.Create` (unit `Goccia.Embed`) builds an engine on the calling thread; `Run(FileName, Source)` compiles and runs one entry as a Script or a Module, then its jobs and timers, and returns a `TGocciaRunResult` instead of raising
+- **Quick start** — `TGocciaEngine.Create` (unit `Goccia.Embed`) builds an engine on the calling thread; `Run(FileName, Source)` compiles and runs one entry as a Script or a Module, then its jobs and timers, and returns a `TGocciaRunResult` instead of raising. A host with a loop of its own [runs the engine in steps](running-in-steps.md)
 - **Host surface** — The first run (or `PrepareHost`) installs the CLI hosts' globals and `goccia:` modules; `Bare` leaves only the core language, and settings such as `ExposeTimers`, `ConfigJson`, `Profile` and `Capabilities` choose what else a script sees
 - **Sandboxing** — An immutable [capability set](permissions.md), empty by default, judges module reads, `fetch` and `FFI`; an `AuditSink` receives every decision; `TimeoutMs`, `MaxInstructions`, `MaxMemory` and `MaxFrames` bound a run; `TGocciaSandboxHost` runs scripts over an in-memory filesystem
 - **Globals and modules** — Inject globals from JSON, data files or Pascal natives; resolve imports through a `TGocciaModuleResolver` with aliases and import maps; define virtual modules; receive parse warnings through `OnWarning` and `OnModuleWarning`
@@ -65,7 +65,7 @@ end.
 
 | Group | Members |
 |-------|---------|
-| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle` |
+| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `WakeHandle` |
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, [`SetHostWork`](#asynchronous-host-work) |
 | Results and output | `ResultForm`, `OnConsole`, `OnWarning`, `OnModuleWarning`, `FailOnUnhandledRejection`, `Memory` |
@@ -100,7 +100,7 @@ A `.cjs` entry is a Script whatever `SourceKind` says, and an import or export d
 
 `TGocciaRunResult.IsModule` reports the goal the run settled on. After the entry, `Run` runs the jobs the script queued, then its timers in due order on the virtual timer clock, each followed by its jobs (`Goccia.HostAPI` `RunEventLoop`; [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md)), and waits for its `fetch` requests. Timers that keep starting timers end the run with an error at [the timer limit](errors.md#the-timer-limit), which each run has anew. An entry Module that is still waiting once nothing is left to settle it fails with `TypeError: await: Promise did not settle`.
 
-An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests` or `RunBenchmarks` called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on an engine of its own on another thread ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
+An engine runs one entry at a time. `Run`, `RunArtifact`, `RunTests`, `RunBenchmarks` or one of [the steps' entries](running-in-steps.md) called while the engine runs an entry, for example from a [native function](#injecting-a-native-function), a [native module](#native-modules) factory or a [module provider](#provided-modules), runs nothing and changes nothing: it fails with the message `Run cannot be called while the engine runs an entry`, naming the method called, in `ErrorMessage` or `Err`. The outer entry goes on. To run other code from a callback, run it on an engine of its own on another thread ([Threading](#threading)), as a nested sandbox run (`runScript`) does.
 
 ### Long-Lived Engine
 
@@ -435,7 +435,7 @@ end;
 ### Calling a script function
 
 <!-- search: call or invoke a JavaScript function from Pascal, event handler, hook -->
-To call a function a script defined, such as an event handler, run a second entry on the same engine. A Script's top-level declarations are still there ([Long-Lived Engine](#long-lived-engine)), an injected global carries the arguments, and `ResultText` has the answer. The call has the run's limits, jobs and error fields, as any run:
+To call a function whose value the host has, such as an event handler a script passed to a native, use [`Engine.Call`](running-in-steps.md), which takes and returns values and has the run's limits. To call one by name with data as text, run a second entry on the same engine. A Script's top-level declarations are still there ([Long-Lived Engine](#long-lived-engine)), an injected global carries the arguments, and `ResultText` has the answer. The call has the run's limits, jobs and error fields, as any run:
 
 ```pascal
 Engine.ResultForm := grfJSON;
@@ -446,7 +446,7 @@ if R.Ok and Engine.InjectInlineGlobal('order', '{"price": 4, "count": 3}', Err) 
 
 Injecting `order` again replaces its value for the next call. A Module's functions stay in the module: the script exposes one with `globalThis.onOrder = onOrder`.
 
-A native that receives a function calls it with `CallValue(F, This, Args, Argc, Res)` (`Goccia.VM`). It returns `False` with the exception pending when the function throws, and the native returns `False` to pass that on. `Args` points to the arguments only, without the `this` a native's own `Args[0]` holds. Root what the native keeps across the call. Use it only while a run is under way: after `Run` has returned, no timeout, instruction limit or abort handle stops the function (in test and benchmark mode, the limits hold until `RunTests` or `RunBenchmarks` has returned).
+A native that receives a function calls it with `CallValue(F, This, Args, Argc, Res)` (`Goccia.VM`). It returns `False` with the exception pending when the function throws, and the native returns `False` to pass that on. `Args` points to the arguments only, without the `this` a native's own `Args[0]` holds. Root what the native keeps across the call. Use it only while an entry is under way: after `Run` has returned, no timeout, instruction limit or abort handle stops the function (in test and benchmark mode, the limits hold until `RunTests` or `RunBenchmarks` has returned), and `Engine.Call` is the way to call it.
 
 ### Holding a built-in before a script runs
 
@@ -647,7 +647,7 @@ end;
 
 `Engine.PreloadModule(Specifier)` loads a module and everything it imports without running any of it, and answers with a promise. A host uses it to fetch a graph before its turn to run, such as a page's deferred module script, whose modules must not run before the page is parsed. `import.defer()` is no substitute there: it runs the modules with a top-level `await` at once. Call it on the engine's thread during a run, such as from a [native function](#injecting-a-native-function), and root the promise if you keep it past the next allocation. Its specifier is resolved as an entry's would be, so give a specifier with a provider or an absolute path.
 
-Only an `import()` and a preload can wait. A static import in the entry fails the run with a `RuntimeError` whose message names the module, so let the entry import such a module with `import()`; that module's own static imports then wait with it. A load that starts inside a host callback cannot wait either and throws a `TypeError`. `Engine.ImportsWaiting` says whether an import waits. An entry that awaits an import nothing resumes fails as one that awaits any promise that never settles. A failed run drops every waiting import of the engine. After a run that succeeded, an import nothing awaited still waits. `ResumeImports` between two runs queues it, and it goes on in the next run, as a part of it: under that run's limits, and with a rejection nothing handles counted as that run's. [ADR 0321](adr/0321-an-import-waits-for-a-module-its-provider-supplies-later.md) has the reasons.
+Only an `import()` and a preload can wait. A static import in the entry fails the run with a `RuntimeError` whose message names the module, so let the entry import such a module with `import()`; that module's own static imports then wait with it. A load that starts inside a host callback cannot wait either and throws a `TypeError`. `Engine.ImportsWaiting` says whether an import waits. An entry that awaits an import nothing resumes fails as one that awaits any promise that never settles. A failed run drops every waiting import of the engine. After a run that succeeded, an import nothing awaited still waits. `ResumeImports` between two runs queues it, and it goes on in the next run or [step](running-in-steps.md), as a part of it: under that run's limits, and with a rejection nothing handles counted as that run's. [ADR 0321](adr/0321-an-import-waits-for-a-module-its-provider-supplies-later.md) has the reasons.
 
 ### Virtual Modules
 
@@ -808,7 +808,7 @@ An abort is the host stopping the run, not the module failing, so it leaves no e
 ### Aborting a Run from Another Thread
 
 <!-- search: cancel, stop, kill or interrupt a running script -->
-On the engine's thread, call `Engine.CaptureAbortHandle` before `Run` or `RunArtifact`. Hold the returned
+On the engine's thread, call `Engine.CaptureAbortHandle` before `Run`, `RunArtifact` or [a step](running-in-steps.md). Hold the returned
 `IGocciaAbortHandle` in the thread that may call `Request`. A request made before the run prevents it from starting.
 A request during execution ends it past guest handlers with `Aborted = gaHostAbort`, even when a native function
 that made the request returns an error. The engine interrupts its fetch and Atomics waits and a stalled provider
@@ -886,12 +886,12 @@ On a host without sockets, the applications install one transport of their own, 
 
 ## FPU Exception Mask
 
-`TGocciaEngine.Create` masks every FPU exception on the calling thread (`Goccia.Engine` `EngineInit`), so arithmetic yields `NaN`, `Infinity` and `-0` as IEEE 754 requires instead of raising. The mask is per thread and is not restored when the engine is freed; a host that relies on FPU exceptions on that thread sets its own mask again.
+`TGocciaEngine.Create` masks every FPU exception on the calling thread (`Goccia.Engine` `EngineInit`), so arithmetic yields `NaN`, `Infinity` and `-0` as IEEE 754 requires instead of raising. The mask is per thread and is not restored when the engine is freed; a host that relies on FPU exceptions on that thread sets its own mask again. Each entry (`Run`, `Start`, `Call`, `RunPending`, the test and benchmark suites) then computes with the engine's exception mask, rounding, precision and subnormal handling, and puts the host's back when it returns.
 
 ## Event Loop
 
 <!-- search: promises, microtasks, timers, pending jobs -->
-Promise jobs, timers, `Atomics.waitAsync` waits and `fetch` completions are run by `Run` itself; a host drains nothing. The [architecture guide](architecture.md#synchronous-microtask-queue) lists the loop's order, including the virtual timer clock. A host with native work of its own settles it through [`SetHostWork`](#asynchronous-host-work).
+Promise jobs, timers, `Atomics.waitAsync` waits and `fetch` completions are run by `Run` itself; a host drains nothing. A host that cannot give its thread away until all of that is done [runs the engine in steps](running-in-steps.md). The [architecture guide](architecture.md#synchronous-microtask-queue) lists the loop's order, including the virtual timer clock. A host with native work of its own settles it through [`SetHostWork`](#asynchronous-host-work).
 
 ## Garbage Collector
 

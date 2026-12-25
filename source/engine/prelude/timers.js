@@ -1,6 +1,7 @@
 // setTimeout, setInterval, clearTimeout and clearInterval over GocciaScript's deterministic virtual timer queue,
-// and the goccia:timers control surface (docs/adr/0113-deterministic-virtual-timer-queue.md). No timer waits on
-// wall time: a timer has a due time on a virtual clock, and fires only when something moves that clock.
+// and the goccia:timers control surface (docs/adr/0113-deterministic-virtual-timer-queue.md). In a run no timer waits
+// on wall time: a timer has a due time on a virtual clock, and fires only when something moves that clock. While the
+// host runs the engine's pending work in steps, the same clock follows the monotonic one (paced, below).
 //
 // Real timers: the clock jumps to the next due timer whenever the engine runs out of work (Goccia.HostAPI's event loop
 // calls shared.timers.fireNext once the microtasks drain), and the test runner drains a test's timers when its body
@@ -117,6 +118,14 @@
   let installedAt = 0;       // fake timers: the clock when installed (performance.now counts from it)
   let installOrigin = 0;     // fake timers: the instant they were installed at, which clearAllTimers rewinds to
   let frozenDate = null;     // setSystemTime without fake timers: the frozen epoch ms
+  // the host runs pending work in steps (ADR 0359): the real timers' clock is the monotonic clock plus origin, which goes
+  // on from where the clock stood, and is read into it before a timer is added and before one is looked for
+  let paced = false, origin = 0;
+  function pace() {
+    const at = n.monotonicNow() + origin;
+    if (!fake) { if (at > now) now = at; }
+    else if (at > realNow) realNow = at;
+  }
   let ticking = 0;           // > 0 while an advance runs (a zero delay is then due at now + 1)
   // real timers: the timer nesting level of the task running now (HTML "timer initialization steps"), 0 outside a
   // timer's callback. It ends when the callback returns: HTML's microtask checkpoint runs each microtask as the
@@ -147,6 +156,7 @@
   // it is not clamped, and its task is not a timer task, so a timer started from it starts at nesting level 0
   function add(handler, ms, args, repeat, host = false) {
     if (typeof handler !== 'function') throw new TypeError('The "callback" argument must be of type function');
+    if (paced) pace();
     const id = nextId++;
     let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);
     const at = host && fake ? realNow : now;
@@ -208,8 +218,14 @@
       removeFirst(t.interval < 0 ? oneShots : intervals);
       t.armed = false;
     }
-    // an interval is started again from its own task, one level deeper
-    if (t.interval >= 0) { t.callAt += clamped(t.interval, t.nesting); t.nesting++; }
+    // an interval is started again from its own task, one level deeper. A paced one that fell a whole period behind (the
+    // host stalled) is due a period from now: the turns it missed do not run in a burst
+    if (t.interval >= 0) {
+      const period = clamped(t.interval, t.nesting);
+      t.callAt += period;
+      if (paced && t.callAt < now) t.callAt = now + period;
+      t.nesting++;
+    }
     else MapPrototypeDelete(queue, t.id);
     syncClocks();
     // in the async context it was scheduled in
@@ -269,6 +285,46 @@
     try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
     return true;
   }
+  // ---------------- real timers in steps (Goccia.HostAPI's RunTurn) ----------------
+  // the clock follows the monotonic one from here on, or stands still again for a run, whose timers move it
+  function setPaced(on) {
+    if (paced) pace();
+    else if (on) origin = (fake ? realNow : now) - n.monotonicNow();
+    paced = on;
+  }
+  // one turn fires what was due and waiting when it started, each timer in a call of its own; what its callbacks start
+  // waits for the next turn, so a turn ends whatever they do, and needs no budget
+  let turnAt = 0, turnOrder = 0, turnTasks = 0;
+  function fireDue(starts) {
+    if (starts) {
+      // (a step that a limit stopped in a callback left these)
+      active.length = 0;
+      taskNesting = 0;
+      settle();
+      if (paced) pace();
+      turnAt = fake ? realNow : now;
+      turnOrder = nextOrder;
+      turnTasks = hostTasks.length;
+    }
+    if (turnTasks > 0 && hostTasks.length > 0) { turnTasks--; ArrayPrototypeShift(hostTasks)(); return true; }
+    if (MapPrototypeGetSize(queue) === 0) return false;
+    const t = earliest(turnAt, true, fake);
+    if (t === undefined || t.order >= turnOrder) return false;
+    run(t);
+    return true;
+  }
+  // the milliseconds until fireDue has something to run: 0 when it has now, -1 when no timer waits
+  function untilDue() {
+    if (hostTasks.length > 0) return 0;
+    if (MapPrototypeGetSize(queue) === 0) return -1;
+    if (paced) pace();
+    const t = earliest(Infinity, true, fake);
+    if (t === undefined) return -1;
+    const left = t.callAt - (fake ? realNow : now);
+    return left > 0 ? left : 0;
+  }
+  // a deterministic engine's wait: its clock is moved, no time passes
+  function pass(ms) { if (fake) realNow += ms; else now += ms; }
   // the test runner, after a test body: its fetch tasks (a data: URL's response, ADR 0284) and timers, the fetch tasks
   // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers
   // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,
@@ -504,7 +560,7 @@
     MapPrototypeForEach(queue, (t) => { t.armed = true; });
     for (let i = 0; i < active.length; i++) active[i].armed = false;
   }
-  shared.timers = { fireNext, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })
