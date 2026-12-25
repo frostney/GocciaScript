@@ -20,6 +20,7 @@ uses
   Goccia.Modules.Phases,
   Goccia.NestingLimit,
   Goccia.OriginMap,
+  Goccia.Parser.TypeGrammar,
   Goccia.Parser.TypeRanges,
   Goccia.Profiler.Compile,
   Goccia.SourceSpan,
@@ -454,6 +455,13 @@ type
     // ADR 0134 static detection: what the function being parsed contains
     // so far (TGocciaDirectEvalUsage).
     FDirectEvalUsage: TGocciaDirectEvalUsage;
+    // The parameter and binding element defaults the last
+    // ValidateTypeSyntaxTokens read, for the type grammar that checks the same
+    // run after it (CheckTypeGrammar).
+    FTypeDefaults: TGocciaTypeExpressionSpans;
+    FTypeDefaultCount: Integer;
+    // What the type grammar reuses from one run to the next.
+    FTypeGrammarScratch: TGocciaTypeGrammarScratch;
 
     // Open one level of nesting, or raise the SyntaxError for nesting past
     // MAX_NESTING_DEPTH. Every recursive production enters one before it
@@ -831,6 +839,15 @@ type
       AEndIndex: Integer): Boolean;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
       const AInExpression: Boolean = False);
+    procedure RecordTypeDefault(const AStartIndex, AEndIndex: Integer);
+    procedure RaiseCallAfterFieldType;
+    procedure CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext);
+    procedure RaiseTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext);
+    procedure RaiseEarlierTypeGrammarFault(const AStartIndex,
+      AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext;
+      const ALine, AColumn: Integer);
     function IsPredicateTargetToken(const AToken: TGocciaToken): Boolean;
     function IsTypeEntityOrMemberName(const ATokenIndex,
       ATypeStartIndex: Integer): Boolean;
@@ -867,6 +884,10 @@ type
       const AOpenParenIndex: Integer = -1): Boolean;
     function DotContinuesAcrossLineBreak(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+    function ClosesLeadingTypeParameters(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
+    function TakesConstraintAcrossLineBreak(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
     function TypeContinuesAcrossLineBreak(const ATokenIndex,
       ATypeStartIndex: Integer; const AClosesImportType: Boolean;
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
@@ -2944,7 +2965,7 @@ end;
 function TGocciaParser.HasLineTerminatorBetween(const ABefore,
   AAfter: TGocciaToken): Boolean;
 begin
-  Result := ABefore.EndLine < AAfter.StartLine;
+  Result := LineTerminatorBetween(ABefore, AAfter);
 end;
 
 // ES2026 §12.10.1 [no LineTerminator here] between the previous token and Peek
@@ -12545,6 +12566,7 @@ begin
       TypeArgumentsText := CollectGenericParameters(True);
       ValidateTypeSyntaxTokens(TypeReferenceStart, FCurrent);
       CheckImplementsTypeArguments(TypeArgumentsStart, FCurrent);
+      CheckTypeGrammar(TypeReferenceStart, FCurrent, tgcHeritage);
       Buffer.AppendChar(' ');
       Buffer.Append(TypeArgumentsText);
     end;
@@ -13021,6 +13043,12 @@ begin
         Advance;
         FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
           FieldTypeRanges);
+        // Under ASI the type ends at a line break, and a '(' on the next line
+        // would open a bodiless method signature of the same name that erases
+        // its parameters' defaults: `p: Foo` / `(n = 5);`. A field's type
+        // takes no call, as TypeScript reports (ADR 0344).
+        if Check(gttLeftParen) then
+          RaiseCallAfterFieldType;
       end;
 
       // An abstract member without a body or an initializer is a
@@ -14634,6 +14662,65 @@ begin
     not NextLineStartsStatementAfterDot(ALexicalGoal);
 end;
 
+// Whether FTokens[ATokenIndex] is a name whose constraint's `extends` may
+// start the next line: the name after `infer`, as TypeScript's
+// tryParseConstraintOfInferType reads it, or a type parameter's, after the
+// '<' or ',' of its list or a modifier (`in`, `out`, `const`), as
+// parseTypeParameter reads it. Neither tests for a line break.
+function TGocciaParser.TakesConstraintAcrossLineBreak(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+var
+  Before: TGocciaToken;
+begin
+  if ATokenIndex < 1 then
+    Exit(False);
+  Before := FTokens[ATokenIndex - 1];
+  Result := (Before.TokenType in [gttLess, gttLeftShift, gttComma, gttIn,
+      gttConst]) or
+    ((Before.TokenType = gttIdentifier) and
+     ((Before.Lexeme = KEYWORD_INFER) or (Before.Lexeme = KEYWORD_OUT)));
+end;
+
+// Whether FTokens[ATokenIndex] is the '>' that closes a generic function or
+// constructor type's type parameters, `<T>` where a type starts: its
+// parameter list follows on the next line too, as TypeScript's
+// parseFunctionOrConstructorType requires the '(' whatever comes between.
+// Scans back only when a line break follows such a '>' before a '('.
+function TGocciaParser.ClosesLeadingTypeParameters(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+var
+  Angles, Groups, I: Integer;
+begin
+  Result := False;
+  if FTokens[ATokenIndex].TokenType <> gttGreater then
+    Exit;
+  Angles := 0;
+  Groups := 0;
+  for I := ATokenIndex downto ATypeStartIndex do
+    case FTokens[I].TokenType of
+      gttRightParen, gttRightBracket, gttRightBrace:
+        Inc(Groups);
+      gttLeftParen, gttLeftBracket, gttLeftBrace:
+        if Groups = 0 then
+          Exit
+        else
+          Dec(Groups);
+      gttGreater:
+        if Groups = 0 then
+          Inc(Angles);
+      gttLess:
+        if Groups = 0 then
+        begin
+          Dec(Angles);
+          if Angles = 0 then
+            Exit((I = ATypeStartIndex) or
+              (FTokens[I - 1].TokenType in [gttBitwiseOr, gttBitwiseAnd,
+                gttArrow, gttColon, gttQuestion, gttNew, gttExtends,
+                gttLess, gttComma, gttAs]));
+        end;
+    end;
+end;
+
 // Whether a type continues across a line break between FTokens[ATokenIndex] and
 // Peek under ASI. Both CollectTypeAnnotationTokens and SkipUntilSemicolon ask
 // this single rule:
@@ -14643,8 +14730,12 @@ end;
 // - FTokens[ATokenIndex] still expects Peek as its operand
 //   (TypeTokenExpectsOperand), except a trailing '.' whose next line starts a
 //   statement of its own (`typeof shapes.` / `let unit = 2`);
-// - Peek is an infix type operator (`|`, `&`, `=>`, `extends`, `?`, `:`), or
+// - Peek is an infix type operator (`|`, `&`, `=>`, `?`, `:`), or
 //   `is` continuing an `asserts` predicate target across the line break;
+//   `extends` continues only the name of an `infer` or a type parameter
+//   (TakesConstraintAcrossLineBreak): TypeScript starts no conditional type
+//   at an `extends` after a line break, so under ASI `p: number` and then
+//   `extends = 1` are two class members;
 // - Peek is a leading '.' that qualifies FTokens[ATokenIndex]: a name or
 //   keyword (other than `true`, `false`, `null`, `void` and `this` when
 //   standing as whole types rather than entity or member names), or the ')' of
@@ -14661,7 +14752,15 @@ begin
   if PreviousToken.TokenType = gttDot then
     Exit(DotContinuesAcrossLineBreak(ALexicalGoal));
   Result := TypeTokenExpectsOperand(ATokenIndex, ATypeStartIndex, Peek) or
-    TypeOperatorContinuesType(Peek) or
+    // The sign of a negative literal type takes its number on the next line,
+    // as nextTokenIsNumericOrBigIntLiteral reads it with no line break test.
+    ((PreviousToken.TokenType = gttMinus) and
+     (Peek.TokenType in [gttNumber, gttBigInt])) or
+    ((Peek.TokenType = gttLeftParen) and
+     ClosesLeadingTypeParameters(ATokenIndex, ATypeStartIndex)) or
+    (TypeOperatorContinuesType(Peek) and
+     ((Peek.TokenType <> gttExtends) or
+      TakesConstraintAcrossLineBreak(ATokenIndex, ATypeStartIndex))) or
     ((Peek.TokenType = gttIdentifier) and (Peek.Lexeme = KEYWORD_IS) and
      IsAssertsTarget(ATokenIndex, ATypeStartIndex)) or
     ((Peek.TokenType = gttDot) and
@@ -17384,7 +17483,7 @@ var
   ClosedTypeArguments: Boolean;
   InTypeParameters, PreviousEndsType, OpenAnglesAsArguments: Boolean;
   LeftShiftOpensLists: Boolean;
-  Steps: Integer;
+  Steps, ExpressionStart: Integer;
 
   // Two names side by side in an object type are two members when a line
   // break separates them, as in TypeScript, and an accessor when the first is
@@ -17431,6 +17530,7 @@ begin
   PreviousMeaningful := nil;
   BracketStack.Initialize;
   ClosedTypeArguments := False;
+  FTypeDefaultCount := 0;
 
   I := AStartIndex;
   // a pass over tokens the parse already took: it looks at the run's limits
@@ -17447,9 +17547,13 @@ begin
     // expressions, so validate them with SkipTypeExpression and skip type
     // checks across their tokens. UpdateTypeObjectMemberBoundary runs inside
     // TryStepTypeTokenRangeExpression so the member-boundary rule lives once.
+    ExpressionStart := I;
     if TryStepTypeTokenRangeExpression(BracketStack, I, AStartIndex,
          AEndIndex - 1, tecmValidate, True, StepOutcome) then
     begin
+      // The type grammar steps over a default as this did (ADR 0344).
+      if Token.TokenType = gttAssign then
+        RecordTypeDefault(ExpressionStart, I);
       ClosedTypeArguments := False;
       if Token.TokenType = gttLeftBracket then
         PreviousMeaningful := FTokens[I - 1]
@@ -17603,20 +17707,123 @@ var
   StartIndex: Integer;
 begin
   StartIndex := FCurrent;
-  Result := CollectTypeAnnotationTokens(ATerminators, AContextualTerminator,
-    ASecondaryContextualTerminator, AAllowInitialObjectType, False, '',
-    ARequireType);
-
-  { Whether anything was consumed, not whether the collected text is empty:
-    a token the lexer did not make can still render as ''. }
   if not ARequireType then
+    Exit(CollectTypeAnnotationTokens(ATerminators, AContextualTerminator,
+      ASecondaryContextualTerminator, AAllowInitialObjectType, False, '',
+      False));
+
+  // No default of an earlier type stands for this one when the collector
+  // refuses it before ValidateTypeSyntaxTokens records any.
+  FTypeDefaultCount := 0;
+  try
+    Result := CollectTypeAnnotationTokens(ATerminators, AContextualTerminator,
+      ASecondaryContextualTerminator, AAllowInitialObjectType, False, '',
+      True);
+
+    { Whether anything was consumed, not whether the collected text is empty:
+      a token the lexer did not make can still render as ''. }
+    if FCurrent = StartIndex then
+      raise TGocciaSyntaxError.Create('Expected a type annotation',
+        CursorLine, CursorColumn, FFileName, FSourceLines,
+        SSuggestTypeExpected);
+
+    ValidateTypeSyntaxTokens(StartIndex, FCurrent);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcAnnotation,
+        E.Line, E.Column);
+      raise;
+    end;
+  end;
+  CheckTypeGrammar(StartIndex, FCurrent, tgcAnnotation);
+end;
+
+{ Holds a committed type to the type grammar (ADR 0344), once
+  ValidateTypeSyntaxTokens has refused what it names at the token level:
+  what is not part of the type is a SyntaxError where it stands, not code
+  erased with the type. }
+// The collector or ValidateTypeSyntaxTokens refused a committed type with an
+// error at ALine and AColumn. When the tokens up to where it stopped stop
+// being a type at an earlier token, that token is the error's place: in a
+// class field `x: Foo` with a static block on the next line and no semicolon,
+// the `static`, not the class body's closing brace the collector reached.
+procedure TGocciaParser.RaiseEarlierTypeGrammarFault(const AStartIndex,
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext;
+  const ALine, AColumn: Integer);
+var
+  Error: TGocciaTypeGrammarError;
+  Token: TGocciaToken;
+begin
+  if ReadTypeGrammar(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, FTypeDefaultCount, FTypeGrammarScratch, Error) or
+     (Error.TokenIndex >= AEndIndex) then
     Exit;
+  Token := FTokens[Error.TokenIndex];
+  // A default the check refused inside was never recorded, so the grammar
+  // stops at its '='; the check's error stands where the expression fails.
+  if Token.TokenType = gttAssign then
+    Exit;
+  if (Token.StartLine > ALine) or
+     ((Token.StartLine = ALine) and (Token.Column >= AColumn)) then
+    Exit;
+  raise TGocciaSyntaxError.Create(Error.Message, Token.StartLine,
+    Token.Column, FFileName, FSourceLines, Error.Suggestion);
+end;
 
-  if FCurrent = StartIndex then
-    raise TGocciaSyntaxError.Create('Expected a type annotation',
-      CursorLine, CursorColumn, FFileName, FSourceLines, SSuggestTypeExpected);
+// The '(' after a class field's type: see where ParseClassBody calls it.
+procedure TGocciaParser.RaiseCallAfterFieldType;
+var
+  LastTypeToken: TGocciaToken;
+begin
+  LastTypeToken := FTokens[FCurrent - 1];
+  if IsTypeOperandToken(LastTypeToken) or
+     IsIdentifierNameToken(LastTypeToken.TokenType) then
+    raise TGocciaSyntaxError.Create(
+      Format('Unexpected "(" after the type "%s"', [LastTypeToken.Lexeme]),
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      SSuggestCallAfterType);
+  raise TGocciaSyntaxError.Create('Unexpected "(" after a type',
+    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    SSuggestCallAfterType);
+end;
 
-  ValidateTypeSyntaxTokens(StartIndex, FCurrent);
+procedure TGocciaParser.RecordTypeDefault(const AStartIndex,
+  AEndIndex: Integer);
+begin
+  if FTypeDefaultCount >= Length(FTypeDefaults) then
+    SetLength(FTypeDefaults, FTypeDefaultCount * 2 + 8);
+  FTypeDefaults[FTypeDefaultCount].StartIndex := AStartIndex;
+  FTypeDefaults[FTypeDefaultCount].EndIndex := AEndIndex;
+  Inc(FTypeDefaultCount);
+end;
+
+// Every committed type passes here, so the run that reads as one takes no
+// managed local: the error and its strings are RaiseTypeGrammarFault's.
+procedure TGocciaParser.CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
+  const AContext: TGocciaTypeGrammarContext);
+begin
+  if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, FTypeDefaultCount, FTypeGrammarScratch) then
+    RaiseTypeGrammarFault(AStartIndex, AEndIndex, AContext);
+end;
+
+procedure TGocciaParser.RaiseTypeGrammarFault(const AStartIndex,
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
+var
+  Error: TGocciaTypeGrammarError;
+  Index: Integer;
+  Token: TGocciaToken;
+begin
+  if ReadTypeGrammar(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, FTypeDefaultCount, FTypeGrammarScratch, Error) then
+    Exit;
+  Index := Error.TokenIndex;
+  if Index >= FTokens.Count then
+    Index := FTokens.Count - 1;
+  Token := FTokens[Index];
+  raise TGocciaSyntaxError.Create(Error.Message, Token.StartLine,
+    Token.Column, FFileName, FSourceLines, Error.Suggestion);
 end;
 
 // Whether the tokens between `(` and `)` at AStartIndex..AEndIndex form a
@@ -18528,7 +18735,11 @@ begin
   else
     LoopSeparator := '';
   StartIndex := FCurrent;
-  Result := CollectTypeAnnotationTokens([
+  // No default of an earlier type stands for this one when the collector
+  // refuses it before ValidateTypeSyntaxTokens records any.
+  FTypeDefaultCount := 0;
+  try
+    Result := CollectTypeAnnotationTokens([
     gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
     gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
@@ -18541,9 +18752,18 @@ begin
     gttBitwiseXorAssign, gttNullishCoalescingAssign,
     gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
     KEYWORD_IS, KEYWORD_SATISFIES, False, True, LoopSeparator, True);
-  // An assertion is a committed parse, so its type is held to type syntax as
-  // an annotation's is.
-  ValidateTypeSyntaxTokens(StartIndex, FCurrent, True);
+    // An assertion is a committed parse, so its type is held to type syntax
+    // as an annotation's is.
+    ValidateTypeSyntaxTokens(StartIndex, FCurrent, True);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      RaiseEarlierTypeGrammarFault(StartIndex, FCurrent, tgcType, E.Line,
+        E.Column);
+      raise;
+    end;
+  end;
+  CheckTypeGrammar(StartIndex, FCurrent, tgcType);
 end;
 
 { No validation here when ARaiseOnBracketError is False:
