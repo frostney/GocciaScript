@@ -56,7 +56,8 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
 /**
  * A file that fails outside a test names its reason in the text summary as the JSON report's failedTests names it,
  * whether or not any test ran (#3545): a describe that throws or times out, a rejected top-level await, a file that
- * does not parse, an import that fails, alone, together and beside a passing file. A file with no test fails nothing.
+ * does not parse, an import that fails, alone, together and beside a passing file. A file with no test and no failure
+ * adds nothing.
  */
 function verifyFailureReasons(binary: string, tmp: string): void {
   const files: Record<string, string> = {
@@ -111,7 +112,9 @@ function verifyFailureReasons(binary: string, tmp: string): void {
  * Every --max-memory from the one the set-up does not fit under to the one the file runs under (#3557): a refused file
  * names the limit's RangeError, never an empty reason or "the test suites did not finish", and a file the report
  * counts ran whole. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the file
- * reports under and a fine pass sweeps below it.
+ * reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 12 KB on Linux
+ * x86-64). A refusal in the suites is told from one in the file's top level by its error, which carries the text and
+ * no type (RunTestsEntered); a sweep that meets none has missed the suites and fails.
  */
 function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
   const refusal = "RangeError: Allocation failed: GC heap size exceeds the configured memory limit";
@@ -121,7 +124,7 @@ function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
       counts: "0/0/0/1", failedTests: ['Describe "broken": Error: in the describe'] },
   ];
   type Report = { ok: boolean; totalTests: number; passed: number; failed: number; suiteErrors: number;
-    files: { errorMessage: string; failedTests: string[] }[] };
+    files: { errorMessage: string; failedTests: string[]; error: { type: string } | null }[] };
   const run = (name: string, limit: number) => {
     const proc = spawnSync([resolve(binary), "-P", "--no-progress", `--max-memory=${limit}`, "--output=compact-json", name],
       { stdout: "pipe", stderr: "pipe", cwd: tmp });
@@ -137,16 +140,20 @@ function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
     for (let limit = 600_000; limit <= 8_000_000 && reports === 0; limit += 10_000)
       if (ranWhole(run(file.name, limit))) reports = limit;
     if (reports === 0) throw new Error(`No --max-memory up to 8000000 runs ${file.name}`);
-    for (let limit = reports - 40_000; limit <= reports + 2_500; limit += 500) {
+    let refusedInSuites = 0;
+    for (let limit = reports - 20_000; limit <= reports + 2_500; limit += 250) {
       const r = run(file.name, limit);
       const entry = r.report.files[0];
       const refused = r.report.ok === false && entry.errorMessage === refusal &&
         JSON.stringify(entry.failedTests) === JSON.stringify([`${file.name}: ${refusal}`]);
+      if (refused && entry.error?.type === "") refusedInSuites++;
       const expectedExit = file.counts === "1/1/0/0" && ranWhole(r) ? 0 : 1;
       if (!(ranWhole(r) || refused) || r.exitCode !== expectedExit)
         throw new Error(`--max-memory=${limit} ${file.name}: exit ${r.exitCode}, ${JSON.stringify(r.report.files[0])} ` +
           `(counts ${r.counts}; want the whole file's report or the limit's ${refusal})`);
     }
+    if (refusedInSuites === 0)
+      throw new Error(`No --max-memory from ${reports - 20_000} to ${reports + 2_500} refused ${file.name} in its suites`);
   }
 }
 

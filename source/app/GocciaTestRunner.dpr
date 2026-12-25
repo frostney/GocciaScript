@@ -897,8 +897,9 @@ begin
       begin
         Res.ErrorMessage := 'the test report could not be read';
         Res.SuiteErrors := 1;
-        SetLength(Res.FailedTests, Length(Res.FailedTests) + 1);
-        Res.FailedTests[High(Res.FailedTests)] := ShownName + ': ' + Res.ErrorMessage;
+        { the entries read before the report broke off are dropped: the file's one failure is the report's }
+        SetLength(Res.FailedTests, 1);
+        Res.FailedTests[0] := ShownName + ': ' + Res.ErrorMessage;
       end
       else
       begin
