@@ -10466,14 +10466,13 @@ console.log("Nesting limit...");
   // left, still as a SyntaxError the script can catch.
   //
   // The recursion has to end because the native stack ran out, not at the
-  // default --max-stack of 2,200 calls: a re-entry here costs about 4 KiB in a
-  // production x86-64 build, so on a stack above about 9.5 MiB the call cap
-  // comes first and leaves megabytes of stack below it, and the expression
-  // then simply runs. A --max-stack far above what any test stack holds makes
-  // the native stack the limit on every platform and stack size; the VM's
-  // NATIVE_STACK_RESERVE check still ends the recursion before the stack
-  // overflows.
-  const LOW_STACK_ARGS = ["--max-stack=100000"];
+  // default --max-stack of 2,200 calls: the call cap would come first and
+  // leave megabytes of stack below it, and the expression then simply runs.
+  // 200,000 is the most calls the engine holds. The thread a file runs on has
+  // a stack of 64 MiB, which a re-entry of 519 bytes (a production x86-64
+  // build) uses up after 129,217 of them. The VM's NATIVE_STACK_RESERVE check
+  // still ends the recursion before the stack overflows.
+  const LOW_STACK_ARGS = ["--max-stack=200000"];
   const lowStack = (expression: string): string =>
     "let result = \"none\";\n" +
     "const down = () => { try { return [0].map(down)[0]; } catch (e) { if (result === \"none\") { " +
