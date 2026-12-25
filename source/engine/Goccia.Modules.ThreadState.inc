@@ -5,6 +5,8 @@ ThreadStateAdd(ScriptImportsRecord, SizeOf(ScriptImportsRecord), 'Goccia.Modules
 ThreadStateAdd(Mods, SizeOf(Mods), 'Goccia.Modules.Mods');
 ThreadStateAdd(EntryModuleMark, SizeOf(EntryModuleMark), 'Goccia.Modules.EntryModuleMark');
 ThreadStateAdd(HostLoading, SizeOf(HostLoading), 'Goccia.Modules.HostLoading');
+ThreadStateAdd(LoadRules, SizeOf(LoadRules), 'Goccia.Modules.LoadRules');
+ThreadStateAdd(HostLoadRules, SizeOf(HostLoadRules), 'Goccia.Modules.HostLoadRules');
 ThreadStateAdd(AsyncEvalCount, SizeOf(AsyncEvalCount), 'Goccia.Modules.AsyncEvalCount');
 ThreadStateAdd(EvalStarts, SizeOf(EvalStarts), 'Goccia.Modules.EvalStarts');
 ThreadStateAdd(ModRoots, SizeOf(ModRoots), 'Goccia.Modules.ModRoots');

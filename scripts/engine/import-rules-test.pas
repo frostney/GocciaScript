@@ -1,0 +1,422 @@
+program ImportRulesTest;
+
+{ Whose rules a module load follows (docs/embedding.md, Module resolution): an import() a script makes uses its
+  engine's resolver, content check, compiled module cache, provider package check and read policy whenever it runs,
+  between two runs and while the host's own set-up loads a module included; a set-up load between runs reaches none of
+  them. Prints "Import rules: passed". }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes, SysUtils,
+  Goccia.Capabilities,
+  Goccia.CapabilityAudit,
+  Goccia.Core,
+  Goccia.Embed,
+  Goccia.FileExtensions,
+  Goccia.HostAPI,
+  Goccia.Modules.Resolver,
+  Goccia.ObjModel,
+  Goccia.VM,
+  TestingPascalLibrary;
+
+type
+  ECheckFailed = class(Exception);
+
+  { an engine with every import setting a host can give it, which notes each call of one in Log }
+  THost = class
+  public
+    Engine: TGocciaEngine;
+    Resolver: TGocciaModuleResolver;
+    Log: TStringList;
+    Runs: Integer;
+    constructor Create;
+    destructor Destroy; override;
+    procedure ContentCheck(const Path: UnicodeString; const B: RawByteString);
+    function Lookup(const Path, Source: UnicodeString; Completion: Boolean; out Bytes: RawByteString): Boolean;
+    procedure Store(const Path, Source: UnicodeString; Completion: Boolean; const Bytes: RawByteString);
+    { the provider package check: it admits packaged.mjs, which no grant covers }
+    function InPackage(const Path, ImportingFile, PackageRoot: string): Boolean;
+    procedure Audit(const Event: TGocciaCapabilityAuditEvent);
+    { each run is an entry of its own: a module is evaluated once in an engine }
+    procedure Run(const Source: UnicodeString);
+    { calls the script's global function Name, as a host does between runs }
+    procedure Call(const Name: UnicodeString);
+    { the text of the script's global Name }
+    function Global(const Name: UnicodeString): UnicodeString;
+    { the calls in Log that name FileName }
+    function Calls(const FileName: string): string;
+    procedure SetUp(const FileName: string);
+  end;
+
+  TCase = procedure(Host: THost);
+
+const
+  { imports made when the host calls start(), whose outcome is in the global result }
+  START = 'globalThis.start = () => { import("%s").then(' +
+    '(m) => { globalThis.result = "loaded " + m.value; }, ' +
+    '(e) => { globalThis.result = e.name + ": " + e.message; }); };';
+
+var
+  Dir: string;
+  Cases, Failures: Integer;
+
+procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
+begin
+  if not ACondition then raise ECheckFailed.Create(UTF8Encode(AMessage));
+end;
+
+procedure CheckEqual(const AExpected, AActual, AWhat: UnicodeString);
+begin
+  Check(AExpected = AActual, AWhat + ': expected "' + AExpected + '", got "' + AActual + '"');
+end;
+
+procedure WriteFile(const Name, Text: string);
+var F: TStringList;
+begin
+  ForceDirectories(ExtractFileDir(Dir + Name));
+  F := TStringList.Create;
+  try
+    F.Text := Text;
+    F.SaveToFile(Dir + Name);
+  finally
+    F.Free;
+  end;
+end;
+
+constructor THost.Create;
+begin
+  inherited Create;
+  Log := TStringList.Create;
+  Resolver := TGocciaModuleResolver.Create(Dir + 'project');
+  Resolver.SetExtensions(ModuleImportExtensions);
+  Resolver.AddAlias('@lib/', 'lib/');
+  Engine := TGocciaEngine.Create;
+  Engine.SourceKind := gskModule;
+  Engine.Resolver := Resolver;
+  Engine.ModuleContentCheck := ContentCheck;
+  Engine.ModuleCacheLookup := Lookup;
+  Engine.ModuleCacheStore := Store;
+  Engine.ProviderGraph := InPackage;
+  Engine.Capabilities := TGocciaCapabilities.None;
+  Engine.ProjectRoot := Dir + 'project';
+  Engine.AuditSink := Audit;
+end;
+
+destructor THost.Destroy;
+begin
+  Engine.Free;
+  Resolver.Free;
+  Log.Free;
+  inherited;
+end;
+
+procedure THost.ContentCheck(const Path: UnicodeString; const B: RawByteString);
+begin
+  Log.Add('check ' + ExtractFileName(UTF8Encode(Path)));
+end;
+
+function THost.Lookup(const Path, Source: UnicodeString; Completion: Boolean; out Bytes: RawByteString): Boolean;
+begin
+  Log.Add('lookup ' + ExtractFileName(UTF8Encode(Path)));
+  Bytes := '';
+  Result := False;
+end;
+
+procedure THost.Store(const Path, Source: UnicodeString; Completion: Boolean; const Bytes: RawByteString);
+begin
+  Log.Add('store ' + ExtractFileName(UTF8Encode(Path)));
+end;
+
+function THost.InPackage(const Path, ImportingFile, PackageRoot: string): Boolean;
+begin
+  Result := ExtractFileName(Path) = 'packaged.mjs';
+  if Result then Log.Add('package ' + ExtractFileName(Path));
+end;
+
+procedure THost.Audit(const Event: TGocciaCapabilityAuditEvent);
+begin
+  if Event.Decision = gcdAllow then Log.Add('allow ' + ExtractFileName(Event.Subject))
+  else Log.Add('deny ' + ExtractFileName(Event.Subject));
+end;
+
+procedure THost.Run(const Source: UnicodeString);
+var R: TGocciaRunResult;
+begin
+  Inc(Runs);
+  R := Engine.Run(Dir + 'project' + PathDelim + 'main' + IntToStr(Runs) + '.mjs', Source);
+  Check(R.Ok, 'the run failed: ' + R.ErrorMessage);
+end;
+
+procedure THost.Call(const Name: UnicodeString);
+var F, R: TValue;
+begin
+  Check(GetV(GlobalObj, AtomOf(Name), F) and IsCallable(F), 'no function ' + Name);
+  Check(CallValue(F, VUndefined, nil, 0, R), Name + ' threw');
+end;
+
+function THost.Global(const Name: UnicodeString): UnicodeString;
+var V, S: TValue;
+begin
+  Check(GetV(GlobalObj, AtomOf(Name), V) and ToStringV(V, S), 'no global ' + Name);
+  Result := StrToUnicode(StrOf(S));
+end;
+
+function THost.Calls(const FileName: string): string;
+var I: Integer;
+begin
+  Result := '';
+  for I := 0 to Log.Count - 1 do
+    if Copy(Log[I], Pos(' ', Log[I]) + 1, MaxInt) = FileName then
+    begin
+      if Result <> '' then Result := Result + ', ';
+      Result := Result + Copy(Log[I], 1, Pos(' ', Log[I]) - 1);
+    end;
+end;
+
+procedure THost.SetUp(const FileName: string);
+var Err: UnicodeString;
+begin
+  Err := '';
+  Check(Engine.InjectModuleGlobals(UnicodeString(Dir + FileName), Err), FileName + ' did not load: ' + Err);
+end;
+
+function StartOf(const Specifier: string): UnicodeString;
+begin
+  Result := UnicodeString(StringReplace(START, '%s', Specifier, []));
+end;
+
+{ ---- a script's import() between runs ---- }
+
+procedure ImportBetweenRuns(Host: THost);
+begin
+  Host.Run(StartOf('@lib/answer.mjs'));
+  Host.Call('start');
+  Host.Log.Clear;
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('loaded 42', Host.Global('result'), 'an aliased import');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the host''s calls');
+end;
+
+procedure PackageBetweenRuns(Host: THost);
+begin
+  Host.Run(StartOf('../outside/packaged.mjs'));
+  Host.Call('start');
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('loaded packaged', Host.Global('result'), 'an import the provider package check admits');
+end;
+
+procedure RefusalBetweenRuns(Host: THost);
+begin
+  Host.Run(StartOf('../outside/secret.mjs'));
+  Host.Call('start');
+  Host.Log.Clear;
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'an import outside the project');
+  CheckEqual('deny', UnicodeString(Host.Calls('secret.mjs')), 'the host''s calls');
+end;
+
+{ what import.meta.resolve answered ends with Ending }
+procedure CheckResolved(const Answer, Ending: UnicodeString);
+begin
+  Check(Copy(Answer, Length(Answer) - Length(Ending) + 1, MaxInt) = Ending,
+    'import.meta.resolve answered "' + Answer + '", not a path that ends with ' + Ending);
+end;
+
+procedure MetaResolveBetweenRuns(Host: THost);
+begin
+  Host.Run('globalThis.start = () => { try { globalThis.result = import.meta.resolve("@lib/answer.mjs"); } ' +
+    'catch (e) { globalThis.result = e.message; } };');
+  Host.Call('start');
+  CheckResolved(Host.Global('result'), 'project/lib/answer.mjs');
+end;
+
+{ a setting changed between runs holds from then on, so a host may free what it takes away }
+procedure SettingsChangedBetweenRuns(Host: THost);
+begin
+  Host.Run(StartOf('@lib/answer.mjs'));
+  Host.Engine.Resolver := nil;
+  FreeAndNil(Host.Resolver);
+  Host.Engine.ModuleContentCheck := nil;
+  Host.Engine.ModuleCacheLookup := nil;
+  Host.Engine.ModuleCacheStore := nil;
+  Host.Engine.ProviderGraph := nil;
+  Host.Log.Clear;
+  Host.Call('start');
+  Check(RunEventLoop, 'the event loop failed');
+  Check(Pos('@lib/answer.mjs', Host.Global('result')) > 0, 'the import answered ' + Host.Global('result'));
+  Host.Run('import "./lib/answer.mjs";');
+  CheckEqual('', UnicodeString(Host.Calls('answer.mjs')), 'the calls of what the host took away');
+  Host.Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir + 'outside');
+  Host.Run(StartOf('../outside/secret.mjs'));
+  Host.Engine.Capabilities := TGocciaCapabilities.None;
+  Host.Call('start');
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'an import the host stopped allowing');
+end;
+
+{ a function a globals module left, called before the first run }
+procedure ImportBeforeFirstRun(Host: THost);
+begin
+  Host.SetUp('setup/start.mjs');
+  Host.Log.Clear;
+  Host.Call('start');
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('loaded 42', Host.Global('result'), 'an aliased import');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the host''s calls');
+end;
+
+{ ---- the host's set-up loads ---- }
+
+procedure SetUpReachesNoCallback(Host: THost);
+begin
+  Host.SetUp('setup/globals.mjs');
+  CheckEqual('', UnicodeString(Host.Log.CommaText), 'the calls of a set-up load before the first run');
+  Host.Run('globalThis.seen = ready;');
+  CheckEqual('part', Host.Global('seen'), 'the injected global');
+  Host.Log.Clear;
+  Host.SetUp('setup/later.mjs');
+  CheckEqual('', UnicodeString(Host.Log.CommaText), 'the calls of a set-up load after a run');
+  { its own import.meta.resolve is the set-up's as well: it knows no alias }
+  CheckResolved(Host.Global('laterAlias'), 'setup/@lib/answer.mjs');
+end;
+
+{ a set-up load that waits runs the script's queued work: each import keeps the rules of the code that made it }
+procedure ScriptImportDuringSetUp(Host: THost);
+begin
+  Host.Run(StartOf('@lib/answer.mjs'));
+  Host.Call('start');
+  Host.Log.Clear;
+  Host.SetUp('setup/globals.mjs');
+  CheckEqual('loaded 42', Host.Global('result'), 'the script''s import');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the host''s calls for the script''s import');
+  CheckEqual('', UnicodeString(Host.Calls('globals.mjs') + Host.Calls('part.mjs')), 'the calls of the set-up load');
+end;
+
+procedure ScriptRefusedDuringSetUp(Host: THost);
+begin
+  Host.Run(StartOf('../outside/secret.mjs'));
+  Host.Call('start');
+  Host.SetUp('setup/globals.mjs');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
+end;
+
+{ a set-up module that calls a script's function lends it nothing: not a function of its source, nor one made from a
+  string, whose import() is its caller's }
+procedure ScriptFunctionCalledBySetUp(Host: THost);
+begin
+  Host.Run(StartOf('../outside/secret.mjs'));
+  Host.SetUp('setup/calls-start.mjs');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
+end;
+
+procedure DynamicFunctionCalledBySetUp(Host: THost);
+var Profile: TLangProfile;
+begin
+  Profile := Host.Engine.Profile;
+  Profile.FunctionCtor := True;
+  Host.Engine.Profile := Profile;
+  Host.Run('globalThis.start = new Function(''import("../outside/secret.mjs").then(' +
+    '(m) => { globalThis.result = "loaded " + m.value; }, ' +
+    '(e) => { globalThis.result = e.name + ": " + e.message; });'');');
+  Host.SetUp('setup/calls-start.mjs');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the function''s import');
+end;
+
+{ a config's load may read the config's own directory; a script's import it runs may not }
+procedure ScriptImportDuringConfigLoad(Host: THost);
+begin
+  Host.Run(StartOf('../outside/secret.mjs'));
+  Host.Call('start');
+  Host.Engine.BeginGuestLoads;
+  try
+    Host.Engine.GuestScope(Dir + 'outside');
+    Host.SetUp('outside/config.mjs');
+  finally
+    Host.Engine.EndGuestLoads;
+  end;
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
+  Host.Run('globalThis.seen = fromConfig;');
+  CheckEqual('config', Host.Global('seen'), 'the config''s global');
+end;
+
+{ the host environment's module loads without the read policy and through the run's resolver and checks; a script's
+  import it runs keeps the policy }
+procedure ScriptImportDuringHostEnvironment(Host: THost);
+begin
+  Host.Run(StartOf('../outside/secret.mjs'));
+  Host.Call('start');
+  Host.Engine.HostEnvironment := UnicodeString(Dir + 'setup/environment.mjs');
+  Host.Log.Clear;
+  Host.Run('');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('part.mjs')), 'the calls for what the environment imports');
+end;
+
+procedure RunCase(const Name: string; Test: TCase);
+var Host: THost;
+begin
+  Inc(Cases);
+  try
+    Host := THost.Create;
+    try
+      Test(Host);
+    finally
+      Host.Free;
+    end;
+    WriteLn('ok   ', Name);
+  except
+    on E: ECheckFailed do
+    begin
+      Inc(Failures);
+      WriteLn(ErrOutput, 'FAIL ', Name, ': ', E.Message);
+    end;
+  end;
+end;
+
+begin
+  Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-import-rules-'));
+  try
+    WriteFile('project/lib/answer.mjs', 'export const value = 42;');
+    WriteFile('outside/secret.mjs', 'export const value = "secret";');
+    WriteFile('outside/packaged.mjs', 'export const value = "packaged";');
+    WriteFile('outside/config.mjs', 'import "./config-part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
+      'export const fromConfig = "config";');
+    WriteFile('outside/config-part.mjs', 'export {};');
+    WriteFile('setup/part.mjs', 'export const part = "part";');
+    WriteFile('setup/globals.mjs', 'import { part } from "./part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
+      'const late = await import("./late.mjs"); export const ready = late.value && part;');
+    WriteFile('setup/late.mjs', 'export const value = true;');
+    WriteFile('setup/later.mjs', 'import "./later-part.mjs"; await 0; ' +
+      'export const laterAlias = import.meta.resolve("@lib/answer.mjs");');
+    WriteFile('setup/later-part.mjs', 'export {};');
+    WriteFile('setup/start.mjs', 'export const start = () => { import("@lib/answer.mjs").then(' +
+      '(m) => { globalThis.result = "loaded " + m.value; }, (e) => { globalThis.result = e.message; }); };');
+    WriteFile('setup/calls-start.mjs', 'start(); for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; export {};');
+    WriteFile('setup/environment.mjs', 'import "./part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
+      'export const epochNanoseconds = () => 0n; export const monotonicNanoseconds = () => 0n; ' +
+      'export const timeZoneIdentifier = () => "UTC"; export const random = () => 0.5;');
+    RunCase('an import between runs uses the engine''s resolver, content check and cache', ImportBetweenRuns);
+    RunCase('an import between runs reaches a provider package', PackageBetweenRuns);
+    RunCase('an import between runs is judged by the read policy', RefusalBetweenRuns);
+    RunCase('import.meta.resolve between runs uses the engine''s resolver', MetaResolveBetweenRuns);
+    RunCase('a setting changed between runs holds from then on', SettingsChangedBetweenRuns);
+    RunCase('an import before the first run uses the engine''s settings', ImportBeforeFirstRun);
+    RunCase('a set-up load reaches none of the callbacks', SetUpReachesNoCallback);
+    RunCase('a script''s import during a set-up load uses the engine''s settings', ScriptImportDuringSetUp);
+    RunCase('a script''s import during a set-up load is judged', ScriptRefusedDuringSetUp);
+    RunCase('a script''s function called by a set-up module is judged', ScriptFunctionCalledBySetUp);
+    RunCase('a Function made of a string called by a set-up module is judged', DynamicFunctionCalledBySetUp);
+    RunCase('a script''s import while a config''s globals load is judged', ScriptImportDuringConfigLoad);
+    RunCase('a script''s import while the host environment loads is judged', ScriptImportDuringHostEnvironment);
+  finally
+    RemoveTempTree(Dir);
+  end;
+  if Failures > 0 then
+  begin
+    WriteLn(ErrOutput, Format('Import rules: %d of %d cases failed', [Failures, Cases]));
+    ExitCode := 1;
+  end
+  else WriteLn('Import rules: passed');
+end.

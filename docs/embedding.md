@@ -83,7 +83,7 @@ The remaining members (`BeginGuestLoads`, `GuestScope`, `GuestReadAllowed`, `End
 <!-- search: create, free, options, settings -->
 `TGocciaEngine.Create` takes no arguments. It builds the thread's heap, VM, intrinsics and realm (`Goccia.Engine` `EngineInit`) and sets the defaults: the recommended language profile, `ConfigJson` `'{}'`, `ExposeTimers` on, and every other setting off or zero. `Destroy` frees the thread's engine; values and closures from it are invalid afterwards.
 
-The host's globals and modules are installed once, by `PrepareHost(Err)` or by the first `Run`, `RunArtifact` or injection call; `CompileArtifact` needs no host. Settings that shape the host (`Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `Deterministic`, `Capabilities`, `Profile.ShadowRealm`) must be set before that. Settings of a run (`Profile`, `SourceKind`, `ResultForm`, the callbacks, `Resolver` and the limits) are read by each `Run`, so a long-lived engine may change them between runs.
+The host's globals and modules are installed once, by `PrepareHost(Err)` or by the first `Run`, `RunArtifact` or injection call; `CompileArtifact` needs no host. Settings that shape the host (`Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `Deterministic`, `Capabilities`, `Profile.ShadowRealm`) must be set before that. Settings of a run (`Profile`, `SourceKind`, `ResultForm`, the callbacks and the limits) are read by each `Run`, so a long-lived engine may change them between runs. The import settings, such as `Resolver`, are in force [from when they are set](#module-resolution).
 
 ### Running a Script or a Module
 
@@ -541,7 +541,7 @@ The host must keep nothing made from those templates: no function, and no runnin
 ## Module Resolution
 
 <!-- search: import paths, path aliases -->
-`Resolver` is the run's import resolution (a `TModuleResolver`, normally a `TGocciaModuleResolver` from `Goccia.Modules.Resolver`); the engine does not own it. With none, imports resolve relative and absolute paths only, trying the extensions of `ModuleImportExtensions` (`Goccia.FileExtensions`), and a bare specifier is refused. A resolver of the host's own starts with no extensions:
+`Resolver` is the engine's import resolution (a `TModuleResolver`, normally a `TGocciaModuleResolver` from `Goccia.Modules.Resolver`); the engine does not own it. With none, imports resolve relative and absolute paths only, trying the extensions of `ModuleImportExtensions` (`Goccia.FileExtensions`), and a bare specifier is refused. A resolver of the host's own starts with no extensions:
 
 ```pascal
 Resolver := TGocciaModuleResolver.Create(Root);
@@ -551,6 +551,8 @@ Engine.Resolver := Resolver;
 ```
 
 Aliases follow WHATWG import map matching: a key without a trailing `/` matches exactly, a key with one is a prefix, and the longest matching prefix wins. Relative alias targets resolve against the resolver's base directory. `LoadImportMap(Path)` reads an import map, and `DiscoverProjectConfig(StartDirectory)` finds a `goccia.json`. The CLI hosts configure their resolver with `ConfigureModuleResolver` (`Goccia.Modules.Configuration`); see [Module Resolution](module-resolution.md) and [Configuration File](build-system.md#configuration-file-gocciajson).
+
+The import settings (`Resolver`, `ModuleContentCheck`, `ModuleCacheLookup`, `ModuleCacheStore`, `ProviderGraph`, `Capabilities` and `ProjectRoot`) are in force from when they are set, on the engine's thread, until they change or the engine is freed. An `import()` loads its module when its job runs, which can be between two runs, such as while a globals module waits. So keep an object you assigned alive, or assign `nil` before you free it. The modules a host loads to set the engine up between runs (`InjectModuleGlobals`, a module manifest) reach none of these settings: they resolve relative and absolute paths only, and no check, cache or audit sink hears of them ([ADR 0346](adr/0346-a-module-load-follows-the-rules-of-whoever-asks-for-it.md)).
 
 ### Bare Specifiers and node_modules
 
@@ -678,7 +680,7 @@ An embedder that runs the same modules on many fresh engines can keep their comp
 - **Lookup.** `Lookup(Path, Source, Completion, Bytes)` gets the module's diagnostic path, its source text, and whether its code keeps the entry's completion value (for a `ResultForm` other than `grfNone`, or for an opcode or compile profile). Answer `True` with the bytes `Store` was given for the same three values, or `False`. The key is the embedder's: one that covers the text completely, the text itself or a cryptographic hash of it, is what makes a hit match the source.
 - **A hit.** The engine uses an answer only when its SHA-256 is that of bytes this process handed to a store, among the most recent 16,384 it stored, which makes them intact. Then their header must record the module's path and the run's profile (and pass `ArtifactCheck`, which sees the header before anything is decoded). Their code keeps the compiler's liveness at each suspension, so a suspended generator or async function holds what a compile from source holds. Any other answer compiles from source, and the import never fails because of the cache. So entries do not outlive the process: bytes from another process are a miss, except in a process forked after it stored them, which keeps the record of the same build's bytes.
 - **Store.** `Store(Path, Source, Completion, Bytes)` gets a bytecode file of a module that compiled from source. Such a module compiles every function at once, as for a bytecode file, which the filling run pays for. A module whose compile reported warnings is not stored, so every run reports them. Nor is a template the format cannot hold, or a module whose bytecode file would pass the 64 MiB limit a file may have ([Validation](bytecode-loading.md#validation)): it compiles from source on every run.
-- **Callbacks.** Neither may run script code. One that raises an ordinary exception counts as a miss, or as a store that did not happen. The engine clears both when a run ends, however it ends, and when it is freed.
+- **Callbacks.** Neither may run script code. One that raises an ordinary exception counts as a miss, or as a store that did not happen. Both are [import settings](#module-resolution): they stay in force after a run, until you assign `nil` or free the engine, and a load that sets the engine up asks neither.
 - **Isolation.** The engine keeps nothing across engines but the digests of what it stored: each hit is loaded into the engine that asked. Which runs may share an entry, how much to keep and for how long are the embedder's to decide.
 
 `scripts/engine/module-compile-cache-test.pas` exercises the contract.
