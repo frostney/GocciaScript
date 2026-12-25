@@ -84,17 +84,17 @@ begin
     '20,000 settled imports kept ' + R.ResultText + ' bytes');
 end;
 
-{ a run that throws drops its jobs, the imports waiting for a module among them, and none of their records stays }
-procedure CheckDropped(AEngine: TGocciaEngine);
-const
-  Source = 'for (let i = 0; i < 2000; i++) { import("host:value"); import("host:later"); }' +
-    'await import("host:tla");' +
-    'throw new Error("the run ends");';
+{ a run that throws drops its imports, those still queued as jobs (AAwait empty) and those waiting for a module,
+  and none of their records stays }
+procedure CheckDropped(AEngine: TGocciaEngine; const AAwait: UnicodeString);
 var
+  Source: UnicodeString;
   R: TGocciaRunResult;
   Before, Kept: Int64;
   I: Integer;
 begin
+  Source := 'for (let i = 0; i < 2000; i++) { import("host:value"); import("host:later"); }' + AAwait +
+    'throw new Error("the run ends");';
   Before := 0;
   for I := 0 to 5 do
   begin
@@ -150,7 +150,8 @@ begin
       Check(Engine.DefineModuleProvider(Key, Provider.Provide, ErrorText), ErrorText);
     DefineGlobal('live', LiveNative);
     CheckSettled(Engine);
-    CheckDropped(Engine);
+    CheckDropped(Engine, '');
+    CheckDropped(Engine, 'await import("host:tla");');
     CheckNativeData(Engine);
   finally
     Engine.Free;

@@ -2820,14 +2820,6 @@ const
   IMPORT_COMPUTED = 4;     { a specifier computed at run time }
   IMPORT_PRELOADS = 8;     { a PreloadModule }
 
-{ a native that carries the import record rooted at Rec }
-function NewImportNative(Fn: TNativeFn; Length, Rec: Integer): TValue;
-begin
-  Result := NewNativeFunction(Fn, '', Length);
-  ObjOf(Result)^.Aux1 := RootAt(Rec);
-  WriteBarrier(@ObjOf(Result)^.Hdr, RootAt(Rec));
-end;
-
 function ImportField(Rec, Field: Integer): TValue;
 begin
   Result := PValueArray(PtrOf(RootAt(Rec)))^.Data[Field];
@@ -2847,7 +2839,7 @@ end;
 function PushImportRecord: Integer;
 begin
   Result := TempTop;
-  PushRoot(ObjOf(NativeSelf)^.Aux1);
+  PushRoot(SelfData);
 end;
 
 { a dynamic import's promise settled (once) }
@@ -2904,8 +2896,8 @@ procedure ThenImport(P: TValue; OnF: TNativeFn; Rec: Integer);
 var F: TValue;
 begin
   PushRoot(P);
-  PushRoot(NewImportNative(OnF, 0, Rec));
-  F := NewImportNative(ImportRejectedFn, 1, Rec);
+  PushRoot(NewDataNative(OnF, 0, RootAt(Rec)));
+  F := NewDataNative(ImportRejectedFn, 1, RootAt(Rec));
   PushRoot(F);
   PromiseThenNative(RootAt(TempTop - 3), RootAt(TempTop - 2), RootAt(TempTop - 1), VUndefined);
   PopRoots(3);
@@ -3055,7 +3047,7 @@ begin
   if not Loaded and Waits then
   begin
     { again as it was made: in this realm and async context, with this job's record }
-    PushRoot(NewImportNative(ImportJob, 0, Rec));
+    PushRoot(NewDataNative(ImportJob, 0, RootAt(Rec)));
     ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
     ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
     PopRoots(1);
@@ -3312,7 +3304,7 @@ begin
     F := StrFromUnicode(Frames);
     SetImportField(Rec, IMPORT_STACK, F);
   end;
-  F := NewImportNative(ImportJob, 0, Rec);
+  F := NewDataNative(ImportJob, 0, RootAt(Rec));
   PopRoots(1);
   EnqueueCallback(F);
   PopRoots(1);

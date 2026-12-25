@@ -80,6 +80,9 @@ procedure EnqueueCallbackIn(F, Ctx: TValue);
 { 27.2.5.4.1 PerformPromiseThen(P, OnF, OnR, Cap) for a promise P of this engine; Cap a pending promise
   (Goccia.ShadowRealm's importValue) }
 procedure PromiseThenNative(P, OnF, OnR, Cap: TValue);
+{ a native that carries the value Data (its Aux1), which it reads with SelfData before it calls anything else }
+function NewDataNative(Fn: TNativeFn; Length: Integer; Data: TValue): TValue;
+function SelfData: TValue; inline;
 { %AsyncGeneratorPrototype%.next as the engine made it, whatever a script put in its place }
 function AsyncGeneratorNext: TValue; noinline;
 { the async context (the AsyncContext proposal's snapshot, a host's value: node:async_hooks' store map): a

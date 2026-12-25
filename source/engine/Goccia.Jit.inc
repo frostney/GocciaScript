@@ -6664,7 +6664,7 @@ begin
   JB($52);                                                         { push rdx }
   Mov32FsR(JitFsStackTop, jCX);
   Mov32RM(jCX, jAX, PtrInt(@PObj(nil)^.Pad));
-  AluRI(4, jCX, $FFFFFF, False);
+  AluRI(4, jCX, MAX_NATIVE_DATA, False);
   Mov32FsR(JitFsNativeData, jCX);
   MovRM(jCX, jR13, 0);
   MovFsR(JitFsNativeSelf, jCX);
