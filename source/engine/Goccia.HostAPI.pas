@@ -2129,70 +2129,10 @@ threadvar
   { a host's resolver, in place of HostResolver }
   ProvidedResolver: TModuleResolver;
   ResolveCandidate: UnicodeString;
-  ImportSpecifiers: TStringList;   { module key = the first specifier that resolved to it }
-  { ImportSpecifiers's entries by the AnsiLowerCase of their names (#3016): the first entry under each, and for each
-    entry the next one under its name (ImportSpecifierNext, -1 for none). IndexOfName compared the name with every
-    entry, so a program's resolutions cost time in the square of its modules. A TDictionary because its keys are byte
-    strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16 strings, and THashMap a string key's
-    address }
-  ImportSpecifierIndex: TDictionary<AnsiString, Integer>;
-  ImportSpecifierNext: TList<Integer>;
-  { the last entry under each lowered name, where the next one is chained: a name holding '=' is never found (the
-    list splits an entry at its first '='), so each resolution of it adds an entry under the same lowered name }
-  ImportSpecifierLast: TDictionary<AnsiString, Integer>;
-
-{ ImportSpecifiers.IndexOfName(Name): the first entry whose name AnsiCompareText calls equal to Name, as a
-  TStringList compares names without regard to case. Only the entries whose names lower to Name's are compared: on
-  Unix AnsiCompareText and AnsiLowerCase both go through the RTL's one case table, so two names compare equal exactly
-  when they lower alike. Windows compares with the user's locale, which may call two names equal that lower
-  differently; such names now keep an entry each. }
-function ImportSpecifierIndexOf(const Name: AnsiString): Integer;
-var I, Probes: Integer;
-begin
-  Result := -1;
-  if (ImportSpecifiers = nil) or (ImportSpecifierIndex = nil) then Exit;
-  Probes := 0;
-  if not ImportSpecifierIndex.TryGetValue(AnsiLowerCase(Name), I) then I := -1;
-  while I >= 0 do
-  begin
-    Inc(Probes);
-    if AnsiCompareText(Name, AnsiString(ImportSpecifiers.Names[I])) = 0 then
-    begin
-      Result := I;
-      Break;
-    end;
-    I := ImportSpecifierNext[I];
-  end;
-  CountModuleRecordLookup(Probes);
-end;
-
-{ ImportSpecifiers.Add(Entry), and the entry's name indexed }
-procedure AddImportSpecifier(const Entry: AnsiString);
-var I, Last: Integer; Key: AnsiString;
-begin
-  if ImportSpecifiers = nil then ImportSpecifiers := TStringList.Create;
-  if ImportSpecifierIndex = nil then
-  begin
-    ImportSpecifierIndex := TDictionary<AnsiString, Integer>.Create;
-    ImportSpecifierNext := TList<Integer>.Create;
-    ImportSpecifierLast := TDictionary<AnsiString, Integer>.Create;
-  end;
-  I := ImportSpecifiers.Add(Entry);
-  { the list is only appended to, so an entry's index is its place in ImportSpecifierNext }
-  ImportSpecifierNext.Add(-1);
-  Key := AnsiLowerCase(AnsiString(ImportSpecifiers.Names[I]));
-  if ImportSpecifierLast.TryGetValue(Key, Last) then ImportSpecifierNext[Last] := I
-  else ImportSpecifierIndex.Add(Key, I);
-  ImportSpecifierLast.AddOrSetValue(Key, I);
-end;
-
-procedure FreeImportSpecifiers;
-begin
-  FreeAndNil(ImportSpecifierIndex);
-  FreeAndNil(ImportSpecifierNext);
-  FreeAndNil(ImportSpecifierLast);
-  FreeAndNil(ImportSpecifiers);
-end;
+  { each module key the resolver answered, and the first specifier that resolved to it. Looked up once for each
+    resolution, so by hash (#3016). Keys are compared exactly, as Goccia.Modules' records are: two keys that differ in
+    case are two modules }
+  ImportSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 
 procedure SetHostResolver(R: TModuleResolver);
 begin
@@ -2236,7 +2176,7 @@ begin
   FreeAndNil(ActiveNativeFactories);
   FreeAndNil(ShadowWarned);
   FreeAndNil(HostResolver);
-  FreeImportSpecifiers;
+  FreeAndNil(ImportSpecifiers);
   ProvidedResolver := nil;
   ResolveCandidate := '';
 end;
@@ -3358,8 +3298,9 @@ begin
         raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
     end;
     { the first specifier a module is imported by names it in its load errors (specifierOf) }
-    if ImportSpecifierIndexOf(UTF8Encode(Resolved)) < 0 then
-      AddImportSpecifier(UTF8Encode(Resolved) + '=' + UTF8Encode(Spec));
+    if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
+    CountModuleRecordLookup(1);
+    ImportSpecifiers.TryAdd(Resolved, Spec);
     Result := 1;
   except
     on E: EReadRefused do
@@ -4081,11 +4022,10 @@ end;
 { the specifier the module at Key was first imported by (Key itself when none was recorded), as a load error's message
   shows it (ShownSpecifier) }
 function HostModuleSpecifier(const Key: UnicodeString): UnicodeString;
-var I: Integer;
+var First: UnicodeString;
 begin
-  I := -1;
-  if ImportSpecifiers <> nil then I := ImportSpecifierIndexOf(UTF8Encode(Key));
-  if I >= 0 then Result := ShownSpecifier(UTF8DecodeKeepingNoncharacters(ImportSpecifiers.ValueFromIndex[I]))
+  CountModuleRecordLookup(1);
+  if (ImportSpecifiers <> nil) and ImportSpecifiers.TryGetValue(Key, First) then Result := ShownSpecifier(First)
   else Result := ShownSpecifier(Key);
 end;
 
@@ -5502,7 +5442,7 @@ begin
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';
-  FreeImportSpecifiers;
+  FreeAndNil(ImportSpecifiers);
   ShadowWarned.Free;
   ShadowWarned := nil;
   ManifestWritten := '';
