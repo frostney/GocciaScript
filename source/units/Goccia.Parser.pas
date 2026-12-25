@@ -13255,8 +13255,11 @@ begin
         end;
       end
       // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list.
+      // Nor its type parameters: no class member starts with a '<', so one
+      // on the line after the name opens the method's list, as TypeScript
+      // reads it.
       else if (not IsGetter) and (not IsSetter) and not Check(gttLeftParen) and
-        CheckSemicolonOrASI then
+        not Check(gttLess) and CheckSemicolonOrASI then
       begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndField, IsStatic);
