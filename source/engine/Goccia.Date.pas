@@ -1223,7 +1223,7 @@ begin
   Result := OrdinaryToPrimitive(Args[0], Hint = phString, Res);
 end;
 
-{ Temporal: Date.prototype.toTemporalInstant. The time value as an instant (NumberToBigInt, a RangeError for an
+{ TC39 Temporal §14.9.1 Date.prototype.toTemporalInstant ( ): the time value as an instant (NumberToBigInt, a RangeError for an
   invalid date, then CreateTemporalInstant), made by the Temporal prelude's own function from what its build captured
   (Goccia.Temporal's TemporalInternals): no property of the global object, Temporal or Temporal.Instant is read, so
   nothing a script replaced, deleted or froze there changes the result, and a script that never calls this builds

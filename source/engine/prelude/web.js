@@ -345,7 +345,8 @@
   }
   // the stack a clone of an error carries (HTML: "an implementation-defined string that represents value.[[Stack]]"):
   // the error's own stack data property when that holds a string, which is where the engine writes it, and the empty
-  // string otherwise, as Error.prototype's stack getter answers then; a getter a script put there is not called
+  // string otherwise, what Error.prototype's stack getter gives an error with no own stack; a getter a script put
+  // there is not called
   const errorStack = (v) => {
     const stack = ownString(v, 'stack');
     return stack === undefined ? '' : stack;

@@ -239,23 +239,25 @@ describe("a refused value runs none of its code where it sits", () => {
     ["in the transfer list", (v) => [{}, { transfer: [v] }]],
   ];
   for (const [kind, make] of kinds) {
-    test(kind, () => {
+    describe(kind, () => {
       for (const [place, wrap] of places) {
-        let ran = 0;
-        const args = wrap(make(() => {
-          ran++;
-        }));
-        let error;
-        try {
-          structuredClone(...args);
-        } catch (e) {
-          error = e;
-        }
-        // a Symbol in the transfer list is not an object: Web IDL's sequence<object> conversion refuses it first
-        const transferredPrimitive = place === "in the transfer list" && typeof args[1].transfer[0] === "symbol";
-        expect([place, error instanceof (transferredPrimitive ? TypeError : DOMException)]).toEqual([place, true]);
-        if (!transferredPrimitive) expect([place, error.name]).toEqual([place, "DataCloneError"]);
-        expect([place, ran]).toEqual([place, 0]);
+        test(place, () => {
+          let ran = 0;
+          const args = wrap(make(() => {
+            ran++;
+          }));
+          let error;
+          try {
+            structuredClone(...args);
+          } catch (e) {
+            error = e;
+          }
+          // a Symbol in the transfer list is not an object: Web IDL's sequence<object> conversion refuses it first
+          const transferredPrimitive = place === "in the transfer list" && typeof args[1].transfer[0] === "symbol";
+          expect(error instanceof (transferredPrimitive ? TypeError : DOMException)).toBe(true);
+          if (!transferredPrimitive) expect(error.name).toBe("DataCloneError");
+          expect(ran).toBe(0);
+        });
       }
     });
   }

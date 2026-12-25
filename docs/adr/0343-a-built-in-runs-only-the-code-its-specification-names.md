@@ -34,8 +34,8 @@ script.
   function only by an own `name` that is a data property holding a string, a `Proxy`'s from its innermost target
   (the host's `inspectTarget`, as `console.js` reads a name, ADR 0331), and says `function could not be cloned.`
   otherwise. It copies an error's and a `DOMException`'s stack from its own `stack` data property when that holds a
-  string, gives the empty string otherwise, as `Error.prototype`'s `stack` getter does, and calls no getter a script
-  put there. Where the specification names a read, such as the `Get` of an error's `name` or the getters of
+  string, gives the empty string otherwise, what `Error.prototype`'s `stack` getter gives an error with no own stack,
+  and calls no getter a script put there. Where the specification names a read, such as the `Get` of an error's `name` or the getters of
   an object's own enumerable properties, the read stays.
 - **A native function reaches a prelude through the handle the prelude returned to the engine, never through the
   global object.** The handle is an object no script reaches; the function it holds uses what the prelude captured.
