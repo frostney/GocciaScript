@@ -83,8 +83,6 @@ describe("new expression type arguments in TypeScript", () => {
     expect(new Comparable < b as number > (v)).toBe(true);
   });
 
-  // An index signature keeps a list from being read as type syntax whole, so
-  // the token scan decides the next three.
   test("void before the default of a type parameter is a type argument", () => {
     class Box<T, U> {
       value = 42;

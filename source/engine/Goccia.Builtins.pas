@@ -9,16 +9,18 @@ unit Goccia.Builtins;
 interface
 
 uses
-  SysUtils, Math, DateUtils, Goccia.Core, Goccia.Instructions, Goccia.VM;
+  SysUtils, Math, DateUtils, TextSemantics, Goccia.Core, Goccia.Instructions, Goccia.VM;
 
 procedure InitBuiltins;
 { Math.random's own stream from Seed (the engine's is fixed until a host seeds it: the conformance and benchmark
   host keeps runs repeatable) }
 procedure SeedMathRandom(Seed: QWord);
-var
-  { Goccia.Intl's full Unicode case mapping (Locale '' the root's) and normalization (Form NFC, NFD, NFKC or NFKD) }
-  CaseMapHook: function(const S: UnicodeString; const Locale: string; Upper: Boolean; var R: UnicodeString): Boolean = nil;
+{ a new Symbol whose description is Desc }
 function NewSymbolValue(const Desc: UnicodeString): TValue;
+{ NewSymbolValue of an atom's text }
+function NewSymbolOf(Desc: PStr): TValue;
+{ NewSymbolOf, which looks at the run's limits as it copies a long text. False: the run is to stop }
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);
 function MapCount(M: TValue): Integer; inline;
@@ -29,11 +31,14 @@ threadvar
 
 { the realm's own %AggregateError.prototype% (Goccia.Promise's Promise.any), whatever the global has become }
 function AggregateErrorPrototype: TValue; noinline;
+{ 22.1.3.28 / 22.1.3.30 Unicode's case mapping, looking at the limits; Rules adds those of az and tr or of lt
+  (Goccia.Intl's toLocaleLowerCase and toLocaleUpperCase) }
+function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules = cmrDefault): Boolean;
 
 implementation
 
 uses
-  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
+  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, UnicodeNormalization, Goccia.Error.Messages
   {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, FdLibm, Goccia.NumberExponentiation,
   Goccia.ThreadState;
 
@@ -116,37 +121,47 @@ end;
 
 { ---------------- global functions ---------------- }
 
-{ TrimString(S, start): the StrWhiteSpaceChar code units (WhiteSpace and LineTerminator) at its start removed }
-function TrimJSStart(const S: UnicodeString): UnicodeString;
-var I: Integer;
+{ 7.1.4.1 StrWhiteSpaceChar: WhiteSpace or LineTerminator }
+function IsJSWhite(C: WideChar): Boolean; inline;
 begin
-  I := 1;
-  while I <= Length(S) do
-  begin
-    case Ord(S[I]) of
-      9..13, 32, $A0, $1680, $2000..$200A, $2028, $2029, $202F, $205F, $3000, $FEFF: Inc(I);
-    else Break;
-    end;
+  case Ord(C) of
+    9..13, 32, $A0, $1680, $2000..$200A, $2028, $2029, $202F, $205F, $3000, $FEFF: Result := True;
+  else Result := False;
   end;
-  Result := Copy(S, I, MaxInt);
 end;
+
+const
+  PARSE_POLL_UNITS = 16384;
 
 { 19.2.5 parseInt }
 function G_ParseInt(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; T: UnicodeString; I, J, Sign, D: Integer; Radix: Int64; RD: Double; Acc: Double; StripPrefix: Boolean;
+var S: PStr; P: PWideChar; N, I, J, SigStart, Sign, D, PollLeft: Integer; Radix: Int64; RD, Acc: Double;
+  StripPrefix: Boolean; C: WideChar;
 begin
   if not StrArg(Args, Argc, 1, S) then Exit(False);
-  T := TrimJSStart(StrToUnicode(S));
   { ToInt32(radix) }
   if (Argc < 2) or (Args[2] = VUndefined) then RD := 0
   else if not NumArg(Args, Argc, 2, RD) then Exit(False);
+  if Argc >= 1 then S := StrOf(Args[1]) else S := AtomOf('undefined');
   if IsNaN(RD) or IsInfinite(RD) then Radix := 0
-  else
+  else Radix := Int32(DoubleToUint32Mod(RD));
+
+  P := StrChars(S);
+  N := S^.Len;
+  I := 0;
+  PollLeft := PARSE_POLL_UNITS;
+  while (I < N) and IsJSWhite(P[I]) do
   begin
-    Radix := Int32(DoubleToUint32Mod(RD));
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
   end;
-  Sign := 1; I := 1;
-  if (I <= Length(T)) and ((T[I] = '-') or (T[I] = '+')) then begin if T[I] = '-' then Sign := -1; Inc(I); end;
+  Sign := 1;
+  if (I < N) and ((P[I] = '-') or (P[I] = '+')) then begin if P[I] = '-' then Sign := -1; Inc(I); end;
   StripPrefix := True;
   if Radix <> 0 then
   begin
@@ -154,28 +169,49 @@ begin
     if Radix <> 16 then StripPrefix := False;
   end
   else Radix := 10;
-  if StripPrefix and (I + 1 <= Length(T)) and (T[I] = '0') and ((T[I + 1] = 'x') or (T[I + 1] = 'X')) then
+  if StripPrefix and (I + 1 < N) and (P[I] = '0') and ((P[I + 1] = 'x') or (P[I + 1] = 'X')) then
   begin
     Inc(I, 2);
     Radix := 16;
   end;
   J := I;
+  SigStart := -1;
   Acc := 0;
-  while I <= Length(T) do
+  PollLeft := PARSE_POLL_UNITS;
+  while I < N do
   begin
-    case T[I] of
-      '0'..'9': D := Ord(T[I]) - 48;
-      'a'..'z': D := Ord(T[I]) - 87;
-      'A'..'Z': D := Ord(T[I]) - 55;
+    C := P[I];
+    case C of
+      '0'..'9': D := Ord(C) - 48;
+      'a'..'z': D := Ord(C) - 87;
+      'A'..'Z': D := Ord(C) - 55;
     else Break;
     end;
     if D >= Radix then Break;
-    Acc := Acc * Radix + D;
+    if SigStart < 0 then
+    begin
+      if D <> 0 then
+      begin
+        SigStart := I;
+        Acc := D;
+      end;
+    end
+    else Acc := Acc * Radix + D;
     Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
   end;
   if I = J then begin Res := MkDouble(NaN); Exit(True); end;
   { a long decimal numeral: its value rounded once (the accumulation above rounds at every digit) }
-  if (Radix = 10) and (I - J > 15) then Acc := StringToNumber(Copy(T, J, I - J));
+  if (Radix = 10) and (SigStart >= 0) and (I - SigStart > 15) then
+  begin
+    if not TryDecimalTextToNumberChars(P + SigStart, I - SigStart, @InterruptPending, Acc) then
+      Exit(PollDeadlineLimits);
+  end;
   if Acc = 0 then
   begin
     if Sign < 0 then Res := MkDouble(-0.0) else Res := MkInt(0);
@@ -199,39 +235,85 @@ end;
 
 { 19.2.4 parseFloat: the longest prefix that is a StrDecimalLiteral }
 function G_ParseFloat(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; T: UnicodeString; I, J, P, Digits: Integer;
+var S: PStr; P: PWideChar; N, Start, I, J, Q, Digits, PollLeft: Integer; D: Double;
 begin
   if not StrArg(Args, Argc, 1, S) then Exit(False);
-  T := TrimJSStart(StrToUnicode(S));
-  I := 1;
-  if (I <= Length(T)) and ((T[I] = '-') or (T[I] = '+')) then Inc(I);
-  if Copy(T, I, 8) = 'Infinity' then
+  P := StrChars(S);
+  N := S^.Len;
+  I := 0;
+  PollLeft := PARSE_POLL_UNITS;
+  while (I < N) and IsJSWhite(P[I]) do
   begin
-    if T[1] = '-' then Res := MkDouble(NegInfinity) else Res := MkDouble(Infinity);
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
+    end;
+  end;
+  Start := I;
+  if (I < N) and ((P[I] = '-') or (P[I] = '+')) then Inc(I);
+  if (I + 8 <= N) and (P[I] = 'I') and (P[I + 1] = 'n') and (P[I + 2] = 'f') and (P[I + 3] = 'i') and
+     (P[I + 4] = 'n') and (P[I + 5] = 'i') and (P[I + 6] = 't') and (P[I + 7] = 'y') then
+  begin
+    if P[Start] = '-' then Res := MkDouble(NegInfinity) else Res := MkDouble(Infinity);
     Exit(True);
   end;
   J := I;
-  while (I <= Length(T)) and CharInSet(T[I], ['0'..'9']) do Inc(I);
-  Digits := I - J;
-  if (I <= Length(T)) and (T[I] = '.') then
+  PollLeft := PARSE_POLL_UNITS;
+  while (I < N) and (P[I] >= '0') and (P[I] <= '9') do
   begin
-    P := I + 1;
-    while (P <= Length(T)) and CharInSet(T[P], ['0'..'9']) do Inc(P);
-    Inc(Digits, P - I - 1);
-    if Digits > 0 then I := P;
-  end;
-  if Digits = 0 then begin Res := MkDouble(NaN); Exit(True); end;
-  if (I <= Length(T)) and CharInSet(T[I], ['e', 'E']) then
-  begin
-    P := I + 1;
-    if (P <= Length(T)) and CharInSet(T[P], ['+', '-']) then Inc(P);
-    if (P <= Length(T)) and CharInSet(T[P], ['0'..'9']) then
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
     begin
-      while (P <= Length(T)) and CharInSet(T[P], ['0'..'9']) do Inc(P);
-      I := P;
+      PollLeft := PARSE_POLL_UNITS;
+      if not PollDeadlineLimits then Exit(False);
     end;
   end;
-  Res := MkNumber(StringToNumber(Copy(T, 1, I - 1)));
+  Digits := I - J;
+  if (I < N) and (P[I] = '.') then
+  begin
+    Q := I + 1;
+    PollLeft := PARSE_POLL_UNITS;
+    while (Q < N) and (P[Q] >= '0') and (P[Q] <= '9') do
+    begin
+      Inc(Q);
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := PARSE_POLL_UNITS;
+        if not PollDeadlineLimits then Exit(False);
+      end;
+    end;
+    Inc(Digits, Q - I - 1);
+    if Digits > 0 then I := Q;
+  end;
+  if Digits = 0 then begin Res := MkDouble(NaN); Exit(True); end;
+  if (I < N) and ((P[I] = 'e') or (P[I] = 'E')) then
+  begin
+    Q := I + 1;
+    if (Q < N) and ((P[Q] = '+') or (P[Q] = '-')) then Inc(Q);
+    if (Q < N) and (P[Q] >= '0') and (P[Q] <= '9') then
+    begin
+      PollLeft := PARSE_POLL_UNITS;
+      while (Q < N) and (P[Q] >= '0') and (P[Q] <= '9') do
+      begin
+        Inc(Q);
+        Dec(PollLeft);
+        if PollLeft = 0 then
+        begin
+          PollLeft := PARSE_POLL_UNITS;
+          if not PollDeadlineLimits then Exit(False);
+        end;
+      end;
+      I := Q;
+    end;
+  end;
+  if not TryDecimalTextToNumberChars(P + Start, I - Start, @InterruptPending, D) then
+    Exit(PollDeadlineLimits);
+  Res := MkNumber(D);
   Result := True;
 end;
 
@@ -771,8 +853,9 @@ begin
     if IsNumber(LenV) then
     begin
       D := NumOf(LenV);
-      if IsInfinite(D) then begin if D > 0 then L := D else L := 0; end
-      else if not IsNaN(D) then L := Max(Trunc(D) - Max(Argc - 1, 0), 0);
+      { in doubles: a length may be past any 64-bit integer }
+      if not IsNaN(D) then L := DTrunc(D) - Max(Argc - 1, 0);
+      if L <= 0 then L := 0;
     end;
   end;
   ObjOf(RootAt(TempTop - 1))^.Slots[0] := MkNumber(L);
@@ -1388,7 +1471,7 @@ threadvar
   SortFailed: Boolean;
 
 function SortLess(A, B: TValue; var Less: Boolean): Boolean;
-var CallArgs: array[0..1] of TValue; R: TValue; D: Double; SA, SB: TValue;
+var CallArgs: array[0..1] of TValue; R: TValue; D: Double; SA, SB: TValue; Cmp: Integer;
 begin
   if A = VUndefined then begin Less := False; Exit(True); end;
   if B = VUndefined then begin Less := True; Exit(True); end;
@@ -1406,7 +1489,8 @@ begin
   if not ToStringV(RootAt(TempTop - 2), SB) then begin PopRoots(2); Exit(False); end;
   SA := RootAt(TempTop - 1);
   PopRoots(2);
-  Less := StrCompare(StrOf(SA), StrOf(SB)) < 0;
+  if not TryStrCompare(StrOf(SA), StrOf(SB), Cmp) then Exit(PollDeadlineLimits);
+  Less := Cmp < 0;
   Result := True;
 end;
 
@@ -2110,40 +2194,74 @@ begin
 end;
 
 { 22.1.3.28 / 22.1.3.30 toLowerCase / toUpperCase: ASCII in place (the string itself when nothing changes), the
-  rest by the full default case mapping (special casing and final sigma included) }
-function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue): Boolean;
-var S: PStr; I, N: Integer; C: WideChar; Ascii, Change: Boolean; U, R: UnicodeString;
+  rest by the full default case mapping (special casing and final sigma included). Rules: a language with entries of
+  its own (ECMA-402 19.1.2 TransformCase) }
+function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMappingRules): Boolean;
+const
+  CASE_ASCII_POLL_UNITS = 65536;
+var S, OutS: PStr; P, Dst: PWideChar; I, N, ChunkEnd: Integer; C: WideChar; Ascii, Change: Boolean; R: UnicodeString;
 begin
   S := StrOf(V);
   N := S^.Len;
-  Ascii := True; Change := False;
-  for I := 0 to N - 1 do
+  P := StrChars(S);
+  { az and tr map an ASCII i to another letter }
+  Ascii := Rules <> cmrTurkic; Change := False;
+  I := 0;
+  while Ascii and (I < N) do
   begin
-    C := StrChars(S)[I];
-    if Ord(C) >= 128 then begin Ascii := False; Break; end;
-    if Upper then Change := Change or ((C >= 'a') and (C <= 'z'))
-    else Change := Change or ((C >= 'A') and (C <= 'Z'));
+    ChunkEnd := I + CASE_ASCII_POLL_UNITS;
+    if ChunkEnd > N then ChunkEnd := N;
+    while I < ChunkEnd do
+    begin
+      C := P[I];
+      if Ord(C) >= 128 then begin Ascii := False; Break; end;
+      if Upper then Change := Change or ((C >= 'a') and (C <= 'z'))
+      else Change := Change or ((C >= 'A') and (C <= 'Z'));
+      Inc(I);
+    end;
+    if not Ascii then Break;
+    if (I < N) and not PollDeadlineLimits then Exit(False);
   end;
   if Ascii then
   begin
     if not Change then begin Res := V; Exit(True); end;
-    SetLength(U, N);
-    for I := 0 to N - 1 do
+    PushRoot(V);
+    if (N > CASE_ASCII_POLL_UNITS) and not ReserveHeap(StringBytes(N)) then begin PopRoots(1); Exit(False); end;
+    OutS := NewString(N);
+    S := StrOf(RootAt(TempTop - 1));
+    PopRoots(1);
+    P := StrChars(S);
+    Dst := StrChars(OutS);
+    I := 0;
+    while I < N do
     begin
-      C := StrChars(S)[I];
-      if Upper and (C >= 'a') and (C <= 'z') then C := WideChar(Ord(C) - 32)
-      else if not Upper and (C >= 'A') and (C <= 'Z') then C := WideChar(Ord(C) + 32);
-      U[I + 1] := C;
+      ChunkEnd := I + CASE_ASCII_POLL_UNITS;
+      if ChunkEnd > N then ChunkEnd := N;
+      if Upper then
+        while I < ChunkEnd do
+        begin
+          C := P[I];
+          if (C >= 'a') and (C <= 'z') then C := WideChar(Ord(C) - 32);
+          Dst[I] := C;
+          Inc(I);
+        end
+      else
+        while I < ChunkEnd do
+        begin
+          C := P[I];
+          if (C >= 'A') and (C <= 'Z') then C := WideChar(Ord(C) + 32);
+          Dst[I] := C;
+          Inc(I);
+        end;
+      if (I < N) and not PollDeadlineLimits then Exit(False);
     end;
-    Res := StrFromUnicode(U);
+    Res := MkPtr(OutS);
     Exit(True);
   end;
-  { the default case mapping (Unicode's, with special casing and final sigma) of the engine's own generated
+  { the case mapping (Unicode's, with special casing and final sigma) of the engine's own generated
     Unicode data: the host ICU's may be older }
-  U := StrToUnicode(S);
-  if Upper then R := ECMAScriptDefaultUpperCase(U) else R := ECMAScriptDefaultLowerCase(U);
-  Res := StrFromUnicode(R);
-  Result := True;
+  if not TryMapECMAScriptCaseChars(P, N, Upper, Rules, @InterruptPending, R) then Exit(PollDeadlineLimits);
+  Result := StrFromWideCharsChecked(PWideChar(R), Length(R), Res);
 end;
 
 function StrProto_ToUpper(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -2206,14 +2324,6 @@ begin
   Result := WellFormed(Args, True, Res);
 end;
 
-function IsJSWhite(C: WideChar): Boolean; inline;
-begin
-  case Ord(C) of
-    9..13, 32, $A0, $1680, $2000..$200A, $2028, $2029, $202F, $205F, $3000, $FEFF: Result := True;
-  else Result := False;
-  end;
-end;
-
 function TrimMode(Args: TArgs; var Res: TValue; Mode: Integer): Boolean;
 var S: PStr; A, B: Integer;
 begin
@@ -2246,7 +2356,10 @@ end;
   forms come from UnicodeNormalization's pinned Unicode data, not the host's ICU, so a result is the same on every
   host, one without ICU included }
 function StrProto_Normalize(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; F: TValue; Form: UnicodeString; I: Integer; Ascii: Boolean; Kind: TUnicodeNormalizationForm;
+const
+  NORM_ASCII_POLL_UNITS = 65536;
+var S: PStr; P: PWideChar; F: TValue; Form, R: UnicodeString; I, N, ChunkEnd: Integer; Ascii: Boolean;
+  Kind: TUnicodeNormalizationForm;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if Arg(Args, Argc, 1) = VUndefined then Form := 'NFC'
@@ -2261,12 +2374,25 @@ begin
   else if Form = 'NFKD' then Kind := unfNFKD
   else Exit(ThrowError('RangeError', 'The normalization form should be one of NFC, NFD, NFKC, NFKD.'));
   S := StrOf(Args[0]);
+  N := S^.Len;
+  P := StrChars(S);
   Ascii := True;
-  for I := 0 to S^.Len - 1 do
-    if Ord(StrChars(S)[I]) >= 128 then begin Ascii := False; Break; end;
-  if Ascii then Res := Args[0]
-  else Res := StrFromUnicode(NormalizeUnicode(StrToUnicode(S), Kind));
-  Result := True;
+  I := 0;
+  while I < N do
+  begin
+    ChunkEnd := I + NORM_ASCII_POLL_UNITS;
+    if ChunkEnd > N then ChunkEnd := N;
+    while I < ChunkEnd do
+    begin
+      if Ord(P[I]) >= 128 then begin Ascii := False; Break; end;
+      Inc(I);
+    end;
+    if not Ascii then Break;
+    if (I < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  if Ascii then begin Res := Args[0]; Exit(True); end;
+  if not TryNormalizeUnicodeChars(P, N, Kind, @InterruptPending, R) then Exit(PollDeadlineLimits);
+  Result := StrFromWideCharsChecked(PWideChar(R), Length(R), Res);
 end;
 
 const
@@ -2376,8 +2502,7 @@ begin
   if Arg(Args, Argc, 2) <> VUndefined then
   begin
     if not ToNumberV(Args[2], LimD) then Exit(False);
-    if IsNaN(LimD) or IsInfinite(LimD) then Lim := 0
-    else Lim := Int64(Trunc(LimD)) and $FFFFFFFF;   { ToUint32 }
+    Lim := DoubleToUint32Mod(LimD);   { ToUint32 }
   end;
   { 22.1.3.23 steps 5-6: ToString(separator) before the limit's early return }
   if Arg(Args, Argc, 1) <> VUndefined then
@@ -2707,7 +2832,7 @@ var S, T: PStr; C: Integer;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not StrArg(Args, Argc, 1, T) then Exit(False);
-  C := StrCompare(StrOf(Args[0]), T);
+  if not TryStrCompare(StrOf(Args[0]), T, C) then Exit(PollDeadlineLimits);
   if C < 0 then Res := MkInt(-1) else if C > 0 then Res := MkInt(1) else Res := MkInt(0);
   Result := True;
 end;
@@ -3315,7 +3440,8 @@ end;
 var
   SymbolCounter: Integer = 0;
 
-function NewSymbol(const Desc: UnicodeString): TValue;
+{ the Symbol described by Desc whose key atom is Key }
+function SymbolWithKey(Desc, Key: PStr): TValue;
 var C: PByte;
 begin
   C := GetMem(24);
@@ -3326,10 +3452,27 @@ begin
   PCell(C)^.Extra := 0;
   AddPermanentCell(C);
   Inc(SymbolCounter);
-  PValue(C + 8)^ := MkPtr(AtomOf(Desc));
-  PPointer(C + 16)^ := NewKeyAtom(Desc, kfSymbol);
+  PValue(C + 8)^ := MkPtr(Desc);
+  PPointer(C + 16)^ := Key;
   Result := MkPtr(C);
-  KeyPayload(PStr(PPointer(C + 16)^))^ := Result;   { symbols are permanent cells }
+  KeyPayload(Key)^ := Result;   { symbols are permanent cells }
+end;
+
+function NewSymbolOf(Desc: PStr): TValue;
+begin
+  Result := SymbolWithKey(Desc, NewKeyAtomOf(Desc, kfSymbol));
+end;
+
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
+var Key: PStr;
+begin
+  Result := NewKeyAtomOfChecked(Desc, kfSymbol, Key);
+  if Result then Res := SymbolWithKey(Desc, Key);
+end;
+
+function NewSymbol(const Desc: UnicodeString): TValue;
+begin
+  Result := NewSymbolOf(AtomOf(Desc));
 end;
 
 function NewSymbolValue(const Desc: UnicodeString): TValue;
@@ -3344,7 +3487,7 @@ begin
   if (Argc >= 1) and (Args[1] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 1, S) then Exit(False);
-    Res := NewSymbol(StrToUnicode(S));
+    if not AtomizeChecked(S, S) or not NewSymbolOfChecked(S, Res) then Exit(False);
   end
   else
   begin
@@ -3431,6 +3574,13 @@ var Ix: PValueArray;
 begin
   Ix := MapIndex(M);
   Result := (Ix^.Data[MIX_ADDR] = MkInt(0)) or (IntOf(Ix^.Data[MIX_EPOCH]) = Int32(GCMinorCount));
+end;
+
+{ makes the hash of a long string key ahead of MapFind and MapAppend, which cannot stop inside it. False with the
+  abort of a run that is to stop pending. It allocates only that abort's error }
+function MapKeyHashed(K: TValue): Boolean; inline;
+begin
+  Result := not IsString(K) or StrHashChecked(StrOf(K));
 end;
 
 { never allocates: the index when it is current, a scan otherwise }
@@ -3744,6 +3894,7 @@ var I: Integer;
 begin
   if not ThisMap(Args, okMap) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   I := MapFind(Args[0], Arg(Args, Argc, 1));
   if I < 0 then Res := VUndefined else Res := MapEntries(Args[0])^.Data[I + 1];
   Result := True;
@@ -3756,6 +3907,7 @@ begin
   MapEnsureIndex(Args[0]);
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
+  if not MapKeyHashed(K) then Exit(False);
   I := MapFind(Args[0], K);
   if I >= 0 then ValueArrayStore(MapEntries(Args[0]), I + 1, Arg(Args, Argc, 2))
   else MapAppend(Args[0], K, Arg(Args, Argc, 2));
@@ -3767,6 +3919,7 @@ function MapProto_Has(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin
   if not MapLikeThis(Args) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   Res := MkBool(MapFind(Args[0], Arg(Args, Argc, 1)) >= 0);
   Result := True;
 end;
@@ -3776,6 +3929,7 @@ var I: Integer; E: PValueArray;
 begin
   if not MapLikeThis(Args) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   I := MapFind(Args[0], Arg(Args, Argc, 1));
   if I < 0 then begin Res := VFalse; Exit(True); end;
   E := MapEntries(Args[0]);
@@ -3831,6 +3985,7 @@ begin
   MapEnsureIndex(Args[0]);
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
+  if not MapKeyHashed(K) then Exit(False);
   if MapFind(Args[0], K) < 0 then MapAppend(Args[0], K, K);
   Res := Args[0];
   Result := True;

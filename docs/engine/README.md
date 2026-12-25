@@ -274,6 +274,14 @@ after each full one, for one step of an instruction limit (`RepeatCodeUnits`). A
 busy or virtual machine the system can take long to hand it out ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
+A built-in that reads a whole string looks at the deadline and a host's abort every 4,096 to 65,536 code units
+(`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings,
+`parseInt`, `parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through
+an array. So does the hash of a long string that becomes a key: a property's, a `Map`'s, a `Set`'s or a `Symbol`'s.
+`TextEncoder` looks every 262,144, and `BigInt` every 256 digits. None charges instruction units for it. `escape` and
+`unescape` are prelude JavaScript and stop as script code does. `normalize` hands the normalizer pieces that end
+before a character that neither reorders nor composes with what precedes it, so the result is the whole text's.
+
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
 which charges one unit of native work through the `NativeWorkHook` the engine installs for as long as the thread has
@@ -588,7 +596,8 @@ The artifact carries the compile profile, source path and module link informatio
 reader bounds every length and count (64 MiB, 256 nested functions). The verifier (`Goccia.ArtifactVerify.inc`)
 checks every operand of every instruction, the jump targets, a terminator at the end, the exception handler
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
-emits, and makes every suspension keep all its registers. What the code cannot show, a register holding the
+emits and an inline cache two instructions share, but for the compiler's two pairs, and makes every suspension keep
+all its registers. What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
@@ -602,13 +611,12 @@ receiver guard deoptimizes, so field initializers keep the fast tiers and the in
 (`opDefEnumMember`) is checked wherever it runs: inline in FastLoop and in `JH_DefField`, which is the baseline JIT's
 code for it; the optimizing tier does not take the instruction. In a template read from a file it is always the
 uncached define (FastLoop hands it to `Execute`), which neither takes nor fills the inline cache, so a function with
-the cached shape in the register, or a class field's define pointed at the same cache, changes no member's
-attributes. The compiler's own code keeps its fast paths.
+the cached shape in the register changes no member's attributes. The compiler's own code keeps its fast paths.
 `GOCCIA_ARTIFACT_SCRAMBLE=<seed>` (tests only) rewrites register operands after reading, so code that passes the
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
 TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
-function, and points an enum member's and a class field's define at one cache, and expects each define's own result.
+function, points instructions at others' inline caches, which the verifier must refuse, and runs the compiler's pairs.
 
 Code for a file names no global lexical binding by its index in the compiling engine's table: another engine
 numbers them differently, so such a binding is found by name at run time. `Goccia.Modules` loads a `.gbc` file as

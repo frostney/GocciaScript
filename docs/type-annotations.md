@@ -191,9 +191,10 @@ const names = new Map<string, string>();
 // the type arguments of a class's `extends` or `implements` clause. So a `/` or
 // `/=` there is the SyntaxError any other token there is, at the `/`
 // (`class Box / 2 {}` and `class Box<T> / 2 {}` are `Expected "{" before class
-// body`), not the start of a regular expression (ADR 0329). In the head of a
-// `declare function`, and of a function that `--warning-unsupported-features`
-// skips, a `/` still starts one.
+// body`), not the start of a regular expression (ADR 0329). The same holds in
+// the head of a `declare function` and of a function that
+// `--warning-unsupported-features` skips, and wherever the parser asks for one
+// particular token, such as after `if` or a property's name (ADR 0332).
 class Box<T> implements Container {
   public value: T;
   private label?: string;
@@ -241,7 +242,15 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
   const idOf = <T extends { id: number }>(v: T): number => v.id;
   ```
 
-  A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list closes before `(` or a template, and holds nothing that cannot be type syntax. So `a < b > (c)` is a generic call here, while `a < f() > (c)` and ``a < `x${b + 1}` > (c)`` stay comparisons, and so does a list with an operator, a conditional expression, an assertion or `void` with an operand: `a < b + 1 > (c)`, `a < b ? x : y > (c)`, `a < b as T > (c)`, `a < void 0 > (c)`. The same holds after `new`, in JavaScript files too: `new Foo < b + 1 > (c)` compares, and `new Box<-1>()` passes a negative number as a type argument. The `-` is that sign only where a type can start, so `new Foo < b - 1 > (c)` and `new Foo < out - 1 > (c)` subtract and compare. A `new` expression can do without its argument list, so its type arguments also close before the end of the expression: `const box = new Box<number>;`. In TypeScript files they close wherever TypeScript lets them: before a line break, before a binary operator, `new Box<number> / 2` and `new Box<number> as Box<string>`, and before a token that cannot start an expression, `new Box<number> ? a : b`. As in TypeScript, `<`, `+`, `-` or a token that starts with `>` keeps the comparison, also on the next line, and so does an operand on the same line: `new Foo < b > -1`. Unlike in TypeScript, so does `.` or `?.` anywhere, and `[` on the next line. A list with a template literal type that has substitutions, such as `` `user-${string}` ``, is erased only when the whole list reads as types: names with type arguments, literals, `keyof`, `typeof`, `readonly`, `infer`, unions, intersections, conditional types, indexed access, arrays, tuples, object types of property signatures, mapped types, function, generic function and constructor types, import types and templates whose substitutions are such types. Any other list with a template keeps the comparison reading, even where TypeScript would read a rarer type form: an object type with a member other than a property signature, a constrained `infer U extends T`, a destructured or computed name, an import type with attributes, a negative number beside the template at the top of the list, or a generic function type written straight after the list's `<`, which lexes as a shift ([how to write it](#a-generic-function-type-as-the-first-type-argument)). In TypeScript files a template after a `new` expression's type arguments tags the callee before `new` applies to it, across a line break too, as without type arguments (``new tag<T>`text` ``); in JavaScript files ``new tag < T > `text` `` stays a comparison. A list after a template follows the same rules as one after a name, in JavaScript files too: ``new tag`text` < b > (c)`` passes `b` as a type argument.
+  A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list holds nothing but types, and it closes before `(` or a template. So `a < b > (c)` is a generic call here, and so is `a < -1 > (c)`, since `-1` is a literal type. A list that holds an expression, at its top level or in any brackets, keeps the comparison: `a < b + 1 > (c)`, `a < (b - 1) > (c)`, `a < [f()] > (c)`, `a < { x: b + 1 } > (c)`, `a < new Foo() > (c)`, `a < b as T > (c)`, `a < void 0 > (c)`, ``a < `x${b + 1}` > (c)``.
+
+  The same holds after `new`, in JavaScript files too: `new Foo < (b - 1) > (c)` compares and `new Box<-1>()` passes a type argument. A list that reads as an expression and as types, such as `new Foo < (b) > (c)`, is type arguments there; to compare in such a case, write `(new Foo < (b)) > (c)`. A template literal type that has substitutions is read as a type only in TypeScript files.
+
+  Some type forms are not read in a list. It is then read as an expression, and most of them are a `SyntaxError` there. They are the forms that TypeScript's parser reads and its checker then reports, such as a parameter with a default (`(a = 1) => void`) or a member name computed by a call; and two forms that TypeScript accepts: a destructured parameter with a key computed by more than a name or a literal (`({ [a + b]: [c] }: T) => void`), and a generic function type written straight after the list's `<`, which lexes as a shift ([how to write it](#a-generic-function-type-as-the-first-type-argument)).
+
+  A `new` expression can do without its argument list, so its type arguments also close before the end of the expression: `const box = new Box<number>;`. In TypeScript files they close wherever TypeScript lets them: before a line break, before a binary operator, `new Box<number> / 2` and `new Box<number> as Box<string>`, and before a token that cannot start an expression, `new Box<number> ? a : b`. As in TypeScript, `<`, `+`, `-` or a token that starts with `>` keeps the comparison, also on the next line, and so does an operand on the same line: `new Foo < b > -1`. Unlike in TypeScript, so does `.` or `?.` anywhere, and `[` on the next line.
+
+  In TypeScript files a template after a `new` expression's type arguments tags the callee before `new` applies to it, across a line break too, as without type arguments (``new tag<T>`text` ``); in JavaScript files ``new tag < T > `text` `` stays a comparison. A list after a template follows the same rules as one after a name, in JavaScript files too: ``new tag`text` < b > (c)`` passes `b` as a type argument.
 
 - **`.js`, `.jsx`, `.tsx`, `.mjs`** — JSX is recognised, so a bare `<T>` is read as a JSX element. Where an assignment expression can start, a type parameter list opens a generic arrow by TypeScript's rule for `.tsx`: a name, after an optional `const`, followed by a trailing comma, a default, another parameter, or `extends` and a constraint:
 
@@ -349,6 +358,14 @@ const area = shape as Shape.area();   // SyntaxError: Unexpected "(" after the t
 const size = (shape as Shape).area(); // calls area on the asserted value
 let total: number (compute());        // SyntaxError: Unexpected "(" after the type "number"
 const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
+```
+
+In an annotation, an arithmetic, equality, logical or assignment operator after a complete type is a `SyntaxError` as well, at the operator: `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--`, and `+=` and the other compound assignments except the shifts (`<<=`, `>>=`, `>>>=`). This holds in the annotation of a binding, a parameter, a return type, a class field and `catch`. It does not reach a type alias's type, an interface's members or a `declare` declaration's types, and `>=`, `instanceof`, `?`, `!` and `~` are not in the list. Inside brackets the type grammar below refuses the operator instead: `let o: { a: number + 1 }` is `Unexpected "+" after the type "number"`. In an assertion, the same operator ends the type and the expression goes on ([Operators After `as` and `satisfies`](#operators-after-as-and-satisfies)):
+
+```typescript
+let total: number + 2;                // SyntaxError: Unexpected "+" after the type "number"
+class Box { size: number / 2 }        // SyntaxError: Unexpected "/" after the type "number"
+const next = index as number + 1;     // (index as number) + 1
 ```
 
 Once a type passes the checks below, it is read whole by the type grammar of TypeScript's parser: in an annotation, in the type of an `as` or `satisfies` assertion and in a `class ... implements` list. The first token that cannot be part of the type is a `SyntaxError` at that token, which the message names, so code inside a type's brackets, an operator between two types and a type that starts with an operator are refused rather than erased ([ADR 0344](adr/0344-a-committed-type-is-read-by-the-type-grammar.md)):

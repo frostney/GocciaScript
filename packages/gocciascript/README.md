@@ -42,7 +42,7 @@ other than 0, the error in `stderr`, and the files it wrote until then. A wrong 
 | `path` | The path `run` gives the source, for its imports and error messages | `script.ts` |
 | `stdin` | What the script reads from `/dev/stdin` | empty |
 | `signal` | An `AbortSignal` that stops the run. The result then has `aborted: true` | |
-| `timeoutMs` | The time limit | 5000 |
+| `timeoutMs` | The time limit, at most 2,147,481,647 (24.8 days) | 5000 |
 | `maxMemory` | The engine's heap limit in bytes | 64 MiB |
 | `maxOutput` | The bytes kept of `stdout`, and of `stderr`. `truncated` says that there was more | 1 MiB |
 | `maxFiles`, `maxFileBytes` | How many files and directories there may be, and the files' bytes together | 20,000 and 64 MiB |

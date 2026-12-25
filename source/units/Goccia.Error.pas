@@ -53,7 +53,8 @@ type
 function ErrorDisplayName(const AError: TGocciaError): string;
 
 { Formats a detailed error message with source context and caret pointer.
-  Can be used for any error source — TGocciaError, TGocciaThrowValue, etc. }
+  Can be used for any error source — TGocciaError, TGocciaThrowValue, etc.
+  Without an AFileName the message is the error's name and text (and suggestion). }
 function FormatErrorWithSourceContext(
   const ADisplayName, AMessage, AFileName: string;
   const ALine, AColumn: Integer;
@@ -177,6 +178,10 @@ begin
     Buffer.Append(Colorize('Suggestion: ' + ASuggestion, ANSI_YELLOW, AUseColor));
     Buffer.Append(sLineBreak);
   end;
+
+  // An error without a place of its own is its header alone.
+  if AFileName = '' then
+    Exit(Buffer.ToString);
 
   // Location: --> file:line:column
   Buffer.Append('  ');

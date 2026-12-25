@@ -1546,6 +1546,30 @@ begin
   Result := ExpandXRangeToken(AToken, AOptions);
 end;
 
+// One side of a hyphen range, as node-semver's hyphenReplace reads it: "1.2.3 - 2.3" is ">=1.2.3 <2.4.0-0". A side
+// means the x-range ">=side" or "<=side", except for a full version without a prerelease under includePrerelease: the
+// range then starts at that version's first prerelease ("-0"), or ends before the first one of the next patch.
+function ExpandHyphenBound(const AOperator, ASide: string;
+  const AOptions: TGocciaSemverOptions): TGocciaSemverStringArray;
+var
+  Bound: TGocciaSemver;
+begin
+  if AOptions.IncludePrerelease and ParseSemver(ASide, AOptions, Bound) and
+    (Length(Bound.Prerelease) = 0) then
+  begin
+    SetLength(Result, 1);
+    if AOperator = '<=' then
+    begin
+      Inc(Bound.Patch);
+      Result[0] := '<' + NormalizeVersion(Bound) + '-0';
+    end
+    else
+      Result[0] := AOperator + NormalizeVersion(Bound) + '-0';
+    Exit;
+  end;
+  Result := ExpandXRangeToken(AOperator + ASide, AOptions);
+end;
+
 function ParseRangeSet(const ARangePart: string;
   const AOptions: TGocciaSemverOptions): TGocciaSemverComparatorArray;
 var
@@ -1558,8 +1582,8 @@ begin
   begin
     LeftPart := Copy(Working, 1, Pos(' - ', Working) - 1);
     RightPart := Copy(Working, Pos(' - ', Working) + 3, MaxInt);
-    Tokens := ExpandComparatorToken(LeftPart, AOptions);
-    ExpandedTokens := ExpandComparatorToken(RightPart, AOptions);
+    Tokens := ExpandHyphenBound('>=', LeftPart, AOptions);
+    ExpandedTokens := ExpandHyphenBound('<=', RightPart, AOptions);
     Tokens := AppendStringArray(Tokens, ExpandedTokens);
   end
   else

@@ -320,29 +320,12 @@ begin
   Result.TimeZoneName := S(17);
 end;
 
-{ a string the UTF-8 round trip of the ICU calls keeps: no lone surrogate }
-function NoLoneSurrogate(const S: UnicodeString): Boolean;
-var I: Integer; C: Word;
+{ the case mapping entries of a language transformCase names: 'az', 'lt', 'tr', or '' for the default mapping }
+function CaseMappingRulesOf(const Language: string): TCaseMappingRules;
 begin
-  I := 1;
-  while I <= Length(S) do
-  begin
-    C := Ord(S[I]);
-    if (C >= $D800) and (C <= $DBFF) and (I < Length(S)) and (Ord(S[I + 1]) >= $DC00) and (Ord(S[I + 1]) <= $DFFF) then
-      Inc(I, 2)
-    else if (C >= $D800) and (C <= $DFFF) then Exit(False)
-    else Inc(I);
-  end;
-  Result := True;
-end;
-
-{ Goccia.Builtins' CaseMapHook: ICU's full case mapping (Locale '' the root's) }
-function IntlCaseMap(const S: UnicodeString; const Locale: string; Upper: Boolean; var R: UnicodeString): Boolean;
-var O: string;
-begin
-  if not NoLoneSurrogate(S) then Exit(False);
-  if Upper then Result := TryICUUpperCase(Locale, S, O) else Result := TryICULowerCase(Locale, S, O);
-  if Result then R := O;
+  if (Language = 'az') or (Language = 'tr') then Result := cmrTurkic
+  else if Language = 'lt' then Result := cmrLithuanian
+  else Result := cmrDefault;
 end;
 
 { intlOp 20: a number (or a decimal string) formatted, as a string or parts. A numbering system newer than the
@@ -521,11 +504,7 @@ begin
       end;
     60:
       { the case mapping of String.prototype.toLocaleLowerCase / toLocaleUpperCase }
-      begin
-        if IntlCaseMap(StrToUnicode(StrOf(Args[3])), SArg(Args, Argc, 2), Args[4] = VTrue, U) then Res := StrFromUnicode(U)
-        else if Args[4] = VTrue then Res := StrFromUnicode(ECMAScriptDefaultUpperCase(StrToUnicode(StrOf(Args[3]))))
-        else Res := StrFromUnicode(ECMAScriptDefaultLowerCase(StrToUnicode(StrOf(Args[3]))));
-      end;
+      Result := CaseConvert(Args[3], Args[4] = VTrue, Res, CaseMappingRulesOf(SArg(Args, Argc, 2)));
     41:
       if TryGetRelativeTimePattern(SArg(Args, Argc, 2), RelUnit(SArg(Args, Argc, 3)), RP) then
       begin
@@ -612,7 +591,6 @@ procedure InitIntl;
 var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..5] of TValue; Ok: Boolean; Mark: Integer;
 begin
   Mark := LazyMark;
-  CaseMapHook := @IntlCaseMap;
   if not CompilePrelude('<intl>', IntlSrc, pkBuiltins, T, Err) then raise Exception.Create('intl prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('intl prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('intl prelude run');

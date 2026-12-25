@@ -6,6 +6,7 @@
 [#2677](https://github.com/frostney/GocciaScript/issues/2677),
 [#2688](https://github.com/frostney/GocciaScript/issues/2688),
 [#3470](https://github.com/frostney/GocciaScript/issues/3470),
+[ADR 0345](0345-a-type-argument-list-is-decided-by-reading-it-as-types.md),
 [Type annotations](../type-annotations.md#code-after-a-complete-type)
 
 ## Context
