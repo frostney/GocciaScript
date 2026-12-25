@@ -4994,6 +4994,8 @@ console.log("A slash where only a punctuator can follow...");
     { desc: "after async in an object literal", source: `const o = { async @ 2 };\n${after}`, message: propertyName, line: 1, column: 19 },
     { desc: "where a class member starts", source: `class C { x; @ 2 }\n${after}`, message: "Expected method or property name", line: 1, column: 14 },
     { desc: "after a class member's decorator", source: `const dec = (c) => c;\nclass C { @dec @ 2 m() {} }\n${after}`, message: "Expected method or property name", line: 2, column: 16 },
+    { desc: "where a pattern's member name goes after a dot", source: `const x = 1;\nconsole.log(x is Math.@ 2);\n${after}`, message: 'Expected property name after "."', line: 2, column: 23 },
+    { desc: "where an object pattern's key goes in a match", source: `const x = 1;\nconsole.log(x is { @ 2 });\n${after}`, message: "Expected property name in object pattern", line: 2, column: 20 },
     { desc: "after a list of exports", source: `const a = 1;\nexport { a } @ from "x";\n${after}`, message: 'Expected ";" after export declaration', line: 2, column: 14, extraFlags: module },
 
     // Issue #3438 second table: heads that warning mode skips
@@ -5050,6 +5052,8 @@ console.log("A slash where only a punctuator can follow...");
       { desc: "a type alias's list closed twice", source: `type T<U>> = number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
       { desc: "a type alias's list closed by >>=", source: `type T<U>>= number;\n${after}`, message: aliasListAssign, line: 1, column: 10, flags: [] },
       { desc: "an ambient function's list closed by >>=", source: `declare function f<T>>= 2 (): void;\n${after}`, message: functionParen, line: 1, column: 22, flags: [] },
+      // A `>>` inside an object type closes no list there.
+      { desc: "a >> inside an object type in a type alias's list", source: `type T<U extends { a: X>> }> = 1;\n${after}`, message: 'Unexpected ">>" in type syntax', line: 1, column: 24, flags: [] },
       // ADR 0332: a type that starts with a `/` is refused at it
       { desc: "a type that starts with a slash", source: `let v: / number = 1 / 2;\n${after}`, message: '"/" is not valid type syntax', line: 1, column: 8, flags: [] },
       { desc: "a type that starts with a slash-assign", source: `let v: /= number;\n${after}`, message: '"/=" is not valid type syntax', line: 1, column: 8, flags: [] },

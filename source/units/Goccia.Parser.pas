@@ -6535,7 +6535,7 @@ begin
       end
       else if Check(gttBigInt) then
         Key := ConvertBigIntLiteralName(Advance.Lexeme)
-      else if IsIdentifierNameToken(Peek.TokenType) then
+      else if IsIdentifierNameToken(AskedTokenType) then
       begin
         CanUseShorthand := Check(gttIdentifier);
         Key := Advance.Lexeme
@@ -6602,7 +6602,7 @@ begin
         Continue;
       end;
 
-      if IsIdentifierNameToken(Peek.TokenType) then
+      if IsIdentifierNameToken(AskedTokenType) then
         Token := Advance
       else
         raise TGocciaSyntaxError.Create('Expected property name after "."',
@@ -21662,13 +21662,15 @@ begin
         ClosingAngles := TypeAngleCloseCount(TokenType);
         Inc(AWalk.AngleDepth, OpeningAngles);
         if (ClosingAngles > AWalk.AngleDepth) and AWalk.HasList and
-           (AWalk.ListEnd < 0) and (AWalk.AngleDepth > 0) then
+           (AWalk.ListEnd < 0) and (AWalk.AngleDepth > 0) and
+           (AWalk.BraceDepth = 0) then
         begin
-          // The type parameter list closes at its own '>' (ADR 0329, #3438).
+          // The type parameter list closes at its own '>' (ADR 0332, #3438).
+          // A `>>` inside an object type's braces closes no list there: it is
+          // reported where it stands.
           AWalk.ListEnd := AWalk.NextIndex;
           AWalk.ListEndExcess := ClosingAngles - AWalk.AngleDepth;
-          if AWalk.BraceDepth = 0 then
-            Dec(AWalk.TopAngleDepth, AWalk.AngleDepth);
+          Dec(AWalk.TopAngleDepth, AWalk.AngleDepth);
           AWalk.AngleDepth := 0;
         end
         else if ClosingAngles > AWalk.AngleDepth then

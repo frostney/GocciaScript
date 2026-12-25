@@ -39,7 +39,7 @@ ADR 0329 also left these open:
   list is `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--` and the
   compound assignments other than `<<=`, `>>=` and `>>>=`. Those, `>=`, `instanceof`, `?`, `!` and `~` are not in it:
   a `>=` or `>>=` can close a type argument list before its `=`, and the others stay open with #2694. `class C { x: number + 2 }` is
-  `Unexpected "+" after the type "number"` at the `+`; a type of more than one token is not named. Before that, the type is checked up to the operator, so an
+  `Unexpected "+" after the type "number"` at the `+`; only a type that is one name or keyword is named. Before that, the type is checked up to the operator, so an
   earlier defect gets its own error. This holds for committed annotations: bindings, parameters, return types, class
   fields and `catch`, and the parameters and return type of an arrow function, whose guess steps over the operator as
   it steps over a `+`. It does not hold for `as` and `satisfies`, where an operator ends the type.
