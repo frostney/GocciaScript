@@ -532,8 +532,9 @@ procedure AddPermanentCell(P: Pointer);
 function UsingKey(I: Integer): PStr;
 function KeyPayload(K: PStr): PValue; inline;
 { A followed by B. A result of 256 or more code units is a view of a growable buffer: appended in place when A is the
-  newest view of a buffer with room, else written into a new buffer, which is reserved first (ADR 0202): twice the
-  result when that fits without a collection, else the result and a sixteenth more, or the result alone. VUndefined, which no
+  newest view of a buffer with room, else written into a new buffer: 1,024 code units for a result of 512 or fewer, made
+  at once as a short string is; a larger one is reserved first (ADR 0202, ConcatBufferCap): twice the result when that
+  fits, else the result and a sixteenth more, or the result alone. VUndefined, which no
   concatenation is, when not even the result fits under HeapCeiling after a full collection, with nothing allocated
   and the refusal recorded for the caller's RangeError (Goccia.VM's ConcatStringsValue throws it); a TValue rather
   than a Boolean and an out parameter, so that the result of the common case comes back in a register. Collects }
@@ -2727,15 +2728,15 @@ begin
   Result := StartsYoung(Size) or HeapHasRoom(CellBytes(Size));
 end;
 
-{ the capacity of the new buffer a concatenation of Total code units grows into, reserved before it is made
-  (ADR 0202): twice the result when that fits without a collection, else, as growth stops doubling at the limit, the
-  result and a sixteenth more or the result alone; -1 when not even the result fits after a full collection, with the
-  refusal recorded. Collects: the caller's strings stay rooted. Out of ConcatStrings, so that the short concatenations
-  it makes keep a small frame }
+{ the capacity of the new buffer a concatenation of Total code units, more than 512, grows into, reserved before it is
+  made (ADR 0202): twice the result when that fits, tested before any collection and again after the one the result's
+  own reservation runs when it is needed, else, as growth stops doubling at the limit, the result and a sixteenth more
+  or the result alone; -1 when not even the result fits after a full collection, with the refusal recorded. Collects:
+  the caller's strings stay rooted. Out of ConcatStrings, so that the short concatenations it makes keep a small
+  frame }
 function ConcatBufferCap(Total: Integer): Integer; noinline;
 begin
   Result := Total * 2;
-  if Result < 1024 then Result := 1024;
   if StrBufFits(Result) then Exit;
   if not HeapReserveCell(StrBufCellSize(Total)) then Exit(-1);
   if StrBufFits(Result) then Exit;
@@ -2768,12 +2769,17 @@ begin
     Buf := StrBufOf(A)   { A is the newest view and the buffer has room: append in place }
   else
   begin
-    { the buffer, reserved before it is made (A and B stay rooted across the collection a reservation may run) }
-    Cap := ConcatBufferCap(Total);
-    if Cap < 0 then
+    { the buffer: one of the least capacity, 1,024 code units, is as bounded as a short string and is made at once;
+      a larger one is reserved before it is made (A and B stay rooted across the collection a reservation may run) }
+    if Total <= 512 then Cap := 1024
+    else
     begin
-      PopRoots(2);
-      Exit(VUndefined);
+      Cap := ConcatBufferCap(Total);
+      if Cap < 0 then
+      begin
+        PopRoots(2);
+        Exit(VUndefined);
+      end;
     end;
     Buf := PStrBuf(AllocCell(StrBufCellSize(Cap), ckStrBuf));
     Buf^.Cap := Cap;
