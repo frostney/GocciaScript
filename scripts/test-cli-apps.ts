@@ -21194,7 +21194,10 @@ await section("Loader: an aborted fetch's worker reports its address decision af
       // the aborted request's own events, by its fetch() call's line
       const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
       checkAbandonedAudit("Aborted fetch whose worker had finished", events);
-      if (events.length === 3 && wait < 4_800) continue;
+      if (events.length === 3 && wait < 4_800) {
+        console.log(`  the worker was not done ${wait} ms after its fetch() call: repeated with twice the wait`);
+        continue;
+      }
       if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
         throw new Error(`The worker's address decision should follow the abandoned event (waited ${wait} ms): ${JSON.stringify(events)}`);
       break;
