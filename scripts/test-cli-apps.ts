@@ -24735,6 +24735,63 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       }
     }
 
+    // 3g. A run that makes more than one engine refuses a pipe each engine would read again, and one engine reads a
+    // pipe once however often it is asked for it.
+    {
+      const many = join(tmp, "many-engines");
+      // a project whose root config names the pipe as its manifest, from a directory of its own
+      const project = join(many, "project");
+      mkdirSync(project, { recursive: true });
+      const manyPipe = join(project, "in-pipe.json");
+      mkfifo(manyPipe);
+      writeFileSync(join(project, "goccia.json"), '{"modules": "in-pipe.json"}\n');
+      writeFileSync(join(many, "regular.json"), '{"reg": {"content": "export const r = 2;"}}\n');
+      writeFileSync(join(project, "a.js"), 'import { v } from "virt"; console.log("a", v);\n');
+      writeFileSync(join(project, "b.js"), "console.log(2);\n");
+      writeFileSync(join(many, "heap.test.js"), 'test("kept", () => { expect({ a: 1 }).toEqual({ a: 1 }); });\n');
+      writeFileSync(join(many, "nested.js"), 'import { runScript } from "goccia"; console.log(typeof runScript);\n');
+      const refusals: [string, string, string, string[]][] = [
+        // the root config's manifest beside the command line's: each file's engine reads both
+        ["a root config's manifest beside --modules", "--modules", project,
+          [resolve(RUNNER), "--modules=../regular.json", "a.js", "b.js"]],
+        // each object expect() was given is restored in an engine set up as the file's
+        ["--heap-snapshots", "--globals", many,
+          [resolve(TESTRUNNER), `--globals=${manyPipe}`, "--heap-snapshots", "--no-progress", "heap.test.js"]],
+        // each runScript child is an engine set up as the root's
+        ["a sandbox run's manifest", "--modules", many,
+          [resolve(RUNNER), "--sandbox", `--modules=${manyPipe}`, "nested.js"]],
+        ["a sandbox run's import map", "--import-map", many,
+          [resolve(RUNNER), "--sandbox", `--import-map=${manyPipe}`, "nested.js"]],
+      ];
+      for (const [what, flag, cwd, command] of refusals) {
+        // nothing opens the pipe, so no writer is needed: a hang here is the failure
+        const proc = spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+        const out = proc.stdout.toString() + proc.stderr.toString();
+        if (proc.exitedDueToTimeout || proc.exitCode !== 2 || !out.includes(`${flag}: "${manyPipe}" is not a regular file`) ||
+            !out.includes("can make more than one engine"))
+          throw new Error(`${what} as a pipe was not refused by name (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): ${out}`);
+      }
+      // one engine: the root config and the command line both name the pipe, which is read once
+      const both = await runWithFifoPayload(manyPipe, '{"virt": {"content": "export const v = 7;"}}\n',
+        [resolve(RUNNER), `--modules=${manyPipe}`, "a.js"], project);
+      if (both.timedOut || both.exitCode !== 0 || !containsLine(normalizeLineEndings(both.stdout), "a 7"))
+        throw new Error(`A pipe named by the root config and --modules (exit ${both.exitCode}, timedOut=${both.timedOut}): ${both.stdout}${both.stderr}`);
+      // a sandbox run of a regular manifest still gives it to each runScript child
+      writeFileSync(join(many, "child.js"), [
+        'import { writeFileSync } from "fs";',
+        'import { runScript } from "goccia";',
+        'import { r } from "reg";',
+        'writeFileSync("/child.js", \'import { r } from "reg"; console.log("child", r);\');',
+        'console.log("root", r, runScript("/child.js").stdout.trim());',
+        "",
+      ].join("\n"));
+      const sandboxed = spawnSync([resolve(RUNNER), "--sandbox", "--modules=regular.json", "child.js"],
+        { cwd: many, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (sandboxed.exitedDueToTimeout || sandboxed.exitCode !== 0 ||
+          !containsLine(normalizeLineEndings(sandboxed.stdout.toString()), "root 2 child 2"))
+        throw new Error(`A sandbox run's regular manifest (exit ${sandboxed.exitCode}): ${sandboxed.stdout.toString()}${sandboxed.stderr.toString()}`);
+    }
+
     // 4. Imported named pipe (ESM export) + imported named pipe that throws (must not hang re-opening for code frame).
     {
       const impDir = join(tmp, "imp");
@@ -24892,6 +24949,13 @@ await section("Pipe script paths: process substitution, named pipes, /dev/stdin,
       const gbcModRes = await runWithFifoPayload(gbcModPipe, readFileSync(gbcModOut), [resolve(RUNNER), importGbcMain], tmp);
       if (gbcModRes.timedOut || gbcModRes.exitCode !== 0 || !containsLine(normalizeLineEndings(gbcModRes.stdout), "61"))
         throw new Error(`Imported .gbc pipe failed (exit ${gbcModRes.exitCode}, timedOut=${gbcModRes.timedOut}): stdout=${gbcModRes.stdout} stderr=${gbcModRes.stderr}`);
+      // imported twice: the second import gets the bytes the one read gave instead of waiting on the pipe again
+      const twiceMain = join(tmp, "import-gbc-twice.js");
+      writeFileSync(twiceMain, 'const a = await import("./mod-pipe.gbc");\n' +
+        'const b = await import("./mod-pipe.gbc");\nconsole.log(a.ans, b.ans, a === b);\n');
+      const twice = await runWithFifoPayload(gbcModPipe, readFileSync(gbcModOut), [resolve(RUNNER), twiceMain], tmp);
+      if (twice.timedOut || twice.exitCode !== 0 || !containsLine(normalizeLineEndings(twice.stdout), "61 61 true"))
+        throw new Error(`.gbc pipe imported twice (exit ${twice.exitCode}, timedOut=${twice.timedOut}): stdout=${twice.stdout} stderr=${twice.stderr}`);
     }
 
     // 7. Other CLI tools reading pipe script paths: Bare, TestRunner, BenchmarkRunner, Bundler, FuzzHarness.

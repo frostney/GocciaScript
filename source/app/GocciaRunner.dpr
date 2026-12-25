@@ -191,6 +191,7 @@ type
     procedure ValidateCommandLine(const APaths: TStringList); override;
     procedure Validate; override;
     procedure AddPerFileInputs(const AInputs: TStrings); override;
+    function FileRunMakesMoreEngines: Boolean; override;
     function InstallModeActive: Boolean;
     function ExclusiveModeName: string; override;
     procedure ValidateInstallMode(const APaths: TStringList);
@@ -639,12 +640,31 @@ end;
 { A root-config sandbox section switches sandbox mode on too; decided here so a host-mode option gets the
   sandbox-mode error rather than a host-mode check's. Its trust is checked in ExecuteWithPaths, once the audit log
   is open. --ignore-config-permissions ignores the section. }
-{ the inputs each file's engine reads: the engine options', then --globals and --host-environment }
+{ the inputs each file's engine reads: the engine options', then --globals and --host-environment. A sandbox run's
+  engines (the root and each runScript child, ConfigureSandboxEngine) read only the import map and the command line's
+  --modules }
 procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+var
+  I: Integer;
 begin
+  if FSandboxActive then
+  begin
+    if EngineOptions.ImportMap.Present then
+      AInputs.Add(EngineOptions.ImportMap.LongName + '=' + EngineOptions.ImportMap.Value);
+    if EngineOptions.ModuleManifests.FromCommandLine then
+      for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
+        AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
+    Exit;
+  end;
   AddEngineOptionInputs(AInputs);
   AddOptionInputs(AInputs, FGlobalFiles);
   AddOptionInputs(AInputs, FHostEnvironmentModule);
+end;
+
+{ a sandbox run: each runScript or shell goccia child is an engine of its own, set up as the root's }
+function TGocciaRunnerApp.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := FSandboxActive;
 end;
 
 procedure TGocciaRunnerApp.Validate;

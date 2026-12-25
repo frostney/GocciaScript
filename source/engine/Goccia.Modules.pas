@@ -613,11 +613,51 @@ begin
   Result := ThrowTypeError('Cannot find module ''' + StackSourceForDisplay(Path) + '''');
 end;
 
+type
+  { a host file that is not a regular file (a pipe), as its one read left it }
+  THeldRead = record
+    Path: UnicodeString;
+    Bytes: RawByteString;
+    Read, Exceeded: Boolean;
+  end;
+
+threadvar
+  { the host files this engine read that can be read only once (a pipe), each as its read left it: a later read of
+    the same path (a second import of a bytecode file, a ShadowRealm's own record of a module, a manifest the root
+    config and the command line both name) gets the same bytes instead of waiting on the pipe again. A regular file
+    is read each time, so a changed one loads again (ADR 0139). Cleared with the module map (ModulesDone). }
+  HeldReads: array of THeldRead;
+
+{ whether Path names the file Held was read from: the same name once expanded (a config joins a relative manifest
+  to its directory, a command line names it from the working directory) or, where the host says which file a name
+  reaches without opening it, the same file }
+function SameHeldFile(const Held, Path: UnicodeString): Boolean;
+begin
+  Result := (Held = Path) or (ExpandFileName(string(Held)) = ExpandFileName(string(Path)));
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  if not Result then Result := SameHostFileIdentity(string(Held), string(Path));
+  {$IFEND}
+end;
+
 function ReadFileBytesBounded(const Path: UnicodeString; MaxBytes: Int64; var B: RawByteString;
   out Exceeded: Boolean): Boolean;
 var
   F: TFileStream;
   Bytes: TBytes;
+  ReadOnce: Boolean;
+  I: Integer;
+
+  { the read's outcome, kept for a later read of a file that can be read only once }
+  procedure Hold(ARead: Boolean);
+  begin
+    if not ReadOnce then Exit;
+    SetLength(HeldReads, Length(HeldReads) + 1);
+    HeldReads[High(HeldReads)].Path := Path;
+    HeldReads[High(HeldReads)].Bytes := B;
+    HeldReads[High(HeldReads)].Read := ARead;
+    HeldReads[High(HeldReads)].Exceeded := Exceeded;
+  end;
+
 begin
   B := '';
   Exceeded := False;
@@ -634,10 +674,27 @@ begin
   end;
   Result := False;
   if (Path = '') or not HostFileExists(string(Path)) then Exit;
+  ReadOnce := not HostPathNamesRegularFile(string(Path));
+  if ReadOnce then
+    for I := 0 to High(HeldReads) do
+      if SameHeldFile(HeldReads[I].Path, Path) then
+      begin
+        { what the one read left: a pipe read past a limit has lost the bytes after it }
+        Exceeded := HeldReads[I].Exceeded or
+          ((MaxBytes >= 0) and (Length(HeldReads[I].Bytes) > MaxBytes));
+        if Exceeded or not HeldReads[I].Read then Exit;
+        B := HeldReads[I].Bytes;
+        Exit(True);
+      end;
   try
     F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
     try
-      if not ReadStreamHandleBytes(F.Handle, string(Path), MaxBytes, Bytes, Exceeded) then Exit;
+      if not ReadStreamHandleBytes(F.Handle, string(Path), MaxBytes, Bytes, Exceeded) then
+      begin
+        B := '';
+        Hold(False);
+        Exit;
+      end;
       SetLength(B, Length(Bytes));
       if Length(Bytes) > 0 then Move(Bytes[0], B[1], Length(Bytes));
     finally
@@ -647,9 +704,11 @@ begin
     on EStreamError do
     begin
       B := '';
+      Hold(False);
       Exit;
     end;
   end;
+  Hold(True);
   Result := True;
 end;
 
@@ -3582,6 +3641,7 @@ begin
     for I := 0 to Mods.Count - 1 do Mods[I].Free;
   FreeAndNil(Mods);
   ScriptBases := nil;
+  HeldReads := nil;
   SetHostModuleHook(nil);
   SetModuleCache(nil, nil);
 end;

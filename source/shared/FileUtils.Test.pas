@@ -1997,6 +1997,21 @@ begin
     Expect<Integer>(Length(Bytes)).ToBe(FILE_SIZE - START_OFFSET);
     Expect<Boolean>(CompareMem(@Bytes[0], @Payload[START_OFFSET],
       FILE_SIZE - START_OFFSET)).ToBe(True);
+
+    { at the end, or placed past it, nothing is left: no byte exceeds even a
+      limit of none }
+    Stream.Position := FILE_SIZE;
+    ReadOk := ReadStreamHandleBytes(Stream.Handle, FilePath, 0,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(True);
+    Expect<Boolean>(ExceededLimit).ToBe(False);
+    Expect<Integer>(Length(Bytes)).ToBe(0);
+    Stream.Position := FILE_SIZE + START_OFFSET;
+    ReadOk := ReadStreamHandleBytes(Stream.Handle, FilePath, 0,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(True);
+    Expect<Boolean>(ExceededLimit).ToBe(False);
+    Expect<Integer>(Length(Bytes)).ToBe(0);
   finally
     Stream.Free;
   end;

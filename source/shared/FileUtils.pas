@@ -1992,13 +1992,14 @@ begin
         [APath, SysErrorMessage(ESysEISDIR)]);
     if fpS_ISREG(Info.st_mode) and (Info.st_size > 0) then
     begin
-      KnownSize := Info.st_size;
-      if (AMaxBytes >= 0) and (KnownSize > AMaxBytes) then
-      begin
-        CurrentPosition := FileSeek(AHandle, Int64(0), fsFromCurrent);
-        if (CurrentPosition > 0) and (CurrentPosition <= KnownSize) then
-          Dec(KnownSize, CurrentPosition);
-      end;
+      { what is left from the handle's position: a handle already read
+        from, or placed past the end, has less than the file's size to give,
+        and one at or past the end is read in chunks (to the end it has now) }
+      CurrentPosition := FileSeek(AHandle, Int64(0), fsFromCurrent);
+      if CurrentPosition < 0 then
+        KnownSize := Info.st_size
+      else
+        KnownSize := Info.st_size - CurrentPosition;
       HasKnownSize := KnownSize > 0;
     end;
   end;

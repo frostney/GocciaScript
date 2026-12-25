@@ -265,15 +265,24 @@ type
       lines: none by default. A tool whose engines each read them overrides
       it (AddEngineOptionInputs adds --import-map and --modules). }
     procedure AddPerFileInputs(const AInputs: TStrings); virtual;
+    { Whether one file's run can make more than one engine, each set up as
+      the first and so reading the same inputs: none by default. }
+    function FileRunMakesMoreEngines: Boolean; virtual;
     procedure AddEngineOptionInputs(const AInputs: TStrings);
+    { The modules manifests the root config and each config it extends name
+      (their "modules" paths), against the directory of the config that
+      names each: the engines read every one of them, beside the command
+      line's --modules (Goccia.HostAPI's DefineConfigVirtualModules). }
+    procedure AddRootConfigManifestInputs(const AInputs: TStrings);
     { each value of AOption as an "option=path" line: a command-line value
       as written, a root config's against the directory of the config that
       names it, where the engines read --globals, --modules and
       --host-environment }
     procedure AddOptionInputs(const AInputs: TStrings; const AOption: TOptionBase);
     { A pipe can be read once: a per-file input that is not a regular file
-      is refused, naming its option and path, when APaths can run more than
-      one file (more than one path, a directory, or --multifile). }
+      is refused, naming its option and path, when the run can make more than
+      one engine: APaths can run more than one file (more than one path, a
+      directory, or --multifile), or FileRunMakesMoreEngines. }
     procedure RefuseRereadPipeInputs(const APaths: TStrings);
     { Single canonical source text loader.  All runners and workers should
       load source text through this method instead of calling
@@ -1710,6 +1719,11 @@ procedure TGocciaCLIApplication.AddPerFileInputs(const AInputs: TStrings);
 begin
 end;
 
+function TGocciaCLIApplication.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := False;
+end;
+
 procedure TGocciaCLIApplication.AddOptionInputs(const AInputs: TStrings;
   const AOption: TOptionBase);
 var
@@ -1749,6 +1763,27 @@ begin
     AInputs.Add(FEngineOptions.ImportMap.LongName + '=' +
       FEngineOptions.ImportMap.Value);
   AddOptionInputs(AInputs, FEngineOptions.ModuleManifests);
+  AddRootConfigManifestInputs(AInputs);
+end;
+
+procedure TGocciaCLIApplication.AddRootConfigManifestInputs(
+  const AInputs: TStrings);
+var
+  I: Integer;
+  Path: string;
+begin
+  for I := 0 to High(FRootConfigEntries) do
+    if (FRootConfigEntries[I].Key = FEngineOptions.ModuleManifests.LongName) and
+       (FRootConfigEntries[I].Kind = cvkString) and
+       (FRootConfigEntries[I].Value <> '') then
+    begin
+      if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
+        Path := ExpandFileName(FRootConfigEntries[I].Value)
+      else
+        Path := ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
+          FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
+      AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
+    end;
 end;
 
 procedure TGocciaCLIApplication.RefuseRereadPipeInputs(const APaths: TStrings);
@@ -1762,7 +1797,7 @@ begin
   for I := 0 to APaths.Count - 1 do
     if HostDirectoryExists(APaths[I]) then
       ManyFiles := True;
-  if not ManyFiles then
+  if not ManyFiles and not FileRunMakesMoreEngines then
     Exit;
   Inputs := TStringList.Create;
   try
@@ -1774,7 +1809,7 @@ begin
          not HostPathNamesRegularFile(InputPath) then
         raise TCLIUsageError.CreateFmt(
           '--%s: "%s" is not a regular file, which can be read only once, ' +
-          'and this run can run more than one file, each reading it',
+          'and this run can make more than one engine, each reading it',
           [Inputs.Names[I], ShownPath(InputPath)]);
     end;
   finally

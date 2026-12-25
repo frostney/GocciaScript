@@ -164,6 +164,7 @@ type
       const AExplicitConfig: Boolean): Boolean; override;
     procedure Validate; override;
     procedure AddPerFileInputs(const AInputs: TStrings); override;
+    function FileRunMakesMoreEngines: Boolean; override;
   end;
 
   { one test file on a thread of its own: an engine's state is its thread's, so each file gets a fresh engine }
@@ -277,6 +278,13 @@ procedure TGocciaTestRunnerApp.AddPerFileInputs(const AInputs: TStrings);
 begin
   AddEngineOptionInputs(AInputs);
   AddOptionInputs(AInputs, FGlobalFiles);
+end;
+
+{ --heap-snapshots: each object a file's engine wrote is restored in an engine of its own, set up as the file's
+  (VerifyHeapRoot) }
+function TGocciaTestRunnerApp.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := FHeapSnapshots.Present;
 end;
 
 procedure TGocciaTestRunnerApp.Validate;
