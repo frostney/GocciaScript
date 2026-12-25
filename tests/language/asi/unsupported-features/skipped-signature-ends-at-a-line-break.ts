@@ -54,4 +54,15 @@ describe.runIf(hasGoccia)("under ASI a skipped signature ends at a line break", 
     const after = 14 / 7
     expect(after).toBe(2)
   })
+
+  test("a function on the line after a non-null ! is a declaration", () => {
+    function f(x: any) {
+      let a = x!
+      function g() {}
+      /re}/.test("")
+      const b = !function () {} / 2
+    }
+    const after = 16 / 8
+    expect(after).toBe(2)
+  })
 })

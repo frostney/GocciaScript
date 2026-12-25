@@ -9483,6 +9483,35 @@ var
     end;
   end;
 
+  // Whether the function whose head starts at AStart (its `async`, or its
+  // `function`) is an expression: it comes after a token that only an operand
+  // follows, so `x = function () {} / 2` divides after its `}`. A type's `>` or
+  // `void` may end a statement before a declaration under ASI, and so do a
+  // `return` or a `!` that ends its line, and a property named by a keyword.
+  function FunctionIsOperand(const AStart: Integer): Boolean;
+  var
+    Before: Integer;
+  begin
+    Before := AStart - 1;
+    if TypeAt(Before - 1) in [gttDot, gttOptionalChaining] then
+      Exit(False);
+    if (TypeAt(Before) in [gttReturn, gttNot]) and
+       HasLineTerminatorBetween(FTokens[Before], FTokens[AStart]) then
+      Exit(False);
+    Result := TypeAt(Before) in [
+      gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
+      gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
+      gttLogicalAndAssign, gttLogicalOrAssign, gttBitwiseAndAssign,
+      gttBitwiseOrAssign, gttBitwiseXorAssign, gttLeftShiftAssign,
+      gttRightShiftAssign, gttUnsignedRightShiftAssign, gttLeftParen,
+      gttLeftBracket, gttComma, gttQuestion, gttArrow, gttReturn, gttThrow,
+      gttNot, gttAnd, gttOr, gttNullishCoalescing, gttPlus, gttMinus, gttStar,
+      gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
+      gttLooseNotEqual, gttLess, gttLessEqual, gttGreaterEqual, gttBitwiseAnd,
+      gttBitwiseOr, gttBitwiseXor, gttBitwiseNot, gttLeftShift, gttTypeof,
+      gttIn, gttInstanceof, gttNew];
+  end;
+
   // Before the scan state takes the token at the cursor.
   procedure BeforeToken(const AType: TGocciaTokenType);
   begin
@@ -9499,21 +9528,7 @@ var
         not HasLineTerminatorBetween(FTokens[FCurrent - 1],
           FTokens[FCurrent]);
       HeadGenerator := False;
-      // After a token that only an operand follows, the function is an
-      // expression: `x = function () {} / 2` divides after its `}`. A type's
-      // `>` or `void` may end a statement before a declaration under ASI.
-      HeadExpression := TypeAt(FCurrent - Ord(HeadAsync) - 1) in [gttAssign,
-        gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-        gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
-        gttLogicalAndAssign, gttLogicalOrAssign, gttBitwiseAndAssign,
-        gttBitwiseOrAssign, gttBitwiseXorAssign, gttLeftShiftAssign,
-        gttRightShiftAssign, gttUnsignedRightShiftAssign, gttLeftParen,
-        gttLeftBracket, gttComma, gttQuestion, gttArrow, gttReturn, gttThrow,
-        gttNot, gttAnd, gttOr, gttNullishCoalescing, gttPlus, gttMinus,
-        gttStar, gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
-        gttLooseNotEqual, gttLess, gttLessEqual, gttGreaterEqual,
-        gttBitwiseAnd, gttBitwiseOr, gttBitwiseXor, gttBitwiseNot,
-        gttLeftShift, gttTypeof, gttIn, gttInstanceof, gttNew];
+      HeadExpression := FunctionIsOperand(FCurrent - Ord(HeadAsync));
     end;
   end;
 

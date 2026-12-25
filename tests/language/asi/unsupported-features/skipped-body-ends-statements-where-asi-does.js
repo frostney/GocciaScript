@@ -4,8 +4,9 @@ description: >
   parse ends it: an arrow's expression body at a line break before a token
   that cannot go on with it, a call before a block on the next line, and a
   declaration's last binding, `debugger` or the label of `break` or
-  `continue` before a regular expression on the next line. The code after
-  the body runs.
+  `continue` before a regular expression on the next line. A function after
+  a `return` or a property that ends its line is a declaration. The code
+  after the body runs.
 features: [automatic-semicolon-insertion, parser-warnings, unsupported-features]
 ---*/
 
@@ -59,6 +60,41 @@ describe.runIf(hasGoccia)("under ASI a skipped body ends statements where a pars
         / 2
     }
     const after = 10 / 5
+    expect(after).toBe(2)
+  })
+
+  test("a function on the line after return is a declaration", () => {
+    function f() {
+      return
+      function g() {}
+      /re}/.test("")
+    }
+    function h() {
+      return /* a line break
+        inside a comment */ async function g() {}
+      /re}/.test("")
+    }
+    function k() {
+      return function g() {}
+        / 2 / 1
+    }
+    const after = 12 / 6
+    expect(after).toBe(2)
+  })
+
+  test("a function on the line after a property named by a keyword is a declaration", () => {
+    function f(o) {
+      o.in
+      function g() {}
+      /re}/.test("")
+      o?.typeof
+      function h() {}
+      /re}/.test("")
+      return o.return
+      async function k() {}
+      /re}/.test("")
+    }
+    const after = 14 / 7
     expect(after).toBe(2)
   })
 })
