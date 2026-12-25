@@ -314,6 +314,36 @@ check mem-reserve --max-memory=32MiB 'RangeError' \
 # script at the next key, where a native that did not poll ran a full collection for every nursery it filled
 check mem-own-entries --max-memory=32MiB 'RangeError' \
   'try { Object.entries("x".repeat(2000000)); console.log("returned"); } catch (e) { console.log(e.name); }'
+# --test at every limit from the one the set-up does not fit under to the one the file fits under (#3557): a run the
+# limit refuses names the limit's RangeError, and a run that reports has run the whole file. Where those limits lie
+# depends on the build, so a coarse pass finds the lowest limit the file reports under and a fine pass sweeps below it.
+MEM_RANGE='RangeError: Allocation failed: GC heap size exceeds the configured memory limit'
+printf '%s\n' 'test("t", () => { expect(1).toBe(1); });' > "$D/reason-pass.test.js"
+printf '%s\n' 'describe("broken", () => { throw new Error("in the describe"); });' > "$D/reason-broken.test.js"
+printf '%s\n' 'test("f", () => { expect(1).toBe(2); });' > "$D/reason-fail.test.js"
+REPORT_pass='{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[]}'
+REPORT_broken='{"totalTests":0,"passed":0,"failed":0,"skipped":0,"totalRunTests":0,"assertions":0,"suiteErrors":1,"failedTests":[{"name":"Describe \"broken\": Error: in the describe","error":""}]}'
+REPORT_fail='{"totalTests":1,"passed":0,"failed":1,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[{"name":"Test \"f\": Expected 1 to be 2","error":""}]}'
+for kind in pass broken fail; do
+  report_var=REPORT_$kind
+  report=${!report_var}
+  reports=
+  for ((lim = 600000; lim <= 8000000; lim += 5000)); do
+    got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/reason-$kind.test.js" 2>&1)
+    [ "$got" = "__GOCCIATEST__ $report" ] && { reports=$lim; break; }
+  done
+  if [ -z "$reports" ]; then
+    echo "FAIL mem-test-reason-$kind: no --max-memory up to 8000000 runs the file"; fails=$((fails + 1)); continue
+  fi
+  for ((lim = reports - 60000; lim <= reports + 5000; lim += 250)); do
+    got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/reason-$kind.test.js" 2>&1); rc=$?
+    case "$rc $got" in
+      "0 __GOCCIATEST__ $report" | "0 __GOCCIATEST__ {\"suiteError\":\"$MEM_RANGE\"}" | \
+      "4 __GOCCIATEST__ setup error: $MEM_RANGE") ;;
+      *) echo "FAIL mem-test-reason-$kind (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+    esac
+  done
+done
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 

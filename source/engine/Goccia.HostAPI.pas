@@ -168,6 +168,10 @@ function RunHoistedMocks(const FileName: string): Boolean;
   a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
   may be set when the report itself failed too (False, Err its error) }
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
+{ a thrown value as text without running script, from the strings the heap already holds: a primitive's string, a
+  symbol's descriptive string, an object with a string name or message as Error.prototype.toString joins them
+  (20.5.3.4), any other object as "[object Tag]" }
+function ThrownText(V: TValue): UnicodeString;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -2264,6 +2268,61 @@ end;
 
 { the pending exception's string form (Error: message), taken; the error itself stays for the host, as
   TakePendingText's does }
+{ the uncaught value as text without running script (the report is made after the run; its string properties come
+  from Goccia.ObjModel's StringDataProperty, as GocciaRunner's TryGetStringDataProperty reads them): a primitive's
+  string, a symbol's descriptive string, an object with a string name or message as Error.prototype.toString joins
+  them (20.5.3.4), any other object as "[object Tag]" (GocciaRunner's ThrownValueFallbackText) }
+function ThrownText(V: TValue): UnicodeString;
+const
+  okDate = 18; { Goccia.Date's }
+var S, D: TValue; Tag, N, M, HN, HM: UnicodeString; HasN, HasM: Boolean;
+begin
+  if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
+  begin
+    D := SymbolDescription(V);
+    if D = VUndefined then Exit('Symbol()');
+    Exit('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+  end;
+  if IsObject(V) then
+  begin
+    if ObjOf(V)^.OKind = okProxy then Exit('[object Proxy]');
+    HasN := StringDataProperty(V, AtomOf('name'), N);
+    HasM := StringDataProperty(V, AtomOf('message'), M);
+    { a host prelude's error (a DOMException) reads them through getters: the name and message it was made with }
+    if not (HasN and HasM) and ErrorHeader(V, HN, HM) then
+    begin
+      if not HasN then N := HN;
+      if not HasM then M := HM;
+      HasN := True;
+      HasM := True;
+    end;
+    if HasN or HasM then
+    begin
+      if not HasN then N := 'Error';
+      if N = '' then Exit(M);
+      if M = '' then Exit(N);
+      Exit(N + ': ' + M);
+    end;
+    if not StringDataProperty(V, SymKey(SymToStringTagW), Tag) then
+      case ObjOf(V)^.OKind of
+        okArray: Tag := 'Array';
+        okArguments, okArgumentsOrd: Tag := 'Arguments';
+        okFunction, okNative, okBound: Tag := 'Function';
+        okError: Tag := 'Error';
+        okBoolean: Tag := 'Boolean';
+        okNumber: Tag := 'Number';
+        okStringObj: Tag := 'String';
+        okDate: Tag := 'Date';
+      else Tag := 'Object';
+      end;
+    Exit('[object ' + Tag + ']');
+  end;
+  Result := '';
+  if ToStringV(V, S) and IsString(S) then Result := StrToUnicode(StrOf(S))
+  else if (AbortKind <> 0) and IsObject(Pending) then Result := ThrownText(Pending);
+  Pending := VUndefined;
+end;
+
 function TakePendingString: UnicodeString;
 var S: TValue;
 begin
@@ -3405,7 +3464,7 @@ end;
 
 { errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
   the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
-  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+  as the host's own printers do (ThrownText), and no getter or trap runs }
 function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Nm, Msg: UnicodeString;
 begin
@@ -5230,7 +5289,7 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
+var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean;
 begin
   ReportJson := ''; ReportErr := '';
   StartRunTimers;
@@ -5244,11 +5303,16 @@ begin
   Report := RootAt(TempTop - 2);
   { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
   try
-    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+    ReportPromise := VUndefined;
+    Result := CallValue(Report, TestApiV, @A[0], 1, ReportPromise);
+    { the report's promise, read again from its root after the loop (a collection moves it) }
+    PushRoot(ReportPromise);
+    Result := Result and RunEventLoopIn(True);
+    ReportPromise := RootAt(TempTop - 1);
   finally
     JobErrorsToHost := SavedToHost;
   end;
-  PopRoots(2);
+  PopRoots(3);
   if not Result then
   begin
     { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
@@ -5277,7 +5341,15 @@ begin
       them. An abort meanwhile is the caller's to report }
     if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Pending := VUndefined;
   end;
-  if not ReportDone then Exit(False);
+  if not ReportDone then
+  begin
+    { the report's own work threw before it called done, as an allocation the memory limit refused while it made the
+      report's text does: its promise holds what it threw, the suites' error. Its text is made without running script,
+      from the strings the error already holds, so the spent limit cannot refuse it (#3557) }
+    if (Err = '') and IsPromiseValue(ReportPromise) and (PromiseStatus(ReportPromise, Reason) = 2) then
+      Err := ThrownText(Reason);
+    Exit(False);
+  end;
   Json := ReportJson;
   Err := ReportErr;
   Result := ReportErr = '';

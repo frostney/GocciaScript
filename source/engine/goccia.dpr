@@ -110,6 +110,9 @@ begin
   { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
     without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
   if E = '' then E := Late;
+  { suites that did not finish and left no error to name (GocciaTestRunner's text for them): a suite error always says
+    why }
+  if E = '' then E := 'the test suites did not finish';
   WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
   Halt(0);
 end;
