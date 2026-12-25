@@ -318,8 +318,8 @@
   // An error in the console form, as Node prints one: its stack, or its name and message when it has none; in
   // brackets when the stack lists no frames; then its own enumerable properties, an own name, message or stack the
   // stack already shows left out, and a cause or an AggregateError's errors that is not enumerable. Each is read as a
-  // data property (errorPart), so no getter runs: an accessor cause prints as one, and an accessor name, message or
-  // stack counts as none, DOMException's own name and message aside
+  // data property (errorPart), so no getter runs: an accessor cause, or an own accessor errors, prints as one, and an
+  // accessor name, message or stack counts as none, DOMException's own name and message aside
   function renderError(e, depth, consoleForm, kinds) {
     let stack = errorText(e, 'stack');
     if (stack === '') {
@@ -346,9 +346,11 @@
       multi = multi || r.multi;
       append(p.entries, '[cause]: ' + r.text);
     }
-    const errors = chainData(e, 'errors');
-    if (errors !== undefined && listOf(errors) && !ObjectPrototypePropertyIsEnumerable(e, 'errors')) {
-      const r = render(errors, true, depth + 1, consoleForm);
+    const errors = chainDescriptor(e, 'errors');
+    // (an accessor only when it is the error's own, as Node lists one)
+    if (errors !== undefined && (isData(errors) ? listOf(errors.value) : ObjectPrototypeHasOwnProperty(e, 'errors')) &&
+        !ObjectPrototypePropertyIsEnumerable(e, 'errors')) {
+      const r = isData(errors) ? render(errors.value, true, depth + 1, consoleForm) : { text: accessorText(errors), multi: false };
       multi = multi || r.multi;
       append(p.entries, '[errors]: ' + r.text);
     }

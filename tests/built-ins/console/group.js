@@ -11,3 +11,10 @@ test("console.group runs no getter, setter or Proxy trap of what it prints (#283
   console.groupEnd();
   expect(ran).toEqual([]);
 });
+
+test("console.groupCollapsed runs no getter, setter or Proxy trap of what it prints (#2834)", () => {
+  const { values, ran } = watchedValues();
+  console.groupCollapsed(...values);
+  console.groupEnd();
+  expect(ran).toEqual([]);
+});

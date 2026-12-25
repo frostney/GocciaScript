@@ -5024,6 +5024,8 @@ console.log("Assertion failure text...");
         "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
         "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
+        // an accessor in a row prints as [Getter], and is not called (#2834)
+        "  test.each([[{ get g() { throw new Error('getter'); } }]])('accessor %o', () => { expect(1).toBe(2); });",
         // a function, as Vitest's title prints it: its source text under %s, by its name under the others (#3414)
         "  const save = { save() {} }.save;",
         "  test.each([[save]])('fn %s', () => { expect(1).toBe(2); });",
@@ -5070,6 +5072,7 @@ console.log("Assertion failure text...");
       'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
       'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
       'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
+      'Test "accessor { g: [Getter] }" in suite "each": Expected 1 to be 2',
       'Test "fn save() {}" in suite "each": Expected 1 to be 2',
       'Test "fn [Function Foo]" in suite "each": Expected 1 to be 2',
       'Test "fn { a: [Function save] }" in suite "each": Expected 1 to be 2',
@@ -5083,7 +5086,9 @@ console.log("Assertion failure text...");
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the
-    // test library's display, which messages and titles use, names a matcher.
+    // test library's display, which messages and titles use, names a matcher,
+    // also while a getter of a matcher's sample, which the library reads to
+    // name the matcher, calls console.log.
     const consoleMatcherSrc = join(tmp, "console-matcher.test.js");
     writeFileSync(
       consoleMatcherSrc,
@@ -5091,9 +5096,10 @@ console.log("Assertion failure text...");
         "test('log', () => {",
         "  console.log({ n: expect.any(Number) });",
         "  console.log({ s: expect.stringContaining('x'), r: expect.stringMatching(/x/), a: expect.arrayContaining([1]), o: expect.objectContaining({ k: 1 }), b: expect.toBeOneOf([1]) });",
+        "  const logging = expect.objectContaining({ get g() { console.log([expect.any(Number)]); return 1; } });",
         "  let message;",
-        "  try { expect({ n: expect.any(Number) }).toEqual(2); } catch (e) { message = e.message; }",
-        "  expect(message).toBe('Expected { n: Any<Number> } to equal 2');",
+        "  try { expect(2).toEqual(logging); } catch (e) { message = e.message; }",
+        "  expect(message).toBe('Expected 2 to equal ObjectContaining {\"g\": 1}');",
         "});",
         "",
       ].join("\n"),
@@ -5103,7 +5109,7 @@ console.log("Assertion failure text...");
       stderr: "pipe",
     });
     const consoleMatcherOut = consoleMatcher.stdout.toString();
-    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") ||
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]") ||
         !containsLine(consoleMatcherOut, "{ s: {}, r: {}, a: {}, o: {}, b: {} }"))
       throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
@@ -6400,6 +6406,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "const deep = { a: { b: { c: { d: {} } } } }; deep.a.b.c.d.back = deep; console.log(deep);",
         // a DOMException by its own name and message, which are getters on its prototype (none is called)
         'const dx = new DOMException("m", "AbortError"); dx.stack = "AbortError: m"; const dy = new DOMException("n", "NotFoundError"); delete dy.stack; console.log(dx, { dx }, dy);',
+        // an AggregateError's own errors that is an accessor prints as one, as its cause would
+        'const ag = new AggregateError([1], "a"); ag.stack = "AggregateError: a"; Object.defineProperty(ag, "errors", { get() { return [2]; } }); console.log(ag);',
         "",
       ].join("\n"),
     );
@@ -6425,6 +6433,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "<Revoked Proxy> { p: <Revoked Proxy> }",
       "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
       "[AbortError: m] { dx: [AbortError: m] } [NotFoundError: n]",
+      "[AggregateError: a] { [errors]: [Getter] }",
       "",
     ].join("\n");
     const formsRun = await $`${RUNNER} ${forms}`.nothrow().quiet();

@@ -34,7 +34,7 @@ export const watchedValues = () => {
   const tagged = Object.create(Object.defineProperties({}, {
     [Symbol.toStringTag]: getter("prototype[Symbol.toStringTag]", "Tag"),
     constructor: getter("prototype.constructor", Object),
-  }), { x: { value: 1, enumerable: true } });
+  }), { x: { value: 1, enumerable: true }, [Symbol("own")]: { value: 1, enumerable: true } });
 
   // errors: an accessor name, message, stack and cause, own and inherited, and errors that lie
   const errorParts = new Error("m");
@@ -51,6 +51,8 @@ export const watchedValues = () => {
   delete inherited.stack;
   const aggregate = new AggregateError([1], "agg");
   Object.defineProperty(aggregate, "errors", thrower("aggregate.errors"));
+  const hiddenErrors = new AggregateError([1], "hidden");
+  Object.defineProperty(hiddenErrors, "errors", { ...thrower("aggregate hidden errors"), enumerable: false });
   const proxyCause = new Error("c", { cause: new Proxy({}, traps("cause proxy")) });
 
   // values with an internal slot and a getter of their own
@@ -83,7 +85,7 @@ export const watchedValues = () => {
   const kinded = Object.setPrototypeOf({ g() {} }.g, Object.create(Function.prototype, {
     [Symbol.toStringTag]: getter("function prototype[Symbol.toStringTag]", "AsyncFunction"),
   }));
-  class Base {}
+  class Base { static get name() { ran.push("class.name"); return "Forged"; } }
   const Derived = class extends Base {};
   Object.setPrototypeOf(Derived, new Proxy(Base, traps("class parent proxy")));
 
@@ -110,9 +112,10 @@ export const watchedValues = () => {
     accessors, proxy, proxyOfProxy, proxiedArray, proxiedFunction, revocable.proxy, overProxy, tagged, errorParts,
     inherited, aggregate, proxyCause, date, regexp, boxed, lyingLength, arrayLike, new LyingSet([accessors]),
     new LyingMap([[proxy, accessors]]), typed, fn, kinded, Derived, indexed, sparse, indexKey, stringObject, deleted,
-    frozen, wide, new Instance(), nullProto, buffer, view, promise,
+    frozen, wide, new Instance(), nullProto, buffer, view, promise, hiddenErrors, Base,
   ];
-  // each again inside an object, an array, a Map and a Set, and as a cause
-  const nested = [{ values }, [values], new Map([[values, values]]), new Set([values]), new Error("n", { cause: values })];
+  // each again inside an object, an array, a Map and a Set, and as a cause, and at the depth where printing stops
+  const nested = [{ values }, [values], new Map([[values, values]]), new Set([values]), new Error("n", { cause: values }),
+    { a: { b: { c: { d: values } } } }, { a: { b: { c: { d: { e: values } } } } }];
   return { values: [...values, ...nested], ran };
 };
