@@ -14,6 +14,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Sockets,
   HTTPClient, HTTPTypes, SHA256,
+  Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
   Goccia.Packages.Address,
@@ -272,7 +273,8 @@ end;
 { runs Source as Dir/entry.mjs with the fixture transport under ATimeout (0: none), its abort handle requested
   AAbortAfter ms in (0: never); AElapsed its wall time }
 function RunProject(const ADir: string; ATransport: TFixtureTransport; AHost: THost; const ATimeout: Int64;
-  const AAbortAfter: Integer; const ASource: UnicodeString; out AElapsed: QWord): TGocciaRunResult;
+  const AAbortAfter: Integer; const ASource: UnicodeString; out AElapsed: QWord;
+  AReadGrant: Boolean = True): TGocciaRunResult;
 var
   Aborter: TAborter;
   Engine: TGocciaEngine;
@@ -286,6 +288,8 @@ begin
     Resolver.ProviderTransport := ATransport;
     Engine := TGocciaEngine.Create;
     try
+      { the host has no provider package check (ProviderGraph), so a read grant covers the packages }
+      if AReadGrant then Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead);
       Engine.Resolver := Resolver;
       Engine.TimeoutMs := ATimeout;
       Engine.OnConsole := AHost.Console;
@@ -364,6 +368,32 @@ begin
   end;
 end;
 
+{ without the grant, and with no provider package check, a downloaded package is refused as any other file }
+procedure CheckNeedsReadGrant(const APort: Integer);
+var
+  Dir: string;
+  Elapsed: QWord;
+  Host: THost;
+  RunResult: TGocciaRunResult;
+  Transport: TFixtureTransport;
+begin
+  Dir := MakeProject(1);
+  Host := THost.Create;
+  Transport := TFixtureTransport.Create;
+  try
+    Transport.Serve := sAnswer;
+    Transport.Port := APort;
+    RunResult := RunProject(Dir, Transport, Host, 0, 0, 'import x from "lib"; console.log("loaded " + x);', Elapsed, False);
+    Check(not RunResult.Ok and (RunResult.ErrorName = 'PermissionDenied') and (Host.Lines.Count = 0),
+      'no read grant: ' + UTF8Encode(RunResult.ErrorMessage) + Host.Lines.Text);
+    Check(Transport.Calls >= 1, 'no read grant: the package was not downloaded');
+  finally
+    Transport.Free;
+    Host.Free;
+    RemoveTree(Dir);
+  end;
+end;
+
 var
   Listener: TSocket;
   Port: Integer;
@@ -396,6 +426,7 @@ begin
     { without a deadline or an abort a request keeps its own bound, and its answer is cached }
     Expect('no deadline', 1, sAnswer, 0, 0, 0, 'import x from "lib"; console.log("loaded " + x);', gaNone, 5000, 1,
       PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, PROVIDER_REQUEST_TIMEOUT_MILLISECONDS, 'loaded 1', Port);
+    CheckNeedsReadGrant(Port);
   finally
     CloseSocket(Listener);
   end;

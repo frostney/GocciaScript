@@ -592,6 +592,16 @@ jobs:
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/frame-bound-stop-test
           fi
 
+      - name: A host's native finds the reserved stack however deep the script that calls it is
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/native-stack-reserve-test scripts/engine/native-stack-reserve-test.pas
+          timeout 120 build/native-stack-reserve-test
+          # compiled calls nest on the native stack too: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/native-stack-reserve-test
+          fi
+
       - name: A timeout reports the file's limit after tests and describe callbacks that ran under deadlines of their own
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -801,6 +811,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
             -obuild/import-rules-test scripts/engine/import-rules-test.pas
           timeout 60 build/import-rules-test
+
+      - name: A script imports no module file until the host names a folder or grants read
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/module-read-default-test scripts/engine/module-read-default-test.pas
+          timeout 60 build/module-read-default-test
 
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |

@@ -1,0 +1,4 @@
+{
+  "compat-non-strict-mode": true,
+  "warning-unsupported-features": true
+}
