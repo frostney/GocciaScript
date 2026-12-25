@@ -13,7 +13,7 @@ const ns = { inner: { d }, default: d, make: (tag) => (value, context) => { seen
 describe("what a decorator may be", () => {
   test("a name written with an escape", () => {
     seen.length = 0;
-    @d class C {}
+    @\u0064 class C {}
     expect(seen).toEqual(["class"]);
   });
 
@@ -70,13 +70,18 @@ describe("what a decorator may be", () => {
     const named = (value, context) => { names.push(context.name); };
     class C {
       @named ["computed"]() {}
+      @named
+      ["k" + 2] = 2;
       @ns.make("x")
-      [1 + 1] = 2;
+      ["k" + 3] = 3;
     }
-    expect(names).toEqual(["computed"]);
+    expect(names).toEqual(["computed", "k2"]);
+    const c = new C();
+    expect(c.k2).toBe(2);
+    expect(c.k3).toBe(3);
   });
 
-  test("a class expression and decorators before and after a static member's name", () => {
+  test("a class expression, and decorators on a static method and a private method", () => {
     seen.length = 0;
     const K = @d class {
       @d static m() {}

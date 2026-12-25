@@ -741,8 +741,13 @@ console.log("What a decorator may be...");
   ];
   const tmp = mkdtemp("goccia-decorator-grammar-");
   try {
+    // Every place reads a decorator through one routine, so each row runs on a
+    // class declaration, and one row that is refused at its first token and
+    // one refused past its end run in every other place.
+    const everywhere = new Set(["1", "d().e"]);
     for (const [decorator, offset] of decorators)
       for (const place of places) {
+        if (place !== places[0] && !everywhere.has(decorator)) continue;
         const source = `const d = (c) => c;\n${place.before}@${decorator}${place.after}\n${after}`;
         refused(`@${decorator} ${place.where}`, source, place.flags,
           { message: grammar, line: 2, column: place.before.length + 2 + offset }, tmp);

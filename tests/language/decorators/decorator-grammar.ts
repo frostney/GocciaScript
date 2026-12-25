@@ -21,4 +21,14 @@ describe("what a decorator may be in a TypeScript file", () => {
     }
     expect(seen).toEqual(["method", "tag", "accessor", "class"]);
   });
+
+  test("a name written with an escape, and a line break after the @", () => {
+    seen.length = 0;
+    class C {
+      @\u0064 m(): void {}
+      @
+      d n: number = 1;
+    }
+    expect(seen).toEqual(["method", "field"]);
+  });
 });
