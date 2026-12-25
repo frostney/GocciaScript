@@ -698,7 +698,7 @@ GocciaScript/
 │   │   ├── FileUtils.pas     # File utilities
 │   │   ├── BaseMap.pas       # Base map type
 │   │   └── JSONParser.pas    # JSON parser
-│   ├── generated/        # Generated runtime data
+│   ├── generated/        # Generated runtime data and prelude includes (scripts/generate-*)
 │   │   ├── Generated.TimeZoneData.pas # Timezone resource metadata/link unit
 │   │   └── Generated.TimeZoneData.res # Embedded IANA TZif resource
 │   └── units/            # Goccia engine units

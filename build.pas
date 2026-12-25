@@ -1030,11 +1030,12 @@ begin
     Args.Add('-Fusource/generated');
     Args.Add('-Fusource/app');
     Args.Add('-Fi' + GocciaSnapshotDirectory(ATarget));
-    Args.Add('-Fi' + GocciaGeneratedDirectory);
     Args.Add('-Fisource/engine');
     Args.Add('-Fisource/units');
     Args.Add('-Fisource/shared');
     Args.Add('-Fisource/generated');
+    { after source/generated: builds used to write the prelude includes here, and an old one must not be compiled }
+    Args.Add('-Fi' + GocciaGeneratedDirectory);
     Args.Add('-Fisource/app');
     Args.Add('-Fisource');
     Args.Add('-FU' + AUnitDirectory);

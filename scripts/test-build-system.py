@@ -332,6 +332,11 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     output = run("engine", success=False)
     # Every prelude was written, so the build went on to compile the engine
     assert "Building build/engine/goccia" in output and traces(), output
+    # Earlier builds wrote these includes into build/engine/gen, so a checkout
+    # can still hold old ones there: the committed ones come first.
+    includes = [arg for arg in traces()[0]["args"] if arg.startswith("-Fi")]
+    gen = "-Fi" + os.path.join("build", "engine", "gen")
+    assert includes.index("-Fisource/generated") < includes.index(gen), includes
     probe = root / "PreludeProbe.pas"
     probe.write_text("program PreludeProbe;\n{$mode delphiunicode}{$H+}\n"
                      "{$I source/generated/Goccia.UrlPrelude.inc}\n"
