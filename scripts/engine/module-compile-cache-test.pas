@@ -3,8 +3,8 @@ program ModuleCompileCacheTest;
 { An embedder's compiled module cache (TGocciaEngine.ModuleCacheLookup and ModuleCacheStore, docs/embedding.md):
   a run that fills it and a run that hits it print the same, report errors at the same place and keep a changed file
   reloading, keep the compiled liveness at suspensions and report warnings; an answer that does not fit (bytes this
-  process did not store, another profile, another path) compiles from source instead, and a failed run leaves no hook
-  behind. }
+  process did not store, another profile, another path) compiles from source instead, and a setup load after a failed
+  run reaches no callback. }
 
 {$mode delphiunicode}{$H+}
 
@@ -564,8 +564,8 @@ begin
   WriteLn('ok   a module whose compile warns is not stored, so its warnings are reported every run');
 end;
 
-procedure TestFailedRunLeavesNoHook;
-{ an entry that does not compile ends its run's hooks: a later setup load does not reach the callbacks }
+procedure TestSetupLoadAfterFailedRun;
+{ a setup load after a run whose entry does not compile reaches none of the callbacks, which are still set }
 var Cache: TTestCache; Engine: TGocciaEngine; R: TGocciaRunResult; Err: UnicodeString;
 begin
   WriteFile('main.mjs', 'export const = ;');
@@ -576,9 +576,6 @@ begin
     try
       RunMain(Cache, R, Engine);
       Check(not R.Ok and not R.Compiled, 'the entry compiled: ' + R.ErrorText);
-      Engine.ModuleCacheLookup := nil;
-      Engine.ModuleCacheStore := nil;
-      Engine.ModuleContentCheck := nil;
       Cache.ResetCounts;
       Err := '';
       Check(Engine.InjectModuleGlobals(Dir + 'globals.mjs', Err), 'globals module: ' + Err);
@@ -591,7 +588,7 @@ begin
     Cache.Free;
     DeleteFile(Dir + 'globals.mjs');
   end;
-  WriteLn('ok   a run whose entry does not compile leaves no hook behind');
+  WriteLn('ok   a setup load after a run whose entry does not compile reaches no callback');
 end;
 
 type
@@ -605,8 +602,8 @@ begin
   raise Exception.Create('warning handler refused');
 end;
 
-procedure TestThrowingWarningHandlerLeavesNoHook;
-{ an entry warning whose handler raises ends the run there: its hooks end with it }
+procedure TestSetupLoadAfterThrowingWarningHandler;
+{ an entry warning whose handler raises ends the run there: a setup load after it reaches none of the callbacks }
 var Cache: TTestCache; Engine: TGocciaEngine; Thrower: TThrowingWarnings; Profile: TLangProfile; R: TGocciaRunResult;
   Err: UnicodeString; Raised: Boolean;
 begin
@@ -629,9 +626,6 @@ begin
       end;
       Check(Raised, 'the warning handler did not run');
       Engine.OnWarning := nil;
-      Engine.ModuleCacheLookup := nil;
-      Engine.ModuleCacheStore := nil;
-      Engine.ModuleContentCheck := nil;
       Cache.ResetCounts;
       Err := '';
       Check(Engine.InjectModuleGlobals(Dir + 'globals.mjs', Err), 'globals module: ' + Err);
@@ -645,7 +639,7 @@ begin
     Cache.Free;
     DeleteFile(Dir + 'globals.mjs');
   end;
-  WriteLn('ok   a warning handler that raises leaves no hook behind');
+  WriteLn('ok   a setup load after a warning handler that raises reaches no callback');
 end;
 
 { a module whose bytecode file would pass the 64 MiB limit every reader has (#3002): CompileArtifact refuses it with
@@ -1023,8 +1017,8 @@ begin
     TestWarningsAreNotCached;
     TestEntryModuleWarningsAreNotCached;
     TestEntryModuleParsedOnce;
-    TestFailedRunLeavesNoHook;
-    TestThrowingWarningHandlerLeavesNoHook;
+    TestSetupLoadAfterFailedRun;
+    TestSetupLoadAfterThrowingWarningHandler;
     TestClassErrorsMatch;
     TestOversizedModuleIsNotStored;
   except

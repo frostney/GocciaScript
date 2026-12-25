@@ -57,4 +57,15 @@ describe("FFI.union", () => {
 
     expect(result.asDouble).toBe(42);
   });
+
+  test("a definition's getter may define a struct, or call another built-in", () => {
+    const Value = FFI.union({
+      get pair() { return FFI.struct({ low: "u16", high: "u16" }); },
+      get whole() { return String("u32"); },
+    });
+    const value = Value.create({ whole: 0x00020001 });
+
+    expect(Value.size).toBe(4);
+    expect(value.pair.low + value.pair.high).toBe(3);
+  });
 });

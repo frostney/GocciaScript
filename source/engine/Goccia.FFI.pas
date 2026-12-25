@@ -1847,11 +1847,13 @@ end;
 { FFI.struct and FFI.union (NativeData 1: union): the definition's own enumerable fields in order }
 function FFI_Aggregate(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Def, Keys, K, FV: TValue; Fields: array of TGocciaFFIFieldDescriptor; N, I: Integer; Len: Int64;
-  D: TGocciaFFITypeDescriptor;
+  D: TGocciaFFITypeDescriptor; IsUnion: Boolean;
 begin
+  { read first: a getter of the definition runs other natives, which leave their own data in NativeData }
+  IsUnion := NativeData = 1;
   if Argc < 1 then
   begin
-    if NativeData = 1 then Exit(ThrowTypeError(SErrorFFIUnionRequiresDefinition));
+    if IsUnion then Exit(ThrowTypeError(SErrorFFIUnionRequiresDefinition));
     Exit(ThrowTypeError(SErrorFFIStructRequiresDefinition));
   end;
   Def := Args[1];
@@ -1874,7 +1876,7 @@ begin
       if not ParseType(FV, tpStorage, Fields[I].TypeDescriptor) then Exit;
     end;
     try
-      if NativeData = 1 then D := TGocciaFFITypeDescriptor.CreateUnion(Fields)
+      if IsUnion then D := TGocciaFFITypeDescriptor.CreateUnion(Fields)
       else D := TGocciaFFITypeDescriptor.CreateStruct(Fields);
     except
       on E: Exception do
