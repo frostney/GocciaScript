@@ -757,7 +757,7 @@ test("a timer settles the awaited promise", async () => {
 });
 ```
 
-A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads and after a test body run intervals only while a timer that is not an interval is still pending, and every drain is bounded. A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
+A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads and after a test body run intervals only while a timer that is not an interval is still pending, and every drain is bounded by [the timer limit](errors.md#the-timer-limit), which the load and each test have anew. A test that waits while its timers spend that limit fails with an error that names it: alone when it has a deadline of its own (`--test-timeout`), otherwise with its file. A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
 
 Eight more rules make real mode predictable:
 

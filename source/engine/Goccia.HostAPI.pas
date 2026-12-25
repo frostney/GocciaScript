@@ -126,6 +126,8 @@ function DefineModuleProvider(const Specifier: UnicodeString; Provider: TModuleP
   export the module map (a module manifest); the module is evaluated in this engine }
 function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
+{ a run starts, a script's or its tests': it has its whole budget of virtual timers }
+procedure StartRunTimers;
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
@@ -289,7 +291,8 @@ threadvar
     script ran); InstallTestingAPI calls it }
   TestingInstallV: TValue;
 
-  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  FireNextV, DiscardTimersV, TimerQueue, TimerOneShots, TimerIntervals, TimerHostTasks, TimerRearmed,
+    SettleTimersV: TValue;
   { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
     fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
   RejectionTaskV: TValue;
@@ -4172,7 +4175,8 @@ begin
     AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
     AddRoot(@TestingInstallV);
     AddRoot(@DiscardTimersV);
-    AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
+    AddRoot(@TimerQueue); AddRoot(@TimerOneShots); AddRoot(@TimerIntervals);
+    AddRoot(@TimerHostTasks);
     AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
     AddRoot(@RejectionTaskV);
   end;
@@ -4181,6 +4185,8 @@ begin
   SetRejectionEvents(False);
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
+  TimerOneShots := VUndefined;
+  TimerIntervals := VUndefined;
   TimerHostTasks := VUndefined;
   TimerRearmed := VUndefined;
   SettleTimersV := VUndefined;
@@ -4277,6 +4283,8 @@ begin
       Result := GetV(RootAt(TempTop - 1), AtomOf('fireNext'), FireNextV) and
         GetV(RootAt(TempTop - 1), AtomOf('discard'), DiscardTimersV) and
         GetV(RootAt(TempTop - 1), AtomOf('queue'), TimerQueue) and
+        GetV(RootAt(TempTop - 1), AtomOf('oneShots'), TimerOneShots) and
+        GetV(RootAt(TempTop - 1), AtomOf('intervals'), TimerIntervals) and
         GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks) and
         GetV(RootAt(TempTop - 1), AtomOf('rearmed'), TimerRearmed) and
         GetV(RootAt(TempTop - 1), AtomOf('settle'), SettleTimersV);
@@ -4928,8 +4936,33 @@ begin
   Result := EmbedderWorkPending or FetchTaskPending;
 end;
 
+threadvar
+  { the next timer is the first of a run, which has its whole budget of virtual timers (prelude/timers.js spend) }
+  TimerBudgetStarts: Boolean;
+
+procedure StartRunTimers;
+begin
+  TimerBudgetStarts := True;
+  ReportDone := False;
+end;
+
+{ the run has spent its budget of Limit timers and another is due (ADR 0347). True ends the drain and leaves that timer
+  queued: once a test file has loaded, whose tests go on with it on a budget of their own, and after the test report,
+  when no test waits for it. Everywhere else, a test file whose top-level await still waits included, the run fails with
+  an error that names the limit, or the test that ran under its own deadline does, and the timers go with it }
+function TimerBudgetSpent(Limit: TValue): Boolean;
+var R: TValue;
+begin
+  if ReportDone or (JobErrorsDropWork and not EntryEvaluationPending) then Exit(True);
+  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
+  TimerBudgetStarts := True;
+  Result := ThrowError('Error', 'Timer limit reached: ' + IntToStr(Trunc(NumOf(Limit))) + ' timers started or repeated ' +
+    'since the run''s first timer fired have run, and another is due. No real time passes between timers, so timers ' +
+    'that keep starting timers would never let the run end');
+end;
+
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -5031,8 +5064,11 @@ begin
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
         otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
-      if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
+      A[4] := MkBool(TimerBudgetStarts);
+      TimerBudgetStarts := False;
+      if not CallValue(FireNextV, VUndefined, @A[0], 5, R) then Exit(False);
       if R = VTrue then Continue;
+      if IsNumber(R) and not TimerBudgetSpent(R) then Exit(False);
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;
       IdleCounter := InstrLeft;
@@ -5085,6 +5121,8 @@ begin
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerOneShots) then ArraySetLength(ObjOf(TimerOneShots), 0);
+      if IsObject(TimerIntervals) then ArraySetLength(ObjOf(TimerIntervals), 0);
       if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
       if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
     end;
@@ -5097,7 +5135,8 @@ end;
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
 begin
-  ReportJson := ''; ReportErr := ''; ReportDone := False;
+  ReportJson := ''; ReportErr := '';
+  StartRunTimers;
   Late := '';
   SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
@@ -5310,7 +5349,8 @@ begin
   Entries := nil;
   Total := 0;
   DurationNanoseconds := 0;
-  ReportJson := ''; ReportErr := ''; ReportDone := False;
+  ReportJson := ''; ReportErr := '';
+  StartRunTimers;
   BenchEntryCount := 0;
   BenchTotal := 0;
   BenchDuration := 0;

@@ -18,9 +18,12 @@
   const ReflectApply = Reflect.apply, defineProperty = Object.defineProperty;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const MapPrototypeSet = uncurryThis(Map.prototype.set), MapPrototypeDelete = uncurryThis(Map.prototype.delete);
+  const MapPrototypeGet = uncurryThis(Map.prototype.get);
   const MapPrototypeClear = uncurryThis(Map.prototype.clear), MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const MapPrototypeGetSize = uncurryThis(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
+  // an own element past the end, whatever a script put on Array.prototype
+  function append(list, value) { defineProperty(list, list.length, { __proto__: null, value, writable: true, enumerable: true, configurable: true }); }
   const webGlobal = shared.webGlobal;
   const LOOP_LIMIT = 10000;
   // one advance may fire a great many timers (a 10ms interval over an hour fires 360000); the bound only stops a
@@ -39,7 +42,7 @@
   const NOT_MOCKED = 'A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.';
 
   // ---------------- the queue ----------------
-  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting }. A host timer (AbortSignal.timeout's) is
+  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting, armed }. A host timer (AbortSignal.timeout's) is
   // not one of the timers fake timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)
   const queue = new Map();
   let nextId = 1;
@@ -49,9 +52,63 @@
   let nextOrder = 1;
   const rearmed = [];
   function settle() {
-    for (let i = 0; i < rearmed.length; i++) rearmed[i].order = nextOrder++;
+    for (let i = 0; i < rearmed.length; i++) {
+      const t = rearmed[i];
+      t.order = nextOrder++;
+      t.armed = true;
+      if (heaped && MapPrototypeGet(queue, t.id) === t) place(t);
+    }
     rearmed.length = 0;
   }
+  // real timers: the armed timers of the queue, the intervals apart from the others, each a binary heap by due time and
+  // then the order they were started in, so finding the next timer does not look at all that wait. A cleared timer
+  // stays until it comes up, or until the heaps, once most of what they hold is cleared, are built again. Fake timers
+  // are ordered and moved in ways of their own and are looked for in the queue
+  const oneShots = [], intervals = [];
+  let heaped = true;         // false: to be built from the queue, after fake timers
+  function before(a, b) { return a.callAt < b.callAt || (a.callAt === b.callAt && a.order < b.order); }
+  function place(t) {
+    const heap = t.interval < 0 ? oneShots : intervals;
+    let i = heap.length;
+    append(heap, t);
+    for (; i > 0;) {
+      const parent = (i - 1) >> 1;
+      if (!before(t, heap[parent])) break;
+      heap[i] = heap[parent];
+      i = parent;
+    }
+    heap[i] = t;
+  }
+  function removeFirst(heap) {
+    const size = heap.length - 1, t = heap[size];
+    heap.length = size;
+    if (size === 0) return;
+    let i = 0;
+    for (;;) {
+      let child = 2 * i + 1;
+      if (child >= size) break;
+      if (child + 1 < size && before(heap[child + 1], heap[child])) child++;
+      if (!before(heap[child], t)) break;
+      heap[i] = heap[child];
+      i = child;
+    }
+    heap[i] = t;
+  }
+  function first(heap) {
+    for (; heap.length > 0;) {
+      if (MapPrototypeGet(queue, heap[0].id) === heap[0]) return heap[0];
+      removeFirst(heap);
+    }
+    return undefined;
+  }
+  function emptyHeaps() { oneShots.length = 0; intervals.length = 0; }
+  function buildHeaps() {
+    if (heaped && oneShots.length + intervals.length <= 2 * MapPrototypeGetSize(queue)) return;
+    emptyHeaps();
+    MapPrototypeForEach(queue, (t) => { if (t.armed) place(t); });
+    heaped = true;
+  }
+  function dropAll() { MapPrototypeClear(queue); emptyHeaps(); }
   let fake = false;
   let now = 0;               // the clock: virtual ms under real timers, epoch ms under fake timers
   let realNow = 0;           // fake timers: the real timers' virtual clock, which the host timers keep
@@ -91,8 +148,10 @@
     let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);
     const at = host && fake ? realNow : now;
     if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;
-    MapPrototypeSet(queue, id, { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
-      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1 });
+    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
+      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true };
+    MapPrototypeSet(queue, id, t);
+    if (!fake && heaped) place(t);
     return id;
   }
   // the timers fake timers replace: all of them under real timers
@@ -110,30 +169,41 @@
       const v = id.valueOf();
       if (typeof v === 'number') MapPrototypeDelete(queue, v);
     }
+    if (!fake) buildHeaps();
   }
   // the earliest timer due at or before limit (all of them without one), by due time and then: under real timers the
   // order they were started in (HTML's "run steps after a timeout"); under fake timers creation time and id, as
   // Vitest's fake timers order them (ADR 0113)
   // hostOnly: under fake timers, the host timers on the real clock (the fake members see only the faked ones)
-  function earliest(limit = Infinity, intervals = true, hostOnly = false) {
+  function earliest(limit = Infinity, repeating = true, hostOnly = false) {
     settle();
     let best;
+    if (!fake) {
+      buildHeaps();
+      best = first(oneShots);
+      const interval = repeating ? first(intervals) : undefined;
+      if (best === undefined || (interval !== undefined && before(interval, best))) best = interval;
+      return best !== undefined && best.callAt <= limit ? best : undefined;
+    }
     MapPrototypeForEach(queue, (t) => {
-      if (t.callAt > limit || (!intervals && t.interval >= 0)) return;
-      if (fake && (hostOnly ? faked(t) : !faked(t))) return;
-      if (best === undefined || t.callAt < best.callAt || (t.callAt === best.callAt && (fake
-        ? t.createdAt < best.createdAt || (t.createdAt === best.createdAt && t.id < best.id)
-        : t.order < best.order))) best = t;
+      if (t.callAt > limit || (!repeating && t.interval >= 0)) return;
+      if (hostOnly ? faked(t) : !faked(t)) return;
+      if (best === undefined || t.callAt < best.callAt || (t.callAt === best.callAt &&
+        (t.createdAt < best.createdAt || (t.createdAt === best.createdAt && t.id < best.id)))) best = t;
     });
     return best;
   }
-  // runs timer t at its due time; an interval is rescheduled first, so it does not drift
+  // runs timer t, which earliest just found, at its due time; an interval is rescheduled first, so it does not drift
   function run(t) {
     if (fake && !faked(t)) { if (t.callAt > realNow) realNow = t.callAt; }
     else if (t.callAt > now) now = t.callAt;
     // the level of the code that ran it (0, unless a callback advanced fake timers), back when the callback returns
     const outer = taskNesting;
-    if (!fake) taskNesting = t.nesting;
+    if (!fake) {
+      taskNesting = t.nesting;
+      removeFirst(t.interval < 0 ? oneShots : intervals);
+      t.armed = false;
+    }
     // an interval is started again from its own task, one level deeper
     if (t.interval >= 0) { t.callAt += clamped(t.interval, t.nesting); t.nesting++; }
     else MapPrototypeDelete(queue, t.id);
@@ -149,7 +219,7 @@
     } finally {
       n.asyncSet(saved);
       taskNesting = outer;
-      if (t.interval >= 0 && !fake) defineProperty(rearmed, rearmed.length, { __proto__: null, value: t, writable: true, enumerable: true, configurable: true });
+      if (t.interval >= 0 && !fake) append(rearmed, t);
     }
   }
 
@@ -157,24 +227,39 @@
   // whether a timer that is not an interval is pending: until none is, the drains run the intervals too, in due order
   // with the other timers, so an uncleared interval cannot keep a drain going once nothing else is left
   function oneShotPending() {
-    let found = false;
-    MapPrototypeForEach(queue, (t) => { if (t.interval < 0) found = true; });
-    return found;
+    buildHeaps();
+    return first(oneShots) !== undefined;
+  }
+  // No time passes between virtual timers, so timers that keep starting timers would never let a run end: a run may fire
+  // LOOP_LIMIT of the timers started, or repeated, since its first one fired. The timers already waiting then are
+  // finitely many and cost nothing, however many a script left (an AbortSignal.timeout for each request, say)
+  let budget = LOOP_LIMIT;
+  let budgetFrom = 0;        // the first timer id that costs, 0 until a run's first timer fires
+  function refill() { budget = LOOP_LIMIT; budgetFrom = 0; }
+  function spend(t) {
+    if (budgetFrom === 0) budgetFrom = nextId;
+    if (t.id < budgetFrom && t.interval < 0) return true;
+    if (budget === 0) return false;
+    budget--;
+    return true;
   }
   // the next host task, else under real timers the next timer (intervals too when asked, or while a timer that is not
-  // an interval is pending); false when neither runs.
+  // an interval is pending); false when neither runs, and LOOP_LIMIT when the run's budget does not cover that timer,
+  // which stays queued: Goccia.HostAPI's TimerBudgetSpent decides what follows.
   // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.
   // park: a test runner attributes the work's errors to the unit that left it (Goccia.Promise's JobErrorsToHost), so
   // a callback's exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as
   // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.
   // final: the test report is done, so the intervals wait while other timers run (ADR 0259)
-  let budget = LOOP_LIMIT;
-  function fireNext(intervals, dueOnly, park, final = false) {
+  // starts: the first call of a run, which has its whole budget
+  function fireNext(repeating, dueOnly, park, final = false, starts = false) {
+    if (starts) refill();
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }
+    if (MapPrototypeGetSize(queue) === 0) return false;
     // under fake timers only the host timers run here, on the real clock
-    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, intervals || (!final && oneShotPending()), fake);
-    if (t === undefined || budget <= 0) return false;
-    budget--;
+    const t = earliest(dueOnly ? (fake ? realNow : now) : Infinity, repeating || fake || (!final && oneShotPending()), fake);
+    if (t === undefined) return false;
+    if (!spend(t)) return LOOP_LIMIT;
     if (!park) { run(t); return true; }
     try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
     return true;
@@ -182,9 +267,10 @@
   // the test runner, after a test body: its fetch tasks (a data: URL's response, ADR 0284) and timers, the fetch tasks
   // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers
   // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,
-  // which the fake members do not reach: the faked ones are the fake timers' API's to run
+  // which the fake members do not reach: the faked ones are the fake timers' API's to run. The next test has the whole
+  // budget for the timers it waits for
   async function drainTest() {
-    budget = LOOP_LIMIT;
+    refill();
     for (let i = 0; i < LOOP_LIMIT; i++) {
       const tasks = shared.fetchTasks;
       if (tasks !== undefined && tasks.pending()) { await tasks.settled(); continue; }
@@ -193,13 +279,12 @@
       try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
       await yieldTask();
     }
-    if (!fake) MapPrototypeClear(queue);
-    else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
+    discard();
     const p = parked;
     parked = null;
     return p;
   }
-  function yieldTask() { return new Promise((resolve) => { defineProperty(hostTasks, hostTasks.length, { __proto__: null, value: resolve, writable: true, enumerable: true, configurable: true }); }); }
+  function yieldTask() { return new Promise((resolve) => { append(hostTasks, resolve); }); }
 
   // ---------------- fake timers ----------------
   function requireFake() { if (!fake) throw new Error(NOT_MOCKED); }
@@ -212,7 +297,7 @@
     requireFinite(at);
     requireInRange(at);
     dropFaked();
-    if (!fake) realNow = now;
+    if (!fake) { realNow = now; emptyHeaps(); heaped = false; }
     banked = 0;
     fake = true;
     now = at;
@@ -377,14 +462,14 @@
     clearAllTimers() {
       // the fake clock's reset: nothing pending, and the clock back at the instant fake timers were installed
       if (fake) { dropFaked(); now = installOrigin; installedAt = installOrigin; banked = 0; syncClocks(); }
-      else MapPrototypeClear(queue);
+      else dropAll();
     },
     getTimerCount() { requireFake(); return fakedCount(); }
   };
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit failed: what it left on the real timers does not run (fake timers are the suite's)
-  function discard() { if (!fake) MapPrototypeClear(queue); else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); }); }
-  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, hostTasks,
-    rearmed, settle };
+  function discard() { if (!fake) dropAll(); else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); }); }
+  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, oneShots,
+    intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

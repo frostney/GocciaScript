@@ -12576,6 +12576,70 @@ await section("REPL: a line that throws takes its queued jobs and timers with it
     throw new Error(`REPL ran a thrown line's queued work with the next line: ${stdout}\n${stderr}`);
 });
 
+await section("REPL: each line has its own budget of virtual timers, and one that spends it is reported...", async () => {
+  // The session keeps one engine: what earlier lines fired must not keep a
+  // later line's timers from firing (#3509, ADR 0347).
+  const chain = (length: number) =>
+    `n = 0; next = () => { n = n + 1; if (n < ${length}) setTimeout(next, 1); }; setTimeout(next, 1); 0`;
+  const proc = spawnSync([REPL], {
+    stdin: new TextEncoder().encode([
+      "let n = 0; let next;",
+      chain(9000),
+      '"first " + n',
+      chain(9001),
+      '"second " + n',
+      chain(20000),
+      '"third " + n',
+      'setTimeout(() => console.log("TIMER " + "FIRED"), 1); 0',
+      "",
+    ].join("\n")),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  const out = `${proc.stdout.toString()}\n${proc.stderr.toString()}`;
+  const lines = replOutputLines(out);
+  for (const line of ["'first 9000'", "'second 9001'", "'third 10001'", "TIMER FIRED"])
+    if (!lines.includes(line)) throw new Error(`REPL should print ${JSON.stringify(line)}: ${out}`);
+  if (lines.filter((line) => line.includes("Timer limit reached: 10000 timers")).length !== 1)
+    throw new Error(`REPL should report the one line that spent its timers: ${out}`);
+});
+
+await section("TestRunner: a test that spends the budget of virtual timers fails with an error that names it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const endless = "const next = () => setTimeout(next, 1); next();";
+    const run = (name: string, source: string[], ...flags: string[]) => {
+      const file = join(tmp, name);
+      writeFileSync(file, `${source.join("\n")}\n`);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", ...flags], { stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+    };
+    const waiting = [
+      `test("waits", async () => { ${endless} await new Promise(() => {}); });`,
+      'test("has its own budget", async () => { await new Promise((resolve) => setTimeout(resolve, 1)); console.log("SECOND " + "TEST"); });',
+    ];
+    // Without a deadline of its own the test ends the file; with one, only
+    // the test fails and the next one runs.
+    const file = run("waits.test.js", waiting);
+    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit, got exit ${file.exitCode}:\n${file.out}`);
+    const single = run("deadline.test.js", waiting, "--test-timeout=60000");
+    if (single.exitCode !== 1 || !single.out.includes("Timer limit reached: 10000 timers") || !containsLine(single.out, "SECOND TEST"))
+      throw new Error(`TestRunner should fail only the test that spent its timers, got exit ${single.exitCode}:\n${single.out}`);
+    // A file whose top-level await spends its load's budget is told so too.
+    const load = run("load.test.mjs", [`${endless} await new Promise(() => {});`, 'test("never", () => {});']);
+    if (load.exitCode !== 1 || !load.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a loading file met, got exit ${load.exitCode}:\n${load.out}`);
+    // Nothing waits for what a body or a hook leaves: it is dropped.
+    const left = run("left.test.js", [`test("leaves a chain", () => { ${endless} });`, `afterAll(() => { ${endless} });`]);
+    if (left.exitCode !== 0)
+      throw new Error(`TestRunner should drop an endless chain nothing waits for, got exit ${left.exitCode}:\n${left.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
   // Without a test runner a timer's exception is an uncaught error, as a
   // throwing queued callback is: the line fails with it, located where it
