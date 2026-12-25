@@ -9821,7 +9821,7 @@ end;
   finalized, under an exception frame, on every entry to Execute) ---- }
 
 { opImport: the import call's referrer is the active script or module, the caller's for eval code and dynamic
-  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's), marked #0 first: it names where the
+  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's), marked #1 first: it names where the
   specifier resolves from, not whose code asks (Goccia.Modules TLoadRules) }
 function XImport(Tpl: PFuncTemplate; Spec, Opts: TValue; var V: TValue): Boolean; noinline;
 var J: Integer; T: PFuncTemplate;
@@ -9836,7 +9836,7 @@ begin
   end;
   if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
   if T = Tpl then Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V)
-  else Result := ImportHook(#0 + T^.SourceName, T^.ModuleId, Spec, Opts, V);
+  else Result := ImportHook(#1 + T^.SourceName, T^.ModuleId, Spec, Opts, V);
 end;
 
 { 9.1.1.2.6 GetBindingValue of an object environment: the property may have gone since HasBinding (undefined,

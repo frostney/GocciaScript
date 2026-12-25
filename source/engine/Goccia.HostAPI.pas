@@ -2430,12 +2430,12 @@ threadvar
 function EvaluateHostModule(const Path: UnicodeString; var NS: TValue): Boolean;
 var R, Caller: Integer;
 begin
-  if not GuestLoadsOn then Exit(EvaluateModuleNamespace(Path, NS, True));
+  if not GuestLoadsOn then Exit(EvaluateModuleNamespace(Path, NS));
   if not CreateRealm(R) then Exit(False);
   Caller := CurRealm;
   SwitchRealm(R);
   try
-    Result := EvaluateModuleNamespace(Path, NS, True);
+    Result := EvaluateModuleNamespace(Path, NS);
   finally
     SwitchRealm(Caller);
   end;

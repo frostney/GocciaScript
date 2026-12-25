@@ -399,7 +399,7 @@ type
       only for a run it returns as gaHostAbort, and by the test and benchmark suites (RunTests, RunBenchmarks) that run
       afterwards. The hosts that raise EGocciaCapabilityAuditDeliveryError tell that abort from a host's own by it }
     property AuditDeliveryFailed: Boolean read FAuditDeliveryFailed;
-    { the run's capability set (ADR 0122): with the ffi capability the FFI global is installed, and FFI.open judges
+    { the engine's capability set (ADR 0122): with the ffi capability the FFI global is installed, and FFI.open judges
       each library by its scopes. Set before the host is prepared; without it there is no FFI }
     property Capabilities: TGocciaCapabilities read FCapabilities write SetCapabilities;
     { fetch()'s response-body ceiling in bytes (--max-fetch-bytes); 0 for the default (8 MiB) }
@@ -424,8 +424,8 @@ type
       phase import of a source text module gives one }
     property JSModuleSources: Boolean read FJSModuleSources write FJSModuleSources;
     { the read capability's module-graph exemption (ADR 0122): a literal import inside this directory (canonical) needs
-      no read grant (by default the nearest goccia config's directory above the entry, else the entry's). With Capabilities set (and no sandbox) the run's module reads are judged by them (Goccia.HostAPI
-      SetReadPolicy) }
+      no read grant (by default the nearest goccia config's directory above the entry, else the entry's). With
+      Capabilities set (and no sandbox) the scripts' module reads are judged by them (Goccia.HostAPI SetReadPolicy) }
     property ProjectRoot: string read FProjectRoot write SetProjectRoot;
     { what the host loads for a config between these (its manifests and globals modules) is read under the run's
       read capability, as the script's own reads are }
@@ -990,7 +990,7 @@ begin
   if FDeterministic then
     Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
-  if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS, True) then Exit;
+  if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS) then Exit;
   PushRoot(NS);
   try
     for I := 0 to 3 do

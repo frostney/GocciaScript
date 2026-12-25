@@ -31,8 +31,9 @@ type
     lrSetUp: what the host loads to set the engine up (a globals module, a module manifest), which reaches none of
     them. The read policy judges a config's load (Goccia.HostAPI SetGuestLoads) whichever rules it follows }
   TLoadRules = (lrEngine, lrHostEnvironment, lrSetUp);
-{ the rules the host's own loads (EvaluateModuleNamespace's HostLoad) follow from here on, and with them the import()
-  of a module such a load made; the ones before, for the caller to put back }
+{ the rules the host's own loads (EvaluateModuleNamespace) follow from here on, until the caller puts back the ones
+  this returns. A module such a load makes imports by them too, but only until the load ends: from then on it is within
+  a script's reach, and imports as the script does, during a later load of the host's as well }
 function SetHostLoadRules(Rules: TLoadRules): TLoadRules;
 { the rules of the load under way }
 function CurrentLoadRules: TLoadRules;
@@ -40,9 +41,8 @@ function CurrentLoadRules: TLoadRules;
 function LoadRulesOf(const Path: UnicodeString): TLoadRules;
 { a module a host evaluates before its entry (a globals module, a module manifest): loaded, linked and evaluated
   (its top-level await settled through the microtasks and the host's ModuleHostTaskHook tasks), its namespace in NS;
-  the jobs it leaves are the entry's. HostLoad: it loads by the rules SetHostLoadRules set, else by those of the load
-  under way (the engine's when there is none) }
-function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue; HostLoad: Boolean = False): Boolean;
+  the jobs it leaves are the entry's. It loads by the rules SetHostLoadRules set }
+function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
 { whether the entry RunModuleFile ran is still evaluating: its top-level await waits on what nothing settled }
 function EntryEvaluationPending: Boolean;
 { the asynchronous module evaluations started so far, a mark for the next two }
@@ -319,9 +319,10 @@ type
     AsyncParents: array of TModRec;
     { loaded for the host: before the entry's run (EntryModuleMark), or imported by such a module, transitively }
     HostOwned: Boolean;
-    { made by a load that followed other rules than the engine's: its own import() follows them too, while such a load
-      is under way (TLoadRules) }
-    HostRules: Boolean;
+    { the rules of the load that made it, and which of the host's loads that was (HostLoads): its own import() follows
+      them while that load is under way (ImportRulesOf) }
+    Rules: TLoadRules;
+    HostLoad: Integer;
     { read from a file whose modification time is Modified: a request that finds the file newer loads it again
       (ADR 0139), and this record is Superseded, kept for what imported it already }
     HasModified: Boolean;
@@ -356,6 +357,10 @@ threadvar
   HostLoading: Boolean;
   { the rules of the load under way, and of the host's own loads (SetHostLoadRules) }
   LoadRules, HostLoadRules: TLoadRules;
+  { the host's loads so far (SetHostLoadRules), those before the first entry counted as one: no script is there yet to
+    hold a function one of them left }
+  HostLoads: Integer;
+  EntryStarted: Boolean;
   AsyncEvalCount: Int64;   { IncrementModuleAsyncEvaluationCount }
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
@@ -400,7 +405,8 @@ constructor TModRec.Create;
 begin
   inherited Create;
   Realm := CurRealm;
-  HostRules := LoadRules <> lrEngine;
+  Rules := LoadRules;
+  HostLoad := HostLoads;
 end;
 
 destructor TModRec.Destroy;
@@ -592,6 +598,7 @@ function SetHostLoadRules(Rules: TLoadRules): TLoadRules;
 begin
   Result := HostLoadRules;
   HostLoadRules := Rules;
+  if EntryStarted and (Result = lrEngine) and (Rules <> lrEngine) then Inc(HostLoads);
 end;
 
 function CurrentLoadRules: TLoadRules;
@@ -599,12 +606,21 @@ begin
   Result := LoadRules;
 end;
 
+{ the rules an import of M's code follows now: those of the host's load that made M while it is under way, and the
+  engine's otherwise. A module of an earlier load can be running for a script, which must not borrow the host's }
+function ImportRulesOf(M: TModRec): TLoadRules;
+begin
+  if (HostLoadRules <> lrEngine) and (M.HostLoad = HostLoads) then Result := M.Rules
+  else Result := lrEngine;
+end;
+
 function LoadRulesOf(const Path: UnicodeString): TLoadRules;
 var M: TModRec;
 begin
   if (HostLoadRules <> lrEngine) and (Mods <> nil) then
     for M in Mods do
-      if M.HostRules and (M.Address.ReferrerPath = Path) then Exit(HostLoadRules);
+      if not M.Superseded and (M.Address.ReferrerPath = Path) and (ImportRulesOf(M) <> lrEngine) then
+        Exit(ImportRulesOf(M));
   Result := lrEngine;
 end;
 
@@ -1487,7 +1503,8 @@ begin
 end;
 
 { a module record keyed Key made from the bytecode file bytes B (read from From): read, verified, checked
-  against the run's profile (ArtifactCheck), then its requests loaded }
+  against the run's profile (ArtifactCheck, for the host's set-up loads as well: this build must be able to run the
+  code whoever loads it), then its requests loaded }
 function LoadArtifactRecord(const Address: TModuleAddress; const From: UnicodeString; const B: RawByteString;
   var M: TModRec; const Refusal: UnicodeString = ''): Boolean;
 var A: TGocciaArtifact; Err: UnicodeString;
@@ -2810,11 +2827,11 @@ begin
   PopRoots(1);
 end;
 
-function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue; HostLoad: Boolean): Boolean;
+function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
 var M: TModRec; P, R: TValue; Ran: Boolean; SavedRules: TLoadRules;
 begin
   SavedRules := LoadRules;
-  if HostLoad then LoadRules := HostLoadRules;
+  LoadRules := HostLoadRules;
   try
     if not LoadAndLink(ResolvePath(Path, ''), M) then Exit(False);
   finally
@@ -3017,14 +3034,14 @@ begin
   Spec := StrToUnicode(StrOf(ObjOf(PendingImports)^.Elements^.Data[I * 3 + 2]));
   { a host module's import loads modules for the host }
   SavedHostLoading := HostLoading;
-  { the engine's rules, unless a module of the host's load asks while such a load is under way }
   Rules := lrEngine;
   if IsString(R) then
   begin
-    { a base found when the import was made (#0 first), or the source name of the code that made it }
+    { a base found when the import was made (#0 first, #1 for one of a host-owned module), or the source name of the
+      code that made it }
     Ref := StrToUnicode(StrOf(R));
-    if (Ref <> '') and (Ref[1] = #0) then Delete(Ref, 1, 1) else Ref := ReferrerFilePath(Ref);
-    HostLoading := False;
+    HostLoading := (Ref <> '') and (Ref[1] = #1);
+    if (Ref <> '') and (Ref[1] <= #1) then Delete(Ref, 1, 1) else Ref := ReferrerFilePath(Ref);
   end
   else if IntOf(R) < 0 then
   begin
@@ -3036,7 +3053,7 @@ begin
     M := Mods[IntOf(R) - 1];
     Ref := M.Address.ReferrerPath;
     HostLoading := IsHostOwnedModule(M);
-    if M.HostRules then Rules := HostLoadRules;
+    Rules := ImportRulesOf(M);
   end;
   SavedRules := LoadRules;
   LoadRules := Rules;
@@ -3222,7 +3239,7 @@ end;
 { 13.3.10.1 EvaluateImportCall from ToString(specifier) on, in phase Ph, or a PreloadModule: errors reject the promise }
 function StartImport(const Referrer: UnicodeString; ModuleId: Integer; Spec, Opts: TValue; Ph: Integer;
   Preloads: Boolean; var Res: TValue): Boolean;
-var P, S, W, Keys, V, F: TValue; I, N, Idx: Integer; AType, Key: UnicodeString;
+var P, S, W, Keys, V, F: TValue; I, N, Idx: Integer; AType, Key: UnicodeString; Mark: UnicodeChar;
   function Reject: Boolean;
   begin
     V := Pending;
@@ -3315,11 +3332,17 @@ begin
   { a specifier computed at run time, for the host's read policy (Goccia.VM ImportComputed) }
   if ImportComputed then Idx := Idx or IMPORT_COMPUTED;
   ArrayPush(ObjOf(PendingImports), RootAt(TempTop - 2));
-  { a ShadowRealm's importValue, and code made from a string (Goccia.VM XImport), both #0 first: its caller's base,
-    found now, by the caller's module record or Script (ModuleId), loaded as a guest's import (HostLoading off, the
-    engine's rules): the caller may be a host's module that only called the script's code }
-  if (Referrer <> '') and (Referrer[1] = #0) then
-    ArrayPush(ObjOf(PendingImports), StrFromUnicode(#0 + ImportReferrerBase(Copy(Referrer, 2, MaxInt), ModuleId)))
+  { a ShadowRealm's importValue (#0 first) and code made from a string (#1 first, Goccia.VM XImport): its caller's
+    base, found now, by the caller's module record or Script (ModuleId), loaded by the engine's rules: the caller may
+    be a host's module that only called the script's code. What a string's code in a host-owned module imports is
+    host-owned as well (HostOwned), which keeps its source out of a script's errors; what importValue imports is not }
+  if (Referrer <> '') and (Referrer[1] <= #1) then
+  begin
+    Mark := #0;
+    if (Referrer[1] = #1) and (ModuleId > 0) and (ModuleId <= Mods.Count) and IsHostOwnedModule(Mods[ModuleId - 1]) then
+      Mark := #1;
+    ArrayPush(ObjOf(PendingImports), StrFromUnicode(Mark + ImportReferrerBase(Copy(Referrer, 2, MaxInt), ModuleId)));
+  end
   else if (ModuleId > 0) and (ModuleId <= Mods.Count) then
     ArrayPush(ObjOf(PendingImports), MkInt(ModuleId))
   else if ScriptBaseOf(ModuleId) <> '' then
@@ -3674,6 +3697,7 @@ end;
 procedure SetEntryModuleMark(Mark: Integer);
 begin
   EntryModuleMark := Mark;
+  EntryStarted := True;
 end;
 
 function HasModuleSource(M: TModRec): Boolean;
@@ -3702,6 +3726,8 @@ begin
   FreeAndNil(Mods);
   ScriptBases := nil;
   HeldReads := nil;
+  HostLoads := 0;
+  EntryStarted := False;
   SetHostModuleHook(nil);
   SetModuleCache(nil, nil);
 end;

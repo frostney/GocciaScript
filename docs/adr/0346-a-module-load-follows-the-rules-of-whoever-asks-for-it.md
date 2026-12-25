@@ -26,10 +26,13 @@ rules of whoever asks for it, not of the moment it happens in.**
 - Each load has its rules (`Goccia.Modules` `TLoadRules`). The engine's rules are the default. A set-up load (a globals
   module, a module manifest) reaches none of the settings, and the host environment's load reaches all but the read
   policy. A config's load is judged by the read policy, as before.
-- A module record remembers that a host's load made it. Its own `import()` follows that load's rules, only while such a
-  load is under way. Every other import, one of a script whose job runs during that load included, follows the engine's.
+- A module record remembers which of the host's loads made it. Its own `import()` follows that load's rules, only while
+  that very load is under way. Every other import follows the engine's: one of a script whose job runs during the load,
+  and one of a module an earlier load left, whose functions a script can call. The loads before the first entry count
+  as one, because no script exists yet.
 - Code made from a string (`eval`, `Function`) resolves from its caller, which can be a set-up module that only called
-  a script's function. The caller cannot show whose code it is, so its import follows the engine's rules.
+  a script's function. The caller cannot show whose code it is, so its import follows the engine's rules. What it loads
+  is host-owned when the caller is, so its source stays out of a script's error reports.
 - A set-up call made from a callback of a run, such as a module provider, loads as a part of that run.
 
 Turning the settings off for the whole of a set-up load was the alternative. It is what let a script's queued import
@@ -41,3 +44,9 @@ escape them.
   returns.
 - `import.meta.resolve()` answers as an import of its module would resolve.
 - A set-up module's own `eval` code that calls `import()` gets the engine's settings, and is judged by its read policy.
+- So does an `import()` in a module an earlier set-up load left, when a set-up load after a run reuses that module.
+- A file a set-up load brought in is in the engine's module table. A script's import of it is resolved and judged by
+  the engine's rules, but the file is not read again, so `ModuleContentCheck` does not see it and what it imports stays
+  as the set-up load found it.
+- A set-up module that hands a script a function while it is still loading lends it that load's rules until the load
+  ends.

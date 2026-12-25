@@ -254,6 +254,25 @@ begin
   Host.Call('start');
   Check(RunEventLoop, 'the event loop failed');
   CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'an import the host stopped allowing');
+  Host.Engine.ProjectRoot := Dir + 'outside';
+  Host.Call('start');
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('loaded secret', Host.Global('result'), 'an import inside the project the host changed to');
+end;
+
+procedure RealmImportBetweenRuns(Host: THost);
+var Profile: TLangProfile;
+begin
+  Profile := Host.Engine.Profile;
+  Profile.ShadowRealm := True;
+  Host.Engine.Profile := Profile;
+  Host.Run('globalThis.start = () => { new ShadowRealm().importValue("@lib/answer.mjs", "value").then(' +
+    '(v) => { globalThis.result = "loaded " + v; }, (e) => { globalThis.result = e.name + ": " + e.message; }); };');
+  Host.Call('start');
+  Host.Log.Clear;
+  Check(RunEventLoop, 'the event loop failed');
+  CheckEqual('loaded 42', Host.Global('result'), 'importValue');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the host''s calls');
 end;
 
 { a function a globals module left, called before the first run }
@@ -303,12 +322,49 @@ begin
 end;
 
 { a set-up module that calls a script's function lends it nothing: not a function of its source, nor one made from a
-  string, whose import() is its caller's }
+  string, whose import() is its caller's (DynamicFunctionCalledBySetUp) }
 procedure ScriptFunctionCalledBySetUp(Host: THost);
 begin
   Host.Run(StartOf('../outside/secret.mjs'));
   Host.SetUp('setup/calls-start.mjs');
   CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
+end;
+
+{ a function an earlier set-up load left does not lend a script the rules of a later one: not for an import asked
+  before that load, nor for one asked in a job it runs }
+procedure SetUpFunctionCalledByScript(Host: THost);
+const JOBS: array[0..1] of UnicodeString = ('load("../outside/secret.mjs");',
+  'Promise.resolve("../outside/secret.mjs").then(load);');
+var I: Integer;
+begin
+  for I := 0 to High(JOBS) do
+  begin
+    Host.Run('globalThis.result = "none"; globalThis.start = () => { ' + JOBS[I] + ' };');
+    if I = 0 then Host.SetUp('setup/load.mjs');
+    Host.Call('start');
+    Host.SetUp(Format('setup/wait%d.mjs', [I]));
+    CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), JOBS[I]);
+  end;
+  Host.Call('start');
+  Host.Engine.HostEnvironment := UnicodeString(Dir + 'setup/environment.mjs');
+  Host.Run('');
+  CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'while the host environment loads');
+end;
+
+{ what a host module's function imports from code made of a string is the host's as well, so a script's error does not
+  show its source }
+procedure StringImportOfHostModule(Host: THost);
+var Profile: TLangProfile;
+begin
+  Profile := Host.Engine.Profile;
+  Profile.FunctionCtor := True;
+  Host.Engine.Profile := Profile;
+  Host.Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir + 'setup');
+  Host.SetUp('setup/by-string.mjs');
+  Host.Run('import "./lib/answer.mjs"; globalThis.seen = (await byString()).value;');
+  CheckEqual('private', Host.Global('seen'), 'the import');
+  Check(Host.Engine.ModuleLoaded(UnicodeString(Dir + 'project/lib/answer.mjs')), 'the script''s module is not the run''s');
+  Check(not Host.Engine.ModuleLoaded(UnicodeString(Dir + 'setup/private.mjs')), 'the host''s module is shown to the script');
 end;
 
 procedure DynamicFunctionCalledBySetUp(Host: THost);
@@ -352,6 +408,7 @@ begin
   Host.Run('');
   CheckEqual('PermissionDenied: read: ../outside/secret.mjs', Host.Global('result'), 'the script''s import');
   CheckEqual('check, lookup, store', UnicodeString(Host.Calls('part.mjs')), 'the calls for what the environment imports');
+  CheckEqual('check, lookup, store', UnicodeString(Host.Calls('answer.mjs')), 'the calls for its aliased import');
 end;
 
 procedure RunCase(const Name: string; Test: TCase);
@@ -390,23 +447,32 @@ begin
     WriteFile('setup/late.mjs', 'export const value = true;');
     WriteFile('setup/later.mjs', 'import "./later-part.mjs"; await 0; ' +
       'export const laterAlias = import.meta.resolve("@lib/answer.mjs");');
-    WriteFile('setup/later-part.mjs', 'export {};');
+    WriteFile('setup/later-part.mjs', 'import "../outside/packaged.mjs";');
+    WriteFile('setup/load.mjs', 'export const load = (s) => { import(s).then(' +
+      '(m) => { globalThis.result = "loaded " + m.value; }, (e) => { globalThis.result = e.name + ": " + e.message; }); };');
+    WriteFile('setup/wait0.mjs', 'for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; export {};');
+    WriteFile('setup/wait1.mjs', 'for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; export {};');
+    WriteFile('setup/by-string.mjs', 'export const byString = () => new Function(''return import("./private.mjs")'')();');
+    WriteFile('setup/private.mjs', 'export const value = "private";');
     WriteFile('setup/start.mjs', 'export const start = () => { import("@lib/answer.mjs").then(' +
       '(m) => { globalThis.result = "loaded " + m.value; }, (e) => { globalThis.result = e.message; }); };');
     WriteFile('setup/calls-start.mjs', 'start(); for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; export {};');
-    WriteFile('setup/environment.mjs', 'import "./part.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
+    WriteFile('setup/environment.mjs', 'import "./part.mjs"; import "@lib/answer.mjs"; for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) await i; ' +
       'export const epochNanoseconds = () => 0n; export const monotonicNanoseconds = () => 0n; ' +
       'export const timeZoneIdentifier = () => "UTC"; export const random = () => 0.5;');
     RunCase('an import between runs uses the engine''s resolver, content check and cache', ImportBetweenRuns);
     RunCase('an import between runs reaches a provider package', PackageBetweenRuns);
     RunCase('an import between runs is judged by the read policy', RefusalBetweenRuns);
     RunCase('import.meta.resolve between runs uses the engine''s resolver', MetaResolveBetweenRuns);
+    RunCase('a ShadowRealm''s importValue between runs uses the engine''s settings', RealmImportBetweenRuns);
     RunCase('a setting changed between runs holds from then on', SettingsChangedBetweenRuns);
     RunCase('an import before the first run uses the engine''s settings', ImportBeforeFirstRun);
     RunCase('a set-up load reaches none of the callbacks', SetUpReachesNoCallback);
     RunCase('a script''s import during a set-up load uses the engine''s settings', ScriptImportDuringSetUp);
     RunCase('a script''s import during a set-up load is judged', ScriptRefusedDuringSetUp);
     RunCase('a script''s function called by a set-up module is judged', ScriptFunctionCalledBySetUp);
+    RunCase('a set-up module''s function called by a script is judged during a later load', SetUpFunctionCalledByScript);
+    RunCase('what a host module imports from a string''s code is the host''s', StringImportOfHostModule);
     RunCase('a Function made of a string called by a set-up module is judged', DynamicFunctionCalledBySetUp);
     RunCase('a script''s import while a config''s globals load is judged', ScriptImportDuringConfigLoad);
     RunCase('a script''s import while the host environment loads is judged', ScriptImportDuringHostEnvironment);
