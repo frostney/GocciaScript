@@ -181,7 +181,6 @@ type
     FAuditDeliveryFailed: Boolean;
     { the capability set FFI.open judges libraries by (Capabilities); FFI is installed when it grants ffi }
     FCapabilities: TGocciaCapabilities;
-    FHasCapabilities: Boolean;
     FFetchMaxResponseBytes: Integer;
     FFetchTransport: IGocciaFetchTransport;
     FInspectDepth: Integer;
@@ -354,8 +353,8 @@ type
       still serves the host's own users (AbortSignal.timeout) }
     property ExposeTimers: Boolean read FExposeTimers write FExposeTimers;
     { GocciaScriptLoaderBare's engine, the core without a runtime: the global object of Goccia.HostAPI's bare host
-      (print, Goccia, no console or web APIs) and no module content provider, so an import that finds its file fails
-      with ERR_MODULE_LOADING_UNSUPPORTED }
+      (print, Goccia, no console or web APIs) and no module content provider, so an import of a file it may read
+      (ProjectRoot, Capabilities) fails with ERR_MODULE_LOADING_UNSUPPORTED }
     property Bare: Boolean read FBare write FBare;
     { report the entry's completion value (TGocciaRunResult.ResultText) }
     property ResultForm: TGocciaResultForm read FResultForm write FResultForm;
@@ -399,9 +398,10 @@ type
       only for a run it returns as gaHostAbort, and by the test and benchmark suites (RunTests, RunBenchmarks) that run
       afterwards. The hosts that raise EGocciaCapabilityAuditDeliveryError tell that abort from a host's own by it }
     property AuditDeliveryFailed: Boolean read FAuditDeliveryFailed;
-    { the engine's capability set (ADR 0122): with the ffi capability the FFI global is installed, and FFI.open judges
-      each library by its scopes. Set before the host is prepared; without it there is no FFI. Set later, it reaches
-      module reads alone: fetch() and FFI keep the set the host was prepared with }
+    { the engine's capability set (ADR 0122), TGocciaCapabilities.None until it is set: module files are read by its
+      read scopes beside ProjectRoot, fetch() judges destinations by its net scopes, and with the ffi capability the
+      FFI global is installed, and FFI.open judges each library by its scopes. Set before the host is prepared: set
+      later, it reaches module reads alone, and fetch() and FFI keep the set the host was prepared with }
     property Capabilities: TGocciaCapabilities read FCapabilities write SetCapabilities;
     { fetch()'s response-body ceiling in bytes (--max-fetch-bytes); 0 for the default (8 MiB) }
     property FetchMaxResponseBytes: Integer read FFetchMaxResponseBytes write FFetchMaxResponseBytes;
@@ -425,8 +425,9 @@ type
       phase import of a source text module gives one }
     property JSModuleSources: Boolean read FJSModuleSources write FJSModuleSources;
     { the read capability's module-graph exemption (ADR 0122): a literal import inside this directory (canonical) needs
-      no read grant (by default the nearest goccia config's directory above the entry, else the entry's). With
-      Capabilities set (and no sandbox) the scripts' module reads are judged by them (Goccia.HostAPI SetReadPolicy) }
+      no read grant. '' until the host sets it: no exemption, so only a read grant lets a script import a file (ADR
+      0348). DiscoverProjectRoot finds the directory the command-line programs set. A sandbox's files are its own, and
+      judged by neither }
     property ProjectRoot: string read FProjectRoot write SetProjectRoot;
     { what the host loads for a config between these (its manifests and globals modules) is read under the run's
       read capability, as the script's own reads are }
@@ -497,8 +498,8 @@ function RecommendedProfile: TLangProfile;
 { a new engine's settings as TGocciaEngine.Create leaves them: RecommendedProfile, an empty config object, timers exposed }
 function DefaultHostSettings: TGocciaHostSettings;
 function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
-{ the read capability's project for an entry (ADR 0122): the nearest goccia config's directory above it, else its
-  own directory, canonical }
+{ the project of an entry as the command-line programs name it (ProjectRoot): the nearest goccia config's directory
+  above it, else its own directory, canonical }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 
 implementation
@@ -827,6 +828,7 @@ end;
 constructor TGocciaEngine.Create;
 begin
   inherited Create;
+  FCapabilities := TGocciaCapabilities.None;
   FProfile := RecommendedProfile;
   FConfigJson := '{}';
   FExposeTimers := True;
@@ -841,6 +843,7 @@ constructor TGocciaEngine.CreateFrom(Template: TGocciaEngineTemplate);
 var Err: UnicodeString;
 begin
   inherited Create;
+  FCapabilities := TGocciaCapabilities.None;
   FTemplate := Template;
   FProfile := Template.Settings.Profile;
   FConfigJson := Template.Settings.ConfigJson;
@@ -1063,7 +1066,6 @@ end;
 procedure TGocciaEngine.SetCapabilities(const Value: TGocciaCapabilities);
 begin
   FCapabilities := Value;
-  FHasCapabilities := True;
   InstallReadPolicy;
 end;
 
@@ -1105,7 +1107,7 @@ end;
 
 procedure TGocciaEngine.InstallReadPolicy;
 begin
-  SetReadPolicy(FHasCapabilities, FCapabilities, FProjectRoot, AuditRead);
+  SetReadPolicy(True, FCapabilities, FProjectRoot, AuditRead);
 end;
 
 { what the thread's imports go through, this engine's from its creation until it is freed: an import() runs when its
@@ -1284,8 +1286,6 @@ begin
   else Result := UnicodeString(ExpandFileName(FileName));
 end;
 
-{ the read capability's project (ADR 0122), as GocciaScript's engine finds it: the directory of the nearest goccia
-  config above the entry, or the entry's own directory }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
@@ -1356,8 +1356,7 @@ begin
     { the count of the seeds this process made keeps two engines seeded in the same nanosecond apart }
     SeedMathRandom(FreshRandomSeed(QWord(PtrUInt(Self)), QWord(LongWord(InterLockedIncrement(MathRandomSeedCount)))));
   { fetch() judges destinations by the capability set (none without one) }
-  if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport)
-  else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes, FFetchTransport);
+  SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport);
   SetInspectDepth(FInspectDepth);
   SetStackPathRoot(FDiagnosticPathRoot);
   SetModuleLoadingUnsupported(FBare);
@@ -1378,7 +1377,7 @@ function TGocciaEngine.InstallHost(var Err: UnicodeString): Boolean;
 begin
   ApplyEngineSettings(True);
   Result := InstallHostFor(HostSettings, Err);
-  if Result and FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
+  if Result and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
   FHostReady := Result;
   if not Result then Exit;
   FinishHostInstall;
@@ -1405,7 +1404,7 @@ begin
   end;
   ApplyEngineSettings(False);
   Result := True;
-  if FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
+  if FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
   FHostReady := Result;
 end;
 
@@ -1911,8 +1910,6 @@ begin
   SetStackPathRoot(FDiagnosticPathRoot);
   SetConsoleSink(FOnConsole);
   SetJSModuleSources(FJSModuleSources);
-  { the project the entry is in, unless the host named one }
-  if (FProjectRoot = '') and FHasCapabilities and not SandboxActive then FProjectRoot := DiscoverProjectRoot(FileName);
   { the root's real path as it is now }
   InstallReadPolicy;
   { coverage: the run's code compiled with a line for every source line, and run through the coverage hook }
@@ -2360,7 +2357,6 @@ begin
   SetActiveProfile(FProfile);
   SetStackPathRoot(FDiagnosticPathRoot);
   SetJSModuleSources(FJSModuleSources);
-  if (FProjectRoot = '') and FHasCapabilities and not SandboxActive then FProjectRoot := DiscoverProjectRoot(FileName);
   InstallReadPolicy;
   Base := TempTop;
   try

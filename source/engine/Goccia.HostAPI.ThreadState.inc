@@ -35,6 +35,9 @@ ThreadStateAdd(HostResolver, SizeOf(HostResolver), 'Goccia.HostAPI.HostResolver'
 ThreadStateAdd(ProvidedResolver, SizeOf(ProvidedResolver), 'Goccia.HostAPI.ProvidedResolver');
 ThreadStateAdd(ResolveCandidate, SizeOf(ResolveCandidate), 'Goccia.HostAPI.ResolveCandidate');
 ThreadStateAdd(ImportSpecifiers, SizeOf(ImportSpecifiers), 'Goccia.HostAPI.ImportSpecifiers');
+ThreadStateAdd(ImportSpecifierIndex, SizeOf(ImportSpecifierIndex), 'Goccia.HostAPI.ImportSpecifierIndex');
+ThreadStateAdd(ImportSpecifierNext, SizeOf(ImportSpecifierNext), 'Goccia.HostAPI.ImportSpecifierNext');
+ThreadStateAdd(ImportSpecifierLast, SizeOf(ImportSpecifierLast), 'Goccia.HostAPI.ImportSpecifierLast');
 ThreadStateAdd(ShadowWarned, SizeOf(ShadowWarned), 'Goccia.HostAPI.ShadowWarned');
 ThreadStateAdd(EmbedderWork, SizeOf(EmbedderWork), 'Goccia.HostAPI.EmbedderWork');
 ThreadStateAdd(HostErrorV, SizeOf(HostErrorV), 'Goccia.HostAPI.HostErrorV');

@@ -8,7 +8,7 @@
 
 - **Quick start** — `TGocciaEngine.Create` (unit `Goccia.Embed`) builds an engine on the calling thread; `Run(FileName, Source)` compiles and runs one entry as a Script or a Module, then its jobs and timers, and returns a `TGocciaRunResult` instead of raising
 - **Host surface** — The first run (or `PrepareHost`) installs the CLI hosts' globals and `goccia:` modules; `Bare` leaves only the core language, and settings such as `ExposeTimers`, `ConfigJson`, `Profile` and `Capabilities` choose what else a script sees
-- **Sandboxing** — An optional immutable [capability set](permissions.md) judges module reads, `fetch` and `FFI`; an `AuditSink` receives every decision; `TimeoutMs`, `MaxInstructions`, `MaxMemory` and `MaxFrames` bound a run; `TGocciaSandboxHost` runs scripts over an in-memory filesystem
+- **Sandboxing** — An immutable [capability set](permissions.md), empty by default, judges module reads, `fetch` and `FFI`; an `AuditSink` receives every decision; `TimeoutMs`, `MaxInstructions`, `MaxMemory` and `MaxFrames` bound a run; `TGocciaSandboxHost` runs scripts over an in-memory filesystem
 - **Globals and modules** — Inject globals from JSON, data files or Pascal natives; resolve imports through a `TGocciaModuleResolver` with aliases and import maps; define virtual modules; receive parse warnings through `OnWarning` and `OnModuleWarning`
 - **One engine per thread** — Every piece of engine state is a threadvar (`Goccia.Engine`), so engines on different threads run side by side and share nothing but what the host gives them, such as a [shared instruction budget](#sharing-an-instruction-budget)
 
@@ -81,7 +81,7 @@ The remaining members (`BeginGuestLoads`, `GuestScope`, `GuestReadAllowed`, `End
 ### Engine Constructor
 
 <!-- search: create, free, options, settings -->
-`TGocciaEngine.Create` takes no arguments. It builds the thread's heap, VM, intrinsics and realm (`Goccia.Engine` `EngineInit`) and sets the defaults: the recommended language profile, `ConfigJson` `'{}'`, `ExposeTimers` on, and every other setting off or zero. `Destroy` frees the thread's engine; values and closures from it are invalid afterwards.
+`TGocciaEngine.Create` takes no arguments. It builds the thread's heap, VM, intrinsics and realm (`Goccia.Engine` `EngineInit`) and sets the defaults: the recommended language profile, `ConfigJson` `'{}'`, `ExposeTimers` on, `Capabilities` `TGocciaCapabilities.None`, and every other setting off, empty or zero. So a script imports no module file until the host [names a folder or grants `read`](#capabilities-and-audit). `Destroy` frees the thread's engine; values and closures from it are invalid afterwards.
 
 The host's globals and modules are installed once, by `PrepareHost(Err)` or by the first `Run`, `RunArtifact` or injection call; `CompileArtifact` needs no host. Settings that shape the host (`Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `Deterministic`, `Capabilities`, `Profile.ShadowRealm`) must be set before that. Settings of a run (`Profile`, `SourceKind`, `ResultForm`, the callbacks and the limits) are read by each `Run`, so a long-lived engine may change them between runs. The import settings, such as `Resolver`, are in force [from when they are set](#module-resolution).
 
@@ -245,7 +245,7 @@ Settings choose the rest:
 
 | Setting | Effect |
 |---------|--------|
-| `Bare` | Only the core language with `print`, `Goccia`, `DOMException`, `atob`, `btoa` and `PermissionDenied`: no console, timers, web APIs or default host modules. Hosts can register [native modules](#native-modules). With no module content provider, an import that finds its file fails with `ERR_MODULE_LOADING_UNSUPPORTED` (`GocciaScriptLoaderBare`) |
+| `Bare` | Only the core language with `print`, `Goccia`, `DOMException`, `atob`, `btoa` and `PermissionDenied`: no console, timers, web APIs or default host modules. Hosts can register [native modules](#native-modules). With no module content provider, an import of a file [the script may read](#capabilities-and-audit) fails with `ERR_MODULE_LOADING_UNSUPPORTED` (`GocciaScriptLoaderBare`) |
 | `ExposeTimers := False` | No timer globals and no `goccia:timers`; the timer queue still serves the host's own users, such as `AbortSignal.timeout` |
 | `ConfigJson` | The host config as a JSON object of strings (`goccia.json`'s keys), read by the preludes |
 | `TestMode` | The test framework's host: an uncaught error does not end the process; `InstallTestingAPI` (`Goccia.HostAPI`) then installs `describe`, `test`, `expect` and `goccia:test`, and `RunTests` runs the suites |
@@ -372,7 +372,7 @@ Engine.OnModuleWarning := Host.ModuleWarning;
 ## Injecting Custom Globals
 
 <!-- search: add, create, define, set or expose a global variable, constant or object; pass data into a script -->
-Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
+Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). What a script of an earlier run did to `JSON`, `JSON.parse` or `Object.prototype` changes none of the data they inject, runs none of its code, and reaches no manifest, config or inline module descriptor the host defines: the host parses JSON with the engine's own `JSON.parse` and reads a config's keys and a descriptor's `type` only as the data's own ([ADR 0352](adr/0352-the-host-reads-its-data-with-the-realm-s-own-json-parse-and-by-its-own-properties.md), `scripts/engine/host-data-parse-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
 
 ```pascal
 Err := '';
@@ -550,7 +550,7 @@ Resolver.AddAlias('@/', 'src/');
 Engine.Resolver := Resolver;
 ```
 
-Aliases follow WHATWG import map matching: a key without a trailing `/` matches exactly, a key with one is a prefix, and the longest matching prefix wins. Relative alias targets resolve against the resolver's base directory. `LoadImportMap(Path)` reads an import map, and `DiscoverProjectConfig(StartDirectory)` finds a `goccia.json`. The CLI hosts configure their resolver with `ConfigureModuleResolver` (`Goccia.Modules.Configuration`); see [Module Resolution](module-resolution.md) and [Configuration File](build-system.md#configuration-file-gocciajson).
+The resolver finds files; `Engine.ProjectRoot := Root;` lets literal imports read them ([Capabilities and Audit](#capabilities-and-audit)). Aliases follow WHATWG import map matching: a key without a trailing `/` matches exactly, a key with one is a prefix, and the longest matching prefix wins. Relative alias targets resolve against the resolver's base directory. `LoadImportMap(Path)` reads an import map, and `DiscoverProjectConfig(StartDirectory)` finds a `goccia.json`. The CLI hosts configure their resolver with `ConfigureModuleResolver` (`Goccia.Modules.Configuration`); see [Module Resolution](module-resolution.md) and [Configuration File](build-system.md#configuration-file-gocciajson).
 
 The import settings (`Resolver`, `ModuleContentCheck`, `ModuleCacheLookup`, `ModuleCacheStore`, `ProviderGraph`, `Capabilities` and `ProjectRoot`) are in force from when they are set, on the engine's thread, until they change or the engine is freed. A `Capabilities` set after the host is prepared reaches module reads only: `fetch` and `FFI` keep the set the host was prepared with, so set it before. An `import()` loads its module when its job runs, which can be between two runs, such as while a globals module waits. So keep an object you assigned alive, or assign `nil` before you free it. The modules a host loads to set the engine up between runs (`InjectModuleGlobals`, a module manifest) reach none of these settings: they resolve relative and absolute paths only, and no check, cache or audit sink hears of them. Three things still apply: a bytecode file's own checks, the read capability for what a config names, and the engine's settings for an `import()` in code made from a string (`eval`, `Function`). A file such a load brought in stays loaded: a script that imports it is judged by the read capability, but its bytes do not go through `ModuleContentCheck` again ([ADR 0346](adr/0346-a-module-load-follows-the-rules-of-whoever-asks-for-it.md)).
 
@@ -695,14 +695,14 @@ Engine.Capabilities := TGocciaCapabilities.None.Allow(gcFFI, '/usr/lib').Allow(g
 Engine.AuditSink := Log.Record_;
 ```
 
-| Capability | With `Capabilities` set | Without |
-|------------|------------------------|---------|
-| `read` | A literal import inside `ProjectRoot` needs no grant; a computed import (`import(variable)`) and anything outside need a `read` grant, else `PermissionDenied` | Module reads are not judged |
-| `net` | `fetch` checks each destination, before the lookup and against the address it resolved to | `fetch` is judged by `TGocciaCapabilities.None`, so every network request is refused; a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally |
+| Capability | Granted | Not granted (`TGocciaCapabilities.None`, the default) |
+|------------|---------|---------|
+| `read` | An import may read files the grant covers | A literal import may read files inside `ProjectRoot`, when the host set it. A computed import (`import(variable)`) and anything outside throw `PermissionDenied` |
+| `net` | `fetch` checks each destination, before the lookup and against the address it resolved to | Every network request is refused; a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally |
 | `ffi` | The `FFI` global is installed; `FFI.open` judges each library path | No `FFI` |
 | `import` | Answered by the resolver's callbacks ([above](#bare-specifiers-and-node_modules)) | The same |
 
-`ProjectRoot` defaults to the directory of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own directory (`DiscoverProjectRoot`). `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
+`ProjectRoot` is empty until the host sets it; until then no folder is exempt. A host that runs scripts with files of their own adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names the folder itself ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)). `DiscoverProjectRoot` is the folder the command-line programs use: that of the nearest `goccia.json`, `goccia.json5` or `goccia.toml` above the entry, else the entry's own. A refusal's `ErrorSuggestion` names the file and what to set; with a `ProjectRoot` set it gives the grant as the command line spells it, where `--allow-read=<dir>` is `Allow(gcRead, '<dir>')` here. Modules the host supplies (native, provided and virtual ones), the loads it makes to set the engine up between runs and a sandbox's files need neither; what a config names is judged ([Module Resolution](#module-resolution)). A provider package's files need a check in `ProviderGraph`, or a `read` grant for the folder they are installed in. `FetchMaxResponseBytes` caps a response body (0: 8 MiB).
 
 `AuditSink` (a `TGocciaCapabilityAuditSink`, `Goccia.CapabilityAudit`) receives every decision made for a script, during a run or between two, at the script's call site: the `Function` constructor's, a `ShadowRealm`'s, an `FFI.open`'s, a `fetch`'s and the read policy's ([Capability Audit](capability-audit.md)). `TGocciaCapabilityAuditEvent.ToJSON` gives the audit log's line:
 
@@ -942,7 +942,7 @@ For CLI tools, `TGocciaCLIApplication` (`Goccia.CLI.Application`) adds argument 
 1. Compile with FPC 3.3.1 and the unit and include paths of [Building an Embedding](#building-an-embedding)
 2. `uses Goccia.Embed;` (add `Goccia.Core` for `TLangProfile`, `Goccia.Capabilities` for capability sets)
 3. Create a `TGocciaEngine` on the thread that will run it, one per thread at a time
-4. Set the host surface (`Bare`, `ExposeTimers`, `ConfigJson`, `Capabilities`) before `PrepareHost` or the first run
+4. Set the host surface (`Bare`, `ExposeTimers`, `ConfigJson`, `Capabilities`) before `PrepareHost` or the first run, and `ProjectRoot` when scripts import files
 5. Set the run's settings: `Profile`, `SourceKind`, `ResultForm`, `OnConsole`, `Resolver`, the limits
 6. Inject globals and virtual modules, then `Run(FileName, Source)` with the source text
 7. Read `TGocciaRunResult`: `Ok`, `Aborted`, the error fields, `ResultText`
