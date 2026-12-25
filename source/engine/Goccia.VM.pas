@@ -9833,7 +9833,8 @@ end;
   finalized, under an exception frame, on every entry to Execute) ---- }
 
 { opImport: the import call's referrer is the active script or module, the caller's for eval code and dynamic
-  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's) }
+  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's), marked #1 first: it names where the
+  specifier resolves from, not whose code asks (Goccia.Modules TLoadRules) }
 function XImport(Tpl: PFuncTemplate; Spec, Opts: TValue; var V: TValue): Boolean; noinline;
 var J: Integer; T: PFuncTemplate;
 begin
@@ -9846,7 +9847,8 @@ begin
     Dec(J);
   end;
   if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
-  Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V);
+  if T = Tpl then Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V)
+  else Result := ImportHook(#1 + T^.SourceName, T^.ModuleId, Spec, Opts, V);
 end;
 
 { 9.1.1.2.6 GetBindingValue of an object environment: the property may have gone since HasBinding (undefined,
@@ -11555,8 +11557,8 @@ LReload:
           begin
             { a bytecode file's enum member: always the define itself, and the cache is neither read nor filled. The
               cached add transition is right only for the compiler's code, whose receiver is the ordinary object the
-              declaration made and whose cache no other instruction has: a file can put a function with the cached
-              shape in the register, or point a class field's define at the same cache }
+              declaration made: a file can put a function with the cached shape in the register. (No other
+              instruction of a file has its cache: the verifier refuses that) }
             if not DefineEnumMemberOrThrow(R[A], Tpl^.ICs[I shr 40].Key, R[(I shr 24) and $FFFF]) then goto LThrow;
           end
           else if TOp(I and $FF) <> opDefFieldC then

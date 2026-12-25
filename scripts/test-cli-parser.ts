@@ -14825,6 +14825,29 @@ console.log("Arrow parameter defaults with malformed type arguments...");
   }
 }
 
+// -- Type argument lists with a form that is not read ----------------------------
+
+console.log("Type argument lists with a form that is not read...");
+{
+  const dir = mkdtemp("goccia-type-args-not-read-");
+  try {
+    // Each list is read as an expression, and the error is what stands where none can.
+    const cases: [string, string, string, string, number][] = [
+      ["ts", "a parameter with a default in a call's list", "f<(q = 1) => void>(1);", "Expected expression", 18],
+      ["js", "a parameter with a default in a new expression's list", "new F<(q = 1) => void>(1);", "Expected expression", 22],
+      ["ts", "a destructured key computed by an operator", "f<({ [a + b]: [c] }: T) => void>(1);", "Expected expression", 32],
+      ["ts", "a generic function type right after the '<'", "f<<T>(x: T) => T>(1);", "An arrow function or yield expression must be parenthesized to be an operand", 6],
+    ];
+    for (const [extension, desc, source, message, column] of cases) {
+      const path = join(dir, `case.${extension}`);
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", `${desc} (.${extension})`, [path], { message, line: 1, column });
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
 // -- Members and type arguments around a template inside new: refusals ----------
 
 console.log("Members and type arguments around a template inside new: refusals...");

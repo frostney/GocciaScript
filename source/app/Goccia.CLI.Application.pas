@@ -86,7 +86,7 @@ type
     procedure CloseAuditLog;
     procedure ValidateOutputPaths;
   protected
-    { writes one event to --audit-log (an engine's CapabilityAuditSink); raises when the write fails }
+    { writes one event to --audit-log (an engine's AuditSink); raises when the write fails }
     procedure HandleCapabilityAudit(
       const AEvent: TGocciaCapabilityAuditEvent);
     procedure Configure; virtual; abstract;

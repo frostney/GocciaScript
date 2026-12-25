@@ -783,6 +783,12 @@ jobs:
             -obuild/import-records-test scripts/engine/import-records-test.pas
           timeout 60 build/import-records-test
 
+      - name: A script's import follows its engine's settings whenever it runs, and a set-up load reaches none
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/import-rules-test scripts/engine/import-rules-test.pas
+          timeout 60 build/import-rules-test
+
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
