@@ -2011,6 +2011,7 @@ begin
   Rooted := False;
   try
     LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    StartRunTimers;
     { the completion value, rooted through the event loop; the value a failed run threw, kept there for the
       discard }
     PushRoot(VUndefined);
