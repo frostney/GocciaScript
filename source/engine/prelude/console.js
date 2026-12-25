@@ -985,16 +985,27 @@
     }
     return 'Object';
   }
+  // a Map of [key, value] pairs, made by index so that a script's replaced array iterator is not what reads them
+  function pairsMap(pairs) {
+    const m = new MapCtor();
+    for (let i = 0; i < pairs.length; i++) MapPrototypeSet(m, pairs[i][0], pairs[i][1]);
+    return m;
+  }
   // the prototypes Node names without asking their constructor property (wellKnownPrototypes), so a script that
-  // replaces that property does not rename what inherits from them
-  const WELL_KNOWN = new MapCtor();
-  for (const [p, name] of [[Array.prototype, 'Array'], [ArrayBuffer.prototype, 'ArrayBuffer'],
+  // replaces that property does not rename what inherits from them. Listed when the console loads and put in a Map
+  // on first use: a Map with object keys hashes them by address, which an engine image must not hold
+  const WELL_KNOWN_PAIRS = [[Array.prototype, 'Array'], [ArrayBuffer.prototype, 'ArrayBuffer'],
     [Function.prototype, 'Function'], [Map.prototype, 'Map'], [Set.prototype, 'Set'], [Object.prototype, 'Object'],
     [TypedArrayProto, 'TypedArray'], [RegExp.prototype, 'RegExp'], [Date.prototype, 'Date'],
     [DataView.prototype, 'DataView'], [Error.prototype, 'Error'], [AggregateError.prototype, 'AggregateError'],
     [RangeError.prototype, 'RangeError'], [TypeError.prototype, 'TypeError'], [Boolean.prototype, 'Boolean'],
     [Number.prototype, 'Number'], [String.prototype, 'String'], [Promise.prototype, 'Promise'],
-    [WeakMap.prototype, 'WeakMap'], [WeakSet.prototype, 'WeakSet']]) MapPrototypeSet(WELL_KNOWN, p, name);
+    [WeakMap.prototype, 'WeakMap'], [WeakSet.prototype, 'WeakSet']];
+  let WELL_KNOWN;
+  function wellKnownName(p) {
+    if (WELL_KNOWN === undefined) WELL_KNOWN = pairsMap(WELL_KNOWN_PAIRS);
+    return MapPrototypeGet(WELL_KNOWN, p);
+  }
   const SymbolIterator = Symbol.iterator, SymbolHasInstance = Symbol.hasInstance;
   const FunctionPrototypeHasInstance = Function.prototype[SymbolHasInstance];
   // The name util.inspect gives an object's class (getConstructorName), found without running code: on the object and
@@ -1012,7 +1023,7 @@
       const kinds = ownKeyKinds(o, KIND_ONLY), namespace = (kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE;
       if ((kinds & PROXY_KEYS) !== 0 || (namespace && o !== v)) return 'Object';
       if (o !== v) {
-        const known = MapPrototypeGet(WELL_KNOWN, o);
+        const known = wellKnownName(o);
         if (known !== undefined) { CTOR_AT = o; return known; }
       }
       // (a namespace's own constructor would be a binding, which may not be initialized)
@@ -1091,7 +1102,7 @@
     if (!HIDDEN || owner === undefined || depth >= DEPTH) return false;
     // (Node's firstProto: undefined when the class was named by v's own constructor property)
     const firstProto = owner === v ? undefined : getPrototypeOf(v);
-    if (firstProto === owner && (MapPrototypeGet(WELL_KNOWN, owner) !== undefined || builtInName(ctor))) return false;
+    if (firstProto === owner && (wellKnownName(owner) !== undefined || builtInName(ctor))) return false;
     let o = firstProto === undefined ? v : firstProto, keys = [], multi = false;
     const above = [];
     for (let layer = 0; layer < 3; layer++) {
@@ -1419,6 +1430,7 @@
       const d = chainLookup(v, (step === 0) === (hint === HINT_NUMBER) ? 'valueOf' : 'toString');
       if (d === BLOCKED || (d !== undefined && !isData(d))) return NO_PRIMITIVE;
       if (d === undefined || typeof d.value !== 'function') continue;
+      if (CONVERSIONS === undefined) CONVERSIONS = pairsMap(CONVERSION_PAIRS);
       const convert = MapPrototypeGet(CONVERSIONS, d.value);
       const r = convert !== undefined ? convert(v, slot, seen) : proxied ? NO_PRIMITIVE : hostString(d.value, v);
       if (r !== AN_OBJECT) return r;
@@ -1430,11 +1442,12 @@
   const DatePrototypeToPrimitive = Date.prototype[SymbolToPrimitive];
   // what each built-in valueOf and toString answers for v (with its internal slot), as primitiveOf calls them:
   // AN_OBJECT for Object.prototype.valueOf, and NO_PRIMITIVE where the built-in would throw. RegExp.prototype.toString
-  // answers a text that is no number, which is all the number specifiers need of it
-  const CONVERSIONS = new MapCtor();
+  // answers a text that is no number, which is all the number specifiers need of it. Put in a Map on first use, as
+  // WELL_KNOWN is
+  let CONVERSIONS;
   const NOT_A_NUMBER = '/', notANumber = () => (EXACT ? NO_PRIMITIVE : NOT_A_NUMBER);
   const ObjectPrototypeToStringFn = Object.prototype.toString, TypedArrayPrototypeJoinFn = TypedArrayProto.join;
-  for (const [f, convert] of [
+  const CONVERSION_PAIRS = [
     [Object.prototype.valueOf, () => AN_OBJECT],
     [ObjectPrototypeToStringFn, objectString],
     [RegExp.prototype.toString, notANumber],
@@ -1453,7 +1466,7 @@
     [fnToString, (v) => { try { return apply(fnToString, v, []); } catch { return NO_PRIMITIVE; } }],
     [Error.prototype.toString, errorString],
     [Array.prototype.toString, arrayString],
-  ]) MapPrototypeSet(CONVERSIONS, f, convert);
+  ];
   // the toString of a host prelude's class that answers from the value's internal state (URL's and URLSearchParams',
   // which url.js lists in shared.urlStrings when it builds them): its text for v; NO_PRIMITIVE when v is not one of its
   // instances, and for any other function
