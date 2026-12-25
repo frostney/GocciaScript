@@ -1363,8 +1363,10 @@
     var state = { done: false };
     if (fieldLike && sess.fieldInits === null) { sess.fieldInits = newList(); sess.fieldExtra = newList(); }
     var list = fieldLike ? listAt(sess.fieldExtra, idx) : isStatic ? sess.staticInits : sess.instInits;
-    var ctx = { kind: kind, name: key, static: isStatic, private: isPrivate, access: access, metadata: sess.meta,
-      addInitializer: makeAddInitializer(state, list) };
+    // a computed key that is an integer stays a number for the element's own definition (opToPropKey); the context
+    // names the element by its property key, a string or a symbol (CreateDecoratorContextObject)
+    var ctx = { kind: kind, name: typeof key === "number" ? "" + key : key, static: isStatic,
+      private: isPrivate, access: access, metadata: sess.meta, addInitializer: makeAddInitializer(state, list) };
     if (kind === "accessor") {
       if (isPrivate) value = { get() { return privGet(this, pn); }, set(v) { privSet(this, pn, v); } };
       else { var d = getOwnPropertyDescriptor(target, key); value = { get: accessorHalf(d, "get"), set: accessorHalf(d, "set") }; }
