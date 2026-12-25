@@ -635,8 +635,7 @@ type
     function IsArrowFunction: Boolean;
     function ReturnTypedArrowClosesConsequents(
       const ATypeStart, ATypeEnd: Integer): Boolean;
-    procedure SkipAssignmentExpressionForProbe(
-      const AOuterConditionalDepth: Integer = 0);
+    procedure SkipAssignmentExpressionForProbe;
     function ExtractSourceRange(const AStartLine, AStartColumn: Integer): string;
     function ExtractSourceRangeLazy(const AStartLine, AStartColumn: Integer): TGocciaLazySourceText;
     function ConvertNumberLiteral(const ALexeme: string): Double;
@@ -785,10 +784,7 @@ type
       const AStopTokens: TTypeTokenSet; const AUseLexer: Boolean;
       const ACheckMode: TTypeExpressionCheckMode = tecmSkip;
       const ARaiseOnBracketError: Boolean = False;
-      const AArrowProbe: Boolean = False;
-      const AStopOnUnmatchedColon: Boolean = False;
-      const AStopOnLineBreak: Boolean = False;
-      const AOuterConditionalDepth: Integer = 0): Boolean;
+      const AArrowProbe: Boolean = False): Boolean;
     function FinishSkippedTypeExpression(const AOpenToken: TGocciaToken;
       const AStopTokens: TTypeTokenSet; var AIndex: Integer;
       const ALastIndex: Integer;
@@ -13858,7 +13854,7 @@ begin
     Exit(False);
 
   Advance; // '=>'
-  SkipAssignmentExpressionForProbe(FConditionalConsequentDepth); // the arrow's body
+  SkipAssignmentExpressionForProbe; // the arrow's body
   for I := 1 to FConditionalConsequentDepth do
   begin
     if not CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
@@ -13866,7 +13862,7 @@ begin
     if I < FConditionalConsequentDepth then
     begin
       Advance; // ':'
-      SkipAssignmentExpressionForProbe(FConditionalConsequentDepth - I); // that conditional's alternate
+      SkipAssignmentExpressionForProbe; // that conditional's alternate
     end;
   end;
   Result := True;
@@ -13877,14 +13873,89 @@ end;
 // '?' of its own, or — after a complete operand — a token on a new line that
 // cannot continue the expression (the automatic semicolon insertion boundary).
 // A block arrow body is a brace group, so `=> { ... }` skips whole too.
-// Delegates to SkipTypeExpression so type argument lists, assertions and nested
-// return-typed arrows in the expression share one rule.
-procedure TGocciaParser.SkipAssignmentExpressionForProbe(
-  const AOuterConditionalDepth: Integer);
+procedure TGocciaParser.SkipAssignmentExpressionForProbe;
+var
+  Depth, QuestionDepth: Integer;
+  ScanState: TScanLexicalState;
+  Token: TGocciaToken;
+  CurrentType: TGocciaTokenType;
+
+  // Whether a token on a new line can follow a complete operand within the
+  // same expression: a binary, assignment or conditional operator, a call,
+  // member access or tagged template. `is`, `as` and `satisfies` cannot:
+  // ComparisonTail takes them only on the line of their left operand.
+  function ContinuesExpression(const AToken: TGocciaToken): Boolean;
+  begin
+    case AToken.TokenType of
+      gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete, gttNew, gttSpread:
+        Result := False;
+      gttLeftParen, gttLeftBracket, gttDot, gttOptionalChaining,
+      gttTemplate, gttTemplateHead:
+        Result := True;
+    else
+      Result := TokenRequiresFollowingOperand(AToken.TokenType);
+    end;
+  end;
+
 begin
-  SkipTypeExpression(FCurrent, -1,
-    [gttComma, gttSemicolon, gttRightParen, gttRightBracket, gttRightBrace],
-    True, tecmSkip, False, True, True, True, AOuterConditionalDepth);
+  Depth := 0;
+  QuestionDepth := 0;
+  InitScanLexicalState(ScanState);
+  ScanState.RecordsGroups := True;
+  try
+    while True do
+    begin
+      if ScanState.NeedsOperand then
+        Token := PeekWithLexicalGoal(glgInputElementRegExp)
+      else
+        Token := PeekWithLexicalGoal(glgInputElementDiv);
+      CurrentType := Token.TokenType;
+      if CurrentType = gttEOF then
+        Exit;
+      CountArrowProbeToken;
+
+      if Depth = 0 then
+      begin
+        case CurrentType of
+          gttComma, gttSemicolon, gttRightParen, gttRightBracket, gttRightBrace:
+            Exit;
+          gttQuestion:
+            Inc(QuestionDepth);
+          gttColon:
+            begin
+              if QuestionDepth = 0 then
+                Exit;
+              Dec(QuestionDepth);
+            end;
+        end;
+        if not ScanState.NeedsOperand and HasLineTerminatorBetween(Previous, Token) and
+           not ContinuesExpression(Token) then
+          Exit;
+      end;
+
+      if CurrentType in [gttTemplateHead, gttTemplate] then
+      begin
+        SkipTemplateLiteral;
+        FinishScanTemplate(ScanState);
+        Continue;
+      end;
+
+      case CurrentType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace:
+          Inc(Depth);
+        gttRightParen, gttRightBracket, gttRightBrace:
+          Dec(Depth);
+      end;
+      AdvanceScanLexicalState(ScanState, CurrentType);
+      Advance;
+      // Every test that ends the skip is made at depth 0, and a group whose
+      // brackets pair up inside it stays above that.
+      if CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+        SkipToRecordedGroupClose;
+    end;
+  finally
+    EndScanLexicalState(ScanState);
+  end;
 end;
 
 { Type annotation helpers (Types as Comments) }
@@ -15058,9 +15129,7 @@ end;
 function TGocciaParser.SkipTypeExpression(var AIndex: Integer;
   const ALastIndex: Integer; const AStopTokens: TTypeTokenSet;
   const AUseLexer: Boolean; const ACheckMode: TTypeExpressionCheckMode;
-  const ARaiseOnBracketError: Boolean; const AArrowProbe: Boolean;
-  const AStopOnUnmatchedColon: Boolean; const AStopOnLineBreak: Boolean;
-  const AOuterConditionalDepth: Integer): Boolean;
+  const ARaiseOnBracketError: Boolean; const AArrowProbe: Boolean): Boolean;
 type
   TConditionalScanUnitKind = (
     csukOtherTypeToken,
@@ -15070,6 +15139,7 @@ type
     csukBracketOrBraceGroup,
     csukLess,
     csukGreater,
+    csukExtends,
     csukAllowedInAnglesOnly,
     csukArrow,
     csukQuestion,
@@ -15079,6 +15149,11 @@ type
   TConditionalScanUnit = record
     Kind: TConditionalScanUnitKind;
     StartOffset: Integer;
+    TokenIndex: Integer;
+    // Of a group: where the first bracket opened in it closes, or -1.
+    FirstInnerClose: Integer;
+    // Of an arrow: see ArrowBelongsToFunctionType.
+    BelongsToFunctionType: Boolean;
     AngleCount: Integer;
     PreviousWasCloseParenthesis: Boolean;
   end;
@@ -15107,23 +15182,6 @@ var
   TokenType: TGocciaTokenType;
   Goal: TGocciaLexicalGoal;
   ScanState: TScanLexicalState;
-
-  // Whether a token on a new line can follow a complete operand within the
-  // same expression: a binary, assignment or conditional operator, a call,
-  // member access or tagged template. `is`, `as` and `satisfies` cannot:
-  // ComparisonTail takes them only on the line of their left operand.
-  function ContinuesExpressionOnNewLine(const AToken: TGocciaToken): Boolean;
-  begin
-    case AToken.TokenType of
-      gttNot, gttBitwiseNot, gttTypeof, gttVoid, gttDelete, gttNew, gttSpread:
-        Result := False;
-      gttLeftParen, gttLeftBracket, gttDot, gttOptionalChaining,
-      gttTemplate, gttTemplateHead:
-        Result := True;
-    else
-      Result := TokenRequiresFollowingOperand(AToken.TokenType);
-    end;
-  end;
 
   function FailExpression(const AMessage, ASuggestion: string;
     const AToken: TGocciaToken): Boolean;
@@ -15338,7 +15396,8 @@ var
       ProbeAssertionOpenConditionals: Integer;
     PendingReturnExtends, OpenReturnConditionals: Integer;
     UnmatchedColons, ClosestArrow, ArrowColons: Integer;
-    TypeConditionalColons, TypeCloseAngles, OpeningAngles, ClosingAngles: Integer;
+    TypeConditionalColons, TypeConditionalQuestions, TypeCloseAngles: Integer;
+    OpeningAngles, ClosingAngles: Integer;
     UnitIndex: Integer;
     SavedLexer: TGocciaLexerCheckpoint;
     ProbeToken, NextProbeToken, PreviousProbeToken: TGocciaToken;
@@ -15349,7 +15408,42 @@ var
     ProbeGoal: TGocciaLexicalGoal;
     ProbeState: TScanLexicalState;
     PreviousWasCloseParenthesis, InPotentialReturnType, LexError: Boolean;
+    TypeArrowFollows: Boolean;
     UnitKind: TConditionalScanUnitKind;
+
+    // Whether an arrow after the last unit belongs to a function type, so that
+    // the arrow function's own '=>' would have to follow that type's result. As
+    // in TypeScript the first tokens of the group before it decide, so a group
+    // costs the same however long it is. Asked while the scan stands on the
+    // arrow: the tokens it reads are gone once the lexer is put back.
+    function ArrowBelongsToFunctionType: Boolean;
+    var
+      First, Next: Integer;
+    begin
+      if (UnitCount = 0) or
+         (Units[UnitCount - 1].Kind <> csukParenthesizedGroup) then
+        Exit(False);
+      First := Units[UnitCount - 1].TokenIndex + 1;
+      case FTokens[First].TokenType of
+        gttRightParen, gttSpread:
+          Exit(True);
+        gttLeftBracket, gttLeftBrace:
+          begin
+            Next := FTokens.GroupClose(First);
+            if Next < 0 then
+              Next := Units[UnitCount - 1].FirstInnerClose;
+            if Next < 0 then
+              Exit(False);
+          end;
+      else
+        if not (IsIdentifierBindingToken(FTokens[First].TokenType) or
+           (FTokens[First].TokenType in [gttLet, gttThis])) then
+          Exit(False);
+        Next := First;
+      end;
+      Result := FTokens[Next + 1].TokenType in [gttRightParen, gttColon,
+        gttComma, gttQuestion, gttAssign];
+    end;
 
     procedure AppendUnit(const AKind: TConditionalScanUnitKind;
       const AStartOffset: Integer; const AAngleCount: Integer = 0;
@@ -15367,6 +15461,10 @@ var
       end;
       Units[UnitCount].Kind := AKind;
       Units[UnitCount].StartOffset := AStartOffset;
+      Units[UnitCount].TokenIndex := ScanIndex;
+      Units[UnitCount].FirstInnerClose := -1;
+      Units[UnitCount].BelongsToFunctionType := (AKind = csukArrow) and
+        ArrowBelongsToFunctionType;
       Units[UnitCount].AngleCount := AAngleCount;
       Units[UnitCount].PreviousWasCloseParenthesis := APreviousWasCloseParenthesis;
       Inc(UnitCount);
@@ -15472,13 +15570,6 @@ var
             end;
             if ProbeType in [gttRightParen, gttRightBracket, gttRightBrace] then
               Break;
-            if AStopOnLineBreak and AUseLexer and (OpenReturnAngles = 0) and
-               (OpenAssertionAngles = 0) and (not InPotentialReturnType) and
-               (not ProbeInAssertion) and (not ProbeState.NeedsOperand) and
-               Assigned(PreviousProbeToken) and
-               HasLineTerminatorBetween(PreviousProbeToken, ProbeToken) and
-               not ContinuesExpressionOnNewLine(ProbeToken) then
-              Break;
           end;
 
           if AUseLexer and (ProbeType in [gttTemplate, gttTemplateHead]) then
@@ -15527,7 +15618,10 @@ var
                 begin
                   Dec(Depth);
                   if Depth = 0 then
-                    PreviousWasCloseParenthesis := ProbeType = gttRightParen;
+                    PreviousWasCloseParenthesis := ProbeType = gttRightParen
+                  else if (Depth = 1) and
+                          (Units[UnitCount - 1].FirstInnerClose < 0) then
+                    Units[UnitCount - 1].FirstInnerClose := ScanIndex;
                 end;
             end;
             if AUseLexer then
@@ -15677,7 +15771,7 @@ var
               end;
             gttExtends:
               begin
-                AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
+                AppendUnit(csukExtends, ProbeToken.Span.StartOffset);
                 if InPotentialReturnType and (OpenReturnAngles = 0) and
                    (PreviousProbeType <> gttDot) and
                    not ((PendingReturnExtends > 0) and PreviousProbeWasInfer) then
@@ -15774,8 +15868,10 @@ var
                     FCurrent := ScanIndex + 1;
                     AdvanceScanLexicalState(ProbeState, gttGreater);
                   end;
+                  PreviousProbeToken := NextProbeToken;
                   PreviousProbeType := gttArrow;
                   PreviousProbeWasInfer := False;
+                  ProbeNeedsOperand := True;
                   Inc(ScanIndex);
                   Inc(ScanIndex);
                   Continue;
@@ -15898,26 +15994,40 @@ var
     end;
 
     // Backward pass: compute unmatched conditional colons to the right of
-    // every candidate `): <return type> =>` colon.
+    // every candidate `): <return type> =>` colon. A conditional's '?' and ':'
+    // are part of such a type only after an `extends`: in
+    // `f(1) : c ? (p): R => ...` the first ':' starts no type.
     UnmatchedColons := 0;
     ClosestArrow := -1;
     ArrowColons := 0;
     TypeConditionalColons := 0;
+    TypeConditionalQuestions := 0;
     TypeCloseAngles := 0;
+    TypeArrowFollows := False;
     for UnitIndex := UnitCount - 1 downto 0 do
     begin
       case Units[UnitIndex].Kind of
         csukArrow:
           begin
+            TypeArrowFollows := (ClosestArrow >= 0) and
+              (TypeConditionalColons = 0) and (TypeConditionalQuestions = 0) and
+              (TypeCloseAngles = 0);
             ClosestArrow := UnitIndex;
             ArrowColons := UnmatchedColons;
             TypeConditionalColons := 0;
+            TypeConditionalQuestions := 0;
             TypeCloseAngles := 0;
           end;
+        csukExtends:
+          if TypeConditionalQuestions > 0 then
+            Dec(TypeConditionalQuestions);
         csukColon:
           begin
             if Units[UnitIndex].PreviousWasCloseParenthesis and (ClosestArrow >= 0) and
-               (TypeConditionalColons = 0) and (TypeCloseAngles = 0) then
+               (TypeConditionalColons = 0) and (TypeConditionalQuestions = 0) and
+               (TypeCloseAngles = 0) and
+               (TypeArrowFollows or
+                not Units[ClosestArrow].BelongsToFunctionType) then
             begin
               if not Assigned(ReturnTypeArrowColons) then
                 ReturnTypeArrowColons := THashMap<Integer, Integer>.Create;
@@ -15950,7 +16060,10 @@ var
             if ClosestArrow >= 0 then
             begin
               if TypeConditionalColons > 0 then
-                Dec(TypeConditionalColons)
+              begin
+                Dec(TypeConditionalColons);
+                Inc(TypeConditionalQuestions);
+              end
               else
               begin
                 ClosestArrow := -1;
@@ -15999,7 +16112,7 @@ var
     Result := Assigned(ReturnTypeArrowColons) and
       ReturnTypeArrowColons.TryGetValue(FTokens[AColonIndex].Span.StartOffset,
         ColonsAfterArrow) and
-      (ColonsAfterArrow >= QuestionDepth + AOuterConditionalDepth);
+      (ColonsAfterArrow >= QuestionDepth);
   end;
 
 begin
@@ -16069,16 +16182,6 @@ begin
         if TokenType in AStopTokens then
           Break;
         if TokenType in [gttRightParen, gttRightBracket, gttRightBrace] then
-          Break;
-        if AStopOnLineBreak and AUseLexer and (not ScanState.NeedsOperand) and
-           (not InReturnType) and Assigned(PreviousToken) and
-           not (InAssertionType and
-                ((PreviousToken.TokenType in [gttAs, gttBitwiseOr,
-                   gttBitwiseAnd, gttExtends]) or
-                 ((PreviousToken.TokenType = gttIdentifier) and
-                  (PreviousToken.Lexeme = KEYWORD_SATISFIES)))) and
-           HasLineTerminatorBetween(PreviousToken, Token) and
-           not ContinuesExpressionOnNewLine(Token) then
           Break;
       end;
 
@@ -16168,8 +16271,6 @@ begin
               Dec(QuestionDepth);
               CanStartArrowExpression := True;
             end
-            else if AStopOnUnmatchedColon then
-              Break
             else if not FailExpression(
                 Format('Unexpected "%s" in expression', [Token.Lexeme]),
                 SSuggestTypeSyntaxOperator, Token) then
@@ -16351,8 +16452,7 @@ begin
             AssertionOpenConditionals := 0;
           end
           else if JustClosedParenthesisAtTop and (TokenType = gttColon) and
-                  (((QuestionDepth = 0) and (AOuterConditionalDepth = 0)) or
-                   InFunctionHeader or
+                  ((QuestionDepth = 0) or InFunctionHeader or
                    ColonStartsConditionalArrowReturnType(AIndex)) then
           begin
             InReturnType := True;
@@ -16374,8 +16474,6 @@ begin
               Dec(QuestionDepth);
               CanStartArrowExpression := True;
             end
-            else if AStopOnUnmatchedColon then
-              Break
             else if not FailExpression(
                 Format('Unexpected "%s" in expression', [Token.Lexeme]),
                 SSuggestTypeSyntaxOperator, Token) then
@@ -23325,6 +23423,8 @@ begin
   end;
 end;
 
+// Skips a parameter's default for the arrow probe, stopping at the ',' or the
+// closing bracket after it. False when the scan cannot read the default.
 function TGocciaParser.SkipArrowDefaultExpression: Boolean;
 begin
   Result := SkipTypeExpression(FCurrent, -1, [gttComma, gttRightParen], True,

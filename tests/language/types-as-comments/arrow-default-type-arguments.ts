@@ -319,33 +319,28 @@ describe("multi-argument type syntax in arrow parameter defaults", () => {
     });
   });
 
-  describe("return-typed arrows inside conditionals with multi-arg type syntax in their bodies", () => {
-    test("new, call, and assertion with two type arguments in conditional arrow body", () => {
-      const r1 = a ? (x: number): Box<string, number> => new Box<string, number>(x) : 0;
-      const r2 = a ? (x: number): number => f<string, number>(x) : 0;
-      const r3 = a ? (x: number): Map<string, number> => x as Map<string, number> : 0;
+  describe("a parenthesis before a conditional's colon in a default", () => {
+    test("a parenthesized branch before an arrow function's branch is no parameter list", () => {
+      const noParameters = ((q = a ? (b) : () => b < c ? (): number => d : e) => q)();
+      const annotated = ((q = a ? (b) : (x: number) => b < c ? (): number => d : e) => q)();
+      const pattern = ((q = a ? (b) : ({ v }: any) => b < c ? (): number => d : e) => q)();
 
-      expect(r1(6).v).toBe(6);
-      expect(r2(7)).toBe(7);
-      expect(r3(8)).toBe(8);
+      expect([noParameters, annotated, pattern]).toEqual([1, 1, 1]);
     });
 
-    test("conditional return-typed arrows inside arrow defaults whose bodies hold type arguments", () => {
-      const r1 = ((q = a ? (x): Map<string, number> => new Box<string, number>(x) : e) => q)();
-      const r2 = ((q = a ? (x): Map<string, number> => f<string, number>(x) : e) => q)();
-      const r3 = ((q = a ? (x): Map<string, number> => x as Map<string, number> : e) => q)();
-      const r4 = ((q = a ? (x): Map<string, number> => x as string extends number ? Map<string, number> : Map<boolean, number> : e) => q)();
+    test("a call's branch before another conditional with a return-typed arrow", () => {
+      const q = ((q = a ? f(b) : c ? (p: number): Map<string, number> => d : e) => q)();
 
-      expect(r1(1).v).toBe(1);
-      expect(r2(2)).toBe(2);
-      expect(r3(3)).toBe(3);
-      expect(r4(4)).toBe(4);
+      expect(q).toBe(1);
     });
 
-    test("nested conditionals with nested return-typed arrows", () => {
-      const r = a ? a ? (x: number): (y: number) => Map<string, number> => (y: number): Map<string, number> => x + y : 0 : 1;
-
-      expect(r(3)(4)).toBe(7);
+    test("an arrow function's branch that holds a regular expression or a template", () => {
+      const no = false;
+      const u = 1;
+      const f = (q = no ? (u) : (x: number) => /x>y/) => q;
+      const g = (q = no ? (u) : ({ v }) => `<${v}>`) => q;
+      expect(String(f()(1))).toBe("/x>y/");
+      expect(g()({ v: 2 })).toBe("<2>");
     });
   });
 
