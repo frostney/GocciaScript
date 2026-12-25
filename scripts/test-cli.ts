@@ -6454,6 +6454,127 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedSlotDepth = "{ a: { b: 1970-01-01T00:00:00.000Z, c: [Date], e: /x/, f: /x/, g: [Number: 1], h: [Number] } }";
     if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
       throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
+    // Format specifiers (#3494) print what Node 24's util.format prints for the same script, run at
+    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. Two lines
+    // differ from Node on purpose: %d of an object with a valueOf of its own prints NaN, as no specifier runs the
+    // value's code, where Node prints 4 (ADR 0342); and [ [Array] ], where Node prints an empty array past the depth
+    // whole.
+    const specifiers = join(tmp, "specifiers.js");
+    writeFileSync(
+      specifiers,
+      [
+        "console.log(\"%s is %d years\", \"Ada\", 36);",
+        "console.log(\"%s|%s|%s|%s|%s|%s\", -0, 5n, Symbol(\"s\"), null, undefined, \"x\");",
+        "console.log(\"%s\", { a: { b: { c: 1 } } }, [1, [2, [3]]]);",
+        "console.log(\"%s|%s\", [[]], new Uint8Array([1, 2]));",
+        "console.log(\"%s\", new Float64Array([1.5, -0]), new BigInt64Array([1n, -2n]));",
+        "console.log(\"%s|%s\", new URL(\"https://a.example/p?q=1\"), new URLSearchParams(\"a=1&b=2\"));",
+        "console.log(\"%s|%s\", { f() { return 1; } }.f, (x) => x + 1);",
+        "console.log(\"%s\", new Date(0), /x/g, new Map([[1, 2]]));",
+        "console.log(\"%s\", { toString: Object.prototype.toString });",
+        "console.log(\"%d|%d|%d|%d|%d|%d|%d\", 42.9, \"42.5px\", -0, 5n, Symbol(), null, undefined);",
+        "console.log(\"%d|%d|%d|%d|%d\", [7], [\"3\"], [1, [2]], new Number(3.5), Object(2n));",
+        "console.log(\"%d|%d|%d\", new Date(5), true, {});",
+        "console.log(\"%i|%i|%i|%i|%i|%i\", 42.9, \"0x1f\", \" 12px\", -0, 5n, [\" 42abc\"]);",
+        "console.log(\"%i|%i\", new Uint8Array([7, 8]), new Proxy([9, 1], {}));",
+        "console.log(\"%f|%f|%f|%f|%f|%f\", \"1.5e3x\", \".5\", 5n, Symbol(), \"-0\", [\"1.5\", 2]);",
+        "console.log(\"%f|%f\", new Float64Array([2.5]), new String(\"4.5px\"));",
+        "console.log(\"%o\", { a: [1, 2] });",
+        "console.log(\"%o\", [1, [2, [3, [4, [5, [6]]]]]]);",
+        "console.log(\"%o\", Object.defineProperty({ a: 1 }, \"hidden\", { value: 2 }));",
+        "console.log(\"%o\", new Uint8Array(2));",
+        "console.log(\"%o\", new Proxy({ a: 1 }, {}));",
+        "console.log(\"%o|%o\", \"str\", 5);",
+        "console.log(\"%O\", { a: { b: { c: { d: 1 } } } });",
+        "console.log(\"%O\", [1, 2], \"after\");",
+        "console.log(\"%c styled %c\", \"color: red\", \"font-weight: bold\", \"rest\");",
+        "console.log(\"%% %s %%\", \"x\");",
+        "console.log(\"100%\", 1);",
+        "console.log(\"%%\");",
+        "console.log(\"%s %s\", \"only one\");",
+        "console.log(\"%s\", \"a\", \"b\", { c: 1 }, 2);",
+        "console.log(\"%x %y %5d %\", 1);",
+        "console.log(\"a%s\", 1, \"%s\");",
+        "console.log(5, \"%s\", 1);",
+        "console.log({ a: 1 }, \"%d\", 2);",
+        "console.log(\"%s\");",
+        "console.log(\"%%s\", 1);",
+        "console.log(\"%s%%\", 1);",
+        "console.log(\"%s %%\");",
+        "console.log(\"%s:%s\", \"a\");",
+        "console.log(\"%c\", \"x\", \"y\");",
+        "console.log(\"%d\", { valueOf() { return 4; } });",
+        "",
+      ].join("\n"),
+    );
+    const expectedSpecifiers = [
+      "Ada is 36 years",
+      "-0|5n|Symbol(s)|null|undefined|x",
+      "{ a: [Object] } [ 1, [ 2, [ 3 ] ] ]",
+      "[ [Array] ]|1,2",
+      "1.5,0 BigInt64Array(2) [ 1n, -2n ]",
+      "https://a.example/p?q=1|a=1&b=2",
+      "f() { return 1; }|(x) => x + 1",
+      "1970-01-01T00:00:00.000Z /x/g Map(1) { 1 => 2 }",
+      "[object Object]",
+      "42.9|NaN|-0|5n|NaN|0|NaN",
+      "7|3|NaN|3.5|2",
+      "5|1|NaN",
+      "42|31|12|0|5n|42",
+      "7|9",
+      "1500|0.5|5|NaN|-0|1.5",
+      "2.5|4.5",
+      "{ a: [ 1, 2, [length]: 2 ] }",
+      "[ 1, [ 2, [ 3, [ 4, [ 5, [Array], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ]",
+      "{ a: 1, [hidden]: 2 }",
+      "Uint8Array(2) [ 0, 0, [BYTES_PER_ELEMENT]: 1, [length]: 2, [byteLength]: 2, [byteOffset]: 0, [buffer]: ArrayBuffer { [byteLength]: 2 } ]",
+      "Proxy [ { a: 1 }, {} ]",
+      "'str'|5",
+      "{ a: { b: { c: [Object] } } }",
+      "[ 1, 2 ] after",
+      " styled  rest",
+      "% x %",
+      "100% 1",
+      "%%",
+      "only one %s",
+      "a b { c: 1 } 2",
+      "%x %y %5d % 1",
+      "a1 %s",
+      "5 %s 1",
+      "{ a: 1 } %d 2",
+      "%s",
+      "%s 1",
+      "1%",
+      "%s %%",
+      "a:%s",
+      " y",
+      "NaN",
+      "",
+    ].join("\n");
+    const specifiersRun = await $`${RUNNER} --inspect-depth=3 ${specifiers}`.nothrow().quiet();
+    const specifiersOut = scriptStdout(specifiersRun.stdout.toString());
+    if (specifiersRun.exitCode !== 0 || specifiersOut !== expectedSpecifiers)
+      throw new Error(`Format specifiers should print:\n${expectedSpecifiers}\ngot (exit ${specifiersRun.exitCode}):\n${specifiersOut}${specifiersRun.stderr.toString()}`);
+    // a script that replaces the globals and the prototype methods the formatting would use changes nothing about
+    // how it formats, and a replaced method is the script's code, so it is not called: %d of an array whose join was
+    // replaced prints NaN and %s of a function whose toString was replaced prints it as the console does
+    const replaced = join(tmp, "specifiers-replaced.js");
+    writeFileSync(
+      replaced,
+      [
+        "for (const p of [Array.prototype, Object.prototype, Number.prototype, String.prototype, Function.prototype, Error.prototype])",
+        "  for (const k of ['join', 'toString', 'valueOf', 'slice', 'indexOf', 'charCodeAt']) if (Object.hasOwn(p, k)) p[k] = () => 'replaced';",
+        "Number.parseInt = Number.parseFloat = () => 'replaced';",
+        "String = Number = parseInt = parseFloat = () => 'replaced';",
+        "console.log('%s|%d|%i|%f|%s|%d|%s|%s', 'a', '42.9', ' 12px', '1.5', new Uint8Array([1, 2]), [7], { f() {} }.f, -0);",
+        "",
+      ].join("\n"),
+    );
+    const replacedRun = await $`${RUNNER} ${replaced}`.nothrow().quiet();
+    const replacedOut = scriptStdout(replacedRun.stdout.toString()).trim();
+    const expectedReplaced = "a|42.9|12|1.5|1,2|NaN|[Function: f]|-0";
+    if (replacedRun.exitCode !== 0 || replacedOut !== expectedReplaced)
+      throw new Error(`Replaced globals should not change what a specifier prints (${expectedReplaced}), got (exit ${replacedRun.exitCode}): ${replacedOut}${replacedRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

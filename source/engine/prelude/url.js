@@ -400,6 +400,8 @@
     const hrefGet = getOwnPropertyDescriptor(URL.prototype, 'href').get;
     const protocolGet = getOwnPropertyDescriptor(URL.prototype, 'protocol').get;
     const paramsToString = URLSearchParams.prototype.toString;
+    // (the two toString methods, which console.js's %s calls for a URL or URLSearchParams, as Node's String does)
+    shared.urlStrings = [URL.prototype.toString, paramsToString];
     return {
       __proto__: null, URL, isURLSearchParams: isParams,
       href: (u) => ReflectApply(hrefGet, u, []),

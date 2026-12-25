@@ -3789,6 +3789,29 @@ begin
   Res := V;
 end;
 
+{ proxyDetails(v): a proxy's own target and handler as a new array, as console.js prints a proxy for %o (util.inspect's
+  showProxy), read without running a trap: the target is not looked through when it is a proxy itself; null for a
+  revoked proxy and undefined for any other value }
+function Host_ProxyDetails(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj;
+begin
+  Result := True;
+  Res := VUndefined;
+  if (Argc < 1) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) then Exit;
+  if not IsObject(ObjOf(Args[1])^.Aux2) then
+  begin
+    Res := VNull;
+    Exit;
+  end;
+  PushRoot(Args[1]);
+  A := NewArray(2, 2);
+  O := ObjOf(RootAt(TempTop - 1));
+  A^.Elements^.Data[0] := O^.Aux1;
+  A^.Elements^.Data[1] := O^.Aux2;
+  PopRoots(1);
+  Res := MkPtr(A);
+end;
+
 { denseLength(array): how many of an array's first elements are held in its dense storage, from index 0 up to the
   first hole, so console.js reads each of them as a value (none is an accessor) and lists the array's keys only when
   it has a hole; 0 for any other object }
@@ -4034,6 +4057,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 2);
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
+  DefineNative(RootAt(TempTop - 1), 'proxyDetails', Host_ProxyDetails, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);

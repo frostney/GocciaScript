@@ -1,0 +1,119 @@
+// The Console Standard's format specifiers (%s, %d, %i, %f, %o, %O, %c, %%) run none of the value's code (#3494):
+// no getter, setter or Proxy trap, and no valueOf, toString, Symbol.toPrimitive or toJSON of its own, whichever
+// method formats them. What they print is checked against Node 24 in scripts/test-cli.ts.
+import { watchedValues } from "./helpers/watched-values.js";
+
+const SPECIFIERS = ["%s", "%d", "%i", "%f", "%o", "%O", "%c", "%j", "%%", "%x", "%"];
+
+// each method that formats its data, called with a format string and the values
+const METHODS = {
+  log: (...args) => console.log(...args),
+  info: (...args) => console.info(...args),
+  debug: (...args) => console.debug(...args),
+  warn: (...args) => console.warn(...args),
+  error: (...args) => console.error(...args),
+  trace: (...args) => console.trace(...args),
+  assert: (...args) => console.assert(false, ...args),
+  group: (...args) => { console.group(...args); console.groupEnd(); },
+  groupCollapsed: (...args) => { console.groupCollapsed(...args); console.groupEnd(); },
+  timeLog: (...args) => { console.time("format"); console.timeLog("format", ...args); console.timeEnd("format"); },
+};
+
+// objects whose conversions record that they ran
+const converting = (ran) => [
+  { valueOf() { ran.push("valueOf"); return 4; } },
+  { toString() { ran.push("toString"); return "own"; } },
+  { [Symbol.toPrimitive]() { ran.push("Symbol.toPrimitive"); return 9; } },
+  { toJSON() { ran.push("toJSON"); return 1; } },
+  new (class Text { toString() { ran.push("class toString"); return "T"; } })(),
+  Object.assign({ f() {} }.f, { toString() { ran.push("function toString"); return "F"; } }),
+  [{ toString() { ran.push("element toString"); return "1"; } }],
+  Object.defineProperty([1, 2], "join", { get() { ran.push("join getter"); return () => "x"; } }),
+  new Proxy({ a: 1 }, { get(t, k) { ran.push("proxy get " + String(k)); return t[k]; } }),
+  new Proxy([1, 2], { get(t, k) { ran.push("proxied array get " + String(k)); return t[k]; } }),
+  Object.create({ get toString() { ran.push("toString getter"); return () => "g"; } }),
+];
+
+describe("format specifiers run none of the value's code", () => {
+  for (const [name, call] of Object.entries(METHODS)) {
+    test(`console.${name} runs no getter, setter or Proxy trap under a specifier`, () => {
+      const { values, ran } = watchedValues();
+      for (const spec of SPECIFIERS) {
+        for (const v of values) call(spec + " " + spec, v, v);
+      }
+      expect(ran).toEqual([]);
+    });
+
+    test(`console.${name} calls no valueOf, toString, Symbol.toPrimitive or toJSON under a specifier`, () => {
+      const ran = [];
+      for (const spec of SPECIFIERS) {
+        for (const v of converting(ran)) call(spec, v);
+      }
+      expect(ran).toEqual([]);
+    });
+  }
+});
+
+test("a specifier with no argument left, an unknown letter and a trailing % print without raising", () => {
+  for (const format of ["%s", "%d %i %f", "%o%O%c", "%%", "%", "a%", "%x %y", "%5d", "100%", "%%s", "%s%%"]) {
+    expect(console.log(format)).toBeUndefined();
+    expect(console.log(format, 1)).toBeUndefined();
+    expect(console.log(format, 1, 2, 3, 4)).toBeUndefined();
+  }
+});
+
+test("a specifier takes every kind of value without raising", () => {
+  const values = [undefined, null, true, -0, NaN, 1e21, 5n, -12n, Symbol("s"), "x", {}, [], [[]], Object.create(null),
+    Object(Symbol("b")), Object(2n), new Date(NaN), /x/g, new Map([[1, 2]]), new Set([1]), new Uint8Array(2),
+    new BigInt64Array([1n]), new ArrayBuffer(2), new DataView(new ArrayBuffer(2)), Promise.resolve(1), new WeakMap(),
+    { f() {} }.f, class C {}, new Error("e"), new URL("https://a.b/"), new URLSearchParams("a=1"),
+    Proxy.revocable({}, {}), new Proxy({ f() {} }.f, {}), new Proxy(new Uint8Array(1), {})];
+  const { proxy, revoke } = Proxy.revocable([1], {});
+  revoke();
+  values.push(proxy);
+  for (const spec of SPECIFIERS) {
+    for (const v of values) expect(console.log(spec, v)).toBeUndefined();
+  }
+});
+
+test("a script's replaced globals and prototype methods are not what formats", () => {
+  const ran = [];
+  const saved = {
+    String: globalThis.String, Number: globalThis.Number, parseInt: globalThis.parseInt, parseFloat: globalThis.parseFloat,
+    numberParseInt: Number.parseInt, numberParseFloat: Number.parseFloat, join: Array.prototype.join,
+    objectToString: Object.prototype.toString, numberToString: Number.prototype.toString,
+    stringSlice: String.prototype.slice, stringIndexOf: String.prototype.indexOf, charCodeAt: String.prototype.charCodeAt,
+  };
+  const boxed = new Number(3.5), typed = new Uint8Array([1, 2]);
+  const record = (name, original) => ({ f(...args) { ran.push(name); return Reflect.apply(original, this, args); } }).f;
+  try {
+    Number.parseInt = record("Number.parseInt", saved.numberParseInt);
+    Number.parseFloat = record("Number.parseFloat", saved.numberParseFloat);
+    Array.prototype.join = record("Array.prototype.join", saved.join);
+    Object.prototype.toString = record("Object.prototype.toString", saved.objectToString);
+    Number.prototype.toString = record("Number.prototype.toString", saved.numberToString);
+    String.prototype.slice = record("String.prototype.slice", saved.stringSlice);
+    String.prototype.indexOf = record("String.prototype.indexOf", saved.stringIndexOf);
+    String.prototype.charCodeAt = record("String.prototype.charCodeAt", saved.charCodeAt);
+    globalThis.String = record("String", saved.String);
+    globalThis.Number = record("Number", saved.Number);
+    globalThis.parseInt = record("parseInt", saved.parseInt);
+    globalThis.parseFloat = record("parseFloat", saved.parseFloat);
+    console.log("%s %d %i %f %o %O %c %%", { a: 1 }, "42.5", [7], boxed, [1], { b: 2 }, "color: red", "rest");
+    console.log("%s %d", typed, [1, [2]]);
+  } finally {
+    globalThis.String = saved.String;
+    globalThis.Number = saved.Number;
+    globalThis.parseInt = saved.parseInt;
+    globalThis.parseFloat = saved.parseFloat;
+    Number.parseInt = saved.numberParseInt;
+    Number.parseFloat = saved.numberParseFloat;
+    Array.prototype.join = saved.join;
+    Object.prototype.toString = saved.objectToString;
+    Number.prototype.toString = saved.numberToString;
+    String.prototype.slice = saved.stringSlice;
+    String.prototype.indexOf = saved.stringIndexOf;
+    String.prototype.charCodeAt = saved.charCodeAt;
+  }
+  expect(ran).toEqual([]);
+});

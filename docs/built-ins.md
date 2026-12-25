@@ -70,24 +70,43 @@ Implements the [WHATWG Console Standard](https://developer.mozilla.org/en-US/doc
 
 | Method | Description |
 |--------|-------------|
-| `console.log(...args)` | Output to stdout with space-separated values |
+| `console.log(...args)` | Output to stdout with space-separated values, after [format specifiers](#format-specifiers) in a first argument that is a string |
 | `console.warn(...args)` | Output with "Warning:" prefix ([stderr](#console-streams)) |
 | `console.error(...args)` | Output with "Error:" prefix ([stderr](#console-streams)) |
 | `console.info(...args)` | Output with "Info:" prefix |
 | `console.debug(...args)` | Output with "Debug:" prefix |
 | `console.dir(obj)` | Display object properties |
-| `console.assert(condition, ...args)` | Print if assertion fails ([stderr](#console-streams)) |
+| `console.assert(condition, ...args)` | Print if assertion fails: `Assertion failed:` and a space joined to a first argument that is a string, which is then formatted (`console.assert(false, "%s!", "a")` prints `Assertion failed: a!`), or `Assertion failed` before any other argument ([stderr](#console-streams)) |
 | `console.count(label?)` | Increment and print named counter |
 | `console.countReset(label?)` | Reset named counter |
 | `console.time(label?)` | Start a named timer on `performance.now()`'s clock, which stands still in a [deterministic run](host-environment.md#deterministic-profile) |
 | `console.timeEnd(label?)` | Stop timer and print elapsed time, to a thousandth of a millisecond |
-| `console.timeLog(label?)` | Print elapsed time without stopping timer |
+| `console.timeLog(label?, ...args)` | Print elapsed time and then `args`, as `console.log` prints them but without format specifiers, without stopping timer |
 | `console.clear()` | No-op (placeholder for terminal clearing) |
-| `console.group(label?)` | Increase indentation level |
-| `console.groupCollapsed(label?)` | Same as `console.group` |
+| `console.group(...label)` | Print `label` as `console.log` does, then increase indentation level |
+| `console.groupCollapsed(...label)` | Same as `console.group` |
 | `console.groupEnd()` | Decrease indentation level |
 | `console.trace(...args)` | Print with "Trace:" prefix ([stderr](#console-streams)) |
 | `console.table(data)` | Print data as `console.log` does |
+
+#### Format specifiers
+
+`log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `group` and `groupCollapsed` apply the [Console Standard's format specifiers](https://console.spec.whatwg.org/#formatter) as Node 24's `util.format` does: a first argument that is a string and has more arguments after it has each specifier replaced by the next argument, and the arguments left over follow, each after a space. `dir`, `table` and `timeLog` print their arguments without specifiers.
+
+| Specifier | Prints | Example | Output |
+|-----------|--------|---------|--------|
+| `%s` | a string as it is, a number with `-0` kept, a BigInt with its `n`, a function by its source text, an object as the console prints it one level deep | `console.log("%s:%s", "a", { b: { c: 1 } })` | `a:{ b: [Object] }` |
+| `%d` | `Number` of the argument, a BigInt with its `n`, a symbol as `NaN` | `console.log("%d", "42")` | `42` |
+| `%i` | `parseInt` of the argument, a BigInt with its `n` | `console.log("%i", "42.5px")` | `42` |
+| `%f` | `parseFloat` of the argument | `console.log("%f", "1.5e3x")` | `1500` |
+| `%o` | the argument as `util.inspect` prints it with `showHidden`, `showProxy` and depth 4: non-enumerable keys in brackets, a proxy as `Proxy [ target, handler ]` | `console.log("%o", [1])` | `[ 1, [length]: 1 ]` |
+| `%O` | the argument as the console prints it | `console.log("%O", { a: 1 })` | `{ a: 1 }` |
+| `%c` | nothing: it takes its argument, a CSS text a terminal does not apply | `console.log("%cred", "color: red")` | `red` |
+| `%%` | one `%` | `console.log("100%% %s", "done")` | `100% done` |
+
+The Console Standard defines `%s`, `%d`, `%i`, `%f`, `%o`, `%O` and `%c`; `%%` is Node's, and `%d` converts with `Number` as Node does, where the standard uses `parseInt`. A specifier without an argument left, a `%` at the end and a `%` before any other letter print as written: `console.log("%s %x %")` prints `%s %x %`. A first argument that is not a string prints as any other argument does, and its specifiers are not applied: `console.log(5, "%s", 1)` prints `5 %s 1`. Node's `%j` (JSON) is not supported, because `JSON.stringify` calls a value's `toJSON` and getters: `%j` prints as written.
+
+No specifier runs the value's code ([ADR 0342](adr/0342-console-format-specifiers-and-class-names-run-none-of-the-values-code.md)). Where Node calls an object's own `toString` for `%s`, `%s` prints the object as the console prints it one level deep; where Node calls its own `valueOf`, `toString` or `Symbol.toPrimitive` for `%d`, `%i` or `%f`, the specifier prints `NaN`. A built-in conversion that answers from the value's internal slot is applied as Node applies it: `%d` of `new Number(3)` is `3`, `%s` of a typed array joins its elements (`1,2`) and `%s` of a `URL` prints its `href`. A conversion that would throw prints `NaN` or the console form instead of raising.
 
 **Value formatting:** Arguments are rendered the way Node's `util.inspect` renders them, and rendering runs none of their code: an accessor prints as `[Getter]`, `[Setter]` or `[Getter/Setter]` without being called, a proxy as its target without a trap, and a revoked one as `<Revoked Proxy>` ([ADR 0331](adr/0331-printing-a-value-runs-none-of-its-code.md)). Strings print as they are at the top level and quoted and escaped inside containers, as Node quotes them (`'a\nb'`, `"it's"`), and so does a key that is not an identifier of ASCII letters, digits and underscores (`{ 'a b': 1 }`, `['__proto__']` for an own `__proto__`). A `Date` prints as its ISO text or `Invalid Date`, a `RegExp` as its pattern, a boxed primitive as `[Number: 1]`, `[String: 'ab']` and the like, each by its internal slot, followed by its own enumerable properties in braces. An array prints a run of holes as `<2 empty items>`. An object met again inside itself prints `[Circular *1]`, and the outer object `<ref *1>`; that check comes before the depth's. Typed arrays print as `Uint8Array(2) [ 1, 2 ]` (and `Uint8Array(0) []` when empty, truncating after 100 items with `... N more items`), `ArrayBuffer` and `SharedArrayBuffer` print their hex bytes and `[byteLength]` (`(detached)` when detached, truncating after 100 bytes), and `DataView` prints `[byteLength]`, `[byteOffset]` and `[buffer]`. A function prints as `[Function: name]`, or `[Function (anonymous)]` when its name is empty, with `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` in place of `Function` for those kinds. A class prints as `[class K]` or `[class K extends B]`. An `Error` prints its `stack`, or `[name: message]` when the stack lists no frames; `[cause]` and an `AggregateError`'s `[errors]` follow it. A function, class or error then lists its own enumerable properties in braces: `[Function: f] { a: 1 }`, and an array lists them after its elements, as Node does: `[ 1, x: 2 ]`. Own enumerable symbol keys follow the string keys wherever own properties are printed, as `Symbol(description): value` with a control character, a single quote, a backslash or half of a surrogate pair in the description escaped: `{ a: 2, Symbol(s): 1 }`. A container or error holding a multi-line entry, such as another error's stack, puts each entry on its own line, indented by two spaces. Inside `console.group`, every line of a multi-line value is indented. Depth beyond `inspect-depth` levels (5 by default, at most 64) reads `[Object]`, `[Array]`, `[Set]`, `[Map]`, `[<TypedArray>]`, `[ArrayBuffer]`, `[SharedArrayBuffer]` or `[DataView]`, and `[Date]` or `[Number]` for one with own properties. Test-assertion messages print a function or class as `[Function name]` ([Functions in failure messages](testing-api.md#functions-in-failure-messages)), and an error as its name and message without its stack ([Errors in failure messages](testing-api.md#errors-in-failure-messages)); they print accessors and proxies as above and keep their other forms.
 
