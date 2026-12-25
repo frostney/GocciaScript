@@ -44,3 +44,6 @@ runs that yielded, and in none of the 5,030 that slept until an event was set in
   65,536 code units, for one step of an instruction limit each.
 - A run that ends before its limit gets the same join. In 300 pairs of short runs on an Apple silicon desktop the
   median stayed at 9.7 to 9.9 ms.
+
+**Superseded in part by [ADR 0327](0327-a-deadlines-timer-waits-for-the-next-run.md):** a timer does not end with its
+run but waits for the next one in the process. One that still ends, as every timer does on macOS, is joined as here.

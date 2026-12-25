@@ -136,8 +136,12 @@ Now a loop or a wait there stops within a few milliseconds of the deadline, thou
 silicon the system can still run the thread late. On Windows the thread wakes at the system's timer tick, up to about
 27 ms late. A timer naps a day at most, however far off its deadline is.
 
-On macOS each timer holds one file descriptor, its kqueue, while its run lasts. It is closed when the run ends, and a
-child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
+When a run ends, its timer thread stays and waits for the next run in the process, of any engine, instead of ending
+([ADR 0327](../adr/0327-a-deadlines-timer-waits-for-the-next-run.md) has what that saves). At most 32 threads wait like
+that, and they end with the process.
+
+On macOS a timer ends with its run, because each holds one file descriptor, its kqueue. It is closed when the run ends,
+and a child process does not inherit it. When the process has no descriptor left, the timer uses the plain timed wait, and
 the run goes on as late as that wakes. [ADR
 0314](../adr/0314-the-deadlines-timer-wakes-on-time-and-its-fire-ends-the-runs-waits.md) has the measurements, and
 [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
@@ -236,9 +240,9 @@ Strings that `join`, `JSON.stringify`, `padStart`,
 `padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
 length`.
 
-The timer is a plain thread of the system unit's (`BeginThread`), and the engine joins it as the run ends
-(`WaitForThreadTerminate`): it sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every 100 ms
-on the main thread, and a loop that yields until the end gives the processor away on a busy Mac ([ADR
+The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
+(`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
+100 ms on the main thread, and a loop that yields until the end gives the processor away on a busy Mac ([ADR
 0324](../adr/0324-the-deadlines-timer-thread-is-joined.md)).
 
 A regular expression search looks at the deadline and the host's abort while it runs ([ADR
@@ -735,6 +739,7 @@ macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platf
 on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
 On both macOS targets `platform-build` also runs `scripts/engine/limit-timer-on-time-test.pas` and
 `scripts/engine/test-deadline-end-test.pas` against the units it built ([Execution limits](#execution-limits)).
+For Linux on aarch64 and the two Windows targets it builds `scripts/engine/limit-timer-kept-test.pas`, which `platform-test` runs.
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB
 nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB nursery, which collects at calls in a realm's setup
 that a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)), since i386 orders a call's

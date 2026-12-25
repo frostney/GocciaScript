@@ -304,15 +304,15 @@ describe("comparisons with templates and calls", () => {
 [0]}` > (c))).toBe("boolean");
   });
 
-  test("type arguments after a new with no argument list are not a tag's", () => {
-    const tag = () => class {};
+  test("type arguments before a template inside new belong to the tag", () => {
+    const tag = (strings: TemplateStringsArray) => class {
+      label = strings[0];
+    };
 
-    // `new tag<T>`x`` would call tag first; that form is not read, so it is
-    // not run in the opposite order either.
     // prettier-ignore
-    expect(() => new tag<`id-${string}`>`ok`).toThrow(TypeError);
+    expect(new tag<`id-${string}`>`ok`().label).toBe("ok");
     // prettier-ignore
-    expect(() => new (tag)<`id-${string}`>`ok`).toThrow(TypeError);
+    expect(new (tag)<`id-${string}`>`ok`().label).toBe("ok");
   });
 
   test("a call between the angle brackets keeps the comparison reading", () => {

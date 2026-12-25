@@ -724,6 +724,9 @@ function NativeDepthLimit: Integer; noinline;
   for NativeGuardRestore }
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt; noinline;
 procedure NativeGuardRestore(Old: PtrUInt); noinline;
+{ Bytes, a distance measured against the guard's margin, as it is on this thread's stack: less on a small one, whose
+  margin is smaller in the same proportion }
+function NativeStackShare(Bytes: PtrUInt): PtrUInt; noinline;
 
 { ---- a host's environment: time zone and randomness ---- }
 type
@@ -873,29 +876,53 @@ end;
 const
   { what the native stack keeps for the error path and the runtime once the guard trips }
   NATIVE_STACK_MARGIN = 512 * 1024;
-  { how far above the guard the shared nesting checks refuse: Goccia.VM's REENTRY_HEADROOM (128 KiB) and 64 KiB more for
-    the frames between a parse and the re-entry that runs it }
-  NESTING_CHECK_HEADROOM = 192 * 1024;
+  { what it keeps where the shared nesting checks refuse: above the guard by Goccia.VM's REENTRY_HEADROOM (128 KiB) and
+    64 KiB more for the frames between a parse and the re-entry that runs it }
+  NESTING_CHECK_MARGIN = NATIVE_STACK_MARGIN + 192 * 1024;
+  { a small stack keeps a part of itself instead (MarginOf), in 64ths: a quarter for the guard, and little more for the
+    nesting checks, so that the 172 levels of the deepest real code (Goccia.NestingLimit) fit a stack of 1 MiB }
+  SMALL_STACK = 1024 * 1024;
+  NATIVE_STACK_PART = 16;
+  NESTING_CHECK_PART = 17;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
+  NativeStackMargin: PtrUInt;  { the margin of a stack too small for NATIVE_STACK_MARGIN, else 0 }
   CurProfile: TLangProfile;
   { the mocked clocks, each held as its value + 1 so the zero a new thread starts with means none }
   EpochOverrideP1, MonoOverrideP1: Double;
   EpochOverridden, MonoOverridden: Boolean;
 
+{ what a stack of Size bytes keeps free: APart 64ths of one of SMALL_STACK or less. A larger one keeps all past what
+  SMALL_STACK leaves to use, up to AMost, so that no stack leaves a script less than a smaller one does }
+function MarginOf(Size: NativeUInt; APart: Integer; AMost: NativeUInt): NativeUInt;
+begin
+  Result := Size div 64 * NativeUInt(APart);
+  if Size > SMALL_STACK then Result := Size - SMALL_STACK div 64 * NativeUInt(64 - APart);
+  if Result > AMost then Result := AMost;
+end;
+
 procedure StackGuardInit;
 var Low, Size: NativeUInt;
 begin
   NativeStackLimit := 0;
-  if TryGetThreadStackBounds(Low, Size) and (Size > 2 * NATIVE_STACK_MARGIN) then
+  NativeStackMargin := 0;
+  if TryGetThreadStackBounds(Low, Size) then
   begin
-    NativeStackLimit := Low + NATIVE_STACK_MARGIN;
-    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): above Goccia.VM's re-entry floor
-      (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested too deep for the stack
-      left is a SyntaxError where it is parsed, not a RangeError when it runs }
-    SetNativeStackLimit(NativeStackLimit + NESTING_CHECK_HEADROOM);
+    NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
+    if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
+    NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
+    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
+      Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested
+      too deep for the stack left is a SyntaxError where it is parsed, not a RangeError when it runs }
+    SetNativeStackLimit(Low + MarginOf(Size, NESTING_CHECK_PART, NESTING_CHECK_MARGIN), NativeStackMargin <> 0);
   end;
+end;
+
+function NativeStackShare(Bytes: PtrUInt): PtrUInt;
+begin
+  Result := Bytes;
+  if NativeStackMargin <> 0 then Result := Bytes div 1024 * NativeStackMargin div (NATIVE_STACK_MARGIN div 1024);
 end;
 
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt;
@@ -1289,7 +1316,7 @@ end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, @TempTop, @NativeStackLimit, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, @TempTop, @NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);

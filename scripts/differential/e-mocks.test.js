@@ -95,3 +95,16 @@ describe("mock semantics (vitest-documented behavior)", () => {
     expect({ m }).not.toMatchObject({ m: vi.fn() });
   });
 });
+
+// The return-value matchers compare without iterableEquality, as toContainEqual
+// does, so a String object's own key beside its value is not compared there.
+describe("return-value matchers compare without iterableEquality", () => {
+  const str = (x) => Object.assign(new String("a"), x);
+  test("toHaveReturnedWith String objects", () => {
+    const f = vi.fn(() => str({ x: 1 }));
+    f();
+    expect(f).toHaveReturnedWith(str({ x: 2 }));
+    expect(f).toHaveLastReturnedWith(str({ x: 2 }));
+    expect(f).toHaveNthReturnedWith(1, str({ x: 2 }));
+  });
+});

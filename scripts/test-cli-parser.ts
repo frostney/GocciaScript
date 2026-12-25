@@ -1744,6 +1744,20 @@ console.log("An import or export declaration inside a statement...");
       ["an import in an arrow body", 'const f = () => {\n  import "./x.js";\n};\n', "import", 2, 3],
       ["an export in an if body", "if (true) { export const a = 1; }\n", "export", 1, 13],
       ["a decorated export in a block", "const d = (c) => c;\n{ @d export class C {} }\n", "export", 2, 6],
+      ["a re-export in a block", '{ export { a } from "./x.js"; }\n', "export", 1, 3],
+      ["a star re-export in a block", '{ export * from "./x.js"; }\n', "export", 1, 3],
+      ["a default export in a block", "{ export default 1; }\n", "export", 1, 3],
+      ["an import in a try block", 'try {\n  import "./x.js";\n} catch {}\n', "import", 2, 3],
+      ["an export in a catch block", "try {} catch {\n  export const a = 1;\n}\n", "export", 2, 3],
+      ["an export in a finally block", "try {} finally {\n  export default 1;\n}\n", "export", 2, 3],
+      ["an export in a switch case", "switch (1) {\n  case 1:\n    export const a = 1;\n}\n", "export", 3, 5],
+      ["an import in a for-of body", 'for (const x of [1]) {\n  import "./x.js";\n}\n', "import", 2, 3],
+      ["an import in a class method", 'class C {\n  m() {\n    import "./x.js";\n  }\n}\n', "import", 3, 5],
+      ["an export in a class method", "class C {\n  m() {\n    export const a = 1;\n  }\n}\n", "export", 3, 5],
+      ["an export in a class getter", "class C {\n  get x() {\n    export { a };\n  }\n}\n", "export", 3, 5],
+      ["an import in a class static block", 'class C {\n  static {\n    import "./x.js";\n  }\n}\n', "import", 3, 5],
+      ["an export in a class static block", "class C {\n  static {\n    export const a = 1;\n  }\n}\n", "export", 3, 5],
+      ["an export in an object method", "const o = {\n  m() {\n    export const a = 1;\n  }\n};\n", "export", 3, 5],
       ["an import type in a block", '{ import type { T } from "./x.js"; }\n', "import", 1, 3],
       ["a default import type in a block", '{ import type T from "./x.js"; }\n', "import", 1, 3],
       ["a namespace import type in a block", '{ import type * as ns from "./x.js"; }\n', "import", 1, 3],
@@ -1756,6 +1770,23 @@ console.log("An import or export declaration inside a statement...");
       ["an exported ambient declaration in a block", "{ export declare const d: number; }\n", "export", 1, 3],
     ] as const) {
       const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`]);
+      const message = `An ${keyword} declaration may only appear at the top level of a module`;
+      if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+          json.error?.line !== line || json.error?.column !== column)
+        throw new Error(`${desc} (${sourceType}) should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+    }
+    for (const [desc, source, keyword, line, column, extraFlags] of [
+      ["an import in a function body", 'function f() {\n  import "./x.js";\n}\n', "import", 2, 3, ["--compat-function"]],
+      ["an export in a function body", "function f() {\n  export const a = 1;\n}\n", "export", 2, 3, ["--compat-function"]],
+      ["an export in an async function body", "async function f() {\n  export default 1;\n}\n", "export", 2, 3, ["--compat-function"]],
+      ["an import in a generator body", 'function* g() {\n  import { x } from "./x.js";\n}\n', "import", 2, 3, ["--compat-function"]],
+      ["an export in a large lazy-parsed function body", `function f() {\n${"  const x = 1;\n".repeat(400)}  export const a = 1;\n}\n`, "export", 402, 3, ["--compat-function"]],
+      ["an export in a while body", 'while (false) {\n  export * from "./x.js";\n}\n', "export", 2, 3, ["--compat-while-loops"]],
+      ["an import in a do-while body", 'do {\n  import "./x.js";\n} while (false);\n', "import", 2, 3, ["--compat-while-loops"]],
+      ["an export in a traditional for body", "for (let i = 0; i < 1; i += 1) {\n  export const a = 1;\n}\n", "export", 2, 3, ["--compat-traditional-for-loop"]],
+      ["an import in a for-in body", 'for (const k in {}) {\n  import "./x.js";\n}\n', "import", 2, 3, ["--compat-for-in-loop"]],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(source, [`--source-type=${sourceType}`, ...extraFlags]);
       const message = `An ${keyword} declaration may only appear at the top level of a module`;
       if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
           json.error?.line !== line || json.error?.column !== column)
@@ -4188,13 +4219,12 @@ console.log("An interface declaration needs its body...");
     { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1 },
   ];
 
-  // What a list holds between its `<` and its `>` is scanned as before: a
-  // bracket that does not match and a list that the source ends in report
-  // what they did. The messages pin that the new errors do not stand in for
-  // these. A body with no end is in the section on unclosed type brackets.
+  // What a list holds between its `<` and its `>` is scanned as before: a list
+  // that never closes reports what it did. The messages pin that the new errors
+  // do not stand in for these. A `>` too many is in the section on #3137, and a
+  // body with no end in the one on unclosed type brackets.
   const asBefore = [
     { desc: "type parameters that do not close", source: `interface D<T {}\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 12 },
-    { desc: "one closing bracket too many", source: `interface D<T>> {}\n${after}`, message: 'Unexpected ">>" in type syntax', line: 1, column: 14 },
     { desc: "type arguments that do not close", source: `interface D extends A<B\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 22 },
   ];
 
@@ -4719,6 +4749,226 @@ console.log("A slash after a class's or a method's type parameters...");
   try {
     for (const flags of [[], ["--compat-asi"]])
       for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A slash after a declaration head's name or a function's type parameters (#3136) --
+
+console.log("A slash after a declaration head's name or a function's type parameters...");
+{
+  // No expression starts in the head of a class, a class member, a function,
+  // an enum or a type alias (after its name, keyword, or type parameters), so a
+  // `/` or `/=` there is lexed as a punctuator and refused at its own position
+  // with the message any other operator gets there, in `.js`, `.ts`, `.tsx` and
+  // stdin, with and without `--compat-asi`.
+  const className = "Expected class name";
+  const classBody = 'Expected "{" before class body';
+  const memberName = "Expected method or property name";
+  const memberTail = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
+  const methodParen = 'Expected "(" after a method name';
+  const getterParen = 'Expected "(" after getter name';
+  const getterName = 'Expected property name after "get"';
+  const setterParen = 'Expected "(" after setter name';
+  const setterName = 'Expected property name after "set"';
+  const accessorSemi = 'Expected ";" after accessor declaration';
+  const functionName = "Expected function name";
+  const functionParen = 'Expected "(" before function parameters';
+  const aliasAssign = 'Expected "=" after type alias name';
+  const aliasListAssign = 'Expected "=" after type alias name or its type parameters';
+  const after = 'console.log("after");\n';
+
+  const rows: { desc: string; source: string; message: string; asiMessage?: string; line: number; column: number; extraFlags?: string[] }[] = [
+    // Issue #3136 table rows 1 to 9, plus `/=` forms
+    { desc: "row 1: slash after class name", source: `class C / 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
+    { desc: "slash-assign after class name", source: `class C /= 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
+    { desc: "row 2: slash after anonymous class expression", source: `const D = class / 2 {};\n${after}`, message: classBody, line: 1, column: 17 },
+    { desc: "slash-assign after anonymous class expression", source: `const D = class /= 2 {};\n${after}`, message: classBody, line: 1, column: 17 },
+    { desc: "row 3: slash after class member name", source: `class C { m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "slash after an enum's name", source: `enum E / 2 {}\n${after}`, message: 'Expected "{" after enum name', line: 1, column: 8 },
+    { desc: "slash-assign after class member name", source: `class C { m /= 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "row 4: slash after function name", source: `function f / 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
+    { desc: "slash-assign after function name", source: `function f /= 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
+    { desc: "row 5: slash after function type parameters", source: `function f<T> / 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
+    { desc: "slash-assign after function type parameters", source: `function f<T> /= 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
+    { desc: "row 6: slash after named function expression name", source: `const g = function f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "slash-assign after named function expression name", source: `const g = function f /= 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: "row 7: plus after class name", source: `class C + 2 {}\n${after}`, message: classBody, line: 1, column: 9 },
+    { desc: "row 8: plus after class member name", source: `class C { m + 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "row 9: plus after function name", source: `function f + 2 () {}\n${after}`, message: functionParen, line: 1, column: 12, extraFlags: ["--compat-function"] },
+
+    // Other class heads
+    { desc: "slash where class declaration name belongs", source: `class / 2 {}\n${after}`, message: className, line: 1, column: 7 },
+    { desc: "slash after named class expression name", source: `const D = class C / 2 {};\n${after}`, message: classBody, line: 1, column: 19 },
+    { desc: "slash after abstract class name", source: `abstract class C / 2 {}\n${after}`, message: classBody, line: 1, column: 18 },
+    { desc: "slash after export default anonymous class", source: `export default class / 2 {}\n${after}`, message: classBody, line: 1, column: 22 },
+    { desc: "slash after export default named class", source: `export default class C / 2 {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: "slash after decorated class name", source: `const d = (x: any) => x;\n@d class C / 2 {}\n${after}`, message: classBody, line: 2, column: 12 },
+    { desc: "slash where decorated class name belongs", source: `const d = (x: any) => x;\n@d class / 2 {}\n${after}`, message: className, line: 2, column: 10 },
+    { desc: "slash after export default decorated anonymous class", source: `const d = (x: any) => x;\nexport default @d class / 2 {}\n${after}`, message: classBody, line: 2, column: 25 },
+
+    // Other class member heads
+    { desc: "slash after getter name", source: `class C { get m / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 17 },
+    { desc: "slash where getter name belongs", source: `class C { get / 2 () {} }\n${after}`, message: getterName, line: 1, column: 15 },
+    { desc: "slash after setter name", source: `class C { set m / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 17 },
+    { desc: "slash where setter name belongs", source: `class C { set / 2 (v) {} }\n${after}`, message: setterName, line: 1, column: 15 },
+    { desc: "slash after async with no method name", source: `class C { async / 2 () {} }\n${after}`, message: memberName, line: 1, column: 17 },
+    { desc: "slash after async method name", source: `class C { async m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 19 },
+    { desc: "slash after generator method name", source: `class C { *m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 14 },
+    { desc: "slash after async generator method name", source: `class C { async *m / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 20 },
+    { desc: "slash where generator method name belongs", source: `class C { * / 2 () {} }\n${after}`, message: memberName, line: 1, column: 13 },
+    { desc: "slash after static member name", source: `class C { static m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 20 },
+    { desc: "slash where static member name belongs", source: `class C { static / 2 () {} }\n${after}`, message: memberName, line: 1, column: 18 },
+    { desc: "slash after private member name", source: `class C { #m / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
+    { desc: "slash after string member name", source: `class C { "m" / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 15 },
+    { desc: "slash after numeric member name", source: `class C { 1 / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 13 },
+    { desc: "slash after bigint member name", source: `class C { 1n / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
+    { desc: "slash after computed member name", source: `const k = "m";\nclass C { [k] / 2 () {} }\n${after}`, message: memberTail, line: 2, column: 15 },
+    { desc: "slash after optional member marker", source: `class C { m? / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
+    { desc: "slash after optional getter marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 18 },
+    { desc: "slash after optional setter marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 18 },
+    { desc: "slash after object-literal async method name", source: `const o = { async m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 21 },
+    { desc: "slash after object-literal generator method name", source: `const o = { *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "slash after object-literal async generator method name", source: `const o = { async *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 22 },
+    { desc: "slash after object-literal getter name", source: `const o = { get m / 2 () {} };\n${after}`, message: getterParen, line: 1, column: 19 },
+    { desc: "slash after object-literal setter name", source: `const o = { set m / 2 (v) {} };\n${after}`, message: setterParen, line: 1, column: 19 },
+    { desc: "slash after accessor member name", source: `class C { accessor m / 2 }\n${after}`, message: accessorSemi, line: 1, column: 22 },
+    { desc: "slash at start of class member", source: `class C { / 2 () {} }\n${after}`, message: memberName, line: 1, column: 11 },
+
+    // Function declarations and expressions of all four kinds
+    { desc: "slash where function name belongs", source: `function / 2 () {}\n${after}`, message: functionName, line: 1, column: 10, extraFlags: ["--compat-function"] },
+    { desc: "slash where generator name belongs", source: `function* / 2 () {}\n${after}`, message: functionName, line: 1, column: 11, extraFlags: ["--compat-function"] },
+    { desc: "slash where async function name belongs", source: `async function / 2 () {}\n${after}`, message: functionName, line: 1, column: 16, extraFlags: ["--compat-function"] },
+    { desc: "slash where async generator name belongs", source: `async function* / 2 () {}\n${after}`, message: functionName, line: 1, column: 17, extraFlags: ["--compat-function"] },
+    { desc: "slash where exported function name belongs", source: `export function / 2 () {}\n${after}`, message: functionName, line: 1, column: 17, extraFlags: ["--compat-function"] },
+    { desc: "slash where exported async function name belongs", source: `export async function / 2 () {}\n${after}`, message: functionName, line: 1, column: 23, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous function expression", source: `const g = function / 2 () {};\n${after}`, message: functionParen, line: 1, column: 20, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous generator expression", source: `const g = function* / 2 () {};\n${after}`, message: functionParen, line: 1, column: 21, extraFlags: ["--compat-function"] },
+    { desc: "slash after named generator expression", source: `const g = function* f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 23, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async function expression", source: `const g = async function / 2 () {};\n${after}`, message: functionParen, line: 1, column: 26, extraFlags: ["--compat-function"] },
+    { desc: "slash after named async function expression", source: `const g = async function f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 28, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async generator expression", source: `const g = async function* / 2 () {};\n${after}`, message: functionParen, line: 1, column: 27, extraFlags: ["--compat-function"] },
+    { desc: "slash after named async generator expression", source: `const g = async function* f / 2 () {};\n${after}`, message: functionParen, line: 1, column: 29, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous function expression type parameters", source: `const g = function<T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 23, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous generator expression type parameters", source: `const g = function* <T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 25, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async function expression type parameters", source: `const g = async function<T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 29, extraFlags: ["--compat-function"] },
+    { desc: "slash after anonymous async generator expression type parameters", source: `const g = async function* <T> / 2 () {};\n${after}`, message: functionParen, line: 1, column: 31, extraFlags: ["--compat-function"] },
+
+    // Type alias heads
+    { desc: "slash after type alias name", source: `type T / 2 = number;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "slash-assign after type alias name", source: `type T /= 2;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "slash after type alias type parameters", source: `type T<U> / 2 = number;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+    { desc: "slash-assign after type alias type parameters", source: `type T<U> /= 2;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+    { desc: "two slashes after type alias name", source: `type T / a / b = number;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "slash-assign and slash after type alias name", source: `type T /= a / b;\n${after}`, message: aliasAssign, line: 1, column: 8 },
+    { desc: "two slashes after type alias type parameters", source: `type T<U> / a / b = U;\n${after}`, message: aliasListAssign, line: 1, column: 11 },
+
+    // The slash on the line after the head
+    { desc: "slash on the line after a class name", source: `class C\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "slash on the line after a function name", source: `function f\n/ 2 () {}\n${after}`, message: functionParen, line: 2, column: 1, extraFlags: ["--compat-function"] },
+    // Under ASI the line break ends the field `m`, and a member starts at the slash.
+    { desc: "slash on the line after a class member name", source: `class C {\n m\n / 2 () {}\n}\n${after}`, message: memberTail, asiMessage: memberName, line: 3, column: 2 },
+    { desc: "slash on the line after a type alias name", source: `type T\n/ a / b = number;\n${after}`, message: aliasAssign, line: 2, column: 1 },
+  ];
+
+  const tmp = mkdtemp("goccia-declaration-head-slash-");
+  try {
+    for (const asi of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message: plainMessage, asiMessage, line, column, extraFlags } of rows) {
+        const flags = [...(extraFlags ?? []), ...asi];
+        const message = asi.length > 0 ? asiMessage ?? plainMessage : plainMessage;
+        refused(desc, source, flags, { message, line, column }, tmp);
+        const tsxPath = join(tmp, "case.tsx");
+        writeFileSync(tsxPath, source);
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Excess ">" closing a declaration head's type list (#3137) --
+
+console.log('Excess ">" closing a declaration head\'s type list...');
+{
+  // When the `>` that closes a declaration head's type parameter list or
+  // heritage type argument list is the first character of `>>`, `>>>`, `>>=` or
+  // `>>>=`, the list closes at that `>` and the head reports the leftover token
+  // (`>`, `>>`, `>=` or `>>=`) with its own SyntaxError, in `.js`, `.ts`,
+  // `.tsx` and stdin, with and without `--compat-asi`.
+  const classBody = 'Expected "{" before class body';
+  const interfaceBody = 'Expected "{" before interface body';
+  const afterExtended = 'Expected "," or "{" after extended interface';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const methodParen = 'Expected "(" after a method name';
+  const functionParen = 'Expected "(" before function parameters';
+  const after = 'console.log("after");\n';
+
+  const rows: { desc: string; source: string; message: string; line: number; column: number; extraFlags?: string[] }[] = [
+    // Issue #3137 table rows 1 to 6
+    { desc: "row 1: >> after class type parameters", source: `class C<T>> {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 2: >>> after class type parameters with operand", source: `class C<T>>> 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 3: >>= after class type parameters", source: `class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: "row 4: >>= after interface type parameters", source: `interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: "row 5: >>= after method type parameters", source: `class C { m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: "row 6: >= after class type parameters", source: `class C<T>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: ">>= after function type parameters", source: `function f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+
+    // `>>>=` and nested lists with one excess `>`
+    { desc: ">>>= after class type parameters", source: `class C<T>>>= 2 {}\n${after}`, message: classBody, line: 1, column: 11 },
+    { desc: ">>>= after interface type parameters", source: `interface I<T>>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: ">>>= after method type parameters", source: `class C { m<T>>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>>= after function type parameters", source: `function f<T>>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: "nested class type parameters with excess > in >>>", source: `class C<T extends A<B>>> {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: "nested class type parameters with excess >= in >>>=", source: `class C<T extends A<B>>>= 2 {}\n${after}`, message: classBody, line: 1, column: 24 },
+    { desc: "nested interface type parameters with excess > in >>>", source: `interface I<T extends A<B>>> {}\n${after}`, message: interfaceBody, line: 1, column: 28 },
+    { desc: "nested method type parameters with excess > in >>>", source: `class C { m<T extends A<B>>> () {} }\n${after}`, message: methodParen, line: 1, column: 28 },
+    { desc: "nested function type parameters with excess > in >>>", source: `function f<T extends A<B>>> () {}\n${after}`, message: functionParen, line: 1, column: 27, extraFlags: ["--compat-function"] },
+
+    // Other class and heritage heads
+    { desc: ">>= after ambient class type parameters", source: `declare class C<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 19 },
+    { desc: ">>= after class extends type arguments", source: `class C extends B<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 21 },
+    { desc: ">>= after ambient class extends type arguments", source: `declare class C extends B<T>>= 2 {}\n${after}`, message: classBody, line: 1, column: 29 },
+    { desc: ">>= after class implements type arguments", source: `class C implements I<T>>= 2 {}\n${after}`, message: afterImplemented, line: 1, column: 24 },
+    { desc: ">>= after ambient class implements type arguments", source: `declare class C implements I<T>>= 2 {}\n${after}`, message: afterImplemented, line: 1, column: 32 },
+
+    // Other interface heads
+    { desc: ">>= after export interface type parameters", source: `export interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 22 },
+    { desc: ">>= after declare interface type parameters", source: `declare interface I<T>>= 2 {}\n${after}`, message: interfaceBody, line: 1, column: 23 },
+    { desc: ">> after interface type parameters", source: `interface I<T>> {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: ">>> after interface type parameters", source: `interface I<T>>> {}\n${after}`, message: interfaceBody, line: 1, column: 15 },
+    { desc: ">>= after interface extends type arguments", source: `interface I extends J<T>>= 2 {}\n${after}`, message: afterExtended, line: 1, column: 25 },
+    { desc: ">> after interface extends type arguments", source: `interface I extends J<T>> {}\n${after}`, message: afterExtended, line: 1, column: 25 },
+
+    // Other method heads
+    { desc: ">> after method type parameters", source: `class C { m<T>> () {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>> after method type parameters", source: `class C { m<T>>> () {} }\n${after}`, message: methodParen, line: 1, column: 15 },
+    { desc: ">>= after async method type parameters", source: `class C { async m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 21 },
+    { desc: ">>= after generator method type parameters", source: `class C { *m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: ">>= after async generator method type parameters", source: `class C { async *m<T>>= 2() {} }\n${after}`, message: methodParen, line: 1, column: 22 },
+
+    // Function declarations and expressions of all four kinds
+    { desc: ">> after function declaration type parameters", source: `function f<T>> () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: ">>> after function declaration type parameters", source: `function f<T>>> () {}\n${after}`, message: functionParen, line: 1, column: 14, extraFlags: ["--compat-function"] },
+    { desc: ">>= after generator declaration type parameters", source: `function* f<T>>= 2 () {}\n${after}`, message: functionParen, line: 1, column: 15, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous function expression type parameters", source: `const g = function<T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 22, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous generator expression type parameters", source: `const g = function* <T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 24, extraFlags: ["--compat-function"] },
+    { desc: ">>= after anonymous async generator expression type parameters", source: `const g = async function* <T>>= 2 () {};\n${after}`, message: functionParen, line: 1, column: 30, extraFlags: ["--compat-function"] },
+  ];
+
+  const tmp = mkdtemp("goccia-declaration-head-excess-gt-");
+  try {
+    for (const asi of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column, extraFlags } of rows) {
+        const flags = [...(extraFlags ?? []), ...asi];
+        refused(desc, source, flags, { message, line, column }, tmp);
+        const tsxPath = join(tmp, "case.tsx");
+        writeFileSync(tsxPath, source);
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -10167,24 +10417,20 @@ console.log("Nesting limit...");
     assertSyntaxError(`const f = ${open.repeat(200)}${inner}${close.repeat(200)};\n`,
       `${desc} 200 deep`, [], { messageIncludes: message, line: 1, column });
 
-  // The outer probe records "[x, y]" as a group. After the stray "]" the
-  // inner default's skip has one bracket too many closed, so the "[" brings it
-  // back to none open and the skip stops at the "," inside: the inner "(" is
-  // no arrow's parameter list, and the parser reports the ":" where a
-  // parenthesized expression needs ")". Stepping over the recorded group would
-  // pass that ",", reach "=>" and read the inner "(" as an arrow.
+  // A stray "]" ends the inner default's look-ahead there, so the "[x, y]" the
+  // outer probe has recorded is not stepped over and the "=>" not reached: the
+  // inner "(" is no arrow's parameter list, and the parser reports the ":"
+  // where a parenthesized expression needs ")".
   assertSyntaxError("const f = (a = (b: T = ] [x, y] [) => 1) => 1;\n",
     "a stray bracket before a recorded group in a nested default", [],
     { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
 
-  // Inside the outer default the ")" after "[" closes a bracket of another
-  // kind, so the "(" before "c" is never recorded as a group: recorded, the
-  // inner probe would step from it to the ")" before "=>" and read "(c: T"
-  // as an arrow's parameters, and the parser would report the "[" group's
-  // ")" instead of the ":".
+  // The ")" after "[" closes a bracket of another kind, so the inner default
+  // cannot be read ahead. After "(c: T" the group can only be parameters, so
+  // the parser reads the default and reports that ")".
   assertSyntaxError("const f = (b = (c: T = ([) )) => 1;\n",
     "a mismatched bracket inside a group in a nested default", [],
-    { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
+    { messageIncludes: "Expected expression", line: 1, column: 26 });
 
   // Below the limits the same shapes run: nested arrays, and a chain of
   // 2,000 method calls, the shape of the Unicode tables in Babel's bundle.
@@ -12349,16 +12595,16 @@ console.log("Class implements clause validation...");
       {
         source: "class N implements I<string>> {}\n",
         desc: "extra closing angle bracket after implements type arguments",
-        messageIncludes: 'Unexpected ">>" in type syntax',
+        messageIncludes: 'Expected "," or "{" after implemented interface',
         line: 1,
-        column: 28,
+        column: 29,
       },
       {
         source: "class N implements I<Array<string>>> {}\n",
         desc: "extra closing angle bracket in >>> after nested type arguments",
-        messageIncludes: 'Unexpected ">>>" in type syntax',
+        messageIncludes: 'Expected "," or "{" after implemented interface',
         line: 1,
-        column: 34,
+        column: 36,
       },
       {
         source: "class N implements I<string",
@@ -14042,6 +14288,37 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       fileName: jsxUndefExportPath,
     });
 
+    // An error on the line where an element ends names its own token (#2753).
+    const jsxSameLine: Array<[string, string, number, number]> = [
+      ["an element with attributes", 'const e = <p a="1" b="2">x</p>; let 1 = 2;\n', 1, 37],
+      ["an element without attributes", "const e = <p>x</p>; let 1 = 2;\n", 1, 25],
+      ["a fragment", "const e = <><b>x</b></>; let 1 = 2;\n", 1, 30],
+      ["two elements", "const e = <p>x</p>; const g = <i>y</i>; let 1 = 2;\n", 1, 45],
+      ["an element over three lines", 'const e = (\n  <p a="1"\n     b="2">x</p>); let 1 = 2;\n', 3, 24],
+      ["an attribute text over two lines", 'const e = <p\n  d="a\nb">x</p>; let 1 = 2;\n', 3, 15],
+      ["an element on the line before", 'const e = <p a="1">x</p>;\nconst f = 1; let 1 = 2;\n', 2, 18],
+    ];
+    for (const [index, [desc, source, line, column]] of jsxSameLine.entries()) {
+      for (const ext of ["jsx", "tsx"]) {
+        const path = join(dir, `same-line-${index}.${ext}`);
+        writeFileSync(path, source);
+        assertSyntaxError("", `error after ${desc} (.${ext})`, [path], {
+          message: "Expected variable name",
+          line,
+          column,
+          fileName: path,
+        });
+      }
+    }
+    const jsxEarlyPath = join(dir, "same-line-early.jsx");
+    writeFileSync(jsxEarlyPath, "const e = <p c={<b>x</b>}>x</p>; const f = 1; const f = 2;\n");
+    assertSyntaxError("", "early error after an element inside an attribute", [jsxEarlyPath], {
+      messageIncludes: "Identifier 'f' has already been declared",
+      line: 1,
+      column: 47,
+      fileName: jsxEarlyPath,
+    });
+
     const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
     const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
     if (
@@ -14346,6 +14623,89 @@ console.log("goccia:ast per-call compat isolation...");
     throw new Error(`goccia:ast script-only narrowing should succeed, got exit ${narrowRes.exitCode}: ${JSON.stringify(narrowRes.json.error)}`);
   if (normalizeLineEndings(narrowRes.json.output) !== "WithStatement|VariableDeclaration|SyntaxError|SyntaxError\n")
     throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
+}
+
+// -- Arrow parameter defaults with type arguments (#2833) --------------------
+console.log("Arrow parameter defaults with malformed type arguments...");
+{
+  const dir = mkdtemp("goccia-arrow-default-type-args-");
+  try {
+    const preamble = "const a = true, b = 1, c = 4, d = 2, e = 3; const f = (x) => x;\n";
+    // Each source is the second line of the file, reported at the column given.
+    const cases: [string, string, string, string, number][] = [
+      ["ts", "unclosed new type arguments", "((q = new Map<string, number()) => q)();", 'Expected ")" after expression', 33],
+      ["ts", "unclosed call type arguments", "((q = f<string, number(1)) => q)();", 'Expected ")" after expression', 28],
+      ["ts", "unclosed as type arguments", "((q = b as Map<string, number) => q)();", 'Unexpected ")" in type syntax', 30],
+      ["ts", "unclosed return type arguments", "((q = (b): Map<string, number => d) => q)();", 'Expected ")" after expression', 10],
+      ["ts", "empty call type arguments", "((q = f<>()) => q)();", "Expected expression", 9],
+      ["ts", "empty new type arguments", "((q = new Map<>()) => q)();", "Expected expression", 15],
+      ["ts", "empty slot in as type arguments", "((q = b as Map<, string>) => q)();", 'Expected a type before ","', 16],
+      ["ts", "trailing comma in implements type arguments", "((q = class C implements I<string,> {}) => q)();", 'Expected a type after ","', 35],
+      // What TypeScript refuses after a new expression's type arguments without a call.
+      ["ts", "new type arguments before +", "((q = new Map<string, number> + 1) => q)();", 'Expected ")" after expression', 36],
+      ["ts", "new type arguments before !", "((q = new Map<string, number>!) => q)();", "Expected expression", 31],
+      ["ts", "new type arguments before .", "((q = new Map<string, number>.size) => q)();", "Expected expression", 30],
+      // `(q: T` and `(q? =` can only be parameters, so the error is the default's own.
+      ["ts", "unclosed type arguments behind an annotation", "(q: T = a as M<a, b) => q;", 'Unexpected ")" in type syntax', 20],
+      ["ts", "unclosed type arguments behind an optional parameter", "(q? = a as M<a, b) => q;", 'Unexpected ")" in type syntax', 18],
+      ["ts", "unclosed type arguments behind an annotated pattern", "({ q }: T = a as M<a, b) => q;", 'Unexpected ")" in type syntax', 24],
+      ["ts", "a second > after extends type arguments", "(q: T = class extends B<a>>) => q;", 'Expected "{" before class body', 27],
+      // A .js file has no type arguments on a call, so `c > (d)` is no parameter and the `=>` is reported.
+      ["js", "comparisons that look like a call's type arguments", "((q = f < b, c > (d)) => q)();", 'Expected ")" after expression', 23],
+    ];
+    for (const [extension, desc, source, message, column] of cases) {
+      const path = join(dir, `case.${extension}`);
+      writeFileSync(path, `${preamble}${source}\n`);
+      assertSyntaxError("", `${desc} in an arrow default (.${extension})`, [path], { message, line: 2, column });
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
+// -- Members and type arguments around a template inside new: refusals ----------
+
+console.log("Members and type arguments around a template inside new: refusals...");
+{
+  const tmp = mkdtemp("goccia-new-tpl-typeargs-");
+  try {
+    const cases: Array<[string, string, { message: string; line: number; column: number }]> = [
+      [
+        "new A<T>.b stays a syntax error",
+        "class A {}\nnew A<number>.b;\n",
+        { message: "Expected expression", line: 2, column: 14 },
+      ],
+      [
+        "optional chaining after a typed template inside new is refused",
+        "const A = (s: TemplateStringsArray) => class {};\nnew A<number>`t`?.x;\n",
+        {
+          message: "Optional chaining is not allowed in an unparenthesized new expression",
+          line: 2,
+          column: 17,
+        },
+      ],
+      [
+        "optional chaining after an untyped template inside new is refused",
+        "const A = () => class {};\nnew A`t`?.x;\n",
+        {
+          message: "Optional chaining is not allowed in an unparenthesized new expression",
+          line: 2,
+          column: 9,
+        },
+      ],
+    ];
+    for (const [index, [desc, source, expected]] of cases.entries()) {
+      for (const extension of source.includes("<") ? ["ts"] : ["ts", "js"]) {
+        const file = join(tmp, `case-${index}.${extension}`);
+        writeFileSync(file, source);
+        for (const flags of [[], ["--compat-asi"]]) {
+          assertSyntaxError("", `${desc} (.${extension}, ${mode(flags)})`, [...flags, file], expected);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
 }
 
 console.log("\nAll test-cli-parser.ts tests passed.");

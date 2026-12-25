@@ -4717,7 +4717,8 @@ console.log("Assertion failure text...");
     // compares of it. A string name or message that is an own enumerable
     // property stays in the heading alone, so the commonest custom error is not
     // named twice; only a failed toEqual or toStrictEqual whose two sides would
-    // print alike lists it. A property that cannot be read or printed while the
+    // print alike lists it, and texts still alike end with "(the difference is
+    // not printed)". A property that cannot be read or printed while the
     // message is built (a getter that throws, a revoked proxy) is left out, so
     // the failure stays the assertion's. Each case is one failing test and the
     // whole message it reports.
@@ -4822,22 +4823,22 @@ console.log("Assertion failure text...");
         [
           "print alike with no error in them: printed once",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1 }));",
-          "Expected { x: 1 } to strictly equal { x: 1 }",
+          "Expected { x: 1 } to strictly equal { x: 1 } (the difference is not printed)",
         ],
         [
           "print alike, the second printing raises",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(Object.assign(new A(), { e: ownName() }), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { e: ownName(), x: 1 }));",
-          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 }",
+          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 } (the difference is not printed)",
         ],
         [
           "print alike, an own name inside a property that cannot be printed: printed once",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = Object.assign(boom(), { omitted: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom } (the difference is not printed)",
         ],
         [
           "print alike, an own name inside a cause that cannot be printed: printed once",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom } (the difference is not printed)",
         ],
         [
           "differ in an own name, a getter prints a pair of its own",
@@ -5024,7 +5025,21 @@ console.log("Assertion failure text...");
         "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
         "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
+        // a function, as Vitest's title prints it: its source text under %s, by its name under the others (#3414)
+        "  const save = { save() {} }.save;",
+        "  test.each([[save]])('fn %s', () => { expect(1).toBe(2); });",
+        "  test.each([[class Foo {}]])('fn %o', () => { expect(1).toBe(2); });",
+        "  test.each([[{ a: save }]])('fn %O', () => { expect(1).toBe(2); });",
+        "  test.each([[Object.assign({ wp() {} }.wp, { x: 1 })]])('fn %o', () => { expect(1).toBe(2); });",
+        "  test.each([[save]])('fn %j', () => { expect(1).toBe(2); });",
+        // Function.prototype.toString answers for a revoked proxy, where Vitest's String() throws
+        "  const revocable = Proxy.revocable(save, {}); revocable.revoke();",
+        "  test.each([[revocable.proxy]])('revoked %s', () => { expect(1).toBe(2); });",
+        "  test.each([{ v: [() => 1][0] }])('named fn $v', () => { expect(1).toBe(2); });",
+        "  test.each([[mock()]])('mock %s', () => { expect(1).toBe(2); });",
+        "  test.each([{ m: mock() }])('named mock $m', () => { expect(1).toBe(2); });",
         "});",
+        "describe.each([[{ save() {} }.save]])('suite %o', () => { test('in it', () => { expect(1).toBe(2); }); });",
         "",
       ].join("\n"),
     );
@@ -5056,6 +5071,16 @@ console.log("Assertion failure text...");
       'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
       'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
       'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
+      'Test "fn save() {}" in suite "each": Expected 1 to be 2',
+      'Test "fn [Function Foo]" in suite "each": Expected 1 to be 2',
+      'Test "fn { a: [Function save] }" in suite "each": Expected 1 to be 2',
+      'Test "fn [Function wp]" in suite "each": Expected 1 to be 2',
+      'Test "fn undefined" in suite "each": Expected 1 to be 2',
+      'Test "revoked function () { [native code] }" in suite "each": Expected 1 to be 2',
+      'Test "named fn [Function]" in suite "each": Expected 1 to be 2',
+      'Test "mock function Mock() { [native code] }" in suite "each": Expected 1 to be 2',
+      'Test "named mock [Function Mock]" in suite "each": Expected 1 to be 2',
+      'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the
@@ -6267,6 +6292,81 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     ].join("\n");
     if (binaryDepthRun.exitCode !== 0 || binaryDepthOut !== expectedBinaryDepth)
       throw new Error(`Binary --inspect-depth=1 should render ${expectedBinaryDepth}, got (exit ${binaryDepthRun.exitCode}): ${binaryDepthOut}${binaryDepthRun.stderr.toString()}`);
+
+    // An object's own enumerable symbol keys follow its string keys, as Node
+    // 24 prints them (#3432), wherever its own properties are printed; an
+    // array's other own keys follow its elements. The expected lines follow
+    // Node's, without the class name Node puts in front of an instance and of
+    // an object without a prototype. Three differ from Node: it breaks the long
+    // line of escaped descriptions over several lines, it reads a proxy's
+    // target without calling the ownKeys trap (called once here), and it lists
+    // a proxied array's named and symbol keys, left out here so that printing
+    // the array calls no trap.
+    const symbols = join(tmp, "symbol-keys.js");
+    writeFileSync(
+      symbols,
+      [
+        'const s = Symbol("s");',
+        "console.log({ [s]: 1, a: 2 });",
+        'console.log({ [Symbol.for("reg")]: { [Symbol()]: 1 } });',
+        "const arr = [1]; arr[s] = 2; console.log(arr);",
+        "const named = [1, 2]; named.x = 3; named[s] = 4; console.log(named);",
+        "const empty = []; empty[s] = 1; console.log(empty);",
+        "class P { constructor() { this[s] = 1; this.a = 2; } }",
+        "console.log(new P());",
+        "const f = () => 1; f[s] = 1; console.log(f);",
+        "console.log(new Map([[{ [s]: 1 }, 2]]), new Map([[1, { [s]: 1 }]]), new Set([{ [s]: 1 }]));",
+        'const e = new Error("m"); e.stack = "Error: m"; e[s] = 1; console.log(e);',
+        "const ta = new Uint8Array(2); ta[s] = 1; console.log(ta);",
+        "const bare = Object.create(null); bare[s] = 1; bare.a = 2; console.log(bare);",
+        "const hidden = {}; Object.defineProperty(hidden, s, { value: 1, enumerable: false }); console.log(hidden);",
+        'console.log({ [Symbol("")]: 1, [Symbol("a\\nb")]: 2, [Symbol("it\'s")]: 3, [Symbol("\\\\")]: 4, [Symbol("\\x01\\x7f")]: 5, [Symbol.iterator]: 6 });',
+        'console.log({ [Symbol("a\\ud83db")]: 1, [Symbol("\\ude00")]: 2, [Symbol("\\ud83d\\ude00")]: 3 });',
+        // an index a frozen, sealed or redefined array keeps in its shape is printed once, as an element
+        "console.log(Object.freeze([1, 2]), Object.seal([1, 2]), Object.defineProperty([1, 2], 0, { writable: false }));",
+        // a proxy's keys come from one call of its ownKeys trap, and a proxied array's are left out, so printing it
+        // calls no trap; the elements are read through the proxy, as before
+        "let ownKeysCalls = 0;",
+        "const counted = new Proxy({ a: 1, [s]: 2 }, { ownKeys(t) { ownKeysCalls++; return Reflect.ownKeys(t); } });",
+        "console.log(counted);",
+        "console.log(ownKeysCalls);",
+        'console.log(new Proxy(named, { ownKeys() { throw new Error("trap"); } }));',
+        "",
+      ].join("\n"),
+    );
+    const expectedSymbols = [
+      "{ a: 2, Symbol(s): 1 }",
+      "{ Symbol(reg): { Symbol(): 1 } }",
+      "[ 1, Symbol(s): 2 ]",
+      "[ 1, 2, x: 3, Symbol(s): 4 ]",
+      "[ Symbol(s): 1 ]",
+      "{ a: 2, Symbol(s): 1 }",
+      "[Function: f] { Symbol(s): 1 }",
+      "Map(1) { { Symbol(s): 1 } => 2 } Map(1) { 1 => { Symbol(s): 1 } } Set(1) { { Symbol(s): 1 } }",
+      "[Error: m] { Symbol(s): 1 }",
+      "Uint8Array(2) [ 0, 0, Symbol(s): 1 ]",
+      "{ a: 2, Symbol(s): 1 }",
+      "{}",
+      "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
+      "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
+      "[ 1, 2 ] [ 1, 2 ] [ 1, 2 ]",
+      "{ a: 1, Symbol(s): 2 }",
+      "1",
+      "[ 1, 2 ]",
+      "",
+    ].join("\n");
+    const symbolsRun = await $`${RUNNER} ${symbols}`.nothrow().quiet();
+    const symbolsOut = scriptStdout(symbolsRun.stdout.toString());
+    if (symbolsRun.exitCode !== 0 || symbolsOut !== expectedSymbols)
+      throw new Error(`Symbol keys should render as:\n${expectedSymbols}\ngot (exit ${symbolsRun.exitCode}):\n${symbolsOut}${symbolsRun.stderr.toString()}`);
+    // a symbol key's value is printed one level down, as a string key's is
+    const symbolDepth = join(tmp, "symbol-depth.js");
+    writeFileSync(symbolDepth, 'const s = Symbol("s");\nconsole.log({ [s]: { [s]: 1 }, a: { b: 1 } });\n');
+    const symbolDepthRun = await $`${RUNNER} --inspect-depth=1 ${symbolDepth}`.nothrow().quiet();
+    const symbolDepthOut = scriptStdout(symbolDepthRun.stdout.toString()).trim();
+    const expectedSymbolDepth = "{ a: [Object], Symbol(s): [Object] }";
+    if (symbolDepthRun.exitCode !== 0 || symbolDepthOut !== expectedSymbolDepth)
+      throw new Error(`Symbol keys under --inspect-depth=1 should render ${expectedSymbolDepth}, got (exit ${symbolDepthRun.exitCode}): ${symbolDepthOut}${symbolDepthRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

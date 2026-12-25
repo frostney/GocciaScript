@@ -123,7 +123,8 @@ threadvar
 const
   JIT_HOT = 20;                    { a template's entries before it is compiled (GOCCIA_JIT_HOT overrides) }
   JIT_MAX_DEPTH = 256;             { code activations nested on the native stack where its bounds are unknown }
-  JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit }
+  JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit; less on a
+                                     small stack (NativeStackShare) }
   JIT_UNKNOWN_STACK = 192 * 1024;  { where the stack's bounds are unknown: the native stack compiled code may take
                                      below the frame that first set the thread's bounds up }
 
@@ -1110,7 +1111,7 @@ begin
   L := NativeStackLimit;
   if L <> 0 then
   begin
-    JitStackFloor := L + JIT_STACK_MARGIN;
+    JitStackFloor := L + NativeStackShare(JIT_STACK_MARGIN);
     JitDepthMax := MaxInt;
   end
   else
@@ -2299,6 +2300,19 @@ begin
   if CI < 0 then
     Exit(XGlobalSetInherited(IC^.Key, VStack[Fr^.Base + A], (I shr 24) and $FFFF = 1, Fr^.Tpl^.IsStrict));
   Result := SetVS(GlobalObj, IC^.Key, VStack[Fr^.Base + A], Fr^.Tpl^.IsStrict);
+end;
+
+function JH_HasGlobalRef(Fr: PFrame; I: QWord): Boolean;
+var Found: Boolean;
+begin
+  Result := XHasGlobalRef(Fr^.Tpl^.ICs[I shr 40].Key, Found);
+  if Result then VStack[Fr^.Base + (I shr 8) and $FFFF] := MkBool(Found);
+end;
+
+function JH_SetGlobalRef(Fr: PFrame; I: QWord): Boolean;
+begin
+  Result := XSetGlobalRef(@Fr^.Tpl^.ICs[I shr 40], VStack[Fr^.Base + (I shr 8) and $FFFF],
+    VStack[Fr^.Base + (I shr 24) and $FFFF] = VTrue, Fr^.Tpl^.IsStrict);
 end;
 
 function JH_Compare(Fr: PFrame; I: QWord): Boolean;
@@ -5196,8 +5210,28 @@ begin
           end;
         end;
       end;
-    opGetGlobal, opSetGlobal:
+    opHasGlobalRef:
       begin
+        { an own property of the global object in the shape the cache holds; anything else the helper's }
+        IC := @T^.ICs[CU];
+        LeaRM(jSI, jR14, PtrInt(PtrUInt(IC) - PtrUInt(@T^.ICs[0])));
+        MovRFs(jAX, JitFsGlobalObj);
+        AluRR($31, jAX, jR13, True);
+        MovRM(jDX, jSI, PtrInt(@PPropIC(nil)^.Shape));
+        CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
+        JccExit(ccNE, PC);
+        MovRI(jAX, VTrue);
+        MovMR(jBX, A * 8, jAX);
+      end;
+    opGetGlobal, opSetGlobal, opSetGlobalRef:
+      begin
+        if Op = opSetGlobalRef then
+        begin
+          { a name opHasGlobalRef did not find is the helper's }
+          MovRI(jAX, VTrue);
+          CmpRM(jAX, jBX, B * 8);
+          JccExit(ccNE, PC);
+        end;
         { a data property of the global object in the IC's shape (an inline or an overflow slot), or a global
           lexical binding whose index the IC holds (Shape nil, Depth -2 - the index; a store's only when not
           const) outside its TDZ (its cell made, the value not the hole); anything else the helper's }
@@ -5774,6 +5808,8 @@ begin
     opGetProp, opGetLength: JitSlow := @JH_GetProp;
     opGetGlobal: JitSlow := @JH_GetGlobal;
     opSetGlobal: JitSlow := @JH_SetGlobal;
+    opHasGlobalRef: JitSlow := @JH_HasGlobalRef;
+    opSetGlobalRef: JitSlow := @JH_SetGlobalRef;
     opSetProp: JitSlow := @JH_SetProp;
     opDefField: JitSlow := @JH_DefField;
     opGetElem: JitSlow := @JH_GetElem;

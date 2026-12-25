@@ -3356,6 +3356,267 @@ await section("Test262 Runner: an eval resolves a with object between the bindin
   ], ["with,let,var"]);
 });
 
+// #3436: ES2026 §19.2.1.1 PerformEval & §14.11 WithStatement — a direct eval
+// inside `with` in global code resolves names through the `with` object before
+// outer bindings and globals, matching function code.
+await section("Test262 Runner: a direct eval inside with in global code sees the object...", async () => {
+  expectEvalHostProbe("global with eval example", [
+    "var x = 'global';",
+    "with ({ x: 'object' }) {",
+    "  print(x);",
+    "  print(eval('x'));",
+    "  print(eval('var y = 1; x'));",
+    "}",
+    "const f = function () { with ({ x: 'object' }) { return eval('x'); } };",
+    "print(f());",
+    "print(y);",
+  ], ["object", "object", "object", "object", "1"]);
+
+  expectEvalHostProbe("global and function with eval operations", [
+    "var gx = 'g-x', gOnly = 'g-only';",
+    "var obj = {",
+    "  gx: 10, n: 5, l: null, a: 1, b: 0, d: 'del',",
+    "  callTarget() { return this === obj ? 'obj:' + this.gx : 'other'; },",
+    "  tag(s, v) { return (this === obj ? 'obj:' : 'other:') + s[0] + v; },",
+    "};",
+    "with (obj) {",
+    "  print('g-read:' + eval('gx') + ',' + eval('gOnly'));",
+    "  eval('gx = 20; gx += 5; l ??= 42; a &&= 9; b ||= 7');",
+    "  print('g-assign:' + obj.gx + ',' + gx + ',' + globalThis.gx + ',' + obj.l + ',' + obj.a + ',' + obj.b);",
+    "  print('g-inc:' + eval('n++') + ',' + eval('++n') + ',' + eval('n--') + ',' + eval('--n') + ',' + obj.n);",
+    "  print('g-typeof:' + eval('typeof gx') + ',' + eval('typeof gOnly') + ',' + eval('typeof noSuchGlobal'));",
+    "  print('g-call:' + eval('callTarget()') + ',' + eval('tag`k=${gx}`') + ',' + eval('callTarget?.()'));",
+    "  print('g-del:' + eval('delete d') + ',' + ('d' in obj) + ',' + eval('delete noSuchGlobal'));",
+    "}",
+    "(function () {",
+    "  var fx = 'f-x', fOnly = 'f-only';",
+    "  var fobj = {",
+    "    fx: 10, n: 5, l: null, a: 1, b: 0, d: 'del',",
+    "    callTarget() { return this === fobj ? 'obj:' + this.fx : 'other'; },",
+    "  };",
+    "  var fops = '';",
+    "  with (fobj) {",
+    "    eval('fx = 20; fx += 5; l ??= 42; a &&= 9; b ||= 7');",
+    "    fops = 'f-ops:' + eval('fx') + ',' + eval('fOnly') + ',' + fobj.fx + ',' + fobj.l + ',' + fobj.a + ',' + fobj.b + ',' +",
+    "      eval('n++') + ',' + eval('++n') + ',' + eval('typeof fx') + ',' + eval('typeof noSuchGlobal') + ',' +",
+    "      eval('callTarget()') + ',' + eval('delete d') + ',' + ('d' in fobj);",
+    "  }",
+    "  print(fops + ',' + fx);",
+    "})();",
+  ], [
+    "g-read:10,g-only",
+    "g-assign:25,25,g-x,42,9,7",
+    "g-inc:5,7,7,5,5",
+    "g-typeof:number,string,undefined",
+    "g-call:obj:25,obj:k=25,obj:25",
+    "g-del:true,false,true",
+    "f-ops:25,f-only,25,42,9,7,5,7,number,undefined,obj:25,true,false,f-x",
+  ]);
+
+  expectEvalHostProbe("global and function with unscopables, accessors and proxy", [
+    "var ux = 'g-x', uy = 'g-y';",
+    "var unscop = { ux: true, uy: false };",
+    "var uobj = { ux: 'o-x', uy: 'o-y', [Symbol.unscopables]: unscop };",
+    "with (uobj) {",
+    "  var r1 = eval('ux') + '/' + eval('uy');",
+    "  unscop.ux = false; unscop.uy = true;",
+    "  var r2 = eval('ux') + '/' + eval('uy');",
+    "  eval(\"ux = 'w-o'; uy = 'w-g'\");",
+    "  print('g-unscop:' + r1 + '|' + r2 + '|' + uobj.ux + ',' + uobj.uy + ',' + globalThis.ux + ',' + globalThis.uy);",
+    "}",
+    "var accLog = [], backing = 1;",
+    "var acc = { get v() { accLog.push('g' + backing); return backing; }, set v(x) { accLog.push('s' + x); backing = x; } };",
+    "with (acc) { print('g-acc:' + [eval('v'), eval('v = 5'), eval('v += 3'), eval('++v'), eval('v++'), backing].join(',') + '|' + accLog.join(',')); }",
+    "(function () {",
+    "  var ux = 'f-x', uy = 'f-y', unscop = { ux: true, uy: false };",
+    "  var uobj = { ux: 'o-x', uy: 'o-y', [Symbol.unscopables]: unscop };",
+    "  with (uobj) { print('f-unscop:' + eval('ux') + '/' + eval('uy') + (unscop.ux = false, '|' + eval('ux'))); }",
+    "})();",
+    "var traps = [], target = { a: 10, b: 20, fn() { return this === proxy; } };",
+    "var proxy = new Proxy(target, {",
+    "  has(t, k) { traps.push('h:' + String(k)); return Reflect.has(t, k); },",
+    "  get(t, k, r) { traps.push('g:' + String(k)); return Reflect.get(t, k, r); },",
+    "  set(t, k, v, r) { traps.push('s:' + String(k) + '=' + v); return Reflect.set(t, k, v, r); },",
+    "  deleteProperty(t, k) { traps.push('d:' + String(k)); return Reflect.deleteProperty(t, k); },",
+    "});",
+    "var reset = () => { traps.length = 0; target.a = 10; target.b = 20; };",
+    // Node leaves out the second "has" of GetBindingValue and SetMutableBinding (ES2026 §9.1.1.2.6, §9.1.1.2.5)
+    "for (var code of ['a', 'a = 11', 'a += 2', 'a++', 'typeof a', 'fn()', 'delete b']) {",
+    "  reset(); with (proxy) { eval(code); }",
+    "  var inGlobal = traps.filter((t) => t !== 'h:eval' && t !== 'h:code').join(',');",
+    "  reset(); (function () { with (proxy) { eval(code); } })();",
+    "  var inFunction = traps.filter((t) => t !== 'h:eval' && t !== 'h:code').join(',');",
+    "  print(code + ' -> ' + inGlobal + (inFunction === inGlobal ? '' : ' but in a function ' + inFunction));",
+    "}",
+  ], [
+    "g-unscop:g-x/o-y|o-x/g-y|w-o,o-y,g-x,w-g",
+    "g-acc:1,5,8,9,9,10|g1,s5,g5,s8,g8,s9,g9,s10",
+    "f-unscop:f-x/o-y|o-x",
+    "a -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a",
+    "a = 11 -> h:a,g:Symbol(Symbol.unscopables),h:a,s:a=11",
+    "a += 2 -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a,h:a,s:a=12",
+    "a++ -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a,h:a,s:a=11",
+    "typeof a -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a",
+    "fn() -> h:fn,g:Symbol(Symbol.unscopables),h:fn,g:fn",
+    "delete b -> h:b,g:Symbol(Symbol.unscopables),d:b",
+  ]);
+});
+
+await section("Test262 Runner: nested direct evals, nested scopes, closures and strict/indirect eval inside with...", async () => {
+  expectEvalHostProbe("nested with, nested eval, scopes and closures", [
+    "var a = 'ga', b = 'gb', c = 'gc', d = 'gd';",
+    "with ({ a: 'w1a', b: 'w1b', c: 'w1c' }) {",
+    "  with ({ b: 'w2b', c: 'w2c' }) {",
+    "    print('g-nested:' + eval('[a,b,c,d].join()') + '|' + eval(\"eval('[a,b,c,d].join()')\") + '|' +",
+    "      eval(\"with ({ c: 'w3c' }) { eval('[a,b,c,d].join()'); }\"));",
+    "  }",
+    "}",
+    "(function () {",
+    "  var a = 'fa', b = 'fb', c = 'fc', d = 'fd';",
+    "  with ({ a: 'w1a', b: 'w1b', c: 'w1c' }) {",
+    "    with ({ b: 'w2b', c: 'w2c' }) {",
+    "      print('f-nested:' + eval('[a,b,c,d].join()') + '|' + eval(\"eval('[a,b,c,d].join()')\") + '|' +",
+    "        eval(\"with ({ c: 'w3c' }) { eval('[a,b,c,d].join()'); }\"));",
+    "    }",
+    "  }",
+    "})();",
+    "let topL = 'top';",
+    "{",
+    "  let outerB = 'outer';",
+    "  with ({ topL: 'otop', outerB: 'oouter', blk: 'oblk', cat: 'ocat', lp: 'olp', sw: 'osw' }) {",
+    "    var res = [eval('topL'), eval('outerB')];",
+    "    { let blk = 'iblk'; res.push(eval('blk')); }",
+    "    try { throw 'icat'; } catch (cat) { res.push(eval('cat')); }",
+    "    for (let lp = 0; lp < 2; lp++) res.push(eval('lp'));",
+    "    switch (1) { case 1: let sw = 'isw'; res.push(eval('sw')); break; }",
+    "    print('g-scopes:' + res.join(','));",
+    "  }",
+    "}",
+    "with ({ m: 'w1' }) {",
+    "  let m = 'mid';",
+    "  with ({ n: 'w2n' }) { print('g-mid:' + eval('[m,n].join()') + '|' + eval(\"eval('[m,n].join()')\")); }",
+    "  with ({ m: 'w2m' }) { print('g-mid-over:' + eval('m') + '|' + eval(\"eval('m')\")); }",
+    "}",
+    "(function () {",
+    "  with ({ m: 'w1' }) {",
+    "    let m = 'mid';",
+    "    with ({ n: 'w2n' }) { print('f-mid:' + eval('[m,n].join()') + '|' + eval(\"eval('[m,n].join()')\")); }",
+    "    with ({ m: 'w2m' }) { print('f-mid-over:' + eval('m') + '|' + eval(\"eval('m')\")); }",
+    "  }",
+    "})();",
+    "var fns = [];",
+    "for (let i = 0; i < 3; i++) { with ({ cv: 'o' + i }) { fns.push(eval('() => cv')); fns.push(eval('(v) => (cv = v)')); } }",
+    "fns[3]('upd');",
+    "print('closures:' + [fns[0](), fns[2](), fns[4]()].join(','));",
+    "var sx = 'global', sobj = { sx: 'object', m() { return this === sobj; } };",
+    "with (sobj) {",
+    "  var sres = [eval(\"'use strict'; sx\"), eval(\"'use strict'; var sx = 'loc'; sx\"), sobj.sx, (0, eval)('sx'), eval('this === globalThis'), eval(\"'use strict'; m()\")];",
+    "  eval(\"'use strict'; sx = 'sw'\");",
+    "  sres.push(sobj.sx, globalThis.sx);",
+    "  print('strict-indirect:' + sres.join(','));",
+    "}",
+    "print('cpl:' + [eval('1; with ({ x: 2 }) {}'), eval('1; with ({ x: 2 }) { x; }'), eval(\"1; with ({ x: 2 }) { eval('x + 10'); }\"), eval(\"1; with ({ x: 2 }) { eval(''); }\")].map(String).join(','));",
+    "print('goal2:' + (0, eval)('with ({ sx: \"g2obj\" }) { eval(\"sx\") }'));",
+    "var twice = (code) => `eval(${JSON.stringify(code)})`;",
+    "var ops = ['v = 5', 'v += 1', 'typeof v', 'f()', 'hidden', 'typeof gone', 'delete gone', 'typeof gone'];",
+    "var opsOn = () => ({ v: 1, f() { return this.v; }, hidden: 'object', gone: 1, [Symbol.unscopables]: { hidden: true } });",
+    "var v = 'global', hidden = 'global', f = () => 'global';",
+    "var deep = opsOn(), out = [];",
+    "with ({ v: 'outer' }) { with (deep) { for (var op of ops) out.push(eval(twice(op))); } }",
+    "print('g-ops:' + out.join(',') + '|' + deep.v + ',' + ('gone' in deep) + '|' + v);",
+    "(function () {",
+    "  var deep = opsOn(), out = [];",
+    "  with ({ v: 'outer' }) { with (deep) { for (var op of ops) out.push(eval(twice(op))); } }",
+    "  print('f-ops:' + out.join(',') + '|' + deep.v + ',' + ('gone' in deep) + '|' + v);",
+    "})();",
+  ], [
+    "g-nested:w1a,w2b,w2c,gd|w1a,w2b,w2c,gd|w1a,w2b,w3c,gd",
+    "f-nested:w1a,w2b,w2c,fd|w1a,w2b,w2c,fd|w1a,w2b,w3c,fd",
+    "g-scopes:otop,oouter,iblk,icat,0,1,isw",
+    "g-mid:mid,w2n|mid,w2n",
+    "g-mid-over:w2m|w2m",
+    "f-mid:mid,w2n|mid,w2n",
+    "f-mid-over:w2m|w2m",
+    "closures:o0,upd,o2",
+    "strict-indirect:object,loc,object,global,true,true,sw,global",
+    "cpl:undefined,2,12,undefined",
+    "goal2:g2obj",
+    "g-ops:5,6,number,6,global,number,true,undefined|6,false|global",
+    "f-ops:5,6,number,6,global,number,true,undefined|6,false|global",
+  ]);
+});
+
+// ES2026 §19.2.1.3 EvalDeclarationInstantiation & B.3.2.3 inside `with` in
+// global code and in a function: `var` binds on varEnv while its initializer
+// resolves through `with`; `function` and Annex B block functions bind directly
+// on varEnv without overwriting the `with` object; lexical bindings stay local
+// to eval and conflicts with outer/global lexicals raise SyntaxError.
+await section("Test262 Runner: declarations in a direct eval inside with follow EvalDeclarationInstantiation...", async () => {
+  expectEvalHostProbe("global with eval declarations", [
+    "var o = { v1: 'ov1', v2: 'ov2', f1: 'of1', bf: 'obf', lx: 'olx', both: 'oboth' };",
+    "with (o) {",
+    "  eval(\"var v1 = 'nv1'; var v2; var v3 = 'onlyg';\");",
+    "  eval(\"function f1() { return 'gf1'; }\");",
+    "  eval(\"{ function bf() { return 'gbf'; } }\");",
+    "  eval(\"function both() { return 'gfn'; } var both = 'vval';\");",
+    "  print('lex:' + eval(\"let lx = 'elx'; const lc = 'elc'; class LK {} [lx, lc, typeof LK].join(',')\"));",
+    "}",
+    "print('vars:' + [o.v1, 'v1' in globalThis, globalThis.v1, Object.getOwnPropertyDescriptor(globalThis, 'v1').configurable, o.v2, 'v2' in globalThis, globalThis.v2, globalThis.v3].map(String).join(','));",
+    "var dObj = { da: 'oda', db: 'odb', fk: 'ofk', fv: 'ofv' };",
+    "with (dObj) {",
+    "  eval(\"({ da } = { da: 'nda' }); var { db } = { db: 'ndb' };\");",
+    "  eval(\"for (var fk in { k1: 1 }) {} for (var fv of ['v1']) {}\");",
+    "}",
+    "print('destr-for:' + [dObj.da, 'da' in globalThis, dObj.db, 'db' in globalThis, globalThis.db, dObj.fk, 'fk' in globalThis, globalThis.fk, dObj.fv, 'fv' in globalThis, globalThis.fv].map(String).join(','));",
+    "try { throw 'outer-c'; } catch (ce) { with ({ ce: 'with-c' }) { print('catch-outer:' + eval('ce') + ',' + (eval(\"ce = 'upd-c'\"), ce)); } print('catch-after:' + ce); }",
+    "print('funcs:' + [o.f1, typeof globalThis.f1, globalThis.f1(), Object.getOwnPropertyDescriptor(globalThis, 'f1').configurable, o.bf, globalThis.bf(), o.both, globalThis.both()].join(','));",
+    "print('lex-after:' + [o.lx, 'lx' in globalThis, 'lc' in globalThis, 'LK' in globalThis].join(','));",
+    "let gLet = 'keep';",
+    "let gBf = 'keep-bf';",
+    "var errs = [];",
+    "try { with ({ gLet: 'o' }) { eval('var gLet = 1'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "try { with ({ gLet: 'o' }) { eval('function gLet() {}'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "try { with ({ bl: 'o' }) { let bl = 1; eval('var bl = 2'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "try { { let bo = 1; with ({ bo: 'o' }) { eval('var bo = 2'); } } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "Object.defineProperty(globalThis, 'roFn', { value: 1, writable: false, configurable: false });",
+    "try { with ({ roFn: 'o' }) { eval('function roFn() {}'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "with ({ gBf: 'o' }) { eval('{ function gBf() {} }'); }",
+    "globalThis.gx = 'gprop';",
+    "let gx = 'glet';",
+    "with ({}) { errs.push(eval('gx'), String(eval('delete gx')), globalThis.gx); }",
+    "print('conflicts:' + errs.join(',') + '|' + gBf);",
+  ], [
+    "lex:elx,elc,function",
+    "vars:nv1,true,undefined,true,ov2,true,undefined,onlyg",
+    "destr-for:nda,false,ndb,true,undefined,k1,true,undefined,v1,true,undefined",
+    "catch-outer:with-c,upd-c",
+    "catch-after:outer-c",
+    "funcs:of1,function,gf1,true,obf,gbf,vval,gfn",
+    "lex-after:olx,false,false,false",
+    "conflicts:SyntaxError,SyntaxError,SyntaxError,SyntaxError,TypeError,glet,false,gprop|keep-bf",
+  ]);
+
+  expectEvalHostProbe("function with eval declarations", [
+    "(function () {",
+    "  var o = { v1: 'ov1', f1: 'of1', f2: 'of2', bf: 'obf', lx: 'olx' };",
+    "  var f2 = 'existing';",
+    "  with (o) {",
+    "    eval(\"var v1 = 'nv1'; var v3 = 'onlyf';\");",
+    "    eval(\"function f1() { return 'ff1'; }\");",
+    "    eval(\"function f2() { return 'ff2'; }\");",
+    "    eval(\"{ function bf() { return 'fbf'; } }\");",
+    "    print('flex:' + eval(\"let lx = 'elx'; lx\"));",
+    "  }",
+    "  print('fvars:' + [o.v1, typeof v1, v3, 'v1' in globalThis, 'v3' in globalThis].join(','));",
+    "  print('ffuncs:' + [o.f1, typeof f1, f1(), o.f2, typeof f2, f2(), o.bf, bf(), o.lx].join(','));",
+    "})();",
+  ], [
+    "flex:elx",
+    "fvars:nv1,undefined,onlyf,false,false",
+    "ffuncs:of1,function,ff1,of2,function,ff2,obf,fbf,olx",
+  ]);
+});
+
 // ES2026 §13.5.1.2 delete UnaryExpression step 5.c and §9.1.1.1.7
 // DeleteBinding: a binding of the caller or an enclosing function is created
 // undeletable, so `delete` in eval code returns false and leaves it, and a
@@ -3775,6 +4036,93 @@ await section("Test262 Runner: sloppy eval declarations reuse, skip or conflict 
     "a,undefined 4,5,undefined 1 SyntaxError function 1 function",
     "1,1 2,undefined function number,3 a,undefined 1 undefined",
   ]);
+});
+
+// #3458: ES2026 §19.2.1.3 step 3.d — a var or function of a non-strict direct
+// eval conflicts with a declaration of any block between the eval and its
+// variable environment. §B.3.4 skips a catch clause's parameter, not its
+// block, and the walk goes on past the clause.
+await section("Test262 Runner: a direct eval's var conflicts with the blocks around it...", async () => {
+  const blocks = {
+    "let": ["let b; CODE", "SyntaxError"],
+    "class": ["class b {} CODE", "SyntaxError"],
+    "let beside a catch clause": ["let b; try { throw 1; } catch (b) { CODE }", "SyntaxError"],
+    "let of a function beside its catch clause": [
+      "(() => { let b; try { throw 1; } catch (b) { CODE } })();", "SyntaxError"],
+    "var": ["(() => { var b; CODE })();", "none"],
+    "block function": ["{ function b() {} CODE }", "SyntaxError"],
+    "let outside a catch clause": ["{ let b; try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "function outside a catch clause": ["{ function b() {} try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "let outside two catch clauses": [
+      "{ let b; try { throw 1; } catch (b) { try { throw 2; } catch (b) { CODE } } }", "SyntaxError"],
+    "let of a switch outside a catch clause": [
+      "switch (1) { case 1: let b; try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "let in a catch clause's block": ["try { throw 1; } catch (e) { let b; CODE }", "SyntaxError"],
+    "function in a catch clause's block": ["try { throw 1; } catch (e) { function b() {} CODE }", "SyntaxError"],
+    "catch parameter": ["try { throw 1; } catch (b) { CODE }", "none"],
+    "two catch parameters": ["try { throw 1; } catch (b) { try { throw 2; } catch (b) { CODE } }", "none"],
+    "let of another function": ["{ let b; (() => { try { throw 1; } catch (b) { CODE } })(); }", "none"],
+  };
+  const evals = ["eval('var b');", "eval('function b() {}');", "eval(\"eval('var b')\");"];
+  const cases = Object.entries(blocks).flatMap(([name, [code, result]]) =>
+    evals.map((call) => ({ label: `${name}: ${call}`, code: code.replace("CODE", () => call), result })));
+  // the eval in the caller's own scope, in eval code that shares the caller's variable environment, and in global eval
+  // code, whose let, const and class declarations are its own (§19.2.1.1)
+  const wraps = [(code: string) => code, (code: string) => `eval(${JSON.stringify(code)});`,
+    (code: string) => `(0, eval)(${JSON.stringify(code)});`];
+  const lines = wraps.flatMap((wrap) => cases.flatMap(({ label, code, result }) => {
+    const report = (where: string) => `print(${JSON.stringify(`${where}, ${label}`)}, error);`;
+    const run = `var error = 'none'; try { ${wrap(code)} } catch (e) { error = e.name; }`;
+    const inGlobal = { line: `${run} ${report("global")}`, expected: `global, ${label} ${result}` };
+    // global eval code is the same code wherever the indirect eval stands
+    if (wrap === wraps[2]) return [inGlobal];
+    return [
+      { line: `(function () { ${run} ${report("function")} })();`, expected: `function, ${label} ${result}` },
+      inGlobal,
+    ];
+  }));
+  expectEvalHostProbe("eval var against the blocks around it", lines.map(({ line }) => line),
+    lines.map(({ expected }) => expected));
+
+  // §B.3.2.3: a function in a block of the eval code gets no var where one would conflict, and does not throw
+  expectEvalHostProbe("eval block function against the blocks around it", [
+    "(function () {",
+    "  { let b = 'let'; try { throw 1; } catch (b) { eval('{ function b() {} }'); } }",
+    "  print(typeof b);",
+    "  { function c() {} eval('{ function c() { return 1; } } print(typeof c())'); }",
+    "  try { throw 1; } catch (d) { eval('{ function d() {} }'); }",
+    "  print(typeof d);",
+    "})();",
+    "{ let gb = 'let'; try { throw 1; } catch (gb) { eval('{ function gb() {} }'); } }",
+    "print('global', typeof gb, 'gb' in globalThis);",
+    "eval(\"let eb = 'let'; eval('{ function eb() {} }'); print('eval', eb, 'eb' in globalThis)\");",
+  ], ["undefined", "undefined", "function", "global undefined false", "eval let false"]);
+
+  // the let, const and class at the top of evaluated global code, seen by an eval in it
+  expectEvalHostProbe("an eval in global eval code with declarations of its own", [
+    "var s = 'global', late = 'global';",
+    "print(eval(\"let s = 'eval'; with ({}) { eval('s') }\"), eval(\"let s = 'eval'; eval(\\\"eval('s')\\\")\"));",
+    "print(eval(\"let n = 1; eval('n = 2'); (() => eval('n++'))(); n\"), eval(\"class C {} eval('typeof C')\"));",
+    "print(eval(\"try { eval('late') } catch (e) { e.name } let late = 1;\"));",
+    "print(eval(\"const c = 1; try { eval('c = 2'); 'none' } catch (e) { e.name }\"));",
+    "print(s, ['n', 'C', 'c'].some((name) => name in globalThis));",
+  ], ["eval eval", "3 function", "ReferenceError", "TypeError", "global false"]);
+});
+
+// #3459: ES2026 §19.2.1.1 — a direct eval of strict code is strict code, and
+// so is a direct eval in it.
+await section("Test262 Runner: a direct eval in strict eval code is strict at every depth...", async () => {
+  const nest = (depth: number, code: string): string =>
+    depth === 0 ? code : `eval(${JSON.stringify(nest(depth - 1, code))})`;
+  const lines = [1, 2, 3, 4].flatMap((depth) => {
+    const strict = `eval(${JSON.stringify(`'use strict'; ${nest(depth, "(function () { return this; })() === undefined")}`)})`;
+    const early = `eval(${JSON.stringify(`'use strict'; ${nest(depth, "delete depthGlobal")}`)})`;
+    const sloppy = nest(depth, "(function () { return this; })() === undefined");
+    const run = `print(${depth}, ${strict}, ${sloppy}); try { print(${early}); } catch (e) { print(e.name); }`;
+    return [run, `{ let block; ${run} }`, `(function () { ${run} })();`];
+  });
+  expectEvalHostProbe("strict eval depth", ["var depthGlobal = 1;", ...lines],
+    [1, 2, 3, 4].flatMap((depth) => Array.from({ length: 3 }, () => [`${depth} true false`, "SyntaxError"]).flat()));
 });
 
 // Block Static Semantics: Early Errors (sec-block-static-semantics-early-errors,
@@ -12694,21 +13042,30 @@ function writeImportCase(tmp: string, name: string, body: string): string {
  * fastest of three of the control: a busy machine only adds time, so the
  * fastest run is the nearest to the work itself. A --timeout counts the run
  * without the engine's boot, so the limit is set from the runs' own times, a
- * quarter of the way into the parse. The limited run ends in an error, which
- * reports only its end-to-end time, so that time is held against the script's
- * fastest end-to-end time: the limited run must end with the timeout error at
- * least half a parse earlier than the script ever ended. It must also have
- * printed "parsing", since a stop before the parse says nothing about it, and
- * not "finished". A parse too short to hold a limit, even at the largest
- * size, fails the case instead of passing it, unless the section checked the
- * span with no time window first (`windowFree`), which then decides. A limited run that a busy
- * machine delayed gets two more attempts, each timed anew.
+ * quarter of the way into the parse. A control that starts the same parse and
+ * fails at once (`controlParses`) has already spent the time to copy the text
+ * and to give the copy back, so its own time is a limit inside the span: the
+ * run has the giving back still to do by then. That holds only where the span
+ * is the first part of the parse that asks about the limit. The limited run
+ * ends in an error, which reports only its end-to-end time, so that time is
+ * held against the script's fastest end-to-end time: the limited run must end
+ * with the timeout error at least a quarter of a parse earlier than the script
+ * ever ended. That leaves the stop itself half a parse or more. It may first
+ * finish the parser's copy of the text, and gives the copy back before the run
+ * ends: with the longest white space text, 79 to 122 ms on Linux, up to 0.47
+ * of its parse. A parse that runs on to its end ends no earlier than the
+ * script. The limited run must also have printed "parsing", since a stop
+ * before the parse says nothing about it, and not "finished". A parse too
+ * short to hold a limit, even at the largest size, fails the case instead of
+ * passing it, unless the section checked the span with no time window first
+ * (`windowFree`), which then decides. A limited run that a busy machine
+ * delayed gets two more attempts, each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
   // a case whose text has reached the most the target holds (mostTextUnits) says so in `largest`; a case that does
   // not grows to scale 16
-  write: (scale: number) => { script: string; control: string; args: string[]; largest?: boolean },
+  write: (scale: number) => { script: string; control: string; args: string[]; largest?: boolean; controlParses?: boolean },
   // the shortest parse a limit is set inside: a case whose text is held to a size a 32-bit target can allocate may
   // need less than the default
   minParseMs = 200,
@@ -12755,8 +13112,8 @@ function expectParseEndsNearDeadline(
       control = fastest(files.control, files.args, false);
     }
     const parseMs = full.runMs - control.runMs;
-    const limit = Math.ceil(control.runMs + parseMs / 4);
-    const boundMs = full.totalMs - parseMs / 2;
+    const limit = Math.ceil(control.runMs + (files.controlParses ? 0 : parseMs / 4));
+    const boundMs = full.totalMs - parseMs / 4;
     const limited = parseTimedRun([files.script, ...files.args, `--timeout=${limit}ms`]);
     const out = String(limited.json.stdout ?? "");
     const stoppedInParse = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
@@ -12919,14 +13276,14 @@ await section("Runner: JSON.parse white space between tokens ends at --timeout (
         "",
       ].join("\n"));
       // the control parses a text as long whose first code unit fails: the parse copies it whole and stops there, so
-      // the limit, set past the control's time, falls inside the white space
+      // the limit, the control's time, falls inside the white space
       writeFileSync(control, [
         `const text = ("x" + "\\r".repeat(1048575)).repeat(${pieces});`,
         'console.log("parsing");',
         'try { JSON.parse(text); } catch (e) { console.log("built " + text.length); }',
         "",
       ].join("\n"));
-      return { script, control, args: [], largest: count === most };
+      return { script, control, args: [], largest: count === most, controlParses: true };
     }, 100, "its --max-instructions check");
   } finally {
     clean(tmp);
@@ -13851,7 +14208,8 @@ await section("TestRunner: the prelude tripwire watches Temporal's and Intl's bu
     const dir = "tests/built-ins/prelude-intrinsics";
     const uses: Record<string, string[]> = {
       "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
-      "lazy-setup-intl-first.js": ["Intl"],
+      // Temporal after Intl: Intl's set-up does not run Temporal's (ADR 0326)
+      "lazy-setup-intl-first.js": ["Intl", "Temporal"],
     };
     const BUILD_BYTES = 32 * 1024;
     for (const [mode, env, args] of [
@@ -24551,6 +24909,286 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       if (runGbc.exitCode !== 0 || lines.join("\n") !== want) {
         throw new Error(`high-reg-accessors.gbc: expected ${want}, got exit ${runGbc.exitCode}: ${lines.join("\n")}\n${runGbc.stderr.toString()}`);
       }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner, TestRunner and Bundler: JSX and TSX runtime positions, stacks, profiles and bytecode (#3133)...", async () => {
+  const tmp = makeNativeTmp();   // an imported file is reported by its real path, without 8.3 short names on Windows
+  try {
+    const runRaw = (args: string[]) => {
+      const proc = spawnSync(args, { stdout: "pipe", stderr: "pipe" });
+      return {
+        exitCode: proc.exitCode,
+        stdout: normalizeLineEndings(proc.stdout.toString()),
+        stderr: normalizeLineEndings(proc.stderr.toString()),
+        combined: normalizeLineEndings(`${proc.stdout.toString()}\n${proc.stderr.toString()}`),
+      };
+    };
+    // The position whole: ":5:1" is not found in ":5:12".
+    const reports = (text: string, position: string) =>
+      text.split(position).slice(1).some((rest) => !/^\d/.test(rest));
+
+    // 1. Uncaught runtime error on same line after JSX element (.jsx and .tsx), plus --output=json.
+    const sameLineSrc = [
+      "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+      'const e = <p a="1" b="2">x</p>; const y = missingVar;',
+      "",
+    ].join("\n");
+    for (const ext of ["jsx", "tsx"]) {
+      const file = join(tmp, `same-line.${ext}`);
+      writeFileSync(file, sameLineSrc);
+      const res = runRaw([RUNNER, file]);
+      if (res.exitCode === 0) throw new Error(`same-line.${ext} should fail`);
+      if (!reports(res.combined, `--> ${file}:2:43`)) {
+        throw new Error(`same-line.${ext}: expected --> ${file}:2:43, got:\n${res.combined}`);
+      }
+      if (!res.combined.includes('2 | const e = <p a="1" b="2">x</p>; const y = missingVar;')) {
+        throw new Error(`same-line.${ext}: expected original source line in frame, got:\n${res.combined}`);
+      }
+      const jsonRes = runRaw([RUNNER, "--output=json", file]);
+      const parsed = JSON.parse(jsonRes.stdout);
+      if (parsed.error?.line !== 2 || parsed.error?.column !== 43) {
+        throw new Error(`same-line.${ext} --output=json: expected 2:43, got ${JSON.stringify(parsed.error)}`);
+      }
+    }
+
+    // 2. Uncaught runtime error after multiline JSX text (plus Windows CRLF and raw U+2028).
+    const multiLines = [
+      "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+      "const a = <a>",
+      "  hello",
+      "</a>;",
+      "const b = missingVar;",
+      "",
+    ];
+    for (const [label, sep] of [["lf", "\n"], ["crlf", "\r\n"]] as const) {
+      const file = join(tmp, `multi-${label}.jsx`);
+      writeFileSync(file, multiLines.join(sep));
+      const res = runRaw([RUNNER, file]);
+      if (res.exitCode === 0 || !reports(res.combined, `--> ${file}:5:11`)) {
+        throw new Error(`multi-${label}.jsx: expected --> ${file}:5:11, got:\n${res.combined}`);
+      }
+    }
+    const u2028File = join(tmp, "u2028.jsx");
+    writeFileSync(
+      u2028File,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'const s = "ok";\u2028const b = missingVar;',
+        "",
+      ].join("\n"),
+    );
+    const u2028Json = JSON.parse(runRaw([RUNNER, "--output=json", u2028File]).stdout);
+    if (u2028Json.error?.line !== 6 || u2028Json.error?.column !== 11) {
+      throw new Error(`u2028.jsx: expected 6:11, got ${JSON.stringify(u2028Json.error)}`);
+    }
+
+    // 3. Unhandled rejection after multiline JSX text.
+    const rejFile = join(tmp, "rejection.jsx");
+    writeFileSync(
+      rejFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'Promise.reject(new Error("boom-rej"));',
+        "",
+      ].join("\n"),
+    );
+    const rejRes = runRaw([RUNNER, rejFile]);
+    if (rejRes.exitCode === 0 || !reports(rejRes.combined, `--> ${rejFile}:5:16`)) {
+      throw new Error(`rejection.jsx: expected --> ${rejFile}:5:16, got:\n${rejRes.combined}`);
+    }
+
+    // 4. GocciaTestRunner failure position after multiline JSX text.
+    const trFile = join(tmp, "tr-fail.jsx");
+    writeFileSync(
+      trFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'test("fails at original line", () => {',
+        "  expect(missingVar).toBe(1);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const trRes = runRaw([TESTRUNNER, "--no-progress", trFile]);
+    if (trRes.exitCode === 0 || !reports(trRes.combined, `${trFile}:6:10`)) {
+      throw new Error(`tr-fail.jsx: expected failure at ${trFile}:6:10, got:\n${trRes.combined}`);
+    }
+
+    // 5. Warning position (--warning-unsupported-features) and subsequent runtime error after multiline JSX.
+    const warnFile = join(tmp, "warn-after-jsx.jsx");
+    writeFileSync(
+      warnFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        "function skipped() { return 1; }",
+        "skipped();",
+        "",
+      ].join("\n"),
+    );
+    const warnRes = runRaw([RUNNER, "--warning-unsupported-features", warnFile]);
+    if (
+      warnRes.exitCode === 0 ||
+      !reports(warnRes.combined, `--> ${warnFile}:5:1`) ||
+      !reports(warnRes.combined, `--> ${warnFile}:6:1`)
+    ) {
+      throw new Error(`warn-after-jsx.jsx: expected warning at 5:1 and error at 6:1, got:\n${warnRes.combined}`);
+    }
+
+    // 6. Profiler function positions (--profile=functions and --profile=compile) after multiline JSX.
+    const profFile = join(tmp, "prof.jsx");
+    writeFileSync(
+      profFile,
+      [
+        "const createElement = (tag, props, ...children) => ({ tag, props, children });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        "const work = (n) => { let s = 0; for (const x of [1, 2, 3]) s += x + n; return s; };",
+        "work(10);",
+        "",
+      ].join("\n"),
+    );
+    const profFnRes = runRaw([RUNNER, "--profile=functions", profFile]);
+    if (profFnRes.exitCode !== 0 || !`${profFnRes.combined}\n`.includes(`${profFile}:5\n`)) {
+      throw new Error(`prof.jsx --profile=functions: expected ${profFile}:5, got:\n${profFnRes.combined}`);
+    }
+    const profCompileRes = runRaw([RUNNER, "--profile=compile", profFile]);
+    if (
+      profCompileRes.exitCode !== 0 ||
+      !reports(profCompileRes.combined, `${profFile}:5:14`) ||
+      reports(profCompileRes.combined, `${profFile}:3:14`)
+    ) {
+      throw new Error(
+        `prof.jsx --profile=compile: expected merged work record at ${profFile}:5:14 and none at :3:14, got:\n${profCompileRes.combined}`,
+      );
+    }
+
+    // 7. Imported JSX/TSX modules, bundled .gbc files, and valid --source-map output.
+    const leafFile = join(tmp, "leaf.tsx");
+    const midFile = join(tmp, "mid.jsx");
+    const entryFile = join(tmp, "entry.js");
+    writeFileSync(
+      leafFile,
+      [
+        "const createElement = (t: unknown, p: unknown, ...c: unknown[]) => ({ t, p, c });",
+        "const pad = <a>",
+        "  line1",
+        "  line2",
+        "</a>;",
+        'export const blow = (): number => { throw new Error("from-leaf"); };',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      midFile,
+      [
+        'import { blow } from "./leaf.tsx";',
+        "const createElement = (t, p, ...c) => ({ t, p, c });",
+        'export const callLeaf = () => <p a="1" b="2">text {blow()}</p>;',
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(entryFile, 'import { callLeaf } from "./mid.jsx";\ncallLeaf();\n');
+
+    const directImportRes = runRaw([RUNNER, entryFile]);
+    if (directImportRes.exitCode === 0 || !reports(directImportRes.combined, `--> ${leafFile}:6:43`)) {
+      throw new Error(`entry.js import: expected --> ${leafFile}:6:43, got:\n${directImportRes.combined}`);
+    }
+    const entryGbc = join(tmp, "entry.gbc");
+    const leafGbc = join(tmp, "leaf.gbc");
+    const midGbc = join(tmp, "mid.gbc");
+    for (const [src, out] of [
+      [leafFile, leafGbc],
+      [midFile, midGbc],
+      [entryFile, entryGbc],
+    ] as const) {
+      const res = runRaw([BUNDLER, src, `--output=${out}`]);
+      if (res.exitCode !== 0) {
+        throw new Error(`GocciaBundler ${src} failed: ${res.combined}`);
+      }
+    }
+    const runEntryGbc = runRaw([RUNNER, entryGbc]);
+    if (runEntryGbc.exitCode === 0 || !reports(runEntryGbc.combined, `--> ${leafFile}:6:43`)) {
+      throw new Error(`entry.gbc: expected --> ${leafFile}:6:43, got:\n${runEntryGbc.combined}`);
+    }
+    // Remove sources and run the precompiled .gbc module graph with --prefer-bytecode.
+    unlinkSync(leafFile);
+    unlinkSync(midFile);
+    unlinkSync(entryFile);
+    const runAotGbc = runRaw([RUNNER, "--prefer-bytecode", entryGbc]);
+    if (runAotGbc.exitCode === 0 || !reports(runAotGbc.combined, `--> ${leafFile}:6:43`)) {
+      throw new Error(`entry.gbc --prefer-bytecode: expected --> ${leafFile}:6:43, got:\n${runAotGbc.combined}`);
+    }
+
+    const multiJsx = join(tmp, "multi-lf.jsx");
+    const multiGbc = join(tmp, "multi-lf.gbc");
+    const multiMap = join(tmp, "multi-lf.map");
+    const bundleMulti = runRaw([BUNDLER, multiJsx, "--source-map", `--output=${multiGbc}`]);
+    if (bundleMulti.exitCode !== 0) {
+      throw new Error(`GocciaBundler multi-lf.jsx failed: ${bundleMulti.combined}`);
+    }
+    if (!existsSync(multiMap)) throw new Error(`Expected bundler source map at ${multiMap}`);
+    assertValidSourceMap(multiMap);
+    const runMultiGbc = runRaw([RUNNER, multiGbc]);
+    if (runMultiGbc.exitCode === 0 || !reports(runMultiGbc.combined, `--> ${multiJsx}:5:11`)) {
+      throw new Error(`multi-lf.gbc: expected --> ${multiJsx}:5:11, got:\n${runMultiGbc.combined}`);
+    }
+
+    // Runner --source-map stays valid with attribute expressions, spreads, shorthands, and components.
+    const richMapJsx = join(tmp, "rich-map.jsx");
+    const richMapOut = join(tmp, "rich-map.jsx.map");
+    writeFileSync(
+      richMapJsx,
+      [
+        "const createElement = (t, p, ...c) => ({ t, p, c });",
+        "const Comp = (p) => p;",
+        "const s = 1; const extra = { k: 2 };",
+        'const a = <Comp x="1" y={s + 1} {s} {...extra}>hi</Comp>; const b = 2;',
+        "",
+      ].join("\n"),
+    );
+    const richMapRes = runRaw([RUNNER, "--source-map", richMapJsx]);
+    if (richMapRes.exitCode !== 0 || !existsSync(richMapOut)) {
+      throw new Error(`rich-map.jsx --source-map failed: ${richMapRes.combined}`);
+    }
+    assertValidSourceMap(richMapOut);
+
+    // 8. new Function inside a JSX file maps caller frame back to original JSX position.
+    const newFnFile = join(tmp, "new-fn.jsx");
+    writeFileSync(
+      newFnFile,
+      [
+        "const createElement = (t, p, ...c) => ({ t, p, c });",
+        "const a = <a>",
+        "  hello",
+        "</a>;",
+        'const fn = new Function("throw new Error(\\"in-fn\\");");',
+        "try { fn(); } catch (e) { console.log(e.stack); }",
+        "",
+      ].join("\n"),
+    );
+    const newFnRes = runRaw([RUNNER, "--unsafe-function-constructor", newFnFile]);
+    if (
+      newFnRes.exitCode !== 0 ||
+      !newFnRes.stdout.includes(`at <module> (${newFnFile}:6:7)`)
+    ) {
+      throw new Error(`new-fn.jsx: expected caller frame at ${newFnFile}:6:7, got:\n${newFnRes.combined}`);
     }
   } finally {
     clean(tmp);

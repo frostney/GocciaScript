@@ -573,6 +573,8 @@ export function verifyArrowProbeBound(): void {
       ["ts", "(a: number = ", "1", "): number => 1"],
       ["ts", "<T>(a: T = ", "1", ") => 1"],
       ["ts", "c ? (a): T => (", "1", ") : 1"],
+      ["ts", "(a = new Map<string, number>(", "undefined", ")) => a"],
+      ["ts", "(a = c ? (b): T => ", "1", " : 1) => a"],
     ];
     for (const [extension, open, inner, close] of shapes) {
       const [short, long] = [150, 300].map((depth) =>

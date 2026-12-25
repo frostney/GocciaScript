@@ -102,7 +102,7 @@ type
       Backward, Scan: Boolean): Boolean;
     function Candidate(P: Integer): Integer;
     function AnalyzeAnchor: Integer;
-    procedure AnalyzeFirst;
+    procedure AnalyzeFirst(TableBytes: Int64);
     procedure AnalyzePossessive(TableBytes: Int64);
     procedure Peephole(WorkspaceBytes: Int64; var SynthesizedRangeBytes: Int64);
     function Execute(Chars: PWideChar; Len, Start: Integer; RequireStart: Boolean): Boolean;
@@ -526,7 +526,7 @@ begin
     Int64(Length(FLits)) * SizeOf(UnicodeString) + Int64(Length(FLitFrom)) * SizeOf(Integer);
   Inc(Bytes, SynthesizedRangeBytes);
   for I := 0 to High(FLits) do Inc(Bytes, Int64(Length(FLits[I])) * SizeOf(WideChar));
-  AnalyzeFirst;
+  AnalyzeFirst(Bytes);
   AnalyzePossessive(Bytes);   { its search's tables beside the matcher's }
   if not FCharge.TryGrow(Bytes) then RaiseRegExpMemoryLimit;
   if GetEnvironmentVariable('GOCCIA_REDBG') <> '' then
@@ -1412,62 +1412,92 @@ begin
   FLitOn := True;
 end;
 
+type
+  { the instructions a walk over a program's paths has still to follow: one is added for each split or jump over an
+    undefined capture it passes, so a walk by recursion would need native stack for every item of a pattern such as
+    a?a?a? }
+  TPathsToFollow = record
+    Items: array of Integer;
+    Count: Integer;
+    TableBytes: Int64;   { what is held beside the list, for the memory limit }
+    procedure Add(PC: Integer);
+    function Take(out PC: Integer): Boolean;
+  end;
+
+procedure TPathsToFollow.Add(PC: Integer);
+begin
+  if Count = Length(Items) then
+  begin
+    { the old block may stay while the RTL copies it into the new one }
+    CheckRegExpWorkspace(TableBytes + (Int64(Count) * 3 + 16) * SizeOf(Integer));
+    SetLength(Items, Count * 2 + 16);
+  end;
+  Items[Count] := PC;
+  Inc(Count);
+end;
+
+function TPathsToFollow.Take(out PC: Integer): Boolean;
+begin
+  if Count = 0 then Exit(False);
+  Dec(Count);
+  PC := Items[Count];
+  Result := True;
+end;
+
 function TRegexMatcher.AnalyzeAnchor: Integer;
-var Seen: array of Boolean;
-  function Combine(A, B: Integer): Integer;
-  begin
-    if (A = 0) or (B = 0) then Result := 0
-    else if (A = 2) or (B = 2) then Result := 2
-    else Result := 1;
-  end;
-  function Walk(PC: Integer): Integer;
-  var Op: TRegExpOpCode; Bx: Integer;
-  begin
-    while True do
-    begin
-      if (PC < 0) or (PC >= FCodeLen) then Exit(0);
-      if Seen[PC] then Exit(1);   { already explored: its result is part of the combination }
-      Seen[PC] := True;
-      Op := TRegExpOpCode(FCode[PC] and $FF);
-      Bx := Integer(FCode[PC] shr 8);
-      case Op of
-        RX_SAVE, RX_CLEAR_CAPTURES, RX_REPEAT_ENTER, RX_REPEAT_CHECK: Inc(PC);
-        RX_JUMP: PC := Bx;
-        RX_SPLIT, RX_SPLIT_LAZY: Exit(Combine(Walk(PC + 1), Walk(Bx)));
-        RX_ASSERT_START: if Bx = 0 then Exit(1) else Exit(2);
-      else Exit(0);
-      end;
-    end;
-  end;
+var Seen: array of Boolean; Paths: TPathsToFollow; PC, Bx: Integer;
 begin
   if FEmpty or (FCodeLen = 0) then Exit(0);
   SetLength(Seen, FCodeLen);
-  Result := Walk(0);
+  Paths := Default(TPathsToFollow);
+  Paths.TableBytes := Int64(FCodeLen) * (SizeOf(UInt32) + SizeOf(Boolean));
+  Paths.Add(0);
+  Result := 1;
+  while Paths.Take(PC) do
+    while True do
+    begin
+      if (PC < 0) or (PC >= FCodeLen) then Exit(0);
+      if Seen[PC] then Break;   { already explored: its result is part of the answer }
+      Seen[PC] := True;
+      Bx := Integer(FCode[PC] shr 8);
+      case TRegExpOpCode(FCode[PC] and $FF) of
+        RX_SAVE, RX_CLEAR_CAPTURES, RX_REPEAT_ENTER, RX_REPEAT_CHECK: Inc(PC);
+        RX_JUMP: PC := Bx;
+        RX_SPLIT, RX_SPLIT_LAZY: begin Paths.Add(Bx); Inc(PC); end;
+        RX_ASSERT_START: begin if Bx <> 0 then Result := 2; Break; end;
+      else Exit(0);
+      end;
+    end;
 end;
 
 { the set of code units a match can start with, from every path's first consuming instruction; off when a
   path can match without consuming (or starts with something this does not follow) }
-procedure TRegexMatcher.AnalyzeFirst;
-var Seen: array of Boolean; I: Integer;
-  function Walk(PC: Integer): Boolean;
-  var Op: TRegExpOpCode; Bx, K: Integer;
+procedure TRegexMatcher.AnalyzeFirst(TableBytes: Int64);
+var Seen: array of Boolean; Paths: TPathsToFollow; I: Integer;
+  { the path from PC to its first consuming instruction, whose code units join the set; False when it can match
+    without consuming, or meets something this does not follow }
+  function Follow(PC: Integer): Boolean;
+  var Bx, K: Integer;
   begin
     while True do
     begin
       if (PC < 0) or (PC >= FCodeLen) then Exit(False);
       if Seen[PC] then Exit(True);
       Seen[PC] := True;
-      Op := TRegExpOpCode(FCode[PC] and $FF);
       Bx := Integer(FCode[PC] shr 8);
-      case Op of
+      case TRegExpOpCode(FCode[PC] and $FF) of
         { zero-width: the first consumed code unit comes later }
         RX_SAVE, RX_CLEAR_CAPTURES, RX_REPEAT_ENTER, RX_REPEAT_CHECK, RX_ASSERT_START, RX_ASSERT_END, RX_ASSERT_WORD:
           Inc(PC);
         RX_LOOKAHEAD, RX_LOOKBEHIND: PC := Bx and LOOK_TARGET_MASK;
         RX_JUMP: PC := Bx;
-        RX_SPLIT, RX_SPLIT_LAZY: Exit(Walk(PC + 1) and Walk(Bx));
+        RX_SPLIT, RX_SPLIT_LAZY: begin Paths.Add(Bx); Inc(PC); end;
         RX_CAPTURE_UNDEFINED_JUMP:
-          if PC + 1 < FCodeLen then Exit(Walk(PC + 2) and Walk(Integer(FCode[PC + 1] shr 8))) else Exit(False);
+          begin
+            if PC + 1 >= FCodeLen then Exit(False);
+            Paths.Add(Integer(FCode[PC + 1] shr 8));
+            Inc(PC, 2);
+          end;
         RX_CHAR:
           begin
             if Cardinal(Bx) <= $FF then FFirst[Bx shr 5] := FFirst[Bx shr 5] or (UInt32(1) shl (Bx and 31))
@@ -1497,7 +1527,11 @@ begin
   FillChar(FFirst, SizeOf(FFirst), 0);
   if FEmpty or (FCodeLen = 0) then Exit;
   SetLength(Seen, FCodeLen);
-  FFirstOn := Walk(0);
+  Paths := Default(TPathsToFollow);
+  Paths.TableBytes := TableBytes + FCodeLen;
+  Paths.Add(0);
+  FFirstOn := True;
+  while FFirstOn and Paths.Take(I) do FFirstOn := Follow(I);
   if not FFirstOn and FProg.StartCheck.Enabled then
   begin
     { Goccia's compiler found a first-character set where this walk did not }
@@ -2309,7 +2343,7 @@ LAttempt:
           end;
           for J := 0 to SlotCount - 1 do NC^.Slots[J] := Slots[J];
           Dec(NextPoll, SlotCount shr 2);
-          if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted then begin FErr := 3; Exit(False); end;
+          if (Depth >= NESTING_UNCHECKED_DEPTH) and NativeStackNearlyExhausted(Depth + 1) then begin FErr := 3; Exit(False); end;
           { the lookaround goes on with this run's countdown, and this run with what the lookaround left of it, so a
             lookaround inside a lookaround counts its steps too }
           FPollLeft := NextPoll - StepCount;
