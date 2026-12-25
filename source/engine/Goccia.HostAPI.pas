@@ -4491,7 +4491,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
-  Status: UnicodeString; Mark, ImportsMade: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+  Status: UnicodeString; Mark: Integer; ImportsMade, TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
   { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
     timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
