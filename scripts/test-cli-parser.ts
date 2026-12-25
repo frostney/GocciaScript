@@ -2489,11 +2489,25 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "interface I { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
     { decl: "interface I { m(a = 1 <|2|>): void }", message: 'Unexpected "2" in expression' },
     { decl: "interface I extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
-    { decl: "class K<X = A << B> <|{|> }", message: 'Expected "(" to open a function type\'s parameters, found "{"' },
+    { decl: "class K<X = A <|<<|> B> { }", message: '"<<" is not valid type syntax' },
+    { decl: "class K { m<X = A <|<<|> B>() { } }", message: '"<<" is not valid type syntax' },
+    { decl: "function h<X extends A <|<<|> B>() { }", message: '"<<" is not valid type syntax', flags: ["--compat-function"] },
+    { decl: "type T = Array<Array<number<|>>=|>", message: 'Unexpected ">>=" after a type' },
+    { decl: "type T = Array<Array<Array<number<|>>>=|>", message: 'Unexpected ">>>=" after a type' },
+    // An empty type parameter list on a class, a function, a method or a
+    // signature, and an empty type argument list, which TypeScript's checker
+    // reports (TS1098, TS1099); an interface's and an alias's are taken.
+    { decl: "class C<<|>|> { }", message: "A type parameter list cannot be empty" },
+    { decl: "function h<<|>|>() { }", message: "A type parameter list cannot be empty", flags: ["--compat-function"] },
+    { decl: "class K { m<<|>|>() { } }", message: "A type parameter list cannot be empty" },
+    { decl: "interface I { m<<|>|>(): void }", message: "A type parameter list cannot be empty" },
+    { decl: "declare function g<<|>|>(): void", message: "A type parameter list cannot be empty" },
+    { decl: "class C extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
     // A declare declaration: variables, a function, a class, an enum.
     { decl: "declare const c: number <|f|>()", message: 'Unexpected "f" after the type "number"' },
     { decl: "declare const c = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
     { decl: "declare const c = 1 <|f|>()", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare let c = <|;|>", message: 'Expected a value after "=", found ";"' },
     { decl: "declare const c = <|x|> as number", message: 'Unexpected "x" in an ambient initializer' },
     { decl: "declare let c: number, d = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
     { decl: "declare let c: Foo< n <|=|> 5 >", message: 'Unexpected "=" after the type "n"' },
@@ -2542,7 +2556,8 @@ console.log("Code inside or after a skipped declaration...");
     const end = decl.indexOf("|>", at + 2) + 2;
     const head = decl.slice(0, at);
     const open = (head.match(/[([{<]/g) ?? []).length > (head.match(/[)\]}>]/g) ?? []).length;
-    return head.replace(/([([{<]) /g, "$1\n  ") + decl.slice(at, end) + (open ? "\n" : "") + decl.slice(end);
+    // A break after every opening bracket but the first '<' of a '<<'.
+    return head.replace(/([([{<])(?![<=]) ?/g, "$1\n  ") + decl.slice(at, end) + (open ? "\n" : "") + decl.slice(end);
   };
   const prelude = "let n = 0; let x: any = 0; class Foo {} class Bar {}\n";
   const tmp = mkdtemp("goccia-skipped-declarations-");
@@ -2648,11 +2663,14 @@ console.log("Code inside or after a skipped declaration...");
       { desc: "a block after an ambient function's ';'", source: "declare function h(): void;\n{ K.a++ }" },
       { desc: "a block after an ambient function's ';', under ASI", source: "declare function h(): void;\n{ K.a++ }", flags: ["--compat-asi"] },
       { desc: "a method's type parameters on the line after its name", source: "class M { m\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "a generic function type's head on the line after a '<<'", source: "type F = Array<<\n  T>(x: T) => T>\ndeclare let g: Array<<\n  T>(x: T) => T>", flags: ["--compat-asi"] },
       { desc: "a method's type parameters on the line after its '?'", source: "class M { m?\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
       { desc: "an interface's and a type alias's empty type parameter list", source: "interface I<> { } type T<> = 1;" },
       { desc: "an empty static block in an ambient class", source: "declare class D { static {} }" },
       { desc: "a negative number as an ambient computed name", source: "declare class D { [-1]: number }" },
       { desc: "a string in brackets naming an ambient enum member", source: 'declare enum E { ["x"] = 1 }' },
+      { desc: "a member with no value after a string in an ambient enum", source: 'declare enum E { A = "x", B, C = `t`, D }' },
+      { desc: "private names after modifiers in an ambient class", source: "declare class D { #p; static #q; readonly #r: number; static #m(): void; static accessor #a: number }" },
       { desc: "constant defaults in an ambient binding pattern", source: "declare const { a = 1, b: [c = -2] = K.a }: any;" },
     ];
     for (const { desc, source, flags = [] } of kept) {
@@ -8153,8 +8171,9 @@ console.log("A generic function type as the first type argument...");
   // It reports `Expected expression` at its '<' (the rows below). A type that
   // is erased whole, a type alias's, a `declare` declaration's and the type
   // parameters of a class and an interface, is read by the type grammar
-  // (ADR 0356), so `type F = Array<<T>>;` and `declare let d: A << B;` are
-  // SyntaxErrors too (the rows in the section on skipped declarations).
+  // (ADR 0356), so `type F = Array<<T>>;` and `class K<X = A << B> {}` are
+  // SyntaxErrors too (the rows in the section on skipped declarations and
+  // tests/built-ins/Goccia/ast/parse-types.js).
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   // '<<' nested through the defaults of type parameters, none of them with a

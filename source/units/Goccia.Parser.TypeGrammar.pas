@@ -884,8 +884,8 @@ end;
 // canFollowModifier, for the current token.
 function TTypeGrammarReader.CanFollowModifier: Boolean;
 begin
-  Result := (TypeAt in [gttLeftBracket, gttLeftBrace, gttStar, gttSpread]) or
-    IsLiteralPropertyName(TypeAt);
+  Result := (TypeAt in [gttLeftBracket, gttLeftBrace, gttStar, gttSpread,
+    gttHash]) or IsLiteralPropertyName(TypeAt);
 end;
 
 // nextTokenCanFollowModifier, from a modifier at the current token. With
@@ -2107,10 +2107,11 @@ end;
 
 // parseClassElement in an ambient class, which runs no code: a property, a
 // method, an accessor, a constructor or an index signature, each with its
-// modifiers and none with a body. A decorator, a static block and a body are
-// code that would be erased with the class, and are refused where they stand.
-// TypeScript's parser takes each of them and its checker reports them
-// (TS1206, TS1183), unless a `// @ts-nocheck` comment silences it.
+// modifiers and none with a body, and an empty static block. A body
+// (TS1183) and a statement in a static block (TS1036) are code that would be
+// erased with the class, which TypeScript's checker reports, and are refused
+// where they stand. So is a decorator, which its checker takes on a property
+// and reports only on a method (TS1249): it is code that would never run.
 procedure TTypeGrammarReader.ReadClassMember;
 var
   Start: TTypeGrammarMark;
@@ -2228,8 +2229,8 @@ end;
 procedure TTypeGrammarReader.RefuseAmbientInitializer;
 begin
   if AtEnd then
-    Fail('Expected a value after "=", found the end of the input',
-      SSuggestAmbientInitializer);
+    Fail(Format('Expected a value after "=", found %s',
+      [Describe(CurrentIndex)]), SSuggestAmbientInitializer);
   Fail(Format('Unexpected %s in an ambient initializer',
     [DescribeUnexpected(CurrentIndex)]), SSuggestAmbientInitializer);
 end;

@@ -51,11 +51,12 @@ whose next line its own semicolon insertion starts as a statement, which then ru
   `import type, { y } from "./x.js"` stay value imports of a default binding named `type`.
 - **An ambient declaration holds only what runs no code,** what TypeScript's checker takes there: an initializer is a
   literal or an enum member (TS1039, TS1254); a function, a method and an accessor have no body (TS1183); an ambient
-  class's static block is empty (TS1036); an ambient enum member's value is a constant, read from the enum's parsed
-  body (TS1066), and its name may be a string in brackets, `["x"] = 1`. Anything else is refused where it starts.
-  Two forms TypeScript takes are refused as well, as each is code that would never run: a decorator in an ambient
-  class, `@dec p: number`, and a default in an ambient variable's binding pattern that is not a value an initializer
-  may be, `declare const { a = f() }: T` (`{ a = 1 }` is taken).
+  class's static block is empty (TS1036); an ambient enum member's value is a constant, read from the enum's parsed body
+  (TS1066), and its name may be a string in brackets, `["x"] = 1`; in an enum that is not `const`, a member with no
+  value after one whose value is no number is taken, as TypeScript takes it as a computed member. Anything else is
+  refused where it starts. Two forms TypeScript takes are refused as well, as each is code that would never run: a
+  decorator in an ambient class, `@dec p: number`, and a default in an ambient variable's binding pattern that is not a
+  value an initializer may be, `declare const { a = f() }: T` (`{ a = 1 }` is taken).
 - **Expressions in a type follow ADR 0344, and an ambient declaration is stricter.** In a type alias's type, an
   interface, a type parameter list and a type argument list, a parameter's default and a computed property name stay
   expressions, as in an annotation: the token-level check reads them first (`ValidateTypeSyntaxTokens`, reading only

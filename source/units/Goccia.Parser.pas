@@ -1077,7 +1077,8 @@ type
     function ParseDecorators: TGocciaDecoratorList;
     function ParseDecoratorExpression: TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
-    function ParseEnumBody(const AAmbient: Boolean = False): TArray<TGocciaEnumMember>;
+    function ParseEnumBody(const AAmbient: Boolean = False;
+      const AConst: Boolean = False): TArray<TGocciaEnumMember>;
     function ImportDeclaration: TGocciaStatement;
     function ImportClause(const ATypeOnly: Boolean): TGocciaStatement;
     function ParseImportAttributesIfPresent(const ATypeOnly: Boolean): string;
@@ -11348,8 +11349,8 @@ end;
 
 // An enum's body, from its '{' to its '}': its members, each with its
 // initializer, an expression.
-function TGocciaParser.ParseEnumBody(
-  const AAmbient: Boolean): TArray<TGocciaEnumMember>;
+function TGocciaParser.ParseEnumBody(const AAmbient,
+  AConst: Boolean): TArray<TGocciaEnumMember>;
 var
   MemberName: string;
   Computed: Boolean;
@@ -11410,13 +11411,15 @@ begin
       // is a SyntaxError here, at the member, as TypeScript's "Enum member
       // must have initializer" is; any other previous value is checked when
       // the declaration runs (TCompiler.CompileEnum). A repeated name is the
-      // duplicate-member error below instead.
+      // duplicate-member error below instead. In an ambient enum that is not
+      // `const` such a member is a computed one, which TypeScript takes and
+      // which is erased with the enum.
       if Match(gttAssign) then
         Initializer := Assignment
       else
       begin
         Initializer := nil;
-        if (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
+        if (not AAmbient or AConst) and (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
            EnumInitializerIsNonNumberLiteral(Members[MemberCount - 1].Initializer) then
           raise TGocciaSyntaxError.Create(
             Format(SErrorEnumMemberAutoNotNumber,
@@ -17966,26 +17969,73 @@ var
   Error: TGocciaTypeGrammarError;
   Index: Integer;
   Token: TGocciaToken;
+
+  // Whether a '(' stands at AIndex and a '=>' follows its ')'. The tokens up
+  // to there may not be scanned yet; they are scanned as after an operand,
+  // which only this error path reads them as.
+  function HeadContinuesPastList(const AIndex: Integer): Boolean;
+  var
+    I, Depth: Integer;
+  begin
+    Result := False;
+    if FGenericFunctionTypeHeadLimitFor >= AStartIndex then
+      if FGenericFunctionTypeHeadLimitFor < AEndIndex then
+        Exit(True);
+    EnsureToken(AIndex, glgInputElementDiv);
+    if (AIndex >= FTokens.Count) or
+       (FTokens[AIndex].TokenType <> gttLeftParen) then
+      Exit;
+    Depth := 0;
+    I := AIndex;
+    while True do
+    begin
+      EnsureToken(I, glgInputElementDiv);
+      if I >= FTokens.Count then
+        Exit;
+      case FTokens[I].TokenType of
+        gttEOF:
+          Exit;
+        gttLeftParen, gttLeftBracket, gttLeftBrace:
+          Inc(Depth);
+        gttRightParen, gttRightBracket, gttRightBrace:
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+              Break;
+          end;
+      else
+        ;
+      end;
+      Inc(I);
+    end;
+    EnsureToken(I + 1, glgInputElementDiv);
+    Result := (I + 1 < FTokens.Count) and
+      (FTokens[I + 1].TokenType = gttArrow);
+  end;
+
 begin
   if ReadTypeGrammar(FTokens, AContext, AStartIndex, AEndIndex,
        FTypeDefaults, ADefaultCount, FTypeGrammarScratch, Error) then
     Exit;
   // A type parameter or type argument list's run ends at the '>' its
-  // collector closed it with. A fault past that '>', with a '(' after it, is
-  // a list the collector ended before the grammar would, where a '<<' head
-  // nests past its limit and stays a shift, `<<T>(x: T) => T`: what stands
-  // there is the caller's to report, as it reports what follows a list. Any
-  // other fault past it is the list's, `class K<X = A << B> {}`.
-  // The token there may not be scanned yet; a '(' scans alike under either
-  // goal.
+  // collector closed it with, and only a '<<' the grammar reads as opening a
+  // generic function type's head, `A << B>`, takes it past that '>'. Where
+  // the collector's look for that head stopped short of it, at its limit on
+  // nesting or at a token the lexer refuses, the head does go on past the
+  // list: a '(' after the '>' whose ')' a '=>' follows, `<<T>(x: T) => T`.
+  // What stands there is then the caller's to report, as it reports what
+  // follows a list, and scanning to the ')' reports a token the lexer
+  // refuses. Anywhere else the '<<' is what goes wrong, and is reported as in
+  // an annotation: `class K<X = A << B> {}`, `m<X = A << B>() {}`.
   if (Error.TokenIndex >= AEndIndex) and
      (AContext in [tgcTypeParameters, tgcDeclarationTypeParameters,
        tgcTypeArguments]) then
   begin
-    EnsureToken(AEndIndex, glgInputElementDiv);
-    if (AEndIndex < FTokens.Count) and
-       (FTokens[AEndIndex].TokenType = gttLeftParen) then
+    if HeadContinuesPastList(AEndIndex) then
       Exit;
+    for Index := AStartIndex to AEndIndex - 1 do
+      if FTokens[Index].TokenType = gttLeftShift then
+        RaiseLeftShiftNotTypeSyntax(FTokens[Index], Index);
   end;
   Index := Error.TokenIndex;
   if Index >= FTokens.Count then
@@ -20225,7 +20275,11 @@ var
        (FCurrent < 1) then
       Exit(False);
     PreviousToken := FTokens[FCurrent - 1];
-    if (PreviousToken.TokenType in [gttLess, gttComma, gttAssign]) or
+    // A '<<' leaves the line waiting as a '<' does: in a type it opens a
+    // type argument list and a generic function type's head, `Array<<` and
+    // then `T>(x: T) => T>`, and in an expression it is an operator.
+    if (PreviousToken.TokenType in [gttLess, gttLeftShift, gttComma,
+         gttAssign]) or
        (Peek.TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift]) then
       Exit(False);
@@ -21223,6 +21277,7 @@ end;
 procedure TGocciaParser.SkipAmbientDeclaration;
 var
   NameIndex, SignatureIndex, I: Integer;
+  IsConstEnum: Boolean;
   Members: TArray<TGocciaEnumMember>;
   Fault: TGocciaExpression;
   Keyword, QualifiedNameSuggestion, BodySuggestion: string;
@@ -21457,6 +21512,8 @@ begin
   end;
 
   // An enum: its name, then its body.
+  IsConstEnum := (FCurrent > 0) and
+    (FTokens[FCurrent - 1].TokenType = gttConst);
   RequireAmbientDeclarationName(FCurrent + 1, 'Expected enum name',
     SSuggestEnumName);
   Advance;
@@ -21467,7 +21524,7 @@ begin
   // Its body is read as an enum's that runs (ADR 0356). A member's value is
   // erased with the declaration, so it can only be a constant: anything else
   // is a SyntaxError where it starts.
-  Members := ParseEnumBody(True);
+  Members := ParseEnumBody(True, IsConstEnum);
   try
     for I := 0 to High(Members) do
       if Assigned(Members[I].Initializer) then
