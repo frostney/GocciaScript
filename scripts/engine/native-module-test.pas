@@ -363,6 +363,7 @@ begin
   Lines := TStringList.Create;
   Factory := TFactory.Create;
   Engine := TGocciaEngine.Create;
+  Engine.ProjectRoot := Directory;
   try
     Lines.Text := 'export const answer = 42;';
     Lines.SaveToFile(SourcePath);

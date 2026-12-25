@@ -194,10 +194,11 @@ A path that merely contains a `node_modules` segment is no grant: a relative or
 absolute import of `./node_modules/x/file` is judged like any other path, by
 where it canonically lives. Nor is the provider package cache: a path inside
 any `.goccia` directory of the project is outside the exemption, and its
-files load without a read grant only as a resolved provider package. The
-project is the directory of the
-nearest `goccia.json`, `goccia.json5`, or `goccia.toml` above the entry file,
-or the entry file's own directory when there is none (the `ProjectRoot` property of `TGocciaEngine`).
+files load without a read grant only as a resolved provider package. For the
+command-line programs the project is the directory of the nearest `goccia.json`,
+`goccia.json5` or `goccia.toml` above the entry file, or the entry file's own.
+A Pascal host names it in `TGocciaEngine.ProjectRoot`; until it does, no file is
+exempt ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)).
 
 Everything else needs a `read` grant covering the canonical path:
 
@@ -329,6 +330,7 @@ uses
   Goccia.Embed;
 
 Engine := TGocciaEngine.Create;
+Engine.ProjectRoot := '/srv/app';   { its literal imports read this folder }
 Engine.Capabilities := TGocciaCapabilities.None
   .Allow(gcRead, '/srv/app/data')
   .Deny(gcRead, '/srv/app/data/secrets')
@@ -345,8 +347,9 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.Grants`, `.Allows`, `.AllowsPath`, `.AllowsUnscoped`, `.AllowsNetHost`, `.AllowsNetAddress`, `.NodeModulesCeiling`, `.DeniesAll`, `.DeniesPath`, `.DeniesNodeModules`, `.AllowsProviderPackage`, `.ProviderPackageDenyScope` | Queries |
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
-| `TGocciaEngine.Capabilities` | The engine's set; set it before the host is prepared (later, it reaches module reads only). With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
-| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set |
+| `TGocciaEngine.Capabilities` | The engine's set, `TGocciaCapabilities.None` until the host sets it; set it before the host is prepared (later, it reaches module reads only). Module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally), and the `FFI` global is installed when it grants `ffi` |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set. Empty until then: no file is exempt |
+| `DiscoverProjectRoot(FileName)` | The project directory the command-line programs use for an entry |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
 | `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 

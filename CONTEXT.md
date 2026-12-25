@@ -71,7 +71,7 @@ Deriving a nested context's capability set from its parent's by appending a laye
 _Avoid_: Widening, override, child permissions.
 
 **Module-graph exemption**:
-The one kind of host read that needs no `read` grant: a static import with a literal specifier (including `json`, `text`, and `bytes` imports and a literal `import()`) of a file inside the project, the directory of the nearest goccia config above the entry. A deny removes it.
+The one kind of host read that needs no `read` grant: a static import with a literal specifier (including `json`, `text`, and `bytes` imports and a literal `import()`) of a file inside the project. The command-line programs take the directory of the nearest goccia config above the entry as the project, else the entry's own; a Pascal host names it, and has none until it does. A deny removes it.
 _Avoid_: Trusted imports, implicit read.
 
 **Grant**:
