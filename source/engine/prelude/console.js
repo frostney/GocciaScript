@@ -306,17 +306,22 @@
     const name = ownName(f), kind = functionKind(f);
     return name !== '' ? '[' + kind + ' ' + name + ']' : '[' + kind + ']';
   }
-  // the text of a data property of an error found on its prototype chain, '' when it is not a string
-  const errorText = (e, k) => { const v = chainData(e, k); return typeof v === 'string' ? v : ''; };
+  // the value of an error's property from its descriptor d on the prototype chain: a data property's value, and for
+  // DOMException.prototype's name or message getter what it would answer, which web.js reads from the exception's
+  // internal slot without calling it (shared.domExceptionPart); undefined for any other accessor
+  const errorPart = (e, d) => d === undefined ? undefined : isData(d) ? d.value
+    : shared.domExceptionPart !== undefined ? shared.domExceptionPart(e, d.get) : undefined;
+  // the text of an error's property found on its prototype chain (errorPart), '' when it is not a string
+  const errorText = (e, k) => { const v = errorPart(e, chainDescriptor(e, k)); return typeof v === 'string' ? v : ''; };
   // An error in the console form, as Node prints one: its stack, or its name and message when it has none; in
   // brackets when the stack lists no frames; then its own enumerable properties, an own name, message or stack the
   // stack already shows left out, and a cause or an AggregateError's errors that is not enumerable. Each is read as a
-  // data property, so no getter runs: an accessor cause prints as one, and an accessor name, message or stack counts
-  // as none
+  // data property (errorPart), so no getter runs: an accessor cause prints as one, and an accessor name, message or
+  // stack counts as none, DOMException's own name and message aside
   function renderError(e, depth, consoleForm, kinds) {
     let stack = errorText(e, 'stack');
     if (stack === '') {
-      const nameValue = chainData(e, 'name');
+      const nameValue = errorPart(e, chainDescriptor(e, 'name'));
       const name = nameValue === undefined ? 'Error' : typeof nameValue === 'string' ? nameValue : '';
       const message = errorText(e, 'message');
       stack = name === '' ? message : message === '' ? name : name + ': ' + message;
@@ -356,14 +361,13 @@
   // enumerable, labelled as console.log labels them. A string name or message that is an own enumerable property
   // is not repeated in the braces, as Node and Vitest leave it out, since the heading shows it and the commonest
   // error class sets its name that way; it is counted (SHOWING.hidden), and displayFull lists it, for the one
-  // message where nothing else would show that the equality compared it. Each part is read as a data property, so
-  // no getter runs and none can turn a failed assertion into a raised error: a name or message that is an accessor
-  // counts as none for the heading, and an own enumerable accessor prints as one in the braces. On one line, as the
+  // message where nothing else would show that the equality compared it. Each part is read as a data property
+  // (errorPart), so no getter runs and none can turn a failed assertion into a raised error: a name or message that
+  // is an accessor counts as none for the heading, DOMException's own aside, and an own enumerable accessor prints as one in the braces. On one line, as the
   // display form prints every value (only an error's stack spreads the console form over several)
   function displayError(e, depth, kinds) {
     const nameD = chainDescriptor(e, 'name'), messageD = chainDescriptor(e, 'message');
-    const name = nameD !== undefined && isData(nameD) ? nameD.value : undefined;
-    const message = messageD !== undefined && isData(messageD) ? messageD.value : undefined;
+    const name = errorPart(e, nameD), message = errorPart(e, messageD);
     const n = typeof name === 'string' ? name : 'Error', m = typeof message === 'string' ? message : '';
     const head = m === '' ? n : n + ': ' + m;
     if (depth >= DEPTH) return { text: head, multi: false };

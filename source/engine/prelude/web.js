@@ -219,12 +219,22 @@
     return {
       __proto__: null, name: domExceptionName, message: domExceptionMessage,
       make: (message, name) => new DOMException(message, name),
+      nameGetter: getOwnPropertyDescriptor(DOMExceptionProto, 'name').get,
+      messageGetter: getOwnPropertyDescriptor(DOMExceptionProto, 'message').get,
     };
   });
   // a DOMException (already-converted strings): through the group, whether it has been built or not, so a call counts
   // the same instructions either way; the brand check reads the stamp, which only a built group's constructor makes
   const makeDOMException = (message, name) => force(domGroup).make(message, name);
   const isDOMException = (v) => v !== null && typeof v === 'object' && hasDOMBrand(v);
+  // what DOMException.prototype's name or message getter (get) answers for v, read from v's internal slot without
+  // calling the getter, so console.js can print a DOMException by its name and message and run no script code;
+  // undefined when v is not a DOMException or get is another function
+  const domExceptionPart = (v, get) => {
+    if (!isDOMException(v)) return undefined;
+    const dom = force(domGroup);
+    return get === dom.nameGetter ? dom.name(v) : get === dom.messageGetter ? dom.message(v) : undefined;
+  };
 
   // ---------------- atob / btoa ----------------
   const fromBase64 = Uint8Array.fromBase64;
@@ -705,5 +715,6 @@
   shared.webGlobal = webGlobal;
   shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;
+  shared.domExceptionPart = domExceptionPart;
   shared.encodingGroup = encodingGroup;
 })
