@@ -3228,6 +3228,8 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a static declare method", "class C { static declare m() {} }\n", [], DECLARE_KIND, 1, 18],
     ["two declare fields with no semicolon between them", "class C { declare x: number y: string }\n", [],
       'Unexpected "y" after the type "number"', 1, 29],
+    ["two untyped declare fields with no semicolon between them", "class C { declare x y = 1 }\n", [],
+      'Expected ";" after a "declare" field', 1, 21],
     // A declare field defines nothing, but its name keeps a field's early errors.
     ["a declare field named constructor", "class C { declare constructor: Function; }\n", [],
       "Classes may not have a field named 'constructor'", 1, 19],
