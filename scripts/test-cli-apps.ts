@@ -968,6 +968,19 @@ await section("Bare Loader: .mjs module inference...", async () => {
   }
 });
 
+await section("Bare Loader: a module that throws after a top-level await fails, however long it waited...", async () => {
+  for (const wait of ["await null;", "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;"]) {
+    const proc = spawnSync([BARE, "--source-type=module"], {
+      stdin: new TextEncoder().encode(`print("before");\n${wait}\nthrow new RangeError("late failure");\n`),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 1 || !output.includes("RangeError: late failure") || !output.startsWith("before\n"))
+      throw new Error(`Bare module that throws after \`${wait}\` should exit 1 with its error, exited ${proc.exitCode}:\n${output}`);
+  }
+});
+
 await section("Bare Loader: for-in scope survives Goccia.gc...", async () => {
   const source = [
     "function f() {",
