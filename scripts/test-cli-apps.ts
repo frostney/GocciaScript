@@ -8034,6 +8034,14 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     await $`${TESTRUNNER} --coverage --coverage-format=lcov --coverage-output=${importTestLcov} --no-progress ${importTest}`.quiet();
     expectRecord("Imported JSX coverage LCOV (GocciaTestRunner)",
       lcovRecord(readFileSync(importTestLcov, "utf-8"), "jsx-coverage-lib.jsx"), libRecord);
+    const importTestJson = join(tmp, "jsx-coverage-import-test.json");
+    await $`${TESTRUNNER} --coverage --coverage-format=json --coverage-output=${importTestJson} --no-progress ${importTest}`.quiet();
+    const libTestFile = coverageEntryFor(importTestJson, join(tmp, "jsx-coverage-lib.jsx"));
+    expectEqual("Imported JSX coverage JSON fnMap (GocciaTestRunner)",
+      inOrder(libTestFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]),
+      [[[1, 22, 1, 23], [1, 52, 1, 76]], [[5, 21, 5, 22], [5, 28, 8, 1]]]);
+    expectEqual("Imported JSX coverage JSON branchMap (GocciaTestRunner)",
+      inOrder(libTestFile.branchMap).map((b: any) => [b.type, loc(b.loc)]), [["if", [6, 2, 6, 27]]]);
 
     // a test file that holds JSX itself
     const jsxTest = join(tmp, "jsx-coverage-card.test.jsx");
