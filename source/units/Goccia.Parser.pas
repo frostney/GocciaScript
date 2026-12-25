@@ -21417,11 +21417,19 @@ end;
 // TypeScript reads the alias the same way (#3051, #3109).
 //
 // The list is read as a class's is (CollectGenericParameters), from the '<'
-// to the '>' that closes it, whatever lines it spans, and what it holds is
-// not checked (#2828). A list that never closes, closes more than it opened,
-// or holds a ')' or ']' that closes nothing is reported as a class's is. A
-// '>=', '>>=' or '>>>=' that closes it is split there, so its '=' is the
-// alias's: `type Box<T>= T[]`.
+// to the '>' that closes it, whatever lines it spans. A list that never
+// closes, closes more than it opened, or holds a ')' or ']' that closes
+// nothing is reported as a class's is. A '>=', '>>=' or '>>>=' that closes it
+// is split there, so its '=' is the alias's: `type Box<T>= T[]`.
+//
+// Then the list is held to type syntax (ValidateTypeSyntaxTokens), as a
+// generic arrow function's is and as the list of an alias named `as`, `from`,
+// `let` or `static` already was (IsTypeDeclaration). With no line break to end
+// it, a list that a slip leaves open would otherwise take the statements
+// after it up to the next '>' before an '=', `>=` among them, and erase them
+// with the alias: `type T<A;` and then `const limit = 3;` and
+// `let big = 5 >= limit;`. A ';' or a statement's first token in it is a
+// SyntaxError at that token instead.
 //
 // The type is skipped from the token after the '=' (SkipUntilSemicolon), and
 // only its presence is asked for: what it holds is not read (#2693).
@@ -21444,7 +21452,7 @@ end;
 procedure TGocciaParser.SkipTypeAliasDeclaration;
 var
   HasList: Boolean;
-  TypeIndex: Integer;
+  ListIndex, TypeIndex: Integer;
 
   procedure RaiseAt(const AToken: TGocciaToken; const AMessage: string);
   begin
@@ -21457,7 +21465,11 @@ begin
   Advance;
   HasList := CheckWithLexicalGoal(gttLess, glgInputElementDiv);
   if HasList then
+  begin
+    ListIndex := FCurrent;
     CollectGenericParameters(True);
+    ValidateTypeSyntaxTokens(ListIndex, FCurrent);
+  end;
   if not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
   begin
     if HasList then

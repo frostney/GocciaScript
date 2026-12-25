@@ -312,6 +312,7 @@ describe("a break anywhere in a type alias's head under ASI", () => {
   })
 })
 
+// `type` alone on its line before `T = 7` is in type-before-line-break.ts.
 describe("what stays a statement of its own under ASI", () => {
   test("a line after an alias whose list broke across lines", () => {
     let count = 0
@@ -334,16 +335,6 @@ describe("what stays a statement of its own under ASI", () => {
     expect(ran).toBe(1)
   })
 
-  test("type alone on its line, then an assignment", () => {
-    let type = 0
-    let T = 0
-    type
-    T = 1
-
-    expect(type).toBe(0)
-    expect(T).toBe(1)
-  })
-
   test("type assigned", () => {
     let type = 0
     type = 5
@@ -351,19 +342,22 @@ describe("what stays a statement of its own under ASI", () => {
     expect(type).toBe(5)
   })
 
-  test("type called", () => {
-    const type = (x: number) => x + 1
+  test("type called at the start of a statement", () => {
+    let seen = 0
+    const type = (x: number) => { seen = x }
+    type(1)
 
-    expect(type(1)).toBe(2)
+    expect(seen).toBe(1)
   })
 
   // TypeScript reads `type < A > (1)` as a call of `type` with the type
   // argument `A`, as it reads `f<A>(1)`.
-  test("type called with type arguments", () => {
-    const type = (x: number) => x + 1
+  test("type called with type arguments at the start of a statement", () => {
+    let seen = 0
+    const type = (x: number) => { seen = x }
     type A = number
-    const result = type < A > (1)
+    type < A > (1)
 
-    expect(result).toBe(2)
+    expect(seen).toBe(1)
   })
 })

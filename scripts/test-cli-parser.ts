@@ -3466,7 +3466,7 @@ console.log("A type alias with no '=' or no type...");
 console.log("A type alias's type parameter list across line breaks...");
 {
   // A type alias reads its type parameter list as a class reads its own: from
-  // a '<' after the name, on the name's line or the next, to the '>' that
+  // a '<' after the name, on the name's line or a later one, to the '>' that
   // closes it, so no line break in the list ends the alias, whatever token
   // starts the next line, and a '>=' that closes it holds the alias's '='.
   // TypeScript 5.9.3 reads each source here, and its emit prints "after".
@@ -3480,19 +3480,20 @@ console.log("A type alias's type parameter list across line breaks...");
     { desc: "the list's < on the line after the name", head: "type T\n<A> = A;" },
   ];
   const prefixes = ["", "export ", "declare ", "export declare "];
-  // The line ends of the whole source are those of the break.
-  const breaks = [
-    { name: "LF", text: "\n", end: "\n" },
-    { name: "CRLF", text: "\r\n", end: "\r\n" },
-    { name: "U+2028", text: " ", end: "\n" },
-    { name: "a comment that holds a line break", text: " /* c\n */ ", end: "\n" },
-    { name: "empty lines", text: "\n\n\n", end: "\n" },
-  ];
   const modes = [
-    { name: "ASI", args: ["--compat-asi"] },
-    { name: "no ASI", args: [] },
+    { name: "ASI", args: ["--compat-asi", "--source-type=module"] },
+    { name: "no ASI", args: ["--source-type=module"] },
     { name: "ASI, script", args: ["--compat-asi", "--source-type=script"] },
     { name: "no ASI, script", args: ["--source-type=script"] },
+  ];
+  // The other line terminators and what else holds a line break. The reader
+  // looks at no line break, so these run once each, under ASI in a module.
+  // The line ends of the whole source are those of the break.
+  const otherBreaks = [
+    { name: "CRLF", text: "\r\n", end: "\r\n" },
+    { name: "U+2028", text: "\u2028", end: "\n" },
+    { name: "a comment that holds a line break", text: " /* c\n */ ", end: "\n" },
+    { name: "empty lines", text: "\n\n\n", end: "\n" },
   ];
 
   const tmp = mkdtemp("goccia-alias-parameter-list-");
@@ -3509,16 +3510,20 @@ console.log("A type alias's type parameter list across line breaks...");
 
     for (const { desc, head } of heads)
       for (const prefix of prefixes)
-        for (const brk of breaks)
-          for (const mode of modes) {
-            const source = `${prefix}${head.replace("\n", brk.text)}${brk.end}console.log("after");${brk.end}`;
-            expectAfter(`${prefix}${desc}, broken by ${brk.name} (${mode.name}): ${JSON.stringify(source)}`,
-              source, mode.args, "after\n");
-          }
+        for (const mode of modes) {
+          const source = `${prefix}${head}\nconsole.log("after");\n`;
+          expectAfter(`${prefix}${desc} (${mode.name}): ${JSON.stringify(source)}`, source, mode.args, "after\n");
+        }
+    for (const { desc, head } of heads)
+      for (const brk of otherBreaks) {
+        const source = `${head.replace("\n", brk.text)}${brk.end}console.log("after");${brk.end}`;
+        expectAfter(`${desc}, broken by ${brk.name} (ASI): ${JSON.stringify(source)}`, source, modes[0].args,
+          "after\n");
+      }
 
     // At the end of the source, with nothing after the alias.
     for (const { desc, head } of heads)
-      for (const mode of modes) {
+      for (const mode of [modes[0], modes[3]]) {
         const source = `console.log("after");\n${head.replace(/;$/, "")}`;
         expectAfter(`${desc} at the end of the source (${mode.name}): ${JSON.stringify(source)}`,
           source, mode.args, "after\n");
@@ -3530,17 +3535,65 @@ console.log("A type alias's type parameter list across line breaks...");
       expectAfter(`${desc}, then a statement (ASI): ${JSON.stringify(source)}`,
         source, ["--compat-asi"], "ran 1\n");
     }
+
+    // The list is held to type syntax, as a generic arrow function's is, so a
+    // slip that leaves it open does not take the statements after it up to
+    // the next '>' before an '=' and erase them with the alias: on main the
+    // line break or the ';' ended the alias and its '<' was unclosed. TypeScript
+    // 5.9.3 refuses each source, at the same token or as `',' expected`.
+    const slip = "const limit = 3;\nlet big = 5 >= limit;\nconsole.log(typeof limit);\n";
+    const heldToTypeSyntax = [
+      { desc: "a ';' in a list that never closes", source: `type T<A;\n${slip}`, message: 'Unexpected ";" in type syntax', line: 1, column: 9 },
+      { desc: "a ';' in a declared alias's list", source: `declare type T<A;\n${slip}`, message: 'Unexpected ";" in type syntax', line: 1, column: 17 },
+      { desc: "a ';' in a list in a block", source: `{ type T<A;\n${slip}}\n`, message: 'Unexpected ";" in type syntax', line: 1, column: 11 },
+      {
+        desc: "a '>' left out after a default's type arguments",
+        source: `export type M<K = Map<string, number> = Record<string, K>;\nexport ${slip}`,
+        message: 'Unexpected ";" in type syntax',
+        line: 1,
+        column: 58,
+      },
+      {
+        desc: "statements without ';' after a list that never closes",
+        source: `type T<A\n${slip.replaceAll(";", "")}`,
+        message: 'Unexpected "const" after the type "A"',
+        line: 2,
+        column: 1,
+      },
+      { desc: "a call in a default", source: "type T<A = f()> = A;\n", message: 'Unexpected "(" after the type "f"', line: 1, column: 13 },
+      { desc: "a '}' that closes nothing", source: "{ type T<U }\n", message: 'Unexpected "}" in type syntax', line: 1, column: 12 },
+      // `const` is a modifier only before a name on its line, in TypeScript too.
+      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Unexpected "A" after the type "const"', line: 2, column: 1 },
+    ];
+    for (const { desc, source, message, line, column } of heldToTypeSyntax)
+      for (const mode of [modes[0], modes[1]]) {
+        writeFileSync(path, source);
+        assertSyntaxError("", `${desc} (${mode.name})`, [...mode.args, path], { message, line, column });
+      }
+
+    // Under ASI only an '=' right after the name of an `import type` continues
+    // it on the next line; after type parameters, which an `import type` does
+    // not take, the statement ends before the '='.
+    writeFileSync(path, 'import type X<T>\n= require("x")\nconsole.log("after")\n');
+    assertSyntaxError("", "an import type with type parameters before an = on the next line (ASI)", [...modes[0].args, path],
+      { message: "Expected expression", line: 2, column: 1 });
+    expectAfter("an import type before an = on the next line (ASI)",
+      'import type X\n= require("x")\nconsole.log("after")\n', modes[0].args, "after\n");
   } finally {
     clean(tmp);
   }
 
-  // One read of a list of 50,000 parameters, each on a line of its own, takes
-  // about as long as eight reads of 6,250: the list is read in one pass, as a
-  // class's is (scripts/test-cli/growth.ts).
+  // One read of a list of 50,000 parameters, each with its default's '=' on
+  // a line of its own, takes about as long as eight reads of 6,250: the list
+  // is read and checked in one pass (scripts/test-cli/growth.ts). In a Linux
+  // x86_64 sandbox the current read took 1.08 to 1.13 times as long in five
+  // checks, and a read that walks the list's angle brackets again from its
+  // '<' at each line break took 7.7 to 8.5 times as long, so the bound is 4.
+  // main refused this list under ASI.
   const growthTmp = mkdtemp("goccia-alias-parameter-list-growth-");
   try {
     expectGrowsLinearly("a type alias's type parameter list across lines", growthTmp,
-      parseWork({ before: "type T<", open: "A,\n", inner: "Z", close: "", after: "\n> = Z\n" },
+      parseWork({ before: "type T<", open: "A\n= Z,\n", inner: "Z", close: "", after: "\n> = Z\n" },
         { fileName: "t.ts", compat: ["asi"] }),
       6_250, { bound: 4, timeout: 180_000 });
   } finally {
@@ -7430,7 +7483,7 @@ console.log("A generic function type as the first type argument...");
   // It reports `Expected expression` at its '<' (the rows below). A type that
   // is erased whole is not checked: `type F = Array<<T>>;` and
   // `declare let d: A << B;` run. The same holds for the type parameters of a
-  // class, an interface and a type alias.
+  // class and an interface. A type alias's are checked (#3109).
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   // '<<' nested through the defaults of type parameters, none of them with a
@@ -7513,6 +7566,9 @@ console.log("A generic function type as the first type argument...");
     { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },
     { desc: "33 heads nested in a generic arrow function's constraint", source: `const f = <F extends ${nested(33)}>(x: F) => x;\n`, column: 27 },
     { desc: "33 heads nested in a generic arrow function's default", source: `const f = <F = ${nested(33)}>(x: F) => x;\n`, column: 21 },
+    // An alias's type parameters are held to type syntax as an arrow's are (#3109).
+    { desc: "33 heads nested in a type alias's constraint", source: `type Q<F extends ${nested(33)}> = F;\n`, column: 23 },
+    { desc: "33 heads nested in a type alias's default", source: `type Q<F = ${nested(33)}> = F;\n`, column: 17 },
     {
       desc: "33 heads nested in an implemented interface's type arguments",
       source: `interface I<F> { f?: F; } class A implements I<${nested(33)}> { f = undefined; }\n`,
@@ -7559,13 +7615,6 @@ console.log("A generic function type as the first type argument...");
       source: `interface I<F extends ${nested(33)}> {}\n`,
       message: 'Expected "{" before interface body',
       column: 34,
-    },
-    // An alias reads its type parameters as a class does (#3109).
-    {
-      desc: "a type alias's type parameters",
-      source: `type Q<F extends ${nested(33)}> = F;\n`,
-      message: 'Expected "=" after type alias name or its type parameters',
-      column: 29,
     },
     {
       desc: "an extended interface's type arguments",
@@ -7923,6 +7972,8 @@ console.log("A generic function type as the first type argument...");
     for (const type of [nested(32), nestedInConstraints(32)])
       expectOutput("32 nested heads", "", typeScript(`let a: ${type} | null = null; console.log(a);\n`), "null\n",
         20000);
+    expectOutput("32 nested heads in a type alias's constraint", "",
+      typeScript(`type Q<F extends ${nested(32)}> = F; console.log("ran");\n`), "ran\n", 20000);
     expectOutput("33 heads, each in a template in the head around it", "",
       typeScript(`let v: ${nestedThroughTemplates(33)} | null = null; console.log(v);\n`), "null\n");
     for (const source of runsBeyondTheLimit)
