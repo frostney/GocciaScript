@@ -216,6 +216,10 @@
           break;
         }
         default:
+          // a primitive is named as it is; an object, a function or a symbol is not converted, which would run a
+          // toString, a join or a Symbol.toPrimitive a script of an earlier run put on a prototype
+          if ((type !== null && (typeof type === 'object' || typeof type === 'function')) || typeof type === 'symbol')
+            throw new TypeError(`Virtual module "${address}" has a type that is not a string`);
           throw new TypeError(`Virtual module "${address}" has an unknown type "${type}"`);
       }
       registry[key] = make;

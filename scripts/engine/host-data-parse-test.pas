@@ -4,7 +4,8 @@ program HostDataParseTest;
   properties, whatever a script of an earlier run did (#3507): a script that replaced JSON.parse, made JSON an accessor
   that counts its reads, deleted JSON, or gave Object.prototype a type, extends, modules or module changes nothing
   InjectDataGlobals, InjectInlineGlobal, a JSON module manifest, an inline virtual module's JSON descriptor or a JSON
-  config gives the next run, and runs none of the script's code. Prints "Host data parse: passed". }
+  config gives the next run, and runs none of the script's code; a descriptor whose type is no string is refused
+  without converting it. Prints "Host data parse: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -13,7 +14,8 @@ uses
   Classes, SysUtils,
   Goccia.Core,
   Goccia.Embed,
-  Goccia.VM;
+  Goccia.VM,
+  TestingPascalLibrary;
 
 var
   Dir: string;
@@ -86,7 +88,9 @@ begin
       '  fromManifest: "the manifest''s module", fromInline: { from: "inline" }, fromInlineJs: "inline JavaScript", ' +
       '  fromConfig: "the config''s module", fromConfigModule: "the config''s module definition", ' +
       '  scriptModules: "none", reads: 0, fromScript: "not injected" }; ' +
-      'const text = (v) => typeof v === "object" && v !== null ? "{" + Object.keys(v).map((k) => k + ":" + text(v[k])).join(",") + "}" : String(v); ' +
+      'const text = (v) => Array.isArray(v) ? "[" + v.map(text).join(",") + "]" : ' +
+      '  typeof v === "object" && v !== null ? "{" + Object.keys(v).map((k) => k + ":" + text(v[k])).join(",") + "}" : ' +
+      '  typeof v + " " + String(v); ' +
       'if (text(seen) !== text(expected)) throw new Error(text(seen));');
     Check(R.Ok, What + ': the host''s data: ' + R.ErrorMessage);
   finally
@@ -94,11 +98,41 @@ begin
   end;
 end;
 
+{ a descriptor whose type is no string is refused without converting it: the error does not call a join or a toString
+  a script of an earlier run put on a prototype }
+procedure TypeIsNotConverted;
+var
+  E: TGocciaEngine;
+  R: TGocciaRunResult;
+  Err: UnicodeString;
 begin
-  Dir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-host-data-parse-' + IntToStr(GetProcessID);
+  E := NewEngine;
+  try
+    R := E.Run(UnicodeString(Dir) + '/first.js', 'globalThis.ran = []; ' +
+      'Array.prototype.join = function () { ran.push("join"); return "the script''s text"; }; ' +
+      'Object.prototype.toString = function () { ran.push("toString"); return "the script''s text"; };');
+    Check(R.Ok, 'type: the first run: ' + R.ErrorMessage);
+    Check(not E.DefineInlineVirtualModule('array-type={"type": ["json"], "content": 1}', UnicodeString(Dir), Err),
+      'type: an array type was taken');
+    Check(Err = 'Virtual module "array-type" has a type that is not a string', 'type: the error: ' + Err);
+    Check(not E.DefineInlineVirtualModule('object-type={"type": {}, "content": 1}', UnicodeString(Dir), Err),
+      'type: an object type was taken');
+    Check(Err = 'Virtual module "object-type" has a type that is not a string', 'type: the error: ' + Err);
+    Check(not E.DefineInlineVirtualModule('number-type={"type": 7, "content": 1}', UnicodeString(Dir), Err),
+      'type: a number type was taken');
+    Check(Err = 'Virtual module "number-type" has an unknown type "7"', 'type: the error: ' + Err);
+    R := E.Run(UnicodeString(Dir) + '/second.js',
+      'if (ran.length !== 0) throw new Error("the host ran " + ran.length + " of the script''s functions");');
+    Check(R.Ok, 'type: ' + R.ErrorMessage);
+  finally
+    E.Free;
+  end;
+end;
+
+begin
+  Dir := CreateUniqueTempDir('goccia-host-data-parse-');
   try
     try
-      Check(ForceDirectories(Dir), 'cannot make ' + UnicodeString(Dir));
       WriteTextFile(Dir + '/manifest.json',
         '{"from-manifest": {"content": "export default \"the manifest''s module\";"}}');
       WriteTextFile(Dir + '/goccia.json',
@@ -115,6 +149,7 @@ begin
         'Object.prototype.type = "text"; Object.prototype.extends = "the-script-s-config.json"; ' +
         'Object.prototype.modules = { "from-script": { content: "export default 1;" } }; ' +
         'Object.prototype.module = "from-script-module=export default 2;";');
+      TypeIsNotConverted;
       WriteLn('Host data parse: passed');
     except
       on Ex: Exception do
@@ -124,9 +159,6 @@ begin
       end;
     end;
   finally
-    DeleteFile(Dir + '/manifest.json');
-    DeleteFile(Dir + '/goccia.json');
-    DeleteFile(Dir + '/goccia-module.json');
-    RemoveDir(Dir);
+    RemoveTempTree(Dir);
   end;
 end.
