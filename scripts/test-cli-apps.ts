@@ -25852,4 +25852,74 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
   }
 });
 
+await section("Runner, TestRunner, BenchmarkRunner and REPL: a globals or manifest data file that does not parse is named (#3481)...", async () => {
+  const tmp = makeNativeTmp();   // a manifest is named by its real path, without 8.3 short names on Windows
+  try {
+    const files: Record<string, string> = {
+      "main.js": "console.log('ENTRY RAN');\n",
+      "main.test.js": "test(\"t\", () => { expect(1).toBe(1); });\n",
+      "main.bench.js": "suite(\"s\", () => { bench(\"b\", { run: () => 1 }); });\n",
+      "bad.json": "{ \"a\": 1, b: 2 }\n",
+      "bad.json5": "{ a: 1,, }\n",
+      "bad.toml": "a = = 2\n",
+      "bad.yaml": "a: [1\nb: 2\n",
+      "globals/goccia.json": JSON.stringify({ globals: "./bad.yaml" }),
+      "modules/goccia.json": JSON.stringify({ modules: "./bad.json" }),
+    };
+    const details: Record<string, string> = {
+      "bad.json": "Expected property name in JSON at position 10",
+      "bad.json5": "JSON5: invalid character ',' at 1:8",
+      "bad.toml": "Invalid TOML value: = 2",
+      "bad.yaml": "Line 2, column 1: invalid indentation in flow construct",
+    };
+    for (const name of ["main.js", "bad.json", "bad.yaml"]) for (const dir of ["globals", "modules"]) files[`${dir}/${name}`] = files[name];
+    for (const dir of ["globals", "modules"]) mkdirSync(join(tmp, dir));
+    for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
+
+    const run = (args: string[], cwd = tmp) => {
+      const proc = spawnSync([resolve(args[0]), ...args.slice(1)], {
+        cwd, stdin: Buffer.from(""), stdout: "pipe", stderr: "pipe", timeout: 60000,
+      });
+      const stdout = normalizeLineEndings(proc.stdout.toString());
+      return { exitCode: proc.exitCode, stdout, all: stdout + normalizeLineEndings(proc.stderr.toString()) };
+    };
+    const expectReport = (label: string, args: string[], part: string, cwd = tmp) => {
+      const { exitCode, all } = run(args, cwd);
+      if (exitCode !== 1) throw new Error(`${label}: expected exit 1, got ${exitCode}:\n${all}`);
+      if (!all.includes(part)) throw new Error(`${label}: expected ${JSON.stringify(part)} in:\n${all}`);
+      if (all.includes("-->") || all.includes("ENTRY RAN")) throw new Error(`${label}: a place in the entry or a run entry:\n${all}`);
+    };
+    const globals = (name: string, shown = name) => `SyntaxError: Failed to parse the globals file "${shown}": ${details[name]}\n`;
+    const manifest = (name: string, shown = join(tmp, name)) => `SyntaxError: Failed to parse the module manifest "${shown}": ${details[name]}\n`;
+
+    for (const name of Object.keys(details)) {
+      expectReport(`Runner --globals=${name}`, [RUNNER, "main.js", `--globals=${name}`], globals(name));
+      expectReport(`Runner --modules=${name}`, [RUNNER, "main.js", `--modules=${name}`], manifest(name));
+      expectReport(`TestRunner --globals=${name}`, [TESTRUNNER, "main.test.js", `--globals=${name}`, "--no-progress"], globals(name));
+    }
+    expectReport("TestRunner --modules", [TESTRUNNER, "main.test.js", "--modules=bad.json", "--no-progress"], manifest("bad.json"));
+    expectReport("BenchmarkRunner --modules", [BENCHRUNNER, "main.bench.js", "--modules=bad.json"], manifest("bad.json"));
+    expectReport("REPL --modules", [REPL, "--modules=bad.json"], manifest("bad.json"));
+    expectReport("Runner, a config's globals", [RUNNER, "main.js"], globals("bad.yaml", join(tmp, "globals", "bad.yaml")), join(tmp, "globals"));
+    expectReport("Runner, a config's manifest", [RUNNER, "main.js"], manifest("bad.json", join(tmp, "modules", "bad.json")), join(tmp, "modules"));
+    expectReport("Runner --hide-paths", [RUNNER, "main.js", "--modules=bad.json", "--hide-paths"], manifest("bad.json", "bad.json"));
+    // Its message names a file that is not there, and no place in the entry is at fault for it.
+    expectReport("Runner --globals, a module that is not there", [RUNNER, "main.js", "--globals=nowhere.js"], `Module not found: "${join(tmp, "nowhere.js")}"\n`);
+
+    for (const [option, message] of [["--globals=bad.toml", globals("bad.toml")], ["--modules=bad.toml", manifest("bad.toml")]]) {
+      const place = { line: null, column: null };
+      for (const [app, entry, expected] of [
+        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js" }],
+        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null }],
+      ] as const) {
+        const got = JSON.parse(run([app, entry, option, "--output=json"]).stdout).files[0].error;
+        if (!isDeepStrictEqual(got, expected))
+          throw new Error(`${app} ${option} --output=json: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 process.exit(sections.finish("test-cli-apps.ts"));
