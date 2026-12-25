@@ -139,6 +139,15 @@ const
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
+  SSuggestNotTypeSyntax = 'A type holds no expression or statement, so this would be erased with it and never run: end the type before it, or write the code outside the type';
+  SSuggestCodeAfterType = 'The type ends here, and what follows would be erased with it: end the statement after the type, or write the code outside it';
+  SSuggestTypeOperandExpected = 'Write a type here';
+  SSuggestEmptyTypeParameterList = 'Name a type parameter between "<" and ">", or remove the empty "<>"';
+  SSuggestModifierOnThisParameter = 'Remove the modifier: a "this" parameter only declares the type of "this"';
+  SSuggestInitializerInType = 'A property in a type takes no initializer, so its code would never run: write the value in a class or an object';
+  SSuggestAccessorBodyInType = 'An accessor in an object type has no body: end its signature with '';'' and write the body in a class or an object';
+  SSuggestJSDocType = 'JSDoc types such as *, ?T and function(T) are only valid in documentation comments: write any, T | null or (a: T) => R';
+  SSuggestDecoratorInType = 'A parameter of a function type takes no decorator, so its code would never run';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';

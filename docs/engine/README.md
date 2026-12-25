@@ -445,7 +445,7 @@ reported, so `--output` and `--print` do not change the code profiled.
 
 The compile profile's parse side is the shared parser's. `Goccia.Compiler` reports each function's compile at the
 position the parser recorded it at, and counts its own work under the old compiler's counter names, with
-`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)):
+`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the module-record and module-request counters that [Profiling](../profiling.md) describes ([ADR 0338](../adr/0338-a-programs-modules-and-requests-are-found-through-tables.md)):
 
 | Counter | What the engine counts |
 |---------|------------------------|

@@ -273,7 +273,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
-  Goccia.ThreadState, UnicodeStringList;
+  Goccia.ThreadState, UnicodeStringList, BaseMap, OrderedStringMap, HashMap;
 
 
 const
@@ -332,6 +332,9 @@ type
     HasModified: Boolean;
     Modified: TDateTime;
     Superseded: Boolean;
+    { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
+      PathTable under this one's path (NextByPath); nil for the last, and for a superseded record }
+    NextByKey, NextByPath: TModRec;
     { the source it was compiled from (SourceHash), 0 for none }
     Hash: QWord;
     { the name its code reports in stack frames and diagnostics (DiagnosticPathOf), set when it is compiled; '' for
@@ -1072,28 +1075,264 @@ begin
   Result := '';
 end;
 
-{ the running realm's record of a resolved address. Virtual and disk modules have separate identities. }
-function FindModule(const Address: TModuleAddress): TModRec;
+type
+  TRecordList = TList<TModRec>;
+
+threadvar
+  { the records that are not superseded, the first of those under each key, the others chained after it in the order
+    the records were made (Mods): RecordTable's by RecordKey (NextByKey), PathTable's by the name each was loaded under,
+    Address.Path (NextByPath). RecordCodePage is the code page RecordKey folded the keys under. RecordTable is a
+    TDictionary because its keys are byte strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16
+    strings, and THashMap a string key's address }
+  RecordTable: TDictionary<RawByteString, TModRec>;
+  RecordCodePage: TSystemCodePage;
+  PathTable: TOrderedStringMap<TModRec>;
+  { the records made for the host (HostOwned), in the order they were made }
+  HostRecords: TRecordList;
+
+procedure AppendBytes(var Key: RawByteString; const Bytes; Count: Integer);
+var At: Integer;
+begin
+  At := Length(Key);
+  SetLength(Key, At + Count);
+  if Count > 0 then Move(Bytes, Key[At + 1], Count);
+end;
+
+{ S's length, then its UTF-16 code units as they are }
+procedure AppendUTF16(var Key: RawByteString; const S: UnicodeString);
+var N: Integer;
+begin
+  N := Length(S);
+  AppendBytes(Key, N, SizeOf(N));
+  if N > 0 then AppendBytes(Key, S[1], N * SizeOf(WideChar));
+end;
+
+{ the key under which FindModule finds the record of Address in Realm: the realm, whether the key is a virtual one,
+  the module type, the script origin, and the path FindModule compares. A host file's real path is converted and
+  folded as SameText compares it (to the system code page, ASCII letters in one case), so two spellings SameText
+  equates share a key, and the host's identity of the file (SameHostFileIdentity) decides between them as it did }
+function RecordKey(Realm: Integer; const Address: TModuleAddress): RawByteString;
+var Folded: AnsiString; I: Integer; Kind: Byte;
+begin
+  Result := '';
+  AppendBytes(Result, Realm, SizeOf(Realm));
+  Kind := Ord(Address.VirtualKey);
+  AppendBytes(Result, Kind, 1);
+  AppendUTF16(Result, Address.ModuleType);
+  AppendUTF16(Result, Address.ScriptOrigin);
+  if Address.RealPath = '' then
+  begin
+    Kind := 0;
+    AppendBytes(Result, Kind, 1);
+    AppendUTF16(Result, Address.Path);
+    Exit;
+  end;
+  Kind := 1;
+  AppendBytes(Result, Kind, 1);
+  Folded := AnsiString(Address.RealPath);
+  UniqueString(Folded);
+  for I := 1 to Length(Folded) do
+    if Folded[I] in ['A'..'Z'] then Folded[I] := AnsiChar(Ord(Folded[I]) + 32);
+  if Folded <> '' then AppendBytes(Result, Folded[1], Length(Folded));
+end;
+
+procedure IndexRecordKey(M: TModRec);
+var Key: RawByteString; Last: TModRec;
+begin
+  M.NextByKey := nil;
+  Key := RecordKey(M.Realm, M.Address);
+  if not RecordTable.TryGetValue(Key, Last) then
+  begin
+    RecordTable.Add(Key, M);
+    Exit;
+  end;
+  while Last.NextByKey <> nil do Last := Last.NextByKey;
+  Last.NextByKey := M;
+end;
+
+{ RecordTable built again from Mods, its keys folded under the code page in force }
+procedure RebuildRecordTable;
 var M: TModRec;
 begin
+  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create
+  else RecordTable.Clear;
+  RecordCodePage := DefaultSystemCodePage;
   for M in Mods do
   begin
-    if M.Superseded or (M.Realm <> CurRealm) or (M.Address.ModuleType <> Address.ModuleType) or
-       (M.Address.VirtualKey <> Address.VirtualKey) or (M.Address.ScriptOrigin <> Address.ScriptOrigin) then Continue;
-    if Address.RealPath = '' then
-    begin
-      if (M.Address.RealPath = '') and (M.Address.Path = Address.Path) then Exit(M);
-    end
-    else if (M.Address.RealPath = Address.RealPath) or
-      (SameText(M.Address.RealPath, Address.RealPath) and
-        SameHostFileIdentity(string(M.Address.RealPath), string(Address.RealPath))) then
-    begin
-      if HostFileFormats and (Address.ModuleType = '') and (M.Address.Path <> Address.Path) and
-         (ImplicitDataFormat(M.Address.Path) <> ImplicitDataFormat(Address.Path)) then Continue;
-      Exit(M);
-    end;
+    M.NextByKey := nil;
+    if not M.Superseded then IndexRecordKey(M);
   end;
+end;
+
+{ M, made now, added to the records (Mods) and to the tables }
+procedure AddRecord(M: TModRec);
+var Last: TModRec;
+begin
+  Mods.Add(M);
+  if (RecordTable = nil) or (RecordCodePage <> DefaultSystemCodePage) then RebuildRecordTable
+  else IndexRecordKey(M);
+  if PathTable = nil then PathTable := TOrderedStringMap<TModRec>.Create;
+  M.NextByPath := nil;
+  if not PathTable.TryGetValue(M.Address.Path, Last) then PathTable.Add(M.Address.Path, M)
+  else
+  begin
+    while Last.NextByPath <> nil do Last := Last.NextByPath;
+    Last.NextByPath := M;
+  end;
+  if M.HostOwned then
+  begin
+    if HostRecords = nil then HostRecords := TRecordList.Create;
+    HostRecords.Add(M);
+  end;
+end;
+
+{ M superseded (a newer version of its file loaded, or an aborted run's record): no table finds it any more. A
+  RecordTable folded under another code page is left as it is: the next lookup builds it again without M }
+procedure Supersede(M: TModRec);
+var Key: RawByteString; Prev: TModRec;
+begin
+  if M.Superseded then Exit;
+  M.Superseded := True;
+  if (RecordTable <> nil) and (RecordCodePage = DefaultSystemCodePage) then
+  begin
+    Key := RecordKey(M.Realm, M.Address);
+    if RecordTable.TryGetValue(Key, Prev) then
+      if Prev = M then
+      begin
+        if M.NextByKey = nil then RecordTable.Remove(Key)
+        else RecordTable[Key] := M.NextByKey;
+      end
+      else
+      begin
+        while (Prev.NextByKey <> nil) and (Prev.NextByKey <> M) do Prev := Prev.NextByKey;
+        if Prev.NextByKey = M then Prev.NextByKey := M.NextByKey;
+      end;
+    M.NextByKey := nil;
+  end;
+  if (PathTable <> nil) and PathTable.TryGetValue(M.Address.Path, Prev) then
+  begin
+    if Prev = M then
+    begin
+      if M.NextByPath = nil then PathTable.Remove(M.Address.Path)
+      else PathTable.AddOrSetValue(M.Address.Path, M.NextByPath);
+    end
+    else
+    begin
+      while (Prev.NextByPath <> nil) and (Prev.NextByPath <> M) do Prev := Prev.NextByPath;
+      if Prev.NextByPath = M then Prev.NextByPath := M.NextByPath;
+    end;
+    M.NextByPath := nil;
+  end;
+end;
+
+procedure FreeRecordTables;
+begin
+  FreeAndNil(RecordTable);
+  FreeAndNil(PathTable);
+  FreeAndNil(HostRecords);
+end;
+
+type
+  { the module records a walk of the graph met, in the order it met them. Whether it holds one is answered by walking
+    them below NAME_INDEX_MIN_COUNT and through a table from there on, as a module's names are (ADR 0279) }
+  TRecordSet = class
+  private
+    FItems: TRecordList;
+    FIndex: THashMap<TModRec, Boolean>;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function Contains(M: TModRec): Boolean;
+    { M added unless the set holds it already: False then }
+    function Add(M: TModRec): Boolean;
+    { M added, which the set does not hold }
+    procedure Append(M: TModRec);
+    property Items: TRecordList read FItems;
+  end;
+
+constructor TRecordSet.Create;
+begin
+  inherited Create;
+  FItems := TRecordList.Create;
+end;
+
+destructor TRecordSet.Destroy;
+begin
+  FIndex.Free;
+  FItems.Free;
+  inherited Destroy;
+end;
+
+function TRecordSet.Contains(M: TModRec): Boolean;
+var I: Integer;
+begin
+  if FItems.Count < NAME_INDEX_MIN_COUNT then
+  begin
+    for I := 0 to FItems.Count - 1 do
+      if FItems[I] = M then
+      begin
+        CountModuleRecordLookup(I + 1);
+        Exit(True);
+      end;
+    CountModuleRecordLookup(FItems.Count);
+    Exit(False);
+  end;
+  if FIndex = nil then
+  begin
+    FIndex := THashMap<TModRec, Boolean>.Create;
+    for I := 0 to FItems.Count - 1 do FIndex.AddOrSetValue(FItems[I], True);
+  end;
+  CountModuleRecordLookup(1);
+  Result := FIndex.ContainsKey(M);
+end;
+
+function TRecordSet.Add(M: TModRec): Boolean;
+begin
+  Result := not Contains(M);
+  if Result then Append(M);
+end;
+
+procedure TRecordSet.Append(M: TModRec);
+begin
+  FItems.Add(M);
+  if FIndex <> nil then FIndex.AddOrSetValue(M, True);
+end;
+
+{ the running realm's record of a resolved address. Virtual and disk modules have separate identities. The records
+  compared are those RecordTable keeps under the address's key, the first of them the walk of every record found }
+function FindModule(const Address: TModuleAddress): TModRec;
+var M, Next: TModRec; Probes: Integer;
+begin
   Result := nil;
+  if (RecordTable = nil) or (RecordCodePage <> DefaultSystemCodePage) then RebuildRecordTable;
+  Probes := 0;
+  if RecordTable.TryGetValue(RecordKey(CurRealm, Address), Next) then
+    while Next <> nil do
+    begin
+      M := Next;
+      Next := M.NextByKey;
+      Inc(Probes);
+      if M.Superseded or (M.Realm <> CurRealm) or (M.Address.ModuleType <> Address.ModuleType) or
+         (M.Address.VirtualKey <> Address.VirtualKey) or (M.Address.ScriptOrigin <> Address.ScriptOrigin) then Continue;
+      if Address.RealPath = '' then
+      begin
+        if (M.Address.RealPath = '') and (M.Address.Path = Address.Path) then
+        begin
+          Result := M;
+          Break;
+        end;
+      end
+      else if (M.Address.RealPath = Address.RealPath) or
+        (SameText(M.Address.RealPath, Address.RealPath) and
+          SameHostFileIdentity(string(M.Address.RealPath), string(Address.RealPath))) then
+      begin
+        if HostFileFormats and (Address.ModuleType = '') and (M.Address.Path <> Address.Path) and
+           (ImplicitDataFormat(M.Address.Path) <> ImplicitDataFormat(Address.Path)) then Continue;
+        Result := M;
+        Break;
+      end;
+    end;
+  CountModuleRecordLookup(Probes);
 end;
 
 function IsHostOwnedModule(M: TModRec): Boolean;
@@ -1177,7 +1416,7 @@ begin
   M.Address := Address;
   M.Id := Mods.Count;
   M.HostOwned := HostLoading;
-  Mods.Add(M);
+  AddRecord(M);
   SetRoot(M, rError, VUndefined);
   M.Info := TModuleInfo.Create;
   SetLength(M.Info.LocalExports, 1);
@@ -1250,7 +1489,7 @@ begin
       NewModule.Status := msEvaluated;
       SetRoot(NewModule, rError, VUndefined);
       SetRoot(NewModule, rTable, RootAt(Base + 1));
-      Mods.Add(NewModule);
+      AddRecord(NewModule);
       M := NewModule;
     except
       NewModule.Free;
@@ -1265,15 +1504,36 @@ end;
 { 16.2.1.5.1 LoadRequestedModules (synchronously, from files): the module at Path and everything it requests }
 { hard links are distinct module addresses, but the host's source stays private through each of them }
 function SameFileAsHostModule(const Address: TModuleAddress): Boolean;
-var R: TModRec;
+
+  function Same(R: TModRec): Boolean;
+  begin
+    Result := (R.Address.RealPath <> '') and ((R.Address.RealPath = Address.RealPath) or
+      SameHostFileIdentity(string(Address.RealPath), string(R.Address.RealPath)));
+  end;
+
+var R: TModRec; I, Probes: Integer;
 begin
   Result := False;
   if Address.RealPath = '' then Exit;
-  for R in Mods do
-    if IsHostOwnedModule(R) and (R.Address.RealPath <> '') and
-      ((R.Address.RealPath = Address.RealPath) or
-        SameHostFileIdentity(string(Address.RealPath), string(R.Address.RealPath))) then
-      Exit(True);
+  { the host's records: those before the entry's mark, and those made for the host since (HostRecords) }
+  Probes := 0;
+  try
+    for I := 0 to EntryModuleMark - 1 do
+    begin
+      if I >= Mods.Count then Break;
+      Inc(Probes);
+      if Same(Mods[I]) then Exit(True);
+    end;
+    if HostRecords <> nil then
+      for R in HostRecords do
+        if R.Id >= EntryModuleMark then
+        begin
+          Inc(Probes);
+          if Same(R) then Exit(True);
+        end;
+  finally
+    CountModuleRecordLookup(Probes);
+  end;
 end;
 
 threadvar
@@ -1304,11 +1564,10 @@ end;
 
 { request Req of M is evaluated (an eager or deferred import, a re-export), not only a source phase import }
 function EvaluatedRequest(M: TModRec; const Req: UnicodeString): Boolean;
-var I: Integer;
+var Probes: Integer;
 begin
-  for I := 0 to High(M.Info.EvalOrder) do
-    if M.Info.EvalOrder[I].Req = Req then Exit(True);
-  Result := False;
+  Result := M.Info.RequestPhases(Req, Probes) <> 0;
+  CountModuleRequestLookup(Probes);
 end;
 
 procedure SetArtifactCheck(Check: TArtifactCheck);
@@ -1520,7 +1779,7 @@ begin
   M.HasModified := False;
   { the file's own bytes identify its code, as a source module's text does (a heap snapshot's restore compares them) }
   M.Hash := BytesHashOf(B);
-  Mods.Add(M);
+  AddRecord(M);
   SetRoot(M, rError, VUndefined);
   Err := Refusal;
   { a refused answer is recorded as the file's error, as a file that fails verification is }
@@ -1772,7 +2031,7 @@ begin
   if Assigned(M) and M.HasModified and (M.Status in [msNew, msEvaluated]) and FileModified(Address.FilePath, Modified) and
      (Modified > M.Modified) then
   begin
-    M.Superseded := True;
+    Supersede(M);
     M := nil;
   end;
   if Assigned(M) then
@@ -1791,7 +2050,7 @@ begin
     M.Address := Address;
     M.Id := Mods.Count;
     M.HostOwned := HostLoading;
-    Mods.Add(M);
+    AddRecord(M);
     SetRoot(M, rError, VUndefined);
     M.Info := TModuleInfo.Create;
     M.Info.SlotCount := 0;
@@ -1845,7 +2104,7 @@ begin
   if FromFile then M.Modified := Modified;
   M.Hash := SourceHashOf(Src);
   M.DiagPath := DiagnosticPathOf(Address);
-  Mods.Add(M);
+  AddRecord(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
   try
@@ -1881,26 +2140,69 @@ begin
 end;
 
 function DepOf(M: TModRec; const Req: UnicodeString): TModRec;
-var I: Integer;
+var I, Probes: Integer;
 begin
-  for I := 0 to High(M.Info.Requests) do
-    if M.Info.Requests[I] = Req then Exit(M.Deps[I]);
-  Result := nil;
+  I := M.Info.FindRequest(Req, Probes);
+  CountModuleRequestLookup(Probes);
+  if (I < 0) or (I > High(M.Deps)) then Exit(nil);
+  Result := M.Deps[I];
 end;
 
 { ---- 16.2.1.7.2.2 ResolveExport / .1 GetExportedNames ---- }
 
 type
-  TResolveSet = array of record M: TModRec; N: UnicodeString; end;
+  { ResolveExport's resolveSet: the (module, name) pairs asked so far in one resolution, Count of them in Items.
+    From NAME_INDEX_MIN_COUNT pairs on, Index holds them too, by ResolveSetKey }
+  TResolveSet = record
+    Items: array of record M: TModRec; N: UnicodeString; end;
+    Count: Integer;
+    Index: TOrderedStringMap<Boolean>;
+  end;
+
+function ResolveSetKey(M: TModRec; const Name: UnicodeString): UnicodeString;
+begin
+  { the record's Id is its index in Mods, and the colon ends its digits }
+  Result := UnicodeString(IntToStr(M.Id)) + ':' + Name;
+end;
+
+{ whether RS_ holds (M, Name); it does afterwards }
+function ResolveAsked(var RS_: TResolveSet; M: TModRec; const Name: UnicodeString): Boolean;
+var I: Integer; Key: UnicodeString;
+begin
+  Result := False;
+  if RS_.Count < NAME_INDEX_MIN_COUNT then
+  begin
+    for I := 0 to RS_.Count - 1 do
+      if (RS_.Items[I].M = M) and (RS_.Items[I].N = Name) then
+      begin
+        CountModuleRecordLookup(I + 1);
+        Exit(True);
+      end;
+    CountModuleRecordLookup(RS_.Count);
+  end
+  else
+  begin
+    if RS_.Index = nil then
+    begin
+      RS_.Index := TOrderedStringMap<Boolean>.Create;
+      for I := 0 to RS_.Count - 1 do RS_.Index.AddOrSetValue(ResolveSetKey(RS_.Items[I].M, RS_.Items[I].N), True);
+    end;
+    CountModuleRecordLookup(1);
+    Key := ResolveSetKey(M, Name);
+    if RS_.Index.ContainsKey(Key) then Exit(True);
+    RS_.Index.Add(Key, True);
+  end;
+  if RS_.Count >= Length(RS_.Items) then SetLength(RS_.Items, RS_.Count * 2 + 8);
+  RS_.Items[RS_.Count].M := M;
+  RS_.Items[RS_.Count].N := Name;
+  Inc(RS_.Count);
+end;
 
 function ResolveExport(M: TModRec; const Name: UnicodeString; var RS_: TResolveSet): TResolution;
 var I, Probes: Integer; R: TResolution; Star: TResolution; D: TModRec;
 begin
   Result.Kind := rkNull; Result.Module := nil; Result.Slot := -1;
-  for I := 0 to High(RS_) do
-    if (RS_[I].M = M) and (RS_[I].N = Name) then Exit;   { a circular import request }
-  SetLength(RS_, Length(RS_) + 1);
-  RS_[High(RS_)].M := M; RS_[High(RS_)].N := Name;
+  if ResolveAsked(RS_, M, Name) then Exit;   { a circular import request }
   I := M.Info.FindLocalExport(Name, Probes);
   CountModuleNameLookup(Probes);
   if I >= 0 then
@@ -1948,24 +2250,68 @@ begin
   Result := Star;
 end;
 
-function Resolve(M: TModRec; const Name: UnicodeString): TResolution;
+{ ResolveExport(M, Name) with a fresh resolveSet, and how many (module, name) pairs it asked: its cost }
+function ResolveCounting(M: TModRec; const Name: UnicodeString; out Asked: Integer): TResolution;
 var RS_: TResolveSet;
 begin
-  SetLength(RS_, 0);
-  Result := ResolveExport(M, Name, RS_);
+  RS_ := Default(TResolveSet);
+  try
+    Result := ResolveExport(M, Name, RS_);
+    Asked := RS_.Count;
+  finally
+    RS_.Index.Free;
+  end;
+end;
+
+function Resolve(M: TModRec; const Name: UnicodeString): TResolution;
+var Asked: Integer;
+begin
+  Result := ResolveCounting(M, Name, Asked);
 end;
 
 { the names as their UTF-16 code units, as the module records hold them: a data module's key may be a lone surrogate,
-  which a byte string cannot hold (it would come back as U+FFFD). Names arrives empty (from GetNamespace, or from this
-  routine for an export * source) and finds a name through its own table from HASH_INDEX_MIN_COUNT names on
-  (FindString), as ADR 0279 and ADR 0299 say. }
-procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TUnicodeStringList);
-var I, J, Probes: Integer; S: TUnicodeStringList; HasEmpty, Found: Boolean;
+  which a byte string cannot hold (it would come back as U+FFFD). Names arrives empty (from GetNamespace) and finds a
+  name through its own table from HASH_INDEX_MIN_COUNT names on (FindString), as ADR 0279 and ADR 0299 say.
+  16.2.1.7.2.1 GetExportedNames returns each export * module's list to the module that names it, which adds the names
+  it does not hold, so a chain of n export * passed each name up every level of it (ADR 0338). Adding each name
+  where the walk first meets it gives the same list: the names in the order the depth-first walk meets them, each
+  once, "default" taken from M alone. M's own names are added as they are: a module exports a name once. }
+procedure ExportedNames(M: TModRec; Seen: TRecordSet; Names: TUnicodeStringList);
+var HasEmpty: Boolean;
+
+  procedure AddName(const Name: UnicodeString);
+  var Probes: Integer; Found: Boolean;
+  begin
+    if Name = 'default' then Exit;
+    { Names' table never holds the empty name, which FindString walks the list for: HasEmpty answers for it instead
+      from the count at which FindString's table starts, with one probe, as for any other name }
+    if (Name = '') and (Names.Count >= TUnicodeStringList.HASH_INDEX_MIN_COUNT) then
+    begin
+      Found := HasEmpty;
+      Probes := 1;
+    end
+    else
+      Found := Names.FindString(Name, Probes);
+    if not Found then
+    begin
+      Names.Add(Name);
+      if Name = '' then HasEmpty := True;
+    end;
+    CountModuleNameLookup(Probes);
+  end;
+
+  procedure Walk(X: TModRec);
+  var I: Integer;
+  begin
+    if not Seen.Add(X) then Exit;
+    for I := 0 to High(X.Info.LocalExports) do AddName(X.Info.LocalExports[I].ExportName);
+    for I := 0 to High(X.Info.IndirectExports) do AddName(X.Info.IndirectExports[I].ExportName);
+    for I := 0 to High(X.Info.StarExports) do Walk(DepOf(X, X.Info.StarExports[I]));
+  end;
+
+var I: Integer;
 begin
-  if Seen.IndexOf(M) >= 0 then Exit;
-  Seen.Add(M);
-  { Names' table never holds the empty name, which FindString walks the list for: HasEmpty answers for it instead from
-    the count at which FindString's table starts, with one probe, as for any other name }
+  if not Seen.Add(M) then Exit;
   HasEmpty := False;
   for I := 0 to High(M.Info.LocalExports) do
   begin
@@ -1977,32 +2323,7 @@ begin
     Names.Add(M.Info.IndirectExports[I].ExportName);
     if M.Info.IndirectExports[I].ExportName = '' then HasEmpty := True;
   end;
-  for I := 0 to High(M.Info.StarExports) do
-  begin
-    S := TUnicodeStringList.Create;
-    try
-      ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
-      for J := 0 to S.Count - 1 do
-      begin
-        if S[J] = 'default' then Continue;
-        if (S[J] = '') and (Names.Count >= TUnicodeStringList.HASH_INDEX_MIN_COUNT) then
-        begin
-          Found := HasEmpty;
-          Probes := 1;
-        end
-        else
-          Found := Names.FindString(S[J], Probes);
-        if not Found then
-        begin
-          Names.Add(S[J]);
-          if S[J] = '' then HasEmpty := True;
-        end;
-        CountModuleNameLookup(Probes);
-      end;
-    finally
-      S.Free;
-    end;
-  end;
+  for I := 0 to High(M.Info.StarExports) do Walk(DepOf(M, M.Info.StarExports[I]));
 end;
 
 function ClosedCell(V: TValue): TValue;
@@ -2089,17 +2410,204 @@ begin
   PopRoots(3);
 end;
 
+type
+  { what ResolveExport answers for each name a module exports, when it is not null (an ambiguous name included) }
+  TResolutionTable = TOrderedStringMap<TResolution>;
+
+function SameResolution(const A, B: TResolution): Boolean;
+begin
+  Result := (A.Module = B.Module) and (A.Kind = B.Kind) and (A.Slot = B.Slot);
+end;
+
+{ whether the module's own exports name Name: a local export or an indirect one, which ResolveExport answers before
+  it asks any export * }
+function OwnsExport(M: TModRec; const Name: UnicodeString): Boolean;
+var Probes: Integer;
+begin
+  Result := M.Info.FindLocalExport(Name, Probes) >= 0;
+  CountModuleNameLookup(Probes);
+  if Result then Exit;
+  Result := M.Info.FindIndirectExport(Name, Probes) >= 0;
+  CountModuleNameLookup(Probes);
+end;
+
+type
+  { the work a resolution table has cost so far (Done), as ResolutionTableOf counts it, and the most it may cost
+    (Budget): the making stops once Done passes Budget }
+  TTableWork = record
+    Done, Budget: Int64;
+  end;
+
+function OverBudget(const W: TTableWork): Boolean; inline;
+begin
+  Result := W.Done > W.Budget;
+end;
+
+{ the modules M's export * declarations reach, M's own among them, each after those its export * declarations name
+  (Order), and how many export * declarations of these modules name each (Named). False when they form a cycle, or one
+  names no loaded module, or when the walk passes W's budget (each module costs one and its export * declarations) }
+function WalkStarExports(M: TModRec; State: THashMap<TModRec, Integer>; Named: THashMap<TModRec, Integer>;
+  Order: TRecordList; var W: TTableWork): Boolean;
+var I, S: Integer; D: TModRec;
+begin
+  Inc(W.Done, 1 + Length(M.Info.StarExports));
+  if OverBudget(W) then Exit(False);
+  State.Add(M, 1);   { 1 while its declarations are walked, 2 after }
+  for I := 0 to High(M.Info.StarExports) do
+  begin
+    D := DepOf(M, M.Info.StarExports[I]);
+    if D = nil then Exit(False);
+    if Named.TryGetValue(D, S) then Named.AddOrSetValue(D, S + 1) else Named.Add(D, 1);
+    if State.TryGetValue(D, S) then
+    begin
+      if S = 1 then Exit(False);
+      Continue;
+    end;
+    if not WalkStarExports(D, State, Named, Order, W) then Exit(False);
+  end;
+  State.AddOrSetValue(M, 2);
+  Order.Add(M);
+  Result := True;
+end;
+
+{ Into, from what an export * declaration of the module Owner brings: each name of From but "default" and the names
+  Owner's own exports have, and where two of them resolve a name differently, the name is ambiguous (16.2.1.7.2.2
+  ResolveExport steps 9 to 12). Each name of From costs W one; the merge stops once W passes its budget }
+procedure MergeStarNames(Owner: TModRec; From, Into: TResolutionTable; var W: TTableWork);
+var Pair: TResolutionTable.TKeyValuePair; Held, Amb: TResolution;
+begin
+  Amb.Kind := rkAmbiguous; Amb.Module := nil; Amb.Slot := -1;
+  for Pair in From do
+  begin
+    Inc(W.Done);
+    if OverBudget(W) then Exit;
+    if (Pair.Key = 'default') or OwnsExport(Owner, Pair.Key) then Continue;
+    if not Into.TryGetValue(Pair.Key, Held) then Into.Add(Pair.Key, Pair.Value)
+    else if (Held.Kind <> rkAmbiguous) and ((Pair.Value.Kind = rkAmbiguous) or not SameResolution(Held, Pair.Value)) then
+      Into.AddOrSetValue(Pair.Key, Amb);
+  end;
+end;
+
+{ M's resolution table: what ResolveExport(M, name) answers, with a fresh resolveSet, for each name M exports, as
+  GetNamespace asks it, each module's table made once. A module's own exports are resolved by name, and the names an
+  export * brings are the table of the module it names: a name's answer does not depend on where the resolution that
+  asks it started (one resolveSet visits each (module, name) pair reachable from the start once, so the start's answer
+  is decided by the bindings reachable from it, which an export * passes up as they are). The last module whose
+  export * names a module takes that module's table, the others copy what it brings. nil when the export *
+  declarations M reaches form a cycle: the caller then resolves each name on its own.
+  Budget bounds the work: each module reached costs one and its export * declarations, each name a module's table
+  takes or merges from another one, and each own export the (module, name) pairs its resolution asks. nil, with Over
+  True, once the work passes Budget (an own export's resolution is finished first) }
+function ResolutionTableOf(M: TModRec; Budget: Int64; out Over: Boolean): TResolutionTable;
+var State, Named: THashMap<TModRec, Integer>; Order: TRecordList; Tables: THashMap<TModRec, TResolutionTable>;
+  X, D: TModRec; T, DT: TResolutionTable; I, J, Left: Integer; W: TTableWork;
+
+  { X's own export Name resolved into T, once }
+  procedure AddOwn(const Name: UnicodeString);
+  var R: TResolution; Asked: Integer;
+  begin
+    Inc(W.Done);
+    if T.ContainsKey(Name) then Exit;
+    R := ResolveCounting(X, Name, Asked);
+    Inc(W.Done, Asked);
+    if R.Kind <> rkNull then T.Add(Name, R);
+  end;
+
+begin
+  Result := nil;
+  Over := False;
+  W.Done := 0;
+  W.Budget := Budget;
+  State := THashMap<TModRec, Integer>.Create;
+  Named := THashMap<TModRec, Integer>.Create;
+  Order := TRecordList.Create;
+  Tables := THashMap<TModRec, TResolutionTable>.Create;
+  try
+    if not WalkStarExports(M, State, Named, Order, W) then
+    begin
+      Over := OverBudget(W);
+      Exit;
+    end;
+    for X in Order do
+    begin
+      T := nil;
+      try
+        for I := 0 to High(X.Info.StarExports) do
+        begin
+          D := DepOf(X, X.Info.StarExports[I]);
+          Tables.TryGetValue(D, DT);
+          Named.TryGetValue(D, Left);
+          Dec(Left);
+          Named.AddOrSetValue(D, Left);
+          if (T = nil) and (Left = 0) then
+          begin
+            { taken: without "default" and the names X's own exports have }
+            T := DT;
+            Tables.AddOrSetValue(D, nil);
+            Inc(W.Done, 1 + Length(X.Info.LocalExports) + Length(X.Info.IndirectExports));
+            T.Remove('default');
+            for J := 0 to High(X.Info.LocalExports) do T.Remove(X.Info.LocalExports[J].ExportName);
+            for J := 0 to High(X.Info.IndirectExports) do T.Remove(X.Info.IndirectExports[J].ExportName);
+          end
+          else
+          begin
+            if T = nil then T := TResolutionTable.Create;
+            MergeStarNames(X, DT, T, W);
+            if Left = 0 then
+            begin
+              DT.Free;
+              Tables.AddOrSetValue(D, nil);
+            end;
+          end;
+        end;
+        if T = nil then T := TResolutionTable.Create;
+        for I := 0 to High(X.Info.LocalExports) do
+        begin
+          if OverBudget(W) then Break;
+          AddOwn(X.Info.LocalExports[I].ExportName);
+        end;
+        for I := 0 to High(X.Info.IndirectExports) do
+        begin
+          if OverBudget(W) then Break;
+          AddOwn(X.Info.IndirectExports[I].ExportName);
+        end;
+        if OverBudget(W) then
+        begin
+          Over := True;
+          Exit;   { T is freed below, and the tables made so far after }
+        end;
+        Tables.AddOrSetValue(X, T);
+        T := nil;
+      finally
+        T.Free;
+      end;
+    end;
+    Tables.TryGetValue(M, Result);
+    Tables.AddOrSetValue(M, nil);
+  finally
+    for X in Order do
+      if Tables.TryGetValue(X, T) then T.Free;
+    Tables.Free;
+    Order.Free;
+    Named.Free;
+    State.Free;
+  end;
+end;
+
 // ES2026 §16.2.1.13 GetModuleNamespace / §10.4.6.12 ModuleNamespaceCreate
 function GetNamespace(M: TModRec): TValue;
-var Names: TUnicodeStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
+var Names: TUnicodeStringList; Seen: TRecordSet; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
+  Table: TResolutionTable; Over: Boolean;
 begin
   Result := GetRoot(M, rNS);
   if IsObject(Result) then Exit;
   Names := TUnicodeStringList.Create;
-  Seen := TList<TModRec>.Create;
+  Seen := TRecordSet.Create;
+  Table := nil;
   Base := TempTop;
   try
     ExportedNames(M, Seen, Names);
+    Table := ResolutionTableOf(M, High(Int64), Over);
     O := NewObject(RootShapeFor(VNull), 0, okModuleNS);
     PushRoot(MkPtr(O));
     { the tag string made before the object is read from its root (whatever order the arguments take) }
@@ -2116,7 +2624,8 @@ begin
     { the unambiguous names with their cells; SortNamespacePairs below puts them in code unit order }
     for I := 0 to Names.Count - 1 do
     begin
-      R := Resolve(M, Names[I]);
+      if Table = nil then R := Resolve(M, Names[I])
+      else if not Table.TryGetValue(Names[I], R) then Continue;
       if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then Continue;
       ArrayPush(ObjOf(RootAt(Base + 1)), MkPtr(AtomOf(Names[I])));
       ArrayPush(ObjOf(RootAt(Base + 1)), CellOf(R));
@@ -2130,6 +2639,7 @@ begin
     PopRoots(TempTop - Base);
     Names.Free;
     Seen.Free;
+    Table.Free;
   end;
 end;
 
@@ -2175,7 +2685,8 @@ var D: TModRec;
 begin
   Unloaded := nil;
   Result := True;
-  if (M.Status <> msNew) or (L.IndexOf(M) >= 0) then Exit;
+  { a record L holds is msLinking from the moment it is added until the walk ends }
+  if M.Status <> msNew then Exit;
   if RequestsUnloaded(M) then
   begin
     Unloaded := M;
@@ -2231,10 +2742,64 @@ begin
   Result := True;
 end;
 
+type
+  { what one link knows of a module it resolves names in: what resolving them on their own has cost so far (Spent),
+    the budget the last try at its resolution table passed (Tried), and the table once made (Made; Table stays nil
+    when the export * declarations form a cycle) }
+  TLinkTarget = class
+    Spent, Tried: Int64;
+    Made: Boolean;
+    Table: TResolutionTable;
+    destructor Destroy; override;
+  end;
+
+destructor TLinkTarget.Destroy;
+begin
+  Table.Free;
+  inherited Destroy;
+end;
+
+{ ResolveExport(D, Name) with a fresh resolveSet, as Resolve answers it. A module with export * declarations is
+  resolved name by name, as ResolveExport does, and its resolution table (ResolutionTableOf) is tried with what those
+  resolutions have cost as its budget, again each time that cost has doubled since the last try passed its budget.
+  Once made, the table answers the rest of the link. So the tries cost at most twice the resolutions, and a table
+  costs no more than they did: n names imported through n export * cost the n names and the n modules, not their
+  product, and one name from each of k modules that export * one library of n names, or from a module whose k
+  export * each name that library, costs a few steps each, as on main, not tables of n names (ADR 0338) }
+function ResolveForLink(D: TModRec; const Name: UnicodeString; Targets: THashMap<TModRec, TLinkTarget>): TResolution;
+var T: TLinkTarget; Asked: Integer; Over: Boolean;
+begin
+  if Length(D.Info.StarExports) = 0 then Exit(Resolve(D, Name));
+  if not Targets.TryGetValue(D, T) then
+  begin
+    T := TLinkTarget.Create;
+    Targets.Add(D, T);
+  end;
+  if not T.Made and (T.Spent > 0) and (T.Spent >= 2 * T.Tried) then
+  begin
+    T.Table := ResolutionTableOf(D, T.Spent, Over);
+    if Over then T.Tried := T.Spent else T.Made := True;
+  end;
+  if T.Table = nil then
+  begin
+    { not made yet, or the export * declarations form a cycle }
+    Result := ResolveCounting(D, Name, Asked);
+    if not T.Made then Inc(T.Spent, Asked);
+    Exit;
+  end;
+  CountModuleNameLookup(1);
+  if not T.Table.TryGetValue(Name, Result) then
+  begin
+    Result.Kind := rkNull; Result.Module := nil; Result.Slot := -1;
+  end;
+end;
+
 function Link(Root: TModRec): Boolean;
 var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TResolution; D: TModRec; U: PUpval;
+  Targets: THashMap<TModRec, TLinkTarget>; Pair: TBaseMap<TModRec, TLinkTarget>.TKeyValuePair;
 begin
   L := TList<TModRec>.Create;
+  Targets := THashMap<TModRec, TLinkTarget>.Create;
   try
     if not LoadWholeGraph(Root, L) then Exit(False);
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
@@ -2282,7 +2847,7 @@ begin
             Exit(NoSourceFail(L, M, M.Info.IndirectExports[I]));
           Continue;
         end;
-        R := Resolve(DepOf(M, M.Info.IndirectExports[I].Request), M.Info.IndirectExports[I].ImportName);
+        R := ResolveForLink(DepOf(M, M.Info.IndirectExports[I].Request), M.Info.IndirectExports[I].ImportName, Targets);
         if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then
         begin
           ThrowLinkSyntaxError(M, M.Info.IndirectExports[I], MissingExportMessage(M.Info.IndirectExports[I].Request,
@@ -2303,7 +2868,7 @@ begin
         end
         else
         begin
-          R := Resolve(D, M.Info.Imports[I].ImportName);
+          R := ResolveForLink(D, M.Info.Imports[I].ImportName, Targets);
           if (R.Kind = rkSource) and not HasModuleSource(R.Module) then Exit(NoSourceFail(L, M, M.Info.Imports[I]));
           if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then
           begin
@@ -2325,6 +2890,8 @@ begin
     for M in L do M.Status := msLinked;
     Result := True;
   finally
+    for Pair in Targets do Pair.Value.Free;
+    Targets.Free;
     L.Free;
   end;
 end;
@@ -2360,26 +2927,25 @@ end;
 { GatherAsynchronousTransitiveDependencies: the modules with top-level await a deferred module's evaluation will
   need, gathered depth first and stopping at each. Only the requests evaluation follows (EvalOrder): a source
   phase import loads its module and never evaluates it (Source Phase Imports) }
-procedure GatherAsyncDeps(M: TModRec; Seen, Res: TList<TModRec>);
+procedure GatherAsyncDeps(M: TModRec; Seen, Res: TRecordSet);
 var I: Integer;
 begin
-  if Seen.IndexOf(M) >= 0 then Exit;
-  Seen.Add(M);
+  if not Seen.Add(M) then Exit;
   if not IsCyclic(M) then Exit;
   if (M.Status = msEvaluating) or SCCEvaluated(M) then Exit;
   if M.Info.HasTLA then
   begin
-    if Res.IndexOf(M) < 0 then Res.Add(M);
+    Res.Add(M);
     Exit;
   end;
   for I := 0 to High(M.Info.EvalOrder) do GatherAsyncDeps(DepOf(M, M.Info.EvalOrder[I].Req), Seen, Res);
 end;
 
-function AsyncDepsOf(M: TModRec): TList<TModRec>;
-var Seen: TList<TModRec>;
+function AsyncDepsOf(M: TModRec): TRecordSet;
+var Seen: TRecordSet;
 begin
-  Result := TList<TModRec>.Create;
-  Seen := TList<TModRec>.Create;
+  Result := TRecordSet.Create;
+  Seen := TRecordSet.Create;
   try
     GatherAsyncDeps(M, Seen, Result);
   finally
@@ -2388,13 +2954,12 @@ begin
 end;
 
 { ReadyForSyncExecution }
-function ReadyForSync(M: TModRec; Seen: TList<TModRec>): Boolean;
+function ReadyForSync(M: TModRec; Seen: TRecordSet): Boolean;
 var I: Integer;
 begin
   Result := True;
   if not IsCyclic(M) then Exit;
-  if Seen.IndexOf(M) >= 0 then Exit;
-  Seen.Add(M);
+  if not Seen.Add(M) then Exit;
   if SCCEvaluated(M) then Exit;
   if M.Status in [msEvaluating, msEvaluatingAsync] then Exit(False);
   if M.Info.HasTLA then Exit(False);
@@ -2428,7 +2993,7 @@ begin
 end;
 
 { GatherAvailableAncestors }
-procedure GatherAncestors(M: TModRec; L: TList<TModRec>);
+procedure GatherAncestors(M: TModRec; L: TRecordSet);
 var I: Integer; P, Root: TModRec;
 begin
   for I := 0 to High(M.AsyncParents) do
@@ -2436,42 +3001,71 @@ begin
     P := M.AsyncParents[I];
     Root := P.CycleRoot;
     if Root = nil then Root := P;
-    if (L.IndexOf(P) >= 0) or Root.Errored then Continue;
+    if L.Contains(P) or Root.Errored then Continue;
     Dec(P.PendingAsync);
     if P.PendingAsync = 0 then
     begin
-      L.Add(P);
+      L.Append(P);
       if not P.Info.HasTLA then GatherAncestors(P, L);
     end;
   end;
 end;
 
+{ L sorted by [[AsyncEvaluationOrder]], which no two of its records share: a merge sort }
+procedure SortByAsyncOrder(L: TRecordList);
+var A, B, Swap: array of TModRec; Width, Lo, Mid, Hi, I, J, K: Integer;
+begin
+  SetLength(A, L.Count);
+  SetLength(B, L.Count);
+  for I := 0 to L.Count - 1 do A[I] := L[I];
+  Width := 1;
+  while Width < L.Count do
+  begin
+    Lo := 0;
+    while Lo < L.Count do
+    begin
+      Mid := Lo + Width;
+      if Mid > L.Count then Mid := L.Count;
+      Hi := Lo + 2 * Width;
+      if Hi > L.Count then Hi := L.Count;
+      I := Lo; J := Mid; K := Lo;
+      while K < Hi do
+      begin
+        if (J >= Hi) or ((I < Mid) and (A[I].AsyncOrder <= A[J].AsyncOrder)) then
+        begin
+          B[K] := A[I];
+          Inc(I);
+        end
+        else
+        begin
+          B[K] := A[J];
+          Inc(J);
+        end;
+        Inc(K);
+      end;
+      Lo := Hi;
+    end;
+    Swap := A; A := B; B := Swap;
+    Width := Width * 2;
+  end;
+  for I := 0 to L.Count - 1 do L[I] := A[I];
+end;
+
 { AsyncModuleExecutionFulfilled }
 procedure AsyncFulfilled(M: TModRec);
-var L: TList<TModRec>; I, J: Integer; P: TModRec; E: TValue;
+var L: TRecordSet; I: Integer; P: TModRec; E: TValue;
 begin
   if M.Status = msEvaluated then Exit;
   M.AsyncOrder := -1;
   M.Status := msEvaluated;
   if HasCap(M) then ResolvePendingPromise(GetRoot(M, rCap), VUndefined);
-  L := TList<TModRec>.Create;
+  L := TRecordSet.Create;
   try
     GatherAncestors(M, L);
-    { sorted by [[AsyncEvaluationOrder]] }
-    for I := 1 to L.Count - 1 do
+    SortByAsyncOrder(L.Items);
+    for I := 0 to L.Items.Count - 1 do
     begin
-      P := L[I];
-      J := I - 1;
-      while (J >= 0) and (L[J].AsyncOrder > P.AsyncOrder) do
-      begin
-        L[J + 1] := L[J];
-        Dec(J);
-      end;
-      L[J + 1] := P;
-    end;
-    for I := 0 to L.Count - 1 do
-    begin
-      P := L[I];
+      P := L.Items[I];
       if P.Status = msEvaluated then Continue;
       if P.Info.HasTLA then ExecuteAsyncModule(P)
       else if not ExecuteSync(P) then
@@ -2550,7 +3144,7 @@ end;
 
 { InnerModuleEvaluation }
 function InnerEval(M: TModRec; Stack: TList<TModRec>; var Index: Integer): Boolean;
-var L, G: TList<TModRec>; I, J, ModIndex: Integer; D: TModRec; Done: Boolean;
+var L, G: TRecordSet; I, J, ModIndex: Integer; D: TModRec; Done: Boolean;
 begin
   Result := True;
   if not IsCyclic(M) then Exit;
@@ -2567,7 +3161,7 @@ begin
   M.DFSAnc := Index;
   M.PendingAsync := 0;
   Inc(Index);
-  L := TList<TModRec>.Create;
+  L := TRecordSet.Create;
   try
     for I := 0 to High(M.Info.EvalOrder) do
     begin
@@ -2576,18 +3170,17 @@ begin
       begin
         G := AsyncDepsOf(D);
         try
-          for J := 0 to G.Count - 1 do
-            if L.IndexOf(G[J]) < 0 then L.Add(G[J]);
+          for J := 0 to G.Items.Count - 1 do L.Add(G.Items[J]);
         finally
           G.Free;
         end;
       end
-      else if L.IndexOf(D) < 0 then L.Add(D);
+      else L.Add(D);
     end;
     Stack.Add(M);
-    for I := 0 to L.Count - 1 do
+    for I := 0 to L.Items.Count - 1 do
     begin
-      D := L[I];
+      D := L.Items[I];
       if not InnerEval(D, Stack, Index) then Exit(False);
       if not IsCyclic(D) then Continue;
       if D.Status = msEvaluating then
@@ -2655,10 +3248,10 @@ end;
 
 { NSDeferHook: EnsureDeferredNamespaceEvaluation, EvaluateModuleSync }
 function DeferEval(NS: TValue): Boolean;
-var M: TModRec; Seen: TList<TModRec>; Ready: Boolean; P, R: TValue;
+var M: TModRec; Seen: TRecordSet; Ready: Boolean; P, R: TValue;
 begin
   M := Mods[IntOf(ObjOf(NS)^.Aux2)];
-  Seen := TList<TModRec>.Create;
+  Seen := TRecordSet.Create;
   try
     Ready := ReadyForSync(M, Seen);
   finally
@@ -2719,13 +3312,24 @@ end;
 
 { a record by the name it was loaded under, for diagnostics and virtual module registration }
 function FindModuleByPath(const Path: UnicodeString): TModRec;
-var M: TModRec;
+var M, Next: TModRec; Probes: Integer;
 begin
-  if Mods <> nil then
-    for M in Mods do
-      if (M.Address.Path = Path) and (M.Address.ModuleType = '') and (M.Address.ScriptOrigin = '') and
-         (M.Realm = CurRealm) and not M.Superseded then Exit(M);
   Result := nil;
+  if (PathTable = nil) or not PathTable.TryGetValue(Path, Next) then Exit;
+  Probes := 0;
+  while Next <> nil do
+  begin
+    M := Next;
+    Next := M.NextByPath;
+    Inc(Probes);
+    if (M.Address.Path = Path) and (M.Address.ModuleType = '') and (M.Address.ScriptOrigin = '') and
+       (M.Realm = CurRealm) and not M.Superseded then
+    begin
+      Result := M;
+      Break;
+    end;
+  end;
+  CountModuleRecordLookup(Probes);
 end;
 
 function ModuleRecordExists(const Key: UnicodeString): Boolean;
@@ -2972,20 +3576,27 @@ end;
 { the path an import() made by code known only by its source name (eval code) resolves from: the real path of the
   module or file its code is in, Ref itself when it names none }
 function ReferrerFilePath(const Ref: UnicodeString): UnicodeString;
-var M, Found: TModRec; Real: UnicodeString;
+var M: TModRec; Found: TModRec; Real: UnicodeString; Probes: Integer;
 begin
   Result := Ref;
   if (Ref = '') or (Ref[1] = '<') then Exit;
   { the record of the code's module, the running realm's first: a ShadowRealm's importValue runs in the realm it
     evaluates in, and the address is the same in each }
   Found := nil;
-  if Mods <> nil then
-    for M in Mods do
-      if (M.Address.Path = Ref) and (M.Address.ModuleType = '') and not M.Superseded then
-      begin
-        Found := M;
-        if M.Realm = CurRealm then Break;
-      end;
+  M := nil;
+  if PathTable <> nil then PathTable.TryGetValue(Ref, M);
+  Probes := 0;
+  while M <> nil do
+  begin
+    Inc(Probes);
+    if (M.Address.Path = Ref) and (M.Address.ModuleType = '') and not M.Superseded then
+    begin
+      Found := M;
+      if M.Realm = CurRealm then Break;
+    end;
+    M := M.NextByPath;
+  end;
+  CountModuleRecordLookup(Probes);
   if Found <> nil then Exit(Found.Address.ReferrerPath);
   { a host module's key (goccia:, a URL) is never a file name, and a relative one is the script's as given }
   if not IsAbsoluteFilePath(Ref) and (Pos(':', Ref) > 0) then Exit;
@@ -3054,7 +3665,7 @@ function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forwa
 { loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
   imports (a PreloadModule); its record is rooted at Rec }
 procedure ContinueImport(Rec: Integer);
-var J: Integer; M: TModRec; Ref, Spec, Text, LinkSource, CallFrames: UnicodeString; G: TList<TModRec>; R, St: TValue;
+var J: Integer; M: TModRec; Ref, Spec, Text, LinkSource, CallFrames: UnicodeString; G: TRecordSet; R, St: TValue;
   Loaded, SavedHostLoading, SavedWaits, Waits, FromSource, Preloads: Boolean; SavedPass: Int64;
   Address: TModuleAddress; LinkLine, LinkColumn: Integer; Rules, SavedRules: TLoadRules;
 begin
@@ -3187,9 +3798,9 @@ begin
   { import.defer(): only the asynchronous modules of its graph evaluated now }
   G := AsyncDepsOf(M);
   try
-    if G.Count = 0 then begin ImportFulfilled(Rec); Exit; end;
-    SetImportField(Rec, IMPORT_DEPS_LEFT, MkInt(G.Count));
-    for J := 0 to G.Count - 1 do ThenImport(EvaluateModule(G[J]), ImportDepFulfilledFn, Rec);
+    if G.Items.Count = 0 then begin ImportFulfilled(Rec); Exit; end;
+    SetImportField(Rec, IMPORT_DEPS_LEFT, MkInt(G.Items.Count));
+    for J := 0 to G.Items.Count - 1 do ThenImport(EvaluateModule(G.Items[J]), ImportDepFulfilledFn, Rec);
   finally
     G.Free;
   end;
@@ -3630,14 +4241,14 @@ begin
     if I >= RecordMark then
     begin
       if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
-      then M.Superseded := True;
+      then Supersede(M);
     end
     { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
       evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
       abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
     else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
       ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
-      M.Superseded := True;
+      Supersede(M);
   end;
   { what this call superseded, and what follows from it until neither rule adds a record: a record only loaded (a
     source phase import's) or linked and never started ran nothing, so it stays, and with it the identity of its
@@ -3654,7 +4265,7 @@ begin
       begin
         M := Mods[I];
         if M.Superseded then Continue;
-        if (M.CycleRoot <> nil) and Fresh.Contains(M.CycleRoot) then M.Superseded := True
+        if (M.CycleRoot <> nil) and Fresh.Contains(M.CycleRoot) then Supersede(M)
         else if M.Status in [msNew, msLinked] then
           { a record this recovery superseded: one an ordinary reload superseded before (a changed file) is not the
             abort's. An older record counts too: the aborted run may have linked its requests anew (a source phase
@@ -3662,7 +4273,7 @@ begin
           for D in M.Deps do
             if (D <> nil) and Fresh.Contains(D) then
             begin
-              M.Superseded := True;
+              Supersede(M);
               Break;
             end;
         if M.Superseded then
@@ -3757,6 +4368,7 @@ end;
 procedure ModulesDone;
 var I: Integer;
 begin
+  FreeRecordTables;
   if Mods <> nil then
     for I := 0 to Mods.Count - 1 do Mods[I].Free;
   FreeAndNil(Mods);

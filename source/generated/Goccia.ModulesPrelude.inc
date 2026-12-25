@@ -180,7 +180,10 @@ const
     '      if (descriptor === null || typeof descriptor !== ''object'' || ArrayIsArray(descriptor) ||'#10 +
     '          !ObjectHasOwn(descriptor, ''content''))'#10 +
     '        throw new TypeError(`Virtual module "${address}" must be an object with content`);'#10 +
-    '      const type = descriptor.type === undefined ? ''javascript'' : descriptor.type;'#10 +
+    '      // the descriptor''s own type, as its content is: a type a script of an earlier run put on Object.prototype is'#10 +
+    '      // not this module''s'#10 +
+    '      const ownType = ObjectHasOwn(descriptor, ''type'') ? descriptor.type : undefined;'#10 +
+    '      const type = ownType === undefined ? ''javascript'' : ownType;'#10 +
     '      const content = descriptor.content;'#10 +
     '      const path = isRelative(address) && base ? joinPath(base, address) : address;'#10 +
     '      const isFile = n.isAbsolutePath(path);'#10 +
@@ -216,6 +219,10 @@ const
     '          break;'#10 +
     '        }'#10 +
     '        default:'#10 +
+    '          // a primitive is named as it is; an object, a function or a symbol is not converted, which would run a'#10 +
+    '          // toString, a join or a Symbol.toPrimitive a script of an earlier run put on a prototype'#10 +
+    '          if ((type !== null && (typeof type === ''object'' || typeof type === ''function'')) || typeof type === ''symbol'')'#10 +
+    '            throw new TypeError(`Virtual module "${address}" has a type that is not a string`);'#10 +
     '          throw new TypeError(`Virtual module "${address}" has an unknown type "${type}"`);'#10 +
     '      }'#10 +
     '      registry[key] = make;'#10 +
