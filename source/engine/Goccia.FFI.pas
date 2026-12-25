@@ -1555,6 +1555,9 @@ begin
   if Libs[Id].Guard.IsClosed then Exit(ThrowTypeError(SErrorFFIBindLibraryClosed));
   if not TextOf(ArgOf(Args, Argc, 1), Name) then Exit(False);
   if Argc < 2 then Exit(ThrowTypeError(SErrorFFIBindRequiresNameAndSig));
+  { a bound function finds its binding through its native data }
+  if Length(Bounds) > MAX_NATIVE_DATA then
+    Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
   if not ParseSignature(Args[2], Sig, Variadic) then Exit(False);
   try
     Sym := Libs[Id].Guard.FindSymbol(Name);
@@ -1866,6 +1869,9 @@ begin
   Result := False;
   try
     if N = 0 then Exit(ThrowTypeError(SErrorFFIAggregateDefinitionEmpty));
+    { an accessor finds its field through its native data (NewTypeObject) }
+    if Length(FieldRefs) + N > MAX_NATIVE_DATA + 1 then
+      Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
     for I := 0 to N - 1 do
     begin
       if not GetElemV(RootAt(TempTop - 1), MkInt(I), K) then Exit;
