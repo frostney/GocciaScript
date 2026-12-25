@@ -139,4 +139,23 @@ describe("TextEncoder.prototype.encode", () => {
   test("throws TypeError when called on a non-TextEncoder receiver", () => {
     expect(() => TextEncoder.prototype.encode.call({}, "x")).toThrow(TypeError);
   });
+
+  // the engine reads a text above 262,144 code units in pieces of that length
+  const PREFIXES = [262_142, 262_143, 262_144].map((length) => "a".repeat(length));
+
+  test("encodes a surrogate pair of a long string whole, also across two pieces", () => {
+    for (const prefix of PREFIXES) {
+      const bytes = enc.encode(prefix + "\uD83D\uDE00z");
+      expect(bytes.length).toBe(prefix.length + 5);
+      expect(Array.from(bytes.subarray(prefix.length - 1))).toEqual([0x61, 0xF0, 0x9F, 0x98, 0x80, 0x7A]);
+    }
+  });
+
+  test("encodes a lone surrogate of a long string as U+FFFD, also at the end of a piece", () => {
+    for (const prefix of PREFIXES) {
+      const bytes = enc.encode(prefix + "\uD800z");
+      expect(bytes.length).toBe(prefix.length + 4);
+      expect(Array.from(bytes.subarray(prefix.length - 1))).toEqual([0x61, 0xEF, 0xBF, 0xBD, 0x7A]);
+    }
+  });
 });

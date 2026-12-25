@@ -294,6 +294,15 @@ type
   private
     FTokens: TGocciaTokenList;
     FLexer: TGocciaLexer;
+    // The last `/` or `/=` ScanAsOperator gave back: the token index it was
+    // asked for, the source offset its scan started from, and what it read.
+    // A later ask at the same place answers from these instead of scanning
+    // the comments and white space before the slash again.
+    FGivenBackIndex: Integer;
+    FGivenBackOffset: Integer;
+    FGivenBackType: TGocciaTokenType;
+    FGivenBackLine: Integer;
+    FGivenBackColumn: Integer;
     // The thread's compile profile when --profile=compile is on, else nil
     // (Goccia.Profiler.Compile).
     FCompileProfile: TGocciaCompileProfiler;
@@ -498,6 +507,13 @@ type
       AColumn: Integer): TGocciaSourceSpan;
     function SourceSpanFromToken(const AToken: TGocciaToken): TGocciaSourceSpan;
 
+    function AsksAsOperator(const AIndex: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+    function ScanAsOperator(const AIndex: Integer; out ALine,
+      AColumn: Integer): TGocciaTokenType;
+    function SlashGivenBack: Boolean;
+    function AskedTokenType: TGocciaTokenType;
+    function CursorLine: Integer;
+    function CursorColumn: Integer;
     function IsAtEnd: Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function Peek: TGocciaToken; {$IFDEF FPC}inline;{$ENDIF}
     function PeekWithLexicalGoal(
@@ -558,8 +574,7 @@ type
       const ATokenType: TGocciaTokenType): Boolean;
     function ConsumeLiteralPropertyName(const AMessage,
       ASuggestion: string): string;
-    function ConsumeModuleExportName(const AMessage: string): TGocciaToken; overload;
-    function ConsumeModuleExportName(const AMessage, ASuggestion: string): TGocciaToken; overload;
+    function ConsumeModuleExportName(const AMessage, ASuggestion: string): TGocciaToken;
     function IsReservedKeywordName(const AName: string): Boolean;
     function CheckUnescapedIdentifierKeyword(const AKeyword: string): Boolean;
     function CheckUnescapedIdentifierKeywordWithLexicalGoal(
@@ -908,6 +923,8 @@ type
     function IsTypeOnlySpecifierModifier: Boolean;
     procedure SkipInterfaceDeclaration;
     procedure RaiseSyntaxErrorAtCursor(const AMessage, ASuggestion: string);
+    procedure RaiseSlashNotTypeSyntax;
+    procedure RaiseOperatorAfterType(const AStartIndex, APreviousIndex: Integer);
     procedure SkipDeclarationTypeList(var ABracketStack: TTypeBracketStack;
       const AStartIndex: Integer);
     procedure SkipHeritageNameList(var ABracketStack: TTypeBracketStack;
@@ -1003,7 +1020,8 @@ type
     function VarStatement: TGocciaStatement;
     function ForStatement: TGocciaStatement;
     function ClassifyForHead(const AFrom: Integer;
-      const AAfterOperand, AStopAtSlash: Boolean): TForHeadKind;
+      const AAfterOperand, AStopAtSlash: Boolean;
+      const AFromDivides: Boolean = False): TForHeadKind;
     procedure RefuseForHead(const AToken: TGocciaToken);
     function SkipUnsupportedLoop(const AMessage, ASuggestion: string;
       const ALine, AColumn, AHeadStart: Integer): TGocciaStatement;
@@ -1237,6 +1255,23 @@ const
   CALL_TYPE_ARGUMENT_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen,
     gttTemplate, gttTemplateHead];
 
+  // What a `/` scans as: an operator under the Div goal, a regular expression
+  // under the RegExp goal (AsksAsOperator).
+  SLASH_TOKENS: TGocciaTokenTypeSet = [gttSlash, gttSlashAssign, gttRegex];
+
+  // The operators of an expression that continue no type, which a committed
+  // annotation refuses after a complete type (CollectTypeAnnotationTokens).
+  // `<`, `>` and the shifts are type brackets, `=` ends an annotation, and `-`
+  // can sign a literal type, but not after a complete one.
+  OPERATORS_AFTER_NO_TYPE: TGocciaTokenTypeSet = [gttPlus, gttMinus, gttStar,
+    gttSlash, gttSlashAssign, gttPercent, gttPower, gttEqual, gttNotEqual,
+    gttLooseEqual, gttLooseNotEqual, gttLessEqual, gttAnd, gttOr,
+    gttNullishCoalescing, gttBitwiseXor, gttIncrement, gttDecrement,
+    gttPlusAssign, gttMinusAssign, gttStarAssign, gttPercentAssign,
+    gttPowerAssign, gttNullishCoalescingAssign, gttLogicalAndAssign,
+    gttLogicalOrAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
+    gttBitwiseXorAssign];
+
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
@@ -1411,6 +1446,7 @@ constructor TGocciaParser.CreateFromLexer(const ALexer: TGocciaLexer;
 begin
   FTokens := ALexer.Tokens;
   FLexer := ALexer;
+  FGivenBackIndex := -1;
   FCompileProfile := TGocciaCompileProfiler.Instance;
   FFileName := AFileName;
   FAllowsTypeScriptOnlySyntax := IsTypeScriptFileName(AFileName);
@@ -1534,7 +1570,7 @@ begin
     Message := Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH])
   else
     Message := SErrorNestingStackExhausted;
-  raise TGocciaSyntaxError.Create(Message, Peek.StartLine, Peek.Column, FFileName,
+  raise TGocciaSyntaxError.Create(Message, CursorLine, CursorColumn, FFileName,
     FSourceLines, SSuggestNestingLimitExceeded);
 end;
 
@@ -2381,7 +2417,8 @@ var
   ClosesOnly: Boolean;
 begin
   Result := False;
-  if (AOpenAngles <= 0) or not Assigned(FLexer) then
+  // a '>' is asked for (AsksAsOperator)
+  if (AOpenAngles <= 0) or not Assigned(FLexer) or SlashGivenBack then
     Exit;
   // A '>>' or '>>>' that only closes lists stays whole: the collectors count
   // its '>' themselves.
@@ -2436,9 +2473,109 @@ begin
     end;
 end;
 
+{ The readers that ask whether the next token is one particular token other
+  than a `/` (Check, Match, CheckNext, Consume, the checks for a contextual
+  keyword and the ASI checks) read a token not yet scanned as an operator is
+  read: under the Div goal. Only a `/` reads differently under the two goals
+  (TGocciaLexer.HasGoalSensitiveTokenSince), so the answer is the one the
+  RegExp goal gives. Where no expression can start, as after `if` or after a
+  property's name, a `/` is then the operator it looks like, and the reader
+  that refuses it reports it where it stands, as it reports a `+`. Under the
+  RegExp goal it started a regular expression that ran on to the end of the
+  line (#3438).
+
+  Where an expression can start, the reader that parses it decides what a `/`
+  is: a `/` or `/=` read so is given back unscanned, and the next reader scans
+  it again under its own goal. Every other token is kept. A parser built over a
+  token list has its tokens already, and the first token, which can be a
+  hashbang, is scanned under its own goal. }
+function TGocciaParser.AsksAsOperator(const AIndex: Integer): Boolean;
+begin
+  Result := (AIndex > 0) and (AIndex = FTokens.Count) and Assigned(FLexer);
+end;
+
+// The token at AIndex, the next one to scan (AsksAsOperator), read under the
+// Div goal: its type and where it starts. A `/` or `/=` is given back unscanned.
+function TGocciaParser.ScanAsOperator(const AIndex: Integer; out ALine,
+  AColumn: Integer): TGocciaTokenType;
+var
+  Checkpoint: TGocciaLexerCheckpoint;
+  Token: TGocciaToken;
+begin
+  Checkpoint := FLexer.CreateCheckpoint;
+  if (AIndex = FGivenBackIndex) and (Checkpoint.Current = FGivenBackOffset) then
+  begin
+    ALine := FGivenBackLine;
+    AColumn := FGivenBackColumn;
+    Exit(FGivenBackType);
+  end;
+  EnsureToken(AIndex, glgInputElementDiv);
+  Token := FTokens[FTokens.Count - 1];
+  Result := Token.TokenType;
+  ALine := Token.StartLine;
+  AColumn := Token.Column;
+  if Result in [gttSlash, gttSlashAssign] then
+  begin
+    FLexer.RestoreCheckpoint(Checkpoint);
+    FGivenBackIndex := AIndex;
+    FGivenBackOffset := Checkpoint.Current;
+    FGivenBackType := Result;
+    FGivenBackLine := ALine;
+    FGivenBackColumn := AColumn;
+  end;
+end;
+
+// For a reader that asks for a token other than a `/`: reads the token at the
+// cursor as an operator when it is not scanned yet (AsksAsOperator), and
+// answers whether it is a `/` or `/=`, given back unscanned.
+function TGocciaParser.SlashGivenBack: Boolean;
+var
+  Line, Column: Integer;
+begin
+  Result := AsksAsOperator(FCurrent) and
+    (ScanAsOperator(FCurrent, Line, Column) in [gttSlash, gttSlashAssign]);
+end;
+
+// The type of the token at the cursor, for a reader that asks for a name where
+// no expression starts: a token not yet scanned is read as an operator
+// (AsksAsOperator), and a `/` or `/=` is given back unscanned.
+function TGocciaParser.AskedTokenType: TGocciaTokenType;
+var
+  Line, Column: Integer;
+begin
+  if AsksAsOperator(FCurrent) then
+    Exit(ScanAsOperator(FCurrent, Line, Column));
+  Result := Peek.TokenType;
+end;
+
+// Where the token at the cursor starts, for an error raised there. A token not
+// yet scanned is read as an operator (AsksAsOperator), so that a `/` where an
+// expression could not start is reported where it stands, not as a regular
+// expression that never ends (#3438). Where an expression can start, its
+// reader has scanned the token already.
+function TGocciaParser.CursorLine: Integer;
+var
+  Column: Integer;
+begin
+  if AsksAsOperator(FCurrent) then
+    ScanAsOperator(FCurrent, Result, Column)
+  else
+    Result := Peek.StartLine;
+end;
+
+function TGocciaParser.CursorColumn: Integer;
+var
+  Line: Integer;
+begin
+  if AsksAsOperator(FCurrent) then
+    ScanAsOperator(FCurrent, Line, Result)
+  else
+    Result := Peek.Column;
+end;
+
 function TGocciaParser.IsAtEnd: Boolean;
 begin
-  Result := Peek.TokenType = gttEOF;
+  Result := Check(gttEOF);
 end;
 
 function TGocciaParser.AtEnd: Boolean;
@@ -2526,6 +2663,8 @@ begin
     CurrentType := FTokens.At(FCurrent).TokenType
   else
   begin
+    if not (ATokenType in SLASH_TOKENS) and SlashGivenBack then
+      Exit(False);
     EnsureToken(FCurrent, DefaultLexicalGoal);
     CurrentType := FTokens[FCurrent].TokenType;
   end;
@@ -2555,8 +2694,14 @@ begin
 end;
 
 function TGocciaParser.CheckNext(const ATokenType: TGocciaTokenType): Boolean;
+var
+  Line, Column: Integer;
 begin
   EnsureToken(FCurrent, DefaultLexicalGoal);
+  // the token after the cursor is read as an operator (AsksAsOperator)
+  if (FTokens[FCurrent].TokenType <> gttEOF) and
+     not (ATokenType in SLASH_TOKENS) and AsksAsOperator(FCurrent + 1) then
+    Exit(ScanAsOperator(FCurrent + 1, Line, Column) = ATokenType);
   EnsureToken(FCurrent + 1, glgInputElementRegExp);
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
@@ -2680,7 +2825,14 @@ function TGocciaParser.Match(const ATokenTypes: array of TGocciaTokenType): Bool
 var
   TokenType: TGocciaTokenType;
   CurrentType: TGocciaTokenType;
+  AsksForSlash: Boolean;
 begin
+  AsksForSlash := False;
+  for TokenType in ATokenTypes do
+    if TokenType in SLASH_TOKENS then
+      AsksForSlash := True;
+  if not AsksForSlash and SlashGivenBack then
+    Exit(False);
   EnsureToken(FCurrent, DefaultLexicalGoal);
   CurrentType := FTokens[FCurrent].TokenType;
   if CurrentType = gttEOF then
@@ -2702,6 +2854,8 @@ function TGocciaParser.Match(const ATokenType: TGocciaTokenType): Boolean;
 var
   CurrentType: TGocciaTokenType;
 begin
+  if not (ATokenType in SLASH_TOKENS) and SlashGivenBack then
+    Exit(False);
   EnsureToken(FCurrent, DefaultLexicalGoal);
   CurrentType := FTokens[FCurrent].TokenType;
   if (CurrentType <> gttEOF) and (CurrentType = ATokenType) then
@@ -2733,24 +2887,31 @@ end;
 function TGocciaParser.Consume(const ATokenType: TGocciaTokenType;
   const AMessage: string): TGocciaToken;
 begin
-  if Check(ATokenType) then
-    Exit(Advance);
-
-  raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-    FFileName, FSourceLines);
+  Result := Consume(ATokenType, AMessage, '');
 end;
 
+// A token not yet scanned is read as an operator (AsksAsOperator), so a `/`
+// in its place is reported where it stands (#3438).
 function TGocciaParser.Consume(const ATokenType: TGocciaTokenType;
   const AMessage, ASuggestion: string): TGocciaToken;
 var
   Error: TGocciaSyntaxError;
+  Line, Column: Integer;
 begin
   if Check(ATokenType) then
     Exit(Advance);
 
-  Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
+  if not (ATokenType in SLASH_TOKENS) and AsksAsOperator(FCurrent) then
+    ScanAsOperator(FCurrent, Line, Column)
+  else
+  begin
+    Line := Peek.StartLine;
+    Column := Peek.Column;
+  end;
+  Error := TGocciaSyntaxError.Create(AMessage, Line, Column,
     FFileName, FSourceLines);
-  Error.Suggestion := ASuggestion;
+  if ASuggestion <> '' then
+    Error.Suggestion := ASuggestion;
   raise Error;
 end;
 
@@ -2808,7 +2969,15 @@ end;
 
 // ES2026 §12.10.1 [no LineTerminator here] between the previous token and Peek
 function TGocciaParser.HasLineTerminatorBeforePeek: Boolean;
+var
+  Line, Column: Integer;
 begin
+  // where the next token starts is the same under either goal
+  if AsksAsOperator(FCurrent) then
+  begin
+    ScanAsOperator(FCurrent, Line, Column);
+    Exit(Previous.EndLine < Line);
+  end;
   Result := HasLineTerminatorBetween(Previous, Peek);
 end;
 
@@ -2837,7 +3006,7 @@ end;
 procedure TGocciaParser.RaiseLineTerminatorBeforeArrow;
 begin
   raise TGocciaSyntaxError.Create('Line break before "=>" is not allowed',
-    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    CursorLine, CursorColumn, FFileName, FSourceLines,
     SSuggestArrowSameLine);
 end;
 
@@ -2906,7 +3075,7 @@ begin
   else if CollectExpressionTypeAnnotation(AForTarget) = '' then
     raise TGocciaSyntaxError.Create(
       Format('Expected type annotation after "%s"', [Word]),
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+      CursorLine, CursorColumn, FFileName, FSourceLines);
   RecordTypeAssertion(AOperand, Kind, AssertionStart,
     Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
   Result := True;
@@ -3243,8 +3412,6 @@ end;
 // IdentifierName, StringLiteral, or NumericLiteral.
 function TGocciaParser.ConsumeLiteralPropertyName(const AMessage,
   ASuggestion: string): string;
-var
-  Error: TGocciaSyntaxError;
 begin
   if Check(gttString) then
     Exit(AdvanceStringLiteral.Lexeme);
@@ -3255,57 +3422,27 @@ begin
   if Check(gttBigInt) then
     Exit(ConvertBigIntLiteralName(Advance.Lexeme));
 
-  if IsIdentifierNameToken(Peek.TokenType) then
-    Exit(Advance.Lexeme);
-
-  Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-    FFileName, FSourceLines);
-  Error.Suggestion := ASuggestion;
-  raise Error;
-end;
-
-function TGocciaParser.ConsumeModuleExportName(
-  const AMessage: string): TGocciaToken;
-begin
-  if Check(gttString) then
-  begin
-    if not IsWellFormedModuleExportName(Peek.Lexeme) then
-      raise TGocciaSyntaxError.Create(
-        'String-literal module export names must be well-formed Unicode',
-        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
-        SSuggestUnicodeCodePointRange);
-    Exit(AdvanceStringLiteral);
-  end;
-
-  if IsIdentifierNameToken(Peek.TokenType) then
-    Exit(Advance);
-
-  raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-    FFileName, FSourceLines);
+  if not IsIdentifierNameToken(AskedTokenType) then
+    RaiseSyntaxErrorAtCursor(AMessage, ASuggestion);
+  Result := Advance.Lexeme;
 end;
 
 function TGocciaParser.ConsumeModuleExportName(
   const AMessage, ASuggestion: string): TGocciaToken;
-var
-  Error: TGocciaSyntaxError;
 begin
   if Check(gttString) then
   begin
     if not IsWellFormedModuleExportName(Peek.Lexeme) then
       raise TGocciaSyntaxError.Create(
         'String-literal module export names must be well-formed Unicode',
-        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
-        SSuggestUnicodeCodePointRange);
+        CursorLine, CursorColumn, FFileName, FSourceLines,
+        SSuggestExportNameSurrogatePair);
     Exit(AdvanceStringLiteral);
   end;
 
-  if IsIdentifierNameToken(Peek.TokenType) then
-    Exit(Advance);
-
-  Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-    FFileName, FSourceLines);
-  Error.Suggestion := ASuggestion;
-  raise Error;
+  if not IsIdentifierNameToken(AskedTokenType) then
+    RaiseSyntaxErrorAtCursor(AMessage, ASuggestion);
+  Result := Advance;
 end;
 
 function TGocciaParser.IsReservedKeywordName(const AName: string): Boolean;
@@ -3316,6 +3453,9 @@ end;
 function TGocciaParser.CheckUnescapedIdentifierKeyword(
   const AKeyword: string): Boolean;
 begin
+  // a word is asked for (AsksAsOperator)
+  if SlashGivenBack then
+    Exit(False);
   Result := CheckUnescapedIdentifierKeywordWithLexicalGoal(
     AKeyword, DefaultLexicalGoal);
 end;
@@ -3342,6 +3482,9 @@ function TGocciaParser.CheckEscapedIdentifierKeyword(
 var
   Token: TGocciaToken;
 begin
+  // a word is asked for (AsksAsOperator)
+  if SlashGivenBack then
+    Exit(False);
   EnsureToken(FCurrent, DefaultLexicalGoal);
   Token := FTokens[FCurrent];
   Result := (Token.TokenType = gttIdentifier) and
@@ -3844,25 +3987,17 @@ end;
 function TGocciaParser.ConsumeIdentifierBinding(
   const AMessage: string): TGocciaToken;
 begin
-  if not IsIdentifierBindingToken(Peek.TokenType) then
-    raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-      FFileName, FSourceLines);
+  if not IsIdentifierBindingToken(AskedTokenType) then
+    RaiseSyntaxErrorAtCursor(AMessage, '');
   Result := Advance;
   ValidateIdentifierBinding(Result);
 end;
 
 function TGocciaParser.ConsumeIdentifierBinding(const AMessage,
   ASuggestion: string): TGocciaToken;
-var
-  Error: TGocciaSyntaxError;
 begin
-  if not IsIdentifierBindingToken(Peek.TokenType) then
-  begin
-    Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
-      FFileName, FSourceLines);
-    Error.Suggestion := ASuggestion;
-    raise Error;
-  end;
+  if not IsIdentifierBindingToken(AskedTokenType) then
+    RaiseSyntaxErrorAtCursor(AMessage, ASuggestion);
   Result := Advance;
   ValidateIdentifierBinding(Result);
 end;
@@ -4044,6 +4179,9 @@ end;
 
 function TGocciaParser.CheckContextualKeyword(const AKeyword: string): Boolean;
 begin
+  // a word is asked for (AsksAsOperator)
+  if SlashGivenBack then
+    Exit(False);
   Result := CheckContextualKeywordWithLexicalGoal(AKeyword,
     DefaultLexicalGoal);
 end;
@@ -4060,6 +4198,9 @@ end;
 
 function TGocciaParser.MatchContextualKeyword(const AKeyword: string): Boolean;
 begin
+  // a word is asked for (AsksAsOperator)
+  if SlashGivenBack then
+    Exit(False);
   Result := MatchContextualKeywordWithLexicalGoal(AKeyword,
     DefaultLexicalGoal);
 end;
@@ -4221,7 +4362,7 @@ begin
   if not FAllowInExpression then
     raise TGocciaSyntaxError.Create(
       'The ''in'' operator is not allowed in this for-loop initializer',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+      CursorLine, CursorColumn, FFileName, FSourceLines);
   PrivateToken := Advance;
   PrivateName := Consume(gttIdentifier,
     'Expected private field name after "#"',
@@ -4499,7 +4640,7 @@ begin
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      not IsAwaitOperandStart then
     raise TGocciaSyntaxError.Create('Expected expression after "await"',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestExpressionExpected);
   RefuseAwaitExpressionWithoutAwaitContext;
 
@@ -4508,7 +4649,7 @@ begin
   if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
     raise TGocciaSyntaxError.Create(
       'An arrow function or yield expression must be parenthesized to be an operand',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestExpressionExpected);
 
   case Peek.TokenType of
@@ -4641,14 +4782,13 @@ begin
         end
         else
         begin
-          if IsIdentifierNameToken(Peek.TokenType) then
+          if IsIdentifierNameToken(AskedTokenType) then
           begin
             Token := Advance;
             PropertyName := Token.Lexeme;
           end
           else
-            raise TGocciaSyntaxError.Create('Expected property name after "."',
-              Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            RaiseSyntaxErrorAtCursor('Expected property name after "."',
               SSuggestPropertyNameIdentifier);
 
           Result := TGocciaMemberExpression.Create(AReceiver, PropertyName,
@@ -4843,7 +4983,7 @@ begin
           if ExpressionIsOptionalChain(Result) then
             raise TGocciaSyntaxError.Create(
               'Optional chains cannot be used as unparenthesized template tags',
-              Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+              CursorLine, CursorColumn, FFileName, FSourceLines);
           TypeArguments := PendingTypeArguments;
           PendingTypeArguments := nil;
           Token := Advance;
@@ -5354,7 +5494,7 @@ begin
           else
             raise TGocciaSyntaxError.Create(
               'Expected "meta", "source", or "defer" after "import."',
-              Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+              CursorLine, CursorColumn, FFileName, FSourceLines,
               SSuggestImportMetaSyntax);
         end;
       end;
@@ -5446,7 +5586,7 @@ begin
           if CheckWithLexicalGoal(gttOptionalChaining, glgInputElementDiv) then
             raise TGocciaSyntaxError.Create(
               'Optional chaining is not allowed in an unparenthesized new expression',
-              Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+              CursorLine, CursorColumn, FFileName, FSourceLines);
           if PeekWithLexicalGoal(glgInputElementDiv).TokenType in
              [gttTemplate, gttTemplateHead] then
           begin
@@ -5664,7 +5804,7 @@ begin
       begin
         if not EffectiveNonStrictModeEnabled then
           raise TGocciaSyntaxError.Create('Expected expression',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            CursorLine, CursorColumn, FFileName, FSourceLines,
             SSuggestExpressionExpected);
 
         Token := Advance;
@@ -5797,12 +5937,12 @@ begin
         // the previous "Expected expression" error when it is not.
         if not TryParseGenericArrowFunction(Result) then
           raise TGocciaSyntaxError.Create('Expected expression',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            CursorLine, CursorColumn, FFileName, FSourceLines,
             SSuggestExpressionExpected);
       end
   else
     raise TGocciaSyntaxError.Create('Expected expression',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestExpressionExpected);
   end;
 end;
@@ -6371,21 +6511,21 @@ begin
       end
       else if Check(gttBigInt) then
         Key := ConvertBigIntLiteralName(Advance.Lexeme)
-      else if IsIdentifierNameToken(Peek.TokenType) then
+      else if IsIdentifierNameToken(AskedTokenType) then
       begin
         CanUseShorthand := Check(gttIdentifier);
         Key := Advance.Lexeme
       end
       else
         raise TGocciaSyntaxError.Create('Expected property name in object pattern',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestPropertyKeysFormat);
 
       if Match(gttColon) then
         Pattern := ParseMatchPatternOr
       else if IsComputed then
         raise TGocciaSyntaxError.Create('Computed pattern properties require a value pattern',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestComputedPropertyNeedsValue)
       else if not CanUseShorthand then
         raise TGocciaSyntaxError.Create('Object pattern shorthand requires an identifier property name',
@@ -6438,11 +6578,11 @@ begin
         Continue;
       end;
 
-      if IsIdentifierNameToken(Peek.TokenType) then
+      if IsIdentifierNameToken(AskedTokenType) then
         Token := Advance
       else
         raise TGocciaSyntaxError.Create('Expected property name after "."',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestPropertyNameIdentifier);
       PropertyName := Token.Lexeme;
       Result := TGocciaMemberExpression.Create(Result, PropertyName, False,
@@ -6680,7 +6820,7 @@ begin
       CheckWithLexicalGoal(gttLess, glgInputElementDiv)) then
     Exit;
   raise TGocciaSyntaxError.Create('Expected "(" after a method name',
-    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    CursorLine, CursorColumn, FFileName, FSourceLines,
     SSuggestOpenParenMethodParameterList);
 end;
 
@@ -6741,6 +6881,9 @@ begin
       IsAsync := False;
       IsGenerator := False;
       CanBeShorthand := False;
+      // No expression starts where a member does: a spread's starts after its
+      // `...`. A `/` there is an operator (AsksAsOperator).
+      EnsureToken(FCurrent, glgInputElementDiv);
       MemberStartLine := Peek.StartLine;
       MemberStartColumn := Peek.Column;
       MemberStartOffset := Peek.Span.StartOffset;
@@ -6751,7 +6894,15 @@ begin
       // AsyncGeneratorMethod are `async [no LineTerminator here] ...`; after a
       // line break, or before `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
       // CoverInitializedName), `async` is a property name.
-      if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and not CheckNext(gttColon) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttLeftParen) and not CheckNext(gttAssign) and
+      // No expression starts after it either, so the token after it is read
+      // under the Div goal and kept: a `/` there is the method name that is
+      // missing, as a `+` is (#3438).
+      if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
+         not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
          (FCurrent + 1 < FTokens.Count) and
          not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -6780,7 +6931,7 @@ begin
       begin
         if IsGetter or IsSetter then
           raise TGocciaSyntaxError.Create('Accessor methods cannot be generator methods',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            CursorLine, CursorColumn, FFileName, FSourceLines,
             'Remove the "*" from the getter or setter declaration');
         Advance;
         IsGenerator := True;
@@ -6857,7 +7008,7 @@ begin
           ((Previous.TokenType = gttLet) and EffectiveNonStrictModeEnabled);
       end
       else
-        raise TGocciaSyntaxError.Create('Expected property name', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+        RaiseSyntaxErrorAtCursor('Expected property name',
           SSuggestPropertyKeysFormat);
 
       // The key is the token just consumed; `get`, `async` and `*` before it
@@ -6975,7 +7126,7 @@ begin
           // Shorthand property: { name } means { name: name }
           // Also handle default values in shorthand: { name = defaultValue }
           if IsComputed then
-            raise TGocciaSyntaxError.Create('Computed property names require a value', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            RaiseSyntaxErrorAtCursor('Computed property names require a value',
               SSuggestComputedPropertyNeedsValue);
           if not CanBeShorthand then
             raise TGocciaSyntaxError.Create(
@@ -7135,6 +7286,9 @@ begin
       Result[ParamCount].IsRest := False;
       Result[ParamCount].IsOptional := False;
       Result[ParamCount].TypeAnnotation := '';
+      // No expression starts where a parameter does. A `/` there is an
+      // operator (AsksAsOperator).
+      EnsureToken(FCurrent, glgInputElementDiv);
       Result[ParamCount].StartOffset := Peek.Span.StartOffset;
       Result[ParamCount].Line := Peek.StartLine;
       Result[ParamCount].Column := Peek.Column;
@@ -7419,7 +7573,7 @@ begin
     Advance;
     if Check(gttRightParen) then
       raise TGocciaSyntaxError.Create('Setter must have exactly one parameter',
-        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+        CursorLine, CursorColumn, FFileName, FSourceLines,
         SSuggestSetterOneParameter);
     Params := ParseParameterList;
     if Length(Params) <> 1 then
@@ -7860,7 +8014,7 @@ begin
   if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
     raise TGocciaSyntaxError.Create(
       'Line break between "yield" and "*" is not allowed',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestYieldDelegateSameLine);
   if Match(gttStar) then
     Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
@@ -8407,7 +8561,7 @@ begin
     Result := ExpressionStatement
   else if IsInvalidConciseMethodStatementStart then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       'Wrap the method in an object literal or declare a function instead')
   // ES2026 §13.1 LabelIdentifier[Yield, Await] excludes `yield` when [+Yield].
   // Scan the colon lookahead for `yield` in a generator under
@@ -8606,7 +8760,7 @@ begin
   if AIsConst then
     raise TGocciaSyntaxError.Create(
       'A definite assignment assertion is not permitted on a const declaration',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestDefiniteAssignmentNotOnConst);
 
   Advance;
@@ -8683,7 +8837,7 @@ begin
       if HasDefiniteAssignment and Check(gttAssign) then
         raise TGocciaSyntaxError.Create(
           'Declarations with initializers cannot also have definite assignment assertions',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestDefiniteAssignmentNoInitializer);
 
       if Match(gttAssign) then
@@ -8788,11 +8942,11 @@ begin
   if (Expr is TGocciaCallExpression) and Check(gttLeftBrace) and
      not HasLineTerminatorBeforePeek then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       'Wrap the method in an object literal or declare a function instead');
   if Check(gttNumber) and not HasLineTerminatorBeforePeek then
     raise TGocciaSyntaxError.Create('Unexpected numeric literal after expression',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       'Insert an operator or separate the statements with a semicolon');
   if not Check(gttSemicolon) and not Check(gttRightBrace) and
      not Check(gttEOF) and not HasLineTerminatorBeforePeek then
@@ -8813,7 +8967,7 @@ begin
        not StartsInterfaceStatement then
       ValidateReservedIdentifierName(Peek, True);
     raise TGocciaSyntaxError.Create('Expected ";" between expressions',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       'Insert a semicolon or place the next statement on a new line');
   end;
 
@@ -9125,26 +9279,33 @@ var
 begin
   if Check(gttStar) then
     Advance;
-  if Check(gttIdentifier) then
+  if IsIdentifierBindingToken(PeekWithLexicalGoal(glgInputElementDiv).TokenType) or
+     Check(gttLet) then
     Advance;
 
-  CollectGenericParameters;
+  if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    CollectGenericParameters;
 
-  if Check(gttLeftParen) then
+  // The head reads as a function's head that is not skipped does: no
+  // expression starts after the name or the type parameters, and a token there
+  // that is not the '(' is refused where it stands (ADR 0329, #3438). Skipped
+  // past, it left the rest of the line to be parsed as an expression.
+  if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    RaiseSyntaxErrorAtCursor('Expected "(" before function parameters',
+      SSuggestOpenParenMethodParameterList);
+
+  BracketStack.Initialize;
+  BracketStack.Open(tbkParenthesis, FCurrent);
+  Advance;
+  StartIndex := FCurrent;
+  while not IsAtEnd and (BracketStack.Count > 0) do
   begin
-    BracketStack.Initialize;
-    BracketStack.Open(tbkParenthesis, FCurrent);
-    Advance;
-    StartIndex := FCurrent;
-    while not IsAtEnd and (BracketStack.Count > 0) do
-    begin
-      SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
-      if StepTypeScannerToken(BracketStack, StartIndex, True,
-           tlsrGenericFunctionType, SkippedStart) = tssrToken then
-        Advance;
-    end;
-    CheckUnclosedTypeBracket(BracketStack);
+    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
+    if StepTypeScannerToken(BracketStack, StartIndex, True,
+         tlsrGenericFunctionType, SkippedStart) = tssrToken then
+      Advance;
   end;
+  CheckUnclosedTypeBracket(BracketStack);
 
   if Check(gttColon) then
   begin
@@ -9205,9 +9366,11 @@ end;
 // while `{ type as x }` and `{ type as as }` import or export the name `type`.
 function TGocciaParser.IsTypeOnlySpecifierModifier: Boolean;
 
+  // No expression starts after `type`, `type as` or `type as as` in a list of
+  // specifiers: a `/` there is an operator (AsksAsOperator).
   function IsNameAt(const AOffset: Integer): Boolean;
   begin
-    EnsureToken(FCurrent + AOffset, glgInputElementRegExp);
+    EnsureToken(FCurrent + AOffset, glgInputElementDiv);
     Result := (FCurrent + AOffset < FTokens.Count) and
       ((FTokens[FCurrent + AOffset].TokenType = gttString) or
        IsIdentifierNameToken(FTokens[FCurrent + AOffset].TokenType));
@@ -9215,7 +9378,7 @@ function TGocciaParser.IsTypeOnlySpecifierModifier: Boolean;
 
   function IsAsAt(const AOffset: Integer): Boolean;
   begin
-    EnsureToken(FCurrent + AOffset, glgInputElementRegExp);
+    EnsureToken(FCurrent + AOffset, glgInputElementDiv);
     Result := (FCurrent + AOffset < FTokens.Count) and
       (FTokens[FCurrent + AOffset].TokenType = gttAs);
   end;
@@ -9305,7 +9468,7 @@ begin
       if HasDefiniteAssignment and Check(gttAssign) then
         raise TGocciaSyntaxError.Create(
           'Declarations with initializers cannot also have definite assignment assertions',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestDefiniteAssignmentNoInitializer);
 
       if Match(gttAssign) then
@@ -9414,7 +9577,7 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          CursorLine, CursorColumn, FFileName, FSourceLines);
 
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
@@ -9440,8 +9603,10 @@ begin
       end;
 
       // Neither `in` nor `of` follows the name: the declaration of a
-      // for(init; test; update) head, read below, or no head at all.
-      if ClassifyForHead(FCurrent, True, True) = fhkInOrOf then
+      // for(init; test; update) head, read below, or no head at all. No
+      // expression starts after the name, so a `/` there divides (#3438).
+      EnsureToken(FCurrent, glgInputElementDiv);
+      if ClassifyForHead(FCurrent, True, True, True) = fhkInOrOf then
         RefuseForHead(Peek);
       RewindTo(AfterLeftParen);
       BindingName := '';
@@ -9479,7 +9644,7 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          CursorLine, CursorColumn, FFileName, FSourceLines);
 
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
@@ -9520,6 +9685,9 @@ begin
       IsConst := Check(gttConst);
       IsVar := FVarDeclarationsEnabled and Check(gttVar);
       Advance; // consume const/let/var
+      // A binding follows, and no expression starts there: a `/` is an
+      // operator (AsksAsOperator), which the scan below reads on past.
+      EnsureToken(FCurrent, glgInputElementDiv);
 
       // Check if this is a for...of: need binding + 'of'
       if Check(gttLeftBracket) or Check(gttLeftBrace) then
@@ -9546,7 +9714,7 @@ begin
               (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) or
               ForInOfFollowsBindingAt(FCurrent + 1) or
               (Check(gttHash) and ForInOfFollowsBindingAt(FCurrent + 2)) or
-              (ClassifyForHead(FCurrent, False, True) = fhkInOrOf) then
+              (ClassifyForHead(FCurrent, False, True, True) = fhkInOrOf) then
       begin
         if IsVar then
           Token := ConsumeVarBindingName('Expected variable name',
@@ -9569,11 +9737,11 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_IS) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          CursorLine, CursorColumn, FFileName, FSourceLines);
 
       if Assigned(BindingPattern) and CheckContextualKeyword(KEYWORD_IS) then
         raise TGocciaSyntaxError.Create('Pattern-filtered for...of requires an identifier binding before "is"',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           'Use for (const item is Pattern of items), not a destructuring subject before "is"');
 
       if (BindingName <> '') and MatchContextualKeyword(KEYWORD_IS) then
@@ -9582,18 +9750,18 @@ begin
       // Check for 'of' keyword
       if Assigned(MatchPattern) and not CheckContextualKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create('Expected "of" after pattern-filtered for loop pattern',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           'Use for (const item is Pattern of iterable)');
 
       if CheckEscapedIdentifierKeyword(KEYWORD_IN) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          CursorLine, CursorColumn, FFileName, FSourceLines);
 
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          CursorLine, CursorColumn, FFileName, FSourceLines);
 
       if Check(gttIn) then
       begin
@@ -9660,8 +9828,10 @@ begin
       // off is; the parse reads only a head the scan finds no `in` in.
       // A head the scan is not sure of (fhkUnsure) goes neither way: it is
       // left to the loop's reading below, which reads that for-in statement
-      // only while for-in loops are on.
-      if ClassifyForHead(FCurrent, True, True) = fhkInOrOf then
+      // only while for-in loops are on. No expression starts after the
+      // binding, so a `/` there divides (#3438).
+      EnsureToken(FCurrent, glgInputElementDiv);
+      if ClassifyForHead(FCurrent, True, True, True) = fhkInOrOf then
       begin
         if IsVar and (BindingName <> '') and Check(gttAssign) and
            not IsAwait and EffectiveNonStrictModeEnabled then
@@ -9729,7 +9899,7 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+          CursorLine, CursorColumn, FFileName, FSourceLines);
 
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
@@ -9753,7 +9923,7 @@ begin
             (TGocciaIdentifierExpression(TargetExpr).Name = KEYWORD_ASYNC) and
             not IsAwait and (TargetEnd = FCurrent)) then
           raise TGocciaSyntaxError.Create('The left-hand side of a for-of loop may not be ''let'' or ''async''',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+            CursorLine, CursorColumn, FFileName, FSourceLines);
         AssignmentTarget := ForHeadTargetPattern(TargetExpr);
         Advance; // consume 'of'
         IterableExpr := Assignment;
@@ -9907,13 +10077,20 @@ end;
 // or fhkUnread: where it does not parse as a for-in or for-of head it is left
 // to the loop's reading.
 //
+// AFromDivides is for a caller whose token at AFrom follows a binding's name
+// or stands where a binding goes, after `var`, `let` or `const`: no expression
+// starts there. The caller has scanned that token under the division goal,
+// so a `/` or `/=` there is no guess, and the scan reads on past it as past a
+// `+` (#3438).
+//
 // It catches a lexer's error and leaves the parser where it was: a token whose
 // reading depends on the lexical goal is given back, so that the parse which
 // reaches it scans it under its own goal. Only the error of a compile limit,
 // which Advance checks, and of the nesting limit, which a template nested in
 // a template's substitution counts toward, leave it.
 function TGocciaParser.ClassifyForHead(const AFrom: Integer;
-  const AAfterOperand, AStopAtSlash: Boolean): TForHeadKind;
+  const AAfterOperand, AStopAtSlash: Boolean;
+  const AFromDivides: Boolean): TForHeadKind;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
@@ -10025,7 +10202,11 @@ begin
       while True do
       begin
         CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
-        if CurrentType in [gttSlash, gttSlashAssign, gttRegex] then
+        // Right after a binding's name (AFromDivides) a `/` divides, and the
+        // caller has scanned it so (#3438).
+        if (CurrentType in [gttSlash, gttSlashAssign, gttRegex]) and
+           not (AFromDivides and (FCurrent = AFrom) and
+                (CurrentType <> gttRegex)) then
         begin
           if AStopAtSlash then
             Exit(fhkUnsure);
@@ -10194,7 +10375,7 @@ begin
         Exit;
       Advance;
       // the binding names ConsumeVarBindingName takes, `let` in non-strict code
-      if not (IsIdentifierBindingToken(Peek.TokenType) or
+      if not (IsIdentifierBindingToken(AskedTokenType) or
               (Check(gttLet) and EffectiveNonStrictModeEnabled)) then
         Exit;
       Advance;
@@ -10461,7 +10642,7 @@ begin
   begin
     AddUnsupportedFeatureWarning('''var'' in for-init requires --compat-var',
       'Use ''let''/''const'' or enable --compat-var',
-      Peek.StartLine, Peek.Column);
+      CursorLine, CursorColumn);
     SkipUntilSemicolon(ssmVarDeclaration);
     InitStmt := nil;
   end
@@ -11057,12 +11238,10 @@ begin
       end
       else
       begin
-        if IsIdentifierNameToken(Peek.TokenType) then
+        if IsIdentifierNameToken(AskedTokenType) then
           PropertyName := Advance.Lexeme
         else
-          raise TGocciaSyntaxError.Create(
-            'Expected property name after "."',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          RaiseSyntaxErrorAtCursor('Expected property name after "."',
             SSuggestPropertyNameIdentifier);
         Result := TGocciaMemberExpression.Create(
           Result, PropertyName, False, SourceSpanFromToken(Previous));
@@ -11162,9 +11341,9 @@ begin
     begin
       // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
       // word or an escaped one included, or a StringLiteral.
-      if not (Check(gttString) or IsIdentifierNameToken(Peek.TokenType)) then
-        raise TGocciaSyntaxError.Create('Expected enum member name', Peek.StartLine,
-          Peek.Column, FFileName, FSourceLines, SSuggestEnumMemberName);
+      if not (Check(gttString) or IsIdentifierNameToken(AskedTokenType)) then
+        RaiseSyntaxErrorAtCursor('Expected enum member name',
+          SSuggestEnumMemberName);
       // "An IdentifierReference in an enum member initializer may refer to the
       // name of a prior declaration": a string that spells no identifier name
       // ("%this", "a b", "") names nothing a later initializer can refer to.
@@ -11317,7 +11496,9 @@ var
     stays type-only, a default binding named `from`. }
   function IsTypeDefaultBindingStart: Boolean;
   begin
-    EnsureToken(FCurrent + 2, glgInputElementRegExp);
+    // No expression starts after `type` here, nor after the token after it:
+    // a `/` there is an operator (AsksAsOperator).
+    EnsureToken(FCurrent + 2, glgInputElementDiv);
     if FCurrent + 1 >= FTokens.Count then
       Exit(False);
     Result := (FTokens[FCurrent + 1].TokenType = gttComma) or
@@ -11328,9 +11509,13 @@ var
 
   function IsSourcePhaseImportStart: Boolean;
   begin
-    EnsureToken(FCurrent + 2, glgInputElementRegExp);
-    Result := CheckUnescapedIdentifierKeyword(KEYWORD_SOURCE) and
-      (FCurrent + 2 < FTokens.Count) and
+    if not CheckUnescapedIdentifierKeyword(KEYWORD_SOURCE) then
+      Exit(False);
+    // No expression starts after `source` here, nor after the token after
+    // it: a `/` there is an operator (AsksAsOperator). After a module
+    // specifier, `import "m"`, the next statement may start with one.
+    EnsureToken(FCurrent + 2, glgInputElementDiv);
+    Result := (FCurrent + 2 < FTokens.Count) and
       IsIdentifierBindingToken(FTokens[FCurrent + 1].TokenType) and
       (FTokens[FCurrent + 2].TokenType = gttFrom);
   end;
@@ -11429,7 +11614,7 @@ begin
     Exit;
   end;
 
-  if IsIdentifierBindingToken(Peek.TokenType) then
+  if IsIdentifierBindingToken(AskedTokenType) then
   begin
     Imports := TStringStringMap.Create;
     try
@@ -11469,6 +11654,8 @@ begin
           SSuggestOpenBraceImportList);
         while not Check(gttRightBrace) and not IsAtEnd do
         begin
+          // no expression starts in a list of specifiers (AsksAsOperator)
+          EnsureToken(FCurrent, glgInputElementDiv);
           SpecifierStart := Peek.Span.StartOffset;
           IsTypeOnlyBinding := IsTypeOnlySpecifierModifier;
           if IsTypeOnlyBinding then
@@ -11480,6 +11667,8 @@ begin
 
           if Match(gttAs) then
           begin
+            // a name follows `as` (AsksAsOperator)
+            EnsureToken(FCurrent, glgInputElementDiv);
             if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
               LocalName := Advance.Lexeme
             else
@@ -11556,6 +11745,8 @@ begin
   try
     while not Check(gttRightBrace) and not IsAtEnd do
     begin
+      // no expression starts in a list of specifiers (AsksAsOperator)
+      EnsureToken(FCurrent, glgInputElementDiv);
       SpecifierStart := Peek.Span.StartOffset;
       IsTypeOnlyBinding := IsTypeOnlySpecifierModifier;
       if IsTypeOnlyBinding then
@@ -11567,6 +11758,8 @@ begin
 
       if Match(gttAs) then
       begin
+        // a name follows `as` (AsksAsOperator)
+        EnsureToken(FCurrent, glgInputElementDiv);
         if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
           LocalName := Advance.Lexeme
         else
@@ -11681,16 +11874,23 @@ var
 
   function HasFromClauseAfterNamedExports: Boolean;
   var
-    ScanIndex: Integer;
+    ScanIndex, Line, Column: Integer;
   begin
+    // No expression starts in the list, so its tokens are scanned as
+    // operators (AsksAsOperator). The token after its `}` is asked for by
+    // name too: a `/` there is given back unscanned, so that under ASI it can
+    // start the next statement, and on the same line it is refused where it
+    // stands.
     ScanIndex := FCurrent;
-    EnsureToken(ScanIndex, glgInputElementRegExp);
+    EnsureToken(ScanIndex, glgInputElementDiv);
     while (ScanIndex < FTokens.Count) and
       (FTokens[ScanIndex].TokenType <> gttRightBrace) do
     begin
       Inc(ScanIndex);
-      EnsureToken(ScanIndex, glgInputElementRegExp);
+      EnsureToken(ScanIndex, glgInputElementDiv);
     end;
+    if (ScanIndex < FTokens.Count) and AsksAsOperator(ScanIndex + 1) then
+      Exit(ScanAsOperator(ScanIndex + 1, Line, Column) = gttFrom);
     EnsureToken(ScanIndex + 1, glgInputElementRegExp);
     Result := (ScanIndex + 1 < FTokens.Count) and
       (FTokens[ScanIndex + 1].TokenType = gttFrom);
@@ -12100,6 +12300,8 @@ begin
 
   while not Check(gttRightBrace) and not IsAtEnd do
   begin
+    // no expression starts in a list of specifiers (AsksAsOperator)
+    EnsureToken(FCurrent, glgInputElementDiv);
     SpecifierStart := Peek.Span.StartOffset;
     IsTypeOnlyBinding := IsTypeOnlySpecifierModifier;
     if IsTypeOnlyBinding then
@@ -12596,9 +12798,13 @@ begin
         Continue;
       end;
 
+      // No expression starts a member, after its decorators either, so a `/`
+      // there is an operator (AsksAsOperator), refused as a `+` is (#3438).
       // A member's range starts at its first decorator.
+      EnsureToken(FCurrent, glgInputElementDiv);
       MemberRangeStart := Peek.Span.StartOffset;
       MemberDecorators := ParseDecorators;
+      EnsureToken(FCurrent, glgInputElementDiv);
       IsAccessor := False;
       MemberStartLine := Peek.StartLine;
       MemberStartColumn := Peek.Column;
@@ -12617,7 +12823,7 @@ begin
           if Length(MemberDecorators) > 0 then
             raise TGocciaSyntaxError.Create(
               'Decorators cannot be applied to static blocks',
-              Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+              CursorLine, CursorColumn, FFileName, FSourceLines,
               SSuggestStaticBlockNoDecorators);
           Consume(gttLeftBrace, 'Expected "{" after "static"',
             SSuggestOpenBraceClassBody);
@@ -12986,6 +13192,9 @@ begin
 
         if Check(gttSemicolon) then
           Advance;
+        // The next member starts here, where no expression starts
+        // (AsksAsOperator).
+        EnsureToken(FCurrent, glgInputElementDiv);
         PropertyValue := TGocciaLiteralExpression.CreateUndefined(Peek.Span);
 
         if (Length(MemberDecorators) > 0) or IsStatic or IsComputed then
@@ -13171,7 +13380,7 @@ begin
       end
       else
         raise TGocciaSyntaxError.Create('Expected "(" for method, "=" for property assignment, or ";" for property declaration',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestClassMemberExpectedSyntax);
     end;
     CloseClassMemberRanges(Elements, FieldOrder, ElementMark, FieldMark,
@@ -13251,7 +13460,7 @@ procedure TGocciaParser.RaiseDecoratorsBothSidesOfExport;
 begin
   raise TGocciaSyntaxError.Create(
     'Decorators cannot appear both before and after "export"',
-    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    CursorLine, CursorColumn, FFileName, FSourceLines,
     SSuggestDecoratorsOneSideOfExport);
 end;
 
@@ -13280,7 +13489,7 @@ procedure TGocciaParser.CheckAwaitStatement(const AConstruct: string);
 begin
   RefuseAwaitInClassStaticBlock;
   if ScriptRefusesTopLevelAwait then
-    RaiseScriptTopLevelAwait(AConstruct, Peek.StartLine, Peek.Column);
+    RaiseScriptTopLevelAwait(AConstruct, CursorLine, CursorColumn);
   // the static block check above leaves only depth 0 outside static blocks
   if FFunctionDepth = 0 then
   begin
@@ -13302,14 +13511,14 @@ begin
   if FClassFieldInitializerFunctionDepth = FFunctionDepth then
     raise TGocciaSyntaxError.Create(
       'await is not allowed in a class field initializer',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestAwaitInAsyncBody);
   if FParameterListFunctionDepth = FFunctionDepth then
     raise TGocciaSyntaxError.Create(SAwaitInFunctionParameters,
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestAwaitInAsyncBody);
   if ScriptRefusesTopLevelAwait then
-    RaiseScriptTopLevelAwait(KEYWORD_AWAIT, Peek.StartLine, Peek.Column);
+    RaiseScriptTopLevelAwait(KEYWORD_AWAIT, CursorLine, CursorColumn);
   RaiseAwaitOutsideAsync(KEYWORD_AWAIT, SSuggestMakeFunctionAsync);
 end;
 
@@ -13327,7 +13536,7 @@ procedure TGocciaParser.RaiseAwaitOutsideAsync(const AConstruct,
 begin
   raise TGocciaSyntaxError.Create(
     '''' + AConstruct + ''' is only valid in async functions and at the top level of modules',
-    Peek.StartLine, Peek.Column, FFileName, FSourceLines, ASuggestion);
+    CursorLine, CursorColumn, FFileName, FSourceLines, ASuggestion);
 end;
 
 { ES2026 §15.7.1: it is a SyntaxError if a ClassStaticBlockStatementList
@@ -13338,7 +13547,7 @@ begin
   if FStaticBlockFunctionDepth = FFunctionDepth then
     raise TGocciaSyntaxError.Create(
       'await is not allowed in a class static block',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+      CursorLine, CursorColumn, FFileName, FSourceLines);
 end;
 
 procedure TGocciaParser.RaiseScriptTopLevelAwait(const AConstruct: string;
@@ -13368,7 +13577,7 @@ begin
   if FScriptAwaitFallback and (FModuleSyntaxDetected or
      FTopLevelAwaitStatement) then
     raise TGocciaSyntaxError.Create('Module declarations prevent Script fallback',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
+      CursorLine, CursorColumn, FFileName, FSourceLines);
   // a top-level for await is top-level await too (ES2026 §14.7.5: only with
   // [+Await], which a ScriptBody lacks), and so is a top-level await using
   // declaration or for (await using …) head (ES2027 §14.3.1, §14.7.5;
@@ -14774,6 +14983,54 @@ begin
     else
       Items[Count - 1].Kind := tbkBraceKey;
   end;
+end;
+
+// The `/`, `/=` or regular expression at the cursor, in a type. One not
+// scanned yet (SlashGivenBack) is read as an operator.
+procedure TGocciaParser.RaiseSlashNotTypeSyntax;
+var
+  Line, Column: Integer;
+  TokenType: TGocciaTokenType;
+  Lexeme: string;
+begin
+  if AsksAsOperator(FCurrent) then
+    TokenType := ScanAsOperator(FCurrent, Line, Column)
+  else
+  begin
+    TokenType := Peek.TokenType;
+    Line := Peek.StartLine;
+    Column := Peek.Column;
+  end;
+  if TokenType = gttSlashAssign then
+    Lexeme := '/='
+  else
+    Lexeme := '/';
+  raise TGocciaSyntaxError.Create(
+    Format('"%s" is not valid type syntax', [Lexeme]),
+    Line, Column, FFileName, FSourceLines, SSuggestTypeSyntaxOperator);
+end;
+
+// The operator at the cursor after the complete type that runs from
+// AStartIndex to APreviousIndex. A type that is one word, such as `number`, is
+// named; any other is not, since its last token is not the whole type
+// (`A | B`, `Math.PI`, `keyof T`).
+procedure TGocciaParser.RaiseOperatorAfterType(const AStartIndex,
+  APreviousIndex: Integer);
+var
+  Previous: TGocciaToken;
+begin
+  Previous := FTokens[APreviousIndex];
+  if (APreviousIndex = AStartIndex) and
+     IsIdentifierNameToken(Previous.TokenType) then
+    raise TGocciaSyntaxError.Create(
+      Format('Unexpected "%s" after the type "%s"',
+        [Peek.Lexeme, Previous.Lexeme]),
+      CursorLine, CursorColumn, FFileName, FSourceLines,
+      SSuggestOperatorAfterType);
+  raise TGocciaSyntaxError.Create(
+    Format('Unexpected "%s" after a type', [Peek.Lexeme]),
+    CursorLine, CursorColumn, FFileName, FSourceLines,
+    SSuggestOperatorAfterType);
 end;
 
 procedure TGocciaParser.RaiseUnexpectedTypeBracket(const AToken: TGocciaToken);
@@ -17110,6 +17367,16 @@ var
   LeftShiftOpensLists: Boolean;
 begin
   ASkippedStart := FCurrent;
+  // A type holds no `/`, and an expression in it starts after a `[` or a `=`,
+  // which a step skips with the expression. So the token is read as an
+  // operator (AsksAsOperator), and a `/` or `/=` is refused where it stands,
+  // as a token that is not type syntax (#3438).
+  if SlashGivenBack or (Peek.TokenType in SLASH_TOKENS) then
+  begin
+    if ARaiseOnBracketError then
+      RaiseSlashNotTypeSyntax;
+    Exit(tssrBracketError);
+  end;
   CurrentToken := Peek;
   TokenType := CurrentToken.TokenType;
 
@@ -17454,7 +17721,7 @@ begin
 
   if FCurrent = StartIndex then
     raise TGocciaSyntaxError.Create('Expected a type annotation',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines, SSuggestTypeExpected);
+      CursorLine, CursorColumn, FFileName, FSourceLines, SSuggestTypeExpected);
 
   ValidateTypeSyntaxTokens(StartIndex, FCurrent);
 end;
@@ -18067,6 +18334,38 @@ begin
 
   while True do
   begin
+    // In a type a `/` is no type syntax (StepTypeScannerToken). Read as an
+    // operator, one where a line break ends the type under ASI is left
+    // unscanned for the next statement, whose first token it is, and may start
+    // a regular expression there.
+    if not AInExpression and SlashGivenBack then
+    begin
+      // Only once the type is complete: after `number |` it goes on across
+      // the line break, as for any other token, and the `/` is refused in it.
+      if (BracketStack.Count = 0) and FAutomaticSemicolonInsertion and
+         HasLineTerminatorBeforePeek and (FCurrent - 1 >= StartIndex) and
+         not TypeTokenExpectsOperand(FCurrent - 1, StartIndex, nil) then
+        Exit;
+      // A committed annotation reads it as the operator it is, and refuses it
+      // below.
+      EnsureToken(FCurrent, glgInputElementDiv);
+      if not ARaiseOnBracketError then
+      begin
+        // A guess, such as the arrow function probe (IsArrowFunction), steps
+        // over one after a complete type as it steps over a `+` there, so
+        // that `(a: number / 2) => a` is taken for the arrow it looks like and
+        // its committed parse refuses the `/` as it refuses a `+`. The probe
+        // drops the tokens it scanned once it has scanned a `/`
+        // (HasGoalSensitiveTokenSince).
+        if (BracketStack.Count = 0) and (FCurrent - 1 >= StartIndex) and
+           not TypeTokenExpectsOperand(FCurrent - 1, StartIndex, Peek) then
+        begin
+          Advance;
+          Continue;
+        end;
+        Exit;
+      end;
+    end;
     if AInExpression then
       TokenType := PeekWithLexicalGoal(glgInputElementDiv).TokenType
     else
@@ -18178,6 +18477,22 @@ begin
       if IsTerminator and not ContinuesType then
         Exit;
 
+      // Only a type operator or the end of the type can follow a complete
+      // type. An operator of an expression there is refused where it stands
+      // (#3438): in `class C { x: number + 2 }` the type went on to the class's
+      // `}`, and with a `;` after it the `+ 2` was erased with the type. The
+      // tokens before it are checked first, as they would have been once the
+      // type was collected, so that an earlier defect is the one reported:
+      // the `;` in `(x: number; n++) => x`.
+      if ARaiseOnBracketError and not AInExpression and
+         (TokenType in OPERATORS_AFTER_NO_TYPE) and
+         (PreviousIndex >= StartIndex) and
+         not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) then
+      begin
+        ValidateTypeSyntaxTokens(StartIndex, FCurrent);
+        RaiseOperatorAfterType(StartIndex, PreviousIndex);
+      end;
+
       case TokenType of
         gttExtends:
           if OpensConditionalType then
@@ -18242,7 +18557,7 @@ begin
               gttUnsignedRightShiftAssign]) then
           raise TGocciaSyntaxError.Create(
             Format('"%s" is not valid type syntax', [Peek.Lexeme]),
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            CursorLine, CursorColumn, FFileName, FSourceLines,
             SSuggestTypeSyntaxOperator);
     end;
 
@@ -20566,13 +20881,23 @@ begin
 end;
 
 // The token at the cursor is none the declaration being read can go on with.
+// For a place where no expression starts: a token not yet scanned there is
+// read as an operator (AsksAsOperator).
 procedure TGocciaParser.RaiseSyntaxErrorAtCursor(const AMessage,
   ASuggestion: string);
 var
   Token: TGocciaToken;
+  Line, Column: Integer;
 begin
-  Token := Peek;
-  raise TGocciaSyntaxError.Create(AMessage, Token.StartLine, Token.Column,
+  if AsksAsOperator(FCurrent) then
+    ScanAsOperator(FCurrent, Line, Column)
+  else
+  begin
+    Token := Peek;
+    Line := Token.StartLine;
+    Column := Token.Column;
+  end;
+  raise TGocciaSyntaxError.Create(AMessage, Line, Column,
     FFileName, FSourceLines, ASuggestion);
 end;
 
@@ -21053,7 +21378,7 @@ begin
         if (FCurrent + 1 < FTokens.Count) and
            IsIdentifierNameToken(FTokens[FCurrent + 1].TokenType) then
           raise TGocciaSyntaxError.Create('Expected class name',
-            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+            CursorLine, CursorColumn, FFileName, FSourceLines,
             SSuggestProvideClassName);
       end;
     end;
@@ -21247,8 +21572,22 @@ begin
         Inc(NameIndex);
       RequireAmbientDeclarationName(NameIndex, 'Expected function name',
         SSuggestProvideFunctionName);
+      // The head reads as the head of a function that is not ambient does
+      // (ADR 0329): the type parameters close at their own '>', and the token
+      // after them or after the name is read as an operator. Anything there but
+      // the '(' is refused where it stands (#3438). The skip below asked
+      // nothing of it and took `declare function f + 2 (): void;`.
+      while FCurrent <= NameIndex do
+        Advance;
+      if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+        CollectGenericParameters;
+      if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+        RaiseSyntaxErrorAtCursor('Expected "(" before function parameters',
+          SSuggestOpenParenMethodParameterList);
+      SkipUntilSemicolon(ssmAmbientDeclaration);
+      Exit;
     end;
-    if Check(gttLet) or Check(gttVar) or Check(gttFunction) then
+    if Check(gttLet) or Check(gttVar) then
       SkipUntilSemicolon(ssmAmbientDeclaration)
     else
     begin
@@ -21974,7 +22313,7 @@ begin
       if FStrictModeActive then
         raise TGocciaSyntaxError.Create(
           'Legacy octal integer literals are not allowed in strict mode',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestNumberFormatValid);
 
       Exit(TBigInteger.FromOctalString(NormalizedLexeme,
@@ -21987,7 +22326,7 @@ begin
      (NormalizedLexeme[2] in ['0'..'9']) then
     raise TGocciaSyntaxError.Create(
       'Decimals with leading zeros are not allowed in strict mode',
-      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+      CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestNumberFormatValid);
 
   // NumericLiteral grammar is owned by the lexer/parser; NumericText owns the
@@ -21998,7 +22337,7 @@ begin
   if not IsNan(Value) then
     Exit(Value);
 
-  raise TGocciaSyntaxError.Create('Invalid number format: ' + ALexeme, Peek.StartLine, Peek.Column,
+  raise TGocciaSyntaxError.Create('Invalid number format: ' + ALexeme, CursorLine, CursorColumn,
     FFileName, FSourceLines,
     SSuggestNumberFormatValid);
 end;
@@ -22093,7 +22432,7 @@ begin
   // Contextual words with their own token types (`as`, `from`, `static`)
   // are Identifiers too; ValidateIdentifierBinding rejects the ones that
   // are reserved in strict mode code.
-  else if IsIdentifierBindingToken(Peek.TokenType) then
+  else if IsIdentifierBindingToken(AskedTokenType) then
   begin
     BindingToken := Advance;
     ValidateIdentifierBinding(BindingToken);
@@ -22101,7 +22440,7 @@ begin
       BindingToken.Lexeme, BindingToken.Span);
   end
   else
-    raise TGocciaSyntaxError.Create('Expected destructuring pattern', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+    RaiseSyntaxErrorAtCursor('Expected destructuring pattern',
       SSuggestDestructuringArrayOrObject);
 end;
 
@@ -22220,7 +22559,7 @@ begin
           Consume(gttRightBracket, 'Expected "]" after computed property key',
             SSuggestCloseBracketComputedPropertyKey);
         end
-        else if IsIdentifierNameToken(Peek.TokenType) then
+        else if IsIdentifierNameToken(AskedTokenType) then
         begin
           KeyToken := Advance;
           CanUseShorthand := True;
@@ -22240,7 +22579,7 @@ begin
           Key := ConvertBigIntLiteralName(Advance.Lexeme);
         end
         else
-          raise TGocciaSyntaxError.Create('Expected property name in object pattern', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          RaiseSyntaxErrorAtCursor('Expected property name in object pattern',
             SSuggestObjectPatternPropertyName);
 
         // Check for shorthand or full syntax
@@ -22729,7 +23068,7 @@ begin
       else
       begin
         raise TGocciaSyntaxError.Create('Expected "case" or "default" in switch body',
-          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
+          CursorLine, CursorColumn, FFileName, FSourceLines,
           SSuggestSwitchCaseOrDefault);
       end;
 
@@ -22780,7 +23119,7 @@ begin
   TargetLabel := '';
 
   // ES2026 §14.9 BreakStatement : break [no LineTerminator here] LabelIdentifier ;
-  if FLabelStatementsEnabled and IsLabelIdentifierToken(Peek.TokenType) and
+  if FLabelStatementsEnabled and IsLabelIdentifierToken(AskedTokenType) and
      not HasLineTerminatorBeforePeek then
   begin
     TargetLabel := Advance.Lexeme;
@@ -22805,7 +23144,7 @@ begin
   TargetLabel := '';
 
   // ES2026 §14.8 ContinueStatement : continue [no LineTerminator here] LabelIdentifier ;
-  if FLabelStatementsEnabled and IsLabelIdentifierToken(Peek.TokenType) and
+  if FLabelStatementsEnabled and IsLabelIdentifierToken(AskedTokenType) and
      not HasLineTerminatorBeforePeek then
   begin
     TargetLabel := Advance.Lexeme;

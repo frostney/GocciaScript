@@ -9,6 +9,10 @@ uses
 
   BigInteger;
 
+type
+  // Answers True when the caller wants a conversion of a long text to stop.
+  TNumericCancelCheck = function: Boolean;
+
 function CreateInvariantFormatSettings: TFormatSettings;
 
 // Uses each compiler's native RTL name for parsing an unsigned 64-bit value.
@@ -51,12 +55,24 @@ function NumberToString(const AValue: Double): string;
 // its own partial parser.
 function StringToNumber(const AText: string): Double;
 
+// DecimalTextToNumber and StringToNumber on ALength code units, for a caller
+// that must be able to stop inside a long text without raising. ACancel, when
+// given, is asked every 2^14 code units, and once it answers True the function
+// returns False.
+function TryDecimalTextToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+function TryStringToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+
 // The value of a NonDecimalIntegerLiteral's text (0b, 0o or 0x and its
 // digits, no sign, no whitespace and no separators), or NaN when it is not
 // one: StringToNumber's conversion without its trim, which reads the whole
 // text. AStep, when given, is called every 2^20 digits as the digits are
-// checked and converted (TBigInteger's radix steps), for a caller with limits
-// of its own (a compile) that stops the conversion by raising from it.
+// checked, for a caller with limits of its own (a compile) that stops the
+// conversion by raising from it. Digits past the largest Number are not
+// converted.
 function NonDecimalIntegerTextToNumber(const AText: string;
   const AStep: TBigIntegerStep = nil): Double;
 
@@ -83,12 +99,11 @@ const
     digits after that are skipped. 10^15 meets both; a wider text index
     needs the first one checked again. }
   DECIMAL_EXPONENT_CLAMP = Int64(1000000000000000);
-  { the digits TryNonDecimalIntegerToNumber checks between two calls of its
-    step (a mask: a power of two less one) }
-  NON_DECIMAL_STEP_MASK = (1 shl 20) - 1;
-  { the characters TryDecimalComponents reads between two calls of its step
-    when the caller supplied one (a mask: a power of two less one) }
-  DECIMAL_STEP_MASK = (1 shl 20) - 1;
+  { the code units a scan reads between two calls of ScanGoesOn, and between
+    two calls of the caller's step, a multiple of the first (each a mask: a
+    power of two less one) }
+  SCAN_POLL_MASK = (1 shl 14) - 1;
+  SCAN_STEP_MASK = (1 shl 20) - 1;
   { Any binary64 midpoint (2m + 1) * 2^k with 0 <= m < 2^53 and
     -1075 <= k <= 970 has at most 768 significant decimal digits
     ((2^54 - 1) * 5^1075 has 768 digits; 2^-1075 has 752; integer midpoints
@@ -810,58 +825,72 @@ begin
   end;
 end;
 
-function TryDecimalComponents(const AText: string;
-  out AComponents: TDecimalComponents;
-  const AStep: TBigIntegerStep): Boolean;
+// Whether a scan at APosition (the count of code units up to and with this
+// one, a multiple of 2^14) goes on: False when ACancel asked to stop. AStep is
+// called at the multiples of 2^20 and stops the scan by raising.
+function ScanGoesOn(const APosition: Integer; const AStep: TBigIntegerStep;
+  const ACancel: TNumericCancelCheck): Boolean;
+begin
+  if Assigned(ACancel) and ACancel() then
+    Exit(False);
+  if ((APosition and SCAN_STEP_MASK) = 0) and Assigned(AStep) then
+    AStep();
+  Result := True;
+end;
+
+// Reads the decimal numeral that the ALength code units spell. AValid is False
+// when they spell none. Returns False only when ACancel stopped the scan.
+function TryDecimalComponents(const AChars: PWideChar; const ALength: Integer;
+  const AStep: TBigIntegerStep; const ACancel: TNumericCancelCheck;
+  out AComponents: TDecimalComponents; out AValid: Boolean): Boolean;
 var
-  Index, TextLength, StoredDigits, TrailingIndex: Integer;
+  Index, StoredDigits, TrailingIndex: Integer;
   HasAnyDigit, ExponentNegative, HasExponent: Boolean;
   FractionDigits, DroppedDigits, ExponentValue: Int64;
   Character: Char;
 begin
-  Result := False;
+  Result := True;
+  AValid := False;
   AComponents.Negative := False;
   AComponents.DigitCount := 0;
   AComponents.DecimalExponent := 0;
   AComponents.HasTruncatedNonZero := False;
-  TextLength := Length(AText);
-  Index := 1;
+  Index := 0;
   StoredDigits := 0;
   HasAnyDigit := False;
   FractionDigits := 0;
   DroppedDigits := 0;
 
-  if Index <= TextLength then
+  if Index < ALength then
   begin
-    if AText[Index] = '-' then
+    if AChars[Index] = '-' then
     begin
       AComponents.Negative := True;
       Inc(Index);
     end
-    else if AText[Index] = '+' then
+    else if AChars[Index] = '+' then
       Inc(Index);
   end;
 
-  while Index <= TextLength do
+  while Index < ALength do
   begin
-    if ((Index and DECIMAL_STEP_MASK) = 0) and Assigned(AStep) then
-      AStep();
-    Character := AText[Index];
+    Character := AChars[Index];
     if not IsDecimalDigit(Character) then
       Break;
     HasAnyDigit := True;
     AppendSignificantDigit(AComponents, StoredDigits, DroppedDigits, Character);
     Inc(Index);
+    if ((Index and SCAN_POLL_MASK) = 0) and
+       not ScanGoesOn(Index, AStep, ACancel) then
+      Exit(False);
   end;
 
-  if (Index <= TextLength) and (AText[Index] = '.') then
+  if (Index < ALength) and (AChars[Index] = '.') then
   begin
     Inc(Index);
-    while Index <= TextLength do
+    while Index < ALength do
     begin
-      if ((Index and DECIMAL_STEP_MASK) = 0) and Assigned(AStep) then
-        AStep();
-      Character := AText[Index];
+      Character := AChars[Index];
       if not IsDecimalDigit(Character) then
         Break;
       HasAnyDigit := True;
@@ -869,6 +898,9 @@ begin
       AppendSignificantDigit(AComponents, StoredDigits, DroppedDigits,
         Character);
       Inc(Index);
+      if ((Index and SCAN_POLL_MASK) = 0) and
+         not ScanGoesOn(Index, AStep, ACancel) then
+        Exit(False);
     end;
   end;
 
@@ -878,24 +910,22 @@ begin
   ExponentValue := 0;
   ExponentNegative := False;
   HasExponent := False;
-  if (Index <= TextLength) and
-     ((AText[Index] = 'e') or (AText[Index] = 'E')) then
+  if (Index < ALength) and
+     ((AChars[Index] = 'e') or (AChars[Index] = 'E')) then
   begin
     HasExponent := True;
     Inc(Index);
-    if (Index <= TextLength) and
-       ((AText[Index] = '+') or (AText[Index] = '-')) then
+    if (Index < ALength) and
+       ((AChars[Index] = '+') or (AChars[Index] = '-')) then
     begin
-      ExponentNegative := AText[Index] = '-';
+      ExponentNegative := AChars[Index] = '-';
       Inc(Index);
     end;
-    if (Index > TextLength) or not IsDecimalDigit(AText[Index]) then
+    if (Index >= ALength) or not IsDecimalDigit(AChars[Index]) then
       Exit;
-    while (Index <= TextLength) and IsDecimalDigit(AText[Index]) do
+    while (Index < ALength) and IsDecimalDigit(AChars[Index]) do
     begin
-      if ((Index and DECIMAL_STEP_MASK) = 0) and Assigned(AStep) then
-        AStep();
-      Character := AText[Index];
+      Character := AChars[Index];
       if ExponentValue < DECIMAL_EXPONENT_CLAMP then
       begin
         ExponentValue := ExponentValue * 10 + Ord(Character) - Ord('0');
@@ -903,13 +933,19 @@ begin
           ExponentValue := DECIMAL_EXPONENT_CLAMP;
       end;
       Inc(Index);
+      if ((Index and SCAN_POLL_MASK) = 0) and
+         not ScanGoesOn(Index, AStep, ACancel) then
+        Exit(False);
     end;
   end;
 
-  if Index <= TextLength then
+  if Index < ALength then
     Exit;
   if StoredDigits = 0 then
+  begin
+    AValid := True;
     Exit(True);
+  end;
 
   if HasExponent and ExponentNegative then
     ExponentValue := -ExponentValue;
@@ -934,7 +970,7 @@ begin
   end;
 
   AComponents.DigitCount := StoredDigits;
-  Result := True;
+  AValid := True;
 end;
 
 function PowerOfFive(const AExponent: Integer): TBigInteger; {$IFDEF FPC}inline;{$ENDIF}
@@ -1064,55 +1100,84 @@ end;
 
 // ES2026 §7.1.4.1 NonDecimalIntegerLiteral (BinaryIntegerLiteral,
 // OctalIntegerLiteral, HexIntegerLiteral). These never carry a leading sign.
-// Returns True when AText has a 0b / 0o / 0x prefix and therefore belongs to
-// the non-decimal space; ANumber is then the parsed value, or NaN when the
-// digits after the prefix are missing or invalid for the radix.
-function TryNonDecimalIntegerToNumber(const AText: string;
-  out ANumber: Double; const AStep: TBigIntegerStep): Boolean;
+// AMatched is True when the text has a 0b / 0o / 0x prefix and therefore
+// belongs to the non-decimal space; ANumber is then the parsed value, or NaN
+// when the digits after the prefix are missing or invalid for the radix.
+// Returns False only when ACancel stopped the scan.
+// The value is not converted digit by digit past the largest Number: more
+// significant digits than the radix's entry in this function's case are at
+// least 2^1024, which rounds to Infinity.
+function TryNonDecimalIntegerToNumber(const AChars: PWideChar;
+  const ALength: Integer; const AStep: TBigIntegerStep;
+  const ACancel: TNumericCancelCheck; out ANumber: Double;
+  out AMatched: Boolean): Boolean;
 var
-  Radix: Integer;
-  Index: Integer;
-  DigitValue: Integer;
+  Radix, MaximumDigits, Index, DigitValue, FirstNonZero: Integer;
   IntegerValue: TBigInteger;
   Digits: string;
 begin
-  Result := False;
-  if (Length(AText) < 2) or (AText[1] <> '0') then
-    Exit;
-
-  case AText[2] of
-    'b', 'B': Radix := 2;
-    'o', 'O': Radix := 8;
-    'x', 'X': Radix := 16;
-  else
-    Exit;
-  end;
-
   Result := True;
+  AMatched := False;
+  ANumber := NaN;
+  if (ALength < 2) or (AChars[0] <> '0') then
+    Exit;
 
-  if Length(AText) < 3 then
-  begin
-    ANumber := NaN;
+  case AChars[1] of
+    'b', 'B':
+      begin
+        Radix := 2;
+        MaximumDigits := 1024;
+      end;
+    'o', 'O':
+      begin
+        Radix := 8;
+        MaximumDigits := 342;
+      end;
+    'x', 'X':
+      begin
+        Radix := 16;
+        MaximumDigits := 256;
+      end;
+  else
     Exit;
   end;
 
-  for Index := 3 to Length(AText) do
+  AMatched := True;
+  if ALength < 3 then
+    Exit;
+
+  FirstNonZero := ALength;
+  Index := 2;
+  while Index < ALength do
   begin
-    if Assigned(AStep) and ((Index and NON_DECIMAL_STEP_MASK) = 0) then
-      AStep();
-    DigitValue := HexDigitValue(AText[Index]);
+    DigitValue := HexDigitValue(AChars[Index]);
     if (DigitValue < 0) or (DigitValue >= Radix) then
-    begin
-      ANumber := NaN;
       Exit;
-    end;
+    if (DigitValue <> 0) and (FirstNonZero = ALength) then
+      FirstNonZero := Index;
+    Inc(Index);
+    if ((Index and SCAN_POLL_MASK) = 0) and
+       not ScanGoesOn(Index, AStep, ACancel) then
+      Exit(False);
   end;
-  Digits := Copy(AText, 3, Length(AText) - 2);
+
+  if FirstNonZero = ALength then
+  begin
+    ANumber := 0.0;
+    Exit;
+  end;
+  if ALength - FirstNonZero > MaximumDigits then
+  begin
+    ANumber := Infinity;
+    Exit;
+  end;
+
+  SetString(Digits, AChars + FirstNonZero, ALength - FirstNonZero);
   case Radix of
-    2: IntegerValue := TBigInteger.FromBinaryString(Digits, AStep);
-    8: IntegerValue := TBigInteger.FromOctalString(Digits, AStep);
+    2: IntegerValue := TBigInteger.FromBinaryString(Digits);
+    8: IntegerValue := TBigInteger.FromOctalString(Digits);
   else
-    IntegerValue := TBigInteger.FromHexString(Digits, AStep);
+    IntegerValue := TBigInteger.FromHexString(Digits);
   end;
   ANumber := IntegerValue.ToDouble;
 end;
@@ -1188,79 +1253,152 @@ begin
   Result := True;
 end;
 
-function DecimalTextToNumberWith(const AText: string;
-  const AAllowFastPath: Boolean; const AStep: TBigIntegerStep): Double;
+function TryDecimalTextToNumberWith(const AChars: PWideChar;
+  const ALength: Integer; const AAllowFastPath: Boolean;
+  const AStep: TBigIntegerStep; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
 var
   Components: TDecimalComponents;
   DecimalOrder: Int64;
   DigitsText: string;
+  Valid: Boolean;
 begin
-  if not TryDecimalComponents(AText, Components, AStep) then
-    Exit(NaN);
+  ANumber := NaN;
+  Result := TryDecimalComponents(AChars, ALength, AStep, ACancel, Components,
+    Valid);
+  if not (Result and Valid) then
+    Exit;
   if Components.DigitCount = 0 then
-    Exit(SignedZero(Components.Negative));
+  begin
+    ANumber := SignedZero(Components.Negative);
+    Exit;
+  end;
 
-  if AAllowFastPath and TryFastDecimalToNumber(Components, Result) then
+  if AAllowFastPath and TryFastDecimalToNumber(Components, ANumber) then
     Exit;
 
   DecimalOrder := Int64(Components.DigitCount) +
     Components.DecimalExponent - 1;
   if DecimalOrder > DOUBLE_MAXIMUM_DECIMAL_ORDER then
-    Exit(SignedInfinity(Components.Negative));
-  if DecimalOrder < DOUBLE_MINIMUM_DECIMAL_ORDER then
-    Exit(SignedZero(Components.Negative));
-
-  SetString(DigitsText, PChar(@Components.Digits[0]),
-    Components.DigitCount);
-  Result := ExactDecimalToNumber(DigitsText,
-    Integer(Components.DecimalExponent), Components.Negative);
+    ANumber := SignedInfinity(Components.Negative)
+  else if DecimalOrder < DOUBLE_MINIMUM_DECIMAL_ORDER then
+    ANumber := SignedZero(Components.Negative)
+  else
+  begin
+    SetString(DigitsText, PChar(@Components.Digits[0]),
+      Components.DigitCount);
+    ANumber := ExactDecimalToNumber(DigitsText,
+      Integer(Components.DecimalExponent), Components.Negative);
+  end;
 end;
 
 // ES2026 §7.1.4.1.2 Runtime Semantics: StringNumericValue.
 function DecimalTextToNumber(const AText: string;
   const AStep: TBigIntegerStep): Double;
 begin
-  Result := DecimalTextToNumberWith(AText, True, AStep);
+  TryDecimalTextToNumberWith(PChar(AText), Length(AText), True, AStep, nil,
+    Result);
 end;
 
 function ExactDecimalTextToNumber(const AText: string): Double;
 begin
-  Result := DecimalTextToNumberWith(AText, False, nil);
+  TryDecimalTextToNumberWith(PChar(AText), Length(AText), False, nil, nil,
+    Result);
+end;
+
+function TryDecimalTextToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+begin
+  Result := TryDecimalTextToNumberWith(AChars, ALength, True, nil, ACancel,
+    ANumber);
 end;
 
 function NonDecimalIntegerTextToNumber(const AText: string;
   const AStep: TBigIntegerStep): Double;
+var
+  Matched: Boolean;
 begin
-  if not TryNonDecimalIntegerToNumber(AText, Result, AStep) then
-    Result := NaN;
+  TryNonDecimalIntegerToNumber(PChar(AText), Length(AText), AStep, nil, Result,
+    Matched);
+end;
+
+function EqualsInfinityText(const AChars: PWideChar): Boolean;
+var
+  Index: Integer;
+begin
+  for Index := 1 to Length(INFINITY_TEXT) do
+    if AChars[Index - 1] <> INFINITY_TEXT[Index] then
+      Exit(False);
+  Result := True;
 end;
 
 // ES2026 §7.1.4.1.1 StringToNumber ( str )
 function StringToNumber(const AText: string): Double;
-var
-  Trimmed: string;
 begin
+  TryStringToNumberChars(PChar(AText), Length(AText), nil, Result);
+end;
+
+function TryStringToNumberChars(const AChars: PWideChar;
+  const ALength: Integer; const ACancel: TNumericCancelCheck;
+  out ANumber: Double): Boolean;
+var
+  Start, Stop, TextLength: Integer;
+  Text: PWideChar;
+  Matched: Boolean;
+begin
+  ANumber := NaN;
+
   // StringNumericLiteral allows leading and trailing ECMAScript whitespace.
-  Trimmed := TrimECMAScriptWhitespace(AText);
+  Start := 0;
+  Stop := ALength;
+  while (Start < Stop) and
+        IsECMAScriptWhitespaceCodePoint(Ord(AChars[Start])) do
+  begin
+    Inc(Start);
+    if ((Start and SCAN_POLL_MASK) = 0) and
+       not ScanGoesOn(Start, nil, ACancel) then
+      Exit(False);
+  end;
+  while (Stop > Start) and
+        IsECMAScriptWhitespaceCodePoint(Ord(AChars[Stop - 1])) do
+  begin
+    Dec(Stop);
+    if ((Stop and SCAN_POLL_MASK) = 0) and
+       not ScanGoesOn(Stop, nil, ACancel) then
+      Exit(False);
+  end;
+  Text := AChars + Start;
+  TextLength := Stop - Start;
 
   // StringNumericLiteral ::: [empty] evaluates to +0.
-  if Trimmed = '' then
-    Exit(0.0);
+  if TextLength = 0 then
+  begin
+    ANumber := 0.0;
+    Exit(True);
+  end;
 
   // StrDecimalLiteral ::: (+ | -)? Infinity
-  if Trimmed = INFINITY_TEXT then
-    Exit(Infinity);
-  if Trimmed = '+' + INFINITY_TEXT then
-    Exit(Infinity);
-  if Trimmed = '-' + INFINITY_TEXT then
-    Exit(NegInfinity);
+  if (TextLength = Length(INFINITY_TEXT)) and EqualsInfinityText(Text) then
+  begin
+    ANumber := Infinity;
+    Exit(True);
+  end;
+  if (TextLength = Length(INFINITY_TEXT) + 1) and
+     ((Text[0] = '+') or (Text[0] = '-')) and EqualsInfinityText(Text + 1) then
+  begin
+    ANumber := SignedInfinity(Text[0] = '-');
+    Exit(True);
+  end;
 
   // NonDecimalIntegerLiteral ::: 0b... | 0o... | 0x...  (no sign permitted)
-  if TryNonDecimalIntegerToNumber(Trimmed, Result, nil) then
+  Result := TryNonDecimalIntegerToNumber(Text, TextLength, nil, ACancel,
+    ANumber, Matched);
+  if Matched or not Result then
     Exit;
 
   // StrDecimalLiteral, or NaN when the text is not a StringNumericLiteral.
-  Result := DecimalTextToNumber(Trimmed);
+  Result := TryDecimalTextToNumberChars(Text, TextLength, ACancel, ANumber);
 end;
 
 end.

@@ -421,8 +421,8 @@ value's `stack` string:
   embedding forms) are host-owned, and so is every module they import, even
   when guest code calls an exported host function later. The loader checks
   ownership on the importing module record (`IsHostOwnedModule` in `ImportJob`).
-  An error thrown inside a host-owned module shows its location line but **no
-  source excerpt**.
+  An error in a host-owned module (a throw, a syntax error, an import that
+  does not load) shows its location line but **no source excerpt**.
 
 - **Canonical file identity.** A guest import of a file the host already loaded
   under another name — through a symlink, a hardlink or a case alias — is

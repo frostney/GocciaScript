@@ -15,6 +15,7 @@ type alias, erased whole, was not checked: its type parameters now are. The rest
 [ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
 [ADR 0289](0289-a-left-shift-after-a-type-name-opens-two-lists-when-a-generic-function-type-head-follows.md),
 [ADR 0329](0329-a-declaration-head-reads-the-token-after-its-name-as-a-punctuator.md),
+[ADR 0332](0332-a-token-asked-for-by-name-is-read-as-an-operator-first.md),
 [Type annotations](../type-annotations.md#automatic-semicolon-insertion-and-type-syntax)
 
 ## Context
@@ -44,7 +45,7 @@ where it has one, then the `=`, then the type:
 - **The list** is read by `CollectGenericParameters`, the reader of a class's list, from a `<` right after the name,
   on the name's line or a later one, to the `>` that closes it. No line break inside it ends the alias, whatever token
   starts the next line. A `>=`, `>>=` or `>>>=` that closes it is split there, so its `=` is the alias's
-  (`type Box<T>= T[]`), and a `>` after the list's own is left for the head to report (ADR 0329).
+  (`type Box<T>= T[]`), and a `>` after the list's own is left for the head to report (ADR 0329, ADR 0332).
 - **The list is held to type syntax** (`ValidateTypeSyntaxTokens`), as a generic arrow function's list is, and as the
   list of an alias named `as`, `from`, `let` or `static` already was. With no line break to end it, a list that a slip
   leaves open takes the statements after it up to the next `>` before an `=`, and a `>=` in an ordinary comparison is
@@ -80,10 +81,10 @@ inside a generic function type's list (`type F = <T extends Array<number>=` and 
 - The three cut forms and the list that starts on the next line run under `--compat-asi`, as TypeScript reads them,
   with every prefix: `type T<A` and then `= number> = A;`, `type T<A extends string` and then `= "x"> = A;`,
   `type T<A = Array<number>` and then `>= A;`, and `type T` and then `<A> = A;`.
-- Messages that change, at the token where the class's reader stops: a `>` after the list's own
-  (`type T<U>> = U;`, `type T<U>>= U;`, `type T<U>>>> = U;`, `type T<U>>>= U;`) was `Unexpected ">>" in type syntax`,
-  `">>="`, `">>>"` or `">>>="` at the list's closer and is now `Expected "=" after type alias name or its type
-  parameters` at the token after the list's `>`, where TypeScript reports `'=' expected`. A `}` that closes an object
+- A `>` after the list's own (`type T<U>> = U;`, `type T<U>>= U;`, `type T<U>>>> = U;`, `type T<U>>>= U;`) keeps
+  the message ADR 0332 gave it, `Expected "=" after type alias name or its type parameters` at the token after the
+  list's `>`, where TypeScript reports `'=' expected`: the class's reader leaves that `>` as the next token.
+- Messages that change, at the token where the class's reader stops: a `}` that closes an object
   type while a `<` inside it is open (`type T<U extends { a: Array<number }> = U;`) was `Unclosed "<" in type syntax`
   at the list's `<` and is now `Unexpected "}" in type syntax` at the `}`, as it is in a class's list. A list that
   never closes is read to the end of the source, as a class's is, so a closing bracket after it that closes nothing

@@ -116,6 +116,9 @@ var JSONExportsHook: function(V: TValue; var Exp: TValue): Boolean = nil;
 { the specifier the module at Path was first imported by, which names it in a load error instead of a host path
   (ADR 0108); nil: Path itself }
 var ModuleSpecifierHook: function(const Path: UnicodeString): UnicodeString = nil;
+{ a data file's parse failure: the pending SyntaxError again as `Failed to parse <What>: <detail>`, which names the
+  file. Any other pending error, such as a limit's, stays as it is. False }
+function DataParseFailed(const What: UnicodeString): Boolean;
 { the host's tasks a module it evaluates before its entry may wait on, which need no event loop turn (a data: URL's
   fetch task, ADR 0284): runs the next one, Ran telling whether one ran; False when script failed. nil: none }
 var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
@@ -1055,19 +1058,24 @@ function HasModuleSource(M: TModRec): Boolean; forward;
 function ModuleSourceOf(M: TModRec): TValue; forward;
 function MakeHostModule(const Address: TModuleAddress; Exp: TValue; var M: TModRec): Boolean; forward;
 
-{ a JSON module's parse failure: ParseJSONModule's SyntaxError (16.2.1.8.2), named after the module as the host's
-  data formats name theirs, `Failed to parse JSON module "<specifier>": <detail>` (docs/errors.md). Any other
-  pending error stays as it is. }
-function JSONModuleParseFailed(const Path: UnicodeString): Boolean;
-var E, M: TValue; IsSyntax: Boolean; Spec: UnicodeString;
+function DataParseFailed(const What: UnicodeString): Boolean;
+var E, M: TValue; IsSyntax: Boolean;
 begin
   Result := False;
   E := Pending;
   IsSyntax := False;
   if not IsObject(E) or not ProtoChainHas(E, SyntaxErrorProto, IsSyntax) or not IsSyntax then Exit;
   if not GetV(E, AtomOf('message'), M) or not IsString(M) then Exit;
+  Result := ThrowError('SyntaxError', 'Failed to parse ' + What + ': ' + StrToUnicode(StrOf(M)));
+end;
+
+{ ParseJSONModule's SyntaxError (16.2.1.8.2), named after the module as the host's data formats name theirs
+  (docs/errors.md) }
+function JSONModuleParseFailed(const Path: UnicodeString): Boolean;
+var Spec: UnicodeString;
+begin
   if Assigned(ModuleSpecifierHook) then Spec := ModuleSpecifierHook(Path) else Spec := Path;
-  Result := ThrowError('SyntaxError', 'Failed to parse JSON module "' + Spec + '": ' + StrToUnicode(StrOf(M)));
+  Result := DataParseFailed('JSON module "' + Spec + '"');
 end;
 
 { a module of a non-JavaScript type, a Synthetic Module Record with the one export default, evaluated at once:
