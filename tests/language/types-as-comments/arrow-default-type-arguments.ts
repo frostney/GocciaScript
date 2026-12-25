@@ -363,6 +363,17 @@ describe("multi-argument type syntax in arrow parameter defaults", () => {
       expect(fn(undefined, 9)).toEqual([false, 9]);
     });
 
+    test("a member named class or function is compared with <", () => {
+      const o = { class: 1, function: (n: number): number => n };
+      const compareClass = (q: boolean = o.class < 2) => q;
+      const compareCall = (q = o.function(3) < 2, z = new Map<string, number>()) => [q, z.size];
+      const castMember = (q = o.class as Map<string, number> | number) => q;
+
+      expect(compareClass()).toBe(true);
+      expect(compareCall()).toEqual([false, 0]);
+      expect(castMember()).toBe(1);
+    });
+
     test("f < b, c > (d) parses as a generic call in TypeScript", () => {
       const fn = (q = f < b, c > (d)) => q;
 

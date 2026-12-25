@@ -15961,8 +15961,9 @@ var
                     gttLeftBracket, gttRightBracket]) and
                   not IsIdentifierNameToken(ProbeType) then
             ProbeInNewCallee := False;
-          if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace,
-              gttClass, gttFunction] then
+          if (ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) or
+             ((ProbeType in [gttClass, gttFunction]) and
+              not (PreviousProbeType in [gttDot, gttOptionalChaining, gttHash])) then
             ProbeNeedsOperand := True
           else if ProbeType in [gttRightParen, gttRightBracket, gttRightBrace] then
             ProbeNeedsOperand := False
@@ -16505,9 +16506,9 @@ begin
                 Exit(False);
             end;
 
-            if TokenType = gttClass then
+            if (TokenType = gttClass) and not PreviousWasDot then
               InClassHeader := True
-            else if TokenType = gttFunction then
+            else if (TokenType = gttFunction) and not PreviousWasDot then
               InFunctionHeader := True
             else if TokenType = gttLeftBrace then
             begin
@@ -16640,8 +16641,10 @@ begin
         end;
 
         case TokenType of
-          gttLeftParen, gttLeftBracket, gttLeftBrace, gttClass, gttFunction:
+          gttLeftParen, gttLeftBracket, gttLeftBrace:
             NeedsOperand := True;
+          gttClass, gttFunction:
+            NeedsOperand := not PreviousWasDot;
           gttRightParen, gttRightBracket, gttRightBrace:
             NeedsOperand := False;
           gttNot:

@@ -31,6 +31,19 @@ describe("arrow parameter defaults in .js files", () => {
     expect((a < b, c > (d))).toBe(true);
   });
 
+  test("a member named class or function is compared with <", () => {
+    const o = { class: 1, function: (n) => n };
+    const compareClass = (q = o.class < b) => q;
+    const compareOptionalClass = (q = o?.class < b, z = 5) => [q, z];
+    const compareCall = (q = o.function(3) < b) => q;
+    const compareInConditional = (q = o.class + 1 < b ? "less" : "not less") => q;
+
+    expect(compareClass()).toBe(true);
+    expect(compareOptionalClass()).toEqual([true, 5]);
+    expect(compareCall()).toBe(false);
+    expect(compareInConditional()).toBe("not less");
+  });
+
   test("new expression with two type arguments in an arrow default", () => {
     const fn = (cache = new Map<string, number>()) => cache;
 
