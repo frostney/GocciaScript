@@ -1,0 +1,116 @@
+program NativeStackBounds.Test;
+
+{$I Shared.inc}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
+  SysUtils,
+
+  NativeStackBounds,
+  TestingPascalLibrary,
+  ThreadLaunch;
+
+const
+  { larger than the main thread's stack on every target: 8 MiB on Linux and macOS as a rule, and the 16 MiB reserve
+    Free Pascal gives a Windows executable }
+  THREAD_STACK = 64 * 1024 * 1024;
+  { what the bounds may leave out: guard pages, and what the thread used before its Execute }
+  THREAD_STACK_TOLERANCE = 1024 * 1024;
+
+type
+  TNativeStackBoundsTests = class(TTestSuite)
+  private
+    procedure TestAThreadsBoundsHoldItsWholeStack;
+    procedure TestAThreadCanUseItsStackDownToTheLimit;
+  public
+    procedure SetupTests; override;
+  end;
+
+  { a thread on a stack of THREAD_STACK bytes that reads its bounds and then recurses down to its NativeStackLimit }
+  TStackThread = class(TThread)
+  private
+    FLow: NativeUInt;
+    FSize: NativeUInt;
+    FRTLLow: NativeUInt;
+    FFound: Boolean;
+    FUsed: NativeUInt;
+  protected
+    procedure Execute; override;
+  end;
+
+{ the lowest address a recursion that fills its frames reached before it came within a frame of ALimit }
+function DeepestPosition(const ALimit: NativeUInt): NativeUInt;
+const
+  FRAME_BYTES = 4096;
+var
+  Frame: array[0..FRAME_BYTES - 1] of Byte;
+begin
+  FillChar(Frame, SizeOf(Frame), 1);
+  Result := NativeStackPosition;
+  if Result - ALimit > 4 * FRAME_BYTES then
+    Result := DeepestPosition(ALimit);
+  { read after the call, so that the frame is there while the call runs }
+  if Frame[Result mod FRAME_BYTES] <> 1 then
+    Result := 0;
+end;
+
+procedure TStackThread.Execute;
+begin
+  FFound := TryGetThreadStackBounds(FLow, FSize);
+  FRTLLow := NativeUInt(StackBottom);
+  if FFound then
+    FUsed := NativeStackPosition - DeepestPosition(NativeStackLimit);
+end;
+
+function RanStackThread: TStackThread;
+begin
+  Result := TStackThread.Create(True, THREAD_STACK);
+  LaunchThread(Result);
+  JoinThread(Result);
+end;
+
+{ Without stack checking the bounds are the thread's whole stack. A development build of this program has it, and it
+  ends the process past the RTL's StackBottom, so the bounds never reach below that (they never use it on Darwin). }
+procedure TNativeStackBoundsTests.TestAThreadsBoundsHoldItsWholeStack;
+var
+  Thread: TStackThread;
+begin
+  Thread := RanStackThread;
+  try
+    Expect<Boolean>(Thread.FFound).ToBe(True);
+    {$IF DEFINED(PRODUCTION) OR DEFINED(DARWIN)}
+    Expect<Boolean>(Thread.FSize >= THREAD_STACK - THREAD_STACK_TOLERANCE).ToBe(True);
+    {$ELSE}
+    Expect<Boolean>(Thread.FLow >= Thread.FRTLLow).ToBe(True);
+    {$IFEND}
+  finally
+    Thread.Free;
+  end;
+end;
+
+{ the bounds name memory the thread can use: a wrong bottom ends this program }
+procedure TNativeStackBoundsTests.TestAThreadCanUseItsStackDownToTheLimit;
+var
+  Thread: TStackThread;
+begin
+  Thread := RanStackThread;
+  try
+    Expect<Boolean>(Thread.FUsed + NATIVE_STACK_RESERVE + THREAD_STACK_TOLERANCE >= Thread.FSize).ToBe(True);
+  finally
+    Thread.Free;
+  end;
+end;
+
+procedure TNativeStackBoundsTests.SetupTests;
+begin
+  Test('The bounds of a thread hold its whole stack, or what the build checks of it',
+    TestAThreadsBoundsHoldItsWholeStack);
+  Test('A thread can use its stack down to its limit', TestAThreadCanUseItsStackDownToTheLimit);
+end;
+
+begin
+  TestRunnerProgram.AddSuite(TNativeStackBoundsTests.Create('NativeStackBounds'));
+  TestRunnerProgram.Run;
+  ExitCode := TestResultToExitCode;
+end.

@@ -331,14 +331,23 @@ end;
 // The system's bounds where it gives them, else the RTL's. On Darwin the
 // RTL's StackBottom and StackLength are not used at all: on x86_64-darwin they
 // describe the 256 KiB the compiler defaults to instead of the 8 MiB main
-// thread. Elsewhere the RTL's bottom is used when it is the higher one: a
-// development build checks the stack against it ({$S+}) and stops with a fatal
-// "Stack overflow" past it, and glibc can hand a thread a cached stack larger
-// than the one the RTL was told about.
+// thread.
+//
+// StackBottom can lie above the bottom of the stack the thread has. The RTL
+// records no more than RLIMIT_STACK for a thread on Linux, and the
+// executable's stack reserve on Windows, and glibc can hand a thread a cached
+// stack larger than the one asked for. Code compiled with stack checking
+// ({$S+} in Shared.inc: a build without -dPRODUCTION, such as a development
+// build of the Pascal tests) ends the process with a fatal "Stack overflow"
+// past StackBottom, so there it is the bottom. The programs are built with
+// -dPRODUCTION in both modes and use the whole stack.
 function TryGetThreadStackBounds(out ALow, ASize: NativeUInt): Boolean;
 {$IF DEFINED(FPC) AND NOT DEFINED(DARWIN) AND NOT DEFINED(LAKON)}
 var
-  RTLLow, StackTop: NativeUInt;
+  RTLLow: NativeUInt;
+  {$IFOPT S+}
+  StackTop: NativeUInt;
+  {$ENDIF}
 {$IFEND}
 begin
   Result := TryGetSystemStackBounds(ALow, ASize);
@@ -350,14 +359,16 @@ begin
   begin
     ALow := RTLLow;
     ASize := StackLength;
-    Result := True;
-  end
-  else if (RTLLow > ALow) and (RTLLow < ALow + ASize) then
+    Exit(True);
+  end;
+  {$IFOPT S+}
+  if (RTLLow > ALow) and (RTLLow < ALow + ASize) then
   begin
     StackTop := ALow + ASize;
     ALow := RTLLow;
     ASize := StackTop - ALow;
   end;
+  {$ENDIF}
   {$IFEND}
 end;
 
