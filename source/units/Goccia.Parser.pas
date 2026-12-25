@@ -563,8 +563,7 @@ type
       const ATokenType: TGocciaTokenType): Boolean;
     function ConsumeLiteralPropertyName(const AMessage,
       ASuggestion: string): string;
-    function ConsumeModuleExportName(const AMessage: string): TGocciaToken; overload;
-    function ConsumeModuleExportName(const AMessage, ASuggestion: string): TGocciaToken; overload;
+    function ConsumeModuleExportName(const AMessage, ASuggestion: string): TGocciaToken;
     function IsReservedKeywordName(const AName: string): Boolean;
     function CheckUnescapedIdentifierKeyword(const AKeyword: string): Boolean;
     function CheckUnescapedIdentifierKeywordWithLexicalGoal(
@@ -3268,12 +3267,6 @@ begin
     FFileName, FSourceLines);
   Error.Suggestion := ASuggestion;
   raise Error;
-end;
-
-function TGocciaParser.ConsumeModuleExportName(
-  const AMessage: string): TGocciaToken;
-begin
-  Result := ConsumeModuleExportName(AMessage, '');
 end;
 
 function TGocciaParser.ConsumeModuleExportName(
