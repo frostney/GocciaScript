@@ -784,6 +784,12 @@ jobs:
             -obuild/module-provider-test scripts/engine/module-provider-test.pas
           timeout 20 build/module-provider-test
 
+      - name: An engine keeps nothing of an import() that settled or that a failed run dropped
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/import-records-test scripts/engine/import-records-test.pas
+          timeout 60 build/import-records-test
+
       - name: A script's import follows its engine's settings whenever it runs, and a set-up load reaches none
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
