@@ -483,6 +483,12 @@
     if (!fake) dropAll();
     else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
   }
+  // the test runner, after a test whose own deadline ended it: with its timers goes what waited for a turn of the event
+  // loop, its drain say, which would go on inside the next test
+  function abandon() {
+    discard();
+    hostTasks.length = 0;
+  }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
   // left half done is put right, with the timers that wait kept. outer: what running() gave before that code ran, since
   // a callback or an advance that called describe goes on
@@ -498,7 +504,7 @@
     MapPrototypeForEach(queue, (t) => { t.armed = true; });
     for (let i = 0; i < active.length; i++) active[i].armed = false;
   }
-  shared.timers = { fireNext, drainTest, refill, add, clear, discard, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

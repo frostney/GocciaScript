@@ -12716,6 +12716,39 @@ test("next", async () => {
   }
 });
 
+await section("TestRunner: the drain of a test that --test-timeout ends does not go on inside the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", () => {
+  setTimeout(() => {
+    Promise.resolve().then(() => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+  }, 0);
+});
+test("next", async () => {
+  let ticks = 0;
+  await new Promise((resolve) => {
+    const interval = setInterval(() => { if (++ticks === 3) { clearInterval(interval); resolve(); } }, 1);
+  });
+  expect(ticks).toBe(3);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
   const tmp = makeTmp();
   try {

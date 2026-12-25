@@ -3400,7 +3400,7 @@
                   // its timers end with it, as the drain after a body that returned leaves none
                   if (shared.timers) {
                     shared.timers.interrupted(outer);
-                    shared.timers.discard();
+                    shared.timers.abandon();
                     shared.timers.refill();
                   }
                   fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
@@ -3408,7 +3408,7 @@
               });
               if (r[0] === 'ok') await r[1];
               // the jobs it had queued ran meanwhile, and the timers they started are its own too
-              else if (timedOut && shared.timers) shared.timers.discard();
+              else if (timedOut && shared.timers) shared.timers.abandon();
             } else await body();
           } catch (e) { thrownFailure(e); }
           const afterError = await runEachHooks(chainHooks(suite, 'afterEach'));
