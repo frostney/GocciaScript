@@ -170,7 +170,8 @@ function RunHoistedMocks(const FileName: string): Boolean;
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { a thrown value as text without running script: for a symbol or an object, made from strings the heap already holds
   (an object with a string name or message as Error.prototype.toString joins them, any other object as
-  "[object Tag]"); for another primitive, its string }
+  "[object Tag]"); for another primitive, its string ('' for a BigInt whose string an interrupt stopped, or during an
+  abort the abort error's text). Clears Pending }
 function ThrownText(V: TValue): UnicodeString;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
@@ -2269,8 +2270,9 @@ end;
 { the uncaught value as text without running script, its string properties read with Goccia.ObjModel's
   StringDataProperty (no getter or trap runs): a symbol's descriptive string, an object with a string name or message
   as Error.prototype.toString joins them (20.5.3.4), any other object as "[object Tag]", and a primitive's string. For
-  a symbol or an object the text is made from strings the heap already holds, outside the collected heap; a number's
-  or a BigInt's string is made in it, so a refused allocation there gives '' }
+  a symbol or an object the text is made from strings the heap already holds, outside the collected heap; only a
+  BigInt's string can fail (an interrupt while it is made), which gives '', or during an abort the abort error's text.
+  Pending is cleared }
 function ThrownText(V: TValue): UnicodeString;
 const
   okDate = 18; { Goccia.Date's }
@@ -5290,23 +5292,25 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean;
+var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
 begin
   ReportJson := ''; ReportErr := '';
   StartRunTimers;
   Late := '';
   SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
-  { report is read again from its root after the done function's allocation (a collection moves it) }
-  PushRoot(Report);
-  PushRoot(NewNativeFunction(Test_Done, 'done', 2));
-  A[0] := RootAt(TempTop - 1);
-  Report := RootAt(TempTop - 2);
-  { the report's promise, rooted across the loop; the roots and JobErrorsToHost are restored however the loop ends, an
-    embedder's exception included (Test_Done turns JobErrorsToHost off) }
-  ReportPromise := VUndefined;
-  PushRoot(ReportPromise);
+  { the roots pushed here and JobErrorsToHost are restored however the run ends, an embedder's exception included
+    (Test_Done turns JobErrorsToHost off) }
+  Mark := TempTop;
   try
+    { report is read again from its root after the done function's allocation (a collection moves it) }
+    PushRoot(Report);
+    PushRoot(NewNativeFunction(Test_Done, 'done', 2));
+    A[0] := RootAt(TempTop - 1);
+    Report := RootAt(TempTop - 2);
+    { the report's promise, rooted across the loop }
+    ReportPromise := VUndefined;
+    PushRoot(ReportPromise);
     Result := CallValue(Report, TestApiV, @A[0], 1, ReportPromise);
     { read again from its root after the loop (a collection moves it) }
     TempRoots[TempTop - 1] := ReportPromise;
@@ -5314,7 +5318,7 @@ begin
     ReportPromise := RootAt(TempTop - 1);
   finally
     JobErrorsToHost := SavedToHost;
-    PopRoots(3);
+    PopRoots(TempTop - Mark);
   end;
   if not Result then
   begin
@@ -5349,7 +5353,7 @@ begin
     { the report's own work threw before it called done, as an allocation the memory limit refused while it made the
       report's text does: its promise holds what it threw, the suites' error. Its text is made without running script,
       from the strings the error already holds, so the spent limit cannot refuse it (#3557) }
-    if (Err = '') and IsPromiseValue(ReportPromise) and (PromiseStatus(ReportPromise, Reason) = 2) then
+    if IsPromiseValue(ReportPromise) and (PromiseStatus(ReportPromise, Reason) = 2) then
       Err := ThrownText(Reason);
     Exit(False);
   end;

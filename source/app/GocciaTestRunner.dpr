@@ -895,9 +895,15 @@ begin
       end
       else if not ReadSuiteReport(UTF8Encode(Json), Res) then
       begin
+        { what was read before the report broke off is dropped: the file's one failure is the report's }
+        Res.TotalTests := 0;
+        Res.Passed := 0;
+        Res.Failed := 0;
+        Res.Skipped := 0;
+        Res.TotalRunTests := 0;
+        Res.Assertions := 0;
         Res.ErrorMessage := 'the test report could not be read';
         Res.SuiteErrors := 1;
-        { the entries read before the report broke off are dropped: the file's one failure is the report's }
         SetLength(Res.FailedTests, 1);
         Res.FailedTests[0] := ShownName + ': ' + Res.ErrorMessage;
       end

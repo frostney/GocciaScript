@@ -113,8 +113,9 @@ function verifyFailureReasons(binary: string, tmp: string): void {
  * names the limit's RangeError, never an empty reason or "the test suites did not finish", and a file the report
  * counts ran whole. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the file
  * reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 12 KB on Linux
- * x86-64). A refusal in the suites is told from one in the file's top level by its error, which carries the text and
- * no type (RunTestsEntered); a sweep that meets none has missed the suites and fails.
+ * x86-64); a coarse pass whose first limit already reports starts above the refusals and fails. A refusal that came
+ * through Engine.RunTests (RunTestsEntered), in the suites, carries its text and no type, which tells it from one in
+ * the file's top level; a sweep that meets none has missed the suites and fails.
  */
 function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
   const refusal = "RangeError: Allocation failed: GC heap size exceeds the configured memory limit";
@@ -136,10 +137,13 @@ function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
     const ranWhole = (r: ReturnType<typeof run>) =>
       r.counts === file.counts && r.report.files[0].errorMessage === "" &&
       JSON.stringify(r.report.files[0].failedTests) === JSON.stringify(file.failedTests);
+    const coarseStart = 200_000;
     let reports = 0;
-    for (let limit = 600_000; limit <= 8_000_000 && reports === 0; limit += 10_000)
+    for (let limit = coarseStart; limit <= 8_000_000 && reports === 0; limit += 10_000)
       if (ranWhole(run(file.name, limit))) reports = limit;
     if (reports === 0) throw new Error(`No --max-memory up to 8000000 runs ${file.name}`);
+    if (reports === coarseStart)
+      throw new Error(`--max-memory=${coarseStart} already runs ${file.name}: the sweep starts above the refusals`);
     let refusedInSuites = 0;
     for (let limit = reports - 20_000; limit <= reports + 2_500; limit += 250) {
       const r = run(file.name, limit);

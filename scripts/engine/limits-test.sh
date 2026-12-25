@@ -318,7 +318,8 @@ check mem-own-entries --max-memory=32MiB 'RangeError' \
 # limit refuses in the suites names the limit's RangeError, a run that reports has run the whole file, and a set-up
 # that does not fit says so. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the
 # file reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 8 KB on Linux
-# x86-64); a sweep that meets no refusal in the suites has missed them and fails.
+# x86-64); a coarse pass whose first limit already reports starts above the refusals, and a sweep that meets no
+# refusal after the set-up has missed them, and both fail.
 MEM_RANGE='RangeError: Allocation failed: GC heap size exceeds the configured memory limit'
 printf '%s\n' 'test("t", () => { expect(1).toBe(1); });' > "$D/reason-pass.test.js"
 printf '%s\n' 'describe("broken", () => { throw new Error("in the describe"); });' > "$D/reason-broken.test.js"
@@ -328,12 +329,16 @@ for kind in pass broken; do
   report_var=REPORT_$kind
   report=${!report_var}
   reports=
-  for ((lim = 600000; lim <= 8000000; lim += 10000)); do
+  for ((lim = 200000; lim <= 8000000; lim += 10000)); do
     got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/reason-$kind.test.js" 2>&1)
     [ "$got" = "__GOCCIATEST__ $report" ] && { reports=$lim; break; }
   done
   if [ -z "$reports" ]; then
     echo "FAIL mem-test-reason-$kind: no --max-memory up to 8000000 runs the file"; fails=$((fails + 1)); continue
+  fi
+  if [ "$reports" -eq 200000 ]; then
+    echo "FAIL mem-test-reason-$kind: --max-memory=200000 already runs the file: the sweep starts above the refusals"
+    fails=$((fails + 1)); continue
   fi
   refused=0 wrong=0 first=
   for ((lim = reports - 20000; lim <= reports + 2500; lim += 250)); do
@@ -351,7 +356,7 @@ for kind in pass broken; do
     echo "FAIL mem-test-reason-$kind: $wrong limits below $((reports + 2500)) report neither the file nor the limit, first $first"
     fails=$((fails + 1))
   elif [ $refused -eq 0 ]; then
-    echo "FAIL mem-test-reason-$kind: no limit from $((reports - 20000)) to $((reports + 2500)) was refused in the suites"
+    echo "FAIL mem-test-reason-$kind: no limit from $((reports - 20000)) to $((reports + 2500)) was refused after the set-up"
     fails=$((fails + 1))
   fi
 done
