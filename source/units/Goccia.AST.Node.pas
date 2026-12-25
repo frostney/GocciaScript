@@ -303,6 +303,9 @@ type
     procedure AddTypeAssertion(const AKind: TGocciaTypeAssertionKind;
       const AStartOffset, AEndOffset: Integer;
       const ATypeRanges: TGocciaTypeRangeArray = nil);
+    { Forgets the last assertion recorded, for the parser to give its text to
+      the construct around the expression instead. }
+    procedure DropLastTypeAssertion;
     { Records type syntax that belongs to this expression and was erased
       from it: a function's type parameters and return type, a call's type
       arguments. Only a node whose ForEachChild reports TypeRanges keeps any. }
@@ -864,6 +867,12 @@ begin
   FTypeAssertions[Index].StartOffset := AStartOffset;
   FTypeAssertions[Index].EndOffset := AEndOffset;
   FTypeAssertions[Index].TypeRanges := ATypeRanges;
+end;
+
+procedure TGocciaExpression.DropLastTypeAssertion;
+begin
+  if Length(FTypeAssertions) > 0 then
+    SetLength(FTypeAssertions, Length(FTypeAssertions) - 1);
 end;
 
 procedure TGocciaExpression.AddTypeRanges(

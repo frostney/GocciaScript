@@ -14923,6 +14923,31 @@ console.log("A value's type arguments without a call: refusals...");
         { message: "Expected expression", line: 2, column: 13 },
       ],
       [
+        "a logical assignment to it",
+        "tag<string> &&= f;",
+        { message: "Invalid assignment target", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "a postfix increment of it in parentheses",
+        "(tag<string>)++;",
+        { message: "Invalid target for increment/decrement", line: 2, column: 14 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "it as a for-of loop's target",
+        "for (tag<string> of xs);",
+        { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 2, column: 9 },
+        { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 2, column: 9 },
+      ],
+      // A decorator reads type arguments only before its call's '('.
+      [
+        "a decorator's type arguments without a call",
+        "@tag<string> class C {}",
+        { message: "Decorators can only be applied to class declarations", line: 2, column: 5 },
+        { message: "Decorators can only be applied to class declarations", line: 2, column: 5 },
+      ],
+      [
         "an increment of it",
         "++tag<string>;",
         { message: "Invalid target for increment/decrement", line: 2, column: 1 },
@@ -14976,6 +15001,40 @@ console.log("A value's type arguments without a call: refusals...");
       }
     }
 
+    // A for-in loop's target, where for-in loops are on.
+    for (const [extension, expected] of [
+      ["ts", { message: "Invalid destructuring target", line: 2, column: 6 }],
+      ["js", { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 2, column: 9 }],
+    ] as const) {
+      const file = join(tmp, `for-in.${extension}`);
+      writeFileSync(file, `${preamble}for (tag<string> in o);\n`);
+      assertSyntaxError("", `it as a for-in loop's target (.${extension})`, ["--compat-for-in-loop", file], expected);
+    }
+    // In JavaScript files a decorator's call keeps the error it had before #3523.
+    {
+      const file = join(tmp, "decorator-call.js");
+      writeFileSync(file, `${preamble}@tag<string>() class C {}\n`);
+      assertSyntaxError("", "a decorator's call with type arguments (.js)", [file], {
+        message: "Decorators can only be applied to class declarations",
+        line: 2,
+        column: 5,
+      });
+    }
+    // A return-typed arrow whose body holds type arguments with a comma takes
+    // the ':' of a case label as the conditional's, as TypeScript does and as
+    // with one type argument. Before #3475 the comma ended the body there.
+    for (const [extension, body, column] of [
+      ["ts", "f<string, number>(x)", 70],
+      ["js", "new Map<string, number>(x)", 76],
+    ] as const) {
+      const file = join(tmp, `case-label.${extension}`);
+      writeFileSync(file, `${preamble}switch (1) { case c ? (x): T => ${body} : console.log(1); }\n`);
+      assertSyntaxError("", `a case label holding such an arrow (.${extension})`, [file], {
+        message: 'Expected ":" after case value',
+        line: 2,
+        column,
+      });
+    }
     // Without --compat-asi a list at the end of a line ends the expression
     // and the next line has no ';' before it; under it, two statements run.
     const file = join(tmp, "line-end.ts");

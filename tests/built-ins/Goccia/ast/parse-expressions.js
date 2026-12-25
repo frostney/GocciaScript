@@ -392,6 +392,18 @@ describe("ast.parse with expressions", () => {
     expect(kinds(find(result.root, "CallExpression")).slice(1)).toEqual(["BinaryExpression"]);
   });
 
+  test("a superclass's type arguments belong to the heritage wherever the brace goes", () => {
+    const heritage = (source) => {
+      const result = parseExpressions(source, { fileName: "heritage.ts" });
+      return find(result.root, "ClassDeclaration").children.map((node) => `${node.kind}(${text(result, node)})`);
+    };
+    const expected = ["Identifier(B)", "TSTypeParameterInstantiation(<T>)"];
+
+    expect(heritage("class A extends B<T> {}\n")).toEqual(expected);
+    expect(heritage("class A extends B<T>\n{}\n")).toEqual(expected);
+    expect(heritage("class A extends (B<T>)\n{}\n")).toEqual(["ParenthesizedExpression((B<T>))"]);
+  });
+
   test("an assertion is not reported without expressions", () => {
     const result = parse("f(x as T);\n", { fileName: "plain.ts" });
 

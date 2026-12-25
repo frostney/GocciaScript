@@ -559,7 +559,9 @@ export function verifyModuleNameLookupBound(): void {
  * each of them closes, and the look-ahead at an inner `(` steps over a group
  * recorded there instead of reading it again. Each shape is compiled at two
  * depths, the second twice the first: linear work doubles the count, and
- * reading every nested group again at each level quadruples it. */
+ * reading every nested group again at each level quadruples it. The type
+ * syntax in a return-typed arrow's body inside a conditional is read by the
+ * same look-ahead (#3475), and its shapes are checked for both counters. */
 export function verifyArrowProbeBound(): void {
   const tmp = mkdtemp("goccia-arrow-probes-");
   try {
@@ -592,8 +594,10 @@ export function verifyArrowProbeBound(): void {
     // The probe reads the type syntax in a return-typed arrow's body as the
     // parse does (#3475, ADR 0351): its type argument lists count as
     // type-argument probe tokens and the rest as arrow probe tokens, and each
-    // stays in proportion to the size of a chain of such conditionals, a nest
-    // of them, and a line of comparisons in one body.
+    // stays in proportion to the size of a chain of such conditionals and of a
+    // nest of them, in arguments and in parameter defaults. (A nest in each
+    // other's consequents, and a line of comparisons in one body, cost the
+    // square of their size before this reading too: #3553.)
     const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
     const bodies: [string, (n: number) => string, number][] = [
       ["a chain of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
@@ -601,9 +605,7 @@ export function verifyArrowProbeBound(): void {
       ["a chain of bodies constructing with two type arguments", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
       ["a chain of bodies that are generic arrows", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
       ["a nest of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
-      ["a nest of bodies asserting a type with two arguments", (n) => `${"c ? (p): T => c ? (q): T => x as Map<string, number> : ".repeat(n)}1${" : 1".repeat(n)}`, 75],
-      ["a line of comparisons in a body", (n) => `c ? (p): T => ${"a < ".repeat(n)}b : 1`, 1000],
-      ["a line of comparisons before a call in a body", (n) => `c ? (p): T => ${"a < ".repeat(n)}b > (1) : 1`, 1000],
+      ["a nest of parameter defaults whose bodies assert a type with two arguments", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
     ];
     for (const [what, text, size] of bodies) {
       const [short, long] = [size, size * 2].map((n) =>

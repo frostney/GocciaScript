@@ -12720,6 +12720,7 @@ var
   ClassGenericParams, ClassImplementsClause, FieldType: string;
   ClassTypeRanges, FieldTypeRanges: TGocciaTypeRangeArray;
   TypeStart: Integer;
+  LastAssertion: TGocciaTypeAssertion;
   InstancePropertyTypes: TStringStringMap;
   MemberDecorators: TGocciaDecoratorList;
   Elements: TGocciaClassElementArray;
@@ -12795,6 +12796,22 @@ begin
         raise TGocciaSyntaxError.Create('Expected superclass expression',
           Previous.StartLine, Previous.Column, FFileName, FSourceLines,
           SSuggestProvideSuperclassName);
+      // `class A extends B<T>` with the `{` or `implements` on the next line
+      // reads `B<T>` as a value with type arguments; the list is the clause's,
+      // as on one line, and TypeScript gives both the same tree.
+      if IsInstantiationExpression(SuperClassExpression) then
+      begin
+        LastAssertion := SuperClassExpression.TypeAssertions[
+          SuperClassExpression.TypeAssertionCount - 1];
+        if (LastAssertion.Kind = takInstantiation) and
+           not (SuperClassExpression.HasParenRange and
+                (SuperClassExpression.ParenEndOffset >
+                 LastAssertion.EndOffset)) then
+        begin
+          AppendTypeRanges(ClassTypeRanges, LastAssertion.TypeRanges);
+          SuperClassExpression.DropLastTypeAssertion;
+        end;
+      end;
       if SuperClassExpression is TGocciaIdentifierExpression then
         SuperClass := TGocciaIdentifierExpression(SuperClassExpression).Name
       else
@@ -14233,8 +14250,8 @@ var
   end;
 
   // From the `as` or `satisfies` at the cursor over the type it asserts, as
-  // TryParseTypeAssertion reads it. False where the parse would report an
-  // error in the type.
+  // TryParseTypeAssertion reads it. False where the type collector reports
+  // an error; a lexer error goes on to the probe, which restores the lexer.
   function SkipAssertedType: Boolean;
   var
     IsAs: Boolean;
@@ -14250,6 +14267,8 @@ var
       Result := CollectTypeAnnotationTokens(ASSERTED_TYPE_TERMINATORS,
         KEYWORD_IS, KEYWORD_SATISFIES, False, True, '', False) <> '';
     except
+      on E: TGocciaLexerError do
+        raise;
       on E: TGocciaSyntaxError do
         Result := False;
     end;
@@ -14326,11 +14345,14 @@ begin
         end;
 
         // `new`, then the name or the group it constructs, members and
-        // templates, until its arguments or anything else.
+        // templates, until its arguments or anything else. A '.' right after
+        // `new` is `new.target`, which constructs nothing.
         case CurrentType of
           gttNew:
             InNewCallee := True;
-          gttDot, gttHash, gttLeftBracket, gttTemplate, gttTemplateHead:
+          gttDot:
+            InNewCallee := InNewCallee and (Previous.TokenType <> gttNew);
+          gttHash, gttLeftBracket, gttTemplate, gttTemplateHead:
             ;
           gttLeftParen:
             InNewCallee := InNewCallee and (Previous.TokenType = gttNew);
@@ -18826,8 +18848,9 @@ end;
 // the list is erased, so an expression in it would be erased too. This steps
 // over the list from its '<' as TypeScript's parser does (parser.ts,
 // parseTypeArgumentsInExpression) and answers what it can belong to, a call, a
-// constructor or both, by the token after it; at anything that is no type it
-// answers neither, which keeps the comparison reading.
+// constructor, a value that no call follows, or several of them, by the token
+// after it; at anything that is no type it answers none, which keeps the
+// comparison reading.
 //
 // The types are names and qualified names with type arguments, literals,
 // template literal types, `keyof`, `typeof`, `readonly`, `unique` and `infer`,
@@ -19846,7 +19869,6 @@ begin
      (PeekWithLexicalGoal(glgInputElementDiv).TokenType <> gttLeftParen) then
   begin
     Result := False;
-    AInstantiation := False;
     ATypeArguments := nil;
     FCurrent := SavedCurrent;
     if Assigned(FLexer) then
