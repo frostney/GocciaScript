@@ -437,7 +437,8 @@ reported, so `--output` and `--print` do not change the code profiled.
 
 The compile profile's parse side is the shared parser's. `Goccia.Compiler` reports each function's compile at the
 position the parser recorded it at, and counts its own work under the old compiler's counter names, with
-`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)):
+`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the
+module-record and module-request counters ([ADR 0338](../adr/0338-a-programs-modules-and-requests-are-found-through-tables.md)):
 
 | Counter | What the engine counts |
 |---------|------------------------|
@@ -452,6 +453,8 @@ position the parser recorded it at, and counts its own work under the old compil
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
 | `directEvalRecordProbes` | each entry of a direct eval's scope description |
 | `moduleNameLookups`, `moduleNameProbes` | each search among a module's import names, export names or exported locals, and the names it compared (1 once the list is searched through a table, at 16 names or more). The searches made where code uses an imported name, or a name no scope declares, are in the record of the function that holds that code; the loader's searches (`ResolveExport`, `ExportedNames`) are in the totals only |
+| `moduleRecordLookups`, `moduleRecordProbes` | each search the loader makes for a module record (a loaded module by its address or load name, the host's record of a file, the specifier a module was first imported by, a record a graph walk met, a resolution already asked), and the records it compared (1 through a table). In the totals only |
+| `moduleRequestLookups`, `moduleRequestProbes` | each search among one module's requests, and the requests it compared (1 once the list is searched through a table, at 16 requests or more). The compiler's are in the module's `<module>` record, the loader's in the totals only |
 | `parameterInitializerVisits` | each parameter the closure check visits |
 | `parameterInitializerSourceChecks` | each initializer or pattern checked for a closure |
 

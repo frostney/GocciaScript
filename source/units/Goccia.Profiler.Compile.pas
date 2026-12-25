@@ -91,7 +91,22 @@ type
     // counts the names each compared: 1 once the list is hashed (16 names or
     // more), the names scanned below that.
     ccModuleNameLookups,
-    ccModuleNameProbes);
+    ccModuleNameProbes,
+    // The module loader's searches for a module record: a loaded module by its
+    // address (FindModule) or by the name it was loaded under
+    // (FindModuleByPath), a record of the host's for the same file, and a
+    // record in a set of records a graph walk keeps (the modules met so far,
+    // the resolutions asked so far). The second counts the records each
+    // compared: 1 through a table, the records walked below that.
+    ccModuleRecordLookups,
+    ccModuleRecordProbes,
+    // Searches among one module's requests: the compiler's, before it adds a
+    // request or a phase of one, and the loader's, for the module a request
+    // names and whether it is evaluated. The second counts the requests each
+    // compared: 1 once the list is searched through a table (16 requests or
+    // more), the requests walked below that.
+    ccModuleRequestLookups,
+    ccModuleRequestProbes);
 
   TGocciaCompileCounters = array[TGocciaCompileCounter] of Int64;
 
@@ -265,7 +280,11 @@ const
     'parameterInitializerVisits',
     'parameterInitializerSourceChecks',
     'moduleNameLookups',
-    'moduleNameProbes');
+    'moduleNameProbes',
+    'moduleRecordLookups',
+    'moduleRecordProbes',
+    'moduleRequestLookups',
+    'moduleRequestProbes');
 
   COMPILE_COUNTER_LABELS: array[TGocciaCompileCounter] of string = (
     'Nodes compiled',
@@ -287,7 +306,11 @@ const
     'Parameter-initializer visits',
     'Parameter-initializer source checks',
     'Module-name lookups',
-    'Module-name probes');
+    'Module-name probes',
+    'Module-record lookups',
+    'Module-record probes',
+    'Module-request lookups',
+    'Module-request probes');
 
 procedure PrintCompileProfile(const AProfiler: TGocciaCompileProfiler);
 { The "compile" section of the profile JSON, without a trailing comma: empty

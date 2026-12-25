@@ -93,11 +93,26 @@ type
       first search }
     FLocalIndexed, FIndirectIndexed: Pointer;
     FLocalIndexLen, FIndirectIndexLen: Integer;
+    { the first index of each request in Requests, and the phases EvalOrder holds for each request (PHASE_EAGER,
+      PHASE_DEFERRED), with the array and length each was built from, as the export tables keep theirs. AddRequest,
+      AddEager and AddDeferred add to a table as they append; another writer (a bytecode file's reader) assigns its
+      arrays whole before the first search, which builds the table again }
+    FRequestIndex, FPhaseIndex: TOrderedStringMap<Integer>;
+    FRequestIndexed, FPhaseIndexed: Pointer;
+    FRequestIndexLen, FPhaseIndexLen: Integer;
+    function PhaseIndexCurrent: Boolean;
+    procedure AppendPhase(const R: UnicodeString; Phase: Integer);
   public
     procedure AddRequest(const R: UnicodeString; Line: Integer = 0; Column: Integer = 0);
     procedure AddEager(const R: UnicodeString);
     procedure AddDeferred(const R: UnicodeString);
     function IsEager(const R: UnicodeString): Boolean;
+    { the index of R in Requests, -1 when it is none. From NAME_INDEX_MIN_COUNT requests on through a table, as
+      FindLocalExport. Probes: the requests compared }
+    function FindRequest(const R: UnicodeString; out Probes: Integer): Integer;
+    { the phases of R's entries in EvalOrder: PHASE_EAGER, PHASE_DEFERRED, both or 0. From NAME_INDEX_MIN_COUNT
+      entries on through a table. Probes: the entries compared }
+    function RequestPhases(const R: UnicodeString; out Probes: Integer): Integer;
   end;
 
   { The index of each string in a TStringList that only grows at its end, kept as the list grows: IndexOf answers what
@@ -125,10 +140,16 @@ type
 
 const
   NAME_INDEX_MIN_COUNT = 16;
+  { TModuleInfo.RequestPhases }
+  PHASE_EAGER = 1;
+  PHASE_DEFERRED = 2;
 
 { a lookup among a module's names made outside a compile (the loader's), counted in the compile profile when one is
   being taken }
 procedure CountModuleNameLookup(Probes: Integer);
+{ the loader's searches among one module's requests, and for a module record, counted as CountModuleNameLookup's }
+procedure CountModuleRequestLookup(Probes: Integer);
+procedure CountModuleRecordLookup(Probes: Integer);
 
 { N tagged template site numbers for code read from a bytecode file (Goccia.Artifact): the first of them, or -1 when
   the numbers would not fit an instruction's C operand }
@@ -10966,6 +10987,8 @@ destructor TModuleInfo.Destroy;
 begin
   FLocalIndex.Free;
   FIndirectIndex.Free;
+  FRequestIndex.Free;
+  FPhaseIndex.Free;
   inherited Destroy;
 end;
 
@@ -10980,43 +11003,140 @@ begin
     Probes);
 end;
 
+{ a search among a module's requests made while it is compiled, in the record of the function open at the time }
+procedure CountModuleRequest(Probes: Integer);
+var P: TGocciaCompileProfiler;
+begin
+  P := TGocciaCompileProfiler.Instance;
+  if P <> nil then P.CountLookup(ccModuleRequestLookups, ccModuleRequestProbes, Probes);
+end;
+
+procedure CountModuleRequestLookup(Probes: Integer);
+var P: TGocciaCompileProfiler;
+begin
+  P := TGocciaCompileProfiler.Instance;
+  if P <> nil then P.CountUnattributedLookup(ccModuleRequestLookups, ccModuleRequestProbes, Probes);
+end;
+
+procedure CountModuleRecordLookup(Probes: Integer);
+var P: TGocciaCompileProfiler;
+begin
+  P := TGocciaCompileProfiler.Instance;
+  if P <> nil then P.CountUnattributedLookup(ccModuleRecordLookups, ccModuleRecordProbes, Probes);
+end;
+
+function TModuleInfo.FindRequest(const R: UnicodeString; out Probes: Integer): Integer;
+var I: Integer;
+begin
+  if Length(Requests) < NAME_INDEX_MIN_COUNT then
+  begin
+    for I := 0 to High(Requests) do
+      if Requests[I] = R then
+      begin
+        Probes := I + 1;
+        Exit(I);
+      end;
+    Probes := Length(Requests);
+    Exit(-1);
+  end;
+  if (FRequestIndex = nil) or (FRequestIndexed <> Pointer(Requests)) or (FRequestIndexLen <> Length(Requests)) then
+  begin
+    if FRequestIndex = nil then FRequestIndex := TOrderedStringMap<Integer>.Create else FRequestIndex.Clear;
+    for I := 0 to High(Requests) do
+      if not FRequestIndex.ContainsKey(Requests[I]) then FRequestIndex.Add(Requests[I], I);
+    FRequestIndexed := Pointer(Requests);
+    FRequestIndexLen := Length(Requests);
+  end;
+  Probes := 1;
+  if not FRequestIndex.TryGetValue(R, Result) then Result := -1;
+end;
+
+function TModuleInfo.PhaseIndexCurrent: Boolean;
+begin
+  Result := (FPhaseIndex <> nil) and (FPhaseIndexed = Pointer(EvalOrder)) and (FPhaseIndexLen = Length(EvalOrder));
+end;
+
+function TModuleInfo.RequestPhases(const R: UnicodeString; out Probes: Integer): Integer;
+var I, Phases: Integer;
+begin
+  if Length(EvalOrder) < NAME_INDEX_MIN_COUNT then
+  begin
+    Result := 0;
+    for I := 0 to High(EvalOrder) do
+      if EvalOrder[I].Req = R then
+        if EvalOrder[I].Eager then Result := Result or PHASE_EAGER else Result := Result or PHASE_DEFERRED;
+    Probes := Length(EvalOrder);
+    Exit;
+  end;
+  if not PhaseIndexCurrent then
+  begin
+    if FPhaseIndex = nil then FPhaseIndex := TOrderedStringMap<Integer>.Create else FPhaseIndex.Clear;
+    for I := 0 to High(EvalOrder) do
+    begin
+      if not FPhaseIndex.TryGetValue(EvalOrder[I].Req, Phases) then Phases := 0;
+      if EvalOrder[I].Eager then Phases := Phases or PHASE_EAGER else Phases := Phases or PHASE_DEFERRED;
+      FPhaseIndex.AddOrSetValue(EvalOrder[I].Req, Phases);
+    end;
+    FPhaseIndexed := Pointer(EvalOrder);
+    FPhaseIndexLen := Length(EvalOrder);
+  end;
+  Probes := 1;
+  if not FPhaseIndex.TryGetValue(R, Result) then Result := 0;
+end;
+
+{ EvalOrder's entry for R in Phase appended, and the table of phases kept when it was current }
+procedure TModuleInfo.AppendPhase(const R: UnicodeString; Phase: Integer);
+var Kept: Boolean; Phases: Integer;
+begin
+  Kept := PhaseIndexCurrent;
+  SetLength(EvalOrder, Length(EvalOrder) + 1);
+  EvalOrder[High(EvalOrder)].Req := R;
+  EvalOrder[High(EvalOrder)].Eager := Phase = PHASE_EAGER;
+  if not Kept then Exit;
+  if not FPhaseIndex.TryGetValue(R, Phases) then Phases := 0;
+  FPhaseIndex.AddOrSetValue(R, Phases or Phase);
+  FPhaseIndexed := Pointer(EvalOrder);
+  FPhaseIndexLen := Length(EvalOrder);
+end;
+
 procedure TModuleInfo.AddEager(const R: UnicodeString);
 begin
   if IsEager(R) then Exit;
-  SetLength(EvalOrder, Length(EvalOrder) + 1);
-  EvalOrder[High(EvalOrder)].Req := R;
-  EvalOrder[High(EvalOrder)].Eager := True;
+  AppendPhase(R, PHASE_EAGER);
 end;
 
 procedure TModuleInfo.AddDeferred(const R: UnicodeString);
-var I: Integer;
+var Probes: Integer; Phases: Integer;
 begin
-  for I := 0 to High(EvalOrder) do
-    if (EvalOrder[I].Req = R) and not EvalOrder[I].Eager then Exit;
-  SetLength(EvalOrder, Length(EvalOrder) + 1);
-  EvalOrder[High(EvalOrder)].Req := R;
-  EvalOrder[High(EvalOrder)].Eager := False;
+  Phases := RequestPhases(R, Probes);
+  CountModuleRequest(Probes);
+  if Phases and PHASE_DEFERRED = 0 then AppendPhase(R, PHASE_DEFERRED);
 end;
 
 function TModuleInfo.IsEager(const R: UnicodeString): Boolean;
-var I: Integer;
+var Probes: Integer;
 begin
-  for I := 0 to High(EvalOrder) do
-    if (EvalOrder[I].Req = R) and EvalOrder[I].Eager then Exit(True);
-  Result := False;
+  Result := RequestPhases(R, Probes) and PHASE_EAGER <> 0;
+  CountModuleRequest(Probes);
 end;
 
 procedure TModuleInfo.AddRequest(const R: UnicodeString; Line, Column: Integer);
-var I: Integer;
+var Probes: Integer; Found, Kept: Boolean;
 begin
-  for I := 0 to High(Requests) do
-    if Requests[I] = R then Exit;
+  Found := FindRequest(R, Probes) >= 0;
+  CountModuleRequest(Probes);
+  if Found then Exit;
+  Kept := (FRequestIndex <> nil) and (FRequestIndexed = Pointer(Requests)) and (FRequestIndexLen = Length(Requests));
   SetLength(Requests, Length(Requests) + 1);
   Requests[High(Requests)] := R;
   SetLength(RequestLines, Length(Requests));
   SetLength(RequestColumns, Length(Requests));
   RequestLines[High(Requests)] := Line;
   RequestColumns[High(Requests)] := Column;
+  if not Kept then Exit;
+  FRequestIndex.Add(R, High(Requests));
+  FRequestIndexed := Pointer(Requests);
+  FRequestIndexLen := Length(Requests);
 end;
 
 function TCompiler.ModImportsVisible: Boolean;
