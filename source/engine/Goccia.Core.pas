@@ -532,10 +532,11 @@ function UsingKey(I: Integer): PStr;
 function KeyPayload(K: PStr): PValue; inline;
 { A followed by B. A result of 256 or more code units is a view of a growable buffer: appended in place when A is the
   newest view of a buffer with room, else written into a new buffer, which is reserved first (ADR 0202): twice the
-  result when that fits, else the result and a sixteenth more, or the result alone. False when not even the result
-  fits under HeapCeiling after a full collection, with nothing allocated, Res undefined and the refusal recorded for
-  the caller's RangeError (Goccia.VM's ConcatStringsValue throws it). Collects }
-function ConcatStrings(A, B: PStr; out Res: TValue): Boolean;
+  result when that fits, else the result and a sixteenth more, or the result alone. VUndefined, which no
+  concatenation is, when not even the result fits under HeapCeiling after a full collection, with nothing allocated
+  and the refusal recorded for the caller's RangeError (Goccia.VM's ConcatStringsValue throws it); a TValue rather
+  than a Boolean and an out parameter, so that the result of the common case comes back in a register. Collects }
+function ConcatStrings(A, B: PStr): TValue;
 { Prepends Prefix[0..PrefixLen-1] (static, non-GC memory) to string S, sharing a growable prepend backing
   buffer via cfSlice views so repeated prepends stay O(n) in memory and time. }
 function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
@@ -2722,13 +2723,12 @@ end;
 { concatenation of 256+ chars builds a view on a growable buffer: appending to the newest view of a buffer
   writes in place, so repeated s += x is amortised linear. Older views keep their length and stay valid,
   because nothing below a buffer's used length is ever rewritten. }
-function ConcatStrings(A, B: PStr; out Res: TValue): Boolean;
+function ConcatStrings(A, B: PStr): TValue;
 var R: PStr; LA, LB, Total, Cap: Integer; Buf: PStrBuf;
 begin
-  Result := True;
   LA := A^.Len; LB := B^.Len;
-  if LA = 0 then begin Res := MkPtr(B); Exit; end;
-  if LB = 0 then begin Res := MkPtr(A); Exit; end;
+  if LA = 0 then Exit(MkPtr(B));
+  if LB = 0 then Exit(MkPtr(A));
   Total := LA + LB;
   if Total < 256 then
   begin
@@ -2738,8 +2738,7 @@ begin
     PopRoots(2);
     Move(StrChars(A)^, StrChars(R)^, LA * 2);
     Move(StrChars(B)^, StrChars(R)[LA], LB * 2);
-    Res := MkPtr(R);
-    Exit;
+    Exit(MkPtr(R));
   end;
   PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
   if ((A^.Hdr.Flags and (cfBuffered or cfSlice)) = cfBuffered) and (StrBufOf(A)^.Used = LA) and (StrBufOf(A)^.Cap >= Total) then
@@ -2756,8 +2755,7 @@ begin
       if not HeapReserveCell(StrBufCellSize(Total)) then
       begin
         PopRoots(2);
-        Res := VUndefined;
-        Exit(False);
+        Exit(VUndefined);
       end;
       if not StrBufFits(Cap) then
       begin
@@ -2786,7 +2784,7 @@ begin
   PPointer(@R^.Chars[0])^ := Buf;
   { the view may be old (allocated past the nursery limit) while the buffer is young }
   WriteBarrier(@R^.Hdr, MkPtr(Buf));
-  Res := MkPtr(R);
+  Result := MkPtr(R);
 end;
 
 { the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception

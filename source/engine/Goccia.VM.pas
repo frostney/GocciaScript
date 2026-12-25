@@ -4571,7 +4571,8 @@ end;
 
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
-  Result := ConcatStrings(A, B, Res) or ThrowMemoryLimit;
+  Res := ConcatStrings(A, B);
+  Result := (Res <> VUndefined) or ThrowMemoryLimit;
 end;
 
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -11977,7 +11978,8 @@ LReload:
             R[A] := MkDouble(NumOf(VA) + NumOf(VB))
           else if IsString(VA) and IsString(VB) then
           begin
-            if not ConcatStrings(StrOf(VA), StrOf(VB), V) then
+            V := ConcatStrings(StrOf(VA), StrOf(VB));
+            if V = VUndefined then
             begin
               Fr^.PC := PC;
               ThrowMemoryLimit;
