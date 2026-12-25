@@ -360,6 +360,9 @@ describe("an async matcher as an assertion", () => {
       return {
         get pass() { reads[reads.length] = "pass"; return actual === 1; },
         get message() { reads[reads.length] = "message"; return () => "read"; },
+        get actual() { reads[reads.length] = "actual"; return 1; },
+        get expected() { reads[reads.length] = "expected"; return 2; },
+        get meta() { reads[reads.length] = "meta"; return undefined; },
       };
     },
     async toHaveTextMessage() {
@@ -444,16 +447,16 @@ describe("an async matcher as an assertion", () => {
   // as a synchronous matcher's result is read; Vitest reads message from every result and calls it, so a message
   // that is text or missing fails there with a TypeError
   // (each read list is Vitest 4.1.10's, measured)
-  test("reads pass, then message, once the matcher passes", async () => {
+  test("reads pass, message, actual, expected and meta, in that order, once the matcher passes", async () => {
     reads.length = 0;
     await expect(1).toReadItsResult();
-    expect(reads).toEqual(["pass", "message"]);
+    expect(reads).toEqual(["pass", "message", "actual", "expected", "meta"]);
   });
 
-  test("reads pass, then message, once the matcher fails", async () => {
+  test("reads pass, message, actual, expected and meta, in that order, once the matcher fails", async () => {
     reads.length = 0;
     await expect(expect(2).toReadItsResult()).rejects.toThrow("read");
-    expect(reads).toEqual(["pass", "message"]);
+    expect(reads).toEqual(["pass", "message", "actual", "expected", "meta"]);
   });
 
   test("a message that is text is the failure's message", async () => {

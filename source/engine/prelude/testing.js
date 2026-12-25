@@ -36,6 +36,7 @@
   const StringPrototypeIncludes = uncurryThis(String.prototype.includes), StringPrototypeSlice = uncurryThis(String.prototype.slice);
   const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
+  const ArrayPrototypeIndexOf = uncurryThis(Array.prototype.indexOf);
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort), ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   const ArrayPrototypeReverse = uncurryThis(Array.prototype.reverse);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
@@ -226,9 +227,15 @@
   const CHAI_INSPECT = Symbol.for('chai/inspect'), NODE_INSPECT = Symbol.for('nodejs.util.inspect.custom');
   const MapCtor = Map, SetCtor = Set, mapSet = Map.prototype.set, setAdd = Set.prototype.add;
   const FunctionPrototype = Function.prototype, FunctionCtor0 = Function, ArrayCtor0 = Array, ObjectCtor0 = Object;
-  // the symbol keys each of these prototypes starts with, which quietReads compares against
+  // the symbol and string keys each of these prototypes starts with, which quietReads compares against, and the
+  // properties Object.prototype and Function.prototype's name start as
   const PROTO_SYMBOLS = [Object.getOwnPropertySymbols(Object.prototype).length,
     Object.getOwnPropertySymbols(Array.prototype).length, Object.getOwnPropertySymbols(Function.prototype).length];
+  const PROTO_NAMES = [Object.getOwnPropertyNames(Object.prototype).length,
+    Object.getOwnPropertyNames(Array.prototype).length, Object.getOwnPropertyNames(Function.prototype).length];
+  const OBJECT_PROTO_KEYS = Object.getOwnPropertyNames(Object.prototype);
+  const OBJECT_PROTO_PROPERTIES = OBJECT_PROTO_KEYS.map((k) => Object.getOwnPropertyDescriptor(Object.prototype, k));
+  const FUNCTION_PROTO_NAME = Object.getOwnPropertyDescriptor(Function.prototype, 'name');
   const ObjectCreate = Object.create, DateCtor = global.Date, RegExpCtor = RegExp, ErrorPrototype = Error.prototype;
   const ErrorPrototypeToString = Error.prototype.toString;
   const Uint8ArrayPrototype = global.Uint8Array.prototype;
@@ -2810,7 +2817,8 @@
     function messageItem(items, i, s, indentation, depth, refs) {
       if (items !== undefined && isArray(items) && i < shared.denseLength(items))
         return format(items[i], s, indentation, depth, refs, false);
-      if (!isArray(items)) return i in items ? format(items[i], s, indentation, depth, refs, false) : '';
+      // (a typed array's elements are its own; another list's, an object tagged as one included, are read as data)
+      if (typedKind(items) !== undefined) return format(items[i], s, indentation, depth, refs, false);
       const d = getOwnPropertyDescriptor(items, i);
       if (d === undefined) return '';
       if (!ObjectPrototypeHasOwnProperty(d, 'value')) return accessorText(d);
@@ -3296,8 +3304,9 @@
     // of those keys either. A matcher whose sample is such a value counts as one (ADR 0334)
     const READ_KEYS = ['toJSON', 'then', 'inspect', 'asymmetricMatch', '$$typeof', 'nodeType', 'constructor',
       '@@__IMMUTABLE_ITERABLE__@@', '@@__IMMUTABLE_RECORD__@@'];
-    function quietPrototype(p, ctor, symbolCount) {
-      if (getOwnPropertySymbols(p).length !== symbolCount) return false;
+    function quietPrototype(p, ctor, symbolCount, nameCount) {
+      if (getOwnPropertySymbols(p).length !== symbolCount || ObjectGetOwnPropertyNames(p).length !== nameCount)
+        return false;
       for (let i = 0; i < READ_KEYS.length; i++)
         if (READ_KEYS[i] !== 'constructor' && ObjectPrototypeHasOwnProperty(p, READ_KEYS[i])) return false;
       const d = getOwnPropertyDescriptor(p, 'constructor');
@@ -3314,7 +3323,7 @@
       const p = WRAPPER_PROTOTYPES[typeof v];
       if (p === undefined) return true;
       const d = getOwnPropertyDescriptor(p, SymbolToStringTag);
-      return d === undefined ? quietPrototype(ObjectPrototype, ObjectCtor0, PROTO_SYMBOLS[0]) :
+      return d === undefined ? quietPrototype(ObjectPrototype, ObjectCtor0, PROTO_SYMBOLS[0], PROTO_NAMES[0]) :
         ObjectPrototypeHasOwnProperty(d, 'value');
     }
     function quietReads(v) {
@@ -3323,13 +3332,13 @@
       const K = shared.KINDS;
       // each intrinsic prototype is checked once, when the walk first meets a value that inherits from it
       let seen = null, checked = 0;
-      const quietProto = (bit, p, ctor, symbolCount) => {
+      const quietProto = (bit, p, ctor, symbolCount, nameCount) => {
         if ((checked & bit) !== 0) return true;
-        if (!quietPrototype(p, ctor, symbolCount)) return false;
+        if (!quietPrototype(p, ctor, symbolCount, nameCount)) return false;
         checked |= bit;
         return true;
       };
-      const objectProto = () => quietProto(1, ObjectPrototype, ObjectCtor0, PROTO_SYMBOLS[0]);
+      const objectProto = () => quietProto(1, ObjectPrototype, ObjectCtor0, PROTO_SYMBOLS[0], PROTO_NAMES[0]);
       const walk = (x) => {
         if (x === null || (typeof x !== 'object' && typeof x !== 'function')) return true;
         if (seen === null) seen = new SetCtor();
@@ -3346,11 +3355,12 @@
         const proto = ObjectGetPrototypeOf(x);
         if (typeof x === 'function')
           return proto === FunctionPrototype && (kinds & K.NAMED_KEYS) === 0 &&
-            quietProto(4, FunctionPrototype, FunctionCtor0, PROTO_SYMBOLS[2]) && objectProto();
+            quietProto(4, FunctionPrototype, FunctionCtor0, PROTO_SYMBOLS[2], PROTO_NAMES[2]) && objectProto() &&
+            quietFunctionName(x);
         if (isArray(x)) {
           const n = x.length;
           if (proto !== ArrayPrototype || shared.denseLength(x) !== n || (kinds & K.NAMED_KEYS) !== 0 ||
-            !quietProto(2, ArrayPrototype, ArrayCtor0, PROTO_SYMBOLS[1]) || !objectProto()) return false;
+            !quietProto(2, ArrayPrototype, ArrayCtor0, PROTO_SYMBOLS[1], PROTO_NAMES[1]) || !objectProto()) return false;
           for (let i = 0; i < n; i++) {
             const item = x[i];
             if (item !== null && (typeof item === 'object' || typeof item === 'function') && !walk(item)) return false;
@@ -3361,10 +3371,27 @@
         // (loupe reads every own string key, enumerable or not)
         const keys = ObjectGetOwnPropertyNames(x);
         for (let i = 0; i < keys.length; i++)
-          if (ArrayPrototypeIncludes(READ_KEYS, keys[i]) || !walk(x[keys[i]])) return false;
+          if (ArrayPrototypeIncludes(READ_KEYS, keys[i]) || !quietObjectKey(keys[i]) || !walk(x[keys[i]])) return false;
         return true;
       };
       return walk(v);
+    }
+    // a descriptor's own field: a field it lacks is not looked up on Object.prototype
+    const descriptorField = (d, k) => (ObjectPrototypeHasOwnProperty(d, k) ? d[k] : undefined);
+    const sameProperty = (d, start) => d !== undefined &&
+      descriptorField(d, 'value') === descriptorField(start, 'value') &&
+      descriptorField(d, 'get') === descriptorField(start, 'get') && descriptorField(d, 'set') === descriptorField(start, 'set');
+    // a key of a plain object that Object.prototype also has: Vitest's getObjectSubset reads it on the expected value,
+    // which reaches Object.prototype's property when that value lacks it, so that property must be as it started
+    function quietObjectKey(key) {
+      const at = ArrayPrototypeIndexOf(OBJECT_PROTO_KEYS, key);
+      return at < 0 || sameProperty(getOwnPropertyDescriptor(ObjectPrototype, key), OBJECT_PROTO_PROPERTIES[at]);
+    }
+    // loupe reads a function's name, which a function without its own reaches on Function.prototype
+    function quietFunctionName(fn) {
+      const d = getOwnPropertyDescriptor(fn, 'name');
+      if (d !== undefined) return ObjectPrototypeHasOwnProperty(d, 'value');
+      return sameProperty(getOwnPropertyDescriptor(FunctionPrototype, 'name'), FUNCTION_PROTO_NAME);
     }
 
     // getObjectSubset(actual, expected): the part of the received value toMatchObject prints, which Vitest makes on

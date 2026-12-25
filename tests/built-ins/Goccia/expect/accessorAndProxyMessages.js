@@ -215,4 +215,60 @@ describe("a failure message's text runs none of the printed value's code; the re
     }
     expect(ran).toEqual(["tag", "Object.name"]);
   });
+
+  test("an object tagged as a list prints an index getter in a sample as [Getter], read once as Vitest reads it", () => {
+    const ran = [];
+    const tagged = Object.defineProperty({ length: 1, [Symbol.toStringTag]: "Array" }, 0, {
+      enumerable: true,
+      get() {
+        ran.push("get0");
+        return "v";
+      },
+    });
+    let message;
+    try {
+      expect(5).toBe(expect.arrayContaining([tagged]));
+    } catch (e) {
+      message = e.message;
+    }
+    expect(message).toContain("[Getter]");
+    expect(ran).toEqual(["get0"]);
+  });
+
+  test("a passing call reads a key a script added to Object.prototype where Vitest's subset reads it", () => {
+    const ran = [];
+    Object.defineProperty(Object.prototype, "bar", {
+      configurable: true,
+      get() {
+        ran.push("Object.prototype.bar");
+        return undefined;
+      },
+    });
+    try {
+      expect({ foo: 1, bar: 2 }).not.toMatchObject({ foo: 2 });
+    } finally {
+      delete Object.prototype.bar;
+    }
+    expect(ran).toEqual(["Object.prototype.bar"]);
+  });
+
+  test("a passing call reads Function.prototype's name for a function without its own, as Vitest's message does", () => {
+    const ran = [];
+    const f = [() => 1][0];
+    delete f.name;
+    const name = Object.getOwnPropertyDescriptor(Function.prototype, "name");
+    Object.defineProperty(Function.prototype, "name", {
+      configurable: true,
+      get() {
+        ran.push("name");
+        return "n";
+      },
+    });
+    try {
+      expect([f]).toContain(f);
+    } finally {
+      Object.defineProperty(Function.prototype, "name", name);
+    }
+    expect(ran).toEqual(["name", "name"]);
+  });
 });

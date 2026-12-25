@@ -5068,6 +5068,8 @@ console.log("Assertion failure text...");
         "  test.each([{ v: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 } }])('manyname $v', () => { expect(1).toBe(2); });",
         "  test.each([['a b']])('str %o', () => { expect(1).toBe(2); });",
         "  test.each`v\n    ${'a b'}`('tagged $v', () => { expect(1).toBe(2); });",
+        "  test.each([[1], [2]])('idx %# %$', () => { expect(1).toBe(2); });",
+        "  test.each([[-0, -0]])('negzero %f %i', () => { expect(1).toBe(2); });",
         "});",
         "describe.each([[{ save() {} }.save]])('suite %o', () => { test('in it', () => { expect(1).toBe(2); }); });",
         "",
@@ -5129,6 +5131,9 @@ console.log("Assertion failure text...");
       'Test "manyname { a: 1, b: 2, c: 3, d: 4, e: 5, …(3) }" in suite "each": Expected 1 to be 2',
       'Test "str \'a b\'" in suite "each": Expected 1 to be 2',
       'Test "tagged \'a b\'" in suite "each": Expected 1 to be 2',
+      'Test "idx 0 1" in suite "each": Expected 1 to be 2',
+      'Test "idx 1 2" in suite "each": Expected 1 to be 2',
+      'Test "negzero -0 0" in suite "each": Expected 1 to be 2',
       'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
@@ -5333,13 +5338,16 @@ console.log("Assertion failure text...");
     const revokedTitle = failedTestsOf(revokedTitleSrc);
     if (revokedTitle.length !== 1 || !revokedTitle[0].endsWith(": TypeError: Cannot perform 'get' on a proxy that has been revoked"))
       throw new Error(`a title that cannot print a revoked proxy should fail the file, got: ${JSON.stringify(revokedTitle)}`);
-    // A toString that throws under %s, or a getter that throws under %o, fails the file the same way.
-    for (const [row, title, thrown] of [
-      ["{ toString() { throw new RangeError('ts boom'); } }", "ts %s", "RangeError: ts boom"],
-      ["{ get g() { throw new RangeError('g boom'); } }", "g %o", "RangeError: g boom"],
+    // A toString that throws under %s, or a getter that throws under %o, fails the file the same way, from
+    // describe.each too.
+    for (const [each, row, title, thrown] of [
+      ["test.each", "{ toString() { throw new RangeError('ts boom'); } }", "ts %s", "RangeError: ts boom"],
+      ["test.each", "{ get g() { throw new RangeError('g boom'); } }", "g %o", "RangeError: g boom"],
+      ["describe.each", "{ get g() { throw new RangeError('dg boom'); } }", "dg %o", "RangeError: dg boom"],
     ]) {
       const throwingTitleSrc = join(tmp, "throwing-title.test.js");
-      writeFileSync(throwingTitleSrc, `test.each([[${row}]])('${title}', () => {});\ntest('after', () => {});\n`);
+      const body = each === "describe.each" ? "() => { test('t', () => {}); }" : "() => {}";
+      writeFileSync(throwingTitleSrc, `${each}([[${row}]])('${title}', ${body});\ntest('after', () => {});\n`);
       const throwingTitle = failedTestsOf(throwingTitleSrc).map(withoutStack);
       if (throwingTitle.length !== 1 || !throwingTitle[0]?.endsWith(`: ${thrown}`))
         throw new Error(`a title whose value throws ${thrown} should fail the file, got: ${JSON.stringify(throwingTitle)}`);

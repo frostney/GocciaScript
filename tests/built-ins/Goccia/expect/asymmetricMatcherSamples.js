@@ -186,6 +186,28 @@ describe("the depth a sample prints to", () => {
     expect(texts[0].length).toBeLessThan(200);
   });
 
+  // the reads themselves grow as Vitest's do, which pins their growth without timing anything
+  test("expect.extend matchers nested in their own samples read a getter in the innermost sample as often as Vitest", () => {
+    let reads = 0;
+    let m = {
+      get a() {
+        reads++;
+        return 1;
+      },
+    };
+    const counts = [];
+    for (const layers of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      m = expect.wraps([m, m]);
+      if (layers >= 6) {
+        reads = 0;
+        messageOf(() => expect(1).toEqual(m));
+        counts.push(reads);
+      }
+    }
+    // (Vitest 4.1.10, measured)
+    expect(counts).toEqual([64, 128, 2048]);
+  });
+
   // a matcher nested in another's sample past the depth a plain value stops at prints its name in brackets, as
   // pretty-format prints an ArrayContaining there
   const nest = (layers, make, inner) => {

@@ -20,13 +20,13 @@ Vitest 4.1.10, the release the differential check pins, prints values in two pla
 - **Titles.** `@vitest/runner`'s `formatTitle` fills a `test.each` title with `@vitest/utils`' `format`: `%s` calls a
   value's own `toString` (an object's that it overrides; `-0` and bigints print as `-0` and `12n`), `%o` and `%O`
   print through loupe, which chai uses too, `$name`, `$a.b` and a tagged template's names through chai's `objDisplay`,
-  loupe cut near 40 characters, `%c` takes a value and prints nothing, and `%%` writes `%` and, after the title, the
-  value it left over. Each of these reads the value's getters and Proxy traps, and an
+  loupe cut near 40 characters, `%c` takes a value and prints nothing, and `%%` writes `%` followed by the next
+  value, which it uses up. Each of these reads the value's getters and Proxy traps, and an
   error one of them throws propagates out of `test.each`, which fails the file while Vitest collects it. This library
   printed titles with its failure-message display, so 436 of a generated set of 909 titles, about half, differed:
   arrays, maps, sets, class instances, dates, patterns, typed arrays, promises, `-0`, bigints, symbols, boxed values,
   strings under `%o`, `%O`, `$name` and a tagged template, which Vitest quotes, `%c`, `%%`, `%$`, `$0`, and rows with
-  fewer or more values.
+  fewer values.
 - **Messages.** chai builds a failed matcher's message by printing the subject, the actual and the expected value with
   loupe, and some matchers build it on every call, a pass included: `toHaveBeenCalledWith` prints its arguments,
   `toHaveProperty` its expected value, `toContain` its item, and `toMatchObject` walks the received value for the part
@@ -46,17 +46,17 @@ Vitest 4.1.10, the release the differential check pins, prints values in two pla
 - **A message's text runs none of the value's code, a matcher's sample included** ([ADR 0331](0331-printing-a-value-runs-none-of-its-code.md)):
   a getter in a sample prints as `[Getter]`, so a matcher in two places of a message prints alike.
 - **A message keeps its text and makes Vitest's reads.** Each matcher makes the reads Vitest's makes, at the moment
-  Vitest makes them: chai's printing of the subject, the actual and the expected value (in the order its message
-  names them), the reads made on every call, the spy matchers' diff of each call, and the runner's copy, diff,
-  printing and serialization of the two sides, made where the runner records a test's failure, its diff printing an error through pretty-format's `ErrorPlugin`
-  (`message`, `cause`, the other own enumerable properties, an `AggregateError`'s `errors`, `name`). Their text is thrown
-  away; the message is this library's own, made before them, so it prints each value as Vitest's printer met it,
-  before a getter's read could change it. An error one of them throws propagates where Vitest lets it, and one the
-  runner's step throws is the test's failure in the assertion's place. `expect.extend` matchers are read as Vitest
-  reads their result: `pass`, `message`, `actual`, `expected` and `meta`, in that order, then the two sides. Where
-  Vitest prints a matcher (its chai inspect hook and `toAsymmetricMatcher`), it prints a second time without `toJSON`
-  when the first throws, and an error from inside the matcher comes out as pretty-format's `PrettyFormatPluginError`;
-  both are made here too.
+  Vitest makes them: chai's printing of the subject, the actual and the expected value (in the order its message names
+  them), the reads made on every call, the spy matchers' diff of each call, and the runner's copy, diff, printing and
+  serialization of the two sides, made where the runner records a test's failure, its diff printing an error through
+  pretty-format's `ErrorPlugin` (`message`, `cause`, the other own enumerable properties, an `AggregateError`'s
+  `errors`, `name`, and its constructor's name when that is `Error`). Their text is thrown away; the message is this
+  library's own, made before them, so it prints each value as Vitest's printer met it, before a getter's read could
+  change it. An error one of them throws propagates where Vitest lets it, and one the runner's step throws is the test's
+  failure in the assertion's place. `expect.extend` matchers are read as Vitest reads their result: `pass`, `message`,
+  `actual`, `expected` and `meta`, in that order, then the two sides. Where Vitest prints a matcher (its chai inspect
+  hook and `toAsymmetricMatcher`), it prints a second time without `toJSON` when the first throws, and an error from
+  inside the matcher comes out as pretty-format's `PrettyFormatPluginError`; both are made here too.
 - **Values whose reads can run no code skip the reads made on a pass.** Before `toHaveBeenCalledWith`,
   `toHaveProperty`, `toContain` and `toMatchObject` read a value on every call, one walk asks the host whether it is a
   primitive, or a plain object, array or function without an accessor, symbol key, proxy or key Vitest's printing
@@ -79,7 +79,7 @@ Not chosen:
   messages and snapshots do not.
 - A title that held an array, a `Map` or `Set`, a class instance, a date, a pattern, a typed array, a promise, `-0`, a
   bigint, a symbol, a boxed value, a matcher with a sample, a string under `%o`, `%O`, `$name` or a tagged template,
-  `%c`, `%%`, `%$`, `$0`, or fewer or more values than placeholders reads differently, and with it the key of an
+  `%c`, `%%`, `%$`, `$0`, or fewer values than placeholders reads differently, and with it the key of an
   external snapshot stored under it ([ADR 0096](0096-host-injected-snapshot-testing.md)): the stored entry becomes
   obsolete and a new one is written.
 - A test whose value has a throwing getter, `toJSON` or Proxy trap that Vitest's message reaches fails here with that
