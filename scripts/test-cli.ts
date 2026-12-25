@@ -4839,9 +4839,10 @@ console.log("Assertion failure text...");
           "Error: bad",
         ],
         [
-          "an accessor inside a cause prints as one",
+          // the runner's diff prints the error with pretty-format's ErrorPlugin, which reads its cause's getters
+          "an accessor inside a cause is read by the runner's diff",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: [Getter], e: Error: boom { [cause]: { nested: Error: boom, bad: [Getter] } } } to strictly equal { x: 1, e: Error: boom }",
+          "Error: bad",
         ],
         [
           "a getter that would print a pair of its own is not called",
@@ -4899,7 +4900,7 @@ console.log("Assertion failure text...");
           "expect({ e: throwing('name'), list: [throwing('message')] }).toBe(1);",
           "RangeError: name getter",
         ],
-        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "Expected Error: boom { [cause]: [Getter] } to be 1"],
+        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "RangeError: cause getter"],
         ["errors getter throws", "expect(throwing('errors')).toBe(1);", "RangeError: errors getter"],
         [
           "enumerable getter throws",
@@ -4907,7 +4908,13 @@ console.log("Assertion failure text...");
           "RangeError: broken getter",
         ],
         ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "RangeError: name getter"],
-        ["revoked proxy as a cause", "expect(new Error('boom', { cause: revoked() })).toBe(1);", "Expected Error: boom { [cause]: <Revoked Proxy> } to be 1"],
+        [
+          "revoked proxy as a cause",
+          "expect(new Error('boom', { cause: revoked() })).toBe(1);",
+          // Vitest's first read of the cause is a pretty-format plugin's test of $$typeof, whose trap is get; this
+          // library makes no plugin test, and its first read is the prototype ErrorPlugin's instanceof walks
+          "TypeError: Cannot perform 'getPrototypeOf' on a proxy that has been revoked",
+        ],
         [
           "revoked proxy and getter as properties",
           "expect(Object.assign(withCode(1), { held: revoked(), inner: { get a() { throw new RangeError('a getter'); } } })).toBe(1);",
@@ -5048,6 +5055,19 @@ console.log("Assertion failure text...");
         "  test.each([[1]])('fewer %s %s', () => { expect(1).toBe(2); });",
         "  test.each([[1, 2]])('more %s', () => { expect(1).toBe(2); });",
         "  test.each([[1]])('pct %% %c%s', () => { expect(1).toBe(2); });",
+        // %d of a symbol, $0, and values loupe names by their kind; a string under %o, $name and a tagged template is
+        // quoted, and $name cuts an object as chai's message does
+        "  test.each([[Symbol('s')]])('sym %d', () => { expect(1).toBe(2); });",
+        "  test.each([[1, 2]])('dollar0 $0 $1', () => { expect(1).toBe(2); });",
+        "  test.each([[new Date(0)]])('dateo %o', () => { expect(1).toBe(2); });",
+        "  test.each([[/a+/g]])('re %s', () => { expect(1).toBe(2); });",
+        "  test.each([[Object(1), Object('x')]])('boxed %s %o', () => { expect(1).toBe(2); });",
+        "  test.each([[new Uint8Array([1, 2]), new Uint8Array([1, 2])]])('ta %s %o', () => { expect(1).toBe(2); });",
+        "  test.each([[Promise.resolve(1)]])('pr %o', () => { expect(1).toBe(2); });",
+        "  test.each([[new (class K { a = 1; })()]])('clss %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ v: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 } }])('manyname $v', () => { expect(1).toBe(2); });",
+        "  test.each([['a b']])('str %o', () => { expect(1).toBe(2); });",
+        "  test.each`v\n    ${'a b'}`('tagged $v', () => { expect(1).toBe(2); });",
         "});",
         "describe.each([[{ save() {} }.save]])('suite %o', () => { test('in it', () => { expect(1).toBe(2); }); });",
         "",
@@ -5098,6 +5118,17 @@ console.log("Assertion failure text...");
       'Test "fewer 1 undefined" in suite "each": Expected 1 to be 2',
       'Test "more 1" in suite "each": Expected 1 to be 2',
       'Test "pct % 1 undefined" in suite "each": Expected 1 to be 2',
+      'Test "sym NaN" in suite "each": Expected 1 to be 2',
+      'Test "dollar0 1 2" in suite "each": Expected 1 to be 2',
+      'Test "dateo 1970-01-01T00:00:00.000Z" in suite "each": Expected 1 to be 2',
+      'Test "re /a+/g" in suite "each": Expected 1 to be 2',
+      'Test "boxed 1 \'x\'" in suite "each": Expected 1 to be 2',
+      'Test "ta 1,2 Uint8Array[ 1, 2 ]" in suite "each": Expected 1 to be 2',
+      'Test "pr Promise{…}" in suite "each": Expected 1 to be 2',
+      'Test "clss K{ a: 1 }" in suite "each": Expected 1 to be 2',
+      'Test "manyname { a: 1, b: 2, c: 3, d: 4, e: 5, …(3) }" in suite "each": Expected 1 to be 2',
+      'Test "str \'a b\'" in suite "each": Expected 1 to be 2',
+      'Test "tagged \'a b\'" in suite "each": Expected 1 to be 2',
       'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
     // console.log prints in util.inspect's shapes: an object by its own
@@ -5302,11 +5333,23 @@ console.log("Assertion failure text...");
     const revokedTitle = failedTestsOf(revokedTitleSrc);
     if (revokedTitle.length !== 1 || !revokedTitle[0].endsWith(": TypeError: Cannot perform 'get' on a proxy that has been revoked"))
       throw new Error(`a title that cannot print a revoked proxy should fail the file, got: ${JSON.stringify(revokedTitle)}`);
+    // A toString that throws under %s, or a getter that throws under %o, fails the file the same way.
+    for (const [row, title, thrown] of [
+      ["{ toString() { throw new RangeError('ts boom'); } }", "ts %s", "RangeError: ts boom"],
+      ["{ get g() { throw new RangeError('g boom'); } }", "g %o", "RangeError: g boom"],
+    ]) {
+      const throwingTitleSrc = join(tmp, "throwing-title.test.js");
+      writeFileSync(throwingTitleSrc, `test.each([[${row}]])('${title}', () => {});\ntest('after', () => {});\n`);
+      const throwingTitle = failedTestsOf(throwingTitleSrc).map(withoutStack);
+      if (throwingTitle.length !== 1 || !throwingTitle[0]?.endsWith(`: ${thrown}`))
+        throw new Error(`a title whose value throws ${thrown} should fail the file, got: ${JSON.stringify(throwingTitle)}`);
+    }
     // The runner reads a failed assertion's values to report it, as Vitest's
     // runner does to print its diff, so a getter that throws on one of those
     // reads makes the test report that error, as in Vitest. A getter that
     // throws inside the diff toHaveBeenCalledWith prints for each call is
-    // caught there, as Vitest's diff catches it (#3263). afterEach runs after
+    // caught there, as Vitest's diff catches it, so that test reports the
+    // assertion (#3263); each report is compared by its first line. afterEach runs after
     // each test; under Vitest the error a runner's read throws escapes its
     // handler and skips afterEach for that test.
     const replacedSrc = join(tmp, "replaced-failure.test.js");

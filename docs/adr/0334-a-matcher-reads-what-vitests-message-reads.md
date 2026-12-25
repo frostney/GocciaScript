@@ -18,12 +18,15 @@ by its name when that threw; and a `test.each` title, which ADR 0331 printed wit
 Vitest 4.1.10, the release the differential check pins, prints values in two places a script can see.
 
 - **Titles.** `@vitest/runner`'s `formatTitle` fills a `test.each` title with `@vitest/utils`' `format`: `%s` calls a
-  value's own `toString` (an object's that it overrides; `-0` and bigints print as `-0` and `12n`), `%o`, `%O`,
-  `$name` and `$a.b` print through loupe, which chai uses too, `%c` takes a value and prints nothing, and `%%` writes
-  `%` and, after the title, the value it left over. Each of these reads the value's getters and Proxy traps, and an
+  value's own `toString` (an object's that it overrides; `-0` and bigints print as `-0` and `12n`), `%o` and `%O`
+  print through loupe, which chai uses too, `$name`, `$a.b` and a tagged template's names through chai's `objDisplay`,
+  loupe cut near 40 characters, `%c` takes a value and prints nothing, and `%%` writes `%` and, after the title, the
+  value it left over. Each of these reads the value's getters and Proxy traps, and an
   error one of them throws propagates out of `test.each`, which fails the file while Vitest collects it. This library
-  printed titles with its failure-message display, so a quarter of a generated set of titles differed: arrays, maps,
-  sets, class instances, `-0`, bigints, symbols, boxed values, `%c`, `%%`, and rows with fewer or more values.
+  printed titles with its failure-message display, so 436 of a generated set of 909 titles, about half, differed:
+  arrays, maps, sets, class instances, dates, patterns, typed arrays, promises, `-0`, bigints, symbols, boxed values,
+  strings under `%o`, `%O`, `$name` and a tagged template, which Vitest quotes, `%c`, `%%`, `%$`, `$0`, and rows with
+  fewer or more values.
 - **Messages.** chai builds a failed matcher's message by printing the subject, the actual and the expected value with
   loupe, and some matchers build it on every call, a pass included: `toHaveBeenCalledWith` prints its arguments,
   `toHaveProperty` its expected value, `toContain` its item, and `toMatchObject` walks the received value for the part
@@ -45,7 +48,8 @@ Vitest 4.1.10, the release the differential check pins, prints values in two pla
 - **A message keeps its text and makes Vitest's reads.** Each matcher makes the reads Vitest's makes, at the moment
   Vitest makes them: chai's printing of the subject, the actual and the expected value (in the order its message
   names them), the reads made on every call, the spy matchers' diff of each call, and the runner's copy, diff,
-  printing and serialization of the two sides, made where the runner records a test's failure. Their text is thrown
+  printing and serialization of the two sides, made where the runner records a test's failure, its diff printing an error through pretty-format's `ErrorPlugin`
+  (`message`, `cause`, the other own enumerable properties, an `AggregateError`'s `errors`, `name`). Their text is thrown
   away; the message is this library's own, made before them, so it prints each value as Vitest's printer met it,
   before a getter's read could change it. An error one of them throws propagates where Vitest lets it, and one the
   runner's step throws is the test's failure in the assertion's place. `expect.extend` matchers are read as Vitest
@@ -73,8 +77,9 @@ Not chosen:
 
 - The library holds a port of loupe beside its pretty-format port. Titles and the message reads use it; failure
   messages and snapshots do not.
-- A title that held an array, a `Map` or `Set`, a class instance, `-0`, a bigint, a symbol, a boxed value, a matcher
-  with a sample, `%c`, `%%`, or fewer or more values than placeholders reads differently, and with it the key of an
+- A title that held an array, a `Map` or `Set`, a class instance, a date, a pattern, a typed array, a promise, `-0`, a
+  bigint, a symbol, a boxed value, a matcher with a sample, a string under `%o`, `%O`, `$name` or a tagged template,
+  `%c`, `%%`, `%$`, `$0`, or fewer or more values than placeholders reads differently, and with it the key of an
   external snapshot stored under it ([ADR 0096](0096-host-injected-snapshot-testing.md)): the stored entry becomes
   obsolete and a new one is written.
 - A test whose value has a throwing getter, `toJSON` or Proxy trap that Vitest's message reaches fails here with that
@@ -86,7 +91,14 @@ Not chosen:
   again on every path that reaches it (2^n times through n arrays that each hold the next one twice). The same
   getters are read and the same first read throws. Trap reads
   follow Vitest's only where the two libraries read the same properties; pretty-format's plugins' tests, which read
-  `$$typeof` and `constructor` on each object Vitest prints, are not made. When a read the runner makes throws,
+  `$$typeof` and `constructor` on each object Vitest prints, are not made, so a revoked proxy in an error's `cause`
+  throws from another trap than Vitest's. Also not made: a read of `Array[Symbol.species]`, a getter Vitest's array methods can reach; the
+  `toString` `toContain` calls on an item it looks for in a string, and the `Array.from` and inspection reads of an
+  iterable it searches; `toBeOneOf`'s halving of its depth past 10,000 characters; the type tag `toHaveLength` reads;
+  the `new thrown()` chai's class name makes of a thrown function without a name; the second reads of
+  `serializeValue`'s `??=`, and its `safe` wrapper around `cause`. `toHaveReturnedWith` and `toThrow` make their text
+  after the reads. In titles, loupe's `Map` and `Set` use the `forEach` captured at startup, an inspect hook under
+  `%s` gets depth 2 and no `stylize`, and `NodeList` and `HTMLCollection` print as other objects. When a read the runner makes throws,
   `afterEach` still runs; under Vitest the error escapes the runner's handler and skips it.
 - An `expect.extend` matcher printed inside another's arguments is printed afresh at each layer, as Vitest prints it,
   so the reads of matchers nested in each other's arguments grow tenfold a layer past seven: Vitest takes 30 ms for

@@ -105,6 +105,7 @@
   const BooleanPrototype = Boolean.prototype;
   const NumberPrototype = Number.prototype;
   const StringPrototype = String.prototype;
+  const BigIntPrototype = BigInt.prototype, SymbolPrototype = Symbol.prototype;
   const SymbolToPrimitive = Symbol.toPrimitive, SymbolIterator = Symbol.iterator;
   // prototype-chain check without calling a script's Symbol.hasInstance
   const hasPrototype = (v, proto) => {
@@ -2779,7 +2780,7 @@
     function formatItems(v, s, indentation, depth, refs) {
       const items = isArrayBuffer(v) ? new Int8ArrayCtor(v) : !isDataView(v) ? v :
         new Int8ArrayCtor(apply(dataViewBuffer, v, []), apply(dataViewByteOffset, v, []), apply(dataViewByteLength, v, []));
-      return listBody(items === v ? v.length : taLength(items), (i, next) => (noCode(s) ? messageItem(items, i, s, next, depth,
+      return listBody(items !== v ? taLength(items) : noCode(s) ? messageLength(v) : v.length, (i, next) => (noCode(s) ? messageItem(items, i, s, next, depth,
         refs) : i in items ? format(items[i], s, next, depth, refs, false) : ''), s, indentation);
     }
     // an object's own enumerable properties, its string keys sorted
@@ -2793,6 +2794,12 @@
     // A failure message's text, a matcher's sample in it included, runs none of the printed value's code (ADR 0331,
     // ADR 0334): an accessor prints as console.log prints it, a proxy as its innermost target and a revoked one as
     // <Revoked Proxy>, and a name, a string tag or an error's parts are read only where they are data
+    // (a typed array's length from its slot, another list's from its own data property: no getter is called)
+    function messageLength(v) {
+      if (typedKind(v) !== undefined) return taLength(v);
+      const d = getOwnPropertyDescriptor(v, 'length');
+      return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') ? d.value : 0;
+    }
     const accessorText = (d) => (d.get !== undefined ? (d.set !== undefined ? '[Getter/Setter]' : '[Getter]')
       : d.set !== undefined ? '[Setter]' : 'undefined');
     function messageProperty(o, key, s, indentation, depth, refs) {
@@ -2839,6 +2846,12 @@
         try { return formatAsymmetric(v, s, indentation, depth, refs); }
         catch (error) { throw new PrettyFormatPluginError(error.message, error.stack); }
       }
+      if (s.errorPlugin && isObject(v)) {
+        let printed;
+        try { if (hasPrototype(v, ErrorPrototype)) printed = formatErrorPlugin(v, s, indentation, depth, refs); }
+        catch (error) { throw new PrettyFormatPluginError(error.message, error.stack); }
+        if (printed !== undefined) return printed;
+      }
       if (v === undefined) return 'undefined';
       if (v === null) return 'null';
       switch (typeof v) {
@@ -2863,19 +2876,24 @@
       if (isError(v)) {
         const quiet = noCode(s), givenName = quiet ? dataOf(v, 'name') : v.name;
         const givenMessage = quiet ? dataOf(v, 'message') : v.message;
-        const name = givenName === undefined ? 'Error' : String(givenName);
-        const message = givenMessage === undefined ? '' : String(givenMessage);
+        // (in a message, a name or message that is an object prints as one, its toString not called)
+        const part = (x) => (quiet && x !== null && (typeof x === 'object' || typeof x === 'function') ?
+          format(x, s, indentation, depth, refs, false) : String(x));
+        const name = givenName === undefined ? 'Error' : part(givenName);
+        const message = givenMessage === undefined ? '' : part(givenMessage);
         if (name === '') return '[' + message + ']';
         if (message === '') return '[' + name + ']';
         return '[' + name + ': ' + message + ']';
       }
       if (isRegExp(v)) {
-        const text = apply(regExpToString, v, []);
+        // (in a message, the pattern and flags as the RegExp holds them, read by no getter a script can replace)
+        const text = noCode(s) ? '/' + patternSource(v) + '/' + patternFlags(v) : apply(regExpToString, v, []);
         return s.escapeRegex ? escapeRegExpText(text) : text;
       }
       if (noCode(s) ? isDateValue(v) : isSnapshotDate(v)) {
-        // a user valueOf takes part in the invalid-date check, as pretty-format's NumberIsNaN(+value)
-        if (NumberIsNaN(+v)) return 'Date { NaN }';
+        // a user valueOf takes part in the invalid-date check, as pretty-format's NumberIsNaN(+value), except in a
+        // message, which reads the time value itself
+        if (NumberIsNaN(noCode(s) ? DatePrototypeGetTime(v) : +v)) return 'Date { NaN }';
         return String(apply(isDateValue(v) ? dateToISOString : v.toISOString, v, []));
       }
       if (ArrayPrototypeIncludes(refs, v)) return '[Circular]';
@@ -2906,6 +2924,34 @@
       }
       const prefix = s.min ? '' : namePrefix(named(), 'Object', s);
       return prefix + '{' + formatProperties(v, s, indentation, depth + 1, nextRefs) + '}';
+    }
+    // pretty-format's ErrorPlugin, in Vitest's diff and in its runner's printing of each side: an error's message and
+    // cause, then { message, cause, errors, ...rest } with rest its other own enumerable properties and errors an
+    // AggregateError's, then its name, and its constructor's when the name is "Error"; each read before the depth
+    // check, and the entries printed as pretty-format's printIteratorEntries prints them
+    function formatErrorPlugin(v, s, indentation, depth, refs) {
+      if (ArrayPrototypeIncludes(refs, v)) return '[Circular]';
+      const nextRefs = copyList(refs);
+      append(nextRefs, v);
+      const message = v.message, cause = v.cause;
+      const rest = { __proto__: null }, own = Reflect.ownKeys(v);
+      for (let i = 0; i < own.length; i++) {
+        if (own[i] === 'message' || own[i] === 'cause') continue;
+        const d = getOwnPropertyDescriptor(v, own[i]);
+        if (d !== undefined && d.enumerable) rest[own[i]] = v[own[i]];
+      }
+      const entries = { __proto__: null };
+      entries.message = message;
+      if (typeof cause !== 'undefined') entries.cause = cause;
+      if (AggregateErrorPrototype !== null && hasPrototype(v, AggregateErrorPrototype)) entries.errors = v.errors;
+      const restKeys = Reflect.ownKeys(rest);
+      for (let i = 0; i < restKeys.length; i++) entries[restKeys[i]] = rest[restKeys[i]];
+      const name = v.name !== 'Error' ? v.name : typeof v.constructor === 'function' && v.constructor.name || 'Object';
+      const head = `${name}`;
+      if (depth + 1 > s.maxDepth) return '[' + head + ']';
+      const keys = keysOf(entries);
+      return head + ' {' + listBody(keys.length, (i, next) => format(keys[i], s, next, depth + 1, nextRefs, false) + ': ' +
+        format(entries[keys[i]], s, next, depth + 1, nextRefs, false), s, indentation) + '}';
     }
     function formatMockValue(fn, s, indentation, depth, refs) {
       const name = String(fn.getMockName());
@@ -2951,11 +2997,11 @@
       return { actual, expected, showDiff: !(rest.length > 2 && rest[2] === false) && !(expected === undefined && rest[1] === undefined) };
     }
 
-    // pretty-format as Vitest's diff (FORMAT_OPTIONS) and the runner's prettifyValue print
+    // pretty-format as Vitest's diff (FORMAT_OPTIONS) and the runner's prettifyValue print, its ErrorPlugin included
     const DIFF_SETTINGS = {
       callToJSON: true, escapeRegex: false, escapeString: true, indent: '  ', maxDepth: 20, maxWidth: Infinity,
       min: false, printBasicPrototype: false, printFunctionName: true, spacingInner: '\n', spacingOuter: '\n', plugins: [],
-      messages: false, mocks: false,
+      messages: false, mocks: false, errorPlugin: true,
     };
     const prettyFormat = (v, settings) => format(v, settings, '', 0, [], false);
     // Vitest's stringify(object, maxDepth, options): pretty-format to maxDepth, again without toJSON when that throws,
@@ -3255,11 +3301,25 @@
       for (let i = 0; i < READ_KEYS.length; i++)
         if (READ_KEYS[i] !== 'constructor' && ObjectPrototypeHasOwnProperty(p, READ_KEYS[i])) return false;
       const d = getOwnPropertyDescriptor(p, 'constructor');
-      return d !== undefined && ObjectPrototypeHasOwnProperty(d, 'value') && d.value === ctor;
+      if (d === undefined || !ObjectPrototypeHasOwnProperty(d, 'value') || d.value !== ctor) return false;
+      // (Vitest's getObjectSubset reads constructor.name)
+      const n = getOwnPropertyDescriptor(ctor, 'name');
+      return n !== undefined && ObjectPrototypeHasOwnProperty(n, 'value');
+    }
+    // a primitive, whose Object.prototype.toString, which chai's objDisplay calls, reads its wrapper prototype's
+    // Symbol.toStringTag: quiet while that is data or missing
+    const WRAPPER_PROTOTYPES = { __proto__: null, number: NumberPrototype, string: StringPrototype,
+      boolean: BooleanPrototype, bigint: BigIntPrototype, symbol: SymbolPrototype };
+    function quietPrimitive(v) {
+      const p = WRAPPER_PROTOTYPES[typeof v];
+      if (p === undefined) return true;
+      const d = getOwnPropertyDescriptor(p, SymbolToStringTag);
+      return d === undefined ? quietPrototype(ObjectPrototype, ObjectCtor0, PROTO_SYMBOLS[0]) :
+        ObjectPrototypeHasOwnProperty(d, 'value');
     }
     function quietReads(v) {
       if (!shared || shared.objectKeyKinds === undefined) return false;
-      if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return true;
+      if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return quietPrimitive(v);
       const K = shared.KINDS;
       // each intrinsic prototype is checked once, when the walk first meets a value that inherits from it
       let seen = null, checked = 0;
@@ -3531,12 +3591,15 @@
       toMatchObject(...args) {
         requireExactly(args, 1, 'toMatchObject');
         const a = this.#actual, e = arg(args, 0);
-        const ok = partialMatch(a, e);
+        // (Vitest counts the call before its equality reads the values, so a read that throws counts too)
+        let ok;
+        try { ok = partialMatch(a, e); } catch (x) { assertionCount++; throw x; }
         // Vitest makes the part of the received value its message prints on every call, then prints the received
         // value and the expected one, and its error carries that part. When no read of either value can run code,
         // the part is made only for a failure
         const quiet = quietReads(a) && quietReads(e);
-        const early = quiet ? undefined : vitestSubset(a, e);
+        let early;
+        if (!quiet) try { early = vitestSubset(a, e); } catch (x) { assertionCount++; throw x; }
         this.#check(ok, (n) => unequal(a, e, n, 'to match object'), () => {
           const subset = quiet ? vitestSubset(a, e) : early;
           chaiMessage('#{this} #{exp}', a, subset, e);
@@ -3612,8 +3675,10 @@
         else if (typeof a === 'string' || isArray(a) || isSet(a)) {
           const copy = typeof a === 'string' ? stringChars(a) : isSet(a) ? setMembers(a) : copyList(a);
           if (!quietReads(e)) {
-            loupeText(e, 40);
-            loupeText(e, 40);
+            try {
+              loupeText(e, 40);
+              loupeText(e, 40);
+            } catch (x) { assertionCount++; throw x; }
           }
           vitest = () => chaiFailure('#{this}', copy, []);
         }
@@ -3676,7 +3741,7 @@
         // Vitest compares the expected value with the property's: equals(expected, value)
         const ok = r.found && (!expectsValue || plainEquals(e, r.value));
         // Vitest prints the expected value into both its messages on every call
-        if (expectsValue && !quietReads(e)) objDisplay(e);
+        if (expectsValue && !quietReads(e)) try { objDisplay(e); } catch (x) { assertionCount++; throw x; }
         this.#check(ok, (n) => {
           if (!expectsValue) return `Expected ${show(a)}${n} to have property ${description}`;
           if (n) return `Expected ${show(a)} not to have property ${description} with value ${show(e)}`;

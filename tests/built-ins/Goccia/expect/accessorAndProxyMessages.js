@@ -115,4 +115,104 @@ describe("a failure message's text runs none of the printed value's code; the re
     );
     expect(ran).toEqual(["static name", "constructor", "name", "get"]);
   });
+
+  test("a sample's proxied RegExp and Date print from their slots, and no replaced getter is handed the proxy's target", () => {
+    const re = /a/g;
+    const date = new Date(0);
+    const handed = [];
+    const source = Object.getOwnPropertyDescriptor(RegExp.prototype, "source");
+    const toPrimitive = Object.getOwnPropertyDescriptor(Date.prototype, Symbol.toPrimitive);
+    Object.defineProperty(RegExp.prototype, "source", {
+      configurable: true,
+      get() {
+        handed.push(this);
+        return "a";
+      },
+    });
+    Object.defineProperty(Date.prototype, Symbol.toPrimitive, {
+      configurable: true,
+      value() {
+        handed.push(this);
+        return 0;
+      },
+    });
+    try {
+      try {
+        expect(1).toEqual(expect.objectContaining({ r: new Proxy(re, {}), d: new Proxy(date, {}) }));
+      } catch {}
+    } finally {
+      Object.defineProperty(RegExp.prototype, "source", source);
+      Object.defineProperty(Date.prototype, Symbol.toPrimitive, toPrimitive);
+    }
+    expect(handed.includes(re) || handed.includes(date)).toBe(false);
+  });
+
+  test("a sample's error name, RegExp and typed array print without calling a toString or an own getter", () => {
+    let calls = 0;
+    const named = new Error("m");
+    named.name = { toString: () => "CALL" + ++calls };
+    const re = Object.defineProperty(/a/g, "source", { get: () => "SRC" + ++calls });
+    const bytes = Object.defineProperty(new Uint8Array([1, 2]), "length", { get: () => ++calls });
+    const text = messageOf(() => expect(1).toEqual(expect.arrayContaining([named, re, bytes])));
+    expect(text).toContain("/a/g");
+    expect(text).toContain("[1, 2]");
+    expect(text).not.toContain("CALL");
+    expect(text).not.toContain("SRC");
+  });
+
+  test("a matcher whose read throws on a passing call still counts as an assertion, as Vitest counts it", () => {
+    expect.assertions(4);
+    const throwing = {
+      get x() {
+        throw new Error("read");
+      },
+    };
+    let thrown = 0;
+    try {
+      expect({ p: throwing }).toHaveProperty("p", throwing);
+    } catch {
+      thrown++;
+    }
+    try {
+      expect([throwing]).toContain(throwing);
+    } catch {
+      thrown++;
+    }
+    try {
+      expect({ a: throwing }).toMatchObject({ a: throwing });
+    } catch {
+      thrown++;
+    }
+    expect(thrown).toBe(3);
+  });
+
+  test("a passing call reads a primitive's wrapper tag and Object's name where Vitest's message reads them", () => {
+    const ran = [];
+    Object.defineProperty(Number.prototype, Symbol.toStringTag, {
+      configurable: true,
+      get() {
+        ran.push("tag");
+        return undefined;
+      },
+    });
+    try {
+      expect({ a: 1 }).toHaveProperty("a", 1);
+    } finally {
+      delete Number.prototype[Symbol.toStringTag];
+    }
+    const name = Object.getOwnPropertyDescriptor(Object, "name");
+    Object.defineProperty(Object, "name", {
+      configurable: true,
+      get() {
+        ran.push("Object.name");
+        return "Object";
+      },
+    });
+    try {
+      expect({ a: 1, b: 2 }).not.toMatchObject({ a: 2 });
+    } finally {
+      Object.defineProperty(Object, "name", name);
+    }
+    expect(ran).toEqual(["tag", "Object.name"]);
+  });
 });

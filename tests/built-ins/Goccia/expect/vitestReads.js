@@ -37,457 +37,457 @@ const run = (throwing, body) => {
 };
 
 describe("a matcher reads the values Vitest reads", () => {
-  test("toBe pass", () => {
+  test("toBe, a passing call", () => {
     expect(run(false, (X) => { const same = X("r", { v: 1 }); expect(same).toBe(same); })).toEqual(["pass", []]);
   });
-  test("toBe fail", () => {
+  test("toBe, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toBe(X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get r.v", "get r.v", "get e.v"]]);
   });
-  test("toBe notfail", () => {
+  test("toBe, a failing call under .not", () => {
     expect(run(false, (X) => { const same = X("r", { v: 1 }); expect(same).not.toBe(same); })).toEqual(["fails", ["get r.v", "get r.v"]]);
   });
-  test("toBe notpass", () => {
+  test("toBe, a passing call under .not", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).not.toBe(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v"]]);
   });
-  test("toEqual pass", () => {
+  test("toEqual, a passing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toEqual(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toEqual fail", () => {
+  test("toEqual, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toEqual(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toEqual notpass", () => {
+  test("toEqual, a passing call under .not", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).not.toEqual(X("e", { v: 2 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toEqual notfail", () => {
+  test("toEqual, a failing call under .not", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).not.toEqual(X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toEqual typefail", () => {
+  test("toEqual, a failing call against a value of another type", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toEqual(5); })).toEqual(["fails", ["get r.v"]]);
   });
-  test("toStrictEqual pass", () => {
+  test("toStrictEqual, a passing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toStrictEqual(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v"]]);
   });
-  test("toStrictEqual fail", () => {
+  test("toStrictEqual, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toStrictEqual(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toStrictEqual notpass", () => {
+  test("toStrictEqual, a passing call under .not", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).not.toStrictEqual(X("e", { v: 2 })); })).toEqual(["pass", ["get r.v", "get e.v"]]);
   });
-  test("toStrictEqual notfail", () => {
+  test("toStrictEqual, a failing call under .not", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).not.toStrictEqual(X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toStrictEqual typefail", () => {
+  test("toStrictEqual, a failing call against a value of another type", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toStrictEqual(5); })).toEqual(["fails", ["get r.v"]]);
   });
-  test("toMatchObject typefail", () => {
+  test("toMatchObject, a failing call against a value of another type", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toMatchObject(5); })).toEqual(["fails", ["get r.v"]]);
   });
-  test("toBeNull fail", () => {
+  test("toBeNull, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).toBeNull(); })).toEqual(["fails", ["get r.v", "get r.length"]]);
   });
-  test("toBeUndefined fail", () => {
+  test("toBeUndefined, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).toBeUndefined(); })).toEqual(["fails", ["get r.v", "get r.length"]]);
   });
-  test("toBeDefined fail", () => {
+  test("toBeDefined, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).not.toBeDefined(); })).toEqual(["fails", ["get r.v", "get r.length"]]);
   });
-  test("toBeTruthy fail", () => {
+  test("toBeTruthy, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).not.toBeTruthy(); })).toEqual(["fails", ["get r.v", "get r.length"]]);
   });
-  test("toBeFalsy fail", () => {
+  test("toBeFalsy, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).toBeFalsy(); })).toEqual(["fails", ["get r.v", "get r.length"]]);
   });
-  test("toBeInstanceOf fail", () => {
+  test("toBeInstanceOf, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).toBeInstanceOf(Array); })).toEqual(["fails", ["get r.v", "get r.length"]]);
   });
-  test("toSatisfy fail", () => {
+  test("toSatisfy, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).toSatisfy(() => false); })).toEqual(["fails", ["get r.length", "get r.v"]]);
   });
-  test("toBeOneOf fail", () => {
+  test("toBeOneOf, a failing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1, length: 1 })).toBeOneOf([1, 2]); })).toEqual(["fails", ["get r.length", "get r.v"]]);
   });
-  test("toBeInstanceOf pass", () => {
+  test("toBeInstanceOf, a passing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toBeInstanceOf(Object); })).toEqual(["pass", []]);
   });
-  test("toBeTruthy pass", () => {
+  test("toBeTruthy, a passing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toBeTruthy(); })).toEqual(["pass", []]);
   });
-  test("toBeOneOf pass", () => {
+  test("toBeOneOf, a passing call", () => {
     expect(run(false, (X) => { const o = X("r", { v: 1 }); expect(o).toBeOneOf([o]); })).toEqual(["pass", []]);
   });
-  test("toBeOneOf failexp", () => {
+  test("toBeOneOf, a failing call whose list holds the watched value", () => {
     expect(run(false, (X) => { expect(1).toBeOneOf([X("e", { v: 1 })]); })).toEqual(["fails", ["get e.v"]]);
   });
-  test("toContain pass", () => {
+  test("toContain, a passing call", () => {
     expect(run(false, (X) => { const o = X("r", { v: 1 }); expect([o]).toContain(o); })).toEqual(["pass", ["get r.v", "get r.v"]]);
   });
-  test("toContain fail", () => {
+  test("toContain, a failing call", () => {
     expect(run(false, (X) => { expect([X("r", { v: 1 })]).toContain(X("e", { v: 1 })); })).toEqual(["fails", ["get e.v", "get e.v", "get r.v"]]);
   });
-  test("toContain notfail", () => {
+  test("toContain, a failing call under .not", () => {
     expect(run(false, (X) => { const o = X("r", { v: 1 }); expect([o]).not.toContain(o); })).toEqual(["fails", ["get r.v", "get r.v", "get r.v"]]);
   });
-  test("toContainEqual pass", () => {
+  test("toContainEqual, a passing call", () => {
     expect(run(false, (X) => { expect([X("r", { v: 1 })]).toContainEqual(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toContainEqual fail", () => {
+  test("toContainEqual, a failing call", () => {
     expect(run(false, (X) => { expect([X("r", { v: 1 })]).toContainEqual(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toHaveProperty pass", () => {
+  test("toHaveProperty, a passing call", () => {
     expect(run(false, (X) => { expect({ p: X("r", { v: 1 }) }).toHaveProperty("p", X("e", { v: 1 })); })).toEqual(["pass", ["get e.v", "get r.v", "get r.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toHaveProperty fail", () => {
+  test("toHaveProperty, a failing call", () => {
     expect(run(false, (X) => { expect({ p: X("r", { v: 1 }) }).toHaveProperty("p", X("e", { v: 2 })); })).toEqual(["fails", ["get e.v", "get r.v", "get r.v", "get e.v", "get r.v", "get e.v", "get r.v"]]);
   });
-  test("toHaveProperty nofail", () => {
+  test("toHaveProperty, a failing call for a missing property", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toHaveProperty("q"); })).toEqual(["fails", ["get r.v"]]);
   });
-  test("toThrow pass", () => {
+  test("toThrow, a passing call", () => {
     expect(run(false, (X) => { expect(() => { throw X("r", { v: 1 }); }).toThrow(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("toThrow fail", () => {
+  test("toThrow, a failing call", () => {
     expect(run(false, (X) => { expect(() => { throw X("r", { v: 1 }); }).toThrow(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("toThrow class fail", () => {
+  test("toThrow, a failing call against a class", () => {
     expect(run(false, (X) => { expect(() => { throw X("r", { v: 1 }); }).toThrow(TypeError); })).toEqual(["fails", []]);
   });
-  test("toThrow nothrow", () => {
+  test("toThrow, a failing call on a function that throws nothing", () => {
     expect(run(false, (X) => { expect(() => 1).toThrow(X("e", { v: 1 })); })).toEqual(["fails", []]);
   });
-  test("called notfail", () => {
+  test("not.toHaveBeenCalled, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenCalled(); })).toEqual(["fails", ["get r.v"]]);
   });
-  test("calledTimes fail", () => {
+  test("toHaveBeenCalledTimes, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledTimes(2); })).toEqual(["fails", []]);
   });
-  test("cw pass", () => {
+  test("toHaveBeenCalledWith, a passing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledWith(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("cw fail", () => {
+  test("toHaveBeenCalledWith, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledWith(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v"]]);
   });
-  test("cw notpass", () => {
+  test("toHaveBeenCalledWith, a passing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(); fn(1); expect(fn).not.toHaveBeenCalledWith(2, X("e", { v: 1 })); })).toEqual(["pass", ["get e.v"]]);
   });
-  test("cw notfail", () => {
+  test("toHaveBeenCalledWith, a failing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenCalledWith(X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v"]]);
   });
-  test("cw argfail", () => {
+  test("toHaveBeenCalledWith, a failing call against a primitive argument", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledWith(1); })).toEqual(["fails", ["get r.v", "get r.v"]]);
   });
-  test("cw uncalled", () => {
+  test("toHaveBeenCalledWith, a failing call on a mock never called", () => {
     expect(run(false, (X) => { const fn = mock(); expect(fn).toHaveBeenCalledWith(X("e", { v: 1 })); })).toEqual(["fails", ["get e.v"]]);
   });
-  test("lcw pass", () => {
+  test("toHaveBeenLastCalledWith, a passing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenLastCalledWith(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("lcw fail", () => {
+  test("toHaveBeenLastCalledWith, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenLastCalledWith(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("lcw notpass", () => {
+  test("toHaveBeenLastCalledWith, a passing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(); fn(1); expect(fn).not.toHaveBeenLastCalledWith(2, X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("lcw notfail", () => {
+  test("toHaveBeenLastCalledWith, a failing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenLastCalledWith(X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("lcw argfail", () => {
+  test("toHaveBeenLastCalledWith, a failing call against a primitive argument", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenLastCalledWith(1); })).toEqual(["fails", []]);
   });
-  test("lcw uncalled", () => {
+  test("toHaveBeenLastCalledWith, a failing call on a mock never called", () => {
     expect(run(false, (X) => { const fn = mock(); expect(fn).toHaveBeenLastCalledWith(X("e", { v: 1 })); })).toEqual(["fails", ["get e.v"]]);
   });
-  test("ncw pass", () => {
+  test("toHaveBeenNthCalledWith, a passing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenNthCalledWith(1, X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("ncw fail", () => {
+  test("toHaveBeenNthCalledWith, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenNthCalledWith(1, X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("ncw notpass", () => {
+  test("toHaveBeenNthCalledWith, a passing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(); fn(1); expect(fn).not.toHaveBeenNthCalledWith(1, 2, X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("ncw notfail", () => {
+  test("toHaveBeenNthCalledWith, a failing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenNthCalledWith(1, X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("ncw argfail", () => {
+  test("toHaveBeenNthCalledWith, a failing call against a primitive argument", () => {
     expect(run(false, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenNthCalledWith(1, 1); })).toEqual(["fails", []]);
   });
-  test("ncw uncalled", () => {
+  test("toHaveBeenNthCalledWith, a failing call on a mock never called", () => {
     expect(run(false, (X) => { const fn = mock(); expect(fn).toHaveBeenNthCalledWith(1, X("e", { v: 1 })); })).toEqual(["fails", ["get e.v"]]);
   });
-  test("rw pass", () => {
+  test("toHaveReturnedWith, a passing call", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveReturnedWith(X("e", { v: 1 })); })).toEqual(["pass", ["get e.v", "get r.v", "get r.v", "get e.v", "get r.v"]]);
   });
-  test("rw fail", () => {
+  test("toHaveReturnedWith, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveReturnedWith(X("e", { v: 2 })); })).toEqual(["fails", ["get e.v", "get r.v", "get r.v", "get e.v", "get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v"]]);
   });
-  test("rw notpass", () => {
+  test("toHaveReturnedWith, a passing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(() => 1); fn(); expect(fn).not.toHaveReturnedWith(X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("rw notfail", () => {
+  test("toHaveReturnedWith, a failing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).not.toHaveReturnedWith(X("e", { v: 1 })); })).toEqual(["fails", ["get e.v", "get r.v", "get r.v", "get e.v", "get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get r.v"]]);
   });
-  test("lrw pass", () => {
+  test("toHaveLastReturnedWith, a passing call", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveLastReturnedWith(X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("lrw fail", () => {
+  test("toHaveLastReturnedWith, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveLastReturnedWith(X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("lrw notpass", () => {
+  test("toHaveLastReturnedWith, a passing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(() => 1); fn(); expect(fn).not.toHaveLastReturnedWith(X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("lrw notfail", () => {
+  test("toHaveLastReturnedWith, a failing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).not.toHaveLastReturnedWith(X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("nrw pass", () => {
+  test("toHaveNthReturnedWith, a passing call", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveNthReturnedWith(1, X("e", { v: 1 })); })).toEqual(["pass", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v"]]);
   });
-  test("nrw fail", () => {
+  test("toHaveNthReturnedWith, a failing call", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveNthReturnedWith(1, X("e", { v: 2 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("nrw notpass", () => {
+  test("toHaveNthReturnedWith, a passing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(() => 1); fn(); expect(fn).not.toHaveNthReturnedWith(1, X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("nrw notfail", () => {
+  test("toHaveNthReturnedWith, a failing call under .not", () => {
     expect(run(false, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).not.toHaveNthReturnedWith(1, X("e", { v: 1 })); })).toEqual(["fails", ["get r.v", "get e.v", "get e.v", "get r.v", "get e.v", "get e.v"]]);
   });
-  test("oc pass", () => {
+  test("toEqual with expect.objectContaining, a passing call", () => {
     expect(run(false, (X) => { expect(X("r", { v: 1 })).toEqual(expect.objectContaining(X("e", { v: 1 }))); })).toEqual(["pass", ["get e.v", "get r.v"]]);
   });
 });
 
 describe("a matcher propagates the first error a read throws", () => {
-  test("toBe pass", () => {
+  test("toBe, a passing call", () => {
     expect(run(true, (X) => { const same = X("r", { v: 1 }); expect(same).toBe(same); })).toEqual(["pass", []]);
   });
-  test("toBe fail", () => {
+  test("toBe, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toBe(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBe notfail", () => {
+  test("toBe, a failing call under .not", () => {
     expect(run(true, (X) => { const same = X("r", { v: 1 }); expect(same).not.toBe(same); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBe notpass", () => {
+  test("toBe, a passing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toBe(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toEqual pass", () => {
+  test("toEqual, a passing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toEqual(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toEqual fail", () => {
+  test("toEqual, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toEqual(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toEqual notpass", () => {
+  test("toEqual, a passing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toEqual(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toEqual notfail", () => {
+  test("toEqual, a failing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toEqual(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toEqual typefail", () => {
+  test("toEqual, a failing call against a value of another type", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toEqual(5); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toStrictEqual pass", () => {
+  test("toStrictEqual, a passing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toStrictEqual(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toStrictEqual fail", () => {
+  test("toStrictEqual, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toStrictEqual(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toStrictEqual notpass", () => {
+  test("toStrictEqual, a passing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toStrictEqual(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toStrictEqual notfail", () => {
+  test("toStrictEqual, a failing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toStrictEqual(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toStrictEqual typefail", () => {
+  test("toStrictEqual, a failing call against a value of another type", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toStrictEqual(5); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toMatchObject pass", () => {
+  test("toMatchObject, a passing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toMatchObject(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toMatchObject fail", () => {
+  test("toMatchObject, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toMatchObject(X("e", { v: 2 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toMatchObject notpass", () => {
+  test("toMatchObject, a passing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toMatchObject(X("e", { v: 2 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toMatchObject notfail", () => {
+  test("toMatchObject, a failing call under .not", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).not.toMatchObject(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toMatchObject typefail", () => {
+  test("toMatchObject, a failing call against a value of another type", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toMatchObject(5); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBeNull fail", () => {
+  test("toBeNull, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).toBeNull(); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBeUndefined fail", () => {
+  test("toBeUndefined, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).toBeUndefined(); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBeDefined fail", () => {
+  test("toBeDefined, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).not.toBeDefined(); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBeTruthy fail", () => {
+  test("toBeTruthy, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).not.toBeTruthy(); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBeFalsy fail", () => {
+  test("toBeFalsy, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).toBeFalsy(); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toBeInstanceOf fail", () => {
+  test("toBeInstanceOf, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).toBeInstanceOf(Array); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toSatisfy fail", () => {
+  test("toSatisfy, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).toSatisfy(() => false); })).toEqual(["throws", ["get r.length", "get r.length"]]);
   });
-  test("toBeOneOf fail", () => {
+  test("toBeOneOf, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1, length: 1 })).toBeOneOf([1, 2]); })).toEqual(["throws", ["get r.length", "get r.length"]]);
   });
-  test("toBeInstanceOf pass", () => {
+  test("toBeInstanceOf, a passing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toBeInstanceOf(Object); })).toEqual(["pass", []]);
   });
-  test("toBeTruthy pass", () => {
+  test("toBeTruthy, a passing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toBeTruthy(); })).toEqual(["pass", []]);
   });
-  test("toBeOneOf pass", () => {
+  test("toBeOneOf, a passing call", () => {
     expect(run(true, (X) => { const o = X("r", { v: 1 }); expect(o).toBeOneOf([o]); })).toEqual(["pass", []]);
   });
-  test("toBeOneOf failexp", () => {
+  test("toBeOneOf, a failing call whose list holds the watched value", () => {
     expect(run(true, (X) => { expect(1).toBeOneOf([X("e", { v: 1 })]); })).toEqual(["throws", ["get e.v", "get e.v"]]);
   });
-  test("toContain pass", () => {
+  test("toContain, a passing call", () => {
     expect(run(true, (X) => { const o = X("r", { v: 1 }); expect([o]).toContain(o); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toContain fail", () => {
+  test("toContain, a failing call", () => {
     expect(run(true, (X) => { expect([X("r", { v: 1 })]).toContain(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toContain notfail", () => {
+  test("toContain, a failing call under .not", () => {
     expect(run(true, (X) => { const o = X("r", { v: 1 }); expect([o]).not.toContain(o); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toContainEqual pass", () => {
+  test("toContainEqual, a passing call", () => {
     expect(run(true, (X) => { expect([X("r", { v: 1 })]).toContainEqual(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toContainEqual fail", () => {
+  test("toContainEqual, a failing call", () => {
     expect(run(true, (X) => { expect([X("r", { v: 1 })]).toContainEqual(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toHaveProperty pass", () => {
+  test("toHaveProperty, a passing call", () => {
     expect(run(true, (X) => { expect({ p: X("r", { v: 1 }) }).toHaveProperty("p", X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toHaveProperty fail", () => {
+  test("toHaveProperty, a failing call", () => {
     expect(run(true, (X) => { expect({ p: X("r", { v: 1 }) }).toHaveProperty("p", X("e", { v: 2 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("toHaveProperty nofail", () => {
+  test("toHaveProperty, a failing call for a missing property", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toHaveProperty("q"); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toThrow pass", () => {
+  test("toThrow, a passing call", () => {
     expect(run(true, (X) => { expect(() => { throw X("r", { v: 1 }); }).toThrow(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toThrow fail", () => {
+  test("toThrow, a failing call", () => {
     expect(run(true, (X) => { expect(() => { throw X("r", { v: 1 }); }).toThrow(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("toThrow class fail", () => {
+  test("toThrow, a failing call against a class", () => {
     expect(run(true, (X) => { expect(() => { throw X("r", { v: 1 }); }).toThrow(TypeError); })).toEqual(["fails", []]);
   });
-  test("toThrow nothrow", () => {
+  test("toThrow, a failing call on a function that throws nothing", () => {
     expect(run(true, (X) => { expect(() => 1).toThrow(X("e", { v: 1 })); })).toEqual(["fails", []]);
   });
-  test("called notfail", () => {
+  test("not.toHaveBeenCalled, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenCalled(); })).toEqual(["throws", ["get r.v", "get r.v"]]);
   });
-  test("calledTimes fail", () => {
+  test("toHaveBeenCalledTimes, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledTimes(2); })).toEqual(["fails", []]);
   });
-  test("cw pass", () => {
+  test("toHaveBeenCalledWith, a passing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledWith(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("cw fail", () => {
+  test("toHaveBeenCalledWith, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledWith(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("cw notpass", () => {
+  test("toHaveBeenCalledWith, a passing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(); fn(1); expect(fn).not.toHaveBeenCalledWith(2, X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("cw notfail", () => {
+  test("toHaveBeenCalledWith, a failing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenCalledWith(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("cw argfail", () => {
+  test("toHaveBeenCalledWith, a failing call against a primitive argument", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenCalledWith(1); })).toEqual(["throws", ["get r.v", "get r.v"]]);
   });
-  test("cw uncalled", () => {
+  test("toHaveBeenCalledWith, a failing call on a mock never called", () => {
     expect(run(true, (X) => { const fn = mock(); expect(fn).toHaveBeenCalledWith(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("lcw pass", () => {
+  test("toHaveBeenLastCalledWith, a passing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenLastCalledWith(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("lcw fail", () => {
+  test("toHaveBeenLastCalledWith, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenLastCalledWith(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("lcw notpass", () => {
+  test("toHaveBeenLastCalledWith, a passing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(); fn(1); expect(fn).not.toHaveBeenLastCalledWith(2, X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("lcw notfail", () => {
+  test("toHaveBeenLastCalledWith, a failing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenLastCalledWith(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("lcw argfail", () => {
+  test("toHaveBeenLastCalledWith, a failing call against a primitive argument", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenLastCalledWith(1); })).toEqual(["fails", []]);
   });
-  test("lcw uncalled", () => {
+  test("toHaveBeenLastCalledWith, a failing call on a mock never called", () => {
     expect(run(true, (X) => { const fn = mock(); expect(fn).toHaveBeenLastCalledWith(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("ncw pass", () => {
+  test("toHaveBeenNthCalledWith, a passing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenNthCalledWith(1, X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("ncw fail", () => {
+  test("toHaveBeenNthCalledWith, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenNthCalledWith(1, X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("ncw notpass", () => {
+  test("toHaveBeenNthCalledWith, a passing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(); fn(1); expect(fn).not.toHaveBeenNthCalledWith(1, 2, X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("ncw notfail", () => {
+  test("toHaveBeenNthCalledWith, a failing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).not.toHaveBeenNthCalledWith(1, X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("ncw argfail", () => {
+  test("toHaveBeenNthCalledWith, a failing call against a primitive argument", () => {
     expect(run(true, (X) => { const fn = mock(); fn(X("r", { v: 1 })); expect(fn).toHaveBeenNthCalledWith(1, 1); })).toEqual(["fails", []]);
   });
-  test("ncw uncalled", () => {
+  test("toHaveBeenNthCalledWith, a failing call on a mock never called", () => {
     expect(run(true, (X) => { const fn = mock(); expect(fn).toHaveBeenNthCalledWith(1, X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("rw pass", () => {
+  test("toHaveReturnedWith, a passing call", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveReturnedWith(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("rw fail", () => {
+  test("toHaveReturnedWith, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveReturnedWith(X("e", { v: 2 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("rw notpass", () => {
+  test("toHaveReturnedWith, a passing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(() => 1); fn(); expect(fn).not.toHaveReturnedWith(X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("rw notfail", () => {
+  test("toHaveReturnedWith, a failing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).not.toHaveReturnedWith(X("e", { v: 1 })); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("lrw pass", () => {
+  test("toHaveLastReturnedWith, a passing call", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveLastReturnedWith(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("lrw fail", () => {
+  test("toHaveLastReturnedWith, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveLastReturnedWith(X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("lrw notpass", () => {
+  test("toHaveLastReturnedWith, a passing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(() => 1); fn(); expect(fn).not.toHaveLastReturnedWith(X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("lrw notfail", () => {
+  test("toHaveLastReturnedWith, a failing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).not.toHaveLastReturnedWith(X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("nrw pass", () => {
+  test("toHaveNthReturnedWith, a passing call", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveNthReturnedWith(1, X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("nrw fail", () => {
+  test("toHaveNthReturnedWith, a failing call", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).toHaveNthReturnedWith(1, X("e", { v: 2 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("nrw notpass", () => {
+  test("toHaveNthReturnedWith, a passing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(() => 1); fn(); expect(fn).not.toHaveNthReturnedWith(1, X("e", { v: 1 })); })).toEqual(["pass", []]);
   });
-  test("nrw notfail", () => {
+  test("toHaveNthReturnedWith, a failing call under .not", () => {
     expect(run(true, (X) => { const fn = mock(() => X("r", { v: 1 })); fn(); expect(fn).not.toHaveNthReturnedWith(1, X("e", { v: 1 })); })).toEqual(["throws", ["get r.v"]]);
   });
-  test("oc pass", () => {
+  test("toEqual with expect.objectContaining, a passing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toEqual(expect.objectContaining(X("e", { v: 1 }))); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("oc fail", () => {
+  test("toEqual with expect.objectContaining, a failing call", () => {
     expect(run(true, (X) => { expect(X("r", { v: 1 })).toEqual(expect.objectContaining(X("e", { v: 2 }))); })).toEqual(["throws", ["get e.v"]]);
   });
-  test("oc nested fail", () => {
+  test("toEqual with expect.objectContaining, a failing call with the matcher inside a value", () => {
     expect(run(true, (X) => { expect({ a: X("r", { v: 1 }) }).toEqual({ a: expect.objectContaining(X("e", { v: 2 })) }); })).toEqual(["throws", ["get e.v"]]);
   });
 });
