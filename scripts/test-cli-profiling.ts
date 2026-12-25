@@ -561,7 +561,8 @@ export function verifyModuleNameLookupBound(): void {
  * depths, the second twice the first: linear work doubles the count, and
  * reading every nested group again at each level quadruples it. The type
  * syntax in a return-typed arrow's body inside a conditional is read by the
- * same look-ahead (#3475), and its shapes are checked for both counters. */
+ * same look-ahead (#3475), and its shapes are checked for both counters;
+ * only the arrow probe counter bounds those that hold no type argument list. */
 export function verifyArrowProbeBound(): void {
   const tmp = mkdtemp("goccia-arrow-probes-");
   try {
@@ -593,7 +594,9 @@ export function verifyArrowProbeBound(): void {
 
     // The probe reads the type syntax in a return-typed arrow's body as the
     // parse does (#3475, ADR 0351): its type argument lists count as
-    // type-argument probe tokens and the rest as arrow probe tokens, and each
+    // type-argument probe tokens, an asserted type and a generic arrow's type
+    // parameters are not counted, as a type annotation is not, and the rest
+    // counts as arrow probe tokens. Each counter
     // stays in proportion to the size of a chain of such conditionals and of a
     // nest of them, in arguments and in parameter defaults. (A nest in each
     // other's consequents, and a line of comparisons in one body, cost the

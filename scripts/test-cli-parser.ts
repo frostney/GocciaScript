@@ -15025,15 +15025,38 @@ console.log("A value's type arguments without a call: refusals...");
     // with one type argument. Before #3475 the comma ended the body there.
     for (const [extension, body, column] of [
       ["ts", "f<string, number>(x)", 70],
+      ["tsx", "f<string, number>(x)", 70],
       ["js", "new Map<string, number>(x)", 76],
+      ["jsx", "new Map<string, number>(x)", 76],
+      ["mjs", "new Map<string, number>(x)", 76],
     ] as const) {
-      const file = join(tmp, `case-label.${extension}`);
+      const file = join(tmp, `case-label-${extension}.${extension}`);
       writeFileSync(file, `${preamble}switch (1) { case c ? (x): T => ${body} : console.log(1); }\n`);
       assertSyntaxError("", `a case label holding such an arrow (.${extension})`, [file], {
         message: 'Expected ":" after case value',
         line: 2,
         column,
       });
+    }
+    // Before `as` or `satisfies` the list closes in a .ts file, and the word
+    // starts an assertion, as in TypeScript; .js and .tsx files compare.
+    for (const word of ["as", "satisfies"]) {
+      const source = `const ${word} = 1, a = 1, b = 2;\nconst t = a < b > ${word};\nconsole.log(t);\n`;
+      const file = join(tmp, `before-${word}.ts`);
+      writeFileSync(file, source);
+      assertSyntaxError("", `a list before ${word} (.ts)`, [file], {
+        message: `Expected type annotation after "${word}"`,
+        line: 2,
+        column: 19 + word.length,
+      });
+      for (const extension of ["js", "tsx"]) {
+        const other = join(tmp, `before-${word}.${extension}`);
+        writeFileSync(other, source);
+        const res = spawnSync([RUNNER, other], { stdout: "pipe", stderr: "pipe" });
+        const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+        if (res.exitCode !== 0 || !containsLine(out, "false"))
+          throw new Error(`a '<' list before ${word} should compare in a .${extension} file, got ${res.exitCode}: ${out}`);
+      }
     }
     // Without --compat-asi a list at the end of a line ends the expression
     // and the next line has no ';' before it; under it, two statements run.

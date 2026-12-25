@@ -31,7 +31,7 @@ describe("a '<' after a value in a JavaScript file", () => {
     expect(r).toBe(true);
   });
 
-  test("before a binary operator on the next line", () => {
+  test("before an operand and a binary operator on the next line", () => {
     // prettier-ignore
     const r = a < b >
       c || 5;

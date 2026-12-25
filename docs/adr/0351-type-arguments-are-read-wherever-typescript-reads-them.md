@@ -38,12 +38,12 @@ list with a comma ended the body at the comma, so `c ? (x): T => f<string, numbe
 - **The probe that finds the end of a return-typed arrow's body reads type syntax with the parse's own readers:** a
   call's, a value's and a `new` expression's type arguments, the type of an `as` or `satisfies` assertion, and a generic
   arrow's type parameters, each only outside every bracket. It keeps counting brackets for the rest, so a chain of such
-  conditionals is read once, as before. Its type argument reads share one record of what each `<` opens, so its own
-  reads of a line of comparisons in the body cost in proportion to the line.
+  conditionals is read once, as before. Its type argument reads share one record of what each `<` opens.
 
 ## Consequences
 
-- In a `.ts` file a list before a line break and an operand ends the expression: `const t = a < b >` and `c` on the next line is
+- In a `.ts` file a list before a line break ends the expression where the next line starts with an operand other
+  than a `(`, a template, a `[` or a `/`, which go on with the value: `const t = a < b >` and `c` on the next line is
   `a<b>` and a statement `c` under `--compat-asi`, and a `SyntaxError` without it, where it was one comparison; the
   same list after `new` already did this. So is `a < b > as` the start of an assertion. A `.tsx` file keeps each of
   these comparisons, where TypeScript's `.tsx` reads the list.
@@ -54,6 +54,6 @@ list with a comma ended the body at the comma, so `c ? (x): T => f<string, numbe
   once from each `<`, since the probe has lexed the tokens after it, and a nest of such conditionals in each other's
   consequents is scanned once for each level, as before this change (#3553).
 - A body that now reads through a type argument list with a comma can take the `:` of a `case` label as the
-  conditional's: `case c ? (x): T => f<a, b>(x) : stmt` (or `new A<a, b>(x)`, in JavaScript files too) ran as
-  comparisons, because the comma ended the body, and is now the arrow and a `case` without its `:`. TypeScript reads
-  it so, and the form with one type argument was refused already.
+  conditional's: `case c ? (x): T => f<a, b>(x) : stmt` in a `.ts` or `.tsx` file, and `new A<a, b>(x)` there in any
+  file, `.js`, `.jsx` and `.mjs` too, ran as comparisons, because the comma ended the body, and is now the arrow and a
+  `case` without its `:`. TypeScript reads it so, and the form with one type argument was refused already.
