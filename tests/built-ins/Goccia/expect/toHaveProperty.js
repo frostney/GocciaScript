@@ -280,3 +280,17 @@ describe("toHaveProperty with a value compares symbol keys as toEqual does", () 
     expect({ a: {} }).not.toHaveProperty("a", { [s]: 1 });
   });
 });
+
+// Vitest's toHaveProperty compares the value through equals with no testers, so without iterableEquality
+describe("toHaveProperty compares a value without iterableEquality", () => {
+  test("a String object compares by its value, not its own keys", () => {
+    const text = (extra) => Object.assign(new String("a"), extra);
+    expect({ p: text({ x: 1 }) }).toHaveProperty("p", text({ x: 2 }));
+  });
+
+  // Goccia's own rule: Vitest takes any two Sets as equal here
+  test("a Set's members are still compared", () => {
+    expect({ p: new Set([1]) }).toHaveProperty("p", new Set([1]));
+    expect({ p: new Set([1]) }).not.toHaveProperty("p", new Set([2]));
+  });
+});

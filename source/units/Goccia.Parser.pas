@@ -583,8 +583,7 @@ type
       const ATokenType: TGocciaTokenType): Boolean;
     function ConsumeLiteralPropertyName(const AMessage,
       ASuggestion: string): string;
-    function ConsumeModuleExportName(const AMessage: string): TGocciaToken; overload;
-    function ConsumeModuleExportName(const AMessage, ASuggestion: string): TGocciaToken; overload;
+    function ConsumeModuleExportName(const AMessage, ASuggestion: string): TGocciaToken;
     function IsReservedKeywordName(const AName: string): Boolean;
     function CheckUnescapedIdentifierKeyword(const AKeyword: string): Boolean;
     function CheckUnescapedIdentifierKeywordWithLexicalGoal(
@@ -723,9 +722,7 @@ type
     // iteration (a member target whose base expression does that)
     function ForHeadTargetPattern(const AExpr: TGocciaExpression): TGocciaDestructuringPattern;
     procedure SkipDestructuringPattern;
-    procedure SkipExpression;
-    procedure SkipExpressionWithLexicalGoal(
-      const ALexicalGoal: TGocciaLexicalGoal);
+    function SkipArrowDefaultExpression: Boolean;
     function TokenRequiresFollowingOperand(
       const ATokenType: TGocciaTokenType): Boolean;
     function TokenCanFollowOperand(
@@ -805,7 +802,8 @@ type
     function SkipTypeExpression(var AIndex: Integer; const ALastIndex: Integer;
       const AStopTokens: TTypeTokenSet; const AUseLexer: Boolean;
       const ACheckMode: TTypeExpressionCheckMode = tecmSkip;
-      const ARaiseOnBracketError: Boolean = False): Boolean;
+      const ARaiseOnBracketError: Boolean = False;
+      const AArrowProbe: Boolean = False): Boolean;
     function FinishSkippedTypeExpression(const AOpenToken: TGocciaToken;
       const AStopTokens: TTypeTokenSet; var AIndex: Integer;
       const ALastIndex: Integer;
@@ -1148,6 +1146,7 @@ uses
   Math,
   SysUtils,
 
+  NativeStackBounds,
   NumericText,
   StringBuffer,
   TextEncoding,
@@ -1642,16 +1641,20 @@ end;
 // per link, some of them (the compiler's closure scan, freeing the tree)
 // without a stack check of their own. So, as EnterNesting does past
 // NESTING_UNCHECKED_DEPTH levels, every NESTING_UNCHECKED_DEPTH links the
-// level also checks that NATIVE_STACK_RESERVE of the native stack is left:
-// source parsed at the bottom of a deep native re-entry is refused here.
+// level also checks that the native stack left holds those passes: source
+// parsed on a small stack, or at the bottom of a deep native re-entry, is
+// refused here.
 procedure TGocciaParser.CountChainLink;
+var
+  Height: Integer;
 begin
   Inc(FNestingFrames[FNestingDepth].Links);
-  if FNestingFrames[FNestingDepth].ChildHeight +
-    FNestingFrames[FNestingDepth].Links + 1 > MAX_TREE_HEIGHT then
+  Height := FNestingFrames[FNestingDepth].ChildHeight +
+    FNestingFrames[FNestingDepth].Links + 1;
+  if Height > MAX_TREE_HEIGHT then
     RaiseTreeHeightExceeded;
   if (FNestingFrames[FNestingDepth].Links mod NESTING_UNCHECKED_DEPTH = 0) and
-    NativeStackNearlyExhausted then
+    TreeTooTallForNativeStack(Height) then
     RaiseNestingLimitExceeded;
 end;
 
@@ -3434,24 +3437,6 @@ begin
 end;
 
 function TGocciaParser.ConsumeModuleExportName(
-  const AMessage: string): TGocciaToken;
-begin
-  if Check(gttString) then
-  begin
-    if not IsWellFormedModuleExportName(Peek.Lexeme) then
-      raise TGocciaSyntaxError.Create(
-        'String-literal module export names must be well-formed Unicode',
-        CursorLine, CursorColumn, FFileName, FSourceLines,
-        SSuggestUnicodeCodePointRange);
-    Exit(AdvanceStringLiteral);
-  end;
-
-  if not IsIdentifierNameToken(AskedTokenType) then
-    RaiseSyntaxErrorAtCursor(AMessage, '');
-  Result := Advance;
-end;
-
-function TGocciaParser.ConsumeModuleExportName(
   const AMessage, ASuggestion: string): TGocciaToken;
 begin
   if Check(gttString) then
@@ -3460,7 +3445,7 @@ begin
       raise TGocciaSyntaxError.Create(
         'String-literal module export names must be well-formed Unicode',
         CursorLine, CursorColumn, FFileName, FSourceLines,
-        SSuggestUnicodeCodePointRange);
+        SSuggestExportNameSurrogatePair);
     Exit(AdvanceStringLiteral);
   end;
 
@@ -6677,6 +6662,10 @@ var
 begin
   if not Assigned(APattern) then
     Exit;
+  // A level takes more stack here than in the parse of a `not`, which has
+  // already let the pattern through.
+  if NativeStackPosition < NativeStackWalkLimit then
+    RaiseNestingLimitExceeded;
 
   if APattern is TGocciaBindingMatchPattern then
   begin
@@ -9070,7 +9059,7 @@ end;
 // gttTemplateHead) is at the cursor, leaving the cursor just past the closing
 // backtick.  The error-recovery skips below (SkipBlock, SkipBalancedParens,
 // SkipUntilSemicolon) and the speculative parenthesized-group probes
-// (IsArrowFunction's SkipExpressionWithLexicalGoal / SkipDestructuringPattern,
+// (IsArrowFunction's SkipArrowDefaultExpression / SkipDestructuringPattern,
 // IsMatchExpressionAhead, and ClassifyForHead) must route templates
 // through here: the '}' that closes a '${ ... }' substitution is lexed as a
 // plain gttRightBrace under any non-template goal, so naive brace/paren counting
@@ -13878,6 +13867,7 @@ var
   LexError: Boolean;
   HasReturnType: Boolean;
   TypeStart, TypeEnd: Integer;
+  ParameterStarts, HasTypeSyntax: Boolean;
 begin
   // Probe the parenthesized group for an arrow, then rewind the parser cursor.
   // The tokens scanned here are kept for the real parse to reuse instead of
@@ -13919,6 +13909,11 @@ begin
 
       // Look for parameter list patterns. Check the depth before peeking so a
       // failed arrow probe does not lex the following expression token.
+      // After `(a: T` or `(a? =`, which start no expression, a default that
+      // cannot be skipped is still read as one, so that its own error is
+      // reported where it stands.
+      ParameterStarts := True;
+      HasTypeSyntax := False;
       while ParenCount > 0 do
       begin
         CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -13941,14 +13936,17 @@ begin
               if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
               begin
                 Advance;
+                HasTypeSyntax := HasTypeSyntax or ParameterStarts;
                 CollectTypeAnnotation([gttAssign, gttRightParen, gttComma]);
               end;
               if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
               begin
                 Advance;
-                SkipExpressionWithLexicalGoal(glgInputElementDiv);
+                if not SkipArrowDefaultExpression then
+                  Exit(HasTypeSyntax);
               end;
-              if CheckWithLexicalGoal(gttComma, glgInputElementDiv) then
+              ParameterStarts := CheckWithLexicalGoal(gttComma, glgInputElementDiv);
+              if ParameterStarts then
                 Advance;
             end;
           gttSpread:
@@ -13969,18 +13967,25 @@ begin
             begin
               Advance;
               if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) then
+              begin
                 Advance;
+                HasTypeSyntax := HasTypeSyntax or (ParameterStarts and
+                  CheckWithLexicalGoal(gttAssign, glgInputElementDiv));
+              end;
               if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
               begin
                 Advance;
+                HasTypeSyntax := HasTypeSyntax or ParameterStarts;
                 CollectTypeAnnotation([gttAssign, gttRightParen, gttComma]);
               end;
               if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
               begin
                 Advance;
-                SkipExpressionWithLexicalGoal(glgInputElementDiv);
+                if not SkipArrowDefaultExpression then
+                  Exit(HasTypeSyntax);
               end;
-              if CheckWithLexicalGoal(gttComma, glgInputElementDiv) then
+              ParameterStarts := CheckWithLexicalGoal(gttComma, glgInputElementDiv);
+              if ParameterStarts then
                 Advance;
             end;
           gttComma:
@@ -15394,7 +15399,7 @@ end;
 function TGocciaParser.SkipTypeExpression(var AIndex: Integer;
   const ALastIndex: Integer; const AStopTokens: TTypeTokenSet;
   const AUseLexer: Boolean; const ACheckMode: TTypeExpressionCheckMode;
-  const ARaiseOnBracketError: Boolean): Boolean;
+  const ARaiseOnBracketError: Boolean; const AArrowProbe: Boolean): Boolean;
 type
   TConditionalScanUnitKind = (
     csukOtherTypeToken,
@@ -15404,6 +15409,7 @@ type
     csukBracketOrBraceGroup,
     csukLess,
     csukGreater,
+    csukExtends,
     csukAllowedInAnglesOnly,
     csukArrow,
     csukQuestion,
@@ -15413,6 +15419,11 @@ type
   TConditionalScanUnit = record
     Kind: TConditionalScanUnitKind;
     StartOffset: Integer;
+    TokenIndex: Integer;
+    // Of a group: where the first bracket opened in it closes, or -1.
+    FirstInnerClose: Integer;
+    // Of an arrow: see ArrowBelongsToFunctionType.
+    BelongsToFunctionType: Boolean;
     AngleCount: Integer;
     PreviousWasCloseParenthesis: Boolean;
   end;
@@ -15420,7 +15431,7 @@ const
   INITIAL_CONDITIONAL_UNIT_CAPACITY = 32;
 var
   LocalStack: TTypeBracketStack;
-  QuestionDepth, FailedAsyncGenericUntil: Integer;
+  QuestionDepth, FailedAsyncGenericUntil, CloseIndex: Integer;
   AssertionPendingExtends, AssertionOpenConditionals: Integer;
   ReturnPendingExtends, ReturnOpenConditionals: Integer;
   ReturnParenStart, ReturnParenEnd: Integer;
@@ -15431,6 +15442,7 @@ var
   InClassHeader, InFunctionHeader, InNewCallee: Boolean;
   CanStartArrowExpression, ClosedAngleTypeArguments: Boolean;
   JustClosedParenthesisAtTop, PreviousWasDot: Boolean;
+  TopParenFollowedImport, JustClosedImportParen: Boolean;
   ReturnTypeStage: TGocciaFunctionTypeStage;
   ReturnTypeTableBuilt: Boolean;
   ReturnTypeArrowColons: THashMap<Integer, Integer>;
@@ -15460,7 +15472,7 @@ var
     if Assigned(BeforePreviousToken) and
        (BeforePreviousToken.TokenType = gttDot) then
       Exit(True);
-    Result := TokenTakesTypeArguments(PreviousToken, False);
+    Result := TokenTakesTypeArguments(PreviousToken, JustClosedImportParen);
   end;
 
   function EndsAssertionType: Boolean;
@@ -15650,18 +15662,58 @@ var
   var
     Units: array of TConditionalScanUnit;
     UnitCount, ScanIndex, Depth, OpenReturnAngles, SavedCurrent: Integer;
+    OpenAssertionAngles, ProbeAssertionPendingExtends,
+      ProbeAssertionOpenConditionals: Integer;
     PendingReturnExtends, OpenReturnConditionals: Integer;
     UnmatchedColons, ClosestArrow, ArrowColons: Integer;
-    TypeConditionalColons, TypeCloseAngles, OpeningAngles, ClosingAngles: Integer;
+    TypeConditionalColons, TypeConditionalQuestions, TypeCloseAngles: Integer;
+    OpeningAngles, ClosingAngles: Integer;
     UnitIndex: Integer;
     SavedLexer: TGocciaLexerCheckpoint;
-    ProbeToken, NextProbeToken: TGocciaToken;
+    ProbeToken, NextProbeToken, PreviousProbeToken: TGocciaToken;
     ProbeType, PreviousProbeType: TGocciaTokenType;
-    PreviousProbeWasInfer: Boolean;
+    PreviousProbeWasInfer, ProbeInAssertion, ProbeInNewCallee: Boolean;
+    ProbeNeedsOperand: Boolean;
+    ProbeNotTypeArguments: THashMap<Integer, Boolean>;
     ProbeGoal: TGocciaLexicalGoal;
     ProbeState: TScanLexicalState;
     PreviousWasCloseParenthesis, InPotentialReturnType, LexError: Boolean;
+    TypeArrowFollows: Boolean;
     UnitKind: TConditionalScanUnitKind;
+
+    // Whether an arrow after the last unit belongs to a function type, so that
+    // the arrow function's own '=>' would have to follow that type's result. As
+    // in TypeScript the first tokens of the group before it decide, so a group
+    // costs the same however long it is. Asked while the scan stands on the
+    // arrow: the tokens it reads are gone once the lexer is put back.
+    function ArrowBelongsToFunctionType: Boolean;
+    var
+      First, Next: Integer;
+    begin
+      if (UnitCount = 0) or
+         (Units[UnitCount - 1].Kind <> csukParenthesizedGroup) then
+        Exit(False);
+      First := Units[UnitCount - 1].TokenIndex + 1;
+      case FTokens[First].TokenType of
+        gttRightParen, gttSpread:
+          Exit(True);
+        gttLeftBracket, gttLeftBrace:
+          begin
+            Next := FTokens.GroupClose(First);
+            if Next < 0 then
+              Next := Units[UnitCount - 1].FirstInnerClose;
+            if Next < 0 then
+              Exit(False);
+          end;
+      else
+        if not (IsIdentifierBindingToken(FTokens[First].TokenType) or
+           (FTokens[First].TokenType in [gttLet, gttThis])) then
+          Exit(False);
+        Next := First;
+      end;
+      Result := FTokens[Next + 1].TokenType in [gttRightParen, gttColon,
+        gttComma, gttQuestion, gttAssign];
+    end;
 
     procedure AppendUnit(const AKind: TConditionalScanUnitKind;
       const AStartOffset: Integer; const AAngleCount: Integer = 0;
@@ -15679,9 +15731,27 @@ var
       end;
       Units[UnitCount].Kind := AKind;
       Units[UnitCount].StartOffset := AStartOffset;
+      Units[UnitCount].TokenIndex := ScanIndex;
+      Units[UnitCount].FirstInnerClose := -1;
+      Units[UnitCount].BelongsToFunctionType := (AKind = csukArrow) and
+        ArrowBelongsToFunctionType;
       Units[UnitCount].AngleCount := AAngleCount;
       Units[UnitCount].PreviousWasCloseParenthesis := APreviousWasCloseParenthesis;
       Inc(UnitCount);
+    end;
+
+    // Called right after the scan passed an opening bracket. Nothing between
+    // the brackets of a recorded group adds a unit or ends the scan, so the
+    // bracket that closes it comes next.
+    procedure StepToRecordedClose;
+    var
+      CloseIndex: Integer;
+    begin
+      if not AUseLexer then
+        Exit;
+      CloseIndex := FTokens.GroupClose(ScanIndex - 1);
+      if CloseIndex > ScanIndex then
+        ScanIndex := CloseIndex;
     end;
 
     function CanBeArrowParameterRange(const AFirstUnit,
@@ -15720,10 +15790,17 @@ var
     ScanIndex := AStartIndex;
     Depth := 0;
     OpenReturnAngles := 0;
+    OpenAssertionAngles := 0;
+    ProbeAssertionPendingExtends := 0;
+    ProbeAssertionOpenConditionals := 0;
     PendingReturnExtends := 0;
     OpenReturnConditionals := 0;
     InPotentialReturnType := False;
+    ProbeInAssertion := False;
+    ProbeInNewCallee := False;
+    ProbeNeedsOperand := False;
     PreviousWasCloseParenthesis := True;
+    PreviousProbeToken := nil;
     PreviousProbeType := gttRightParen;
     PreviousProbeWasInfer := False;
     if AUseLexer then
@@ -15750,12 +15827,15 @@ var
             ProbeToken := FTokens[ScanIndex];
           end;
           ProbeType := ProbeToken.TokenType;
+          if AArrowProbe then
+            CountArrowProbeToken;
 
           if Depth = 0 then
           begin
             if ProbeType in AStopTokens then
             begin
-              if (ProbeType <> gttComma) or (OpenReturnAngles = 0) then
+              if (ProbeType <> gttComma) or
+                 ((OpenReturnAngles = 0) and (OpenAssertionAngles = 0)) then
                 Break;
             end;
             if ProbeType in [gttRightParen, gttRightBracket, gttRightBrace] then
@@ -15772,6 +15852,12 @@ var
             begin
               AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
               PreviousWasCloseParenthesis := False;
+              ProbeInNewCallee := False;
+              ProbeNeedsOperand := False;
+              if ScanIndex > 0 then
+                PreviousProbeToken := FTokens[ScanIndex - 1]
+              else
+                PreviousProbeToken := nil;
               PreviousProbeType := gttTemplate;
             end;
             Continue;
@@ -15783,6 +15869,9 @@ var
             begin
               AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
               PreviousWasCloseParenthesis := False;
+              ProbeInNewCallee := False;
+              ProbeNeedsOperand := True;
+              PreviousProbeToken := ProbeToken;
               PreviousProbeType := ProbeType;
             end;
             Inc(Depth);
@@ -15799,14 +15888,123 @@ var
                 begin
                   Dec(Depth);
                   if Depth = 0 then
-                    PreviousWasCloseParenthesis := ProbeType = gttRightParen;
+                    PreviousWasCloseParenthesis := ProbeType = gttRightParen
+                  else if (Depth = 1) and
+                          (Units[UnitCount - 1].FirstInnerClose < 0) then
+                    Units[UnitCount - 1].FirstInnerClose := ScanIndex;
                 end;
             end;
             if AUseLexer then
               AdvanceScanLexicalState(ProbeState, ProbeType);
+            if Depth = 0 then
+              ProbeNeedsOperand := False;
+            PreviousProbeToken := ProbeToken;
             PreviousProbeType := ProbeType;
             Inc(ScanIndex);
+            if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+              StepToRecordedClose;
             Continue;
+          end;
+
+          // Inside the body of a candidate return-typed arrow, step over
+          // call/`new` type argument lists so their ',' does not end this scan
+          // before the enclosing conditional's ':'.
+          if (not InPotentialReturnType) and (not ProbeInAssertion) and
+             (ProbeType = gttLess) and (not ProbeNeedsOperand) then
+          begin
+            ProbeNotTypeArguments := nil;
+            if (not AUseLexer) or (ScanIndex < FTokens.Count - 1) then
+            begin
+              if ProbeInNewCallee then
+              begin
+                if not Assigned(LocalNotNewTypeArguments) then
+                  LocalNotNewTypeArguments := THashMap<Integer, Boolean>.Create;
+                ProbeNotTypeArguments := LocalNotNewTypeArguments;
+              end
+              else
+              begin
+                if not Assigned(LocalNotCallTypeArguments) then
+                  LocalNotCallTypeArguments := THashMap<Integer, Boolean>.Create;
+                ProbeNotTypeArguments := LocalNotCallTypeArguments;
+              end;
+            end;
+            if TrySkipTypeExpressionCallTypeArguments(ScanIndex, ALastIndex,
+                 AUseLexer, ProbeInNewCallee, ProbeNotTypeArguments) then
+            begin
+              AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
+              PreviousWasCloseParenthesis := False;
+              ProbeInNewCallee := False;
+              ProbeNeedsOperand := False;
+              if ScanIndex > 0 then
+              begin
+                PreviousProbeToken := FTokens[ScanIndex - 1];
+                PreviousProbeType := PreviousProbeToken.TokenType;
+              end
+              else
+              begin
+                PreviousProbeToken := nil;
+                PreviousProbeType := gttGreater;
+              end;
+              PreviousProbeWasInfer := False;
+              if AUseLexer then
+              begin
+                ProbeState.NeedsOperand := False;
+                ProbeState.PreviousWasCompleteOperand := True;
+              end;
+              Continue;
+            end;
+          end;
+
+          // Track `as`/`satisfies` angle brackets in expression position so a
+          // ',' inside `b as Map<string, number>` after '=>' does not stop the
+          // scan before the conditional's ':'.
+          if (not InPotentialReturnType) and (not ProbeInAssertion) and
+             (not ProbeNeedsOperand) and Assigned(PreviousProbeToken) and
+             not (PreviousProbeType in [gttDot, gttOptionalChaining, gttHash]) and
+             not HasLineTerminatorBetween(PreviousProbeToken, ProbeToken) and
+             ((ProbeType = gttAs) or
+              ((ProbeType = gttIdentifier) and
+               (ProbeToken.Lexeme = KEYWORD_SATISFIES))) then
+          begin
+            ProbeInAssertion := True;
+            OpenAssertionAngles := 0;
+            ProbeAssertionPendingExtends := 0;
+            ProbeAssertionOpenConditionals := 0;
+            ProbeInNewCallee := False;
+          end
+          else if ProbeInAssertion and (OpenAssertionAngles = 0) then
+          begin
+            if (ProbeType = gttExtends) and (PreviousProbeType <> gttDot) then
+              Inc(ProbeAssertionPendingExtends)
+            else if ProbeType = gttQuestion then
+            begin
+              if ProbeAssertionPendingExtends > 0 then
+              begin
+                Dec(ProbeAssertionPendingExtends);
+                Inc(ProbeAssertionOpenConditionals);
+              end
+              else
+                ProbeInAssertion := False;
+            end
+            else if ProbeType = gttColon then
+            begin
+              if ProbeAssertionOpenConditionals > 0 then
+                Dec(ProbeAssertionOpenConditionals)
+              else
+                ProbeInAssertion := False;
+            end
+            else if ProbeType in [gttComma, gttArrow,
+                      gttPlus, gttStar, gttSlash, gttPercent, gttPower,
+                      gttLessEqual, gttGreater, gttGreaterEqual,
+                      gttRightShift, gttUnsignedRightShift,
+                      gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
+                      gttAnd, gttOr, gttNullishCoalescing, gttBitwiseXor,
+                      gttInstanceof, gttIn] + ASSIGNMENT_OPERATOR_TOKENS then
+            begin
+              ProbeInAssertion := False;
+              ProbeAssertionPendingExtends := 0;
+              ProbeAssertionOpenConditionals := 0;
+            end;
           end;
 
           // Depth = 0: classify this top-level token or start of group.
@@ -15830,6 +16028,8 @@ var
                 if PreviousWasCloseParenthesis then
                 begin
                   InPotentialReturnType := True;
+                  ProbeInAssertion := False;
+                  OpenAssertionAngles := 0;
                   OpenReturnAngles := 0;
                   PendingReturnExtends := 0;
                   OpenReturnConditionals := 0;
@@ -15841,7 +16041,7 @@ var
               end;
             gttExtends:
               begin
-                AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
+                AppendUnit(csukExtends, ProbeToken.Span.StartOffset);
                 if InPotentialReturnType and (OpenReturnAngles = 0) and
                    (PreviousProbeType <> gttDot) and
                    not ((PendingReturnExtends > 0) and PreviousProbeWasInfer) then
@@ -15879,7 +16079,9 @@ var
                 OpeningAngles := TypeAngleOpenCount(ProbeType);
                 AppendUnit(csukLess, ProbeToken.Span.StartOffset, OpeningAngles);
                 if InPotentialReturnType then
-                  Inc(OpenReturnAngles, OpeningAngles);
+                  Inc(OpenReturnAngles, OpeningAngles)
+                else if ProbeInAssertion then
+                  Inc(OpenAssertionAngles, OpeningAngles);
                 PreviousWasCloseParenthesis := False;
               end;
             gttGreater, gttRightShift, gttUnsignedRightShift:
@@ -15891,6 +16093,10 @@ var
                   Dec(OpenReturnAngles, ClosingAngles)
                 else
                   OpenReturnAngles := 0;
+                if OpenAssertionAngles >= ClosingAngles then
+                  Dec(OpenAssertionAngles, ClosingAngles)
+                else
+                  OpenAssertionAngles := 0;
                 PreviousWasCloseParenthesis := False;
               end;
             gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
@@ -15932,8 +16138,10 @@ var
                     FCurrent := ScanIndex + 1;
                     AdvanceScanLexicalState(ProbeState, gttGreater);
                   end;
+                  PreviousProbeToken := NextProbeToken;
                   PreviousProbeType := gttArrow;
                   PreviousProbeWasInfer := False;
+                  ProbeNeedsOperand := True;
                   Inc(ScanIndex);
                   Inc(ScanIndex);
                   Continue;
@@ -16013,13 +16221,35 @@ var
 
           if AUseLexer then
             AdvanceScanLexicalState(ProbeState, ProbeType);
+          if (ProbeType = gttNew) and
+             not (PreviousProbeType in [gttDot, gttOptionalChaining, gttHash]) then
+            ProbeInNewCallee := True
+          else if ProbeInNewCallee and
+                  not ((ProbeType = gttLeftParen) and
+                       (PreviousProbeType = gttNew)) and
+                  not (ProbeType in [gttDot, gttOptionalChaining, gttHash,
+                    gttLeftBracket, gttRightBracket]) and
+                  not IsIdentifierNameToken(ProbeType) then
+            ProbeInNewCallee := False;
+          if (ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) or
+             ((ProbeType in [gttClass, gttFunction]) and
+              not (PreviousProbeType in [gttDot, gttOptionalChaining, gttHash])) then
+            ProbeNeedsOperand := True
+          else if ProbeType in [gttRightParen, gttRightBracket, gttRightBrace] then
+            ProbeNeedsOperand := False
+          else
+            ProbeNeedsOperand := TokenExpectsFollowingOperand(PreviousProbeType,
+              ProbeType);
           PreviousProbeWasInfer := (PreviousProbeType = gttIdentifier) and
             (ScanIndex > AStartIndex) and
             (FTokens[ScanIndex - 1].TokenType = gttIdentifier) and
             (FTokens[ScanIndex - 1].Lexeme = KEYWORD_INFER) and
             (ProbeType = gttIdentifier);
+          PreviousProbeToken := ProbeToken;
           PreviousProbeType := ProbeType;
           Inc(ScanIndex);
+          if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+            StepToRecordedClose;
         end;
       except
         on E: TGocciaLexerError do
@@ -16035,26 +16265,40 @@ var
     end;
 
     // Backward pass: compute unmatched conditional colons to the right of
-    // every candidate `): <return type> =>` colon.
+    // every candidate `): <return type> =>` colon. A conditional's '?' and ':'
+    // are part of such a type only after an `extends`: in
+    // `f(1) : c ? (p): R => ...` the first ':' starts no type.
     UnmatchedColons := 0;
     ClosestArrow := -1;
     ArrowColons := 0;
     TypeConditionalColons := 0;
+    TypeConditionalQuestions := 0;
     TypeCloseAngles := 0;
+    TypeArrowFollows := False;
     for UnitIndex := UnitCount - 1 downto 0 do
     begin
       case Units[UnitIndex].Kind of
         csukArrow:
           begin
+            TypeArrowFollows := (ClosestArrow >= 0) and
+              (TypeConditionalColons = 0) and (TypeConditionalQuestions = 0) and
+              (TypeCloseAngles = 0);
             ClosestArrow := UnitIndex;
             ArrowColons := UnmatchedColons;
             TypeConditionalColons := 0;
+            TypeConditionalQuestions := 0;
             TypeCloseAngles := 0;
           end;
+        csukExtends:
+          if TypeConditionalQuestions > 0 then
+            Dec(TypeConditionalQuestions);
         csukColon:
           begin
             if Units[UnitIndex].PreviousWasCloseParenthesis and (ClosestArrow >= 0) and
-               (TypeConditionalColons = 0) and (TypeCloseAngles = 0) then
+               (TypeConditionalColons = 0) and (TypeConditionalQuestions = 0) and
+               (TypeCloseAngles = 0) and
+               (TypeArrowFollows or
+                not Units[ClosestArrow].BelongsToFunctionType) then
             begin
               if not Assigned(ReturnTypeArrowColons) then
                 ReturnTypeArrowColons := THashMap<Integer, Integer>.Create;
@@ -16087,7 +16331,10 @@ var
             if ClosestArrow >= 0 then
             begin
               if TypeConditionalColons > 0 then
-                Dec(TypeConditionalColons)
+              begin
+                Dec(TypeConditionalColons);
+                Inc(TypeConditionalQuestions);
+              end
               else
               begin
                 ClosestArrow := -1;
@@ -16159,6 +16406,8 @@ begin
   InNewCallee := False;
   CanStartArrowExpression := True;
   JustClosedParenthesisAtTop := False;
+  TopParenFollowedImport := False;
+  JustClosedImportParen := False;
   ReturnTypeTableBuilt := False;
   ReturnTypeArrowColons := nil;
   LocalNotCallTypeArguments := nil;
@@ -16166,7 +16415,11 @@ begin
   PreviousToken := nil;
   BeforePreviousToken := nil;
   if AUseLexer then
+  begin
     InitScanLexicalState(ScanState);
+    if AArrowProbe then
+      ScanState.RecordsGroups := True;
+  end;
   try
     while True do
     begin
@@ -16190,6 +16443,9 @@ begin
           Break;
         Token := FTokens[AIndex];
       end;
+
+      if AArrowProbe then
+        CountArrowProbeToken;
 
       TokenType := Token.TokenType;
       if LocalStack.Count = 0 then
@@ -16443,7 +16699,7 @@ begin
           end;
 
           if (TokenType = gttLess) and
-             (NeedsOperand or InFunctionHeader or
+             (NeedsOperand or InFunctionHeader or InClassHeader or
               (Assigned(PreviousToken) and
                (PreviousToken.TokenType = gttIdentifier) and
                (PreviousToken.Lexeme = KEYWORD_ASYNC) and
@@ -16520,9 +16776,9 @@ begin
                 Exit(False);
             end;
 
-            if TokenType = gttClass then
+            if (TokenType = gttClass) and not PreviousWasDot then
               InClassHeader := True
-            else if TokenType = gttFunction then
+            else if (TokenType = gttFunction) and not PreviousWasDot then
               InFunctionHeader := True
             else if TokenType = gttLeftBrace then
             begin
@@ -16553,6 +16809,17 @@ begin
           if (TokenType = gttNew) and not PreviousWasDot then
             InNewCallee := True
           else if InNewCallee and
+                  ((TokenType = gttIdentifier) and
+                   (Token.Lexeme = KEYWORD_TARGET) and
+                   Assigned(PreviousToken) and
+                   (PreviousToken.TokenType = gttDot) and
+                   Assigned(BeforePreviousToken) and
+                   (BeforePreviousToken.TokenType = gttNew)) then
+            InNewCallee := False
+          else if InNewCallee and
+                  not ((TokenType = gttLeftParen) and
+                       Assigned(PreviousToken) and
+                       (PreviousToken.TokenType = gttNew)) and
                   not (TokenType in [gttDot, gttOptionalChaining, gttHash,
                     gttLeftBracket, gttRightBracket, gttTemplate,
                     gttTemplateTail]) and
@@ -16562,9 +16829,15 @@ begin
       end;
 
       JustClosedParenthesisAtTop := False;
+      JustClosedImportParen := False;
       case TokenType of
         gttLeftParen:
-          LocalStack.Open(tbkParenthesis, AIndex);
+          begin
+            if LocalStack.Count = 0 then
+              TopParenFollowedImport := Assigned(PreviousToken) and
+                (PreviousToken.TokenType = gttImport) and not PreviousWasDot;
+            LocalStack.Open(tbkParenthesis, AIndex);
+          end;
         gttLeftBracket:
           LocalStack.Open(tbkBracket, AIndex);
         gttLeftBrace:
@@ -16577,7 +16850,11 @@ begin
             Exit(False);
           end
           else if LocalStack.Count = 0 then
+          begin
             JustClosedParenthesisAtTop := True;
+            JustClosedImportParen := TopParenFollowedImport;
+            TopParenFollowedImport := False;
+          end;
         gttRightBracket:
           if not LocalStack.Close([tbkBracket], AIndex) then
           begin
@@ -16615,9 +16892,29 @@ begin
         if AUseLexer then
           AdvanceScanLexicalState(ScanState, TokenType);
 
+        // Every stop test and type-state transition runs at LocalStack.Count = 0
+        // (or OpenAngleRun > 0), and a recorded group's brackets pair up inside
+        // it, so stepping straight to its closer leaves both stacks and all
+        // outer state unchanged (ADR 0333).
+        if AUseLexer and AArrowProbe and
+           (TokenType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
+        begin
+          CloseIndex := FTokens.GroupClose(AIndex);
+          if CloseIndex > AIndex + 1 then
+          begin
+            BeforePreviousToken := nil;
+            PreviousToken := FTokens[CloseIndex - 1];
+            NeedsOperand := False;
+            AIndex := CloseIndex;
+            Continue;
+          end;
+        end;
+
         case TokenType of
-          gttLeftParen, gttLeftBracket, gttLeftBrace, gttClass, gttFunction:
+          gttLeftParen, gttLeftBracket, gttLeftBrace:
             NeedsOperand := True;
+          gttClass, gttFunction:
+            NeedsOperand := not PreviousWasDot;
           gttRightParen, gttRightBracket, gttRightBrace:
             NeedsOperand := False;
           gttNot:
@@ -22960,7 +23257,7 @@ end;
 
 // Whether an operator or punctuator requires an expression operand immediately
 // after it. Shared by TokenExpectsFollowingOperand, ClassifyForHead and
-// SkipAssignmentExpressionForProbe.
+// SkipTypeExpression.
 function TGocciaParser.TokenRequiresFollowingOperand(
   const ATokenType: TGocciaTokenType): Boolean;
 begin
@@ -23501,88 +23798,12 @@ begin
   end;
 end;
 
-procedure TGocciaParser.SkipExpression;
+// Skips a parameter's default for the arrow probe, stopping at the ',' or the
+// closing bracket after it. False when the scan cannot read the default.
+function TGocciaParser.SkipArrowDefaultExpression: Boolean;
 begin
-  SkipExpressionWithLexicalGoal(glgInputElementDiv);
-end;
-
-procedure TGocciaParser.SkipExpressionWithLexicalGoal(
-  const ALexicalGoal: TGocciaLexicalGoal);
-var
-  ParenCount, BracketCount, BraceCount: Integer;
-  CanStepOver: Boolean;
-  CurrentType: TGocciaTokenType;
-  ScanState: TScanLexicalState;
-
-  function NextGoal: TGocciaLexicalGoal;
-  begin
-    if ScanState.NeedsOperand then
-      Exit(glgInputElementRegExp);
-    Result := ALexicalGoal;
-  end;
-
-begin
-  ParenCount := 0;
-  BracketCount := 0;
-  BraceCount := 0;
-  InitScanLexicalState(ScanState);
-  ScanState.RecordsGroups := True;
-
-  try
-    // Skip tokens until we reach a comma or right parenthesis at the same nesting level
-    while True do
-    begin
-      CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
-      if CurrentType = gttEOF then
-        Break;
-      CountArrowProbeToken;
-
-      // Check if we've reached the end of the parameter at the top level
-      if (ParenCount = 0) and (BracketCount = 0) and (BraceCount = 0) and
-         (CurrentType in [gttComma, gttRightParen]) then
-        Break;
-
-      // Skip a template literal whole: its '${ ... }' substitution closer is a
-      // gttRightBrace under this goal and would otherwise be miscounted as a
-      // structural brace, stopping the skip mid-default-value (see
-      // SkipTemplateLiteral).
-      if CurrentType in [gttTemplateHead, gttTemplate] then
-      begin
-        SkipTemplateLiteral;
-        FinishScanTemplate(ScanState);
-        Continue;
-      end;
-
-      // With no count below zero before an opening bracket, its own count is
-      // at least 1 all through a group whose brackets pair up inside it, so
-      // the skip cannot stop in it. A count below zero (after a closing
-      // bracket that pairs with none) could reach zero at the opening
-      // bracket, and the skip then stops at a comma inside the group.
-      CanStepOver := (ParenCount >= 0) and (BracketCount >= 0) and
-        (BraceCount >= 0);
-      case CurrentType of
-        gttLeftParen:
-          Inc(ParenCount);
-        gttRightParen:
-          Dec(ParenCount);
-        gttLeftBracket:
-          Inc(BracketCount);
-        gttRightBracket:
-          Dec(BracketCount);
-        gttLeftBrace:
-          Inc(BraceCount);
-        gttRightBrace:
-          Dec(BraceCount);
-      end;
-      AdvanceScanLexicalState(ScanState, CurrentType);
-      Advance;
-      if CanStepOver and
-         (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
-        SkipToRecordedGroupClose;
-    end;
-  finally
-    EndScanLexicalState(ScanState);
-  end;
+  Result := SkipTypeExpression(FCurrent, -1, [gttComma, gttRightParen], True,
+    tecmSkip, False, True);
 end;
 
 initialization

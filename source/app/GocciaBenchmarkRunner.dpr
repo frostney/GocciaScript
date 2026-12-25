@@ -97,6 +97,7 @@ type
     function DefaultJobCount: Integer; override;
     procedure Configure; override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
     procedure AfterExecute; override;
     function UsageLine: string; override;
     function StdinUsage: TGocciaStdinUsage; override;
@@ -226,6 +227,12 @@ begin
 end;
 
 { --profile-format implies --profile=functions, --profile-deterministic --profile=all }
+{ the inputs each file's engine reads: the engine options' }
+procedure TGocciaBenchmarkRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+begin
+  AddEngineOptionInputs(AInputs);
+end;
+
 procedure TGocciaBenchmarkRunnerApp.Validate;
 begin
   inherited Validate;
@@ -374,7 +381,8 @@ begin
       if not Engine.PrepareHost(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));
       { the file's virtual modules, before its code runs (a failure fails the file) }
-      if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError) then
+      if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
+        RootConfigHeld, RootConfigText) then
       begin
         { an error the host threw keeps its name (a refused read's PermissionDenied) }
         if Engine.DescribeHostError(HostError) and HostError.ErrorIsError and (HostError.ErrorName <> '') then

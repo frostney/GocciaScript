@@ -1431,7 +1431,7 @@ begin
   { Structured-data and text assets are not JavaScript at all. }
   if not IsScriptExtension(Extension) then
     Exit(False);
-  if not HostFileExists(AResolvedPath) then
+  if not HostPathNamesRegularFile(AResolvedPath) then
     Exit(False);
 
   try

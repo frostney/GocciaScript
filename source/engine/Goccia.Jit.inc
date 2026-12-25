@@ -123,7 +123,8 @@ threadvar
 const
   JIT_HOT = 20;                    { a template's entries before it is compiled (GOCCIA_JIT_HOT overrides) }
   JIT_MAX_DEPTH = 256;             { code activations nested on the native stack where its bounds are unknown }
-  JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit }
+  JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit; less on a
+                                     small stack (NativeStackShare) }
   JIT_UNKNOWN_STACK = 192 * 1024;  { where the stack's bounds are unknown: the native stack compiled code may take
                                      below the frame that first set the thread's bounds up }
 
@@ -1110,7 +1111,7 @@ begin
   L := NativeStackLimit;
   if L <> 0 then
   begin
-    JitStackFloor := L + JIT_STACK_MARGIN;
+    JitStackFloor := L + NativeStackShare(JIT_STACK_MARGIN);
     JitDepthMax := MaxInt;
   end
   else
@@ -2322,8 +2323,20 @@ begin
   VA := R[(I shr 24) and $FFFF];
   VB := R[I shr 40];
   case TOp(I and $FF) of
-    opSEq: begin R[A] := MkBool(SEqFast(VA, VB)); Exit(True); end;
-    opSNe: begin R[A] := MkBool(not SEqFast(VA, VB)); Exit(True); end;
+    opSEq:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then Exit(PollDeadlineLimits);
+        R[A] := MkBool(Cmp <> 0);
+        Exit(True);
+      end;
+    opSNe:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then Exit(PollDeadlineLimits);
+        R[A] := MkBool(Cmp = 0);
+        Exit(True);
+      end;
     opEq, opNe:
       begin
         if not LooseEquals(VA, VB, Bool) then Exit(False);
@@ -3032,8 +3045,18 @@ begin
   VA := R[(I shr 8) and $FFFF];
   VB := R[(I shr 24) and $FFFF];
   case TOp(I and $FF) of
-    opJSEq: Exit(Ord(SEqFast(VA, VB)));
-    opJNSEq: Exit(Ord(not SEqFast(VA, VB)));
+    opJSEq:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then if not PollDeadlineLimits then Exit(-1);
+        Exit(Cmp);
+      end;
+    opJNSEq:
+      begin
+        Cmp := SEqFastStatus(VA, VB);
+        if Cmp < 0 then if not PollDeadlineLimits then Exit(-1);
+        Exit(Ord(Cmp = 0));
+      end;
   end;
   if IsNumber(VA) and IsNumber(VB) then
     case TOp(I and $FF) of

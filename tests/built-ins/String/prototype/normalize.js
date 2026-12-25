@@ -45,4 +45,24 @@ describe("String.prototype.normalize", () => {
   test("undefined argument defaults to NFC", () => {
     expect("hello".normalize(undefined)).toBe("hello");
   });
+
+  test("composes and orders marks at the end of a long string", () => {
+    for (const prefixLen of [4094, 4095, 4096, 4097]) {
+      const prefix = "e".repeat(prefixLen);
+      expect((prefix + "e\u0301x").normalize("NFC")).toBe(prefix + "\u00E9x");
+      expect((prefix + "\u1100\u1161\u11A8x").normalize("NFC")).toBe(prefix + "\uAC01x");
+      expect((prefix + "\uAC00\u11A8x").normalize("NFC")).toBe(prefix + "\uAC01x");
+      expect((prefix + "\u09C7\u09BEx").normalize("NFC")).toBe(prefix + "\u09CBx");
+      expect((prefix + "q\u0307\u0323x").normalize("NFD")).toBe(prefix + "q\u0323\u0307x");
+    }
+  });
+
+  test("keeps the order of equal combining classes in a long run of marks", () => {
+    const input = "a" + "\u0301\u0316".repeat(5000) + "b";
+    const expectedNFD = "a" + "\u0316".repeat(5000) + "\u0301".repeat(5000) + "b";
+    expect(input.normalize("NFD")).toBe(expectedNFD);
+    expect(input.normalize("NFC")).toBe(
+      "\u00E1" + "\u0316".repeat(5000) + "\u0301".repeat(4999) + "b"
+    );
+  });
 });

@@ -47,6 +47,7 @@ ThreadStateAdd(HostClock, SizeOf(HostClock), 'Goccia.Core.HostClock');
 ThreadStateAdd(TimeOriginMs, SizeOf(TimeOriginMs), 'Goccia.Core.TimeOriginMs');
 ThreadStateAdd(TimeOriginMonoNs, SizeOf(TimeOriginMonoNs), 'Goccia.Core.TimeOriginMonoNs');
 ThreadStateAdd(NativeStackLimit, SizeOf(NativeStackLimit), 'Goccia.Core.NativeStackLimit');
+ThreadStateAdd(NativeStackMargin, SizeOf(NativeStackMargin), 'Goccia.Core.NativeStackMargin');
 ThreadStateAdd(CurProfile, SizeOf(CurProfile), 'Goccia.Core.CurProfile');
 ThreadStateAdd(EpochOverrideP1, SizeOf(EpochOverrideP1), 'Goccia.Core.EpochOverrideP1');
 ThreadStateAdd(MonoOverrideP1, SizeOf(MonoOverrideP1), 'Goccia.Core.MonoOverrideP1');

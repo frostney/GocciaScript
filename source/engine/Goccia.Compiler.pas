@@ -166,7 +166,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages;
+  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages, NativeStackBounds;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -553,6 +553,10 @@ const
   { a parameter under the body's own variable environment (10.2.11 step 28): an eval var of its name is a new
     binding of that environment, which the body then reads instead }
   efParamBinding = 256;
+  { an eval var of the name conflicts though the binding is not efLexical: a function declared in a block of the
+    caller's, a lexical binding (14.2.3) that is never uninitialized; or a catch clause's binding that hides one an
+    eval var conflicts with (CatchHidesEvalConflict) }
+  efEvalConflict = 512;
   RESERVED_HOME = 1;   { offsets after the parameters for non-arrow functions }
   { the offsets a jump's C field holds (InsC reads it as a signed 24-bit number) }
   JUMP_OFFSET_MIN = -(1 shl 23);
@@ -596,7 +600,9 @@ type
     Captured: Boolean;
     IsFunctionTop: Boolean;
     IsSwitch: Boolean;   { a switch's case block: its declarations may be skipped, so reads are always checked }
-    IsCatch: Boolean;    { a catch clause's environment: its bindings do not conflict with an eval's vars (B.3.4) }
+    { a catch clause's scope: how many of its first bindings are the parameter's (MaxInt while they are declared). Those
+      do not conflict with an eval's vars (B.3.4); the ones after them, the block's own declarations, do }
+    CatchBindings: Integer;
     { past 8 bindings, Find uses a hash index: slot -> binding index + 1 (bundles have scopes of thousands) }
     Index: array of Integer;
     function Find(const N: UnicodeString): Integer;
@@ -686,6 +692,7 @@ type
     CurCol: Integer;
     VarRegs: array of Integer;   { per register: bindings of the open scopes that use it }
     IsEvalOuter: Boolean;   { goal 4: the stand-in for a direct eval's caller, its bindings the caller's }
+    GlobalVarEnv: Boolean;  { goal 4: the caller's variable environment is the global environment (19.2.1.1) }
     { LocalsPrivate's answer (-1 not yet known) and what it scans: the body and its parameters }
     PrivState: Integer;
     PrivBody: TGocciaASTNode;
@@ -726,6 +733,11 @@ type
     { the statements and expressions left to compile before the next look at the run's deadline
       (Goccia.NativeLimits CheckCompileLimits) }
     LimitCountdown: Integer;
+    { the native stack address the code generation does not go below (NativeStackWalkLimit; 0: unguarded), checked in
+      Stmt, ExprTo, BindPattern and MatchTest: every level of the tree goes through one of them. The parser refuses
+      source nested too deep for the stack it leaves, but a level can take more stack here than there }
+    StackFloor: PtrUInt;
+    procedure RaiseStackExhausted(Node: TGocciaASTNode); noinline;
     { one step of a pass over the tree that runs once per function (the declaration and Annex B walks): counts
       LimitCountdown down and looks at the run's limits when it runs out }
     procedure CountStep; inline;
@@ -960,10 +972,13 @@ type
     function LastChildUsesHome: Boolean;
     procedure CompileDeleteIdent(const N: UnicodeString; Dest: Integer);
     function BuildEvalDesc: UnicodeString;
-    { a direct eval at a Script's (or global eval code's) top level inside blocks: the block bindings and this, and
-      in non-strict code the global object as the eval's variable environment }
+    function CatchHidesEvalConflict(const N: UnicodeString; At: Integer): Boolean;
+    { a direct eval at a Script's (or global eval code's) top level that sees more than the Script's own
+      declarations (TopLevelEvalSees): those bindings and this, and in non-strict code the global environment as the
+      eval's variable environment }
     function BuildEvalDescTop: UnicodeString;
     function TopLevelBlockBindings: Boolean;
+    function TopLevelEvalSees(I, J: Integer): Boolean;
     function EmitConstStore(const N: UnicodeString): Boolean;
     procedure EvalDeclarations(Nodes: TList<TGocciaASTNode>; Names: TStringList; Strict: Boolean);
     function EvalOuterFlags(const N: UnicodeString): Integer;
@@ -3239,6 +3254,13 @@ begin
   T^.Lazy := Stub;
 end;
 
+{ goal 4: a caller's binding with these flags stands between the eval and its variable environment, so a var or function
+  of its name is a SyntaxError (19.2.1.3 step 3.d); a catch clause's is not (B.3.4) }
+function ConflictsWithEvalVar(Fl: Integer): Boolean;
+begin
+  Result := (Fl and efSameFunc <> 0) and (Fl and efCatch = 0) and (Fl and (efLexical or efEvalConflict) <> 0);
+end;
+
 { where a parameter starts for Istanbul's default-arg branch: the parser's record of it, else -1 }
 function ParamStart(const P: TGocciaParameter): Integer;
 begin
@@ -3753,13 +3775,18 @@ begin
             for I := 0 to High(Params) do
               if Params[I].IsPattern then PatternNames(Params[I].Pattern, TopLex)
               else TopLex.Add(Params[I].Name);
+            if (Outer <> nil) and Outer.IsEvalOuter then
+              for I := 0 to Outer.Scopes[0].Count - 1 do
+                if ConflictsWithEvalVar(EvalFlags[Outer.Scopes[0].Bindings[I].Reg]) then
+                  TopLex.Add(Outer.Scopes[0].Bindings[I].Name);
             CollectAnnexB(Nodes, TopLex, Names);
           finally
             TopLex.Free;
           end;
         end;
         if (Outer <> nil) and Outer.IsEvalOuter then EvalDeclarations(Nodes, Names, T^.IsStrict);
-        if (Outer = nil) and (Goal in [1, 2]) then
+        if ((Outer = nil) and (Goal in [1, 2])) or
+           ((Outer <> nil) and Outer.IsEvalOuter and Outer.GlobalVarEnv and not T^.IsStrict) then
         begin
           GlobalTop := True;
           DeclareGlobals(T, Nodes, Names, VarTypes);
@@ -3862,16 +3889,17 @@ begin
           SetLength(CovDirectives, Length(CovDirectives) + 1);
           CovDirectives[High(CovDirectives)] := Nodes[I];
         end;
-      if GlobalTop and (Outer = nil) then
+      if GlobalTop then
       begin
         GlobalTop := False;
-        { each top-level let, const and class register becomes a global lexical binding's cell }
-        for I := 0 to High(T^.GdiLex) do
-        begin
-          CountStep;
-          ResolveLocal(FS, StrToUnicode(T^.GdiLex[I]), R);
-          Emit(Ins(opMakeGLex, R, 0, I));
-        end;
+        if Outer = nil then
+          { each top-level let, const and class register becomes a global lexical binding's cell }
+          for I := 0 to High(T^.GdiLex) do
+          begin
+            CountStep;
+            ResolveLocal(FS, StrToUnicode(T^.GdiLex[I]), R);
+            Emit(Ins(opMakeGLex, R, 0, I));
+          end;
       end;
       if ReturnLast and ((Outer = nil) or Outer.IsEvalOuter) and (Nodes.Count > 0) then
       begin
@@ -4155,6 +4183,10 @@ begin
         { 10.2.11 web-compat steps: a function named arguments qualifies too unless a parameter has that name (TopLex
           holds the parameter names); it then shares the arguments object's binding, like a var arguments }
         if (Encl.IndexOf(FD.Name) >= 0) or (Lex.IndexOf(FD.Name) >= 0) then Continue;
+        { B.3.2.3: in eval whose variable environment is global, skip block functions shadowing a global lexical }
+        if (((FS.Parent = nil) and (Goal = 2)) or
+            ((FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv)) and
+           (GLexIndex(AtomOf(FD.Name)) >= 0) then Continue;
         if AnnexBFuncs = nil then AnnexBFuncs := TDictionary<Pointer, Boolean>.Create;
         AnnexBFuncs.AddOrSetValue(FD, True);
         if Names.IndexOf(FD.Name) < 0 then Names.AddObject(FD.Name, FD);
@@ -4275,6 +4307,12 @@ begin
     end;
     Exit;
   end;
+  { goal 4 in global code: B.3.2.3 calls SetMutableBinding on the global environment directly }
+  if (FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv and not FS.Tpl^.IsStrict then
+  begin
+    Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
+    Exit;
+  end;
   { goal 4: the var binding is the caller's own (under a catch binding: '%var N'), or one of its eval variable
     environment }
   if (FS.Parent <> nil) and FS.Parent.IsEvalOuter and StoreEvalVarBinding(FD.Name, Src) then Exit;
@@ -4304,22 +4342,55 @@ begin
   else if (FS.Parent = nil) and (Goal in [1, 2]) then Emit(Ins(opSetGlobal, Src, 1, NewIC(FD.Name)));
 end;
 
-{ 19.2.1.1 PerformEval for a direct eval in function code: every binding the call site sees, innermost first, as a
-  local register of this function or one of its upvalues (resolving an outer binding captures it), with what
-  EvalDeclarationInstantiation needs to know about it }
-function TCompiler.TopLevelBlockBindings: Boolean;
-var I, J, From: Integer;
+{ a direct eval at the top level names the binding J of block scope I to the code it evaluates: any named one of a
+  block. Of the top level's own scope, all of isolated code (goal 0: a strict direct eval's) and of a module, whose
+  vars are registers too, the let, const and class declarations of non-strict global eval code, which that code
+  keeps in an environment of its own (19.2.1.1), and none of a Script, whose declarations are global }
+function TCompiler.TopLevelEvalSees(I, J: Integer): Boolean;
+var N: UnicodeString;
 begin
-  Result := False;
-  { isolated code (goal 0: a strict direct eval's) and a module's top level keep their vars in registers too }
-  if Goal in [0, 3] then From := 0 else From := 1;
-  for I := From to FS.ScopeCount - 1 do
+  N := FS.Scopes[I].Bindings[J].Name;
+  if (N = '') or ((N[1] = '%') and (Copy(N, 1, 5) <> '%with')) then Exit(False);
+  Result := (I > 0) or (Goal in [0, 3]) or ((Goal = 2) and FS.Scopes[0].Bindings[J].IsLexical);
+end;
+
+function TCompiler.TopLevelBlockBindings: Boolean;
+var I, J: Integer;
+begin
+  for I := 0 to FS.ScopeCount - 1 do
     for J := 0 to FS.Scopes[I].Count - 1 do
-      if (FS.Scopes[I].Bindings[J].Name <> '') and (FS.Scopes[I].Bindings[J].Name[1] <> '%') then Exit(True);
+      if TopLevelEvalSees(I, J) then Exit(True);
+  Result := False;
+end;
+
+{ binding J of the block scope Sc is a function declaration's (HoistBlock declares it initialized) }
+function IsBlockFunc(Sc: TScope; J: Integer): Boolean;
+begin
+  Result := (J >= Sc.CatchBindings) and not Sc.Bindings[J].IsLexical and not Sc.Bindings[J].IsFnName and not Sc.Bindings[J].IsParam and
+    (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%');
+end;
+
+{ the binding N of the current function's catch clause at block scope At hides one that an eval's var of the name
+  conflicts with: a block's of the same function, or, in eval code that shares its caller's variable environment, the
+  caller's. EvalDeclarationInstantiation goes on past the catch clause (B.3.4), so it meets that one }
+function TCompiler.CatchHidesEvalConflict(const N: UnicodeString; At: Integer): Boolean;
+var I, J: Integer; Sc: TScope;
+begin
+  for I := At - 1 downto Ord((FS.Parent = nil) and (Goal = 1)) do   { a Script's own scope is global }
+  begin
+    Sc := FS.Scopes[I];
+    J := Sc.Find(N);
+    if (J >= Sc.CatchBindings) and (J >= 0) and (Sc.Bindings[J].IsLexical or ((I > 0) and IsBlockFunc(Sc, J))) then Exit(True);
+  end;
+  Result := False;
+  if (FS.Parent = nil) or not FS.Parent.IsEvalOuter or FS.Tpl^.IsStrict then Exit;
+  Sc := FS.Parent.Scopes[0];
+  J := Sc.Find(N);
+  if J >= 0 then Result := (EvalDepth[Sc.Bindings[J].Reg] = 0) and ConflictsWithEvalVar(EvalFlags[Sc.Bindings[J].Reg]);
 end;
 
 function TCompiler.BuildEvalDescTop: UnicodeString;
-var Seen: TStringList; I, J, Fl, From: Integer; Sc: TScope;
+var Seen: TStringList; I, J, Fl: Integer; Sc: TScope;
   procedure Add(const N: UnicodeString; Kind, Idx, Flags: Integer);
   begin
     Result := Result + N + #2 + IntToStr(Kind) + #2 + IntToStr(Idx) + #2 + IntToStr(Flags) + #2 + '0' + #1;
@@ -4330,7 +4401,6 @@ begin
   try
     { 19.2.1.1 step 5.a: no new.target outside a function }
     Add('%nonewtarget', 0, 0, 0);
-    if Goal in [0, 3] then From := 0 else From := 1;
     { a module's top level: its imports, read through its cell table ('%modcells', a register of the module
       function), by slot }
     if (Goal = 3) and (ModImportNames <> nil) then
@@ -4344,13 +4414,12 @@ begin
           Add('%modimport ' + IntToStr(I) + ' ' + ModImportNames[I], 0, 0, 0);
       end;
     end;
-    for I := FS.ScopeCount - 1 downto From do
+    for I := FS.ScopeCount - 1 downto 0 do
     begin
       Sc := FS.Scopes[I];
       for J := Sc.Count - 1 downto 0 do
       begin
-        if (Sc.Bindings[J].Name = '') or (Sc.Bindings[J].Name[1] = '%') then Continue;
-        if Seen.IndexOf(Sc.Bindings[J].Name) >= 0 then Continue;
+        if not TopLevelEvalSees(I, J) or (Seen.IndexOf(Sc.Bindings[J].Name) >= 0) then Continue;
         Seen.Add(Sc.Bindings[J].Name);
         Fl := efSameFunc;
         if Sc.Bindings[J].IsConst then Fl := Fl or efConst;
@@ -4363,27 +4432,31 @@ begin
             FS.Tpl^.Code[Sc.Bindings[J].HoleNop] := Ins(opLoadHole, Sc.Bindings[J].Reg, 0, 0);
         end
         else Fl := Fl or efInitialized;
-        if Sc.IsCatch then Fl := Fl or efCatch;
-        if (I = 0) and not Sc.Bindings[J].IsLexical then Fl := Fl or efVarLevel;
+        if J < Sc.CatchBindings then
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efEvalConflict
+          else Fl := Fl or efCatch;
+        if not Sc.Bindings[J].IsLexical then
+          if I = 0 then Fl := Fl or efVarLevel
+          else if IsBlockFunc(Sc, J) then Fl := Fl or efEvalConflict;
         MarkCaptured(FS, Sc.Bindings[J].Reg);
         Add(Sc.Bindings[J].Name, 0, Sc.Bindings[J].Reg, Fl);
       end;
     end;
     { this (register 0): the global object of a Script and of global eval code }
     Add('%this', 0, 0, efSameFunc or efInitialized or efVarLevel);
-    { a non-strict eval declares its vars and functions as the global object's properties (19.2.1.3 step 16) }
-    if not FS.Tpl^.IsStrict then
-    begin
-      Add('%evalenv' + IntToStr(WithSerial), 0, 0, efSameFunc or efInitialized or efVarLevel);
-      Inc(WithSerial);
-    end;
+    { a non-strict eval in global code uses the global environment as its variable environment (19.2.1.1, 19.2.1.3) }
+    if not FS.Tpl^.IsStrict and (Goal in [1, 2]) then
+      Add('%globalvar', 0, 0, 0);
   finally
     Seen.Free;
   end;
 end;
 
+{ 19.2.1.1 PerformEval for a direct eval in function code: every binding the call site sees, innermost first, as a
+  local register of this function or one of its upvalues (resolving an outer binding captures it), with what
+  EvalDeclarationInstantiation needs to know about it }
 function TCompiler.BuildEvalDesc: UnicodeString;
-var Seen: TStringList; I, J, U, Fl, D, VJ: Integer; F: TFuncState; Sc: TScope;
+var Seen: TStringList; I, J, K, U, Fl, D, VJ: Integer; F: TFuncState; Sc: TScope;
   procedure Add(const N: UnicodeString; Kind, Idx, Flags: Integer; Depth: Integer = 0);
   begin
     if Prof <> nil then Prof.Count(ccDirectEvalRecordProbes);
@@ -4414,6 +4487,11 @@ begin
       Seen.Add('%derivedthis');
       Add('%derivedthis', 0, 0, 0);
     end;
+    { a direct eval inside a non-strict global direct eval shares the global variable environment; a nested
+      function inside it has its own variable environment and must not inherit %globalvar }
+    Seen.Add('%globalvar');
+    if (FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv and not FS.Tpl^.IsStrict then
+      Add('%globalvar', 0, 0, 0);
     if (F <> nil) and not F.IsEvalOuter and (F.Parent <> nil) then
     begin
       if F.HomeReg >= 0 then F.HomeUsed := True;
@@ -4457,19 +4535,22 @@ begin
             FS.Tpl^.Code[Sc.Bindings[J].HoleNop] := Ins(opLoadHole, Sc.Bindings[J].Reg, 0, 0);
         end
         else Fl := Fl or efInitialized;
-        if Sc.IsCatch then Fl := Fl or efCatch;
+        if J < Sc.CatchBindings then
+          if CatchHidesEvalConflict(Sc.Bindings[J].Name, I) then Fl := Fl or efEvalConflict
+          else Fl := Fl or efCatch;
         if (I = 0) and not Sc.Bindings[J].IsLexical then
         begin
           Fl := Fl or efVarLevel;
           { the parameters, while their initializers run: a var of the eval may not share their names }
           if InParamInit and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then Fl := Fl or efParamEnv;
-        end;
+        end
+        else if (I > 0) and IsBlockFunc(Sc, J) then Fl := Fl or efEvalConflict;
         { a parameter under the body's own variable environment: an eval in the body declares a new binding }
         if Sc.Bindings[J].IsParam and not InParamInit then Fl := (Fl and not efVarLevel) or efParamBinding;
         MarkCaptured(FS, Sc.Bindings[J].Reg);
         Add(Sc.Bindings[J].Name, 0, Sc.Bindings[J].Reg, Fl);
         { a catch binding over a var of the function (B.3.4): the eval's functions are that var's, as '%var N' }
-        if Sc.IsCatch and (I > 0) and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then
+        if (J < Sc.CatchBindings) and (I > 0) and (Sc.Bindings[J].Name <> '') and (Sc.Bindings[J].Name[1] <> '%') then
         begin
           VJ := FS.Scopes[0].Find(Sc.Bindings[J].Name);
           if (VJ >= 0) and not FS.Scopes[0].Bindings[VJ].IsLexical and (Seen.IndexOf('%var ' + Sc.Bindings[J].Name) < 0) then
@@ -4489,8 +4570,10 @@ begin
       for I := F.ScopeCount - 1 downto 0 do
       begin
         Sc := F.Scopes[I];
-        for J := Sc.Count - 1 downto 0 do
+        { F.IsEvalOuter flattened the caller's scopes into Scopes[0] innermost first; keep that order }
+        for K := 0 to Sc.Count - 1 do
         begin
+          if F.IsEvalOuter then J := K else J := Sc.Count - 1 - K;
           if Seen.IndexOf(Sc.Bindings[J].Name) >= 0 then Continue;
           Seen.Add(Sc.Bindings[J].Name);
           if (Sc.Bindings[J].Name = '%home') and not F.IsEvalOuter and not (F.Tpl^.IsMethod or F.Tpl^.IsClassCtor) then Continue;
@@ -4603,7 +4686,7 @@ begin
         EvalSkipLocal.Add(N);
         Continue;
       end;
-      if ((Fl and efLexical) <> 0) and ((Fl and efSameFunc) <> 0) and ((Fl and efCatch) = 0) then
+      if ConflictsWithEvalVar(Fl) then
       begin
         { a B.3.2 function name only stays unhoisted }
         if (AnnexBFuncs <> nil) and (Names.IndexOf(N) >= 0) and (VarOnly.IndexOf(N) < 0) then
@@ -4873,20 +4956,31 @@ begin
       T^.SourceRange := FD.FunctionExpression.SourceRange;
       if GlobalTop then
       begin
-        { 16.1.7 step 16: CreateGlobalFunctionBinding, in declaration order (the last one of a name wins) }
+        { 16.1.7 step 16 / 19.2.1.3 step 17.c.i: CreateGlobalFunctionBinding, in declaration order (the last one wins) }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
-        Emit(Ins(opDefGlobalFunc, R, Ord(Goal = 2), AtomConst(FD.Name)));
+        Emit(Ins(opDefGlobalFunc, R, Ord(Goal <> 1), AtomConst(FD.Name)));
         FreeTo(R);
         Continue;
       end;
       if not ResolveLocal(FS, FD.Name, R) then
       begin
-        { goal 4: a direct eval's function bound in its caller's variable environment: the caller's var, also
-          under a catch binding of the same name (B.3.4, '%var N'), or the eval variable environment's }
+        { goal 4: a direct eval's function bound in its caller's variable environment (19.2.1.3 step 17.d:
+          SetMutableBinding or a new binding on varEnv directly, bypassing with objects): the caller's var (also under a catch
+          binding of the same name, B.3.4 '%var N') or its eval variable environment }
         R := FS.FreeReg; AllocReg;
         EmitClosure(R, T);
-        if not StoreEvalVarBinding(FD.Name, R) then StoreIdent(FD.Name, R, True, FD);
+        if not StoreEvalVarBinding(FD.Name, R) then
+        begin
+          if (EvalVarEnv <> '') and ((EvalOuterFlags(FD.Name) < 0) or ((EvalOuterFlags(FD.Name) and efVarLevel) = 0)) then
+          begin
+            Tmp := AllocReg;
+            LoadIdentInternal(EvalVarEnv, Tmp);
+            Emit(Ins(opWithSet, Tmp, R, CheckedAtomConst(FD.Name, MAX_WITH_SET_CONST)));
+            FreeTo(Tmp);
+          end
+          else StoreIdentStatic(FD.Name, R, True);
+        end;
         FreeTo(R);
         Continue;
       end;
@@ -4947,7 +5041,7 @@ var I, K: Integer; N: TGocciaASTNode; Funcs, Typed: TStringList; VD: TGocciaVari
         AddPatternLex(TGocciaObjectDestructuringPattern(P).Properties[K].Pattern, IsConst);
   end;
 begin
-  T^.GdiKind := Goal;
+  if Goal = 1 then T^.GdiKind := 1 else T^.GdiKind := 2;
   Typed := nil;
   Funcs := TStringList.Create;
   try
@@ -6010,6 +6104,7 @@ procedure TCompiler.MatchTest(Subj: Integer; P: TGocciaMatchPattern; var FailL: 
 var Save, R, K, V, Ex, I, J: Integer; Op: TOp; F, OkL: TJumpList; Names: TStringList; Snap, Regs: array of Integer;
   Prop: TGocciaObjectMatchProperty; HasRest: Boolean;
 begin
+  if NativeStackPosition < StackFloor then RaiseStackExhausted(P);
   Save := FS.FreeReg;
   if P is TGocciaWildcardMatchPattern then Exit;
   if P is TGocciaBindingMatchPattern then
@@ -6526,6 +6621,11 @@ begin
   FreeTo(Sv);
 end;
 
+procedure TCompiler.RaiseStackExhausted(Node: TGocciaASTNode);
+begin
+  RaiseEarlyError(SErrorNestingStackExhausted, Node);
+end;
+
 procedure TCompiler.CountStep;
 begin
   Dec(LimitCountdown);
@@ -6533,8 +6633,10 @@ begin
 end;
 
 procedure TCompiler.Stmt(S: TGocciaASTNode);
+var Here: Byte;
 begin
   if S = nil then Exit;
+  if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(S);
   Dec(LimitCountdown);
   if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
   if Prof <> nil then Prof.CountNode(S.ClassType);
@@ -6589,6 +6691,15 @@ const
     TGocciaForInStatement, TGocciaReturnStatement, TGocciaThrowStatement, TGocciaTryStatement,
     TGocciaClassDeclaration, TGocciaSwitchStatement, TGocciaBreakStatement, TGocciaContinueStatement,
     TGocciaEmptyStatement, TGocciaASTNode);
+
+threadvar
+  ModuleDeclKinds: TKindCache;
+const
+  { the import and export declarations, which only a module may contain }
+  ModuleDeclClasses: array[0..9] of TClass = (TGocciaImportDeclaration, TGocciaReExportDeclaration,
+    TGocciaExportDeclaration, TGocciaExportVariableDeclaration, TGocciaExportDestructuringDeclaration,
+    TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
+    TGocciaExportNamespaceDeclaration, TGocciaExportDefaultDeclaration);
 
 procedure TCompiler.StmtCore(S: TGocciaASTNode);
 var R, K: Integer; T: TGocciaThrowStatement;
@@ -6692,6 +6803,10 @@ begin
           MarkInitialized(LocalName);
         end;
     end
+    { Not a complete check: the parser is what refuses an import or export below the top level. This stands behind it
+      for the kinds not compiled above (export default and export namespace are) and only in code that is compiled }
+    else if KindOf(ModuleDeclKinds, ModuleDeclClasses, S) < Length(ModuleDeclClasses) then
+      RaiseEarlyError('An import or export declaration may only appear at the top level of a module', S)
     else RaiseUnsupported('statement', S);
   end;
 end;
@@ -7371,7 +7486,7 @@ begin
     { 14.15.3: the statement's value is the catch block's, UpdateEmpty(C, undefined) }
     if FS.CplP1 <> 0 then Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
     PushScope;
-    FS.Scopes[FS.ScopeCount - 1].IsCatch := True;
+    FS.Scopes[FS.ScopeCount - 1].CatchBindings := MaxInt;
     if S.CatchParam <> '' then
     begin
       R := DeclareLocal(S.CatchParam, False, S.CatchParamLine, S.CatchParamColumn);
@@ -7426,6 +7541,7 @@ begin
       DeclareMatchBindings(S.CatchPattern);
       MatchTest(ExcReg, S.CatchPattern, MissL);
     end;
+    FS.Scopes[FS.ScopeCount - 1].CatchBindings := FS.Scopes[FS.ScopeCount - 1].Count;
     { the binding has its copy and the pattern matched (a miss jumps past the block and rethrows from ExcReg):
       nothing reads ExcReg again, so it is cleared, and an exception the block drops, or never bound, is
       reclaimable while the block runs (a finally handler writes ExcReg again when it catches) }
@@ -10099,9 +10215,10 @@ end;
 
 procedure TCompiler.ExprTo(E: TGocciaExpression; Dest: Integer);
 var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
-  I: Integer; F: TFuncState; Msg: UnicodeString;
+  I: Integer; F: TFuncState; Msg: UnicodeString; Here: Byte;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
+  if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(E);
   Dec(LimitCountdown);
   if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
   if Prof <> nil then ProfExpr(E);
@@ -10541,6 +10658,7 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
     end;
   end;
 begin
+  if NativeStackPosition < StackFloor then RaiseStackExhausted(P);
   InitStores := NsInitializing;
   NsInitializing := False;
   { declared names get their registers before any temporary is taken }
@@ -11085,44 +11203,6 @@ begin
   ANode.ForEachChild(Self);
 end;
 
-type
-  { 16.2.1.1: an import or export declaration below a module's top level (one the parser let through) }
-  TModDeclScan = class(TGocciaASTChildVisitor)
-  public
-    Found: Boolean;
-    FoundNode: TGocciaASTNode;
-    procedure VisitChild(const ANode: TGocciaASTNode); override;
-    procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
-      const AFlags: TGocciaASTPartFlags); override;
-    procedure LeavePart; override;
-  end;
-
-procedure TModDeclScan.VisitChild(const ANode: TGocciaASTNode);
-begin
-  if (ANode = nil) or Found then Exit;
-  CountStep;
-  if (ANode is TGocciaImportDeclaration) or (ANode is TGocciaExportDeclaration) or
-     (ANode is TGocciaExportDefaultDeclaration) or (ANode is TGocciaExportVariableDeclaration) or
-     (ANode is TGocciaExportDestructuringDeclaration) or (ANode is TGocciaExportFunctionDeclaration) or
-     (ANode is TGocciaExportClassDeclaration) or (ANode is TGocciaExportEnumDeclaration) or
-     (ANode is TGocciaExportNamespaceDeclaration) then
-  begin
-    Found := True;
-    FoundNode := ANode;
-    Exit;
-  end;
-  ANode.ForEachChild(Self);
-end;
-
-procedure TModDeclScan.EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
-  const AFlags: TGocciaASTPartFlags);
-begin
-end;
-
-procedure TModDeclScan.LeavePart;
-begin
-end;
-
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList);
 var I, Steps: Integer;
 begin
@@ -11159,8 +11239,9 @@ end;
 procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGocciaASTNode>; C: TCompiler);
 var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
-  E: TModEntry; Scan: TTLAScan; MScan: TModDeclScan; ReqKey: UnicodeString;
+  E: TModEntry; Scan: TTLAScan; ReqKey: UnicodeString;
   ExpIndex, PublishIndex: TNameIndex; Probes: Integer;
+  ImportCount, IndirectCount, LocalCount, StarCount: Integer;
   { AddImport, AddExport and AddIndirect run once for each name, one statement's names included: each looks at the
     run's limits first (CheckCompileLimitsNow), so one statement of many names stops within one name of its
     deadline }
@@ -11173,12 +11254,14 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if (Local = 'eval') or (Local = 'arguments') then
       RaiseNameEarlyError('Unexpected eval or arguments in strict mode', Local, Decl);
     C.ModImportNames.Add(Local);
-    SetLength(MI.Imports, Length(MI.Imports) + 1);
-    with MI.Imports[High(MI.Imports)] do
+    if ImportCount >= Length(MI.Imports) then
+      SetLength(MI.Imports, ImportCount * 2 + 8);
+    with MI.Imports[ImportCount] do
     begin
       LocalName := Local; Request := Req; ImportName := Imported; ExportName := ''; Slot := C.ModImportNames.Count - 1;
       SourceLine := DeclLine; SourceColumn := DeclColumn;
     end;
+    Inc(ImportCount);
   end;
   procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
   var P: Integer; Found: Boolean;
@@ -11189,6 +11272,19 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
+  end;
+  procedure AddExportPattern(P: TGocciaDestructuringPattern);
+  var M: Integer;
+  begin
+    if Names = nil then
+    begin
+      Names := TStringList.Create;
+      Names.UseLocale := False;
+      Names.CaseSensitive := True;
+    end
+    else Names.Clear;
+    PatternNames(P, Names);
+    for M := 0 to Names.Count - 1 do AddExport(Names[M], Names[M], TGocciaASTNode(Names.Objects[M]));
   end;
   { Exp is exported already as the declaration of its own name a namespace merges with (an exported namespace,
     function, class or enum); an export list's or a default's export of it is a duplicate AddExport reports }
@@ -11207,137 +11303,140 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     ExpNames.Add(Exp);
     ExpLocals.Add(#0);   { not a local }
-    SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
-    with MI.IndirectExports[High(MI.IndirectExports)] do
+    if IndirectCount >= Length(MI.IndirectExports) then
+      SetLength(MI.IndirectExports, IndirectCount * 2 + 8);
+    with MI.IndirectExports[IndirectCount] do
     begin
       ExportName := Exp; Request := Req; ImportName := Imported; LocalName := ''; Slot := -1;
       SourceLine := DeclLine; SourceColumn := DeclColumn;
     end;
+    Inc(IndirectCount);
   end;
 begin
-  Names := TStringList.Create; ExpNames := TStringList.Create; ExpLocals := TStringList.Create;
-  Names.UseLocale := False; ExpNames.UseLocale := False; ExpLocals.UseLocale := False;
-  Names.CaseSensitive := True; ExpNames.CaseSensitive := True; ExpLocals.CaseSensitive := True;
+  Names := nil;
+  ExpNames := TStringList.Create; ExpLocals := TStringList.Create;
+  ExpNames.UseLocale := False; ExpLocals.UseLocale := False;
+  ExpNames.CaseSensitive := True; ExpLocals.CaseSensitive := True;
   ExpIndex := TNameIndex.Create(ExpNames);
   PublishIndex := TNameIndex.Create(C.ModPublish);
+  ImportCount := 0; IndirectCount := 0; LocalCount := 0; StarCount := 0;
+  if Nodes.Capacity < Prog.Body.Count then Nodes.Capacity := Prog.Body.Count;
   try
     for I := 0 to Prog.Body.Count - 1 do
     begin
-      { MI.AddRequest reads a list as long as the source: a look at the limits at every statement }
-      CheckCompileLimitsNow;
+      C.CountStep;
       N := Prog.Body[I];
-      if (N is TGocciaImportDeclaration) or (N is TGocciaReExportDeclaration) then
-      begin
-        DeclLine := N.Line;
-        DeclColumn := N.Column;
-        if (I < Length(C.DeclarationLocations)) and (C.DeclarationLocations[I].Line > 0) then
-        begin
-          DeclLine := C.DeclarationLocations[I].Line;
-          DeclColumn := C.DeclarationLocations[I].Column;
-        end;
-      end;
-      if N is TGocciaImportDeclaration then
-      begin
-        with TGocciaImportDeclaration(N) do
-        begin
-          if DuplicateBinding <> '' then
-            RaiseOffsetEarlyError('Identifier ''' + DuplicateBinding + ''' has already been declared',
-              Span.Coordinates, SpecifierOffset(DuplicateBinding, 2), N);
-          ReqKey := ModuleRequestKey(ModulePath, AttributeType);
-          MI.AddRequest(ReqKey, DeclLine, DeclColumn);
-          if Phase = icpSource then
-          begin
-            { the source phase loads the module, never evaluates it }
-            for Pair in Imports do AddImport(Pair.Key, ReqKey, ModSource, TGocciaImportDeclaration(N));
-            Continue;
-          end;
-          if Phase = icpDefer then
-          begin
-            MI.AddDeferred(ReqKey);
-            AddImport(NamespaceName, ReqKey, ModDeferNamespace, TGocciaImportDeclaration(N));
-          end
-          else
-          begin
-            MI.AddEager(ReqKey);
-            if NamespaceName <> '' then AddImport(NamespaceName, ReqKey, ModNamespace, TGocciaImportDeclaration(N));
-          end;
-          for Pair in Imports do AddImport(Pair.Key, ReqKey, Pair.Value, TGocciaImportDeclaration(N));
-        end;
-        Continue;
-      end;
-      if N is TGocciaReExportDeclaration then
-      begin
-        with TGocciaReExportDeclaration(N) do
-        begin
-          ReqKey := ModuleRequestKey(ModulePath, AttributeType);
-          MI.AddRequest(ReqKey, DeclLine, DeclColumn);
-          MI.AddEager(ReqKey);
-          if IsStarExport and (NamespaceName = '') then
-          begin
-            SetLength(MI.StarExports, Length(MI.StarExports) + 1);
-            MI.StarExports[High(MI.StarExports)] := ReqKey;
-          end
-          else if IsStarExport then AddIndirect(NamespaceName, ReqKey, ModNamespace, TGocciaReExportDeclaration(N))
-          else for Pair in ExportsTable do AddIndirect(Pair.Key, ReqKey, Pair.Value, TGocciaReExportDeclaration(N));
-        end;
-        Continue;
-      end;
-      if N is TGocciaExportDeclaration then
-      begin
-        for Pair in TGocciaExportDeclaration(N).ExportsTable do AddExport(Pair.Key, Pair.Value, N);
-        Continue;
-      end;
-      Names.Clear;
-      if N is TGocciaExportVariableDeclaration then
-      begin
-        with TGocciaExportVariableDeclaration(N).Declaration do
-          for J := 0 to High(Variables) do
-            if Variables[J].IsPattern then PatternNames(Variables[J].Pattern, Names)
-            else Names.AddObject(Variables[J].Name, TGocciaExportVariableDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportVariableDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportDestructuringDeclaration then
-      begin
-        PatternNames(TGocciaExportDestructuringDeclaration(N).Declaration.Pattern, Names);
-        Nodes.Add(TGocciaExportDestructuringDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportFunctionDeclaration then
-      begin
-        Names.AddObject(TGocciaExportFunctionDeclaration(N).Declaration.Name,
-          TGocciaExportFunctionDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportFunctionDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportClassDeclaration then
-      begin
-        Names.AddObject(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
-          TGocciaExportClassDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportClassDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportEnumDeclaration then
-      begin
-        Names.AddObject(TGocciaExportEnumDeclaration(N).Declaration.Name,
-          TGocciaExportEnumDeclaration(N).Declaration);
-        Nodes.Add(TGocciaExportEnumDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportNamespaceDeclaration then
-      begin
-        { exported once: a later namespace of the name, or one after the exported function, class or enum it
-          merges with, adds to the same binding }
-        with TGocciaExportNamespaceDeclaration(N) do
-          if Declaration.IsInstantiated and not ExportedAlready(Declaration.Name) then
-            Names.AddObject(Declaration.Name, Declaration);
-        Nodes.Add(TGocciaExportNamespaceDeclaration(N).Declaration);
-      end
-      else if N is TGocciaExportDefaultDeclaration then
-      begin
-        if Assigned(C.ModDefault) then RaiseEarlyError('Duplicate export of ''default''', N);
-        C.ModDefault := TGocciaExportDefaultDeclaration(N);
-        AddExport('default', TGocciaExportDefaultDeclaration(N).LocalName, N);
+      case KindOf(ModuleDeclKinds, ModuleDeclClasses, N) of
+        0: begin
+             { MI.AddRequest reads a list as long as the source: a look at the limits for each import }
+             CheckCompileLimitsNow;
+             DeclLine := N.Line; DeclColumn := N.Column;
+             if (I < Length(C.DeclarationLocations)) and (C.DeclarationLocations[I].Line > 0) then
+             begin
+               DeclLine := C.DeclarationLocations[I].Line;
+               DeclColumn := C.DeclarationLocations[I].Column;
+             end;
+             with TGocciaImportDeclaration(N) do
+             begin
+               if DuplicateBinding <> '' then
+                 RaiseOffsetEarlyError('Identifier ''' + DuplicateBinding + ''' has already been declared',
+                   Span.Coordinates, SpecifierOffset(DuplicateBinding, 2), N);
+               ReqKey := ModuleRequestKey(ModulePath, AttributeType);
+               MI.AddRequest(ReqKey, DeclLine, DeclColumn);
+               if Phase = icpSource then
+               begin
+                 { the source phase loads the module, never evaluates it }
+                 for Pair in Imports do AddImport(Pair.Key, ReqKey, ModSource, TGocciaImportDeclaration(N));
+                 Continue;
+               end;
+               if Phase = icpDefer then
+               begin
+                 MI.AddDeferred(ReqKey);
+                 AddImport(NamespaceName, ReqKey, ModDeferNamespace, TGocciaImportDeclaration(N));
+               end
+               else
+               begin
+                 MI.AddEager(ReqKey);
+                 if NamespaceName <> '' then AddImport(NamespaceName, ReqKey, ModNamespace, TGocciaImportDeclaration(N));
+               end;
+               for Pair in Imports do AddImport(Pair.Key, ReqKey, Pair.Value, TGocciaImportDeclaration(N));
+             end;
+           end;
+        1: begin
+             { MI.AddRequest reads a list as long as the source: a look at the limits for each re-export }
+             CheckCompileLimitsNow;
+             DeclLine := N.Line; DeclColumn := N.Column;
+             if (I < Length(C.DeclarationLocations)) and (C.DeclarationLocations[I].Line > 0) then
+             begin
+               DeclLine := C.DeclarationLocations[I].Line;
+               DeclColumn := C.DeclarationLocations[I].Column;
+             end;
+             with TGocciaReExportDeclaration(N) do
+             begin
+               ReqKey := ModuleRequestKey(ModulePath, AttributeType);
+               MI.AddRequest(ReqKey, DeclLine, DeclColumn);
+               MI.AddEager(ReqKey);
+               if IsStarExport and (NamespaceName = '') then
+               begin
+                 if StarCount >= Length(MI.StarExports) then
+                   SetLength(MI.StarExports, StarCount * 2 + 4);
+                 MI.StarExports[StarCount] := ReqKey;
+                 Inc(StarCount);
+               end
+               else if IsStarExport then AddIndirect(NamespaceName, ReqKey, ModNamespace, TGocciaReExportDeclaration(N))
+               else for Pair in ExportsTable do AddIndirect(Pair.Key, ReqKey, Pair.Value, TGocciaReExportDeclaration(N));
+             end;
+           end;
+        2: for Pair in TGocciaExportDeclaration(N).ExportsTable do AddExport(Pair.Key, Pair.Value, N);
+        3: begin
+             with TGocciaExportVariableDeclaration(N).Declaration do
+               for J := 0 to High(Variables) do
+                 if Variables[J].IsPattern then AddExportPattern(Variables[J].Pattern)
+                 else AddExport(Variables[J].Name, Variables[J].Name, TGocciaExportVariableDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportVariableDeclaration(N).Declaration);
+           end;
+        4: begin
+             AddExportPattern(TGocciaExportDestructuringDeclaration(N).Declaration.Pattern);
+             Nodes.Add(TGocciaExportDestructuringDeclaration(N).Declaration);
+           end;
+        5: begin
+             AddExport(TGocciaExportFunctionDeclaration(N).Declaration.Name,
+               TGocciaExportFunctionDeclaration(N).Declaration.Name,
+               TGocciaExportFunctionDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportFunctionDeclaration(N).Declaration);
+           end;
+        6: begin
+             AddExport(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
+               TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name,
+               TGocciaExportClassDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportClassDeclaration(N).Declaration);
+           end;
+        7: begin
+             AddExport(TGocciaExportEnumDeclaration(N).Declaration.Name,
+               TGocciaExportEnumDeclaration(N).Declaration.Name,
+               TGocciaExportEnumDeclaration(N).Declaration);
+             Nodes.Add(TGocciaExportEnumDeclaration(N).Declaration);
+           end;
+        8: begin
+             { exported once: a later namespace of the name, or one after the exported function, class or enum it
+               merges with, adds to the same binding }
+             with TGocciaExportNamespaceDeclaration(N) do
+               if Declaration.IsInstantiated and not ExportedAlready(Declaration.Name) then
+                 AddExport(Declaration.Name, Declaration.Name, Declaration);
+             Nodes.Add(TGocciaExportNamespaceDeclaration(N).Declaration);
+           end;
+        9: begin
+             if Assigned(C.ModDefault) then RaiseEarlyError('Duplicate export of ''default''', N);
+             C.ModDefault := TGocciaExportDefaultDeclaration(N);
+             AddExport('default', TGocciaExportDefaultDeclaration(N).LocalName, N);
+             Nodes.Add(N);
+           end;
+      else
         Nodes.Add(N);
-      end
-      else Nodes.Add(N);
-      for J := 0 to Names.Count - 1 do AddExport(Names[J], Names[J], TGocciaASTNode(Names.Objects[J]));
+      end;
     end;
+    SetLength(MI.Imports, ImportCount);
+    SetLength(MI.StarExports, StarCount);
     { 16.2.1.7.1 step 10: a local export of an imported binding becomes an indirect export; a namespace import's
       resolves to the imported module's namespace (two of them through export * are the same binding) }
     for I := 0 to ExpNames.Count - 1 do
@@ -11347,48 +11446,54 @@ begin
       K := C.ModImportIndexOf(ExpLocals[I]);
       if K >= 0 then
       begin
-        SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
-        with MI.IndirectExports[High(MI.IndirectExports)] do
+        if IndirectCount >= Length(MI.IndirectExports) then
+          SetLength(MI.IndirectExports, IndirectCount * 2 + 8);
+        with MI.IndirectExports[IndirectCount] do
         begin
           ExportName := ExpNames[I]; Request := MI.Imports[K].Request; ImportName := MI.Imports[K].ImportName;
           LocalName := ''; Slot := -1;
           SourceLine := MI.Imports[K].SourceLine; SourceColumn := MI.Imports[K].SourceColumn;
         end;
+        Inc(IndirectCount);
         Continue;
       end;
       E := Default(TModEntry);
       E.ExportName := ExpNames[I]; E.LocalName := ExpLocals[I];
-      if K >= 0 then E.Slot := K
-      else
-      begin
-        J := PublishIndex.IndexOf(ExpLocals[I], Probes);
-        C.CountModuleName(Probes);
-        if J < 0 then J := C.ModPublish.Add(ExpLocals[I]);
-        E.Slot := -1 - J;   { fixed below, once the import count is known }
-      end;
-      SetLength(MI.LocalExports, Length(MI.LocalExports) + 1);
-      MI.LocalExports[High(MI.LocalExports)] := E;
+      J := PublishIndex.IndexOf(ExpLocals[I], Probes);
+      C.CountModuleName(Probes);
+      if J < 0 then J := C.ModPublish.Add(ExpLocals[I]);
+      E.Slot := -1 - J;   { fixed below, once the import count is known }
+      if LocalCount >= Length(MI.LocalExports) then
+        SetLength(MI.LocalExports, LocalCount * 2 + 8);
+      MI.LocalExports[LocalCount] := E;
+      Inc(LocalCount);
     end;
-    for I := 0 to High(MI.LocalExports) do
+    SetLength(MI.IndirectExports, IndirectCount);
+    SetLength(MI.LocalExports, LocalCount);
+    for I := 0 to LocalCount - 1 do
     begin
       C.CountStep;
       if MI.LocalExports[I].Slot < 0 then MI.LocalExports[I].Slot := C.ModImportNames.Count - 1 - MI.LocalExports[I].Slot;
     end;
     MI.SlotCount := C.ModImportNames.Count + C.ModPublish.Count;
-    MScan := TModDeclScan.Create;
-    try
-      for I := 0 to Prog.Body.Count - 1 do Prog.Body[I].ForEachChild(MScan);
-      if MScan.Found then
-        RaiseEarlyError('An import or export declaration may only appear at the top level of a module', MScan.FoundNode);
-    finally
-      MScan.Free;
-    end;
-    Scan := TTLAScan.Create;
-    try
-      for I := 0 to Nodes.Count - 1 do Scan.VisitChild(Nodes[I]);
-      MI.HasTLA := Scan.Found;
-    finally
-      Scan.Free;
+    { The parser refuses a nested import or export declaration (RefuseNestedModuleDeclaration). It also notes every
+      await outside all functions, those in code it then drops included (a loop skipped with a warning, an abstract
+      member), so a module it noted one in is looked through once more; most modules have none. }
+    MI.HasTLA := Prog.HasTopLevelAwait;
+    if MI.HasTLA then
+    begin
+      Scan := TTLAScan.Create;
+      try
+        I := 0;
+        while (I < Nodes.Count) and not Scan.Found do
+        begin
+          Scan.VisitChild(Nodes[I]);
+          Inc(I);
+        end;
+        MI.HasTLA := Scan.Found;
+      finally
+        Scan.Free;
+      end;
     end;
   finally
     ExpIndex.Free; PublishIndex.Free;
@@ -11402,6 +11507,7 @@ var C: TCompiler; Outer: TFuncState; OT: PFuncTemplate; St: PLazyStub; I: Intege
 begin
   St := PLazyStub(Stub);
   C := TCompiler.Create;
+  C.StackFloor := NativeStackWalkLimit;
   Outer := TFuncState.Create;
   New(OT);
   FillChar(OT^, SizeOf(TFuncTemplate), 0);
@@ -11466,15 +11572,6 @@ begin
   end;
 end;
 
-threadvar
-  ModuleDeclKinds: TKindCache;
-const
-  { the import and export declarations, which only a module may contain }
-  ModuleDeclClasses: array[0..8] of TClass = (TGocciaImportDeclaration, TGocciaExportDeclaration,
-    TGocciaExportDefaultDeclaration, TGocciaExportVariableDeclaration, TGocciaExportDestructuringDeclaration,
-    TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
-    TGocciaExportNamespaceDeclaration);
-
 { maps every instruction and function-declaration position in a compiled template tree from preprocessor-generated
   coordinates back to the original source file. Called once at the end of CompileProgram only when a preprocessor
   rewrote the source (SourceMap <> nil), so non-JSX files pay no compile-time cost and emit identical bytecode. }
@@ -11522,6 +11619,7 @@ var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocci
   K, P1, D, Ser: Integer; Done: Boolean;
 begin
   C := TCompiler.Create;
+  C.StackFloor := NativeStackWalkLimit;
   C.CurProg := Prog;
   C.SourceName := SourceName;
   if ProfileSourceName <> '' then C.ProfName := ProfileSourceName else C.ProfName := SourceName;
@@ -11538,17 +11636,11 @@ begin
   end;
   Done := False;
   Result := nil;
-  C.PendingStrict := -1;
   C.ReturnLast := ReturnLast;
-  { a restricted profile without compat-non-strict-mode: all code is strict }
-  if not ProfileNonStrict then C.PendingStrict := 1;
-  if Goal > 0 then
-  begin
-    Strict := HasUseStrictDirective(Prog) or not ProfileNonStrict;
-    C.PendingStrict := Ord(Strict);
-    if Strict and (Goal = 2) then Goal := 0;   { strict eval code: its declarations stay its own }
-    if Goal = 4 then C.PendingStrict := Ord(Strict);
-  end;
+  { goal 0 included: a direct eval's from strict code, whose own direct evals are strict code too }
+  Strict := HasUseStrictDirective(Prog) or not ProfileNonStrict;
+  C.PendingStrict := Ord(Strict);
+  if Strict and (Goal = 2) then Goal := 0;   { strict eval code: its declarations stay its own }
   C.Goal := Goal;
   C.IsEvalCode := SourceName = '<eval>';
   C.EvalContext := (SourceName = '<eval>') or (SourceName = '<shadow-realm-eval>');
@@ -11605,6 +11697,7 @@ begin
         if Fields[0] = '%noargs' then Outer.NoArguments := True;
         if Fields[0] = '%nonewtarget' then Outer.NoNewTarget := True;
         if Fields[0] = '%derivedthis' then Outer.DerivedThis := True;
+        if Fields[0] = '%globalvar' then Outer.GlobalVarEnv := True;
         if Copy(Fields[0], 1, 11) = '%modimport ' then
         begin
           { the module's import of local name N at slot S ('%modimport S N') }

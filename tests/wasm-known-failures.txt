@@ -39,4 +39,3 @@ tests/language/nesting-limit/arrow-parameters.js                                
 tests/language/nesting-limit/chains.js                                                        # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/expressions.js                                                   # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/statements.js                                                    # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
-tests/language/objects/deep-prototype-chain.js                                                # a recursion with no limit of its own overflows the host stack and ends the instance

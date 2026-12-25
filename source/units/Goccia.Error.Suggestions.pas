@@ -151,6 +151,7 @@ const
   SSuggestStringImportAs = 'Use: import { "name" as localName } from "module"';
   SSuggestImportReservedWordAs = 'Rename it with "as": import { name as localName } from "module"';
   SSuggestStringExportAs = 'Use: export { localName as "export-name" }';
+  SSuggestExportNameSurrogatePair = 'A surrogate (U+D800 to U+DFFF) in an export name needs the other half of its pair, e.g., "\ud83d\ude00"';
   SSuggestDestructuringExportDeclareFirst = 'Declare first, then export: const x = ...; export { x };';
 
   // Destructuring

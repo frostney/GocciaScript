@@ -466,7 +466,12 @@ function NewString(Len: Integer): PStr;
 function StrFromUnicode(const S: UnicodeString): TValue;
 function StrToUnicode(S: PStr): UnicodeString;
 function StrHash(S: PStr): UInt32;
+const
+  { TryStrEquals and TryStrCompare look at the deadline and a host's abort after this many code units }
+  STR_CMP_POLL_UNITS = 65536;
 function StrEquals(A, B: PStr): Boolean;
+{ False: the run is to stop, and Eq is not the answer }
+function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 function Atomize(S: PStr): PStr;
 function AtomOf(const S: UnicodeString): PStr;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
@@ -519,6 +524,7 @@ function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
   safe point as any other). Collects }
 function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
+function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
 
 { ---- shapes ---- }
 function RootShapeFor(Proto: TValue): PShape;
@@ -718,6 +724,9 @@ function NativeDepthLimit: Integer; noinline;
   for NativeGuardRestore }
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt; noinline;
 procedure NativeGuardRestore(Old: PtrUInt); noinline;
+{ Bytes, a distance measured against the guard's margin, as it is on this thread's stack: less on a small one, whose
+  margin is smaller in the same proportion }
+function NativeStackShare(Bytes: PtrUInt): PtrUInt; noinline;
 
 { ---- a host's environment: time zone and randomness ---- }
 type
@@ -867,29 +876,53 @@ end;
 const
   { what the native stack keeps for the error path and the runtime once the guard trips }
   NATIVE_STACK_MARGIN = 512 * 1024;
-  { how far above the guard the shared nesting checks refuse: Goccia.VM's REENTRY_HEADROOM (128 KiB) and 64 KiB more for
-    the frames between a parse and the re-entry that runs it }
-  NESTING_CHECK_HEADROOM = 192 * 1024;
+  { what it keeps where the shared nesting checks refuse: above the guard by Goccia.VM's REENTRY_HEADROOM (128 KiB) and
+    64 KiB more for the frames between a parse and the re-entry that runs it }
+  NESTING_CHECK_MARGIN = NATIVE_STACK_MARGIN + 192 * 1024;
+  { a small stack keeps a part of itself instead (MarginOf), in 64ths: a quarter for the guard, and little more for the
+    nesting checks, so that the 172 levels of the deepest real code (Goccia.NestingLimit) fit a stack of 1 MiB }
+  SMALL_STACK = 1024 * 1024;
+  NATIVE_STACK_PART = 16;
+  NESTING_CHECK_PART = 17;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
+  NativeStackMargin: PtrUInt;  { the margin of a stack too small for NATIVE_STACK_MARGIN, else 0 }
   CurProfile: TLangProfile;
   { the mocked clocks, each held as its value + 1 so the zero a new thread starts with means none }
   EpochOverrideP1, MonoOverrideP1: Double;
   EpochOverridden, MonoOverridden: Boolean;
 
+{ what a stack of Size bytes keeps free: APart 64ths of one of SMALL_STACK or less. A larger one keeps all past what
+  SMALL_STACK leaves to use, up to AMost, so that no stack leaves a script less than a smaller one does }
+function MarginOf(Size: NativeUInt; APart: Integer; AMost: NativeUInt): NativeUInt;
+begin
+  Result := Size div 64 * NativeUInt(APart);
+  if Size > SMALL_STACK then Result := Size - SMALL_STACK div 64 * NativeUInt(64 - APart);
+  if Result > AMost then Result := AMost;
+end;
+
 procedure StackGuardInit;
 var Low, Size: NativeUInt;
 begin
   NativeStackLimit := 0;
-  if TryGetThreadStackBounds(Low, Size) and (Size > 2 * NATIVE_STACK_MARGIN) then
+  NativeStackMargin := 0;
+  if TryGetThreadStackBounds(Low, Size) then
   begin
-    NativeStackLimit := Low + NATIVE_STACK_MARGIN;
-    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): above Goccia.VM's re-entry floor
-      (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested too deep for the stack
-      left is a SyntaxError where it is parsed, not a RangeError when it runs }
-    SetNativeStackLimit(NativeStackLimit + NESTING_CHECK_HEADROOM);
+    NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
+    if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
+    NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
+    { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
+      Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested
+      too deep for the stack left is a SyntaxError where it is parsed, not a RangeError when it runs }
+    SetNativeStackLimit(Low + MarginOf(Size, NESTING_CHECK_PART, NESTING_CHECK_MARGIN), NativeStackMargin <> 0);
   end;
+end;
+
+function NativeStackShare(Bytes: PtrUInt): PtrUInt;
+begin
+  Result := Bytes;
+  if NativeStackMargin <> 0 then Result := Bytes div 1024 * NativeStackMargin div (NATIVE_STACK_MARGIN div 1024);
 end;
 
 function NativeGuardLend(Bytes: PtrUInt): PtrUInt;
@@ -1283,7 +1316,7 @@ end;
 
 function HeapAttachedVars: TArray<Pointer>;
 begin
-  Result := [@TempRoots, @TempTop, @NativeStackLimit, @TimeOriginMs, @TimeOriginMonoNs];
+  Result := [@TempRoots, @TempTop, @NativeStackLimit, @NativeStackMargin, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -2159,6 +2192,47 @@ begin
   Result := S^.Hash;
 end;
 
+function TryStrEqualsLong(A, B: PStr; out Eq: Boolean): Boolean; noinline;
+var Done, Run, N: Integer; PA, PB: PWideChar;
+begin
+  PA := StrChars(A);
+  PB := StrChars(B);
+  N := A^.Len;
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    if CompareByte(PA[Done], PB[Done], Run * SizeOf(WideChar)) <> 0 then
+    begin
+      Eq := False;
+      Exit(True);
+    end;
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then
+    begin
+      Eq := False;
+      Exit(False);
+    end;
+  end;
+  Eq := True;
+  Result := True;
+end;
+
+function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
+begin
+  if A = B then begin Eq := True; Exit(True); end;
+  if A^.Len <> B^.Len then begin Eq := False; Exit(True); end;
+  if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then begin Eq := True; Exit(True); end;
+  if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then begin Eq := False; Exit(True); end;
+  if A^.Len <= STR_CMP_POLL_UNITS then
+  begin
+    Eq := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
+    Exit(True);
+  end;
+  Result := TryStrEqualsLong(A, B, Eq);
+end;
+
 function StrEquals(A, B: PStr): Boolean;
 begin
   if A = B then Exit(True);
@@ -2166,6 +2240,52 @@ begin
   if (A^.Atom <> nil) and (A^.Atom = B^.Atom) then Exit(True);
   if (A^.Hash <> 0) and (B^.Hash <> 0) and (A^.Hash <> B^.Hash) then Exit(False);
   Result := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
+end;
+
+function TryStrCompareLong(A, B: PStr; out Cmp: Integer): Boolean; noinline;
+var Done, Run, I, N: Integer; PA, PB: PWideChar;
+begin
+  PA := StrChars(A);
+  PB := StrChars(B);
+  N := Min(A^.Len, B^.Len);
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    if CompareByte(PA[Done], PB[Done], Run * SizeOf(WideChar)) <> 0 then
+    begin
+      for I := Done to Done + Run - 1 do
+        if PA[I] <> PB[I] then
+        begin
+          Cmp := Ord(PA[I]) - Ord(PB[I]);
+          Exit(True);
+        end;
+    end;
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then
+    begin
+      Cmp := 0;
+      Exit(False);
+    end;
+  end;
+  Cmp := A^.Len - B^.Len;
+  Result := True;
+end;
+
+function TryStrCompare(A, B: PStr; out Cmp: Integer): Boolean;
+var I, N: Integer;
+begin
+  N := Min(A^.Len, B^.Len);
+  if N > STR_CMP_POLL_UNITS then Exit(TryStrCompareLong(A, B, Cmp));
+  for I := 0 to N - 1 do
+    if StrChars(A)[I] <> StrChars(B)[I] then
+    begin
+      Cmp := Ord(StrChars(A)[I]) - Ord(StrChars(B)[I]);
+      Exit(True);
+    end;
+  Cmp := A^.Len - B^.Len;
+  Result := True;
 end;
 
 function StrCompare(A, B: PStr): Integer;
@@ -4008,8 +4128,11 @@ end;
 
 { cold: the RTL string of the conversion stays out of PrimitiveToNumber's frame }
 function StringToNumberV(V: TValue): Double; noinline;
+var S: PStr;
 begin
-  Result := NumericText.StringToNumber(StrToUnicode(StrOf(V)));
+  S := StrOf(V);
+  if not NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
+    Result := NaN;
 end;
 
 function PrimitiveToNumber(V: TValue): Double;

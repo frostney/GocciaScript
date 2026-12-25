@@ -591,6 +591,11 @@ function PollInterrupt: Boolean; inline;
   limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
   start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
+{ polls the deadline, host abort and any spent instruction/memory limit without charging instruction units }
+function PollDeadlineLimits: Boolean; noinline;
+{ copies N UTF-16 code units from a non-heap buffer into a new heap string, checking MAX_STRING_LENGTH,
+  ReserveHeap and the run's deadline/abort limits on long strings without charging instruction units }
+function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
 const
   { the iterations of a native loop over a search's matches between two looks at the run's limits (PollMatchLoop) }
   MATCH_LOOP_POLL_STEPS = 1024;
@@ -752,6 +757,8 @@ function ClosureCaptureValue(F: TValue; I: Integer): TValue;
   (a prelude built-in) }
 function ScriptFunctionSource(F: TValue; out Text: UnicodeString): Boolean;
 function StrictEquals(A, B: TValue): Boolean;
+{ StrictEquals returning 0 (false), 1 (true), or -1 when a long string comparison hit the deadline/abort limit }
+function StrictEqualsStatus(A, B: TValue): Integer;
 function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 function InstanceOf(V, C: TValue; var Res: Boolean): Boolean;
 { 7.3.21 OrdinaryHasInstance(C, V) }
@@ -2042,6 +2049,41 @@ begin
     Exit(AbortInstructions);
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+function PollDeadlineLimits: Boolean;
+begin
+  PollLimitTimer;
+  Result := PollInstructionUnits(0);
+end;
+
+function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
+const
+  COPY_CHUNK_UNITS = 65536;
+var R: PStr; Done, Run: Integer;
+begin
+  if N <= 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
+  if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
+  if N <= COPY_CHUNK_UNITS then
+  begin
+    R := NewString(N);
+    Move(P^, StrChars(R)[0], N * SizeOf(WideChar));
+    Res := MkPtr(R);
+    Exit(True);
+  end;
+  if not ReserveHeap(StringBytes(N)) then Exit(False);
+  R := NewString(N);
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > COPY_CHUNK_UNITS then Run := COPY_CHUNK_UNITS;
+    Move(P[Done], StrChars(R)[Done], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Done < N) and not PollDeadlineLimits then Exit(False);
+  end;
+  Res := MkPtr(R);
+  Result := True;
 end;
 
 function PollMatchLoop(var Left, Owed: Integer): Boolean;
@@ -5451,44 +5493,76 @@ begin
   end;
 end;
 
-function StringToBigIntV(const S0: UnicodeString; var B: TValue): Boolean;
+function StringToBigIntV(S: PStr; var B: TValue): Boolean;
 const
   DIGITS_PER_POLL = 256;
-var S: UnicodeString; I, Radix, D, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger;
+  SKIPPED_CHARS_PER_POLL = 16384;
+var P: PWideChar; I, Radix, D, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger; C: WideChar;
 begin
-  L := 1;
-  H := Length(S0);
-  while (L <= H) and IsStrWhiteSpace(S0[L]) do Inc(L);
-  while (H >= L) and IsStrWhiteSpace(S0[H]) do Dec(H);
-  S := Copy(S0, L, H - L + 1);
+  P := StrChars(S);
+  L := 0;
+  H := S^.Len - 1;
+  PollLeft := SKIPPED_CHARS_PER_POLL;
+  while (L <= H) and IsStrWhiteSpace(P[L]) do
+  begin
+    Inc(L);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := SKIPPED_CHARS_PER_POLL;
+      if InterruptPending then Exit(False);
+    end;
+  end;
+  while (H >= L) and IsStrWhiteSpace(P[H]) do
+  begin
+    Dec(H);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := SKIPPED_CHARS_PER_POLL;
+      if InterruptPending then Exit(False);
+    end;
+  end;
   Result := False;
   Neg := False;
   Radix := 10;
-  I := 1;
-  if S = '' then begin B := BigFromInt64(0); Exit(True); end;
-  if (Length(S) > 2) and (S[1] = '0') and CharInSet(S[2], ['x', 'X', 'o', 'O', 'b', 'B']) then
+  I := L;
+  if L > H then begin B := BigFromInt64(0); Exit(True); end;
+  if (H - L + 1 > 2) and (P[L] = '0') and CharInSet(P[L + 1], ['x', 'X', 'o', 'O', 'b', 'B']) then
   begin
-    case S[2] of
+    case P[L + 1] of
       'x', 'X': Radix := 16;
       'o', 'O': Radix := 8;
     else Radix := 2;
     end;
-    I := 3;
+    I := L + 2;
   end
-  else if (S[1] = '+') or (S[1] = '-') then
+  else if (P[L] = '+') or (P[L] = '-') then
   begin
-    Neg := S[1] = '-';
-    I := 2;
+    Neg := P[L] = '-';
+    I := L + 1;
   end;
-  if I > Length(S) then Exit;
+  if I > H then Exit;
+  { leading zeros make no value to multiply }
+  while (I <= H) and (P[I] = '0') do
+  begin
+    Inc(I);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := SKIPPED_CHARS_PER_POLL;
+      if InterruptPending then Exit;
+    end;
+  end;
   R := TBigInteger.Zero;
   PollLeft := DIGITS_PER_POLL;
-  while I <= Length(S) do
+  while I <= H do
   begin
-    case S[I] of
-      '0'..'9': D := Ord(S[I]) - 48;
-      'a'..'f': D := Ord(S[I]) - 87;
-      'A'..'F': D := Ord(S[I]) - 55;
+    C := P[I];
+    case C of
+      '0'..'9': D := Ord(C) - 48;
+      'a'..'f': D := Ord(C) - 87;
+      'A'..'F': D := Ord(C) - 55;
     else Exit;
     end;
     if D >= Radix then Exit;
@@ -5523,9 +5597,9 @@ begin
   if V = VFalse then begin B := BigFromInt64(0); Exit(True); end;
   if IsString(V) then
   begin
-    if not StringToBigIntV(StrToUnicode(StrOf(V)), B) then
+    if not StringToBigIntV(StrOf(V), B) then
     begin
-      if not PollInterrupt then Exit(False);
+      if Interrupt <> 0 then Exit(PollDeadlineLimits);
       Exit(ThrowError('SyntaxError', 'Cannot convert ' + StrToUnicode(StrOf(V)) + ' to a BigInt'));
     end;
     Exit(True);
@@ -6242,6 +6316,7 @@ begin
   if IsBigInt(V) then Exit(ThrowTypeError('Cannot convert a BigInt value to a number'));
   if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then Exit(ThrowTypeError('Cannot convert a Symbol value to a number'));
   D := PrimitiveToNumber(V);
+  if IsString(V) and (Interrupt <> 0) then Exit(PollDeadlineLimits);
   Result := True;
 end;
 
@@ -6254,8 +6329,29 @@ begin
   Result := False;
 end;
 
+function StrictEqualsStatus(A, B: TValue): Integer;
+var Eq: Boolean;
+begin
+  if IsNumber(A) and IsNumber(B) then Exit(Ord(NumOf(A) = NumOf(B)));
+  if A = B then Exit(1);
+  if IsString(A) and IsString(B) then
+  begin
+    if not TryStrEquals(StrOf(A), StrOf(B), Eq) then Exit(-1);
+    Exit(Ord(Eq));
+  end;
+  if IsBigInt(A) and IsBigInt(B) then Exit(Ord(BigEquals(A, B)));
+  Result := 0;
+end;
+
 { === on the dispatch path: the same bits are equal unless they are NaN, two int32s are equal only as the same
-  bits; anything else (doubles, -0 against 0, strings, BigInts) goes to StrictEquals }
+  bits; anything else (doubles, -0 against 0, strings, BigInts) goes to StrictEqualsStatus }
+function SEqFastStatus(A, B: TValue): Integer; inline;
+begin
+  if A = B then Exit(Ord(not IsDouble(A) or (DoubleOf(A) = DoubleOf(A))));
+  if IsInt(A) and IsInt(B) then Exit(0);
+  Result := StrictEqualsStatus(A, B);
+end;
+
 function SEqFast(A, B: TValue): Boolean; inline;
 begin
   if A = B then Exit(not IsDouble(A) or (DoubleOf(A) = DoubleOf(A)));
@@ -6294,10 +6390,10 @@ var B: TValue;
 begin
   PushRoot(Big);
   Result := True;
-  if not StringToBigIntV(StrToUnicode(StrOf(S)), B) then
+  if not StringToBigIntV(StrOf(S), B) then
   begin
     Res := False;
-    Result := PollInterrupt;
+    if Interrupt <> 0 then Result := PollDeadlineLimits;
   end
   else Res := BigEquals(RootAt(TempTop - 1), B);
   PopRoots(1);
@@ -6327,7 +6423,11 @@ begin
     Exit;
   end;
   if IsNumber(A) and IsNumber(B) then begin Res := NumOf(A) = NumOf(B); Exit; end;
-  if IsString(A) and IsString(B) then begin Res := StrEquals(StrOf(A), StrOf(B)); Exit; end;
+  if IsString(A) and IsString(B) then
+  begin
+    if not TryStrEquals(StrOf(A), StrOf(B), Res) then Exit(PollDeadlineLimits);
+    Exit;
+  end;
   if IsBigInt(A) and IsBigInt(B) then begin Res := BigEquals(A, B); Exit; end;
   if IsBigInt(A) and IsNumber(B) then begin Res := BigEqualsNumber(A, NumOf(B)); Exit; end;
   if IsNumber(A) and IsBigInt(B) then begin Res := BigEqualsNumber(B, NumOf(A)); Exit; end;
@@ -6335,8 +6435,18 @@ begin
   if IsString(A) and IsBigInt(B) then Exit(BigEqualsString(B, A, Res));
   if (A = VTrue) or (A = VFalse) then Exit(LooseEquals(MkInt(Ord(A = VTrue)), B, Res));
   if (B = VTrue) or (B = VFalse) then Exit(LooseEquals(A, MkInt(Ord(B = VTrue)), Res));
-  if IsNumber(A) and IsString(B) then begin Res := NumOf(A) = PrimitiveToNumber(B); Exit; end;
-  if IsString(A) and IsNumber(B) then begin Res := PrimitiveToNumber(A) = NumOf(B); Exit; end;
+  if IsNumber(A) and IsString(B) then
+  begin
+    Res := NumOf(A) = PrimitiveToNumber(B);
+    if Interrupt <> 0 then Exit(PollDeadlineLimits);
+    Exit;
+  end;
+  if IsString(A) and IsNumber(B) then
+  begin
+    Res := PrimitiveToNumber(A) = NumOf(B);
+    if Interrupt <> 0 then Exit(PollDeadlineLimits);
+    Exit;
+  end;
   if IsObject(A) and IsObject(B) then begin Res := A = B; Exit; end;
   if IsObject(A) then Exit(LooseEqualsObject(A, B, True, Res));
   if IsObject(B) then Exit(LooseEqualsObject(B, A, False, Res));
@@ -6442,10 +6552,11 @@ threadvar
     function }
   DelegationDepth: Integer;
 
-{ one more nested forward, or a RangeError past MAX_PROXY_DELEGATION of them; LeaveDelegation undoes it }
+{ one more nested forward, or a RangeError past MAX_PROXY_DELEGATION of them or where the native stack ends first;
+  LeaveDelegation undoes it }
 function EnterDelegation: Boolean;
 begin
-  if DelegationDepth >= MAX_PROXY_DELEGATION then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (DelegationDepth >= MAX_PROXY_DELEGATION) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(DelegationDepth);
   Result := True;
 end;
@@ -7753,7 +7864,7 @@ threadvar
 const
   { how far below the re-entry floor a frame push from the interpreter may still go: the native entries (CallValue,
     Construct, GeneratorResume) refuse at the floor, so a push here only meets this backstop through a native path
-    that skipped them; it stays within Goccia.Core's NATIVE_STACK_MARGIN }
+    that skipped them; both shrink with a small stack (NativeStackShare) and stay within Goccia.Core's margin }
   REENTRY_BACKSTOP_SLACK = 256 * 1024;
   { how far above the native stack guard (Goccia.Core NativeStackLow, where a built-in's call is refused) re-entering
     the interpreter is refused: the code that catches a refused re-entry (a generator resume refused before its body
@@ -7774,21 +7885,23 @@ begin
   { Goccia.Core's guard, not NativeStackBounds' NativeStackLimit (a smaller reserve): a re-entry is refused above the
     point where a built-in's call is }
   ReentryFloor := NativeGuardLimit;
-  if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + REENTRY_HEADROOM;
-  if ReentryFloor > REENTRY_BACKSTOP_SLACK then ReentryBackstop := ReentryFloor - REENTRY_BACKSTOP_SLACK
+  if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + NativeStackShare(REENTRY_HEADROOM);
+  if ReentryFloor <> 0 then ReentryBackstop := ReentryFloor - NativeStackShare(REENTRY_BACKSTOP_SLACK)
   else ReentryBackstop := 0;
   ReentryFloorSet := True;
 end;
 
 const
-  { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN, 512 KB) }
+  { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN; both
+    shrink with a small stack, NativeStackShare) }
   REALM_STACK_LOAN = 128 * 1024;
 
 procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
 var Lowered: PtrUInt;
 begin
   if not ReentryFloorSet then SetReentryFloor;
-  L.Limit := NativeGuardLend(REALM_STACK_LOAN);
+  Lowered := NativeStackShare(REALM_STACK_LOAN);
+  L.Limit := NativeGuardLend(Lowered);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   L.DepthLent := NativeDepthLend;
   L.DepthGrant := ReentryDepthGrant;
@@ -7799,8 +7912,7 @@ begin
   L.FloorSet := ReentryFloorSet;
   { a realm's set-up keeps the headroom above the lowered guard; a lazy build starts wherever its first use was, so
     it may enter the interpreter down to the lowered guard itself (still inside NATIVE_STACK_MARGIN) }
-  Lowered := REALM_STACK_LOAN;
-  if Setup then Lowered := REENTRY_HEADROOM + REALM_STACK_LOAN;
+  if Setup then Lowered := Lowered + NativeStackShare(REENTRY_HEADROOM);
   if L.Floor > Lowered then ReentryFloor := L.Floor - Lowered;
   if L.Backstop > Lowered then ReentryBackstop := L.Backstop - Lowered;
 end;
@@ -8600,12 +8712,24 @@ begin
       PushRoot(PA); PushRoot(PB);
       if IsString(PA) then
       begin
-        if not StringToBigIntV(StrToUnicode(StrOf(PA)), V) then begin PopRoots(2); Res := 2; Exit(PollInterrupt); end;
+        if not StringToBigIntV(StrOf(PA), V) then
+        begin
+          PopRoots(2);
+          Res := 2;
+          if Interrupt <> 0 then Exit(PollDeadlineLimits);
+          Exit(True);
+        end;
         C := BigCompare(V, RootAt(TempTop - 1));
       end
       else
       begin
-        if not StringToBigIntV(StrToUnicode(StrOf(PB)), V) then begin PopRoots(2); Res := 2; Exit(PollInterrupt); end;
+        if not StringToBigIntV(StrOf(PB), V) then
+        begin
+          PopRoots(2);
+          Res := 2;
+          if Interrupt <> 0 then Exit(PollDeadlineLimits);
+          Exit(True);
+        end;
         C := BigCompare(RootAt(TempTop - 2), V);
       end;
       PopRoots(2);
@@ -8627,7 +8751,7 @@ begin
   end;
   if IsString(PA) and IsString(PB) then
   begin
-    C := StrCompare(StrOf(PA), StrOf(PB));
+    if not TryStrCompare(StrOf(PA), StrOf(PB), C) then Exit(PollDeadlineLimits);
     if C < 0 then Res := -1 else if C > 0 then Res := 1 else Res := 0;
     Exit(True);
   end;
@@ -10855,22 +10979,20 @@ begin
   Result := (O^.OKind in [okPlain, okFunction, okArray]) and ((O^.OFlags and 8) = 0);
 end;
 
-{ an object literal's __proto__: what [[SetPrototypeOf]] would do (an extensible ordinary object, no cycle) }
+{ an object literal's __proto__: what [[SetPrototypeOf]] would do (an extensible ordinary object, no cycle). The walk
+  ends without a count: every way to set a prototype refuses a cycle, except one behind a Proxy, where it stops }
 function OpdLiteralProto(Target, Proto: TValue): Boolean;
-var O: PObj; P: TValue; N: Integer;
+var O: PObj; P: TValue;
 begin
   Result := False;
   if not IsObject(Target) then Exit;
   O := ObjOf(Target);
   if (O^.OKind <> okPlain) or ((O^.OFlags and 8) <> 0) then Exit;
   P := Proto;
-  N := 0;
   while IsObject(P) do
   begin
     if ObjOf(P) = O then Exit;
     if ObjOf(P)^.OKind = okProxy then Break;
-    Inc(N);
-    if N > 100000 then Exit;
     P := ObjOf(P)^.Shape^.Proto;
   end;
   Result := True;
@@ -11953,8 +12075,18 @@ LReload:
           else R[A] := VA;
         end;
 
-      opSEq: R[A] := MkBool(SEqFast(R[(I shr 24) and $FFFF], R[I shr 40]));
-      opSNe: R[A] := MkBool(not SEqFast(R[(I shr 24) and $FFFF], R[I shr 40]));
+      opSEq:
+        begin
+          CI := SEqFastStatus(R[(I shr 24) and $FFFF], R[I shr 40]);
+          if CI < 0 then if not PollDeadlineLimits then goto LThrow;
+          R[A] := MkBool(CI <> 0);
+        end;
+      opSNe:
+        begin
+          CI := SEqFastStatus(R[(I shr 24) and $FFFF], R[I shr 40]);
+          if CI < 0 then if not PollDeadlineLimits then goto LThrow;
+          R[A] := MkBool(CI = 0);
+        end;
       opEq, opNe:
         begin
           Fr^.PC := PC;
@@ -12041,8 +12173,18 @@ LReload:
           end;
           if not Bool then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
         end;
-      opJNSEq: if not SEqFast(R[A], R[(I shr 24) and $FFFF]) then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
-      opJSEq: if SEqFast(R[A], R[(I shr 24) and $FFFF]) then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
+      opJNSEq:
+        begin
+          CI := SEqFastStatus(R[A], R[(I shr 24) and $FFFF]);
+          if CI < 0 then if not PollDeadlineLimits then goto LThrow;
+          if CI = 0 then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
+        end;
+      opJSEq:
+        begin
+          CI := SEqFastStatus(R[A], R[(I shr 24) and $FFFF]);
+          if CI < 0 then if not PollDeadlineLimits then goto LThrow;
+          if CI <> 0 then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
+        end;
 
       opCall, opCallV, opNew, opNewV:
         begin

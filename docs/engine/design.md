@@ -57,8 +57,11 @@ runs calls of plain bytecode functions and their returns, so a call does not end
 
 `Goccia.Compiler` walks Goccia's AST once per function. Declarations are hoisted per block; let, const and class
 get TDZ checks only where a read can precede the declaration. Modules compile to a generator over a table of
-binding cells. A direct eval in function code compiles its source as an arrow inside a stand-in for the
-caller: the call site records every binding it sees, and the eval code reaches them as upvalues.
+binding cells. A direct eval in function code, or in global code where it sees more than a Script's own
+declarations, compiles its source as an arrow inside a stand-in for the caller. The call site records every binding
+and `with` object it sees except a Script's own declarations, which are global. The `let`, `const` and `class` at the
+top of evaluated global code are recorded too. The eval code reaches them as upvalues, while a non-strict direct eval
+in global code still declares its `var` and `function` bindings on the global environment.
 
 ## Built-ins
 

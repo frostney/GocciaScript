@@ -40,6 +40,12 @@ type
     FKeyIdentities: TObjectDictionary<TGocciaDataNode, TOrderedStringMap<string>>;
     FEvents: TGocciaYAMLEventParser;
     FTree: TGocciaDataTree;
+    { how much more text the stream's collection keys may take, and of the key
+      that is being turned into text whether it is a collection and where it
+      starts }
+    FKeyTextLeft: Integer;
+    FKeyIsCollection: Boolean;
+    FKeyMark: TGocciaYAMLMarker;
 
     procedure RaiseError(const AMark: TGocciaYAMLMarker; const AMessage: string);
     procedure RaiseDuplicateKey(const AMark: TGocciaYAMLMarker; const AName: string);
@@ -55,6 +61,10 @@ type
     function ComposeNode(const AEvent: TGocciaYAMLEvent): TGocciaDataNode;
     procedure MergeMappingValue(const ATarget, AValue: TGocciaDataNode;
       const AMark: TGocciaYAMLMarker);
+    procedure TakeKeyText(const ALength: Integer);
+    procedure TakeSeparators(const ACount: Integer);
+    function CanonicalizeKeyValue(const AValue: TGocciaDataNode;
+      const AInComposite: Boolean = False): string;
     function KeyName(const AEvent: TGocciaYAMLEvent;
       const AKey: TGocciaDataNode): string;
     function KeyIdentity(const AKey: TGocciaDataNode): string;
@@ -98,6 +108,14 @@ const
   MERGE_KEY = '<<';
   BASE64_BLOCK_LENGTH = 4;
   DATA_DEPTH_OPERATION = 'YAML parsing';
+  { A collection key becomes text, and inside another key that text is escaped,
+    so it can double with each level, as it can with each alias. The keys of a
+    stream may take this much text and KEY_TEXT_PER_SOURCE_CHAR times the
+    stream's length, the text KeyIdentity builds included. KEY_TEXT_MAX stops
+    a long stream from buying seconds of that work. }
+  KEY_TEXT_BASE = 1024 * 1024;
+  KEY_TEXT_PER_SOURCE_CHAR = 16;
+  KEY_TEXT_MAX = 16 * 1024 * 1024;
   { the longest special float, '+.inf' or '-.inf', once its separators are
     removed }
   SPECIAL_FLOAT_MAX_LENGTH = 5;
@@ -416,63 +434,6 @@ begin
   Result := Result + '"';
 end;
 
-{ a key that is a collection as a stable JSON-like string }
-function CanonicalizeKeyValue(const AValue: TGocciaDataNode;
-  const AInComposite: Boolean = False): string;
-var
-  I, PollLeft: Integer;
-  KeyNames: TArray<string>;
-begin
-  if AValue.Kind = dnkTagged then
-    Exit(CanonicalizeKeyValue(AValue.TaggedValue, AInComposite));
-
-  if AValue.IsContainer then
-  begin
-    // a key that contains itself has no string: the depth guard stops it
-    EnterDataDepth(DATA_DEPTH_OPERATION);
-    try
-      // each container the walk enters looks at the limits, so a key that
-      // aliases repeat many times over stops in time
-      CheckDataLimits;
-      if AValue.Kind = dnkArray then
-      begin
-        Result := '[';
-        PollLeft := DATA_WORK_POLL_NODES;
-        for I := 0 to AValue.Count - 1 do
-        begin
-          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
-          if I > 0 then
-            Result := Result + ', ';
-          Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
-        end;
-        Result := Result + ']';
-      end
-      else
-      begin
-        Result := '{';
-        KeyNames := AValue.OwnKeys;
-        PollLeft := DATA_WORK_POLL_NODES;
-        for I := 0 to Length(KeyNames) - 1 do
-        begin
-          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
-          if I > 0 then
-            Result := Result + ', ';
-          Result := Result + EscapeCompositeKeyString(KeyNames[I]) + ': ' +
-            CanonicalizeKeyValue(AValue.GetProperty(KeyNames[I]), True);
-        end;
-        Result := Result + '}';
-      end;
-    finally
-      LeaveDataDepth;
-    end;
-    Exit;
-  end;
-
-  Result := AValue.ToText;
-  if AInComposite and (AValue.Kind = dnkString) then
-    Result := EscapeCompositeKeyString(Result);
-end;
-
 function IsCoreScalarTag(const ATag: string): Boolean;
 begin
   Result := SameWord(ATag, TAG_STANDARD_STR) or SameWord(ATag, TAG_STANDARD_NULL) or
@@ -726,10 +687,12 @@ begin
         MergeMappingValue(Mapping, ComposeNode(NextEvent), KeyEvent.StartMark);
         Continue;
       end;
+      FKeyIsCollection := Key.IsContainer or
+        ((Key.Kind = dnkTagged) and Key.TaggedValue.IsContainer);
+      FKeyMark := KeyEvent.StartMark;
       Name := KeyName(KeyEvent, Key);
       // a null or collection key can equal a key of another property name
-      KeyIsValue := (Key.Kind = dnkNull) or Key.IsContainer or
-        ((Key.Kind = dnkTagged) and Key.TaggedValue.IsContainer);
+      KeyIsValue := (Key.Kind = dnkNull) or FKeyIsCollection;
       if KeyIsValue then
         StartSeen;
       if Assigned(Seen) then
@@ -838,6 +801,89 @@ begin
   MergeMapping(Source);
 end;
 
+{ takes text off what the collection keys of the stream may still have: each
+  piece as it is made and once, whatever the depth it is made at. The text of
+  a scalar key cannot double, so it is free. }
+procedure TGocciaYAMLParser.TakeKeyText(const ALength: Integer);
+begin
+  if not FKeyIsCollection then
+    Exit;
+  if ALength > FKeyTextLeft then
+    RaiseError(FKeyMark, 'The text of the collection keys is too long.');
+  Dec(FKeyTextLeft, ALength);
+end;
+
+{ a collection's brackets, and the comma and the space between two entries }
+procedure TGocciaYAMLParser.TakeSeparators(const ACount: Integer);
+begin
+  TakeKeyText(2 * Max(1, ACount));
+end;
+
+{ a key that is a collection as a stable JSON-like string }
+function TGocciaYAMLParser.CanonicalizeKeyValue(const AValue: TGocciaDataNode;
+  const AInComposite: Boolean): string;
+var
+  I, PollLeft: Integer;
+  EntryKey: string;
+  KeyNames: TArray<string>;
+begin
+  if AValue.Kind = dnkTagged then
+    Exit(CanonicalizeKeyValue(AValue.TaggedValue, AInComposite));
+
+  if AValue.IsContainer then
+  begin
+    // a key that contains itself has no string: the depth guard stops it
+    EnterDataDepth(DATA_DEPTH_OPERATION);
+    try
+      // each container the walk enters looks at the limits, so a key that
+      // aliases repeat many times over stops in time
+      CheckDataLimits;
+      if AValue.Kind = dnkArray then
+      begin
+        TakeSeparators(AValue.Count);
+        Result := '[';
+        PollLeft := DATA_WORK_POLL_NODES;
+        for I := 0 to AValue.Count - 1 do
+        begin
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
+          if I > 0 then
+            Result := Result + ', ';
+          Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
+        end;
+        Result := Result + ']';
+      end
+      else
+      begin
+        Result := '{';
+        KeyNames := AValue.OwnKeys;
+        TakeSeparators(Length(KeyNames));
+        PollLeft := DATA_WORK_POLL_NODES;
+        for I := 0 to Length(KeyNames) - 1 do
+        begin
+          StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
+          if I > 0 then
+            Result := Result + ', ';
+          EntryKey := EscapeCompositeKeyString(KeyNames[I]) + ': ';
+          TakeKeyText(Length(EntryKey));
+          Result := Result + EntryKey +
+            CanonicalizeKeyValue(AValue.GetProperty(KeyNames[I]), True);
+        end;
+        Result := Result + '}';
+      end;
+    finally
+      LeaveDataDepth;
+    end;
+    Exit;
+  end;
+
+  Result := AValue.ToText;
+  if not AInComposite then
+    Exit;
+  if AValue.Kind = dnkString then
+    Result := EscapeCompositeKeyString(Result);
+  TakeKeyText(Length(Result));
+end;
+
 function TGocciaYAMLParser.KeyName(const AEvent: TGocciaYAMLEvent;
   const AKey: TGocciaDataNode): string;
 begin
@@ -860,8 +906,12 @@ var
 begin
   case AKey.Kind of
     dnkTagged:
-      Exit('!' + EscapeCompositeKeyString(AKey.TagName) + ' ' +
-        KeyIdentity(AKey.TaggedValue));
+      begin
+        Result := '!' + EscapeCompositeKeyString(AKey.TagName) + ' ';
+        TakeKeyText(Length(Result));
+        Result := Result + KeyIdentity(AKey.TaggedValue);
+        Exit;
+      end;
     dnkArray, dnkObject:
       ;
   else
@@ -877,6 +927,7 @@ begin
     PollLeft := DATA_WORK_POLL_NODES;
     if AKey.Kind = dnkArray then
     begin
+      TakeSeparators(AKey.Count);
       SetLength(Entries, AKey.Count);
       for I := 0 to AKey.Count - 1 do
       begin
@@ -889,12 +940,14 @@ begin
     if not FKeyIdentities.TryGetValue(AKey, Recorded) then
       Recorded := nil;
     KeyNames := AKey.OwnKeys;
+    TakeSeparators(Length(KeyNames));
     SetLength(Entries, Length(KeyNames));
     for I := 0 to Length(KeyNames) - 1 do
     begin
       StepDataLimits(PollLeft, DATA_WORK_POLL_NODES);
       if not (Assigned(Recorded) and Recorded.TryGetValue(KeyNames[I], EntryKey)) then
         EntryKey := EscapeCompositeKeyString(KeyNames[I]);
+      TakeKeyText(Length(EntryKey) + 2);
       Entries[I] := EntryKey + ': ' + KeyIdentity(AKey.GetProperty(KeyNames[I]));
     end;
     TArrayHelper<string>.Sort(Entries);
@@ -934,6 +987,8 @@ begin
   try
     Result.Root := Result.NewArray;
     FTree := Result;
+    FKeyTextLeft := Min(KEY_TEXT_MAX,
+      KEY_TEXT_BASE + KEY_TEXT_PER_SOURCE_CHAR * Int64(Length(AText)));
     FEvents := TGocciaYAMLEventParser.Create(AText);
     try
       NextEvent;

@@ -60,7 +60,7 @@ The JSON parser is a recursive descent implementation. Special handling:
 - `toJSON()` is called before serializing object values
 - Circular references throw `TypeError`
 - `JSON.parse` and a JSON module import check the run's limits while they read, as `YAML.parse`, `TOML.parse` and their file imports do: a parse under way when `--timeout` passes, `--max-instructions` is spent or the host aborts ends at its next poll, with no `catch` or `finally` running ([Engine § Execution limits](engine/README.md#execution-limits) has what each parser charges and when it polls)
-- On a native build whose thread has more than 1 MiB of stack, structures nested more than 10,000 levels deep throw `RangeError`, and a shallower one throws it too when the native stack runs low first (during parsing, the reviver walk and serialization). On WebAssembly the bound is 1,000 levels. On a thread with 1 MiB of stack or less the engine has no stack guard, and a deeply nested structure can end the process
+- On a native build, structures nested more than 10,000 levels deep throw `RangeError`, and a shallower one throws it too when the native stack runs low first (during parsing, the reviver walk and serialization). On WebAssembly the bound is 1,000 levels
 
 ## JSON5 (`goccia:json5`)
 
@@ -96,6 +96,8 @@ Plain scalars resolve by the YAML 1.2 core schema, with the extensions Bun's YAM
 Tagged values preserve runtime metadata through `.tagName` and `.value`. Custom tags wrap the parsed underlying value, `!!timestamp` validates ISO date/date-time scalars, and `!!binary` validates its base64 text and keeps that text as the wrapped value.
 
 Because GocciaScript mappings are backed by string-keyed objects, a mapping's keys become strings: a scalar key its JavaScript string (`1` becomes `"1"`, an empty key `""`), and a collection key, such as an explicit `? [a, b]`, a stable JSON-like string.
+
+The text of these keys is bounded, because aliases, or keys inside keys, can double it with each level. All collection keys of a stream together may take 1,048,576 characters plus 16 for each character of the stream, and 16,777,216 at most. A key inside another key counts for itself too, and the duplicate-key check counts the text a second time, with its tags. Past the bound the parse throws a `SyntaxError` that names the key's line and column: the key indicator `?` 18 times in a row (`? ? ? 1` and so on) still parses, and 19 times does not.
 
 Compatibility: the native `GocciaYAMLComplianceRunner` checks the parser against every case of the official `yaml-test-suite` at the pinned commit: the event stream of each valid case against its `test.event`, the parsed documents against its JSON values, and the rejection of each invalid case ([Testing](testing.md)). Pull-request, main-branch and release CI run it, and any failing case fails the run. Historical decision context lives in [Architecture Decision Records](adr/).
 

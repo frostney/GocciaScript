@@ -239,3 +239,23 @@ describe("toHaveBeenCalledWith and toHaveReturnedWith compare symbol keys as toE
     expect(fn).not.toHaveLastReturnedWith({});
   });
 });
+
+// Vitest's return-value matchers compare through equals with no testers, its call matchers with iterableEquality
+describe("the return-value matchers compare without iterableEquality", () => {
+  const text = (extra) => Object.assign(new String("a"), extra);
+
+  test("a returned String object compares by its value, not its own keys", () => {
+    const fn = mock(() => text({ x: 1 }));
+    fn();
+    expect(fn).toHaveReturnedWith(text({ x: 2 }));
+    expect(fn).toHaveLastReturnedWith(text({ x: 2 }));
+    expect(fn).toHaveNthReturnedWith(1, text({ x: 2 }));
+  });
+
+  test("toHaveBeenCalledWith still compares what an iterable yields", () => {
+    const iterable = (xs) => Object.create({ *[Symbol.iterator]() { yield* xs; } });
+    const fn = mock();
+    fn(iterable([1]));
+    expect(fn).not.toHaveBeenCalledWith(iterable([2]));
+  });
+});
