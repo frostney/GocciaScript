@@ -7,6 +7,7 @@
 # Generated files
 source/units/Goccia.Version.Generated.inc
 source/units/Goccia.Version.Generated.inc.*.tmp
+source/generated/*.tmp
 tmp/
 
 # Build files

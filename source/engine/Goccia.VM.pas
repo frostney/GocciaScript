@@ -464,6 +464,17 @@ procedure StopInstructionMeasurement;
 function LimitAbortKind: Integer;
 { the spent memory limit's message: the live bytes the collection left and the limit }
 function MemoryLimitMessage: UnicodeString;
+type
+  { the engine's own set-up (InitIntrinsics: the built-ins and their preludes) refused by the memory limit, which is
+    then smaller than the set-up needs; its message is SetupMemoryLimitMessage's }
+  EMemoryLimitSetup = class(Exception);
+{ the memory limit's refusals on this thread so far (a full collection that left the heap over it, a reservation it
+  refused, whether thrown to a script or raised by a native): two counts tell whether a refusal came between them }
+function MemoryRefusalCount: Int64;
+{ a refusal not yet thrown to a script (it waits for the next back edge or call), or a spent memory limit }
+function MemoryRefusalOutstanding: Boolean;
+{ a set-up the memory limit refused: 'The engine's set-up does not fit under the memory limit of N bytes' }
+function SetupMemoryLimitMessage: UnicodeString;
 { the error the spent limit or host abort throws (LimitAbortKind not 0): its name and its message }
 function AbortErrorName: UnicodeString;
 function AbortErrorMessage: UnicodeString;
@@ -551,6 +562,10 @@ function CallRebased(F, This: TValue; var R: TValue): Boolean;
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
 { the most frames a run may have (0: FRAME_MAX); past it a call throws a RangeError }
 procedure SetMaxFrames(N: Integer);
+{ how much of this thread's native stack, in bytes, stays free for a host's natives however deep the script that calls
+  them is (0: Goccia.Core's NATIVE_STACK_MARGIN alone); a call or a re-entry below it throws a RangeError. Lasts until
+  it is set again or the thread starts another engine, which begins without one }
+procedure SetNativeStackReserve(Bytes: PtrUInt);
 function FrameAt(I: Integer): PFrame; inline;
 {$IFDEF CPUWASM}
 procedure GrowFrameChunk;
@@ -772,6 +787,11 @@ procedure RecordTypedArrayIntrinsics(Root: TValue; const KindProtos: array of TV
   %TypedArray%.prototype had its length property or prototype changed: length is its element count }
 function TAProtoPristine(O: PObj): Boolean; inline;
 function NewNativeFunction(Fn: TNativeFn; const Name: UnicodeString; Length: Integer): TValue;
+const
+  { the largest Data of NewNativeFunctionData: 24 bits, below the function's realm (REALM_SHIFT) }
+  MAX_NATIVE_DATA = $FFFFFF;
+{ a native that finds Data in NativeData when it is called, read before it calls anything; a Data past MAX_NATIVE_DATA
+  is refused with EArgumentOutOfRangeException }
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
 procedure DefineNative(O: TValue; const Name: UnicodeString; Fn: TNativeFn; Length: Integer);
@@ -1115,6 +1135,8 @@ threadvar
   {$ENDIF}
   { the heap and external bytes a full collection left over HeapCeiling (the memory limit's message) }
   LimitHeapBytes: Int64;
+  { MemoryRefusalCount's }
+  MemRefusals: Int64;
   { the reservation whose refusal ended the run (NoteReserveRefusal), 0 when a collection that left the heap over
     HeapCeiling did: the memory limit's message names it instead }
   LimitRefusedBytes: Int64;
@@ -2194,6 +2216,21 @@ begin
   Result := not RunAbortRequested;
 end;
 
+function MemoryRefusalCount: Int64;
+begin
+  Result := MemRefusals + HeapRefusals;
+end;
+
+function MemoryRefusalOutstanding: Boolean;
+begin
+  Result := MemRefusePending or (AbortKind = 3);
+end;
+
+function SetupMemoryLimitMessage: UnicodeString;
+begin
+  Result := 'The engine''s set-up does not fit under the memory limit of ' + IntToStr(HeapCeiling) + ' bytes';
+end;
+
 function MemoryLimitMessage: UnicodeString;
 var Bytes: Int64;
 begin
@@ -2222,6 +2259,7 @@ procedure MemoryLimitHit;
 var Old, Ext: Int64;
 begin
   if MemDelivering then Exit;
+  Inc(MemRefusals);
   if AbortKind = 0 then
   begin
     Old := GCOldBytes;
@@ -2995,6 +3033,8 @@ begin
         NativeStackReturn(Loan);
         AbandonRealm(Old, NewR);
         Pending := VUndefined;
+        { the realm's set-up did not fit under the memory limit: the limit's refusal, not the stack's }
+        if E is EMemoryLimitSetup then Exit(ThrowMemoryLimit);
         Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
       end;
     end;
@@ -4535,6 +4575,7 @@ end;
 
 function ThrowMemoryLimit(const Msg: UnicodeString): Boolean;
 begin
+  Inc(MemRefusals);
   { the collection that refused this request found the heap over the limit too, and marked that refusal pending:
     this error is it, delivered here rather than again at the next safe point (its strike already counted) }
   if MemRefusePending and (AbortKind = 0) and DeliverMemoryRefusal(False) then
@@ -4995,8 +5036,15 @@ begin
   Result := True;
 end;
 
+procedure RefuseNativeData(Data: UInt32); noinline;
+begin
+  raise EArgumentOutOfRangeException.CreateFmt('A native function''s data is at most %d, not %d',
+    [MAX_NATIVE_DATA, Int64(Data)]);
+end;
+
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 begin
+  if Data > MAX_NATIVE_DATA then RefuseNativeData(Data);
   Result := NewNativeFunction(Fn, Name, Length);
   ObjOf(Result)^.Pad := ObjOf(Result)^.Pad or Data;
 end;
@@ -7611,7 +7659,7 @@ begin
         PushRoot(CurNewTarget);
         CurNewTarget := ConstructNT;
         ConstructNT := VUndefined;
-        NativeData := O^.Pad and $00FFFFFF;
+        NativeData := O^.Pad and MAX_NATIVE_DATA;
         NativeSelf := MkPtr(O);
         if MultiRealmAny and (FnRealm(O) <> CurRealm) then
         begin
@@ -10632,7 +10680,7 @@ begin
   PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
   CurNewTarget := VUndefined;
   NP := TempTop;
-  NativeData := O^.Pad and $00FFFFFF;
+  NativeData := O^.Pad and MAX_NATIVE_DATA;
   NativeSelf := MkPtr(O);
   Result := TNativeFn(O^.Native)(@R[A + 1], Argc, V);
   if RootCheck and (TempTop <> NP) then
@@ -10939,7 +10987,7 @@ begin
   PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
   CurNewTarget := VUndefined;
   NP := TempTop;
-  NativeData := O^.Pad and $00FFFFFF;
+  NativeData := O^.Pad and MAX_NATIVE_DATA;
   NativeSelf := MkPtr(O);
   Result := TNativeFn(O^.Native)(@VStack[SavedTop], 0, V);
   if RootCheck and (TempTop <> NP) then
@@ -10962,6 +11010,20 @@ end;
 function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 {$I Goccia.Jit.inc}
+
+{ the floors that stand on the stack guard, after it changed: the re-entry floor, and the compiled code's own, which its
+  next entry finds again }
+procedure FollowStackGuard;
+begin
+  if ReentryFloorSet then SetReentryFloor;
+  {$IFDEF GOCCIA_JIT}JitDepthMax := 0;{$ENDIF}
+end;
+
+procedure SetNativeStackReserve(Bytes: PtrUInt);
+begin
+  StackGuardReserve(Bytes);
+  FollowStackGuard;
+end;
 
 procedure JitTakeThread;
 begin
@@ -12496,7 +12558,7 @@ LReload:
             PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
             CurNewTarget := VUndefined;
             NP2 := TempTop;
-            NativeData := O^.Pad and $00FFFFFF;
+            NativeData := O^.Pad and MAX_NATIVE_DATA;
             NativeSelf := MkPtr(O);
             if MultiRealmAny and (FnRealm(O) <> CurRealm) then
             begin
@@ -13908,10 +13970,10 @@ begin
   Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
   if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   JitBlocked := JitBlockedNow;
-  { the re-entry floor from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had it }
+  { the floors from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had them }
   ReentryFloor := 0;
   ReentryBackstop := 0;
-  if ReentryFloorSet then SetReentryFloor;
+  FollowStackGuard;
   {$ENDIF}
 end;
 
@@ -13928,6 +13990,7 @@ procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
+  FollowStackGuard;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
   NativeDepth := 0;

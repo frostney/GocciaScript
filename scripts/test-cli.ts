@@ -39,7 +39,7 @@ import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from 
 import { expectGrowsLinearly } from "./test-cli/growth";
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
-import { verifyModuleIdentity } from "./test-cli/module-identity";
+import { verifyModuleIdentity, verifyReloadedModuleRecord } from "./test-cli/module-identity";
 import { $, recordSpawned, spawnSync } from "./test-cli/spawn";
 
 verifyOutputEncoding();
@@ -48,6 +48,7 @@ verifyReporterEncoding();
 verifySourceInputEncoding();
 verifyReportEncoding();
 verifyModuleIdentity();
+verifyReloadedModuleRecord();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
 
