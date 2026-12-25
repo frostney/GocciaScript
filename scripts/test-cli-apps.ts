@@ -25315,10 +25315,15 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: a globals or manife
     expectReport("Runner --globals, a module that is not there", [RUNNER, "main.js", "--globals=nowhere.js"], `Module not found: "${join(tmp, "nowhere.js")}"\n`);
 
     for (const [option, message] of [["--globals=bad.toml", globals("bad.toml")], ["--modules=bad.toml", manifest("bad.toml")]]) {
-      const got = JSON.parse(run([RUNNER, "main.js", option, "--output=json"]).stdout).files[0].error;
-      const expected = { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), line: null, column: null, fileName: "main.js" };
-      if (!isDeepStrictEqual(got, expected))
-        throw new Error(`${option} --output=json: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+      const place = { line: null, column: null };
+      for (const [app, entry, expected] of [
+        [RUNNER, "main.js", { type: "SyntaxError", message: message.slice("SyntaxError: ".length, -1), ...place, fileName: "main.js" }],
+        [TESTRUNNER, "main.test.js", { type: "", message: message.slice(0, -1), ...place, fileName: null }],
+      ] as const) {
+        const got = JSON.parse(run([app, entry, option, "--output=json"]).stdout).files[0].error;
+        if (!isDeepStrictEqual(got, expected))
+          throw new Error(`${app} ${option} --output=json: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+      }
     }
   } finally {
     clean(tmp);

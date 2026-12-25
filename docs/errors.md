@@ -285,8 +285,8 @@ A cached module that changed on disk is reloaded through the request that
 reached it, so a reload that fails names that request's specifier too.
 
 A data file the host loads for a script, given to `--globals` or `--modules` or
-named by a config, fails before the entry runs and ends the run, so no script
-sees its message. The message names the file by its path:
+named by a config, fails before the entry runs and ends that entry's run, so no
+script sees its message. The message names the file by its path:
 `Failed to parse the globals file "config.toml": <parse detail>`, and for a
 manifest `Failed to parse the module manifest "/work/modules.json": …`.
 
