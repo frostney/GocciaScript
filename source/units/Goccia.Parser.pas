@@ -11231,6 +11231,10 @@ begin
 end;
 
 // TC39 proposal-decorators
+//
+// In TypeScript source a decorator's call may take type arguments,
+// `@d<string>()`, as a call elsewhere does; they are erased with it. Only a
+// call takes them: `@d<string> class C {}` stays an error, as in TypeScript.
 function TGocciaParser.ParseDecoratorExpression: TGocciaExpression;
 var
   Arguments: TObjectList<TGocciaExpression>;
@@ -11239,6 +11243,8 @@ var
   Line, Column: Integer;
   CalleeEnd: TGocciaToken;
   SpreadSpan: TGocciaSourceSpan;
+  TypeArguments: TGocciaTypeRangeArray;
+  Instantiation: Boolean;
 begin
   if Match(gttLeftParen) then
   begin
@@ -11252,6 +11258,11 @@ begin
 
   while True do
   begin
+    TypeArguments := nil;
+    if CheckWithLexicalGoal(gttLess, glgInputElementDiv) and
+       not TryCollectCallExpressionTypeArguments(TypeArguments, Instantiation,
+         True) then
+      Break;
     if Check(gttLeftParen) then
     begin
       { Read before Advance consumes the `(`, as in Call. }
@@ -11278,6 +11289,7 @@ begin
           SSuggestCloseParenArguments);
         Result := TGocciaCallExpression.Create(Result, Arguments,
           SourceSpanFromToken(CalleeEnd));
+        Result.AddTypeRanges(TypeArguments);
         NoteDirectEvalCandidate(TGocciaCallExpression(Result));
       except
         Arguments.Free;

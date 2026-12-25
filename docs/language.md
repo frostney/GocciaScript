@@ -489,7 +489,7 @@ TC39 Stage 2.7 decorators ([proposal-decorators](https://github.com/tc39/proposa
 
 **Decorator context object properties:** `kind`, `name`, `access` (with `get`/`set`; a private method's has `get` and `has`, which check the class's brand and return the decorated method), `static`, `private`, `addInitializer`, `metadata`.
 
-**Decorator expressions:** Identifiers (`@log`), member access (`@decorators.log`), call expressions (`@factory(arg)`), and parenthesized expressions (`@(expr)`).
+**Decorator expressions:** Identifiers (`@log`), member access (`@decorators.log`), call expressions (`@factory(arg)`), and parenthesized expressions (`@(expr)`). In a TypeScript file a decorator's call may take type arguments, which are erased: `@factory<string>(arg)`, as in TypeScript. A decorator that is no call takes none, so `@log<string> class C {}` is a `SyntaxError`.
 
 **Auto-accessors:** The `accessor` keyword creates a property backed by a private storage slot with generated getter/setter methods:
 
