@@ -627,9 +627,10 @@ end;
   all of it there. The second is the time. The parse is timed without a request as the fastest of three runs, since
   a busy machine can lengthen a run but not shorten it, and its text doubles until that fastest run takes 300 ms, so
   one slow run does not settle the size; the stopped run must end in less than half that time after the request. The
-  request comes a quarter of that time after "ready": the parser first copies its text, in which nothing is charged,
-  and the copy grows with the text, so a fixed delay falls into it on a machine that needs a longer text (#3503). A
-  request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
+  request comes a sixth of that time after "ready". The parser first copies its text, which charges nothing and takes
+  a share of the parse's time (4 to 6% on Linux), so a delay that did not grow with that time could fall into the copy
+  (#3503). An attempt that a busy machine delayed or a quieter one sped up proves nothing, so it is made again, three
+  in all: with twice the delay when nothing was charged yet, with half of it when half of the parse was. }
 procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 1000000;
@@ -644,6 +645,7 @@ var
   Build, Source: UnicodeString;
   Count, Attempt, Sample: Integer;
   ParseMs, SampleMs, FinishedAt, RanOnMs, RequestedAfterMs, WithParse, WithoutParse, Charged: QWord;
+  DelayMs: Cardinal;
 begin
   Count := FIRST_COUNT;
   AEngine.MeasureInstructions := True;
@@ -681,9 +683,10 @@ begin
     AEngine.OnConsole := nil;
     Clock.Free;
   end;
+  DelayMs := ParseMs div 6;
   for Attempt := 1 to 3 do
   begin
-    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', ParseMs div 4);
+    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', DelayMs);
     try
       AEngine.OnConsole := Requester.Console;
       RunResult := AEngine.Run('parse.js', Source);
@@ -707,6 +710,8 @@ begin
       IntToStr(ParseMs) + ' ms and charges ' + IntToStr(WithParse - WithoutParse) + ' instructions did not end it there: ' +
       'the run ended ' + IntToStr(RanOnMs) + ' ms after the request with ' + IntToStr(Charged) +
       ' of them charged (' + RunResult.ErrorMessage + ')');
+    if Charged < LEAST_CHARGE then DelayMs := DelayMs * 2
+    else if Charged >= (WithParse - WithoutParse) div 2 then DelayMs := DelayMs div 2;
   end;
   AEngine.MeasureInstructions := False;
   RunResult := AEngine.Run('reuse.js', '21 * 2;');
