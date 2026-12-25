@@ -100,9 +100,13 @@ answer at the start is decided by the set of bindings reachable from there, whic
 module's answer for a name is the same wherever the resolution started. When the `export *` declarations reached form
 a cycle, no tables are made and each name is resolved on its own, as before.
 
-Linking resolves each import and each re-export by name the same way: the first that names a module with `export *`
-declarations makes that module's table, which the rest of the link reads and which is freed when the link ends. So n
-names imported from a module of n `export *` cost the names and the modules, not their product.
+Linking resolves each import and each re-export by name from such a table too, but makes it only once it pays: a
+module with `export *` declarations is resolved name by name until those resolutions have cost what its table costs to
+make (its reachable modules, their own exports and their `export *` declarations, walked only as far as the
+resolutions have cost, and again once they cost twice that). The table is then made, read for the rest of the link
+and freed when the link ends. So n names imported from a module of n `export *` cost the names and the modules, not
+their product, and one name imported from each of k modules that `export *` one library of n names costs a step or
+two each, as on `main`, not k tables of n names.
 
 ### The counters
 
@@ -123,6 +127,9 @@ function open at the time, the loader's in the totals only.
 - **A table of a module's resolutions kept with its record.** A record's dependencies change when one of them is
   superseded and loaded again, and a kept table would have to follow; one made for one namespace or one link holds no
   such state.
+- **A link's table made the first time a module is asked for a name.** k modules that each `export *` one library of
+  n names, each asked for one name, then make k tables of n names: 5,967 ms against 376 ms on `main` for 1,000 of them
+  over 16,000 names, in review.
 
 ## Consequences
 
@@ -134,7 +141,8 @@ function open at the time, the loader's in the totals only.
   | a tree, each module importing two others: 1,000 / 2,000 / 4,000 / 8,000 modules | 255 / 944 / 3,518 / 13,799 ms | 60 / 108 / 222 / 420 ms |
   | 2,000 imports of one name each, in one module | 909 ms | 150 ms |
   | one name through 2,000 `export *` | 990 ms | 117 ms |
-  | 2,000 names imported through 2,000 `export *` (another run, both builds) | 18,291 ms | 123 ms |
+  | 2,000 names imported through 2,000 `export *` (a second run, both builds) | 21,457 ms | 290 ms |
+  | one name from each of 1,000 modules that `export *` one module of 16,000 names (the second run) | 661 ms | 286 ms |
   | `import * as ns` through 2,000 `export *` | 12,359 ms | 127 ms |
   | `import * as ns` through a chain of 4,000 `export *` | 9,832 ms | 214 ms |
   | `GocciaBundler` on 32,000 `import` lines | 2,510 ms | 119 ms |
@@ -147,9 +155,10 @@ function open at the time, the loader's in the totals only.
   (most of it the tables' first allocation) and 3.5 MiB for 8,000. The tree of 8,000 modules peaks at 57.8 MiB against
   52.6 MiB on `main`; the part beyond the tables was not traced. A program of one module peaks at 21.1 MiB against
   20.8 MiB, and the production runner is 288 KiB larger, mostly the new generic types.
-- `scripts/test-cli-profiling.ts` holds the cost without a clock: eight programs (a tree, a module of n imports, one
-  name, n names imported and re-exported, and a namespace through n `export *`, a namespace through a chain of n
-  `export *`, n modules importing one with top-level await, n deferred imports) load at 1,000 and 2,000 modules, and
+- `scripts/test-cli-profiling.ts` holds the cost without a clock: nine programs (a tree; a module of n imports; one
+  name through n `export *`; n names imported and re-exported through n `export *`; one name from each of n modules
+  that `export *` one module of n names; a namespace through n `export *`; a namespace through a chain of n
+  `export *`; n modules importing one with top-level await; n deferred imports) load at 1,000 and 2,000 modules, and
   the records, requests and names each compares stay within 2.5 times from the first size to the second.
 - A namespace through `export *` declarations that form a cycle still resolves each name on its own.
 - On Windows the run-time library compares the specifier list's names with `CompareStringA` under the user's locale

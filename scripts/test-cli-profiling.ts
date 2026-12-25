@@ -642,6 +642,18 @@ export function verifyModuleRecordLookupBound(): void {
         expected: (n) => `${n - 1} ${n - 1}`,
       },
       {
+        // n barrels over one library: a link asks each barrel for one name, which costs a step or two, so it makes no
+        // barrel's table of the library's n names
+        what: "one name imported from each of n modules that export * one module of n names",
+        files: (n) => ({
+          "lib.mjs": range(n).map((i) => `export const a${i} = ${i};\n`).join(""),
+          ...Object.fromEntries(range(n).map((i) => [`m/b${i}.mjs`, `export * from "../lib.mjs";\n`])),
+          "main.mjs": range(n).map((i) => `import { a${i} as x${i} } from "./m/b${i}.mjs";\n`).join("") +
+            `console.log(x0 + x${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
         what: "a namespace read through n export *",
         files: (n) => ({
           ...leaves(n),

@@ -98,7 +98,8 @@ type
     // specifier a module was first imported by, and a record in a set of
     // records a graph walk keeps (the modules met so far, the resolutions
     // asked so far). The second counts the records each
-    // compared: 1 through a table, the records walked below that.
+    // compared: through a table, those kept under its key (usually one);
+    // the records walked below that.
     ccModuleRecordLookups,
     ccModuleRecordProbes,
     // Searches among one module's requests: the compiler's, before it adds a

@@ -1020,10 +1020,12 @@ type
 threadvar
   { the records that are not superseded, the first of those under each key, the others chained after it in the order
     the records were made (Mods): RecordTable's by RecordKey (NextByKey), PathTable's by the name each was loaded under,
-    Address.Path (NextByPath). RecordCodePage is the code page RecordKey folded the keys under }
+    Address.Path (NextByPath). RecordCodePage is the code page RecordKey folded the keys under. RecordTable is a
+    TDictionary because its keys are byte strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16
+    strings, and THashMap a string key's address }
   RecordTable: TDictionary<RawByteString, TModRec>;
   RecordCodePage: TSystemCodePage;
-  PathTable: TDictionary<UnicodeString, TModRec>;
+  PathTable: TOrderedStringMap<TModRec>;
   { the records made for the host (HostOwned), in the order they were made }
   HostRecords: TRecordList;
 
@@ -1108,7 +1110,7 @@ begin
   Mods.Add(M);
   if (RecordTable = nil) or (RecordCodePage <> DefaultSystemCodePage) then RebuildRecordTable
   else IndexRecordKey(M);
-  if PathTable = nil then PathTable := TDictionary<UnicodeString, TModRec>.Create;
+  if PathTable = nil then PathTable := TOrderedStringMap<TModRec>.Create;
   M.NextByPath := nil;
   if not PathTable.TryGetValue(M.Address.Path, Last) then PathTable.Add(M.Address.Path, M)
   else
@@ -1151,7 +1153,7 @@ begin
     if Prev = M then
     begin
       if M.NextByPath = nil then PathTable.Remove(M.Address.Path)
-      else PathTable[M.Address.Path] := M.NextByPath;
+      else PathTable.AddOrSetValue(M.Address.Path, M.NextByPath);
     end
     else
     begin
@@ -2186,15 +2188,23 @@ begin
   Result := Star;
 end;
 
-function Resolve(M: TModRec; const Name: UnicodeString): TResolution;
+{ ResolveExport(M, Name) with a fresh resolveSet, and how many (module, name) pairs it asked: its cost }
+function ResolveCounting(M: TModRec; const Name: UnicodeString; out Asked: Integer): TResolution;
 var RS_: TResolveSet;
 begin
   RS_ := Default(TResolveSet);
   try
     Result := ResolveExport(M, Name, RS_);
+    Asked := RS_.Count;
   finally
     RS_.Index.Free;
   end;
+end;
+
+function Resolve(M: TModRec; const Name: UnicodeString): TResolution;
+var Asked: Integer;
+begin
+  Result := ResolveCounting(M, Name, Asked);
 end;
 
 { the names as their UTF-16 code units, as the module records hold them: a data module's key may be a lone surrogate,
@@ -2628,21 +2638,90 @@ begin
   Result := True;
 end;
 
-{ ResolveExport(D, Name) with a fresh resolveSet, as Resolve answers it. For a module with export * declarations the
-  answer is read from its resolution table (ResolutionTableOf), made once for the link that asks and kept in Tables, so
-  n names imported through n export * cost the n names and the n modules, not their product (ADR 0338) }
-function ResolveForLink(D: TModRec; const Name: UnicodeString; Tables: THashMap<TModRec, TResolutionTable>): TResolution;
-var T: TResolutionTable;
+type
+  { what one link knows of a module it resolves names in: what resolving them on their own has cost so far (Spent),
+    what its resolution table costs to make as far as it was walked (Cost, all of it once Costed), and the table once
+    made (Made; Table stays nil when the export * declarations form a cycle) }
+  TLinkTarget = class
+    Spent, Cost: Int64;
+    Costed, Made: Boolean;
+    Table: TResolutionTable;
+    destructor Destroy; override;
+  end;
+
+destructor TLinkTarget.Destroy;
+begin
+  Table.Free;
+  inherited Destroy;
+end;
+
+{ about what ResolutionTableOf(M) costs: for each module M's export * declarations reach, M's own among them, one,
+  its own exports and its export * declarations. The walk stops once the sum passes Limit, with Complete False: a
+  module asked only for names it exports itself then reads no more of the graph than its resolutions did. Each
+  module is counted once, and walked without recursion, as a chain may be long }
+function ResolutionTableCost(M: TModRec; Limit: Int64; out Complete: Boolean): Int64;
+var Seen: TRecordSet; Stack: TRecordList; X, D: TModRec; I: Integer;
+begin
+  Result := 0;
+  Complete := False;
+  Seen := TRecordSet.Create;
+  Stack := TRecordList.Create;
+  try
+    Seen.Append(M);
+    Stack.Add(M);
+    while Stack.Count > 0 do
+    begin
+      if Result > Limit then Exit;
+      X := Stack[Stack.Count - 1];
+      Stack.Delete(Stack.Count - 1);
+      Inc(Result, 1 + Length(X.Info.LocalExports) + Length(X.Info.IndirectExports) + Length(X.Info.StarExports));
+      for I := 0 to High(X.Info.StarExports) do
+      begin
+        D := DepOf(X, X.Info.StarExports[I]);
+        if (D <> nil) and Seen.Add(D) then Stack.Add(D);
+      end;
+    end;
+    Complete := True;
+  finally
+    Stack.Free;
+    Seen.Free;
+  end;
+end;
+
+{ ResolveExport(D, Name) with a fresh resolveSet, as Resolve answers it. A module with export * declarations is
+  resolved name by name, as ResolveExport does, until those resolutions have cost what its resolution table
+  (ResolutionTableOf) costs to make; the table is made then, kept in Targets for the rest of the link, and answers
+  the names asked after. The table's cost is walked only as far as the resolutions have cost, and again once they
+  cost twice that. So n names imported through n export * cost the n names and the n modules, not their product,
+  and one name imported from each of k modules that export * one module of n names costs the k modules, not k tables
+  of n names (ADR 0338) }
+function ResolveForLink(D: TModRec; const Name: UnicodeString; Targets: THashMap<TModRec, TLinkTarget>): TResolution;
+var T: TLinkTarget; Asked: Integer;
 begin
   if Length(D.Info.StarExports) = 0 then Exit(Resolve(D, Name));
-  if not Tables.TryGetValue(D, T) then
+  if not Targets.TryGetValue(D, T) then
   begin
-    T := ResolutionTableOf(D);
-    Tables.Add(D, T);
+    T := TLinkTarget.Create;
+    Targets.Add(D, T);
   end;
-  if T = nil then Exit(Resolve(D, Name));   { the export * declarations form a cycle }
+  if not T.Made and (T.Spent > 0) then
+  begin
+    if not T.Costed and (T.Spent >= 2 * T.Cost) then T.Cost := ResolutionTableCost(D, T.Spent, T.Costed);
+    if T.Costed and (T.Spent >= T.Cost) then
+    begin
+      T.Table := ResolutionTableOf(D);
+      T.Made := True;
+    end;
+  end;
+  if T.Table = nil then
+  begin
+    { not made yet, or the export * declarations form a cycle }
+    Result := ResolveCounting(D, Name, Asked);
+    if not T.Made then Inc(T.Spent, Asked);
+    Exit;
+  end;
   CountModuleNameLookup(1);
-  if not T.TryGetValue(Name, Result) then
+  if not T.Table.TryGetValue(Name, Result) then
   begin
     Result.Kind := rkNull; Result.Module := nil; Result.Slot := -1;
   end;
@@ -2650,10 +2729,10 @@ end;
 
 function Link(Root: TModRec): Boolean;
 var L: TList<TModRec>; M: TModRec; I, J: Integer; Clo, Gen, Tbl: TValue; R: TResolution; D: TModRec; U: PUpval;
-  Tables: THashMap<TModRec, TResolutionTable>; Pair: TBaseMap<TModRec, TResolutionTable>.TKeyValuePair;
+  Targets: THashMap<TModRec, TLinkTarget>; Pair: TBaseMap<TModRec, TLinkTarget>.TKeyValuePair;
 begin
   L := TList<TModRec>.Create;
-  Tables := THashMap<TModRec, TResolutionTable>.Create;
+  Targets := THashMap<TModRec, TLinkTarget>.Create;
   try
     if not LoadWholeGraph(Root, L) then Exit(False);
     { every module's InitializeEnvironment start: its table, then its function run to its first suspension }
@@ -2701,7 +2780,7 @@ begin
             Exit(NoSourceFail(L, M, M.Info.IndirectExports[I]));
           Continue;
         end;
-        R := ResolveForLink(DepOf(M, M.Info.IndirectExports[I].Request), M.Info.IndirectExports[I].ImportName, Tables);
+        R := ResolveForLink(DepOf(M, M.Info.IndirectExports[I].Request), M.Info.IndirectExports[I].ImportName, Targets);
         if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then
         begin
           ThrowLinkSyntaxError(M, M.Info.IndirectExports[I], MissingExportMessage(M.Info.IndirectExports[I].Request,
@@ -2722,7 +2801,7 @@ begin
         end
         else
         begin
-          R := ResolveForLink(D, M.Info.Imports[I].ImportName, Tables);
+          R := ResolveForLink(D, M.Info.Imports[I].ImportName, Targets);
           if (R.Kind = rkSource) and not HasModuleSource(R.Module) then Exit(NoSourceFail(L, M, M.Info.Imports[I]));
           if not (R.Kind in [rkBinding, rkNamespace, rkDeferNS, rkSource]) then
           begin
@@ -2744,8 +2823,8 @@ begin
     for M in L do M.Status := msLinked;
     Result := True;
   finally
-    for Pair in Tables do Pair.Value.Free;
-    Tables.Free;
+    for Pair in Targets do Pair.Value.Free;
+    Targets.Free;
     L.Free;
   end;
 end;
@@ -3387,7 +3466,7 @@ end;
 { the path an import() made by code known only by its source name (eval code) resolves from: the real path of the
   module or file its code is in, Ref itself when it names none }
 function ReferrerFilePath(const Ref: UnicodeString): UnicodeString;
-var M: TModRec; Found: TModRec; Real: UnicodeString;
+var M: TModRec; Found: TModRec; Real: UnicodeString; Probes: Integer;
 begin
   Result := Ref;
   if (Ref = '') or (Ref[1] = '<') then Exit;
@@ -3396,8 +3475,10 @@ begin
   Found := nil;
   M := nil;
   if PathTable <> nil then PathTable.TryGetValue(Ref, M);
+  Probes := 0;
   while M <> nil do
   begin
+    Inc(Probes);
     if (M.Address.Path = Ref) and (M.Address.ModuleType = '') and not M.Superseded then
     begin
       Found := M;
@@ -3405,6 +3486,7 @@ begin
     end;
     M := M.NextByPath;
   end;
+  CountModuleRecordLookup(Probes);
   if Found <> nil then Exit(Found.Address.ReferrerPath);
   { a host module's key (goccia:, a URL) is never a file name, and a relative one is the script's as given }
   if not IsAbsoluteFilePath(Ref) and (Pos(':', Ref) > 0) then Exit;

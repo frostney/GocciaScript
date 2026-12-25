@@ -2075,7 +2075,9 @@ threadvar
   ImportSpecifiers: TStringList;   { module key = the first specifier that resolved to it }
   { ImportSpecifiers's entries by the AnsiLowerCase of their names (#3016): the first entry under each, and for each
     entry the next one under its name (ImportSpecifierNext, -1 for none). IndexOfName compared the name with every
-    entry, so a program's resolutions cost time in the square of its modules }
+    entry, so a program's resolutions cost time in the square of its modules. A TDictionary because its keys are byte
+    strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16 strings, and THashMap a string key's
+    address }
   ImportSpecifierIndex: TDictionary<AnsiString, Integer>;
   ImportSpecifierNext: TList<Integer>;
   { the last entry under each lowered name, where the next one is chained: a name holding '=' is never found (the
