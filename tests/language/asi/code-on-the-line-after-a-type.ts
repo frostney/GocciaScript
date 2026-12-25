@@ -80,6 +80,24 @@ describe("ASI ends a complete type at the line break", () => {
     expect(x).toBe(5)
   })
 
+  test("a type that still needs its next line takes it", () => {
+    let v: <T>
+      (x: T) => T = (x) => x
+    let w: -
+      1n = -1n
+    let u = 1 as -
+      1
+    class C {
+      f: <T>
+        (a: T) => T = (a) => a
+    }
+
+    expect(v(3)).toBe(3)
+    expect(w).toBe(-1n)
+    expect(u).toBe(1)
+    expect(new C().f(4)).toBe(4)
+  })
+
   test("an infer name's constraint may start the next line", () => {
     type First<T> = T extends infer U
       extends string ? U : never

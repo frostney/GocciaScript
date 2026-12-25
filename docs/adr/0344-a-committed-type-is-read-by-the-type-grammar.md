@@ -49,17 +49,20 @@ erasure.
 - **Stricter than TypeScript's parser where the text holds code or is JSDoc,** each one its checker reports unless a
   `// @ts-nocheck` or `// @ts-ignore` comment silences it: a property signature's initializer (`{ a: T = 1 }`, TS1247),
   an accessor's body in an object type (TS1183), a decorator on a function type's parameter after the first (TS1206;
-  TypeScript's parser refuses one on the first), the JSDoc type forms (`*`, `?T`, `T?` outside a tuple, `function(…)`,
-  `Foo.<T>`, TS8020/17019/17020) and an empty type argument or type parameter list (`Foo<>`, TS1099/1098). An import
+  TypeScript's parser refuses one on the first), the JSDoc type forms (`*`, `?T`, `!T`, `T?` outside a tuple,
+  `function(…)`, `Foo.<T>`, TS8020/17019/17020) and an empty type argument or type parameter list (`Foo<>`, TS1099/1098). An import
   type's attribute value that is not a string, which TypeScript's parser reads as an expression and nothing in
   TypeScript reports, is refused too, as is a `;` between its attributes.
 - **More lenient in three places that erase no code,** kept as the parser took them before: a function type as a member
   of a union or an intersection without parentheses (TS1385/1386), a type predicate at the top of any annotation, and a
   private name after `.` in a type query.
-- **Under ASI an `extends` on the line after a type starts no conditional type,** as in TypeScript: the type ends at
+- **An `extends` on the line after a type starts no conditional type,** as in TypeScript. Under ASI the type ends at
   the break, in an annotation and in a skipped `type` alias alike, so a class member named `extends` on the next line
-  is a member of its own. It continues only the name of an `infer` or of a type parameter, whose constraint TypeScript
-  reads across a line break: `type A<T` / `extends string> = T`.
+  is a member of its own; without ASI the grammar refuses that `extends` in an annotation or an asserted type, and a
+  skipped alias still takes it. It continues only the name of an `infer` or of a type parameter, whose constraint
+  TypeScript reads across a line break: `type A<T` / `extends string> = T`. Likewise a type that still needs its next
+  line takes it under ASI: the number after a negative literal type's `-`, and the parameter list after a generic
+  function type's `<T>`.
 - **Line breaks between tokens are found in the source text.** The reader and the parser's own line terminator test
   (`HasLineTerminatorBetween`, the type range reader's `BreakBefore`) look for a line terminator in the characters from
   the earlier token's last character up to the later token (`LineTerminatorBetween` in `Goccia.Token`), which says
@@ -73,6 +76,8 @@ erasure.
   still erased.
 - A file that silences TypeScript's checker with `// @ts-nocheck` and holds one of the stricter forms above no longer
   runs.
+- A parameter's default and a computed key's expression are still erased with the type: `(x = n++) => void` and
+  `{ [n++]: number }` run nothing. TypeScript's parser takes both, and its checker reports them (TS2371, TS1170).
 - Compared with TypeScript 5.9.3's parser over 110,000 generated files, every file this refuses and TypeScript accepts
   is in one of the stricter classes above, and every file it accepts and TypeScript refuses is one of the lenient
   classes or an expression inside a type that the token-level check reads (a computed key, an assignment after an

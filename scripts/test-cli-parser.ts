@@ -2369,6 +2369,9 @@ console.log("Code inside or beside a type...");
     // type, the type arguments of an `implements` clause, an import type's
     // attributes, and the forms its checker reports.
     const refused: { desc: string; source: string; message: string; column: number }[] = [
+      // #2694's first source: the run ends at the ';', where the type grammar
+      // still wants the '=>' of the function type it reads.
+      { desc: "an assignment in parentheses as a whole annotation", source: "let r: (n = 5);", message: 'Expected "=>" after a function type\'s parameters, found ";"', column: 15 },
       { desc: "a property's initializer in an object type", source: "let v: { p: number = n++ } = null as any;", message: '"=" is not valid type syntax', column: 20 },
       { desc: "an accessor's body in an object type", source: "let v: { get p(): number { n++ } } = null as any;", message: '"{" is not valid type syntax', column: 26 },
       { desc: "an expression in an implements clause's type arguments", source: "class A implements Foo<n = 5> {}", message: 'Unexpected "=" after the type "n"', column: 26 },

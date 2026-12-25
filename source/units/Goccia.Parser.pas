@@ -869,6 +869,8 @@ type
       const AOpenParenIndex: Integer = -1): Boolean;
     function DotContinuesAcrossLineBreak(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+    function ClosesLeadingTypeParameters(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
     function TakesConstraintAcrossLineBreak(const ATokenIndex,
       ATypeStartIndex: Integer): Boolean;
     function TypeContinuesAcrossLineBreak(const ATokenIndex,
@@ -14495,6 +14497,46 @@ begin
      ((Before.Lexeme = KEYWORD_INFER) or (Before.Lexeme = KEYWORD_OUT)));
 end;
 
+// Whether FTokens[ATokenIndex] is the '>' that closes a generic function or
+// constructor type's type parameters, `<T>` where a type starts: its
+// parameter list follows on the next line too, as TypeScript's
+// parseFunctionOrConstructorType requires the '(' whatever comes between.
+// Scans back only when a line break follows such a '>' before a '('.
+function TGocciaParser.ClosesLeadingTypeParameters(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+var
+  Angles, Groups, I: Integer;
+begin
+  Result := False;
+  if FTokens[ATokenIndex].TokenType <> gttGreater then
+    Exit;
+  Angles := 0;
+  Groups := 0;
+  for I := ATokenIndex downto ATypeStartIndex do
+    case FTokens[I].TokenType of
+      gttRightParen, gttRightBracket, gttRightBrace:
+        Inc(Groups);
+      gttLeftParen, gttLeftBracket, gttLeftBrace:
+        if Groups = 0 then
+          Exit
+        else
+          Dec(Groups);
+      gttGreater:
+        if Groups = 0 then
+          Inc(Angles);
+      gttLess:
+        if Groups = 0 then
+        begin
+          Dec(Angles);
+          if Angles = 0 then
+            Exit((I = ATypeStartIndex) or
+              (FTokens[I - 1].TokenType in [gttBitwiseOr, gttBitwiseAnd,
+                gttArrow, gttColon, gttQuestion, gttNew, gttExtends,
+                gttLess, gttComma, gttAs]));
+        end;
+    end;
+end;
+
 // Whether a type continues across a line break between FTokens[ATokenIndex] and
 // Peek under ASI. Both CollectTypeAnnotationTokens and SkipUntilSemicolon ask
 // this single rule:
@@ -14526,6 +14568,12 @@ begin
   if PreviousToken.TokenType = gttDot then
     Exit(DotContinuesAcrossLineBreak(ALexicalGoal));
   Result := TypeTokenExpectsOperand(ATokenIndex, ATypeStartIndex, Peek) or
+    // The sign of a negative literal type takes its number on the next line,
+    // as nextTokenIsNumericOrBigIntLiteral reads it with no line break test.
+    ((PreviousToken.TokenType = gttMinus) and
+     (Peek.TokenType in [gttNumber, gttBigInt])) or
+    ((Peek.TokenType = gttLeftParen) and
+     ClosesLeadingTypeParameters(ATokenIndex, ATypeStartIndex)) or
     (TypeOperatorContinuesType(Peek) and
      ((Peek.TokenType <> gttExtends) or
       TakesConstraintAcrossLineBreak(ATokenIndex, ATypeStartIndex))) or
