@@ -66,12 +66,12 @@ var
   { an inline cache of this instruction's own. What one instruction fills, another trusts: a global read caches a
     read-only global's slot, which a global or property store with that cache would write, and a class field's
     define caches an add transition that skips the setters a property store must call. So no two instructions share
-    one, except the two pairs the compiler makes for one reference, in either order, each a cache only one of the
-    pair fills: opHasGlobalRef and opSetGlobalRef (ResolveName and StoreRefStatic: a store to a global name resolved
-    before its value runs; the store fills the cache with a writable data property, which is all the test trusts it
-    for), and opGetSuperB and opSetSuperB (a super property's compound assignment or update: neither fills the cache,
-    which only names the key). Users[K]: -1 none yet, the instruction of its only user, or -2 - the first
-    instruction of a pair }
+    one, except the two pairs the compiler makes for one reference, each a cache at most one of the pair fills, so
+    that the verifier allows either order: opHasGlobalRef and opSetGlobalRef (ResolveName and StoreRefStatic: a
+    store to a global name resolved before its value runs; the store fills the cache with a writable data property,
+    which is all the test trusts it for), and opGetSuperB and opSetSuperB (a super property's compound assignment or
+    update: neither fills the cache, which only names the key). Users[K]: -1 none yet, the instruction of its only
+    user, or -2 - the first instruction of a pair }
   procedure IC(K: Integer);
   var U: Integer; Other: TOp;
   begin
