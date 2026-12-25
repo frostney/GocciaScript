@@ -2476,14 +2476,20 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "type T<U = n<|++|>> = U", message: 'Unexpected "++" after the type "n"' },
     { decl: "type T<U <|(|>)> = U", message: 'Unexpected "(" after the type "U"' },
     { decl: "type T<U = {a: 1} <|;|> f()> = U", message: 'Unexpected ";" in type syntax' },
-    { decl: "type T = { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
+    { decl: "type T = { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
+    { decl: "type T = Array<number<|>=|>", message: 'Unexpected ">=" after a type' },
+    { decl: "type T = { x: number }<|>=|>", message: 'Unexpected ">=" after a type' },
+    { decl: "type T = type <|Y|>", message: 'Unexpected "Y" after the type "type"' },
+    { decl: "type T = Array<<T<|>>|>", message: 'Unexpected ">>" after the type "T"' },
     // An interface: its type parameters, its extends list and its body.
     { decl: "interface I { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
     { decl: "interface I { m(): void <|{|> n++ } }", message: 'Unexpected "{" after the type "void"' },
     { decl: "interface I<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
     { decl: "interface I extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
-    { decl: "interface I { [ n<|++|> ]: number }", message: 'Unexpected "++" in a computed property name' },
-    { decl: "interface I { m(a <|=|> n++): void }", message: '"=" is not valid type syntax' },
+    { decl: "interface I { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
+    { decl: "interface I { m(a = 1 <|2|>): void }", message: 'Unexpected "2" in expression' },
+    { decl: "interface I extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
+    { decl: "export default interface E<<|>|> { }", message: "A type parameter list cannot be empty" },
     // A declare declaration: variables, a function, a class, an enum.
     { decl: "declare const c: number <|f|>()", message: 'Unexpected "f" after the type "number"' },
     { decl: "declare const c = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
@@ -2494,6 +2500,7 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "declare function h(): void <|{|> n++ }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare function h<U = n<|++|>>(): void", message: 'Unexpected "++" after the type "n"' },
     { decl: "declare function h(): Foo<n <|=|> 5>", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare function h(a <|=|> n++): void", message: '"=" is not valid type syntax' },
     { decl: "declare class D { m(): void <|{|> n++ } }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare class D { get p(): number <|{|> return n } }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare class D { a = <|n|>++ }", message: 'Unexpected "n" in an ambient initializer' },
@@ -2504,6 +2511,7 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "declare class D { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
     { decl: "declare class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
     { decl: "declare class D extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare class D extends class { m() <|{|> return n } } { }", message: 'An ambient declaration has no body, found "{"' },
     { decl: "declare enum E { A = <|f|>() }", message: "An ambient enum member's value must be a constant" },
     { decl: "declare enum E { A = 1 + n<|++|> }", message: "An ambient enum member's value must be a constant" },
     // The type parameters of a function, an arrow, a class and a method,
@@ -2522,11 +2530,13 @@ console.log("Code inside or after a skipped declaration...");
     { decl: 'import type * as N from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
     { decl: 'import type A = require("m") <|f|>()', message: 'Expected ";" after import declaration' },
     { decl: "import type A = N.B <|f|>()", message: 'Expected ";" after import declaration' },
+    { decl: "import type A<|<|>T> = N.B", message: 'Expected "from" after import binding' },
     { decl: 'import type { A } from "./m.js" with { type: "json" } <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type <|"./m.js"|>', message: 'Expected a binding, "{" or "*" after "import type"' },
   ];
   const acrossLines = (decl: string) => {
     const at = decl.indexOf("<|");
-    const end = decl.indexOf("|>", at) + 2;
+    const end = decl.indexOf("|>", at + 2) + 2;
     const head = decl.slice(0, at);
     const open = (head.match(/[([{<]/g) ?? []).length > (head.match(/[)\]}>]/g) ?? []).length;
     return head.replace(/([([{<]) /g, "$1\n  ") + decl.slice(at, end) + (open ? "\n" : "") + decl.slice(end);
@@ -2574,12 +2584,27 @@ console.log("Code inside or after a skipped declaration...");
         throw new Error(`the line after ${JSON.stringify(decl)} should run under ASI, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
     }
 
-    // What a skipped declaration still holds and erases (ADR 0356): a
-    // computed name that is a literal or a name and its members, an ambient
-    // initializer and an enum member's value that are constants, an import's
-    // `assert` attributes, and the forms TypeScript continues across a line
-    // break under ASI.
+    // A '{' on the line after an ambient function's signature is its body,
+    // as TypeScript reads it, so it is refused with and without ASI, and a
+    // block after the signature's ';' is a block that runs.
+    for (const decl of ["declare function h(): void", "declare function h<U>(a: U): U", "export declare function h()"]) {
+      const path = join(tmp, "body-next-line.ts");
+      writeFileSync(path, `let n = 0;\n${decl}\n{ n++ }\nconsole.log(n)\n`);
+      for (const flags of [[], ["--compat-asi"]])
+        assertSyntaxError("", `a body on the line after ${JSON.stringify(decl)} (${mode(flags)})`, [...flags, path],
+          { message: 'An ambient declaration has no body, found "{"', line: 3, column: 1 });
+    }
+
+    // What a skipped declaration still holds and erases (ADR 0356): in a
+    // type, a computed name's and a default's expression, read as in an
+    // annotation (ADR 0344); in an ambient declaration a computed name that
+    // is a literal or a name and its members, an initializer and an enum
+    // member's value that are constants; an import's `assert` attributes; a
+    // '>=' whose '=' starts a type parameter's default; and the forms
+    // TypeScript continues across a line break under ASI.
     const kept: { desc: string; source: string; flags?: string[] }[] = [
+      { desc: "expressions in a type's computed names and defaults", source: "type T = { [K.a + 1]: 1 }; interface I { [K.a < 2]: number; m(p = K.a > 2): void } class D<U = { [K.a << 2]: 1 }> { }" },
+      { desc: "a '>=' whose '=' starts a type parameter's default", source: "type M = <T extends Array<number>= number[]>() => T; interface J { f<T extends Array<Array<number>>= number[][]>(): T }" },
       { desc: "computed names that are a literal or a name and its members", source: 'interface I { [Symbol.iterator](): 1; [K.a["b"]]: 2; ["s"]: 3; [1]: 4; [k: string]: any }' },
       { desc: "a computed name in an ambient class", source: "declare class D { [Symbol.iterator](): Iterator<number> }" },
       { desc: "ambient initializers that are constants", source: 'declare const a = 1, b = -2n, c = "s", d = `t`, e = true, f = K.a, g = K["a"];' },
@@ -2588,6 +2613,8 @@ console.log("Code inside or after a skipped declaration...");
       { desc: "a ',' that starts the line after an ambient binding", source: "declare let a: number\n  , b: string", flags: ["--compat-asi"] },
       { desc: "an ambient initializer whose number is on the next line", source: "declare const a = -\n  1", flags: ["--compat-asi"] },
       { desc: "an ambient function's parameters on the line after its name", source: "declare function h\n  (a: number): void", flags: ["--compat-asi"] },
+      { desc: "a block after an ambient function's ';'", source: "declare function h(): void;\n{ K.a++ }" },
+      { desc: "a block after an ambient function's ';', under ASI", source: "declare function h(): void;\n{ K.a++ }", flags: ["--compat-asi"] },
       { desc: "a method's type parameters on the line after its name", source: "class M { m\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
     ];
     for (const { desc, source, flags = [] } of kept) {
@@ -3629,11 +3656,6 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       source: "type A = number;\nexport type { A }\n= 5\n",
       line: 3,
     },
-    {
-      desc: "an = on the line after a name that follows type inside the alias",
-      source: "type X = type Y\n= 5\n",
-      line: 2,
-    },
   ];
   // A head the '=' does not continue: what the head lacks is reported on its
   // own line, as it is with the '=' on the head's line (the next section).
@@ -4008,16 +4030,20 @@ console.log("A type alias's type parameter list across line breaks...");
         assertSyntaxError("", `${desc} (${mode.name})`, [...mode.args, path], { message, line, column });
       }
 
-    // Under ASI only an '=' right after the name of an `import type` continues
-    // it on the next line; after type parameters, which an `import type` does
-    // not take, the statement ends before the '='.
-    writeFileSync(path, 'import type X<T>\n= require("x")\nconsole.log("after")\n');
-    assertSyntaxError("", "an import type with type parameters before an = on the next line (ASI)", [...asiModule, path],
-      { message: "Expected expression", line: 2, column: 1 });
+    // Under ASI an '=' right after the name of an `import type` continues it
+    // on the next line. An `import type` takes no type parameters: it is read
+    // as a value import is (#3070), so a '<' after its name is where it goes
+    // wrong, as in TypeScript, on one line or two.
     expectAfter("an import type before an = on the next line (ASI)",
       'import type X\n= require("x")\nconsole.log("after")\n', asiModule, "after\n");
-    expectAfter("an import type with type parameters and its = on one line (ASI)",
-      'import type X<T> = require("x");\nconsole.log("after");\n', asiModule, "after\n");
+    for (const [desc, source] of [
+      ["an import type with type parameters before an = on the next line", 'import type X<T>\n= require("x")\nconsole.log("after")\n'],
+      ["an import type with type parameters and its = on one line", 'import type X<T> = require("x");\nconsole.log("after");\n'],
+    ]) {
+      writeFileSync(path, source);
+      assertSyntaxError("", `${desc} (ASI)`, [...asiModule, path],
+        { message: 'Expected "from" after import binding', line: 1, column: 14 });
+    }
   } finally {
     clean(tmp);
   }

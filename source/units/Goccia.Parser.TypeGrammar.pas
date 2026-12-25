@@ -155,12 +155,19 @@ implementation
 uses
   SysUtils,
 
+  Goccia.Error.Messages,
   Goccia.Error.Suggestions,
   Goccia.Keywords.Contextual,
   Goccia.NestingLimit,
   Goccia.SourceSpan;
 
 const
+  // Tokens whose first character closes a type argument list. A '>=',
+  // '>>=' or '>>>=' leaves its '=' behind (FOwedAssign): only a declaration
+  // erased whole is read with them unsplit.
+  CLOSING_ANGLE_TOKENS = [gttGreater, gttRightShift, gttUnsignedRightShift,
+    gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign];
+
   // Tokens that read as a name in a type: an identifier, and every reserved
   // word, since TypeScript reads a type reference's name with
   // parseIdentifierName.
@@ -203,6 +210,7 @@ type
     Position: Integer;
     OwedGreater: Integer;
     OwedLess: Integer;
+    OwedAssign: Boolean;
   end;
 
   TGocciaTypeExpressionSpanArray = array[0..MaxInt div
@@ -226,6 +234,12 @@ type
     // one.
     FOwedGreater: Integer;
     FOwedLess: Integer;
+    // The '=' a '>=', '>>=' or '>>>=' still stands for once its '>'s closed
+    // their lists: a type parameter's default, `<T extends Array<number>=
+    // number[]>`, as TypeScript's scanner, which scans a '>' alone in a
+    // type, reads it. The collectors split these tokens before an
+    // annotation is read; a declaration erased whole is read unsplit.
+    FOwedAssign: Boolean;
     // TypeScript's DisallowConditionalTypes context: set while the type after
     // a conditional type's `extends` is read, where a further `extends` does
     // not start one.
@@ -364,6 +378,8 @@ begin
     FCurrentType := gttGreater
   else if FOwedLess > 0 then
     FCurrentType := gttLess
+  else if FOwedAssign then
+    FCurrentType := gttAssign
   else if FPosition >= FEnd then
     FCurrentType := gttEOF
   else
@@ -375,6 +391,7 @@ begin
   Result.Position := FPosition;
   Result.OwedGreater := FOwedGreater;
   Result.OwedLess := FOwedLess;
+  Result.OwedAssign := FOwedAssign;
 end;
 
 procedure TTypeGrammarReader.Reset(const AMark: TTypeGrammarMark);
@@ -382,6 +399,7 @@ begin
   FPosition := AMark.Position;
   FOwedGreater := AMark.OwedGreater;
   FOwedLess := AMark.OwedLess;
+  FOwedAssign := AMark.OwedAssign;
   Sync;
 end;
 
@@ -391,6 +409,7 @@ begin
   FTokens := ATokens;
   FOwedGreater := 0;
   FOwedLess := 0;
+  FOwedAssign := False;
   FDisallowConditional := False;
   FArgumentsAfterBreak := False;
   FDepth := 0;
@@ -416,7 +435,8 @@ end;
 // a '>' or '<' is owed.
 function TTypeGrammarReader.TypeAfter: TGocciaTokenType;
 begin
-  if (FOwedGreater > 0) or (FOwedLess > 0) or (FPosition + 1 >= FEnd) then
+  if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
+     (FPosition + 1 >= FEnd) then
     Exit(gttEOF);
   Result := FTokens.At(FPosition + 1).TokenType;
 end;
@@ -425,7 +445,7 @@ end;
 // the current one, or AEndIndex at the run's end.
 function TTypeGrammarReader.CurrentIndex: Integer;
 begin
-  if (FOwedGreater > 0) or (FOwedLess > 0) then
+  if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign then
     Result := FPosition - 1
   else
     Result := FPosition;
@@ -539,7 +559,8 @@ end;
 // owed '>' or '<', which is part of the token before it.
 function TTypeGrammarReader.BreakBefore: Boolean;
 begin
-  if (FOwedGreater > 0) or (FOwedLess > 0) or (FPosition <= 0) then
+  if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
+     (FPosition <= 0) then
     Exit(False);
   if FPosition >= FTokens.Count then
     Exit(True);
@@ -553,6 +574,8 @@ begin
     Dec(FOwedGreater)
   else if FOwedLess > 0 then
     Dec(FOwedLess)
+  else if FOwedAssign then
+    FOwedAssign := False
   else if FPosition < FEnd then
     Inc(FPosition);
   Sync;
@@ -694,7 +717,8 @@ procedure TTypeGrammarReader.FailAfterType;
 var
   Previous: TGocciaToken;
 begin
-  if (FOwedGreater = 0) and (FOwedLess = 0) and (FPosition > FStart) then
+  if (FOwedGreater = 0) and (FOwedLess = 0) and not FOwedAssign and
+     (FPosition > FStart) then
   begin
     Previous := FTokens[FPosition - 1];
     if Previous.TokenType in (WORD_TOKENS + [gttString, gttNumber,
@@ -750,6 +774,18 @@ begin
       begin
         Inc(FPosition);
         FOwedGreater := 2;
+        Sync;
+      end;
+    gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
+      begin
+        case TypeAt of
+          gttRightShiftAssign:
+            FOwedGreater := 1;
+          gttUnsignedRightShiftAssign:
+            FOwedGreater := 2;
+        end;
+        Inc(FPosition);
+        FOwedAssign := True;
         Sync;
       end;
   else
@@ -1352,8 +1388,8 @@ begin
       Break;
     Next;
     // A trailing comma, `Wrap<T,>`.
-  until TypeAt in [gttGreater, gttRightShift, gttUnsignedRightShift];
-  if not (TypeAt in [gttGreater, gttRightShift, gttUnsignedRightShift]) then
+  until TypeAt in CLOSING_ANGLE_TOKENS;
+  if not (TypeAt in CLOSING_ANGLE_TOKENS) then
     FailAfterType;
   ExpectGreater('to close a type argument list');
 end;
@@ -2003,7 +2039,7 @@ begin
     Middle := (Low + High) div 2;
     if FDefaults^[Middle].StartIndex = Index then
     begin
-      if (FOwedGreater > 0) or (FOwedLess > 0) or
+      if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
          (FDefaults^[Middle].EndIndex <= Index) or
          (FDefaults^[Middle].EndIndex > FEnd) then
         Break;
@@ -2123,8 +2159,8 @@ end;
 procedure TTypeGrammarReader.RefuseImplementation;
 begin
   if TypeAt = gttLeftBrace then
-    Fail(Format('An ambient declaration has no body, found %s',
-      [Describe(CurrentIndex)]), SSuggestAmbientImplementation);
+    Fail(Format(SErrorAmbientImplementation, [Describe(CurrentIndex)]),
+      SSuggestAmbientImplementation);
 end;
 
 procedure TTypeGrammarReader.RefuseAmbientInitializer;

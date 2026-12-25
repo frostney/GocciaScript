@@ -42,22 +42,27 @@ whose next line its own semicolon insertion starts as a statement, which then ru
   `--compat-asi` a line break ends the declaration where a semicolon could be inserted there, and without it the
   declaration runs on until its `;`, so the next line's first token is the grammar's error, as after an annotation.
   Under ASI a `,` at the start of a line continues an ambient variable list, an initializer goes on across a line
-  break where an expression does, and the `(` of an ambient function's parameters may start the line after its name,
-  as in TypeScript.
+  break where an expression does, the `(` of an ambient function's parameters may start the line after its name,
+  and a `{` that starts the line after its signature is its body, refused as one, as in TypeScript.
 - **A type-only import is read as a value import is** (`ImportClause`), from `import type`, and ends as one ends. Its
-  attributes are read by the routine a value import and a re-export use. `import type A = require("m")` and
+  attributes are read by the routine a value import and a re-export use. `import type "m"` names nothing and is
+  refused: erasing it would drop the load `import "m"` asks for. `import type A = require("m")` and
   `import type A = N.B` are read as TypeScript's import aliases and erased. `import type from "./x.js"` and
   `import type, { y } from "./x.js"` stay value imports of a default binding named `type`.
 - **An ambient declaration holds only what runs no code,** what TypeScript's checker takes there: an initializer is a
   literal or an enum member (TS1039, TS1254); a function, a method and an accessor have no body (TS1183); an ambient
   class has no decorator and no static block; an ambient enum member's value is a constant, read from the enum's
   parsed body (TS1066). Anything else is refused where it starts.
-- **Expressions in a type: what ADR 0344 decided for annotations stands, and a declaration erased whole is stricter.**
-  In an annotation a parameter's default and a computed property name stay expressions, which the token-level check
-  reads, and are erased with the type. In a declaration erased whole no check reads them, so the grammar refuses a
-  default (TS2371) and takes a computed property name only when it is a literal or a name and its members,
-  `[Symbol.iterator]` or `[E["A"]]` (TS1166, TS1169, TS1170). None of these run code, so nothing is erased that would
-  have run.
+- **Expressions in a type follow ADR 0344, and an ambient declaration is stricter.** In a type alias's type, an
+  interface, a type parameter list and a type argument list, a parameter's default and a computed property name stay
+  expressions, as in an annotation: the token-level check reads them first (`ValidateTypeSyntaxTokens`, reading only
+  the expressions), the reader steps over them, and they are erased with the declaration, `{ [n++]: number }`
+  included. An ambient declaration, which TypeScript's checker holds to running no code, takes no default (TS2371) and
+  a computed property name only when it is a literal or a name and its members, `[Symbol.iterator]` or `[E["A"]]`
+  (TS1166).
+- **A `>=`, `>>=` or `>>>=` that closes a type argument list leaves its `=` behind**, which starts a type parameter's
+  default, `<T extends Array<number>= number[]>() => T`, as TypeScript's scanner, which scans a `>` alone in a type,
+  reads it. After a complete type the `=` is refused: `type T = Array<number>=` is a `SyntaxError`.
 - **A class member's type parameters may start the line after its name under ASI**, as no member starts with a `<`.
 
 ## Consequences
@@ -72,7 +77,10 @@ whose next line its own semicolon insertion starts as a statement, which then ru
   distinct type aliases, interfaces, `declare` declarations, type parameter lists and type-only imports TypeScript's
   parser takes out of those files all parse, with and without ASI.
 - A source that silences TypeScript's checker and holds one of the stricter forms (a non-literal ambient initializer,
-  an ambient body, a non-constant ambient enum value, a default in a skipped signature, a computed name that calls)
-  no longer runs.
+  an ambient body, a non-constant ambient enum value, an ambient default or computed name that is not a literal or a
+  name) no longer runs. So does a source TypeScript's parser refuses that the skip took before: an empty type
+  parameter or type argument list (`Foo<>`, TS1098, TS1099), and a `>=` or a `<<` after a complete type.
+- A computed name's and a default's expression in a type is still erased with it, as ADR 0344 keeps it in an
+  annotation: `interface I { [f()]: number }` calls nothing, which TypeScript's checker reports (TS1169).
 - `type`, `interface` and `namespace` followed by a line break still start a declaration without ASI, where TypeScript
   reads the word as a name: without ASI no reading of those lines as two statements exists.

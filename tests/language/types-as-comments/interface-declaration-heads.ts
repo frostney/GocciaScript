@@ -267,14 +267,6 @@ describe("the extends list of an interface", () => {
     expect(ran).toBe(2);
   });
 
-  test("may hold an empty type argument list, which is not checked (#2828)", () => {
-    let ran = 0;
-    interface Empty extends Pair<> {}
-    ran += 1;
-    { ran += 1; }
-    expect(ran).toBe(2);
-  });
-
   test("may hold a slash in a type argument", () => {
     let ran = 0;
     interface Slashed extends Pair<"a/b", "/"> {}

@@ -58,6 +58,7 @@ const
   SSuggestOpenBraceNamespaceBody = 'Add ''{'' to start the body (e.g., declare namespace Shapes { ... })';
   SSuggestOpenBraceModuleBody = 'Add ''{'' to start the body (e.g., declare module Shapes { ... })';
   SSuggestOpenBraceImportList = 'Add ''{'' to start the import list';
+  SSuggestTypeOnlySideEffectImport = 'A type-only import loads nothing: drop ''type'' to load the module for its effects, or name what it imports';
   SSuggestOpenBraceExportOrDeclaration = 'Add ''{'' or a declaration after export';
   SSuggestOpenBraceSwitchBody = 'Add ''{'' to start the switch body';
   SSuggestAddWhileAfterDo = 'Add ''while (condition)'' after the do block';

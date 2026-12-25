@@ -836,7 +836,8 @@ type
     function IsFunctionTypeParameterList(const AStartIndex,
       AEndIndex: Integer): Boolean;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
-      const AInExpression: Boolean = False);
+      const AInExpression: Boolean = False;
+      const AExpressionsOnly: Boolean = False);
     procedure RecordTypeDefault(const AStartIndex, AEndIndex: Integer);
     procedure RaiseCallAfterFieldType;
     procedure CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
@@ -844,7 +845,7 @@ type
     procedure CheckSkippedTypeGrammar(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
     procedure RaiseSkippedTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
-      const AContext: TGocciaTypeGrammarContext);
+      const AContext: TGocciaTypeGrammarContext; const ADefaultCount: Integer);
     function SkippedRunEnd(const AStartIndex: Integer): Integer;
     procedure RaiseTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
@@ -11856,6 +11857,15 @@ begin
     Exit;
   end;
 
+  // A type-only import loads nothing, so it has no form that names only a
+  // module: TypeScript reads `import type "m"` as an import alias named
+  // `type` and asks for its '='. Erasing it would drop the load that
+  // `import "m"` asks for.
+  if ATypeOnly and Check(gttString) then
+    RaiseSyntaxErrorAtCursor(
+      'Expected a binding, "{" or "*" after "import type"',
+      SSuggestTypeOnlySideEffectImport);
+
   if Check(gttString) then
   begin
     Imports := TStringStringMap.Create;
@@ -17536,9 +17546,17 @@ end;
   runs correctly.
 
   AInExpression marks the type of an `as` or `satisfies` assertion, whose
-  collector counts every '<<' as the two lists it opens. }
+  collector counts every '<<' as the two lists it opens.
+
+  AExpressionsOnly reads only the expressions a type holds, its computed
+  property names and its parameters' defaults, and records where each
+  default ends: the tokens of a declaration that is erased whole, which no
+  collector took and the type grammar reads whole (ADR 0356). A '<<' there
+  opens two lists wherever it stands, and what is not type syntax is left
+  to the grammar. }
 procedure TGocciaParser.ValidateTypeSyntaxTokens(const AStartIndex,
-  AEndIndex: Integer; const AInExpression: Boolean);
+  AEndIndex: Integer; const AInExpression: Boolean;
+  const AExpressionsOnly: Boolean);
 var
   I: Integer;
   PreviousMeaningful: TGocciaToken;
@@ -17637,6 +17655,20 @@ begin
       BracketStack.LastClosedParenCloseIndex,
       BracketStack.LastClosedParenOpenIndex);
 
+    if AExpressionsOnly then
+    begin
+      // A bracket that does not match is the grammar's to report.
+      if not BracketStack.StepToken(Token.TokenType, I,
+           Token.TokenType = gttLeftShift, PreviousEndsType and
+           not (BracketStack.InObjectType and not BracketStack.InMemberType))
+        then
+        Exit;
+      ClosedTypeArguments := BracketStack.LastClosedTypeArguments;
+      PreviousMeaningful := Token;
+      Inc(I);
+      Continue;
+    end;
+
     // A '<<' is type syntax where it opens two lists. An asserted type's
     // collector counts every one as two, `x as Array<<T>() => T>`; the other
     // collectors count the one that starts a generic function type after a
@@ -17726,7 +17758,8 @@ begin
     PreviousMeaningful := Token;
     Inc(I);
   end;
-  CheckUnclosedTypeBracket(BracketStack);
+  if not AExpressionsOnly then
+    CheckUnclosedTypeBracket(BracketStack);
 end;
 
 { Tokens that can only continue a type from the left: a union or intersection
@@ -17875,29 +17908,63 @@ begin
 end;
 
 // A run of tokens a declaration that is erased whole holds, held to the type
-// grammar (ADR 0356): a type parameter or type argument list, a type alias's
-// type, an interface's body, an ambient declaration. No token-level check has
-// read an expression in it, which the reader is told by a default count of
-// -1: a parameter's default there is refused, as TypeScript's checker refuses
-// it (TS2371), and a computed property name is read as a literal or a name
-// and its members, what its checker takes there (TS1169).
+// grammar (ADR 0356). A type alias's type, a type parameter or type argument
+// list and an interface's body are types, read as an annotation is (ADR
+// 0344): the token-level check reads a parameter's default and a computed
+// property name as expressions first, and records where each default ends
+// for the reader to step over. An ambient declaration runs nothing, and no
+// token-level check reads it: the reader is told so by a default count of
+// -1, so a parameter's default there is refused, as TypeScript's checker
+// refuses it (TS2371), and a computed property name is read as a literal or
+// a name and its members, what its checker takes there (TS1166).
 procedure TGocciaParser.CheckSkippedTypeGrammar(const AStartIndex,
   AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
 begin
+  if AContext in [tgcAmbientClassBody, tgcAmbientFunction,
+     tgcAmbientVariables] then
+  begin
+    if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
+         FTypeDefaults, -1, FTypeGrammarScratch) then
+      RaiseSkippedTypeGrammarFault(AStartIndex, AEndIndex, AContext, -1);
+    Exit;
+  end;
+  // No default of an earlier type stands for this one when the check
+  // refuses it before it records any.
+  FTypeDefaultCount := 0;
+  try
+    ValidateTypeSyntaxTokens(AStartIndex, AEndIndex, False, True);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      RaiseEarlierTypeGrammarFault(AStartIndex, AEndIndex, AContext, E.Line,
+        E.Column);
+      raise;
+    end;
+  end;
   if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
-       FTypeDefaults, -1, FTypeGrammarScratch) then
-    RaiseSkippedTypeGrammarFault(AStartIndex, AEndIndex, AContext);
+       FTypeDefaults, FTypeDefaultCount, FTypeGrammarScratch) then
+    RaiseSkippedTypeGrammarFault(AStartIndex, AEndIndex, AContext,
+      FTypeDefaultCount);
 end;
 
 procedure TGocciaParser.RaiseSkippedTypeGrammarFault(const AStartIndex,
-  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext;
+  const ADefaultCount: Integer);
 var
   Error: TGocciaTypeGrammarError;
   Index: Integer;
   Token: TGocciaToken;
 begin
   if ReadTypeGrammar(FTokens, AContext, AStartIndex, AEndIndex,
-       FTypeDefaults, -1, FTypeGrammarScratch, Error) then
+       FTypeDefaults, ADefaultCount, FTypeGrammarScratch, Error) then
+    Exit;
+  // A type parameter or type argument list's run ends at the '>' its
+  // collector closed it with. A fault past that '>' is a list the collector
+  // ended before the grammar would, where a '<<' head nests past its limit
+  // and stays a shift, and what stands there is the caller's to report, as
+  // it reports what follows a list: `Expected "{" before class body`.
+  if (Error.TokenIndex >= AEndIndex) and
+     (AContext in [tgcTypeParameters, tgcTypeArguments]) then
     Exit;
   Index := Error.TokenIndex;
   if Index >= FTokens.Count then
@@ -21342,6 +21409,14 @@ begin
       // Its type parameters, parameters and return type, with no body.
       CheckSkippedTypeGrammar(SignatureIndex, SkippedRunEnd(SignatureIndex),
         tgcAmbientFunction);
+      // Under ASI the skip ends at the line break after the signature, but a
+      // function's body may start the next line: TypeScript reads a '{'
+      // there as the body, not as a block (parseFunctionBlockOrSemicolon),
+      // so it is refused as a body on the signature's line is.
+      if (Previous.TokenType <> gttSemicolon) and
+         CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+        RaiseSyntaxErrorAtCursor(Format(SErrorAmbientImplementation,
+          ['"{"']), SSuggestAmbientImplementation);
       Exit;
     end;
     if Check(gttLet) or Check(gttVar) then
