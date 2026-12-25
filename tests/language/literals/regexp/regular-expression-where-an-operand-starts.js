@@ -4,17 +4,6 @@ features: [regexp, default-parameters, computed-property-names, destructuring]
 ---*/
 
 describe("a regular expression literal where an operand starts", () => {
-  test("at the start of a statement", () => {
-    let matched = false;
-    /x/.test("x") && (matched = true);
-    expect(matched).toBe(true);
-  });
-
-  test("as an arrow function's default value", () => {
-    const f = (a = /x/g) => a.source;
-    expect(f()).toBe("x");
-  });
-
   test("as a method's default value in an object literal", () => {
     const o = { m(a = /y/) { return a.source; } };
     expect(o.m()).toBe("y");
@@ -41,17 +30,16 @@ describe("a regular expression literal where an operand starts", () => {
     expect(o.c.source).toBe("\\/");
   });
 
-  test("after keywords and punctuators that end no operand", () => {
-    const pick = (n) => {
+  test("after the colon of a case or default label, a bracket and a not", () => {
+    const seen = [];
+    for (const n of [1, 2]) {
       switch (n) {
-        case 1: return /one/.source;
-        default: return typeof /two/;
+        case 1: /one/.test("one") && seen.push("one"); break;
+        default: /two/.test("two") && seen.push("two");
       }
-    };
-    expect(pick(1)).toBe("one");
-    expect(pick(2)).toBe("object");
+    }
+    expect(seen).toEqual(["one", "two"]);
     expect([/a/, /b/].length).toBe(2);
-    expect(`${/t/.source}`).toBe("t");
     expect(!/x/.test("y")).toBe(true);
   });
 

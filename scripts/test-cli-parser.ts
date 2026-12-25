@@ -3389,7 +3389,7 @@ console.log("A type alias with no '=' or no type...");
       column: 7,
     },
     // The list closes at its own `>` and the alias reports what is left of
-    // the token, as a declaration head does (ADR 0329, #3438).
+    // the token, as a declaration head does (ADR 0332, #3438).
     { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: noListAssign, line: 1, column: 10 },
     { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: noListAssign, line: 1, column: 10 },
@@ -4963,7 +4963,7 @@ console.log("A slash where only a punctuator can follow...");
   const after = 'console.log("after");\n';
   const module = ["--source-type=module"];
 
-  // `@` stands for the operator: `/`, `/=` and `+` in turn.
+  // The last `@` stands for the operator: `/`, `/=` and `+` in turn.
   const rows: { desc: string; source: string; message: string | ((op: string) => string); line: number; column: number; extraFlags?: string[] }[] = [
     // Issue #3438 first table
     { desc: "row 1: after an object literal's shorthand property", source: `const o = { m @ 2 };\n${after}`, message: objectEnd, line: 1, column: 15 },
@@ -4991,6 +4991,9 @@ console.log("A slash where only a punctuator can follow...");
     { desc: "after an arrow function parameter's type", source: `const g = (a: number @ 2) => a;\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 22 },
     { desc: "after an arrow function's return type", source: `const f = (a): number @ 2 => a;\n${after}`, message: (op) => `Unexpected "${op}" after the type "number"`, line: 1, column: 23 },
     { desc: "where a switch body's case goes", source: `switch (1) { @ }\n${after}`, message: 'Expected "case" or "default" in switch body', line: 1, column: 14 },
+    { desc: "after async in an object literal", source: `const o = { async @ 2 };\n${after}`, message: propertyName, line: 1, column: 19 },
+    { desc: "where a class member starts", source: `class C { x; @ 2 }\n${after}`, message: "Expected method or property name", line: 1, column: 14 },
+    { desc: "after a class member's decorator", source: `const dec = (c) => c;\nclass C { @dec @ 2 m() {} }\n${after}`, message: "Expected method or property name", line: 2, column: 16 },
     { desc: "after a list of exports", source: `const a = 1;\nexport { a } @ from "x";\n${after}`, message: 'Expected ";" after export declaration', line: 2, column: 14, extraFlags: module },
 
     // Issue #3438 second table: heads that warning mode skips
@@ -5029,7 +5032,9 @@ console.log("A slash where only a punctuator can follow...");
       const asiModes = template.includes("\n@") ? [[], ["--compat-asi"]] : [[]];
       for (const asi of asiModes) {
         for (const op of ["/", "/=", "+"]) {
-          const source = template.replace("@", op);
+          // The last `@` (a decorator's comes before it).
+          const at = template.lastIndexOf("@");
+          const source = template.slice(0, at) + op + template.slice(at + 1);
           const flags = [...(extraFlags ?? []), ...asi];
           const message = typeof expected === "function" ? expected(op) : expected;
           refused(`${desc} (${op})`, source, flags, { message, line, column }, tmp);
@@ -5047,11 +5052,29 @@ console.log("A slash where only a punctuator can follow...");
       { desc: "an ambient function's list closed by >>=", source: `declare function f<T>>= 2 (): void;\n${after}`, message: functionParen, line: 1, column: 22, flags: [] },
       // ADR 0332: a type that starts with a `/` is refused at it
       { desc: "a type that starts with a slash", source: `let v: / number = 1 / 2;\n${after}`, message: '"/" is not valid type syntax', line: 1, column: 8, flags: [] },
+      { desc: "a type that starts with a slash-assign", source: `let v: /= number;\n${after}`, message: '"/=" is not valid type syntax', line: 1, column: 8, flags: [] },
+      { desc: "an asserted type that starts with a slash", source: `const a = 8;\nconst b = a as / number / 2;\n${after}`, message: 'Expected type annotation after "as"', line: 2, column: 16, flags: [] },
     ];
     for (const { desc, source, message, line, column, flags } of heads) {
       refused(desc, source, flags, { message, line, column }, tmp);
       writeFileSync(tsxPath, source);
       assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (case.tsx, ${mode(flags)})`, [...flags, tsxPath], { message, line, column });
+    }
+
+    // Every operator the rule refuses after a complete type, which `main`
+    // erased with the type (ADR 0332). A type of more than one token is not
+    // named.
+    const casePath = join(tmp, "case.ts");
+    const refusedAfterType = ["+", "-", "*", "/", "%", "**", "==", "!=", "===", "!==", "<=", "&&", "||", "??", "^", "++", "--", "+=", "-=", "*=", "/=", "%=", "**=", "??=", "&&=", "||=", "&=", "|=", "^="];
+    for (const op of refusedAfterType) {
+      const source = `let a: number ${op} 2;\n${after}`;
+      writeFileSync(casePath, source);
+      assertSyntaxError("", `operator after a type (${op}): ${JSON.stringify(source)} (case.ts)`, [casePath], { message: `Unexpected "${op}" after the type "number"`, line: 1, column: 15 });
+    }
+    for (const [type, column] of [["A | B", 14], ["keyof T", 16], ["typeof Math.PI", 23]] as const) {
+      const source = `let a: ${type} + 1;\n${after}`;
+      writeFileSync(casePath, source);
+      assertSyntaxError("", `operator after the type ${type}: ${JSON.stringify(source)} (case.ts)`, [casePath], { message: 'Unexpected "+" after a type', line: 1, column });
     }
   } finally {
     clean(tmp);

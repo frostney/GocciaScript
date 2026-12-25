@@ -935,7 +935,7 @@ type
     procedure SkipInterfaceDeclaration;
     procedure RaiseSyntaxErrorAtCursor(const AMessage, ASuggestion: string);
     procedure RaiseSlashNotTypeSyntax;
-    procedure RaiseOperatorAfterType(const APreviousIndex: Integer);
+    procedure RaiseOperatorAfterType(const AStartIndex, APreviousIndex: Integer);
     procedure SkipDeclarationTypeList(var ABracketStack: TTypeBracketStack;
       const AStartIndex: Integer);
     procedure SkipHeritageNameList(var ABracketStack: TTypeBracketStack;
@@ -6914,7 +6914,15 @@ begin
       // AsyncGeneratorMethod are `async [no LineTerminator here] ...`; after a
       // line break, or before `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
       // CoverInitializedName), `async` is a property name.
-      if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and not CheckNext(gttColon) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttLeftParen) and not CheckNext(gttAssign) and
+      // No expression starts after it either, so the token after it is read
+      // under the Div goal and kept: a `/` there is the method name that is
+      // missing, as a `+` is (#3438).
+      if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
+         not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
          (FCurrent + 1 < FTokens.Count) and
          not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
       begin
@@ -12810,9 +12818,13 @@ begin
         Continue;
       end;
 
+      // No expression starts a member, after its decorators either, so a `/`
+      // there is an operator (AsksAsOperator), refused as a `+` is (#3438).
       // A member's range starts at its first decorator.
+      EnsureToken(FCurrent, glgInputElementDiv);
       MemberRangeStart := Peek.Span.StartOffset;
       MemberDecorators := ParseDecorators;
+      EnsureToken(FCurrent, glgInputElementDiv);
       IsAccessor := False;
       MemberStartLine := Peek.StartLine;
       MemberStartColumn := Peek.Column;
@@ -13200,6 +13212,9 @@ begin
 
         if Check(gttSemicolon) then
           Advance;
+        // The next member starts here, where no expression starts
+        // (AsksAsOperator).
+        EnsureToken(FCurrent, glgInputElementDiv);
         PropertyValue := TGocciaLiteralExpression.CreateUndefined(Peek.Span);
 
         if (Length(MemberDecorators) > 0) or IsStatic or IsComputed then
@@ -14999,18 +15014,18 @@ begin
     Line, Column, FFileName, FSourceLines, SSuggestTypeSyntaxOperator);
 end;
 
-// The operator at the cursor after the complete type whose last token is at
-// APreviousIndex. A type of one word is named; the last word of `Math.PI` or
-// of `typeof x` is not the whole type, so it is not.
-procedure TGocciaParser.RaiseOperatorAfterType(const APreviousIndex: Integer);
+// The operator at the cursor after the complete type that runs from
+// AStartIndex to APreviousIndex. A type that is one word, such as `number`, is
+// named; any other is not, since its last token is not the whole type
+// (`A | B`, `Math.PI`, `keyof T`).
+procedure TGocciaParser.RaiseOperatorAfterType(const AStartIndex,
+  APreviousIndex: Integer);
 var
   Previous: TGocciaToken;
 begin
   Previous := FTokens[APreviousIndex];
-  if (IsTypeOperandToken(Previous) or
-      IsIdentifierNameToken(Previous.TokenType)) and
-     ((APreviousIndex = 0) or
-      not (FTokens[APreviousIndex - 1].TokenType in [gttDot, gttTypeof])) then
+  if (APreviousIndex = AStartIndex) and
+     IsIdentifierNameToken(Previous.TokenType) then
     raise TGocciaSyntaxError.Create(
       Format('Unexpected "%s" after the type "%s"',
         [Peek.Lexeme, Previous.Lexeme]),
@@ -18184,7 +18199,7 @@ begin
          not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) then
       begin
         ValidateTypeSyntaxTokens(StartIndex, FCurrent);
-        RaiseOperatorAfterType(PreviousIndex);
+        RaiseOperatorAfterType(StartIndex, PreviousIndex);
       end;
 
       case TokenType of

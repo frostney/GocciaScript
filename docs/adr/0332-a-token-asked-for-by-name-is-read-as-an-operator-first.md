@@ -35,15 +35,19 @@ ADR 0329 also left these open:
   at the cursor. Where an expression can start, the reader of that expression scans the `/` again under its own goal,
   so a regular expression there reads as before. A later ask at the same place answers from the slash given back,
   without scanning it again.
-- **After a complete type, an operator of an expression is refused where it stands.** `class C { x: number + 2 }` is
-  `Unexpected "+" after the type "number"` at the `+`. Before that, the type is checked up to the operator, so an
+- **After a complete type, an arithmetic, equality, logical or assignment operator is refused where it stands.** The
+  list is `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--` and the
+  compound assignments other than `<<=`, `>>=` and `>>>=`. Those, `>=`, `instanceof`, `?`, `!` and `~` are not in it:
+  a `>=` or `>>=` can close a type argument list before its `=`, and the others stay open with #2694. `class C { x: number + 2 }` is
+  `Unexpected "+" after the type "number"` at the `+`; a type of more than one token is not named. Before that, the type is checked up to the operator, so an
   earlier defect gets its own error. This holds for committed annotations: bindings, parameters, return types, class
   fields and `catch`, and the parameters and return type of an arrow function, whose guess steps over the operator as
   it steps over a `+`. It does not hold for `as` and `satisfies`, where an operator ends the type.
 - **A type alias's list closes at its own `>`**, as a head's list does under ADR 0329. `type T<U>> = number;` is
   `Expected "=" after type alias name or its type parameters` at the second `>`.
 - **The readers that skip a `declare function` and a function that warning mode drops read the token after its name
-  and after its type parameters as a punctuator.**
+  and after its type parameters as a punctuator.** So do the start of a class member, before and after its decorators,
+  and the token after `async` in an object literal.
 
 The alternative was ADR 0329's way: a reading at each place that asks for a token. A single reading in the readers that
 ask covers every place, including places added later, and scanning a token as an operator is the same at every place.
@@ -60,10 +64,13 @@ ask covers every place, including places added later, and scanning a token as an
   examples, on generated programs and on mutations of them, in `.js`, `.ts`, `.jsx` and `.tsx`. The runs covered
   default, `--compat-asi` and `--warning-unsupported-features`. No valid program reads differently, and no refused
   program runs.
+- A decorator's own expression is a primary expression and a chain of calls and members. A `/` after it is given back:
+  `@dec / 2 class C {}` and `class C { @dec / 2 m() {} }` get the error a `+` gets. What a decorator may hold is
+  #3471.
 - An annotation that went on through an operator and erased it is refused at that operator. Examples are
   `let x: number + 2;`, `function f(a: number + 2) {}`, `function f(): number + 2 {}`, `catch (e: unknown + 2)` and
-  `let v: / number = 1 / 2;`, where the regular expression was taken into the type. A type after `as` or `satisfies`
-  that starts with a `/` is refused too: `a as / number / 2`. TypeScript's grammar has no such type; TypeScript itself
+  `let v: / number = 1 / 2;`, where the regular expression was taken into the type. A type after `as` that starts with
+  a `/` is refused too: `a as / number / 2`. TypeScript's grammar has no such type; TypeScript itself
   was not run on them. This settles the operator rows of #2694 at an annotation's own level. Its rows inside brackets
   stay open, and so does a type that starts with another operator (#3470).
 - Under ASI, a `/` on the line after a token that can end a statement still starts a regular expression: `let a`, then

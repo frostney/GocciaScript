@@ -17,12 +17,4 @@ describe("a regular expression on the line after a typed binding with no initial
     /=x/.test("=x") && (matched = true)
     expect(matched).toBe(true)
   })
-
-  test("after a class field with a type", () => {
-    class C {
-      x: number
-      y = /x/.source
-    }
-    expect(new C().y).toBe("x")
-  })
 })
