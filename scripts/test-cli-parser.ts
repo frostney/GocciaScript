@@ -3412,10 +3412,15 @@ console.log("Class member modifiers, declare fields and a field's definite assig
       'Unexpected "satisfies" after the type "number"', 2, 1],
     ["a field named is as the last member after a typed field without ASI", "class C { x: number\nis }\n", [],
       'Unexpected "is" after the type "number"', 2, 1],
-    ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
-      'Expected "?" after a conditional type\'s extends clause, found "}"', 1, 32],
-    ["a conditional type without its : at a class field's end", "class C { x: number extends {} ? 1 }\n", [],
-      'Expected ":" after a conditional type\'s true branch, found "}"', 1, 36],
+    // In a JavaScript file the class body's `}` does not end a field's type,
+    // as test262 requires of a script (staging/sm/syntax/class-error.js);
+    // a TypeScript file's cases are below.
+    ["a typed field before the closing brace in a JavaScript file", "class X { x: 1 }\n", [],
+      'Unexpected "}" in type syntax', 1, 16],
+    ["a field typed with a name before the closing brace in a JavaScript file", "class C { x: number }\n", [],
+      'Unexpected "}" in type syntax', 1, 21],
+    ["a conditional type without its ? at a class field's end in a JavaScript file", "class C { x: number extends {} }\n", [],
+      'Unexpected "}" in type syntax', 1, 32],
     ["a conditional type without its ? at a variable's end", "let v: number extends string;\n", [],
       'Expected "?" after a conditional type\'s extends clause, found ";"', 1, 29],
     // `static` or a decorator after a typed field starts the next member,
@@ -3508,6 +3513,12 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
     ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
     ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+    // The class body's `}` ends a field's type in a TypeScript file, so a
+    // conditional type without its `?` or `:` is refused there (#2732).
+    ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
+      'Expected "?" after a conditional type\'s extends clause, found "}"', 1, 32],
+    ["a conditional type without its : at a class field's end", "class C { x: number extends {} ? 1 }\n", [],
+      'Expected ":" after a conditional type\'s true branch, found "}"', 1, 36],
     // Guards: `main` refuses these too. Under ASI a line break after a
     // field's type ends the field before a `<`: the next line is no generic
     // method of the field's name.

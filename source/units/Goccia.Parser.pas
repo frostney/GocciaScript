@@ -13163,10 +13163,17 @@ begin
       begin
         Advance;
         HasFieldType := True;
-        // The class body's `}` ends the type, as `;` and `=` do; one that
-        // closes something opened in the type belongs to it.
-        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon,
-          gttRightBrace], '', '', False, True, FieldTypeRanges);
+        // In a TypeScript file the class body's `}` ends the type, as `;`
+        // and `=` do; one that closes something opened in the type belongs
+        // to it. A JavaScript file keeps a type before `}` a SyntaxError, as
+        // test262 requires of a script (staging/sm/syntax/class-error.js:
+        // `class X { x: 1 }`).
+        if FAllowsTypeScriptOnlySyntax then
+          FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon,
+            gttRightBrace], '', '', False, True, FieldTypeRanges)
+        else
+          FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '',
+            '', False, True, FieldTypeRanges);
         // Under ASI the type ends at a line break, and a '(' on the next line
         // would open a bodiless method signature of the same name that erases
         // its parameters' defaults: `p: Foo` / `(n = 5);`. A field's type
