@@ -970,6 +970,11 @@ console.log("A string module export name that is not well-formed Unicode...");
   ];
   for (const [desc, source, column] of rows)
     assertSyntaxError(source, desc, MODULE, { messageIncludes: MESSAGE, line: 1, column });
+
+  // The suggestion says what a surrogate lacks (#3132). It gave the range of code points, which these names meet.
+  const { text } = runLoaderText(rows[0][1], MODULE);
+  if (!containsLine(text, '  Suggestion: A surrogate (U+D800 to U+DFFF) in an export name needs the other half of its pair, e.g., "\\ud83d\\ude00"'))
+    throw new Error(`a lone surrogate as an export name: expected the suggestion about its pair, got ${text}`);
 }
 
 // -- [no LineTerminator here] restrictions ------------------------------------
