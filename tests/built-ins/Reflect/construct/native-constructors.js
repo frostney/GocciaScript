@@ -233,7 +233,7 @@ describe("normal new still works after newTarget plumbing", () => {
   });
 });
 
-describe("Reflect.construct when the arguments run other built-ins", () => {
+describe("a native constructor whose arguments run other built-ins", () => {
   // A bound class is a constructor without a prototype property of its own.
   const countingTarget = (prototype) => {
     const reads = [];
@@ -264,6 +264,18 @@ describe("Reflect.construct when the arguments run other built-ins", () => {
     const map = Reflect.construct(Map, [entries], newTarget);
 
     expect(map.size).toBe(1);
+    expect(reads.length).toBe(1);
+  });
+
+  test("a typed array's iterable that constructs leaves newTarget.prototype read once", () => {
+    const { newTarget, reads } = countingTarget(Uint8Array.prototype);
+    const values = {
+      *[Symbol.iterator]() { new Set(); yield 7; },
+    };
+
+    const bytes = Reflect.construct(Uint8Array, [values], newTarget);
+
+    expect(bytes[0]).toBe(7);
     expect(reads.length).toBe(1);
   });
 
