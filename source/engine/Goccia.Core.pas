@@ -418,6 +418,9 @@ threadvar
     HeapCeiling itself (0: none since a reservation fitted), and the heap and charged external bytes that collection
     left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
   ReserveRefusedBytes, ReserveRefusedOld: Int64;
+  { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
+    adds them: a refused charge's native raises its own exception, as a regular expression's compile does) }
+  HeapRefusals: Int64;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -2026,6 +2029,7 @@ begin
     ReserveCollecting := False;
   end;
   Result := HeapHasRoom(Bytes);
+  if not Result then Inc(HeapRefusals);
   ReserveRefusedBytes := 0;
   { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
     room for is recorded, so that a refusal the script then gets counts (a request larger than the limit itself never

@@ -171,6 +171,10 @@ begin
     one into a local before an allocation went on with a forwarding cell (`iterator.next is not a function`). A
     --gc-stress run collected during set-up and so never saw it; with this every run starts as one did. }
   CollectMinor;
+  { a refusal the set-up's last steps met, still waiting for a back edge or call, would reach the host's first call
+    or the script's first line: it is the set-up's too }
+  if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) and MemoryRefusalOutstanding then
+    raise EMemoryLimitSetup.Create(UTF8Encode(SetupMemoryLimitMessage));
 end;
 
 procedure EngineDone;

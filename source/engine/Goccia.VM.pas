@@ -469,8 +469,10 @@ type
     then smaller than the set-up needs; its message is SetupMemoryLimitMessage's }
   EMemoryLimitSetup = class(Exception);
 { the memory limit's refusals on this thread so far (a full collection that left the heap over it, a reservation it
-  refused): two counts tell whether a refusal came between them }
+  refused, whether thrown to a script or raised by a native): two counts tell whether a refusal came between them }
 function MemoryRefusalCount: Int64;
+{ a refusal not yet thrown to a script (it waits for the next back edge or call), or a spent memory limit }
+function MemoryRefusalOutstanding: Boolean;
 { a set-up the memory limit refused: 'The engine's set-up does not fit under the memory limit of N bytes' }
 function SetupMemoryLimitMessage: UnicodeString;
 { the error the spent limit or host abort throws (LimitAbortKind not 0): its name and its message }
@@ -2182,7 +2184,12 @@ end;
 
 function MemoryRefusalCount: Int64;
 begin
-  Result := MemRefusals;
+  Result := MemRefusals + HeapRefusals;
+end;
+
+function MemoryRefusalOutstanding: Boolean;
+begin
+  Result := MemRefusePending or (AbortKind = 3);
 end;
 
 function SetupMemoryLimitMessage: UnicodeString;

@@ -192,11 +192,11 @@ platform's deferred globals, which are set up on their first use
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
-The nursery never holds more than the ceiling leaves free: `NurseryFitCeiling` sets the nursery's bound to the room
+The nursery holds no more than the ceiling leaves free, and at least 64 KiB: `NurseryFitCeiling` sets the nursery's bound to the room
 between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's
 size, after each minor collection and where a host sets the limit. Old space and the charged bytes also grow without a
 minor collection: a cell allocated directly in old space, a charge for native storage (`THeapExternalCharge`, a
-SharedArrayBuffer's block, a sandbox search's memory) and a structure charge. After each, `NurseryFitDown` lowers the
+SharedArrayBuffer's block, a sandbox search's memory) and a structure charge. After each, on the thread that made it, `NurseryFitDown` lowers the
 bound to the room left, never below the cells the nursery holds, and a cell allocated directly in old space runs the
 full collection first when old space, the nursery's used part, the charged bytes and the cell together would pass the
 ceiling. So the minor collection, and the major collection that tests the limit after it, run before the heap can pass

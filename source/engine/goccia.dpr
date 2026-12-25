@@ -194,10 +194,6 @@ begin
   ConfigJson := ConfigJson + '}';
 end;
 
-{ --test FILE: GocciaTestRunner's run of one test file. The engine with the test framework API (prelude/testing.js)
-  and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
-  top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
-  and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
 { a memory limit the engine's set-up does not fit under, as a spent limit is reported (ExitOnSpentLimit): the fatal
   line and exit 1 }
 procedure ExitOnSetupMemoryLimit;
@@ -206,11 +202,17 @@ begin
   Halt(1);
 end;
 
+{ --test FILE: GocciaTestRunner's run of one test file. The engine with the test framework API (prelude/testing.js)
+  and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
+  top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
+  and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
 procedure RunTestFile(const FileName: string; const SrcText: UnicodeString);
 var Prof: TLangProfile; SourceType: string; Err, ConfigJson: UnicodeString; Engine: TGocciaEngine; R: TGocciaRunResult;
-  Caps: TGocciaCapabilities; ModuleSources: Boolean; Refusals: Int64;
+  Caps: TGocciaCapabilities; ModuleSources, Ok: Boolean; Refusals: Int64;
 begin
   LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
+  { the engine's creation (its set-up and what follows it) and the host's set-up: a refusal met there is the set-up's }
+  Refusals := MemoryRefusalCount;
   try
     Engine := TGocciaEngine.Create;   { lives until ReportTests ends the process }
   except
@@ -233,11 +235,12 @@ begin
   if SourceType = 'module' then Engine.SourceKind := gskModule
   else if SourceType = 'script' then Engine.SourceKind := gskScript;
   Err := '';
-  Refusals := MemoryRefusalCount;
-  if not (Engine.PrepareHost(Err) and InstallTestingAPI(Err)) then
+  Ok := Engine.PrepareHost(Err) and InstallTestingAPI(Err);
+  { the host's set-up runs under the limit too: a refusal it met ends it, or waits for the file's first line }
+  if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) and (not Ok or MemoryRefusalOutstanding) then
+    ExitOnSetupMemoryLimit;
+  if not Ok then
   begin
-    { the host's set-up runs under the limit too }
-    if (HeapCeiling > 0) and (MemoryRefusalCount <> Refusals) then ExitOnSetupMemoryLimit;
     WriteLn('__GOCCIATEST__ setup error: ', UTF8Encode(Err));
     Halt(4);
   end;

@@ -20,6 +20,7 @@ ThreadStateAdd(ObjectsMade, SizeOf(ObjectsMade), 'Goccia.Core.ObjectsMade');
 ThreadStateAdd(HeapCeiling, SizeOf(HeapCeiling), 'Goccia.Core.HeapCeiling');
 ThreadStateAdd(ReserveRefusedBytes, SizeOf(ReserveRefusedBytes), 'Goccia.Core.ReserveRefusedBytes');
 ThreadStateAdd(ReserveRefusedOld, SizeOf(ReserveRefusedOld), 'Goccia.Core.ReserveRefusedOld');
+ThreadStateAdd(HeapRefusals, SizeOf(HeapRefusals), 'Goccia.Core.HeapRefusals');
 ThreadStateAdd(TempRoots, SizeOf(TempRoots), 'Goccia.Core.TempRoots');
 ThreadStateAdd(TempTop, SizeOf(TempTop), 'Goccia.Core.TempTop');
 {$IFDEF CPUWASM}ThreadStateAdd(TempCap, SizeOf(TempCap), 'Goccia.Core.TempCap');{$ENDIF}

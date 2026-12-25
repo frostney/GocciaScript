@@ -13771,8 +13771,8 @@ await section("Runner: under --max-memory a large array joins old space only wit
       throw new Error(`${expression} 40 times: peakLiveBytes ${gc.peakLiveBytes} should be within limitBytes ${gc.limitBytes}`);
   }
   // 50,000 small arrays stay in the nursery; each kept 150,000-element rest
-  // array is allocated in old space. The run is refused before the heap the
-  // script can see passes the limit.
+  // array is allocated in old space. The run is refused before the heap
+  // passes the limit, as the script sees it and as the peak counts it.
   const kept = [
     "const small = [];",
     "for (const i of Array.from({ length: 50000 }, (_, k) => k)) small.push([i, i, i, i, i, i, i, i]);",
@@ -13795,6 +13795,8 @@ await section("Runner: under --max-memory a large array joins old space only wit
   const { exitCode, json, stderr } = runLoaderJson(kept, [`--max-memory=${limit}`], { timeout: 60_000 });
   if (exitCode !== 0 || json?.stdout !== "RangeError within\n")
     throw new Error(`the kept arrays should be refused within the limit (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
+  if (json.memory.gc.peakLiveBytes > json.memory.gc.limitBytes)
+    throw new Error(`the kept arrays: peakLiveBytes ${json.memory.gc.peakLiveBytes} should be within limitBytes ${json.memory.gc.limitBytes}`);
 });
 
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
