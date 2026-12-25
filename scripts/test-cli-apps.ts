@@ -8001,12 +8001,22 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     // a .js file with JSX that starts with a #! line and ends its lines in CRLF
     const crlf = ["#!/usr/bin/env goccia", crElement, "const a = <a", '  x="1"', ">", "  hello", "</a>;",
       'const f = (n) => n > 1 ? "big" : "small";', "console.log(f(1), a.tag);", ""].join("\r\n");
-    const crlfRecord = lcovRecord((await jsxCoverage("jsx-coverage-crlf.js", crlf)).lcov, "jsx-coverage-crlf.js");
+    const crlfReport = await jsxCoverage("jsx-coverage-crlf.js", crlf);
+    const crlfRecord = lcovRecord(crlfReport.lcov, "jsx-coverage-crlf.js");
     expectRecord("JS with JSX coverage LCOV", crlfRecord, [
       "FN:2,(anonymous_0)", "FN:8,(anonymous_1)", "FNF:2", "FNH:2", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)",
       "DA:2,1", "DA:3,1", "DA:8,1", "DA:9,1", "LF:4", "LH:4", "BRDA:8,0,0,0", "BRDA:8,0,1,1", "BRF:2", "BRH:1",
     ]);
     expectLinesInFile("JS with JSX coverage LCOV", crlfRecord, crlf);
+    // the columns too: a line break of two characters and the #! line move no column
+    expectEqual("JS with JSX coverage JSON statementMap", inOrder(crlfReport.file.statementMap).map(loc), [
+      [2, 22, 2, 77], [2, 52, 2, 76], [3, 10, 7, 4], [8, 10, 8, 40], [8, 17, 8, 40], [9, 0, 9, 25],
+    ]);
+    expectEqual("JS with JSX coverage JSON fnMap", inOrder(crlfReport.file.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]),
+      [[[2, 22, 2, 23], [2, 52, 2, 76]], [[8, 10, 8, 11], [8, 17, 8, 40]]]);
+    expectEqual("JS with JSX coverage JSON branchMap",
+      inOrder(crlfReport.file.branchMap).map((b: any) => [b.type, loc(b.loc), ...b.locations.map(loc)]),
+      [["cond-expr", [8, 17, 8, 40], [8, 25, 8, 30], [8, 33, 8, 40]]]);
 
     // a JSX file another file imports, in GocciaRunner and in GocciaTestRunner
     writeFileSync(join(tmp, "jsx-coverage-lib.jsx"), [crElement, "const banner = <h1>", "  title", "</h1>;",
@@ -8022,10 +8032,32 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     const importLcov = join(tmp, "jsx-coverage-import.lcov");
     await $`${RUNNER} --coverage --coverage-format=lcov --coverage-output=${importLcov} ${importEntry}`.quiet();
     expectRecord("Imported JSX coverage LCOV (GocciaRunner)", lcovRecord(readFileSync(importLcov, "utf-8"), "jsx-coverage-lib.jsx"), libRecord);
+    const importJson = join(tmp, "jsx-coverage-import.json");
+    await $`${RUNNER} --coverage --coverage-format=json --coverage-output=${importJson} ${importEntry}`.quiet();
+    const libFile = coverageEntryFor(importJson, join(tmp, "jsx-coverage-lib.jsx"));
+    expectEqual("Imported JSX coverage JSON fnMap (GocciaRunner)", inOrder(libFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]),
+      [[[1, 22, 1, 23], [1, 52, 1, 76]], [[5, 21, 5, 22], [5, 28, 8, 1]]]);
+    expectEqual("Imported JSX coverage JSON branchMap (GocciaRunner)",
+      inOrder(libFile.branchMap).map((b: any) => [b.type, loc(b.loc)]), [["if", [6, 2, 6, 27]]]);
     const importTestLcov = join(tmp, "jsx-coverage-import-test.lcov");
     await $`${TESTRUNNER} --coverage --coverage-format=lcov --coverage-output=${importTestLcov} --no-progress ${importTest}`.quiet();
     expectRecord("Imported JSX coverage LCOV (GocciaTestRunner)",
       lcovRecord(readFileSync(importTestLcov, "utf-8"), "jsx-coverage-lib.jsx"), libRecord);
+
+    // a test file that holds JSX itself
+    const jsxTest = join(tmp, "jsx-coverage-card.test.jsx");
+    writeFileSync(jsxTest, [crElement, 'const Fragment = "frag";', "const Card = (p) => <div", "  title={p.t}", ">",
+      "  card", "  body", "</div>;", 'describe("card", () => {', '  test("renders", () => {', "    const c = Card({ t: p => p });",
+      '    expect(c.tag).toBe("div");', "    if (c.props.title) { expect(1).toBe(1); }", "  });", "});", ""].join("\n"));
+    const jsxTestLcov = join(tmp, "jsx-coverage-card.lcov");
+    await $`${TESTRUNNER} --coverage --coverage-format=lcov --coverage-output=${jsxTestLcov} --no-progress ${jsxTest}`.quiet();
+    expectRecord("JSX test file coverage LCOV (GocciaTestRunner)",
+      lcovRecord(readFileSync(jsxTestLcov, "utf-8"), "jsx-coverage-card.test.jsx"), [
+        "FN:1,(anonymous_0)", "FN:3,(anonymous_1)", "FN:9,(anonymous_2)", "FN:10,(anonymous_3)", "FN:11,(anonymous_4)",
+        "FNF:5", "FNH:4", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)", "FNDA:1,(anonymous_2)", "FNDA:1,(anonymous_3)",
+        "FNDA:0,(anonymous_4)", "DA:1,1", "DA:2,1", "DA:3,1", "DA:9,1", "DA:10,1", "DA:11,1", "DA:12,1", "DA:13,1",
+        "LF:8", "LH:8", "BRDA:13,0,0,1", "BRDA:13,0,1,0", "BRF:2", "BRH:1",
+      ]);
   } finally {
     clean(tmp);
   }

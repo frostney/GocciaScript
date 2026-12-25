@@ -11536,6 +11536,8 @@ begin
   St := PLazyStub(Stub);
   C := TCompiler.Create;
   C.StackFloor := NativeStackWalkLimit;
+  { no CovSourceMap: a lazy function is never compiled under coverage (LazyOn), and a lazy source is read by the
+    unrestricted profile, which runs no JSX transform }
   Outer := TFuncState.Create;
   New(OT);
   FillChar(OT^, SizeOf(TFuncTemplate), 0);

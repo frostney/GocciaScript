@@ -562,7 +562,8 @@ begin
 end;
 
 { A JSX transform's map: generated line 2 starts where source line 2 does, and from column 30 of that line the
-  code goes on at source line 4, column 4 (the element's text took lines 2 to 4). }
+  code goes on at source line 4, column 4 (the element's text took lines 2 to 4); generated line 6 has its first
+  mapping at column 10, at source line 10, column 12. }
 procedure TTestCoverage.TestLocationsTranslateThroughASourceMap;
 var
   Map: TGocciaSourceMap;
@@ -573,12 +574,21 @@ begin
     Map.AddSource('');
     Map.AddMapping(2, 0, 0, 1, 0);
     Map.AddMapping(2, 30, 0, 3, 4);
+    Map.AddMapping(6, 10, 0, 9, 12);
     { before the element: as written }
     Translated := TranslateCoverageLoc(Map, Loc(2, 10, 2, 20));
     Expect<string>(CoverageLocKey(Translated)).ToBe('2:10-2:20');
     { from before the element to after it: the end lies after the text's line breaks }
     Translated := TranslateCoverageLoc(Map, Loc(2, 5, 2, 35));
     Expect<string>(CoverageLocKey(Translated)).ToBe('2:5-4:9');
+    { an end exactly where a mapping starts goes on from that mapping; one column before, from the one before }
+    Translated := TranslateCoverageLoc(Map, Loc(2, 25, 2, 30));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:25-4:4');
+    Translated := TranslateCoverageLoc(Map, Loc(2, 25, 2, 29));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('2:25-2:29');
+    { a position before its line's first mapping belongs to that mapping }
+    Translated := TranslateCoverageLoc(Map, Loc(6, 2, 6, 12));
+    Expect<string>(CoverageLocKey(Translated)).ToBe('10:4-10:14');
     { a later line with no mapping of its own: as far below the last mapping's line as it is in the code }
     Translated := TranslateCoverageLoc(Map, Loc(3, 2, 3, 8));
     Expect<string>(CoverageLocKey(Translated)).ToBe('5:2-5:8');
