@@ -1370,7 +1370,10 @@ begin
           WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults), ',', FFinalizationError)
       else
         WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
-    end;
+    end
+    { no test ran, such as when a describe threw: what failed the files is named all the same }
+    else if JoinFailedTests(FResults) <> '' then
+      WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
   end;
   if IsJsonOutput then
     WriteResultsJSON('', IsCompactJsonOutput, ATiming, AMemory)

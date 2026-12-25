@@ -10649,6 +10649,98 @@ await section("TestRunner: a timer or queued callback that throws after the repo
   }
 });
 
+await section("TestRunner: a timer that throws in a hook or while the file loads fails that, not the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const hooks = join(tmp, "hooks.test.js");
+    writeFileSync(
+      hooks,
+      `
+const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const throwing = (text) => setTimeout(() => { throw new Error(text); }, 1);
+const passes = async () => { await later(5); expect(1).toBe(1); };
+throwing("while loading");
+describe("waits", () => {
+  let first = true;
+  afterEach(async () => { if (first) { first = false; throwing("afterEach waits"); await later(5); } });
+  afterAll(async () => { throwing("afterAll waits"); await later(5); });
+  test("one", passes);
+  test("two", passes);
+});
+describe("leaves", () => {
+  let first = true;
+  afterEach(() => { if (first) { first = false; throwing("afterEach leaves"); } });
+  afterAll(() => { throwing("afterAll leaves"); });
+  test("three", passes);
+  test("four", () => { onTestFinished(() => { throwing("onTestFinished leaves"); }); });
+  test("five", passes);
+});
+describe("before", () => {
+  beforeAll(async () => { throwing("beforeAll waits"); await later(5); });
+  test("six", passes);
+});
+describe("after", () => { test("seven", passes); });
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", hooks, "--no-progress", "--output=json"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const file = JSON.parse(proc.stdout.toString()).files[0];
+    const observed = { passed: file.passed, failed: file.failed, skipped: file.skipped, suiteErrors: file.suiteErrors, failures: file.failedTests };
+    const ofTest = (name: string, suite: string, text: string) =>
+      `Test "${name}" in suite "${suite}": uncaught exception in a timer callback: Error: ${text}`;
+    const ofHook = (kind: string, suite: string) =>
+      `Hook "${kind}" in suite "${suite}" failed: Uncaught exception in a timer callback: Error: ${kind} ${suite === "leaves" ? "leaves" : "waits"}`;
+    const expected = {
+      passed: 3,
+      failed: 3,
+      skipped: 1,
+      suiteErrors: 4,
+      failures: [
+        "Uncaught exception outside a test: Error: while loading",
+        ofTest("one", "waits", "afterEach waits"),
+        ofHook("afterAll", "waits"),
+        ofTest("three", "leaves", "afterEach leaves"),
+        ofTest("four", "leaves", "onTestFinished leaves"),
+        ofHook("afterAll", "leaves"),
+        ofHook("beforeAll", "before"),
+      ],
+    };
+    if (JSON.stringify(observed) !== JSON.stringify(expected))
+      throw new Error(`TestRunner should fail what scheduled each timer, got ${JSON.stringify(observed, null, 2)}`);
+
+    // the file's own afterAll, which no test follows
+    const last = join(tmp, "last.test.js");
+    writeFileSync(
+      last,
+      `
+afterAll(async () => { setTimeout(() => { throw new Error("last hook"); }, 1); await new Promise((resolve) => setTimeout(resolve, 5)); });
+test("passes", () => { expect(1).toBe(1); });
+`,
+    );
+    const lastProc = spawnSync([resolve(TESTRUNNER), "-P", last, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const lastOutput = lastProc.stdout.toString() + lastProc.stderr.toString();
+    if (lastProc.exitCode !== 1 || !lastOutput.includes("Uncaught exception in a timer callback: Error: last hook"))
+      throw new Error(`TestRunner should fail the file for its last hook's timer, got exit ${lastProc.exitCode}:\n${lastOutput}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a file in which no test ran is still told what failed it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "collected.test.js");
+    writeFileSync(file, 'describe("broken", () => { throw new Error("in the describe"); });\n');
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 1 || !output.includes('Test Results Failed Tests: Describe "broken": Error: in the describe'))
+      throw new Error(`TestRunner should name the describe that threw, got exit ${proc.exitCode}:\n${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a file that fails with work still queued does not reach the next file...", async () => {
   const tmp = makeTmp();
   try {

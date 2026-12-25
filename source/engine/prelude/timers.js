@@ -199,6 +199,8 @@
     parked = null;
     return p;
   }
+  // the exception a callback threw while a unit without a drain waited, or null
+  function takeError() { const p = parked; parked = null; return p; }
   function yieldTask() { return new Promise((resolve) => { defineProperty(hostTasks, hostTasks.length, { __proto__: null, value: resolve, writable: true, enumerable: true, configurable: true }); }); }
 
   // ---------------- fake timers ----------------
@@ -384,7 +386,7 @@
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit failed: what it left on the real timers does not run (fake timers are the suite's)
   function discard() { if (!fake) MapPrototypeClear(queue); else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); }); }
-  shared.timers = { fireNext, drainTest, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, hostTasks,
+  shared.timers = { fireNext, drainTest, takeError, add, clear, discard, count: () => MapPrototypeGetSize(queue), queue, hostTasks,
     rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })
