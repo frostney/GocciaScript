@@ -17446,7 +17446,7 @@ await section("A path names the same file in every locale: imports, config outpu
         ["--deny-read=./deny/?.js beside ./deny/é.js", mods, ["deny.js", "--allow-read=.", "--deny-read=./deny/?.js"]],
       ] as const) {
         const proc = run(RUNNER, dir, [...args], env);
-        check(`${what} with ${label}`, proc.exitCode === 0 && proc.stdout.split("\n")[0] === "found",
+        check(`${what} with ${label}`, proc.exitCode === 0 && proc.stdout.split(/\r?\n/)[0] === "found",
           `expected found and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
       }
       // each program reads its entry, and the REPL its import map, by the UTF-8 of its name
@@ -17464,8 +17464,9 @@ await section("A path names the same file in every locale: imports, config outpu
       rmSync(join(mods, "é-lib.gbc"), { force: true });
       const mapped = run(REPL, mods, ["--import-map=map.json", "--allow-read=."], env,
         'import("x").then((m) => console.log(m.v));\n');
-      // a whole line: the REPL prints a failed import as `Module not found`
-      check(`GocciaREPL --import-map=map.json with ${label}`, /^found$/m.test(mapped.stdout),
+      // a whole line, after the prompt Windows prints before it: the REPL prints a failed import as `Module not found`
+      check(`GocciaREPL --import-map=map.json with ${label}`,
+        mapped.stdout.split(/\r?\n/).some((line) => line.replace(/^> /, "") === "found"),
         `expected found, got exit=${mapped.exitCode} stdout=${mapped.stdout} stderr=${mapped.stderr}`);
       const denied = run(RUNNER, mods, ["deny.js", "--allow-read=.", "--deny-read=./deny/é.js"], env);
       check(`--deny-read=./deny/é.js with ${label}`, denied.exitCode === 1 && denied.stdout.includes("PermissionDenied"),
