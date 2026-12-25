@@ -3356,6 +3356,267 @@ await section("Test262 Runner: an eval resolves a with object between the bindin
   ], ["with,let,var"]);
 });
 
+// #3436: ES2026 §19.2.1.1 PerformEval & §14.11 WithStatement — a direct eval
+// inside `with` in global code resolves names through the `with` object before
+// outer bindings and globals, matching function code.
+await section("Test262 Runner: a direct eval inside with in global code sees the object...", async () => {
+  expectEvalHostProbe("global with eval example", [
+    "var x = 'global';",
+    "with ({ x: 'object' }) {",
+    "  print(x);",
+    "  print(eval('x'));",
+    "  print(eval('var y = 1; x'));",
+    "}",
+    "const f = function () { with ({ x: 'object' }) { return eval('x'); } };",
+    "print(f());",
+    "print(y);",
+  ], ["object", "object", "object", "object", "1"]);
+
+  expectEvalHostProbe("global and function with eval operations", [
+    "var gx = 'g-x', gOnly = 'g-only';",
+    "var obj = {",
+    "  gx: 10, n: 5, l: null, a: 1, b: 0, d: 'del',",
+    "  callTarget() { return this === obj ? 'obj:' + this.gx : 'other'; },",
+    "  tag(s, v) { return (this === obj ? 'obj:' : 'other:') + s[0] + v; },",
+    "};",
+    "with (obj) {",
+    "  print('g-read:' + eval('gx') + ',' + eval('gOnly'));",
+    "  eval('gx = 20; gx += 5; l ??= 42; a &&= 9; b ||= 7');",
+    "  print('g-assign:' + obj.gx + ',' + gx + ',' + globalThis.gx + ',' + obj.l + ',' + obj.a + ',' + obj.b);",
+    "  print('g-inc:' + eval('n++') + ',' + eval('++n') + ',' + eval('n--') + ',' + eval('--n') + ',' + obj.n);",
+    "  print('g-typeof:' + eval('typeof gx') + ',' + eval('typeof gOnly') + ',' + eval('typeof noSuchGlobal'));",
+    "  print('g-call:' + eval('callTarget()') + ',' + eval('tag`k=${gx}`') + ',' + eval('callTarget?.()'));",
+    "  print('g-del:' + eval('delete d') + ',' + ('d' in obj) + ',' + eval('delete noSuchGlobal'));",
+    "}",
+    "(function () {",
+    "  var fx = 'f-x', fOnly = 'f-only';",
+    "  var fobj = {",
+    "    fx: 10, n: 5, l: null, a: 1, b: 0, d: 'del',",
+    "    callTarget() { return this === fobj ? 'obj:' + this.fx : 'other'; },",
+    "  };",
+    "  var fops = '';",
+    "  with (fobj) {",
+    "    eval('fx = 20; fx += 5; l ??= 42; a &&= 9; b ||= 7');",
+    "    fops = 'f-ops:' + eval('fx') + ',' + eval('fOnly') + ',' + fobj.fx + ',' + fobj.l + ',' + fobj.a + ',' + fobj.b + ',' +",
+    "      eval('n++') + ',' + eval('++n') + ',' + eval('typeof fx') + ',' + eval('typeof noSuchGlobal') + ',' +",
+    "      eval('callTarget()') + ',' + eval('delete d') + ',' + ('d' in fobj);",
+    "  }",
+    "  print(fops + ',' + fx);",
+    "})();",
+  ], [
+    "g-read:10,g-only",
+    "g-assign:25,25,g-x,42,9,7",
+    "g-inc:5,7,7,5,5",
+    "g-typeof:number,string,undefined",
+    "g-call:obj:25,obj:k=25,obj:25",
+    "g-del:true,false,true",
+    "f-ops:25,f-only,25,42,9,7,5,7,number,undefined,obj:25,true,false,f-x",
+  ]);
+
+  expectEvalHostProbe("global and function with unscopables, accessors and proxy", [
+    "var ux = 'g-x', uy = 'g-y';",
+    "var unscop = { ux: true, uy: false };",
+    "var uobj = { ux: 'o-x', uy: 'o-y', [Symbol.unscopables]: unscop };",
+    "with (uobj) {",
+    "  var r1 = eval('ux') + '/' + eval('uy');",
+    "  unscop.ux = false; unscop.uy = true;",
+    "  var r2 = eval('ux') + '/' + eval('uy');",
+    "  eval(\"ux = 'w-o'; uy = 'w-g'\");",
+    "  print('g-unscop:' + r1 + '|' + r2 + '|' + uobj.ux + ',' + uobj.uy + ',' + globalThis.ux + ',' + globalThis.uy);",
+    "}",
+    "var accLog = [], backing = 1;",
+    "var acc = { get v() { accLog.push('g' + backing); return backing; }, set v(x) { accLog.push('s' + x); backing = x; } };",
+    "with (acc) { print('g-acc:' + [eval('v'), eval('v = 5'), eval('v += 3'), eval('++v'), eval('v++'), backing].join(',') + '|' + accLog.join(',')); }",
+    "(function () {",
+    "  var ux = 'f-x', uy = 'f-y', unscop = { ux: true, uy: false };",
+    "  var uobj = { ux: 'o-x', uy: 'o-y', [Symbol.unscopables]: unscop };",
+    "  with (uobj) { print('f-unscop:' + eval('ux') + '/' + eval('uy') + (unscop.ux = false, '|' + eval('ux'))); }",
+    "})();",
+    "var traps = [], target = { a: 10, b: 20, fn() { return this === proxy; } };",
+    "var proxy = new Proxy(target, {",
+    "  has(t, k) { traps.push('h:' + String(k)); return Reflect.has(t, k); },",
+    "  get(t, k, r) { traps.push('g:' + String(k)); return Reflect.get(t, k, r); },",
+    "  set(t, k, v, r) { traps.push('s:' + String(k) + '=' + v); return Reflect.set(t, k, v, r); },",
+    "  deleteProperty(t, k) { traps.push('d:' + String(k)); return Reflect.deleteProperty(t, k); },",
+    "});",
+    "var reset = () => { traps.length = 0; target.a = 10; target.b = 20; };",
+    // Node leaves out the second "has" of GetBindingValue and SetMutableBinding (ES2026 §9.1.1.2.6, §9.1.1.2.5)
+    "for (var code of ['a', 'a = 11', 'a += 2', 'a++', 'typeof a', 'fn()', 'delete b']) {",
+    "  reset(); with (proxy) { eval(code); }",
+    "  var inGlobal = traps.filter((t) => t !== 'h:eval' && t !== 'h:code').join(',');",
+    "  reset(); (function () { with (proxy) { eval(code); } })();",
+    "  var inFunction = traps.filter((t) => t !== 'h:eval' && t !== 'h:code').join(',');",
+    "  print(code + ' -> ' + inGlobal + (inFunction === inGlobal ? '' : ' but in a function ' + inFunction));",
+    "}",
+  ], [
+    "g-unscop:g-x/o-y|o-x/g-y|w-o,o-y,g-x,w-g",
+    "g-acc:1,5,8,9,9,10|g1,s5,g5,s8,g8,s9,g9,s10",
+    "f-unscop:f-x/o-y|o-x",
+    "a -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a",
+    "a = 11 -> h:a,g:Symbol(Symbol.unscopables),h:a,s:a=11",
+    "a += 2 -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a,h:a,s:a=12",
+    "a++ -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a,h:a,s:a=11",
+    "typeof a -> h:a,g:Symbol(Symbol.unscopables),h:a,g:a",
+    "fn() -> h:fn,g:Symbol(Symbol.unscopables),h:fn,g:fn",
+    "delete b -> h:b,g:Symbol(Symbol.unscopables),d:b",
+  ]);
+});
+
+await section("Test262 Runner: nested direct evals, nested scopes, closures and strict/indirect eval inside with...", async () => {
+  expectEvalHostProbe("nested with, nested eval, scopes and closures", [
+    "var a = 'ga', b = 'gb', c = 'gc', d = 'gd';",
+    "with ({ a: 'w1a', b: 'w1b', c: 'w1c' }) {",
+    "  with ({ b: 'w2b', c: 'w2c' }) {",
+    "    print('g-nested:' + eval('[a,b,c,d].join()') + '|' + eval(\"eval('[a,b,c,d].join()')\") + '|' +",
+    "      eval(\"with ({ c: 'w3c' }) { eval('[a,b,c,d].join()'); }\"));",
+    "  }",
+    "}",
+    "(function () {",
+    "  var a = 'fa', b = 'fb', c = 'fc', d = 'fd';",
+    "  with ({ a: 'w1a', b: 'w1b', c: 'w1c' }) {",
+    "    with ({ b: 'w2b', c: 'w2c' }) {",
+    "      print('f-nested:' + eval('[a,b,c,d].join()') + '|' + eval(\"eval('[a,b,c,d].join()')\") + '|' +",
+    "        eval(\"with ({ c: 'w3c' }) { eval('[a,b,c,d].join()'); }\"));",
+    "    }",
+    "  }",
+    "})();",
+    "let topL = 'top';",
+    "{",
+    "  let outerB = 'outer';",
+    "  with ({ topL: 'otop', outerB: 'oouter', blk: 'oblk', cat: 'ocat', lp: 'olp', sw: 'osw' }) {",
+    "    var res = [eval('topL'), eval('outerB')];",
+    "    { let blk = 'iblk'; res.push(eval('blk')); }",
+    "    try { throw 'icat'; } catch (cat) { res.push(eval('cat')); }",
+    "    for (let lp = 0; lp < 2; lp++) res.push(eval('lp'));",
+    "    switch (1) { case 1: let sw = 'isw'; res.push(eval('sw')); break; }",
+    "    print('g-scopes:' + res.join(','));",
+    "  }",
+    "}",
+    "with ({ m: 'w1' }) {",
+    "  let m = 'mid';",
+    "  with ({ n: 'w2n' }) { print('g-mid:' + eval('[m,n].join()') + '|' + eval(\"eval('[m,n].join()')\")); }",
+    "  with ({ m: 'w2m' }) { print('g-mid-over:' + eval('m') + '|' + eval(\"eval('m')\")); }",
+    "}",
+    "(function () {",
+    "  with ({ m: 'w1' }) {",
+    "    let m = 'mid';",
+    "    with ({ n: 'w2n' }) { print('f-mid:' + eval('[m,n].join()') + '|' + eval(\"eval('[m,n].join()')\")); }",
+    "    with ({ m: 'w2m' }) { print('f-mid-over:' + eval('m') + '|' + eval(\"eval('m')\")); }",
+    "  }",
+    "})();",
+    "var fns = [];",
+    "for (let i = 0; i < 3; i++) { with ({ cv: 'o' + i }) { fns.push(eval('() => cv')); fns.push(eval('(v) => (cv = v)')); } }",
+    "fns[3]('upd');",
+    "print('closures:' + [fns[0](), fns[2](), fns[4]()].join(','));",
+    "var sx = 'global', sobj = { sx: 'object', m() { return this === sobj; } };",
+    "with (sobj) {",
+    "  var sres = [eval(\"'use strict'; sx\"), eval(\"'use strict'; var sx = 'loc'; sx\"), sobj.sx, (0, eval)('sx'), eval('this === globalThis'), eval(\"'use strict'; m()\")];",
+    "  eval(\"'use strict'; sx = 'sw'\");",
+    "  sres.push(sobj.sx, globalThis.sx);",
+    "  print('strict-indirect:' + sres.join(','));",
+    "}",
+    "print('cpl:' + [eval('1; with ({ x: 2 }) {}'), eval('1; with ({ x: 2 }) { x; }'), eval(\"1; with ({ x: 2 }) { eval('x + 10'); }\"), eval(\"1; with ({ x: 2 }) { eval(''); }\")].map(String).join(','));",
+    "print('goal2:' + (0, eval)('with ({ sx: \"g2obj\" }) { eval(\"sx\") }'));",
+    "var twice = (code) => `eval(${JSON.stringify(code)})`;",
+    "var ops = ['v = 5', 'v += 1', 'typeof v', 'f()', 'hidden', 'typeof gone', 'delete gone', 'typeof gone'];",
+    "var opsOn = () => ({ v: 1, f() { return this.v; }, hidden: 'object', gone: 1, [Symbol.unscopables]: { hidden: true } });",
+    "var v = 'global', hidden = 'global', f = () => 'global';",
+    "var deep = opsOn(), out = [];",
+    "with ({ v: 'outer' }) { with (deep) { for (var op of ops) out.push(eval(twice(op))); } }",
+    "print('g-ops:' + out.join(',') + '|' + deep.v + ',' + ('gone' in deep) + '|' + v);",
+    "(function () {",
+    "  var deep = opsOn(), out = [];",
+    "  with ({ v: 'outer' }) { with (deep) { for (var op of ops) out.push(eval(twice(op))); } }",
+    "  print('f-ops:' + out.join(',') + '|' + deep.v + ',' + ('gone' in deep) + '|' + v);",
+    "})();",
+  ], [
+    "g-nested:w1a,w2b,w2c,gd|w1a,w2b,w2c,gd|w1a,w2b,w3c,gd",
+    "f-nested:w1a,w2b,w2c,fd|w1a,w2b,w2c,fd|w1a,w2b,w3c,fd",
+    "g-scopes:otop,oouter,iblk,icat,0,1,isw",
+    "g-mid:mid,w2n|mid,w2n",
+    "g-mid-over:w2m|w2m",
+    "f-mid:mid,w2n|mid,w2n",
+    "f-mid-over:w2m|w2m",
+    "closures:o0,upd,o2",
+    "strict-indirect:object,loc,object,global,true,true,sw,global",
+    "cpl:undefined,2,12,undefined",
+    "goal2:g2obj",
+    "g-ops:5,6,number,6,global,number,true,undefined|6,false|global",
+    "f-ops:5,6,number,6,global,number,true,undefined|6,false|global",
+  ]);
+});
+
+// ES2026 §19.2.1.3 EvalDeclarationInstantiation & B.3.2.3 inside `with` in
+// global code and in a function: `var` binds on varEnv while its initializer
+// resolves through `with`; `function` and Annex B block functions bind directly
+// on varEnv without overwriting the `with` object; lexical bindings stay local
+// to eval and conflicts with outer/global lexicals raise SyntaxError.
+await section("Test262 Runner: declarations in a direct eval inside with follow EvalDeclarationInstantiation...", async () => {
+  expectEvalHostProbe("global with eval declarations", [
+    "var o = { v1: 'ov1', v2: 'ov2', f1: 'of1', bf: 'obf', lx: 'olx', both: 'oboth' };",
+    "with (o) {",
+    "  eval(\"var v1 = 'nv1'; var v2; var v3 = 'onlyg';\");",
+    "  eval(\"function f1() { return 'gf1'; }\");",
+    "  eval(\"{ function bf() { return 'gbf'; } }\");",
+    "  eval(\"function both() { return 'gfn'; } var both = 'vval';\");",
+    "  print('lex:' + eval(\"let lx = 'elx'; const lc = 'elc'; class LK {} [lx, lc, typeof LK].join(',')\"));",
+    "}",
+    "print('vars:' + [o.v1, 'v1' in globalThis, globalThis.v1, Object.getOwnPropertyDescriptor(globalThis, 'v1').configurable, o.v2, 'v2' in globalThis, globalThis.v2, globalThis.v3].map(String).join(','));",
+    "var dObj = { da: 'oda', db: 'odb', fk: 'ofk', fv: 'ofv' };",
+    "with (dObj) {",
+    "  eval(\"({ da } = { da: 'nda' }); var { db } = { db: 'ndb' };\");",
+    "  eval(\"for (var fk in { k1: 1 }) {} for (var fv of ['v1']) {}\");",
+    "}",
+    "print('destr-for:' + [dObj.da, 'da' in globalThis, dObj.db, 'db' in globalThis, globalThis.db, dObj.fk, 'fk' in globalThis, globalThis.fk, dObj.fv, 'fv' in globalThis, globalThis.fv].map(String).join(','));",
+    "try { throw 'outer-c'; } catch (ce) { with ({ ce: 'with-c' }) { print('catch-outer:' + eval('ce') + ',' + (eval(\"ce = 'upd-c'\"), ce)); } print('catch-after:' + ce); }",
+    "print('funcs:' + [o.f1, typeof globalThis.f1, globalThis.f1(), Object.getOwnPropertyDescriptor(globalThis, 'f1').configurable, o.bf, globalThis.bf(), o.both, globalThis.both()].join(','));",
+    "print('lex-after:' + [o.lx, 'lx' in globalThis, 'lc' in globalThis, 'LK' in globalThis].join(','));",
+    "let gLet = 'keep';",
+    "let gBf = 'keep-bf';",
+    "var errs = [];",
+    "try { with ({ gLet: 'o' }) { eval('var gLet = 1'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "try { with ({ gLet: 'o' }) { eval('function gLet() {}'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "try { with ({ bl: 'o' }) { let bl = 1; eval('var bl = 2'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "try { { let bo = 1; with ({ bo: 'o' }) { eval('var bo = 2'); } } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "Object.defineProperty(globalThis, 'roFn', { value: 1, writable: false, configurable: false });",
+    "try { with ({ roFn: 'o' }) { eval('function roFn() {}'); } errs.push('no'); } catch (e) { errs.push(e.name); }",
+    "with ({ gBf: 'o' }) { eval('{ function gBf() {} }'); }",
+    "globalThis.gx = 'gprop';",
+    "let gx = 'glet';",
+    "with ({}) { errs.push(eval('gx'), String(eval('delete gx')), globalThis.gx); }",
+    "print('conflicts:' + errs.join(',') + '|' + gBf);",
+  ], [
+    "lex:elx,elc,function",
+    "vars:nv1,true,undefined,true,ov2,true,undefined,onlyg",
+    "destr-for:nda,false,ndb,true,undefined,k1,true,undefined,v1,true,undefined",
+    "catch-outer:with-c,upd-c",
+    "catch-after:outer-c",
+    "funcs:of1,function,gf1,true,obf,gbf,vval,gfn",
+    "lex-after:olx,false,false,false",
+    "conflicts:SyntaxError,SyntaxError,SyntaxError,SyntaxError,TypeError,glet,false,gprop|keep-bf",
+  ]);
+
+  expectEvalHostProbe("function with eval declarations", [
+    "(function () {",
+    "  var o = { v1: 'ov1', f1: 'of1', f2: 'of2', bf: 'obf', lx: 'olx' };",
+    "  var f2 = 'existing';",
+    "  with (o) {",
+    "    eval(\"var v1 = 'nv1'; var v3 = 'onlyf';\");",
+    "    eval(\"function f1() { return 'ff1'; }\");",
+    "    eval(\"function f2() { return 'ff2'; }\");",
+    "    eval(\"{ function bf() { return 'fbf'; } }\");",
+    "    print('flex:' + eval(\"let lx = 'elx'; lx\"));",
+    "  }",
+    "  print('fvars:' + [o.v1, typeof v1, v3, 'v1' in globalThis, 'v3' in globalThis].join(','));",
+    "  print('ffuncs:' + [o.f1, typeof f1, f1(), o.f2, typeof f2, f2(), o.bf, bf(), o.lx].join(','));",
+    "})();",
+  ], [
+    "flex:elx",
+    "fvars:nv1,undefined,onlyf,false,false",
+    "ffuncs:of1,function,ff1,of2,function,ff2,obf,fbf,olx",
+  ]);
+});
+
 // ES2026 §13.5.1.2 delete UnaryExpression step 5.c and §9.1.1.1.7
 // DeleteBinding: a binding of the caller or an enclosing function is created
 // undeletable, so `delete` in eval code returns false and leaves it, and a
@@ -3775,6 +4036,93 @@ await section("Test262 Runner: sloppy eval declarations reuse, skip or conflict 
     "a,undefined 4,5,undefined 1 SyntaxError function 1 function",
     "1,1 2,undefined function number,3 a,undefined 1 undefined",
   ]);
+});
+
+// #3458: ES2026 §19.2.1.3 step 3.d — a var or function of a non-strict direct
+// eval conflicts with a declaration of any block between the eval and its
+// variable environment. §B.3.4 skips a catch clause's parameter, not its
+// block, and the walk goes on past the clause.
+await section("Test262 Runner: a direct eval's var conflicts with the blocks around it...", async () => {
+  const blocks = {
+    "let": ["let b; CODE", "SyntaxError"],
+    "class": ["class b {} CODE", "SyntaxError"],
+    "let beside a catch clause": ["let b; try { throw 1; } catch (b) { CODE }", "SyntaxError"],
+    "let of a function beside its catch clause": [
+      "(() => { let b; try { throw 1; } catch (b) { CODE } })();", "SyntaxError"],
+    "var": ["(() => { var b; CODE })();", "none"],
+    "block function": ["{ function b() {} CODE }", "SyntaxError"],
+    "let outside a catch clause": ["{ let b; try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "function outside a catch clause": ["{ function b() {} try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "let outside two catch clauses": [
+      "{ let b; try { throw 1; } catch (b) { try { throw 2; } catch (b) { CODE } } }", "SyntaxError"],
+    "let of a switch outside a catch clause": [
+      "switch (1) { case 1: let b; try { throw 1; } catch (b) { CODE } }", "SyntaxError"],
+    "let in a catch clause's block": ["try { throw 1; } catch (e) { let b; CODE }", "SyntaxError"],
+    "function in a catch clause's block": ["try { throw 1; } catch (e) { function b() {} CODE }", "SyntaxError"],
+    "catch parameter": ["try { throw 1; } catch (b) { CODE }", "none"],
+    "two catch parameters": ["try { throw 1; } catch (b) { try { throw 2; } catch (b) { CODE } }", "none"],
+    "let of another function": ["{ let b; (() => { try { throw 1; } catch (b) { CODE } })(); }", "none"],
+  };
+  const evals = ["eval('var b');", "eval('function b() {}');", "eval(\"eval('var b')\");"];
+  const cases = Object.entries(blocks).flatMap(([name, [code, result]]) =>
+    evals.map((call) => ({ label: `${name}: ${call}`, code: code.replace("CODE", () => call), result })));
+  // the eval in the caller's own scope, in eval code that shares the caller's variable environment, and in global eval
+  // code, whose let, const and class declarations are its own (§19.2.1.1)
+  const wraps = [(code: string) => code, (code: string) => `eval(${JSON.stringify(code)});`,
+    (code: string) => `(0, eval)(${JSON.stringify(code)});`];
+  const lines = wraps.flatMap((wrap) => cases.flatMap(({ label, code, result }) => {
+    const report = (where: string) => `print(${JSON.stringify(`${where}, ${label}`)}, error);`;
+    const run = `var error = 'none'; try { ${wrap(code)} } catch (e) { error = e.name; }`;
+    const inGlobal = { line: `${run} ${report("global")}`, expected: `global, ${label} ${result}` };
+    // global eval code is the same code wherever the indirect eval stands
+    if (wrap === wraps[2]) return [inGlobal];
+    return [
+      { line: `(function () { ${run} ${report("function")} })();`, expected: `function, ${label} ${result}` },
+      inGlobal,
+    ];
+  }));
+  expectEvalHostProbe("eval var against the blocks around it", lines.map(({ line }) => line),
+    lines.map(({ expected }) => expected));
+
+  // §B.3.2.3: a function in a block of the eval code gets no var where one would conflict, and does not throw
+  expectEvalHostProbe("eval block function against the blocks around it", [
+    "(function () {",
+    "  { let b = 'let'; try { throw 1; } catch (b) { eval('{ function b() {} }'); } }",
+    "  print(typeof b);",
+    "  { function c() {} eval('{ function c() { return 1; } } print(typeof c())'); }",
+    "  try { throw 1; } catch (d) { eval('{ function d() {} }'); }",
+    "  print(typeof d);",
+    "})();",
+    "{ let gb = 'let'; try { throw 1; } catch (gb) { eval('{ function gb() {} }'); } }",
+    "print('global', typeof gb, 'gb' in globalThis);",
+    "eval(\"let eb = 'let'; eval('{ function eb() {} }'); print('eval', eb, 'eb' in globalThis)\");",
+  ], ["undefined", "undefined", "function", "global undefined false", "eval let false"]);
+
+  // the let, const and class at the top of evaluated global code, seen by an eval in it
+  expectEvalHostProbe("an eval in global eval code with declarations of its own", [
+    "var s = 'global', late = 'global';",
+    "print(eval(\"let s = 'eval'; with ({}) { eval('s') }\"), eval(\"let s = 'eval'; eval(\\\"eval('s')\\\")\"));",
+    "print(eval(\"let n = 1; eval('n = 2'); (() => eval('n++'))(); n\"), eval(\"class C {} eval('typeof C')\"));",
+    "print(eval(\"try { eval('late') } catch (e) { e.name } let late = 1;\"));",
+    "print(eval(\"const c = 1; try { eval('c = 2'); 'none' } catch (e) { e.name }\"));",
+    "print(s, ['n', 'C', 'c'].some((name) => name in globalThis));",
+  ], ["eval eval", "3 function", "ReferenceError", "TypeError", "global false"]);
+});
+
+// #3459: ES2026 §19.2.1.1 — a direct eval of strict code is strict code, and
+// so is a direct eval in it.
+await section("Test262 Runner: a direct eval in strict eval code is strict at every depth...", async () => {
+  const nest = (depth: number, code: string): string =>
+    depth === 0 ? code : `eval(${JSON.stringify(nest(depth - 1, code))})`;
+  const lines = [1, 2, 3, 4].flatMap((depth) => {
+    const strict = `eval(${JSON.stringify(`'use strict'; ${nest(depth, "(function () { return this; })() === undefined")}`)})`;
+    const early = `eval(${JSON.stringify(`'use strict'; ${nest(depth, "delete depthGlobal")}`)})`;
+    const sloppy = nest(depth, "(function () { return this; })() === undefined");
+    const run = `print(${depth}, ${strict}, ${sloppy}); try { print(${early}); } catch (e) { print(e.name); }`;
+    return [run, `{ let block; ${run} }`, `(function () { ${run} })();`];
+  });
+  expectEvalHostProbe("strict eval depth", ["var depthGlobal = 1;", ...lines],
+    [1, 2, 3, 4].flatMap((depth) => Array.from({ length: 3 }, () => [`${depth} true false`, "SyntaxError"]).flat()));
 });
 
 // Block Static Semantics: Early Errors (sec-block-static-semantics-early-errors,
