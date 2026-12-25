@@ -353,13 +353,15 @@ for kib in 1024 512 128; do
   check_small_stack "json-stringify-$kib" 'RangeError: Maximum call stack size exceeded' \
     'const v = Array(12000).fill(0).reduce((c) => [c], 0); try { JSON.stringify(v); } catch (e) { console.log(e.name + ": " + e.message); }' "$kib"
   # first calls of functions the engine compiles only then, on the way back from the bottom of a recursion through
-  # callbacks: the first ones throw what any call does where the stack ends, and none a SyntaxError
+  # callbacks, every second one as a callback itself: those at the bottom throw what any call does where the stack
+  # ends, and none a SyntaxError
   check_small_stack "lazy-compile-$kib" '40 RangeError' \
     "$(python3 -c '
 fns = ",\n".join("function f%d() { const b = %s%d%s; const pad = \"%s\"; return b; }" % (i, "[" * 12, i, "]" * 12, "x" * 60) for i in range(40))
 print("const lazy = [\n%s];" % fns)
 print("const names = new Set(); let i = 0;")
-print("const call = () => { if (i < lazy.length) try { lazy[i++](); } catch (e) { names.add(e.name); } };")
+print("const call = () => { if (i < lazy.length) try { const f = lazy[i++]; if (i % 2) [1].forEach(f); else f(); }")
+print("  catch (e) { names.add(e.name); } };")
 print("const down = () => { try { [1].forEach(down); } catch {} call(); };")
 print("down(); console.log(i, [...names].join());")')" "$kib"
 done
