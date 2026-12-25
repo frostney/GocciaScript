@@ -2699,10 +2699,24 @@ begin
     if (D = nil) or not CollectGraph(D, L, Unloaded) then Exit(False);
 end;
 
+{ Drops M's root K. A record's slots reach only as far as the last one set (SetRoot grows the array) }
+procedure DropRoot(M: TModRec; K: Integer);
+begin
+  if M.Id * RS + K < Integer(ObjOf(ModRoots)^.Elements^.Len) then SetRoot(M, K, VUndefined);
+end;
+
+{ L's records are not linked: a later import links them anew, with new tables. A namespace holds the cells of the
+  tables there were when it was made (GetNamespace), so the ones this link made go too; no code ran that could have
+  kept one }
 function LinkFail(L: TList<TModRec>): Boolean;
 var M: TModRec;
 begin
-  for M in L do M.Status := msNew;
+  for M in L do
+  begin
+    M.Status := msNew;
+    DropRoot(M, rNS);
+    DropRoot(M, rDNS);
+  end;
   Result := False;
 end;
 
