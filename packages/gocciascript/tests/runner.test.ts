@@ -88,6 +88,16 @@ test("a run that does not stop ends soon after its time", async () => {
   expect(stderr).toContain("did not stop at its time limit");
 });
 
+test("a time limit is one the host can set a timer for", async () => {
+  const { run } = pool();
+  const longest = 2 ** 31 - 1 - 2000;
+  expect((await run("1;", { timeoutMs: longest })).stdout).toBe("ran\n");
+  for (const timeoutMs of [longest + 1, 2 ** 31, Number.MAX_SAFE_INTEGER])
+    await expect(run("1;", { timeoutMs })).rejects.toThrow(
+      new TypeError(`timeoutMs must be at most ${longest}`),
+    );
+});
+
 /** Starts a run of 1 ms on a worker that says nothing, and lets `ms` pass. */
 async function unstarted(ms: number) {
   const { run, workers, state } = pool();

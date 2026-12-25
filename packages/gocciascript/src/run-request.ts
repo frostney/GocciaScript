@@ -103,9 +103,21 @@ function checkFiles(files: Record<string, Uint8Array>): void {
   }
 }
 
-/** The time limit a run gets when its host names none. */
-export const timeoutOf = (options: RunOptions) =>
-  positive("timeoutMs", options.timeoutMs, 5000);
+/** How long past its time limit a run may take to end by itself: the engine
+ *  stops the script at the limit, and then writes out what it left. */
+export const GRACE_MS = 2000;
+/** The longest delay a JavaScript timer takes. */
+const MAX_TIMER_MS = 2 ** 31 - 1;
+/** The host's timer for a run holds its time limit and the grace. */
+const MAX_TIMEOUT_MS = MAX_TIMER_MS - GRACE_MS;
+
+/** The time limit of a run: 5 seconds when its host names none. */
+export function timeoutOf(options: RunOptions): number {
+  const timeoutMs = positive("timeoutMs", options.timeoutMs, 5000);
+  if (timeoutMs > MAX_TIMEOUT_MS)
+    throw new TypeError(`timeoutMs must be at most ${MAX_TIMEOUT_MS}`);
+  return timeoutMs;
+}
 
 /** The request for a run of the file at `entry`. */
 export function toRequest(entry: string, options: RunOptions): RunRequest {
