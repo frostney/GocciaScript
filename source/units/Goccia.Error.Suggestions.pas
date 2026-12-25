@@ -144,6 +144,15 @@ const
   SSuggestStaticBeforeAccessor = 'Write ''static'' before ''accessor'': static accessor x = 1';
   SSuggestAccessorOnlyOnField = 'Remove ''accessor'': a getter or setter is an accessor already';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
+  SSuggestNotTypeSyntax = 'A type holds no expression or statement, so this would be erased with it and never run: end the type before it, or write the code outside the type';
+  SSuggestCodeAfterType = 'The type ends here, and what follows would be erased with it: end the statement after the type, or write the code outside it';
+  SSuggestTypeOperandExpected = 'Write a type here';
+  SSuggestEmptyTypeParameterList = 'Name a type parameter between "<" and ">", or remove the empty "<>"';
+  SSuggestModifierOnThisParameter = 'Remove the modifier: a "this" parameter only declares the type of "this"';
+  SSuggestInitializerInType = 'A property in a type takes no initializer, so its code would never run: write the value in a class or an object';
+  SSuggestAccessorBodyInType = 'An accessor in an object type has no body: end its signature with '';'' and write the body in a class or an object';
+  SSuggestJSDocType = 'JSDoc types such as *, ?T and function(T) are only valid in documentation comments: write any, T | null or (a: T) => R';
+  SSuggestDecoratorInType = 'A parameter of a function type takes no decorator, so its code would never run';
   SSuggestOperatorAfterType = 'An annotation holds only a type: move the computation out of it';
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
@@ -468,7 +477,7 @@ const
   // Capability denials (ADR 0122). %s is the canonical host path; the
   // second %s the directory a grant would name.
   SSuggestReadNotGranted = 'the read capability does not cover %s; grant it with --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
-  SSuggestReadComputed = 'a computed import() specifier is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
+  SSuggestReadComputed = 'the specifier of a computed import() or of ShadowRealm importValue() is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadDenied = 'a read deny (--deny-read or "deny-read" in goccia.json) covers %s';
   SSuggestReadUnresolved = 'the real path of %s has no text form in this process, or the host could not resolve it, ' +
     'so no read scope can describe it and no grant allows it';

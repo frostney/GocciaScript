@@ -80,6 +80,9 @@ procedure EnqueueCallbackIn(F, Ctx: TValue);
 { 27.2.5.4.1 PerformPromiseThen(P, OnF, OnR, Cap) for a promise P of this engine; Cap a pending promise
   (Goccia.ShadowRealm's importValue) }
 procedure PromiseThenNative(P, OnF, OnR, Cap: TValue);
+{ a native that carries the value Data (its Aux1), which it reads with SelfData before it calls anything else }
+function NewDataNative(Fn: TNativeFn; Length: Integer; Data: TValue): TValue;
+function SelfData: TValue; inline;
 { %AsyncGeneratorPrototype%.next as the engine made it, whatever a script put in its place }
 function AsyncGeneratorNext: TValue; noinline;
 { the async context (the AsyncContext proposal's snapshot, a host's value: node:async_hooks' store map): a
@@ -857,11 +860,12 @@ procedure AsyncGenDrain(G: TValue); forward;
 
 { 27.6.3.4 AsyncGeneratorCompleteStep: the front request settles with a throw (Throwing) or an iterator result }
 procedure AGCompleteStep(G: TValue; Throwing: Boolean; V: TValue; Done: Boolean);
-var Q: PObj; Req, P: TValue; I, N: Integer;
+var Q: PObj; Req, P: TValue; I, N: Integer; Module: Boolean;
 begin
   Q := AGQueue(G);
   N := ArrayLen(Q);
   if N = 0 then Exit;
+  Module := PFuncTemplate(ObjOf(ObjOf(G)^.Aux1)^.Native)^.TopLevel;
   Req := Q^.Elements^.Data[0];
   for I := 1 to N - 1 do Q^.Elements^.Data[I - 1] := Q^.Elements^.Data[I];
   ArraySetLength(Q, N - 1);
@@ -871,7 +875,10 @@ begin
   begin
     PushRoot(P);
     V := NewIterResult(V, Done);
-    ResolvePromise(RootAt(TempTop - 1), V);
+    { a module's function: only the engine sees its end (16.2.1.6.1.3.2 ExecuteAsyncModule), so no then of
+      Object.prototype's is looked up on it }
+    if Module then Settle(RootAt(TempTop - 1), psFulfilled, V)
+    else ResolvePromise(RootAt(TempTop - 1), V);
     PopRoots(1);
   end;
 end;
