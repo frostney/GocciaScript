@@ -52,7 +52,7 @@ files whose names start with `-` can still be run. On Windows the binary never r
 runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
 character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
 
-The `goccia` target turns each JS prelude into a Pascal include under `build/engine/gen`, then builds in two stages:
+The `goccia` target brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
 optimized (`-O4`); `--prod` strips the binary and a dev build keeps line information, in its own unit cache.
 On Linux x86-64 it fails when `scripts/engine/tlsscan.py` finds a native-TLS miscompile (a threadvar address with
@@ -178,14 +178,14 @@ deadline that passes after the compile is taken at the run's first call. The ins
 compile.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
-cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
-tests the limit runs before the heap can pass it. A full collection that leaves more live than the limit refuses at
+cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room old space and the charged bytes leave below it, fitted again as either grows, so the collection that
+tests the limit runs before the heap can pass it by more than 64 KiB ([Memory Ceiling](../garbage-collector.md#memory-ceiling)). A full collection that leaves more live than the limit refuses at
 the next back edge or call with a catchable `RangeError: Allocation failed: GC heap size exceeds the configured
 memory limit` ([ADR 0185](../adr/0185-g2-refuses-memory-at-the-next-safe-point.md)). At a call with at least 1,024
 frames on the stack it is `RangeError: Maximum call stack size exceeded` with the stack-memory suggestion. A script
 can catch it, drop what it holds and go on. Eight refusals in a row that free nothing end the run as a spent limit
 does, with `Fatal error: Live heap of N bytes exceeds the memory limit of M bytes` (exit 1; GocciaRunner's JSON report
-names it `MemoryLimitError`). An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's
+names it `MemoryLimitError`). A limit below what the engine's own set-up needs (with `--test`, the test API's too) ends before the script with `Fatal error: The engine's set-up does not fit under the memory limit of M bytes` (exit 1). An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's
 elements or a built string, is a `RangeError` at once. Those refusals are counted with the others; when they are what
 reaches eight, the fatal line names the request instead: `Fatal error: An allocation of N bytes does not fit under the
 memory limit of M bytes` ([ADR 0210](../adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
@@ -408,8 +408,7 @@ own tracker, merged into the run's by location when the file ends.
 
 ### Read capability
 
-The read capability judges the run's module graph as GocciaScript's loader does ([ADR 0122](../adr/0122-unified-capability-model.md)): a deny wins; a literal import inside the project (the nearest goccia config's directory, or the entry's, outside its
-`.goccia` cache) or inside the package a literal bare import resolved in needs no grant; anything else, a computed
+The read capability judges the run's module graph as GocciaScript's loader does ([ADR 0122](../adr/0122-unified-capability-model.md)): a deny wins; a literal import inside the project the host named (`ProjectRoot`, outside its `.goccia` cache) or inside the package a literal bare import resolved in needs no grant; anything else, a computed
 `import()` specifier included, needs a read grant. `Goccia.HostAPI` sets the resolver's probe guard, so every candidate
 path is judged before the host is asked whether it exists, then judges the file the request resolved to. A refusal
 throws `PermissionDenied` naming the specifier as written, with the host path and the grant in the host's

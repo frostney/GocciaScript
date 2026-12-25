@@ -14213,6 +14213,58 @@ await section("Runner: a loop of regular expression matches charges --max-instru
   }
 });
 
+await section("Runner: under --max-memory a large array joins old space only within the limit, the nursery's used part counted...", () => {
+  // A 100,000-element array is larger than a sixteenth of the nursery, so it is
+  // allocated straight in old space. The test before it counts what the
+  // nursery holds, and the nursery's bound is fitted again after it: forty of
+  // them, all garbage, keep the heap's peak within the limit.
+  const limit = 16 * 1024 * 1024;
+  const garbage = (expression: string) => [
+    "const codes = Array.from({ length: 100000 }, () => 97);",
+    "const f = (...a) => a.length;",
+    "let n = 0;",
+    `for (const _ of Array.from({ length: 40 })) n += ${expression};`,
+    "console.log(n);",
+    "",
+  ].join("\n");
+  for (const expression of ["f(...codes)", "[...codes].length"]) {
+    const { exitCode, json, stderr } = runLoaderJson(garbage(expression), [`--max-memory=${limit}`], { timeout: 60_000 });
+    if (exitCode !== 0 || String(json?.stdout ?? "").trim() !== "4000000")
+      throw new Error(`${expression} 40 times should print 4000000 and exit 0 (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
+    const gc = json.memory.gc;
+    if (gc.limitBytes !== limit || gc.peakLiveBytes > gc.limitBytes)
+      throw new Error(`${expression} 40 times: peakLiveBytes ${gc.peakLiveBytes} should be within limitBytes ${gc.limitBytes}`);
+  }
+  // 50,000 small arrays stay in the nursery; each kept 150,000-element rest
+  // array is allocated in old space. A guard: main refuses this run within
+  // the limit too, and the counted nursery must not move the refusal past it,
+  // as the script sees the heap or as the peak counts it.
+  const kept = [
+    "const small = [];",
+    "for (const i of Array.from({ length: 50000 }, (_, k) => k)) small.push([i, i, i, i, i, i, i, i]);",
+    "const codes = Array.from({ length: 150000 }, () => 97);",
+    "const f = (...a) => a;",
+    "const kept = [];",
+    "let name = 'none'; let most = 0;",
+    "try {",
+    "  for (const _ of Array.from({ length: 40 })) {",
+    "    kept.push(f(...codes));",
+    "    const used = Goccia.gc.bytesAllocated;",
+    "    if (used > most) most = used;",
+    "  }",
+    "} catch (e) { name = e.name; }",
+    "const max = Goccia.gc.maxBytes;",
+    "kept.length = 0; small.length = 0;",
+    "console.log(name, most <= max ? 'within' : `past by ${most - max}`);",
+    "",
+  ].join("\n");
+  const { exitCode, json, stderr } = runLoaderJson(kept, [`--max-memory=${limit}`], { timeout: 60_000 });
+  if (exitCode !== 0 || String(json?.stdout ?? "").trim() !== "RangeError within")
+    throw new Error(`the kept arrays should be refused within the limit (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
+  if (json.memory.gc.peakLiveBytes > json.memory.gc.limitBytes)
+    throw new Error(`the kept arrays: peakLiveBytes ${json.memory.gc.peakLiveBytes} should be within limitBytes ${json.memory.gc.limitBytes}`);
+});
+
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
   // 2000 requests with a 64 KiB header each wait behind 16 that never get an
   // answer. Their host-side copies (~256 MiB) are charged against the limit, so

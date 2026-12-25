@@ -160,6 +160,7 @@ ThreadStateAdd(LimitTimeoutMs, SizeOf(LimitTimeoutMs), 'Goccia.VM.LimitTimeoutMs
 {$IFDEF GOCCIA_NO_THREADS}ThreadStateAdd(InstrForDeadline, SizeOf(InstrForDeadline), 'Goccia.VM.InstrForDeadline');{$ENDIF}
 {$IFDEF GOCCIA_NO_THREADS}ThreadStateAdd(InstrBank, SizeOf(InstrBank), 'Goccia.VM.InstrBank');{$ENDIF}
 ThreadStateAdd(LimitHeapBytes, SizeOf(LimitHeapBytes), 'Goccia.VM.LimitHeapBytes');
+ThreadStateAdd(MemRefusals, SizeOf(MemRefusals), 'Goccia.VM.MemRefusals');
 ThreadStateAdd(LimitRefusedBytes, SizeOf(LimitRefusedBytes), 'Goccia.VM.LimitRefusedBytes');
 ThreadStateAdd(HostAbortText, SizeOf(HostAbortText), 'Goccia.VM.HostAbortText');
 ThreadStateAdd(MemRefusePending, SizeOf(MemRefusePending), 'Goccia.VM.MemRefusePending');
