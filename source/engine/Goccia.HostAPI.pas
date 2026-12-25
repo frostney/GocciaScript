@@ -223,7 +223,7 @@ uses
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
-  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV,
+  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -3655,35 +3655,140 @@ end;
 
 const
   { ownKeyKinds' answers, which console.js names alike }
-  OWN_NAMED_KEYS = 1; OWN_SYMBOL_KEYS = 2; OWN_KEYS_OF_PROXY = 4;
+  OWN_NAMED_KEYS = 1; OWN_SYMBOL_KEYS = 2; OWN_KEYS_OF_PROXY = 4; OWN_ACCESSORS = 8; OWN_INDEX_KEYS = 16;
+  OWN_QUOTED_KEYS = 32;
+  OWN_STRING_KEYS = OWN_NAMED_KEYS or OWN_SYMBOL_KEYS or OWN_INDEX_KEYS or OWN_QUOTED_KEYS;
+  { the internal slot ownKeyKinds reports in its bits from 6 up (SLOT_SHIFT), which console.js names alike: a Date, a
+    RegExp, a Number, String, Boolean, BigInt or Symbol wrapper, a module namespace, an arguments object, a Map or a
+    Set, a typed array, an ArrayBuffer, a SharedArrayBuffer or a DataView }
+  SLOT_SHIFT = 6;
+  SLOT_DATE = 1; SLOT_REGEXP = 2; SLOT_NUMBER = 3; SLOT_STRING = 4; SLOT_BOOLEAN = 5; SLOT_BIGINT = 6;
+  SLOT_SYMBOL = 7; SLOT_MODULE_NAMESPACE = 8; SLOT_ARGUMENTS = 9; SLOT_MAP_OR_SET = 10; SLOT_BINARY = 11;
+  okDate = 18;   { Goccia.Date's }
 
 { ownKeyKinds(obj): which own keys an object has beyond its elements, read from its shape without listing them:
   OWN_NAMED_KEYS when an enumerable string key that is not an array index is there (what ownNamedKeys lists),
   OWN_SYMBOL_KEYS when it may have a symbol key (one in its shape, or any for a module namespace, whose keys are not
-  in its shape), and for a proxy OWN_KEYS_OF_PROXY with OWN_SYMBOL_KEYS, since only its traps know its keys.
-  console.js asks it first, so printing an object or a list without such keys allocates nothing for them }
+  in its shape), OWN_INDEX_KEYS when its shape holds an enumerable array index (an index a String object holds past
+  its characters, or one a frozen array keeps there), OWN_QUOTED_KEYS unless it is a plain object without elements
+  whose enumerable string keys are all identifiers of ASCII letters, digits and underscores other than __proto__ (the
+  keys util.inspect prints without quotes), OWN_ACCESSORS when one of its own properties may be an accessor, and for
+  a proxy OWN_KEYS_OF_PROXY
+  with OWN_SYMBOL_KEYS, since only its traps know its keys. Its bits from SLOT_SHIFT up name the internal slot the
+  object has, which a script cannot add or fake (its prototype does not count): 0 for none of those named above.
+  console.js asks it first, so printing an object or a list without such keys allocates nothing for them, and an
+  object without an accessor is read without a descriptor for each property. With a second argument true it stops
+  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only }
 function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64;
+
+  { whether Key is an identifier util.inspect prints without quotes }
+  function Unquoted(Key: PStr): Boolean;
+  const PROTO_KEY: UnicodeString = '__proto__';
+  var P: PWideChar; J: Integer; C: WideChar;
+  begin
+    if Key^.Len = 0 then Exit(False);
+    P := StrChars(Key);
+    for J := 0 to Key^.Len - 1 do
+    begin
+      C := P[J];
+      if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or (C = '_') or
+        ((J > 0) and (C >= '0') and (C <= '9'))) then Exit(False);
+    end;
+    if Key^.Len <> Length(PROTO_KEY) then Exit(True);
+    for J := 0 to Key^.Len - 1 do
+      if P[J] <> PROTO_KEY[J + 1] then Exit(True);
+    Result := False;
+  end;
+
 begin
   Result := True;
   Kinds := 0;
   if (Argc >= 1) and IsObject(Args[1]) then
   begin
     O := ObjOf(Args[1]);
-    if O^.OKind = okProxy then Kinds := OWN_KEYS_OF_PROXY or OWN_SYMBOL_KEYS
-    else if O^.OKind = okModuleNS then Kinds := OWN_SYMBOL_KEYS;
+    case O^.OKind of
+      okProxy: Kinds := OWN_KEYS_OF_PROXY or OWN_SYMBOL_KEYS;
+      okModuleNS: Kinds := OWN_SYMBOL_KEYS or (SLOT_MODULE_NAMESPACE shl SLOT_SHIFT);
+      okDate: Kinds := SLOT_DATE shl SLOT_SHIFT;
+      okRegExp: Kinds := SLOT_REGEXP shl SLOT_SHIFT;
+      okNumber: Kinds := SLOT_NUMBER shl SLOT_SHIFT;
+      okStringObj: Kinds := SLOT_STRING shl SLOT_SHIFT;
+      okBoolean: Kinds := SLOT_BOOLEAN shl SLOT_SHIFT;
+      okSymbolObj: Kinds := SLOT_SYMBOL shl SLOT_SHIFT;
+      okArguments, okArgumentsOrd: Kinds := SLOT_ARGUMENTS shl SLOT_SHIFT;
+      okMap, okSet: Kinds := SLOT_MAP_OR_SET shl SLOT_SHIFT;
+      okTypedArray, okArrayBuffer, okDataView: Kinds := SLOT_BINARY shl SLOT_SHIFT;
+      okPlain: if IsBigInt(O^.Aux1) then Kinds := SLOT_BIGINT shl SLOT_SHIFT;   { ToObjectV's BigInt wrapper }
+    end;
+    if (O^.OKind <> okPlain) or ((O^.Elements <> nil) and (O^.Elements^.Len > 0)) then
+      Kinds := Kinds or OWN_QUOTED_KEYS;
     S := O^.Shape;
+    if S^.HasAccessors and (O^.OKind <> okProxy) then Kinds := Kinds or OWN_ACCESSORS;
+    { ownKeyKinds(obj, true): what the object is, without its keys, at a cost that does not grow with them }
+    if (Argc >= 2) and (Args[2] = VTrue) then
+    begin
+      Res := MkNumber(Kinds);
+      Exit;
+    end;
     for I := 0 to S^.Count - 1 do
     begin
-      if not PollInterrupt then Exit(False);
+      if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
       Key := S^.Keys[I];
       if (Key^.Hdr.Extra and kfSymbol) <> 0 then Kinds := Kinds or OWN_SYMBOL_KEYS
-      else if (Key^.Hdr.Extra = 0) and ((S^.PFlags[I] and pfEnumerable) <> 0) and not IndexFromString(Key, Idx) then
-        Kinds := Kinds or OWN_NAMED_KEYS;
-      if (Kinds and (OWN_NAMED_KEYS or OWN_SYMBOL_KEYS)) = (OWN_NAMED_KEYS or OWN_SYMBOL_KEYS) then Break;
+      else if (Key^.Hdr.Extra = 0) and ((S^.PFlags[I] and pfEnumerable) <> 0) then
+      begin
+        { (an identifier is never an index) }
+        if Unquoted(Key) then Kinds := Kinds or OWN_NAMED_KEYS
+        else if IndexFromString(Key, Idx) then Kinds := Kinds or OWN_INDEX_KEYS or OWN_QUOTED_KEYS
+        else Kinds := Kinds or OWN_NAMED_KEYS or OWN_QUOTED_KEYS;
+      end;
+      if (Kinds and OWN_STRING_KEYS) = OWN_STRING_KEYS then Break;
     end;
   end;
   Res := MkNumber(Kinds);
+end;
+
+{ inspectTarget(v): what console.js prints for v without running a trap: v itself when it is not a proxy, the
+  innermost target of a proxy (through any proxies it wraps), and null when one of them is revoked }
+function Host_InspectTarget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var V: TValue;
+begin
+  Result := True;
+  if Argc < 1 then V := VUndefined else V := Args[1];
+  while IsObject(V) and (ObjOf(V)^.OKind = okProxy) do
+  begin
+    if not PollInterrupt then Exit(False);
+    if not IsObject(ObjOf(V)^.Aux2) then
+    begin
+      Res := VNull;
+      Exit;
+    end;
+    V := ObjOf(V)^.Aux1;
+  end;
+  Res := V;
+end;
+
+{ denseLength(array): how many of an array's first elements are held in its dense storage, from index 0 up to the
+  first hole, so console.js reads each of them as a value (none is an accessor) and lists the array's keys only when
+  it has a hole; 0 for any other object }
+function Host_DenseLength(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; E: PValueArray; I: Integer;
+begin
+  Result := True;
+  I := 0;
+  if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okArray) then
+  begin
+    O := ObjOf(Args[1]);
+    E := O^.Elements;
+    if E <> nil then
+      while (I < E^.Len) and (E^.Data[I] <> VHole) do
+      begin
+        if ((I and $FFFF) = $FFFF) and not PollInterrupt then Exit(False);
+        Inc(I);
+      end;
+  end;
+  Res := MkNumber(I);
 end;
 
 { fileURL(path): the file: URL of a module's path }
@@ -3906,7 +4011,9 @@ begin
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
   DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
-  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 1);
+  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 2);
+  DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
+  DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
