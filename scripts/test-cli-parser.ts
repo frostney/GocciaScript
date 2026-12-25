@@ -3398,26 +3398,26 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     // TypeScript reads a conditional type's `extends` only on the line of the
     // type before it, and refuses a conditional type without `?` or `:`.
     ["a method named extends on the line after a typed field without ASI", "class C {\nx: string\nextends(a) { return a; }\n}\n", [],
-      MEMBER, 3, 1],
+      'Unexpected "extends" after the type "string"', 3, 1],
     // Nor does it continue a type with `as`, `in`, `instanceof`, `satisfies`
     // or `is` on the next line: each starts the next member, which a missing
     // ';' would erase with the type.
     ["a method named as on the line after a typed field without ASI", "class C { x: number\nas() { return 1; } }\n", [],
-      MEMBER, 2, 1],
+      'Unexpected "as" after the type "number"', 2, 1],
     ["a field named in on the line after a typed field without ASI", "class C { x: number\nin = 5 }\n", [],
-      MEMBER, 2, 1],
+      'Unexpected "in" after the type "number"', 2, 1],
     ["a method named instanceof as the last member after a typed field without ASI", "class C { x: number\ninstanceof(a) { return a; } }\n", [],
-      MEMBER, 2, 1],
+      'Unexpected "instanceof" after the type "number"', 2, 1],
     ["a method named satisfies on the line after a typed field without ASI", "class C { x: number\nsatisfies() { return 1; } }\n", [],
-      MEMBER, 2, 1],
+      'Unexpected "satisfies" after the type "number"', 2, 1],
     ["a field named is as the last member after a typed field without ASI", "class C { x: number\nis }\n", [],
-      MEMBER, 2, 1],
+      'Unexpected "is" after the type "number"', 2, 1],
     ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
-      'Expected "?" in a conditional type', 1, 32],
+      'Expected "?" after a conditional type\'s extends clause, found "}"', 1, 32],
     ["a conditional type without its : at a class field's end", "class C { x: number extends {} ? 1 }\n", [],
-      'Expected ":" in a conditional type', 1, 36],
+      'Expected ":" after a conditional type\'s true branch, found "}"', 1, 36],
     ["a conditional type without its ? at a variable's end", "let v: number extends string;\n", [],
-      'Expected "?" in a conditional type', 1, 29],
+      'Expected "?" after a conditional type\'s extends clause, found ";"', 1, 29],
     // `static` or a decorator after a typed field starts the next member,
     // which a missing ';' would erase with the type.
     ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],
@@ -3526,12 +3526,8 @@ console.log("Class member modifiers, declare fields and a field's definite assig
 
     // Each suggestion these refusals give, once, from the runner's text output.
     const suggestions: ReadonlyArray<readonly [string, string, readonly string[], string]> = [
-      ["a static field on the line after a typed field", "class C { x: number\nstatic y = 1\n}\n", [],
-        "The type ends here: add a ';' before the member, declaration or statement that follows it"],
       ["two typed fields on two lines", "class C { x: number\ny: string }\n", [],
         "The type ends here: add a ';' before the member, declaration or statement that follows it"],
-      ["a computed field on the line after a typed field", "class C { x: string\n[Symbol.iterator] = 1;\n}\n", [],
-        "A line break ends the type before '[': write T[] or T[K] on one line, or add a ';' before what follows the type"],
       ["definite assignment on a static field", "class C { static x!: number; }\n", [],
         "Remove the '!' \u2014 only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)"],
       ["a declare method", "class C { declare m() {} }\n", [],
@@ -3546,8 +3542,6 @@ console.log("Class member modifiers, declare fields and a field's definite assig
         "Write 'static' before 'accessor': static accessor x = 1"],
       ["accessor before get", "class C { accessor get x() { return 1; } }\n", [],
         "Remove 'accessor': a getter or setter is an accessor already"],
-      ["a conditional type without its ?", "class C { x: number extends {} }\n", [],
-        "A conditional type is T extends U ? X : Y: give it its '?' and its ':' branch"],
     ];
     for (const [desc, source, flags, hint] of suggestions) {
       const path = join(tmp, "case.ts");

@@ -17784,15 +17784,6 @@ begin
     if (Token.TokenType = gttLeftParen) and PreviousEndsType and
        (not BracketStack.InObjectType or BracketStack.InMemberType) then
       RaiseUnexpectedAfterType(SSuggestCallAfterType);
-    // TypeScript reads `T[]` and `T[K]` only on one line: a line break before
-    // a '[' ends the type. Without ASI the '[' then starts what the missing
-    // ';' would erase as an indexed access type, such as the class's next
-    // member: `x: string` and then `[Symbol.iterator] = f;` on the next line.
-    if (Token.TokenType = gttLeftBracket) and PreviousEndsType and
-       Assigned(PreviousMeaningful) and
-       HasLineTerminatorBetween(PreviousMeaningful, Token) and
-       not StartsNextMember then
-      RaiseUnexpectedAfterType(SSuggestBracketAfterTypeLineBreak);
 
     // Before a member's ':' inside an object type (`m<out T>(): T`), '<'
     // opens the signature's type parameter list rather than type arguments.
@@ -17863,13 +17854,6 @@ begin
     if PreviousEndsType and IsStatementKeywordToken(Token.TokenType) and
        not StartsNextMember then
       RaiseUnexpectedAfterType(SSuggestStatementAfterType);
-    // `static` and a decorator's `@` neither continue a type nor start one:
-    // after a complete type they start the class's next member or a decorated
-    // declaration, which a missing ';' would erase with the type (`x: number`
-    // and then `static { init(); }` on the next line).
-    if PreviousEndsType and (Token.TokenType in [gttStatic, gttAt]) and
-       not StartsNextMember then
-      RaiseUnexpectedAfterType(SSuggestMemberAfterType);
 
     PreviousMeaningful := Token;
     Inc(I);
@@ -18613,23 +18597,6 @@ var
       (FTokens[PreviousIndex].TokenType = gttIdentifier));
   end;
 
-  // A conditional type left without its '?' or its ':' where a committed
-  // annotation ends, `x: number extends {} }`, is refused as TypeScript's
-  // '?' expected and ':' expected are, rather than erased with the type.
-  procedure CheckConditionalTypeComplete;
-  begin
-    if not ARaiseOnBracketError or AInExpression then
-      Exit;
-    if PendingExtends > 0 then
-      raise TGocciaSyntaxError.Create(
-        'Expected "?" in a conditional type', CursorLine, CursorColumn,
-        FFileName, FSourceLines, SSuggestConditionalTypeParts);
-    if OpenConditionals > 0 then
-      raise TGocciaSyntaxError.Create(
-        'Expected ":" in a conditional type', CursorLine, CursorColumn,
-        FFileName, FSourceLines, SSuggestConditionalTypeParts);
-  end;
-
   { Whether the `=>` at the current token belongs to a function or constructor
     type inside this annotation rather than ending an arrow function's return
     type. }
@@ -18719,7 +18686,6 @@ begin
         if ARaiseOnBracketError then
           CheckUnclosedTypeBracket(BracketStack);
       end;
-      CheckConditionalTypeComplete;
       Break;
     end;
 
@@ -18769,42 +18735,7 @@ begin
               (Peek.Lexeme = KEYWORD_IS)) and
          not TypeContinuesAcrossLineBreak(PreviousIndex, StartIndex,
            OpenerFollowsImport, LookAheadGoal) then
-      begin
-        CheckConditionalTypeComplete;
         Exit;
-      end;
-
-      // TypeScript reads a conditional type's `extends` only on the line of
-      // the type before it (parseType): after a line break the type is
-      // complete, with or without ASI, and the `extends` starts what follows
-      // it, such as a method named `extends` on the line after a field's type.
-      if (TokenType = gttExtends) and HasLineTerminatorBeforePeek and
-         (PreviousIndex >= StartIndex) and
-         not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) and
-         OpensConditionalType then
-      begin
-        CheckConditionalTypeComplete;
-        Exit;
-      end;
-
-      // Nor does TypeScript continue a complete type with `as`, `in`,
-      // `instanceof`, `satisfies` or `is` on the next line: none of them is
-      // type syntax after a type, and its `is` of a type predicate needs the
-      // line of the name before it, except after `asserts x`. The type ends
-      // and the word starts what follows it, such as a method named `as` on
-      // the line after a field's type, rather than being taken into the type.
-      if not AInExpression and HasLineTerminatorBeforePeek and
-         (PreviousIndex >= StartIndex) and
-         not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) and
-         ((TokenType in [gttAs, gttIn, gttInstanceof]) or
-          ((TokenType = gttIdentifier) and
-           ((Peek.Lexeme = KEYWORD_SATISFIES) or
-            ((Peek.Lexeme = KEYWORD_IS) and
-             (FunctionTypeStage <> ftsAfterAssertsTarget))))) then
-      begin
-        CheckConditionalTypeComplete;
-        Exit;
-      end;
 
       IsTerminator := False;
       for I := 0 to High(ATerminators) do
@@ -18842,10 +18773,7 @@ begin
             ContinuesType := ContinuesFunctionType;
         end;
       if IsTerminator and not ContinuesType then
-      begin
-        CheckConditionalTypeComplete;
         Exit;
-      end;
 
       // Only a type operator or the end of the type can follow a complete
       // type. An operator of an expression there is refused where it stands
