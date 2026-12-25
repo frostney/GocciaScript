@@ -21,8 +21,8 @@ type
 { the read capability over this thread's module graph (ADR 0122), as GocciaScript's loader judges it: a request's
   every host candidate, and the file it resolves to, is readable when no deny covers it and it is a literal import
   inside ProjectRoot (outside its .goccia cache), inside the package a literal bare import resolved in, or covered
-  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment (a sandbox's own files,
-  the old behaviour). Modules the host loads before the entry are its own. }
+  by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are
+  never judged, nor are the loads a host makes for itself (Goccia.Modules TLoadRules). }
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 { while On, what the host loads for a config (its module manifests, globals and host-environment modules) is read
@@ -126,6 +126,8 @@ function DefineModuleProvider(const Specifier: UnicodeString; Provider: TModuleP
   export the module map (a module manifest); the module is evaluated in this engine }
 function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
+{ a run starts, a script's or its tests': it has its whole budget of virtual timers }
+procedure StartRunTimers;
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
@@ -216,7 +218,8 @@ threadvar
   { Goccia.Embed's description of a benchmark's thrown value (set by RunBenchmarks) }
   BenchDescribeThrown: procedure(V: TValue; var E: TGocciaBenchEntry);
 
-{ the run's module resolver (an import map, aliases, node_modules, provider packages), else the plain one }
+{ the engine's module resolver (an import map, aliases, node_modules, provider packages), else the plain one, which
+  the host's set-up loads use (Goccia.Modules TLoadRules) }
 function CurrentResolver: TModuleResolver;
 
 implementation
@@ -289,7 +292,8 @@ threadvar
     script ran); InstallTestingAPI calls it }
   TestingInstallV: TValue;
 
-  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  FireNextV, DiscardTimersV, TimerQueue, TimerOneShots, TimerIntervals, TimerHostTasks, TimerRearmed,
+    SettleTimersV: TValue;
   { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
     fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
   RejectionTaskV: TValue;
@@ -2291,7 +2295,12 @@ function InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: Unicod
 var Obj, Keys, V: TValue; I, N: Integer; Name: UnicodeString;
 begin
   Result := False;
-  if not DataValue(Text, Ext, Obj) then begin Err := TakePendingText; Exit; end;
+  if not DataValue(Text, Ext, Obj) then
+  begin
+    DataParseFailed('the globals file "' + ShownSpecifier(Path) + '"');
+    Err := TakePendingText;
+    Exit;
+  end;
   if not IsObject(Obj) or (ObjOf(Obj)^.OKind = okArray) then
   begin
     Err := 'Globals file ' + ShownSpecifier(Path) + ' must contain an object';
@@ -2375,20 +2384,22 @@ begin
 end;
 
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
-var Text: UnicodeString; V: TValue;
+var Text, Path: UnicodeString; V: TValue;
 begin
   Result := False;
+  Path := UnicodeString(ExpandFileName(UTF8Encode(ManifestPath)));
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
-    Err := 'Cannot read the module manifest ' + ShownSpecifier(ManifestPath);
+    Err := 'Cannot read the module manifest ' + ShownSpecifier(Path);
     Exit;
   end;
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
   begin
+    DataParseFailed('the module manifest "' + ShownSpecifier(Path) + '"');
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(ExpandFileName(UTF8Encode(ManifestPath)))), Err);
+  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(UTF8Encode(Path))), Err);
 end;
 
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
@@ -2861,9 +2872,9 @@ begin
   Result := True;
 end;
 
-function CurrentResolver: TModuleResolver;
+function ResolverUnder(Rules: TLoadRules): TModuleResolver;
 begin
-  Result := ProvidedResolver;
+  if ReachesHostSettings(Rules) then Result := ProvidedResolver else Result := nil;
   if Result = nil then
   begin
     if HostResolver = nil then
@@ -2873,6 +2884,11 @@ begin
     end;
     Result := HostResolver;
   end;
+end;
+
+function CurrentResolver: TModuleResolver;
+begin
+  Result := ResolverUnder(CurrentLoadRules);
 end;
 
 { a module's key that is a virtual module's address (a URI such as host:pkg/main or https://...), not a path }
@@ -2907,7 +2923,8 @@ type
     Importer: string;
     Resolver: TModuleResolver;
     function IsProjectGraph(const Canonical: string): Boolean;
-    function Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
+    { Guest: a config's own load asks, which may read the config's tree (SetGuestScope) }
+    function Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
     procedure Probe(const ACandidatePath: string);
   end;
 
@@ -2916,12 +2933,26 @@ threadvar
   GuestLoads: Boolean;
   ProviderGraph: TProviderGraphCheck;
 
-{ called through a local copy, as the other procedural threadvars (see CallBenchProgress) }
-function CallProviderGraph(const Path, ImportingFile, PackageRoot: string): Boolean;
+{ the host's check of a provider package's file, which its set-up loads do not reach; called through a local copy, as
+  the other procedural threadvars (see CallBenchProgress) }
+function InProviderPackage(const Path, ImportingFile, PackageRoot: string): Boolean;
 var H: TProviderGraphCheck;
 begin
   H := ProviderGraph;
-  Result := H(Path, ImportingFile, PackageRoot);
+  Result := Assigned(H) and ReachesHostSettings(CurrentLoadRules) and H(Path, ImportingFile, PackageRoot);
+end;
+
+{ whether the load under way is one a config names (SetGuestLoads), not one of a script whose job runs meanwhile }
+function IsConfigLoad: Boolean;
+begin
+  Result := GuestLoads and (CurrentLoadRules <> lrEngine);
+end;
+
+{ whether the read policy judges the load under way: a script's, whenever it runs (a function a host module left behind
+  imports as the guest it runs for), and a config's. The host's own loads are not judged }
+function LoadIsJudged: Boolean;
+begin
+  Result := (CurrentLoadRules = lrEngine) or IsConfigLoad;
 end;
 
 procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
@@ -2937,7 +2968,7 @@ end;
 
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
-    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant',
+    'the path is outside the project and no read grant covers it', 'a computed import() or an importValue() needs a read grant',
     'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
 { what a read event names: the canonical path, or, when that is unknown, the path as requested made absolute (its
@@ -2951,10 +2982,10 @@ function GuestReadAllowed(const Path: UnicodeString; var Err: UnicodeString): Bo
 var Canonical: string; Denial: TReadDenial;
 begin
   Result := True;
-  if not GuestLoads or (ReadPolicy = nil) then Exit;
+  if not GuestLoads or (ReadPolicy = nil) or SandboxActive then Exit;
   Canonical := CanonicalCapabilityPath(UTF8Encode(Path));
   ReadPolicy.PackageDir := '';
-  if ReadPolicy.Verdict(Canonical, True, Denial) then Exit;
+  if ReadPolicy.Verdict(Canonical, True, True, Denial) then Exit;
   if Assigned(ReadPolicy.Audit) then
     ReadPolicy.Audit(False, ReadSubject(Canonical, UTF8Encode(Path)), READ_DENIAL_REASONS[Denial]);
   Pending := VUndefined;
@@ -2965,9 +2996,13 @@ end;
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 begin
-  FreeAndNil(ReadPolicy);
-  if not On then Exit;
-  ReadPolicy := TReadPolicy.Create;
+  if not On then
+  begin
+    FreeAndNil(ReadPolicy);
+    Exit;
+  end;
+  { changed in place: a host can set it from a callback of a resolution that the policy is judging }
+  if ReadPolicy = nil then ReadPolicy := TReadPolicy.Create;
   ReadPolicy.Caps := Caps;
   { spelled as the paths it is compared with are (CanonicalCapabilityPath): a root from the working directory can be
     a Windows short name (C:\Users\RUNNER~1\...) that the canonical path of a file inside it spells out in full }
@@ -2991,7 +3026,7 @@ begin
   Result := True;
 end;
 
-function TReadPolicy.Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
+function TReadPolicy.Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
 begin
   { no scope, project or package can be compared with a path whose real path is unknown }
   Denial := rdUnresolved;
@@ -2999,7 +3034,7 @@ begin
   Denial := rdDenied;
   if Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit(False);
   if Literal_ and IsProjectGraph(Canonical) then Exit(True);
-  if Literal_ and GuestLoads and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
+  if Literal_ and Guest and (GuestScopeDir <> '') and IsPathWithinScope(Canonical, GuestScopeDir) then Exit(True);
   if Literal_ and (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir) then Exit(True);
   if Caps.AllowsCanonicalPath(gcRead, Canonical) then Exit(True);
   if Literal_ then Denial := rdOutsideProject else Denial := rdComputedImport;
@@ -3013,10 +3048,9 @@ var Canonical: string; Denial: TReadDenial; E: EReadRefused;
 begin
   Canonical := CanonicalCapabilityPath(ACandidatePath);
   { a provider package's own file: confined and verified, the import grant covers it }
-  if Assigned(ProviderGraph) and Assigned(Resolver) and
-     CallProviderGraph(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
+  if Assigned(Resolver) and InProviderPackage(ACandidatePath, Importer, Resolver.ProbePackageDirectory) and
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
-  if Verdict(Canonical, Literal, Denial) then Exit;
+  if Verdict(Canonical, Literal, IsConfigLoad, Denial) then Exit;
   E := EReadRefused.Create(Spec);
   E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
@@ -3181,12 +3215,11 @@ begin
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
   else if SandboxActive then Ref := UTF8Encode(Referrer)
   else Ref := ExpandFileName(UTF8Encode(Referrer));
-  { the read policy judges every request while it is on: the run's (a function a host module left behind imports as
-    the guest it runs for) and a config's loads; the host's own loads before the run are not judged }
+  { a sandbox's files are its own, and never judged }
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
     capability set (docs/virtual-modules.md), so it reaches no host file the script could not }
-  Guard := Policy <> nil;
+  Guard := (Policy <> nil) and not SandboxActive and LoadIsJudged;
   if Guard then
   begin
     Policy.Spec := UTF8Encode(Spec);
@@ -3233,10 +3266,9 @@ begin
       Policy.PackageDir := '';
       if Literal and (Resolver.ProbePackageDirectory <> '') then
         Policy.PackageDir := CanonicalCapabilityPath(Resolver.ProbePackageDirectory);
-      ProviderAllowed := Assigned(ProviderGraph) and
-        CallProviderGraph(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
+      ProviderAllowed := InProviderPackage(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
-      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, Denial) then
+      if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad, Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
           Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
@@ -3885,17 +3917,20 @@ begin
   Result := True;
 end;
 
-{ metaResolve(modulePath, argc, specifier): import.meta.resolve(specifier) of the module at modulePath, as
-  GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
+{ metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
+  modulePath, as GocciaScript resolves it: an absolute specifier as it is, any other against the module's directory, as a file:
   URL (the file need not exist) }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString;
+var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
 begin
   if (Argc < 2) or (PrimitiveToNumber(Args[2]) < 1) then
     Exit(ThrowTypeError('import.meta.resolve requires a specifier argument'));
   if (Argc < 3) or not ToStringV(Args[3], S) then Exit(False);
   Spec := UTF8Encode(StrToUnicode(StrOf(S)));
   Ref := ArgStr(Args, Argc, 1);
+  { as an import of this module resolves }
+  if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
+  else Resolver := ResolverUnder(lrEngine);
   Result := True;
   { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
   if FindHostModuleKey(UnicodeString(Spec), Registered) then
@@ -3920,7 +3955,7 @@ begin
     if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
        ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
-       CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
+       Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
     begin
       Res := StrFromUnicode(Path);
       Exit;
@@ -3929,12 +3964,12 @@ begin
     on E: Exception do
       if IsEngineFault(E) then raise;
   end;
-  { a bare specifier through the run's resolver (its aliases and import map); the file need not exist }
+  { a bare specifier through the engine's resolver (its aliases and import map); the file need not exist }
   if not IsRelativeSpecifier(Spec) and (Spec <> '') and (Spec[1] <> '/') and (Spec[1] <> '\') and
      not ((Length(Spec) >= 2) and (Spec[2] = ':')) then
   begin
     try
-      Path := CurrentResolver.Resolve(Spec, RefPath);
+      Path := Resolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
       else Res := StrFromUnicode(ModuleFileURL(Path));
       Exit;
@@ -3956,9 +3991,9 @@ begin
   Res := StrFromUnicode(ModuleFileURL(Path));
 end;
 
-{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path) (modules.js) }
-function HostInitImportMeta(Meta: TValue; const Path: UnicodeString): Boolean;
-var A: array[0..1] of TValue; F, R: TValue;
+{ Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path, module) (modules.js) }
+function HostInitImportMeta(Meta: TValue; const Path: UnicodeString; ModuleId: Integer): Boolean;
+var A: array[0..2] of TValue; F, R: TValue;
 begin
   Result := True;
   if not IsObject(SharedV) then Exit;
@@ -3968,7 +4003,8 @@ begin
   if not GetV(SharedV, AtomOf('initImportMeta'), F) or not IsCallable(F) then begin PopRoots(2); Exit; end;
   A[0] := RootAt(TempTop - 2);
   A[1] := RootAt(TempTop - 1);
-  Result := CallValue(F, SharedV, @A[0], 2, R);
+  A[2] := MkInt(ModuleId);
+  Result := CallValue(F, SharedV, @A[0], 3, R);
   PopRoots(2);
 end;
 
@@ -4100,7 +4136,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
-  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
+  DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 4);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
   DefineNative(RootAt(TempTop - 1), 'fileSize', Host_FileSize, 1);
   DefineNative(RootAt(TempTop - 1), 'isAbsolutePath', Host_IsAbsolutePath, 1);
@@ -4177,7 +4213,8 @@ begin
     AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
     AddRoot(@TestingInstallV);
     AddRoot(@DiscardTimersV);
-    AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
+    AddRoot(@TimerQueue); AddRoot(@TimerOneShots); AddRoot(@TimerIntervals);
+    AddRoot(@TimerHostTasks);
     AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
     AddRoot(@RejectionTaskV);
   end;
@@ -4186,6 +4223,8 @@ begin
   SetRejectionEvents(False);
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
+  TimerOneShots := VUndefined;
+  TimerIntervals := VUndefined;
   TimerHostTasks := VUndefined;
   TimerRearmed := VUndefined;
   SettleTimersV := VUndefined;
@@ -4282,6 +4321,8 @@ begin
       Result := GetV(RootAt(TempTop - 1), AtomOf('fireNext'), FireNextV) and
         GetV(RootAt(TempTop - 1), AtomOf('discard'), DiscardTimersV) and
         GetV(RootAt(TempTop - 1), AtomOf('queue'), TimerQueue) and
+        GetV(RootAt(TempTop - 1), AtomOf('oneShots'), TimerOneShots) and
+        GetV(RootAt(TempTop - 1), AtomOf('intervals'), TimerIntervals) and
         GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks) and
         GetV(RootAt(TempTop - 1), AtomOf('rearmed'), TimerRearmed) and
         GetV(RootAt(TempTop - 1), AtomOf('settle'), SettleTimersV);
@@ -4933,8 +4974,33 @@ begin
   Result := EmbedderWorkPending or FetchTaskPending;
 end;
 
+threadvar
+  { the next timer is the first of a run, which has its whole budget of virtual timers (prelude/timers.js spend) }
+  TimerBudgetStarts: Boolean;
+
+procedure StartRunTimers;
+begin
+  TimerBudgetStarts := True;
+  ReportDone := False;
+end;
+
+{ the run has spent its budget of Limit timers and another is due (ADR 0347). True ends the drain and leaves that timer
+  queued: once a test file has loaded, whose tests go on with it on a budget of their own, and after the test report,
+  when no test waits for it and RunTestSuites drops it. Everywhere else, a test file whose top-level await still waits included, the run fails with
+  an error that names the limit, or the test that ran under its own deadline does, and the timers go with it }
+function TimerBudgetSpent(Limit: TValue): Boolean;
+var R: TValue;
+begin
+  if ReportDone or (JobErrorsDropWork and not EntryEvaluationPending) then Exit(True);
+  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
+  TimerBudgetStarts := True;
+  Result := ThrowError('Error', 'Timer limit reached: ' + IntToStr(Trunc(NumOf(Limit))) + ' timers started or repeated ' +
+    'since the run''s first timer fired have run, and another is due. No real time passes between timers, so timers ' +
+    'that keep starting timers would never let the run end');
+end;
+
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -5036,8 +5102,11 @@ begin
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
         otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
-      if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
+      A[4] := MkBool(TimerBudgetStarts);
+      TimerBudgetStarts := False;
+      if not CallValue(FireNextV, VUndefined, @A[0], 5, R) then Exit(False);
       if R = VTrue then Continue;
+      if IsNumber(R) and not TimerBudgetSpent(R) then Exit(False);
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;
       IdleCounter := InstrLeft;
@@ -5090,6 +5159,8 @@ begin
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerOneShots) then ArraySetLength(ObjOf(TimerOneShots), 0);
+      if IsObject(TimerIntervals) then ArraySetLength(ObjOf(TimerIntervals), 0);
       if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
       if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
     end;
@@ -5102,7 +5173,8 @@ end;
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
 begin
-  ReportJson := ''; ReportErr := ''; ReportDone := False;
+  ReportJson := ''; ReportErr := '';
+  StartRunTimers;
   Late := '';
   SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
@@ -5142,6 +5214,9 @@ begin
       Late := TakePendingString;
       if Late = '' then Late := 'uncaught exception';
     end;
+    { a timer the tests left that the event loop did not reach (an interval, a chain that spent the budget) ends with
+      them. An abort meanwhile is the caller's to report }
+    if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Pending := VUndefined;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
@@ -5315,7 +5390,8 @@ begin
   Entries := nil;
   Total := 0;
   DurationNanoseconds := 0;
-  ReportJson := ''; ReportErr := ''; ReportDone := False;
+  ReportJson := ''; ReportErr := '';
+  StartRunTimers;
   BenchEntryCount := 0;
   BenchTotal := 0;
   BenchDuration := 0;

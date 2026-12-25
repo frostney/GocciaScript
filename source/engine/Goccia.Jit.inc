@@ -724,15 +724,16 @@ begin
   MovMR(jBX, A * 8, jAX);
 end;
 
-{ xmm0 to a Number in R[A] as MkNumber makes it: an int when it is one (not -0), else the double }
+{ xmm0 to a Number in R[A] as MkNumber makes it: an int when it is one (not -0), a NaN the canonical one (an element's
+  bytes may be any NaN's, whose bits would be another value's tag), else the double }
 procedure StoreNumber(A: Integer);
-var NotInt, Done, L_NZ, L_NEG, L_END: Integer;
+var NotInt, L_NAN, L_NZ, L_NEG, L_DBL, L_END: Integer;
 begin
   CvtTX32(jCX, 0);
   Cvt32ToX(1, jCX);
   SseRR($66, $2E, 0, 1);
+  L_NAN := JccFwd(ccP);
   NotInt := JccFwd(ccNE);
-  Done := JccFwd(ccP);
   { 0: -0 stays a double }
   AluRR($85, jCX, jCX, False);
   L_NZ := JccFwd(ccNE);
@@ -743,8 +744,13 @@ begin
   JRex(False, jAX, 0, jCX); JB($8B); JModRR(jAX, jCX);   { mov eax, ecx }
   StoreInt(A);
   L_END := JmpFwd;
-  PatchHere(NotInt); PatchHere(Done); PatchHere(L_NEG);
-  StoreArith(A);
+  PatchHere(L_NAN);
+  MovRI(jAX, CANON_NAN);
+  L_DBL := JmpFwd;
+  PatchHere(NotInt); PatchHere(L_NEG);
+  MovqRX(jAX, 0);
+  PatchHere(L_DBL);
+  MovMR(jBX, A * 8, jAX);
   PatchHere(L_END);
 end;
 

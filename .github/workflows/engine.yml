@@ -777,6 +777,12 @@ jobs:
             -obuild/module-provider-test scripts/engine/module-provider-test.pas
           timeout 20 build/module-provider-test
 
+      - name: A script's import follows its engine's settings whenever it runs, and a set-up load reaches none
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/import-rules-test scripts/engine/import-rules-test.pas
+          timeout 60 build/import-rules-test
+
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -794,6 +800,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/embedder-host-work-test scripts/engine/embedder-host-work-test.pas
           python3 scripts/engine/embedder-host-work-test.py build/embedder-host-work-test
+
+      - name: Each run has its own budget of virtual timers, and one that spends it fails
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/timer-budget-test scripts/engine/timer-budget-test.pas
+          timeout 60 build/timer-budget-test
 
       - name: A provider package's download ends at the run's deadline
         run: |
