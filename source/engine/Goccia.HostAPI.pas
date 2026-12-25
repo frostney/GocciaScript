@@ -3076,7 +3076,12 @@ begin
   Saved := CurRealm;
   if Saved <> HostRealm then SwitchRealm(HostRealm);
   try
-    NewPermissionDenied(UnicodeString(Capability), UnicodeString(Scope), UnicodeString(Suggestion), E);
+    { a refusal of its construction (the memory limit's RangeError) is the rejection instead }
+    if not NewPermissionDenied(UnicodeString(Capability), UnicodeString(Scope), UnicodeString(Suggestion), E) then
+    begin
+      E := Pending;
+      Pending := VUndefined;
+    end;
   finally
     if Saved <> HostRealm then SwitchRealm(Saved);
   end;

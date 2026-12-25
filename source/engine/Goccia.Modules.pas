@@ -3332,7 +3332,10 @@ begin
   begin
     { the key, as long as the script's specifier: reserved, a refusal rejecting the import as any other error }
     if not StrFromUnicodeChecked(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType), S) then
+    begin
+      PopRoots(1);
       Exit(Reject);
+    end;
     PopRoots(1);
     PushRoot(S);
   end;

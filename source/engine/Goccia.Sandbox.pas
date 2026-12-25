@@ -253,11 +253,15 @@ end;
 
 { Node's error for a failed operation (Goccia.Sandbox.FileSystemErrors): code, errno, path, syscall and dest }
 function ThrowFsError(E: ESandboxFsError; const Syscall, Path, Dest: UnicodeString; HasDest: Boolean): Boolean;
-var D: TSandboxFileSystemErrorDefinition; Base: Integer;
+var D: TSandboxFileSystemErrorDefinition; Base: Integer; Msg: UnicodeString;
 begin
   D := SandboxFileSystemErrorDefinition(E);
+  Msg := SandboxFileSystemErrorMessage(D, Syscall, Path, Dest, HasDest);
+  { the message quotes the script's paths, which the path and dest properties repeat: reserved first }
+  if not ReserveErrorText(Length(Msg), StringBytes(Length(Path)) + Ord(HasDest) * StringBytes(Length(Dest))) then
+    Exit(False);
   Base := TempTop;
-  PushRoot(MakeError(ErrorProto, SandboxFileSystemErrorMessage(D, Syscall, Path, Dest, HasDest)));
+  PushRoot(MakeError(ErrorProto, Msg));
   SetProp(Base, 'code', StrFromUnicode(D.Code));
   SetProp(Base, 'errno', MkNumber(D.Errno));
   SetProp(Base, 'path', StrFromUnicode(Path));

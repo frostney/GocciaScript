@@ -687,6 +687,12 @@ threadvar
   ToPrimitiveKey: PStr;
 function ThrowError(const Kind, Msg: UnicodeString): Boolean;
 function ThrowTypeError(const Msg: UnicodeString): Boolean;
+{ the reservation an error needs before it is made when its message, MsgLen code units, quotes what the script made
+  (a property key, a path), with Extra bytes more for properties that repeat that text (ADR 0202): nothing for a
+  message of 4,096 code units or fewer, or while the limit's own error is being made; else the message and the stacks
+  AttachStackWithHeader makes for it (one when the profile has stack traces, two under hidden paths), each frame line
+  counted at 128 code units. False with the limit's RangeError pending when they do not fit. Collects }
+function ReserveErrorText(MsgLen: Int64; Extra: Int64 = 0): Boolean;
 function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at. Reserved, for an error the script makes (its
@@ -1087,6 +1093,10 @@ type
 const
   { the timers kept for the runs to come, in the process: past that many, a timer ends with its run }
   IDLE_LIMIT_TIMERS_MAX = 32;
+  { ReserveErrorText: a message longer than LONG_ERROR_MESSAGE code units is reserved with what repeats it, a stack's
+    frame lines counted at STACK_FRAME_RESERVE code units each }
+  LONG_ERROR_MESSAGE = 4096;
+  STACK_FRAME_RESERVE = 128;
 
 var
   IdleLimitTimers: TLimitTimer;
@@ -2322,6 +2332,9 @@ end;
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
 var C, M: TValue;
 begin
+  { the scope is the script's path or host, as long as it made it: the message, its stacks and the scope property
+    that repeat it are reserved first }
+  if not ReserveErrorText(Length(Capability) + 2 + Length(Scope), StringBytes(Length(Scope))) then Exit(False);
   C := PermissionDeniedCtor;
   if not IsCallable(C) then
   begin
@@ -4264,9 +4277,6 @@ end;
 
 const
   STACK_TRACE_FRAME_LIMIT = 100;   { frames a stack trace renders; the rest are counted in a last line }
-  { ThrowError: a message longer than this is reserved with its stack, each frame line counted at the second }
-  LONG_ERROR_MESSAGE = 4096;
-  STACK_FRAME_RESERVE = 128;
 
 { a data property of O or its prototypes (False for an accessor or none: reading it never runs code) }
 function DataPropertyOf(O: PObj; Key: PStr; var V: TValue): Boolean;
@@ -4822,18 +4832,26 @@ begin
   PopRoots(1);
 end;
 
+function ReserveErrorText(MsgLen: Int64; Extra: Int64): Boolean;
+var Stacks: Integer;
+begin
+  if (MsgLen <= LONG_ERROR_MESSAGE) or MemDelivering then Exit(True);
+  Stacks := 0;
+  if ProfileStackTraces then
+  begin
+    Stacks := 1;
+    if StackPathRoot <> '' then Stacks := 2;
+  end;
+  Result := HeapReserve(StringBytes(MsgLen) +
+    Stacks * StringBytes(MsgLen + STACK_TRACE_FRAME_LIMIT * STACK_FRAME_RESERVE) + Extra) or ThrowMemoryLimit;
+end;
+
 function ThrowError(const Kind, Msg: UnicodeString): Boolean;
 var P: TValue;
 begin
-  { a message that quotes what the script named, such as a property key, is as long as the script made it: room for
-    its string and for the stack that repeats it is reserved first (the stack's frames counted at
-    STACK_FRAME_RESERVE code units for each of at most STACK_TRACE_FRAME_LIMIT), and when that does not fit the
-    limit's RangeError is thrown instead (ADR 0202). A message of LONG_ERROR_MESSAGE code units or fewer is not
-    reserved: the engine's own are shorter }
-  if (Length(Msg) > LONG_ERROR_MESSAGE) and not MemDelivering and
-     not HeapReserve(StringBytes(Length(Msg)) +
-       StringBytes(Length(Msg) + STACK_TRACE_FRAME_LIMIT * STACK_FRAME_RESERVE)) then
-    Exit(ThrowMemoryLimit);
+  { a message that quotes what the script named, such as a property key, is as long as the script made it: it and its
+    stacks are reserved first, and when they do not fit the limit's RangeError is thrown instead }
+  if not ReserveErrorText(Length(Msg)) then Exit(False);
   if Kind = 'TypeError' then P := TypeErrorProto
   else if Kind = 'RangeError' then P := RangeErrorProto
   else if Kind = 'SyntaxError' then P := SyntaxErrorProto
