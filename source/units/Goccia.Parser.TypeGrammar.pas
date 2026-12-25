@@ -19,18 +19,22 @@ unit Goccia.Parser.TypeGrammar;
 // a function type, a `{` a mapped type, a `[` an index signature), and its
 // line break rules: no postfix `[`, `!`, type argument list or conditional
 // `extends` after a line break, and a line break ends an object type's member.
-// It is stricter in five places, each one where TypeScript's parser takes text
-// that its checker then always reports and that holds code, JSDoc syntax or
-// nothing at all:
+// It is stricter in six places, each one where TypeScript's parser takes text
+// that holds code, JSDoc syntax or nothing at all. In the first five its
+// checker then reports the text, unless a `// @ts-nocheck` or `// @ts-ignore`
+// comment silences it:
 //
 // - a property's initializer in an object type, `{ a: T = 1 }`: code that
 // would be erased (TS1247);
 // - an accessor's body in an object type, `{ get a(): T { ... } }` (TS1183);
-// - a decorator on a parameter of a function type;
+// - a decorator on a parameter of a function type after the first (TS1206);
+// TypeScript's parser refuses one on the first;
 // - JSDoc types: `*`, `?`, a prefix `!`, a postfix `?` outside a tuple's
-// element, and `function(...)` (TS8020, TS17019, TS17020). A postfix `!`
-// stays, as the parser took it before this reader;
-// - an empty type argument or type parameter list, `Foo<>` (TS1099, TS1098).
+// element, `function(...)` and `Foo.<T>` (TS8020, TS17019, TS17020). A
+// postfix `!` stays, as the parser took it before this reader;
+// - an empty type argument or type parameter list, `Foo<>` (TS1099, TS1098);
+// - an import type's attribute value other than a string, which TypeScript's
+// parser reads as an expression, `import("m", { with: { a: n++ } })`.
 //
 // It is more lenient in three, none of which erases code: a function or
 // constructor type as a member of a union or an intersection without
@@ -49,8 +53,11 @@ unit Goccia.Parser.TypeGrammar;
 // or '>>>' that closes type argument lists as that many '>', and a '<<' where a
 // list opens as two '<'. It recurses once for each level a type nests; past
 // MAX_NESTING_DEPTH levels, or when the native stack runs low, it stops and
-// reports nothing, leaving the run to the token-level check alone. The deepest
-// nesting in real code is far below that limit (Goccia.NestingLimit).
+// reports nothing, leaving the run to the token-level check alone, so code in
+// a type nested deeper than that is erased as before. Types nest deeper than
+// expressions may (test-cli-parser.ts parses predicates 20,000 levels deep),
+// so this is no SyntaxError. The deepest nesting in real code is far below
+// that limit (Goccia.NestingLimit).
 
 interface
 
@@ -1347,10 +1354,10 @@ begin
       Next;
       Expect(gttColon, '":"', 'after an import attribute''s name');
       Expect(gttString, 'a string', 'as an import attribute''s value');
-      if TypeAt in [gttComma, gttSemicolon] then
+      if TypeAt = gttComma then
         Next
       else if TypeAt <> gttRightBrace then
-        FailExpected('"}"', 'to close an import type''s attributes');
+        FailExpected('","', 'after an import attribute');
     end;
     Next;
     if TypeAt = gttComma then
@@ -1758,9 +1765,12 @@ begin
   Depth := 0;
   for I := AFrom to ATo - 1 do
     case FTokens.At(I).TokenType of
-      gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead:
+      // A '}' that closes a template substitution is a gttRightBrace; the
+      // span after it is the gttTemplateMiddle or gttTemplateTail.
+      gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
+      gttTemplateMiddle:
         Inc(Depth);
-      gttRightParen, gttRightBracket, gttRightBrace, gttTemplateTail:
+      gttRightParen, gttRightBracket, gttRightBrace:
         Dec(Depth);
       gttSemicolon:
         if Depth <= 0 then

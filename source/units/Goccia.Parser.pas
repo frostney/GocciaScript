@@ -869,6 +869,8 @@ type
       const AOpenParenIndex: Integer = -1): Boolean;
     function DotContinuesAcrossLineBreak(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
+    function FollowsInferName(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
     function TypeContinuesAcrossLineBreak(const ATokenIndex,
       ATypeStartIndex: Integer; const AClosesImportType: Boolean;
       const ALexicalGoal: TGocciaLexicalGoal): Boolean;
@@ -14474,6 +14476,17 @@ begin
     not NextLineStartsStatementAfterDot(ALexicalGoal);
 end;
 
+// Whether FTokens[ATokenIndex] is the name after `infer`, whose constraint's
+// `extends` may start the next line, as TypeScript's
+// tryParseConstraintOfInferType reads it.
+function TGocciaParser.FollowsInferName(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+begin
+  Result := (ATokenIndex - 1 >= ATypeStartIndex) and
+    (FTokens[ATokenIndex - 1].TokenType = gttIdentifier) and
+    (FTokens[ATokenIndex - 1].Lexeme = KEYWORD_INFER);
+end;
+
 // Whether a type continues across a line break between FTokens[ATokenIndex] and
 // Peek under ASI. Both CollectTypeAnnotationTokens and SkipUntilSemicolon ask
 // this single rule:
@@ -14483,8 +14496,11 @@ end;
 // - FTokens[ATokenIndex] still expects Peek as its operand
 //   (TypeTokenExpectsOperand), except a trailing '.' whose next line starts a
 //   statement of its own (`typeof shapes.` / `let unit = 2`);
-// - Peek is an infix type operator (`|`, `&`, `=>`, `extends`, `?`, `:`), or
+// - Peek is an infix type operator (`|`, `&`, `=>`, `?`, `:`), or
 //   `is` continuing an `asserts` predicate target across the line break;
+//   `extends` continues only an `infer` name: TypeScript starts no
+//   conditional type at an `extends` after a line break, so under ASI
+//   `p: number` and then `extends = 1` are two class members;
 // - Peek is a leading '.' that qualifies FTokens[ATokenIndex]: a name or
 //   keyword (other than `true`, `false`, `null`, `void` and `this` when
 //   standing as whole types rather than entity or member names), or the ')' of
@@ -14501,7 +14517,9 @@ begin
   if PreviousToken.TokenType = gttDot then
     Exit(DotContinuesAcrossLineBreak(ALexicalGoal));
   Result := TypeTokenExpectsOperand(ATokenIndex, ATypeStartIndex, Peek) or
-    TypeOperatorContinuesType(Peek) or
+    (TypeOperatorContinuesType(Peek) and
+     ((Peek.TokenType <> gttExtends) or
+      FollowsInferName(ATokenIndex, ATypeStartIndex))) or
     ((Peek.TokenType = gttIdentifier) and (Peek.Lexeme = KEYWORD_IS) and
      IsAssertsTarget(ATokenIndex, ATypeStartIndex)) or
     ((Peek.TokenType = gttDot) and
@@ -17482,6 +17500,9 @@ begin
       ASecondaryContextualTerminator, AAllowInitialObjectType, False, '',
       False));
 
+  // No default of an earlier type stands for this one when the collector
+  // refuses it before ValidateTypeSyntaxTokens records any.
+  FTypeDefaultCount := 0;
   try
     Result := CollectTypeAnnotationTokens(ATerminators, AContextualTerminator,
       ASecondaryContextualTerminator, AAllowInitialObjectType, False, '',
@@ -18454,6 +18475,9 @@ begin
   else
     LoopSeparator := '';
   StartIndex := FCurrent;
+  // No default of an earlier type stands for this one when the collector
+  // refuses it before ValidateTypeSyntaxTokens records any.
+  FTypeDefaultCount := 0;
   try
     Result := CollectTypeAnnotationTokens([
     gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,

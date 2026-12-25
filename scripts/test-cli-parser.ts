@@ -2286,7 +2286,10 @@ console.log("Code inside or beside a type...");
   // type stop being erased with it (#2694, #2677, #2688, #3470). Each row is a
   // type with the token the SyntaxError stands at marked as <|...|>, and it is
   // refused in every place a type is written, on one line and across lines,
-  // with and without --compat-asi, in a .ts and a .tsx file.
+  // in a .ts file and, when the source holds a '<', in a .tsx file. A line
+  // break is where ASI could end the type, so --compat-asi runs across lines
+  // and for the row whose type a line break continues; on one line it reads
+  // the type as the run without it does.
   // `infix` marks a row whose marked token joins two operands: in an `as`
   // or `satisfies` assertion it ends the type and is the operator it is
   // (`x as Foo + (n = 5)` adds), so those rows stand in the other places.
@@ -2320,6 +2323,7 @@ console.log("Code inside or beside a type...");
     { name: "a parameter", source: (t) => `const g = (p: ${t}) => p;` },
     { name: "a return type", source: (t) => `const g = (): ${t} => null as any;` },
     { name: "a class field", source: (t) => `class K { p: ${t}; }` },
+    { name: "a catch binding", source: (t) => `try { throw 1; } catch (e: ${t}) {}` },
     { name: "a type argument", source: (t) => `let v: Array< ${t} > = [];` },
     { name: "an as assertion", asserted: true, source: (t) => `const v = x as ${t};` },
     { name: "a satisfies assertion", asserted: true, source: (t) => `const v = x satisfies ${t};` },
@@ -2346,10 +2350,11 @@ console.log("Code inside or beside a type...");
           const before = source.slice(0, offset);
           const line = before.split("\n").length;
           const column = offset - before.lastIndexOf("\n");
-          for (const extension of ["ts", "tsx"]) {
+          const asi = layout === "across lines" || type.includes("\n");
+          for (const extension of source.includes("<") ? ["ts", "tsx"] : ["ts"]) {
             const path = join(tmp, `case.${extension}`);
             writeFileSync(path, source);
-            for (const flags of [[], ["--compat-asi"]])
+            for (const flags of asi ? [[], ["--compat-asi"]] : [[]])
               assertSyntaxError("", `${JSON.stringify(type)} in ${place.name}, ${layout} (case.${extension}, ${mode(flags)})`,
                 [...flags, path], place.asserted && asserted != null
                   ? { messageIncludes: asserted, line, column }
@@ -2357,9 +2362,53 @@ console.log("Code inside or beside a type...");
           }
         }
 
+    // What the type grammar refuses beyond the rows above, each at the token
+    // TypeScript reports (ADR 0344): code its parser takes into an object
+    // type, the type arguments of an `implements` clause, an import type's
+    // attributes, and the forms its checker reports.
+    const refused: { desc: string; source: string; message: string; column: number }[] = [
+      { desc: "a property's initializer in an object type", source: "let v: { p: number = n++ } = null as any;", message: '"=" is not valid type syntax', column: 20 },
+      { desc: "an accessor's body in an object type", source: "let v: { get p(): number { n++ } } = null as any;", message: '"{" is not valid type syntax', column: 26 },
+      { desc: "an expression in an implements clause's type arguments", source: "class A implements Foo<n = 5> {}", message: 'Unexpected "=" after the type "n"', column: 26 },
+      { desc: "a decorator on a function type's second parameter", source: "let v: (a: number, @dec x: number) => void = null as any;", message: '"@" is not valid type syntax', column: 20 },
+      { desc: "a JSDoc nullable type", source: "let v: ?Foo = null;", message: '"?" is not valid type syntax', column: 8 },
+      { desc: "a JSDoc all type", source: "let v: * = null;", message: '"*" is not valid type syntax', column: 8 },
+      { desc: "a JSDoc postfix nullable type", source: "let v: Foo? = null;", message: 'Unexpected "?" after the type "Foo"', column: 11 },
+      { desc: "a JSDoc function type", source: "let v: function(number) = null;", message: '"function" is not valid type syntax', column: 8 },
+      { desc: "an empty type argument list", source: "let v: Foo<> = null;", message: 'Expected a type before ">"', column: 12 },
+      { desc: "a ';' between an import type's attributes", source: 'let v: import("m", { with: { a: "x"; b: "y" } }).T = null;', message: 'Expected "," after an import attribute, found ";"', column: 36 },
+      { desc: "an import type's attribute value that is not a string", source: 'let v: import("m", { with: { a: n++ } }).T = null;', message: 'Expected a string as an import attribute\'s value, found "n"', column: 33 },
+    ];
+    for (const { desc, source, message, column } of refused) {
+      const path = join(tmp, "refused.ts");
+      writeFileSync(path, `let n = 0; class Foo {}\n${source}\nconsole.log(n);\n`);
+      assertSyntaxError("", desc, [path], { message, line: 2, column });
+    }
+    // The forms the grammar reads as the parser did before, more leniently
+    // than TypeScript, and a valid template literal in a default before a ';'.
+    const lenient: { desc: string; source: string }[] = [
+      { desc: "a function type in a union without parentheses", source: "let v: string | () => void = 'ok';" },
+      { desc: "a type predicate in a variable's annotation", source: "const g = (x: unknown) => { const v: x is string = 'ok' as any; return v; }; let v = g(1);" },
+      { desc: "a private name in a type query", source: "class K { #p = 'ok'; m() { const v: typeof this.#p = this.#p; return v; } } let v = new K().m();" },
+      { desc: "a template literal with a substitution in a default before a ';'", source: "let x = 1; let f: (cb = () => { String(`${x}`); }) => void; let v = 'ok';" },
+    ];
+    for (const { desc, source } of lenient) {
+      const path = join(tmp, "lenient.ts");
+      writeFileSync(path, `${source}\nconsole.log(v);\n`);
+      const res = runLoaderJson("", [path]);
+      if (res.exitCode !== 0 || res.json.ok !== true || !JSON.stringify(res.json.output).includes("ok"))
+        throw new Error(`${desc} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
     // The reader steps over each token of a type once: an object type of
     // 50,000 members and a function type of 50,000 parameters with defaults
-    // read in time linear in their size (docs/testing.md).
+    // read in time linear in their size (docs/testing.md). On x86_64 Linux
+    // one read of 50,000 took at most 1.28 times as long as eight of 6,250 for
+    // members and 1.10 for defaults, in eight runs of each. A reader that
+    // found each default by a linear search of the recorded ones took 5.6
+    // times as long at these sizes, and one that scanned the type from its
+    // start before each member 6.45 times at 2,000 and 16,000 members. The
+    // bound is 2.8; neither was measured on the macOS Intel runner.
     expectGrowsLinearly("an object type's members, read by the type grammar", tmp, {
       ...parseWork({ before: "let v: { ", open: "a: Array<{ b: number }>; ", inner: "", close: "", after: "} = null as any;\n" },
         { fileName: "t.ts" }),
@@ -2928,6 +2977,21 @@ console.log("Malformed type annotations...");
 
   for (const { desc, source, messageIncludes, line, column, args } of malformed)
     assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
+
+  // A line break is found in the characters between two tokens (ADR 0344), so
+  // every line terminator, and a comment that holds one, ends a type under ASI
+  // as a line feed does: the block after the annotation runs, and a '(' after
+  // a class field's type is refused. On one line both are refused.
+  for (const [name, terminator] of [["CRLF", "\r\n"], ["CR", "\r"], ["U+2028", "\u2028"], ["U+2029", "\u2029"],
+    ["a block comment holding a line feed", " /*\n*/ "]]) {
+    const res = runLoaderJson(`let x = 1\nclass Foo {}\nlet a: Foo${terminator}{ x++ }\nconsole.log(x)\n`, ["--compat-asi"]);
+    if (res.exitCode !== 0 || res.json.ok !== true || !JSON.stringify(res.json.output).includes("2"))
+      throw new Error(`a block after an annotation and a ${name} under ASI should run, got exit ${res.exitCode} ` +
+        `${JSON.stringify(res.json.error ?? res.json.output)}`);
+    assertSyntaxError(`let n = 0\nclass Foo {}\nclass C { p: Foo${terminator}(n = 5); }\nconsole.log(n)\n`,
+      `a parenthesized assignment after a class field's type and a ${name} under ASI`, ["--compat-asi"],
+      { messageIncludes: 'Unexpected "(" after the type "Foo"' });
+  }
 
   // Under ASI the '.' of a qualified type name continues it across a line
   // break (tests/language/asi/type-annotations.js), but only after a name or

@@ -1,5 +1,5 @@
 /*---
-description: Under ASI a statement on the line after a complete type runs, as TypeScript reads it, rather than being erased with the type (#2688)
+description: Under ASI a statement or a class member on the line after a complete type still runs, as TypeScript reads it, now that the type grammar reads the type (without ASI the same code is refused, #2688)
 features: [automatic-semicolon-insertion, types-as-comments]
 ---*/
 
@@ -42,6 +42,20 @@ describe("ASI ends a complete type at the line break", () => {
 
     expect(ran).toBe(true)
     expect(new A().x).toBeUndefined()
+  })
+
+  test("a class member named extends after a typed member is a member of its own", () => {
+    class A {
+      p: number
+      extends = 1
+    }
+    class B {
+      p: Array<Foo>
+      extends() { return 2 }
+    }
+
+    expect(new A().extends).toBe(1)
+    expect(new B().extends()).toBe(2)
   })
 
   test("a type ending in keyof applied to a type named is ends at the line break", () => {

@@ -18,7 +18,7 @@ word:
 
 - an expression inside a type's brackets or joined to a type by an operator: `let r: (n = 5);`, `let r: Foo<n = 5>;`,
   `let r: Foo + (n = 5);` (#2694);
-- an operator after an asserted type: `v as any ++`, `1 as any ~ f()`, `v as any => 2` (#2677);
+- an operator after an asserted type: `v as any ++`, `1 as any ~ (n = 5)`, `v as any => 2` (#2677);
 - a block on the line after a type when nothing ends the statement: `let a: Foo` / `{ x++ }` without `--compat-asi`, and
   a class field's type followed by a static block (#2688);
 - a type that starts with an operator: `let x: ++ n = 1;`, `(x: number): + n++ => x` (#3470).
@@ -44,10 +44,12 @@ sources, so no valid program depends on the erasure.
 - **A class field's type takes no call after it.** Under ASI the type ends at a line break, and a `(` on the next line
   would open a bodiless method of the same name that erases its parameters' defaults: `p: Foo` / `(n = 5);` is
   `Unexpected "(" after the type "Foo"`, as TypeScript reports it.
-- **Stricter than TypeScript's parser where its checker always reports, and the text holds code or is JSDoc:** a
-  property signature's initializer (`{ a: T = 1 }`, TS1247), an accessor's body in an object type (TS1183), a decorator
-  on a function type's parameter, the JSDoc type forms (`*`, `?T`, `T?` outside a tuple, `function(…)`, `Foo.<T>`,
-  TS8020/17019/17020/1477) and an empty type argument or type parameter list (`Foo<>`, TS1099/1098).
+- **Stricter than TypeScript's parser where the text holds code or is JSDoc,** each one its checker reports unless a
+  `// @ts-nocheck` or `// @ts-ignore` comment silences it: a property signature's initializer (`{ a: T = 1 }`, TS1247),
+  an accessor's body in an object type (TS1183), a decorator on a function type's parameter after the first (TS1206;
+  TypeScript's parser refuses one on the first), the JSDoc type forms (`*`, `?T`, `T?` outside a tuple, `function(…)`,
+  `Foo.<T>`, TS8020/17019/17020) and an empty type argument or type parameter list (`Foo<>`, TS1099/1098). An import
+  type's attribute value that is not a string, which TypeScript's parser reads as an expression, is refused too.
 - **More lenient in three places that erase no code,** kept as the parser took them before: a function type as a member
   of a union or an intersection without parentheses (TS1385/1386), a type predicate at the top of any annotation, and a
   private name after `.` in a type query.
@@ -59,7 +61,10 @@ sources, so no valid program depends on the erasure.
 ## Consequences
 
 - Code is no longer erased inside, before or after a committed type; each case above is a `SyntaxError` at its token,
-  in `.ts` and `.tsx`, with and without `--compat-asi`.
+  in `.ts` and `.tsx`, with and without `--compat-asi`. A type nested more than 1,024 levels deep is left to the
+  token-level check, as types may nest deeper than expressions, so code inside one that deep is still erased.
+- A file that silences TypeScript's checker with `// @ts-nocheck` and holds one of the stricter forms above no longer
+  runs.
 - Compared with TypeScript 5.9.3's parser over 110,000 generated files, every file this refuses and TypeScript accepts
   is in one of the stricter classes above, and every file it accepts and TypeScript refuses is one of the lenient
   classes or an expression inside a type that the token-level check reads (a computed key, an assignment after an

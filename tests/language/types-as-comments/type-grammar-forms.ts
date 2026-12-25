@@ -28,7 +28,7 @@ describe("the type grammar reads every type form", () => {
     const c: keyof typeof shapes = "unit";
     const d: readonly number[] = [1];
     const e: unique symbol = Symbol() as any;
-    const f: import("./helpers/shapes.js").Shape | typeof import("./helpers/shapes.js") = 3 as any;
+    const f: import("./no-such-module.js").Shape | typeof import("./no-such-module.js") = 3 as any;
     const g: typeof shapes["nested"]["depth"] = 2;
 
     expect([a.unit, b, c, d[0], typeof e, f, g]).toEqual([1, 2, "unit", 1, "symbol", 3, 2]);
