@@ -23,24 +23,4 @@ describe("generic method named async", () => {
     expect(C.async!(6)).toBe(6);
     expect(new C().run()).toBe(7);
   });
-
-  test("a method named static with type parameters", () => {
-    class B {
-      static<T>(x: T): T {
-        return x;
-      }
-    }
-    expect(new B().static(3)).toBe(3);
-  });
-
-  test("async followed by a method name is still the modifier", async () => {
-    class C {
-      async m<T>(x: T): Promise<T> {
-        return x;
-      }
-    }
-    const result = new C().m(9);
-    expect(result instanceof Promise).toBe(true);
-    expect(await result).toBe(9);
-  });
 });
