@@ -372,7 +372,7 @@ Engine.OnModuleWarning := Host.ModuleWarning;
 ## Injecting Custom Globals
 
 <!-- search: add, create, define, set or expose a global variable, constant or object; pass data into a script -->
-Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
+Prefer [virtual modules](#virtual-modules) for host-provided dependencies; inject globals when code must consume an implicit binding. Each injected global is a `const` global lexical binding, mirrored as a non-enumerable property of the global object. A name a built-in or a script already binds is refused; a name injected before into the same engine takes the new value. Injected globals belong to their engine: the next engine on the thread starts without them (`scripts/engine/injected-globals-test.pas`). What a script of an earlier run did to `JSON`, `JSON.parse` or `Object.prototype` changes none of the data they inject, runs none of its code, and reaches no manifest, config or inline module descriptor the host defines: the host parses JSON with the engine's own `JSON.parse` and reads a config's keys and a descriptor's `type` only as the data's own ([ADR 0352](adr/0352-the-host-reads-its-data-with-the-realm-s-own-json-parse-and-by-its-own-properties.md), `scripts/engine/host-data-parse-test.pas`). The injection calls install the host first if it is not installed, and report failure through their `Err` argument:
 
 ```pascal
 Err := '';
@@ -388,8 +388,6 @@ if not Engine.PrepareHost(Err) or
 | `InjectInlineGlobal(Name, ValueText, Err)` | One global: `ValueText` read as JSON, or as that string when it is not JSON (`--global name=value`) |
 | `InjectDataGlobals(Text, Ext, Path, Err)` | Each own enumerable property of the object `Text` parses to, by the parser for `Ext` (`.json`, `.json5`, `.jsonc`, `.toml`, `.yaml`, `.yml`) |
 | `InjectModuleGlobals(Path, Err)` | Each named export of the JavaScript or TypeScript module at `Path`, evaluated in this engine |
-
-The host reads JSON with the engine's own `JSON.parse`, not with whatever the global `JSON` holds when it is called, and reads a config's keys and a module descriptor's `type` only as the data's own properties. A script from an earlier run that replaced `JSON.parse`, deleted `JSON`, made it an accessor or added keys to `Object.prototype` changes nothing that `InjectInlineGlobal`, `InjectDataGlobals`, a manifest or config, or an inline virtual module's JSON descriptor gives the next run, and none of that script's code runs, not even to name a descriptor's `type` that is not a string in its error. The other formats' parsers are bound when the host is installed ([ADR 0352](adr/0352-the-host-reads-its-data-with-the-realm-s-own-json-parse-and-by-its-own-properties.md), `scripts/engine/host-data-parse-test.pas`).
 
 `InjectInlineGlobal('Math', '1', Err)` fails with `Cannot override built-in global "Math" via globals injection.`
 
