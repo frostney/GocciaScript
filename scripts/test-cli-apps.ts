@@ -7870,30 +7870,205 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     }
 
     console.log("Loader: JSX coverage source-map translation...");
-    const jsxPath = join(tmp, "coverage-test.jsx");
-    writeFileSync(
-      jsxPath,
-      [
-        "const createElement = (t, p, ...c) => ({ t, p, c });",
-        "const Greet = (props) => {",
-        '  const msg = props.name ? props.name : "world";',
-        "  return <div>{msg}</div>;",
-        "};",
-        'Greet({ name: "hi" });',
-        "Greet({});",
-        "",
-      ].join("\n"),
-    );
+    // The JSX transform collapses an element onto fewer lines and rewrites its columns: every site of a .jsx, .tsx
+    // or .js file with JSX is reported at the file's own line and column. The expected records are those
+    // babel-plugin-istanbul gives for the same file (it instruments the source as written, before Babel's JSX
+    // transform), checked by hand line by line: a line that holds only JSX text is no executable line, and every
+    // line a record names is a line of the file.
+    const jsxCoverage = async (name: string, source: string, args: string[] = []) => {
+      const sourcePath = join(tmp, name);
+      writeFileSync(sourcePath, source);
+      const lcovPath = join(tmp, `${name}.lcov`);
+      const jsonPath = join(tmp, `${name}.json`);
+      const detail = spawnSync(
+        [RUNNER, ...args, "--coverage", "--coverage-format=lcov", `--coverage-output=${lcovPath}`, sourcePath],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      if (detail.exitCode !== 0) throw new Error(`JSX coverage of ${name} exited ${detail.exitCode}: ${detail.stderr}`);
+      await $`${RUNNER} ${args} --coverage --coverage-format=json --coverage-output=${jsonPath} ${sourcePath}`.quiet();
+      return { lcov: readFileSync(lcovPath, "utf-8"), file: coverageEntryFor(jsonPath, sourcePath), stdout: detail.stdout.toString() };
+    };
+    // The record of the file whose SF: path ends in name, without its SF: line.
+    const lcovRecord = (lcov: string, name: string) => {
+      const record = lcov
+        .split("end_of_record")
+        .map((part) => part.split(/\r?\n/).filter((line) => line !== "" && line !== "TN:"))
+        .find((lines) => lines.some((line) => line.startsWith("SF:") && line.endsWith(`/${name}`)));
+      if (!record) throw new Error(`LCOV should have a record for ${name}, got:\n${lcov}`);
+      return record.filter((line) => !line.startsWith("SF:"));
+    };
+    const expectRecord = (what: string, actual: string[], expected: string[]) => {
+      if (actual.join("\n") !== expected.join("\n"))
+        throw new Error(`${what}: expected\n${expected.join("\n")}\ngot\n${actual.join("\n")}`);
+    };
+    const crElement = "const createElement = (tag, props, ...children) => ({ tag, props, children });";
 
-    const jsxLcovPath = join(tmp, "jsx-coverage.lcov");
-    await $`${RUNNER} --coverage --coverage-format=lcov --coverage-output=${jsxLcovPath} ${jsxPath}`.quiet();
-    const jsxLcov = readFileSync(jsxLcovPath, "utf-8");
-    if (!jsxLcov.includes("BRDA:3,")) throw new Error("JSX LCOV should have branch on line 3");
-    if (!jsxLcov.includes("FN:2,(anonymous_1)")) throw new Error("JSX LCOV should map the Greet arrow to original line 2");
+    // The issue's file: JSX text over three lines moves every later line.
+    const multiline = [crElement, "const a = <a>", "  hello", "</a>;", "const f = (n) => {",
+      '  if (n > 1) return "big"; else return "small";', "};", "console.log(f(1), a.tag);", ""].join("\n");
+    const multilineReport = await jsxCoverage("jsx-coverage.jsx", multiline);
+    const multilineRecord = lcovRecord(multilineReport.lcov, "jsx-coverage.jsx");
+    expectRecord("JSX coverage LCOV", multilineRecord, [
+      "FN:1,(anonymous_0)", "FN:5,(anonymous_1)", "FNF:2", "FNH:2", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)",
+      "DA:1,1", "DA:2,1", "DA:5,1", "DA:6,1", "DA:8,1", "LF:5", "LH:5",
+      "BRDA:6,0,0,0", "BRDA:6,0,1,1", "BRF:2", "BRH:1",
+    ]);
+    expectEqual("JSX coverage JSON fnMap", Object.values(multilineReport.file.fnMap).map((fn: any) => fn.line), [1, 5]);
+    expectEqual("JSX coverage JSON branchMap", Object.values(multilineReport.file.branchMap).map((b: any) => b.line), [6]);
+    // the summary's detail marks the lines statements start on: not the JSX text, and the call on line 8 (its
+    // last row is the empty text after the final line break)
+    const detailRows = multilineReport.stdout
+      .split(/\r?\n/)
+      .map((row) => /^\s+(\d+x|!!)?\s*\|\s*(\d+) \|/.exec(row))
+      .filter((match) => match !== null)
+      .map((match) => `${match![2]}:${match![1] ?? ""}`);
+    expectEqual("JSX coverage summary detail", detailRows,
+      ["1:1x", "2:1x", "3:", "4:", "5:1x", "6:1x", "7:", "8:1x", "9:"]);
 
-    const jsxJsonPath = join(tmp, "jsx-coverage.json");
-    await $`${RUNNER} --coverage --coverage-format=json --coverage-output=${jsxJsonPath} ${jsxPath}`.quiet();
-    if (!readFileSync(jsxJsonPath, "utf-8").includes('"line":3')) throw new Error('JSX JSON should have "line":3');
+    // TypeScript types erased before the elements, attributes over several lines, a comment, nested elements, a
+    // function and branches in expression containers, a fragment, and two elements on one line
+    const moved = [
+      "const createElement = (tag: unknown, props: unknown, ...children: unknown[]) => ({ tag, props, children });",
+      'const Fragment = "fragment";',
+      "type Props = { label: string; items?: number[] };",
+      "const pick = (p: Props): string => p.label;",
+      "const view = (p: Props) => <section",
+      "  title={pick(p)}",
+      "  data-n={p.items?.length ?? 0}",
+      ">",
+      "  {/* a comment",
+      "      over two lines */}",
+      "  some text",
+      "  over lines",
+      '  <ul>{(p.items ?? []).map((n: number) => <li>{n > 1 ? "many" : "one"}</li>)}</ul>',
+      "  <>",
+      "    <b>x</b><i>y</i>",
+      "  </>",
+      "</section>;",
+      "const first = <p>one</p>; const second = (on: boolean) => on && <q>two</q>;",
+      "const tail = (v = 1) => {",
+      "  if (v > 1) {",
+      '    return "big";',
+      "  }",
+      '  return "small";',
+      "};",
+      'console.log(view({ label: "l", items: [1, 2] }).tag, first.tag, second(false), tail());',
+      "",
+    ].join("\n");
+    const movedReport = await jsxCoverage("jsx-coverage-moved.tsx", moved);
+    const movedRecord = lcovRecord(movedReport.lcov, "jsx-coverage-moved.tsx");
+    expectRecord("TSX coverage LCOV", movedRecord, [
+      "FN:1,(anonymous_0)", "FN:4,(anonymous_1)", "FN:5,(anonymous_2)", "FN:13,(anonymous_3)", "FN:18,(anonymous_4)",
+      "FN:19,(anonymous_5)", "FNF:6", "FNH:6", "FNDA:8,(anonymous_0)", "FNDA:1,(anonymous_1)", "FNDA:1,(anonymous_2)",
+      "FNDA:2,(anonymous_3)", "FNDA:1,(anonymous_4)", "FNDA:1,(anonymous_5)",
+      "DA:1,8", "DA:2,1", "DA:4,1", "DA:5,1", "DA:13,2", "DA:18,1", "DA:19,1", "DA:20,1", "DA:21,0", "DA:23,1",
+      "DA:25,1", "LF:11", "LH:10",
+      "BRDA:7,0,0,1", "BRDA:7,0,1,0", "BRDA:13,1,0,1", "BRDA:13,1,1,0", "BRDA:13,2,0,1", "BRDA:13,2,1,1",
+      "BRDA:18,3,0,1", "BRDA:18,3,1,0", "BRDA:19,4,0,1", "BRDA:20,5,0,0", "BRDA:20,5,1,1", "BRF:11", "BRH:7",
+    ]);
+    const loc = (l: any) => (l.start.line === undefined ? [] : [l.start.line, l.start.column, l.end.line, l.end.column]);
+    const inOrder = (map: Record<string, any>) => Object.keys(map).sort((a, b) => Number(a) - Number(b)).map((k) => map[k]);
+    const movedFile = movedReport.file;
+    expectEqual("TSX coverage JSON statementMap", inOrder(movedFile.statementMap).map(loc), [
+      [1, 22, 1, 106], [1, 81, 1, 105], [2, 17, 2, 27], [4, 13, 4, 42], [4, 35, 4, 42], [5, 13, 17, 10],
+      [5, 27, 17, 10], [13, 42, 13, 75], [18, 14, 18, 24], [18, 41, 18, 74], [18, 58, 18, 74], [19, 13, 24, 1],
+      [20, 2, 22, 3], [21, 4, 21, 17], [23, 2, 23, 17], [25, 0, 25, 87],
+    ]);
+    expectEqual("TSX coverage JSON fnMap", inOrder(movedFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]), [
+      [[1, 22, 1, 23], [1, 81, 1, 105]], [[4, 13, 4, 14], [4, 35, 4, 42]], [[5, 13, 5, 14], [5, 27, 17, 10]],
+      [[13, 27, 13, 28], [13, 42, 13, 75]], [[18, 41, 18, 42], [18, 58, 18, 74]], [[19, 13, 19, 14], [19, 24, 24, 1]],
+    ]);
+    expectEqual("TSX coverage JSON branchMap",
+      inOrder(movedFile.branchMap).map((b: any) => [b.type, loc(b.loc), ...b.locations.map(loc)]), [
+        ["binary-expr", [7, 10, 7, 30], [7, 10, 7, 25], [7, 29, 7, 30]],
+        ["binary-expr", [13, 8, 13, 21], [13, 8, 13, 15], [13, 19, 13, 21]],
+        ["cond-expr", [13, 47, 13, 69], [13, 55, 13, 61], [13, 64, 13, 69]],
+        ["binary-expr", [18, 58, 18, 74], [18, 58, 18, 60], [18, 64, 18, 74]],
+        ["default-arg", [19, 14, 19, 19], [19, 18, 19, 19]],
+        ["if", [20, 2, 22, 3], [20, 2, 22, 3], []],
+      ]);
+    expectEqual("TSX coverage JSON counts", [inOrder(movedFile.s), inOrder(movedFile.f), inOrder(movedFile.b)], [
+      [1, 8, 1, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 0, 1, 1], [8, 1, 1, 2, 1, 1], [[1, 0], [1, 0], [1, 1], [1, 0], [1], [0, 1]],
+    ]);
+
+    // a .js file with JSX that starts with a #! line and ends its lines in CRLF
+    const crlf = ["#!/usr/bin/env goccia", crElement, "const a = <a", '  x="1"', ">", "  hello", "</a>;",
+      'const f = (n) => n > 1 ? "big" : "small";', "console.log(f(1), a.tag);", ""].join("\r\n");
+    const crlfReport = await jsxCoverage("jsx-coverage-crlf.js", crlf);
+    const crlfRecord = lcovRecord(crlfReport.lcov, "jsx-coverage-crlf.js");
+    expectRecord("JS with JSX coverage LCOV", crlfRecord, [
+      "FN:2,(anonymous_0)", "FN:8,(anonymous_1)", "FNF:2", "FNH:2", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)",
+      "DA:2,1", "DA:3,1", "DA:8,1", "DA:9,1", "LF:4", "LH:4", "BRDA:8,0,0,0", "BRDA:8,0,1,1", "BRF:2", "BRH:1",
+    ]);
+    // the columns too: a line break of two characters and the #! line move no column
+    expectEqual("JS with JSX coverage JSON statementMap", inOrder(crlfReport.file.statementMap).map(loc), [
+      [2, 22, 2, 77], [2, 52, 2, 76], [3, 10, 7, 4], [8, 10, 8, 40], [8, 17, 8, 40], [9, 0, 9, 25],
+    ]);
+    expectEqual("JS with JSX coverage JSON fnMap", inOrder(crlfReport.file.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]),
+      [[[2, 22, 2, 23], [2, 52, 2, 76]], [[8, 10, 8, 11], [8, 17, 8, 40]]]);
+    expectEqual("JS with JSX coverage JSON branchMap",
+      inOrder(crlfReport.file.branchMap).map((b: any) => [b.type, loc(b.loc), ...b.locations.map(loc)]),
+      [["cond-expr", [8, 17, 8, 40], [8, 25, 8, 30], [8, 33, 8, 40]]]);
+
+    // a JSX file another file imports, in GocciaRunner and in GocciaTestRunner
+    writeFileSync(join(tmp, "jsx-coverage-lib.jsx"), [crElement, "const banner = <h1>", "  title", "</h1>;",
+      "export const label = (n) => {", '  if (n > 1) return "many";', "  return banner.tag;", "};", ""].join("\n"));
+    const importEntry = join(tmp, "jsx-coverage-entry.js");
+    writeFileSync(importEntry, 'import { label } from "./jsx-coverage-lib.jsx";\nconsole.log(label(1));\n');
+    const importTest = join(tmp, "jsx-coverage-entry.test.js");
+    writeFileSync(importTest, 'import { label } from "./jsx-coverage-lib.jsx";\ntest("label", () => {\n  expect(label(1)).toBe("h1");\n});\n');
+    const libRecord = [
+      "FN:1,(anonymous_0)", "FN:5,(anonymous_1)", "FNF:2", "FNH:2", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)",
+      "DA:1,1", "DA:2,1", "DA:5,1", "DA:6,1", "DA:7,1", "LF:5", "LH:5", "BRDA:6,0,0,0", "BRDA:6,0,1,1", "BRF:2", "BRH:1",
+    ];
+    const importLcov = join(tmp, "jsx-coverage-import.lcov");
+    await $`${RUNNER} --coverage --coverage-format=lcov --coverage-output=${importLcov} ${importEntry}`.quiet();
+    expectRecord("Imported JSX coverage LCOV (GocciaRunner)", lcovRecord(readFileSync(importLcov, "utf-8"), "jsx-coverage-lib.jsx"), libRecord);
+    const importJson = join(tmp, "jsx-coverage-import.json");
+    await $`${RUNNER} --coverage --coverage-format=json --coverage-output=${importJson} ${importEntry}`.quiet();
+    const libFile = coverageEntryFor(importJson, join(tmp, "jsx-coverage-lib.jsx"));
+    expectEqual("Imported JSX coverage JSON fnMap (GocciaRunner)", inOrder(libFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]),
+      [[[1, 22, 1, 23], [1, 52, 1, 76]], [[5, 21, 5, 22], [5, 28, 8, 1]]]);
+    expectEqual("Imported JSX coverage JSON branchMap (GocciaRunner)",
+      inOrder(libFile.branchMap).map((b: any) => [b.type, loc(b.loc)]), [["if", [6, 2, 6, 27]]]);
+    const importTestLcov = join(tmp, "jsx-coverage-import-test.lcov");
+    await $`${TESTRUNNER} --coverage --coverage-format=lcov --coverage-output=${importTestLcov} --no-progress ${importTest}`.quiet();
+    expectRecord("Imported JSX coverage LCOV (GocciaTestRunner)",
+      lcovRecord(readFileSync(importTestLcov, "utf-8"), "jsx-coverage-lib.jsx"), libRecord);
+    const importTestJson = join(tmp, "jsx-coverage-import-test.json");
+    await $`${TESTRUNNER} --coverage --coverage-format=json --coverage-output=${importTestJson} --no-progress ${importTest}`.quiet();
+    const libTestFile = coverageEntryFor(importTestJson, join(tmp, "jsx-coverage-lib.jsx"));
+    expectEqual("Imported JSX coverage JSON fnMap (GocciaTestRunner)",
+      inOrder(libTestFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]),
+      [[[1, 22, 1, 23], [1, 52, 1, 76]], [[5, 21, 5, 22], [5, 28, 8, 1]]]);
+    expectEqual("Imported JSX coverage JSON branchMap (GocciaTestRunner)",
+      inOrder(libTestFile.branchMap).map((b: any) => [b.type, loc(b.loc)]), [["if", [6, 2, 6, 27]]]);
+
+    // a test file that holds JSX itself
+    const jsxTest = join(tmp, "jsx-coverage-card.test.jsx");
+    writeFileSync(jsxTest, [crElement, 'const Fragment = "frag";', "const Card = (p) => <div", "  title={p.t}", ">",
+      "  card", "  body", "</div>;", 'describe("card", () => {', '  test("renders", () => {', "    const c = Card({ t: p => p });",
+      '    expect(c.tag).toBe("div");', "    if (c.props.title) { expect(1).toBe(1); }", "  });", "});", ""].join("\n"));
+    const jsxTestLcov = join(tmp, "jsx-coverage-card.lcov");
+    await $`${TESTRUNNER} --coverage --coverage-format=lcov --coverage-output=${jsxTestLcov} --no-progress ${jsxTest}`.quiet();
+    expectRecord("JSX test file coverage LCOV (GocciaTestRunner)",
+      lcovRecord(readFileSync(jsxTestLcov, "utf-8"), "jsx-coverage-card.test.jsx"), [
+        "FN:1,(anonymous_0)", "FN:3,(anonymous_1)", "FN:9,(anonymous_2)", "FN:10,(anonymous_3)", "FN:11,(anonymous_4)",
+        "FNF:5", "FNH:4", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)", "FNDA:1,(anonymous_2)", "FNDA:1,(anonymous_3)",
+        "FNDA:0,(anonymous_4)", "DA:1,1", "DA:2,1", "DA:3,1", "DA:9,1", "DA:10,1", "DA:11,1", "DA:12,1", "DA:13,1",
+        "LF:8", "LH:8", "BRDA:13,0,0,1", "BRDA:13,0,1,0", "BRF:2", "BRH:1",
+      ]);
+    const jsxTestJson = join(tmp, "jsx-coverage-card.json");
+    await $`${TESTRUNNER} --coverage --coverage-format=json --coverage-output=${jsxTestJson} --no-progress ${jsxTest}`.quiet();
+    const cardFile = coverageEntryFor(jsxTestJson, jsxTest);
+    expectEqual("JSX test file coverage JSON fnMap (GocciaTestRunner)",
+      inOrder(cardFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]), [
+        [[1, 22, 1, 23], [1, 52, 1, 76]], [[3, 13, 3, 14], [3, 20, 8, 6]], [[9, 17, 9, 18], [9, 23, 15, 1]],
+        [[10, 18, 10, 19], [10, 24, 14, 3]], [[11, 24, 11, 25], [11, 29, 11, 30]],
+      ]);
+    expectEqual("JSX test file coverage JSON branchMap (GocciaTestRunner)",
+      inOrder(cardFile.branchMap).map((b: any) => [b.type, loc(b.loc), ...b.locations.map(loc)]),
+      [["if", [13, 4, 13, 45], [13, 4, 13, 45], []]]);
   } finally {
     clean(tmp);
   }
