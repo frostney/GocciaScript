@@ -626,8 +626,11 @@ end;
   some of the difference and less than half of it. A parser that does not poll charges nothing before its end, or
   all of it there. The second is the time. The parse is timed without a request as the fastest of three runs, since
   a busy machine can lengthen a run but not shorten it, and its text doubles until that fastest run takes 300 ms, so
-  one slow run does not settle the size; the stopped run must end in less than half that time after the request. A
-  request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
+  one slow run does not settle the size; the stopped run must end in less than half that time after the request. The
+  request comes a sixth of that time after "ready". The parser first copies its text, which charges nothing and takes
+  a share of the parse's time (a few percent), so a delay that did not grow with that time could fall into the copy
+  (#3503). An attempt that a busy machine delayed or a quieter one sped up proves nothing, so it is made again, three
+  in all: with twice the delay when nothing was charged yet, with half of it when half of the parse was. }
 procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 1000000;
@@ -642,6 +645,7 @@ var
   Build, Source: UnicodeString;
   Count, Attempt, Sample: Integer;
   ParseMs, SampleMs, FinishedAt, RanOnMs, RequestedAfterMs, WithParse, WithoutParse, Charged: QWord;
+  DelayMs: Cardinal;
 begin
   Count := FIRST_COUNT;
   AEngine.MeasureInstructions := True;
@@ -679,9 +683,10 @@ begin
     AEngine.OnConsole := nil;
     Clock.Free;
   end;
+  DelayMs := ParseMs div 6;
   for Attempt := 1 to 3 do
   begin
-    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle);
+    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle, '', DelayMs);
     try
       AEngine.OnConsole := Requester.Console;
       RunResult := AEngine.Run('parse.js', Source);
@@ -705,6 +710,8 @@ begin
       IntToStr(ParseMs) + ' ms and charges ' + IntToStr(WithParse - WithoutParse) + ' instructions did not end it there: ' +
       'the run ended ' + IntToStr(RanOnMs) + ' ms after the request with ' + IntToStr(Charged) +
       ' of them charged (' + RunResult.ErrorMessage + ')');
+    if Charged < LEAST_CHARGE then DelayMs := DelayMs * 2
+    else if Charged >= (WithParse - WithoutParse) div 2 then DelayMs := DelayMs div 2;
   end;
   AEngine.MeasureInstructions := False;
   RunResult := AEngine.Run('reuse.js', '21 * 2;');
@@ -1037,8 +1044,17 @@ var
   Value: TValue;
   Op: UnicodeString;
   Equal: Boolean;
-  Order: Integer;
+  Hashes: array[2..4] of UInt32;
+  Atoms: array[2..4] of Pointer;
+  I, Order: Integer;
 begin
+  Check(AArgc <= High(Hashes), 'stopsInside was given too many arguments');
+  for I := Low(Hashes) to AArgc do
+    if IsString(AArgs[I]) then
+    begin
+      Hashes[I] := StrOf(AArgs[I])^.Hash;
+      Atoms[I] := StrOf(AArgs[I])^.Atom;
+    end;
   CurrentAbort.Request;
   AResult := VUndefined;
   if IsObject(AArgs[1]) then
@@ -1054,13 +1070,19 @@ begin
       Result := TryStrCompare(StrOf(AArgs[2]), StrOf(AArgs[3]), Order);
   end;
   StoppedInside := not Result;
+  if Result then Exit;
+  { a hash or a copy that was cut short is not the string's }
+  for I := Low(Hashes) to AArgc do
+    if IsString(AArgs[I]) and (StrOf(AArgs[I])^.Len > STR_CMP_POLL_UNITS) then
+      Check((StrOf(AArgs[I])^.Hash = Hashes[I]) and (StrOf(AArgs[I])^.Atom = Atoms[I]),
+        'a stopped call left a hash or an atom on its text');
 end;
 
 { A built-in that reads a whole string looks at the run's limits as it goes (#3433). The abort is requested before the
   call, so no clock decides: a short text is done before the first look, a long one stops at it. }
 procedure CheckStringBuiltinsLook(AEngine: TGocciaEngine);
 const
-  Calls: array[0..19] of record
+  Calls: array[0..32] of record
     Text, Call: UnicodeString;
   end = (
     (Text: '"\u00e9".repeat(COUNT)'; Call: 'String.prototype.normalize, text, "NFC"'),
@@ -1083,7 +1105,23 @@ const
     { texts shorter than the piece one comparison reads between two looks }
     (Text: '"a".repeat(20)'; Call: 'Array.prototype.includes, Array(COUNT).fill("a".repeat(19) + "b"), text'),
     (Text: '"a".repeat(20)'; Call: 'Array.prototype.indexOf, Array(COUNT).fill("a".repeat(19) + "b"), text'),
-    (Text: '"a".repeat(20)'; Call: 'Array.prototype.lastIndexOf, Array(COUNT).fill("a".repeat(19) + "b"), text')
+    (Text: '"a".repeat(20)'; Call: 'Array.prototype.lastIndexOf, Array(COUNT).fill("a".repeat(19) + "b"), text'),
+    { a key is hashed (#3476) }
+    (Text: '"a".repeat(COUNT)'; Call: 'Symbol, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Symbol.for, undefined, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Reflect.get, undefined, {}, text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.get, new Map(), text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.set, new Map(), text, 1'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.has, new Map(), text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Map.prototype.delete, new Map(), text'),
+    (Text: '"a".repeat(COUNT)'; Call: 'Set.prototype.add, new Set(), text'),
+    { a Map has hashed the text. Its characters are then copied, or compared with a property name's equal ones }
+    (Text: '(t => (new Map([[t, 1]]), t))("b".repeat(COUNT))'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
+    (Text: '(t => (new Map([[t, 1]]), t))("c".repeat(COUNT))'; Call: 'Symbol.for, undefined, text'),
+    (Text: '(t => (({})["d".repeat(COUNT)], new Map([[t, 1]]), t))("d".repeat(COUNT))'; Call: 'Object.prototype.hasOwnProperty, {}, text'),
+    { the text is a property name already, and the symbol's key is a copy of it }
+    (Text: '(t => (({})[t], t))("e".repeat(COUNT))'; Call: 'Symbol, undefined, text')
   );
 var
   I: Integer;
@@ -1103,12 +1141,13 @@ begin
         '; stopsInside(' + Calls[I].Call + '); }');
       CurrentAbort := nil;
       Check(RunResult.Aborted = gaHostAbort, 'the run was not cancelled: ' + Calls[I].Call + ': ' + RunResult.ErrorMessage);
-      Check(StoppedInside = Long, 'a call with a text of ' + Count + ' did not go as far as it should: ' + Calls[I].Call);
+      Check(StoppedInside = Long, 'a call with a text of ' + Count + ' did not go as far as it should: ' + Calls[I].Call + ' with ' + Calls[I].Text);
     end;
   RunResult := AEngine.Run('string-builtins-reuse.js',
     '["e\u0301".normalize("NFC"), "\u00c9".toLowerCase(), encodeURIComponent("\u00e9"), parseInt("0042"), Number("0042"), ' +
-    'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007"))].join("|");');
-  Check(RunResult.Ok and (RunResult.ResultText = #$00E9'|'#$00E9'|%C3%A9|42|42|"hi"|A|1|7'),
+    'JSON.stringify("hi"), decodeURIComponent("%41"), new TextEncoder().encode("a").length, String(BigInt("007")), Symbol.keyFor(Symbol.for("k")), ' +
+    'new Map([["m", 3]]).get("m")].join("|");');
+  Check(RunResult.Ok and (RunResult.ResultText = #$00E9'|'#$00E9'|%C3%A9|42|42|"hi"|A|1|7|k|3'),
     'engine could not run string built-ins after abort: ' + RunResult.ResultText + RunResult.ErrorMessage);
 end;
 

@@ -15,7 +15,12 @@ procedure InitBuiltins;
 { Math.random's own stream from Seed (the engine's is fixed until a host seeds it: the conformance and benchmark
   host keeps runs repeatable) }
 procedure SeedMathRandom(Seed: QWord);
+{ a new Symbol whose description is Desc }
 function NewSymbolValue(const Desc: UnicodeString): TValue;
+{ NewSymbolValue of an atom's text }
+function NewSymbolOf(Desc: PStr): TValue;
+{ NewSymbolOf, which looks at the run's limits as it copies a long text. False: the run is to stop }
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);
 function MapCount(M: TValue): Integer; inline;
@@ -3435,7 +3440,8 @@ end;
 var
   SymbolCounter: Integer = 0;
 
-function NewSymbol(const Desc: UnicodeString): TValue;
+{ the Symbol described by Desc whose key atom is Key }
+function SymbolWithKey(Desc, Key: PStr): TValue;
 var C: PByte;
 begin
   C := GetMem(24);
@@ -3446,10 +3452,27 @@ begin
   PCell(C)^.Extra := 0;
   AddPermanentCell(C);
   Inc(SymbolCounter);
-  PValue(C + 8)^ := MkPtr(AtomOf(Desc));
-  PPointer(C + 16)^ := NewKeyAtom(Desc, kfSymbol);
+  PValue(C + 8)^ := MkPtr(Desc);
+  PPointer(C + 16)^ := Key;
   Result := MkPtr(C);
-  KeyPayload(PStr(PPointer(C + 16)^))^ := Result;   { symbols are permanent cells }
+  KeyPayload(Key)^ := Result;   { symbols are permanent cells }
+end;
+
+function NewSymbolOf(Desc: PStr): TValue;
+begin
+  Result := SymbolWithKey(Desc, NewKeyAtomOf(Desc, kfSymbol));
+end;
+
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
+var Key: PStr;
+begin
+  Result := NewKeyAtomOfChecked(Desc, kfSymbol, Key);
+  if Result then Res := SymbolWithKey(Desc, Key);
+end;
+
+function NewSymbol(const Desc: UnicodeString): TValue;
+begin
+  Result := NewSymbolOf(AtomOf(Desc));
 end;
 
 function NewSymbolValue(const Desc: UnicodeString): TValue;
@@ -3464,7 +3487,7 @@ begin
   if (Argc >= 1) and (Args[1] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 1, S) then Exit(False);
-    Res := NewSymbol(StrToUnicode(S));
+    if not AtomizeChecked(S, S) or not NewSymbolOfChecked(S, Res) then Exit(False);
   end
   else
   begin
@@ -3551,6 +3574,13 @@ var Ix: PValueArray;
 begin
   Ix := MapIndex(M);
   Result := (Ix^.Data[MIX_ADDR] = MkInt(0)) or (IntOf(Ix^.Data[MIX_EPOCH]) = Int32(GCMinorCount));
+end;
+
+{ makes the hash of a long string key ahead of MapFind and MapAppend, which cannot stop inside it. False with the
+  abort of a run that is to stop pending. It allocates only that abort's error }
+function MapKeyHashed(K: TValue): Boolean; inline;
+begin
+  Result := not IsString(K) or StrHashChecked(StrOf(K));
 end;
 
 { never allocates: the index when it is current, a scan otherwise }
@@ -3864,6 +3894,7 @@ var I: Integer;
 begin
   if not ThisMap(Args, okMap) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   I := MapFind(Args[0], Arg(Args, Argc, 1));
   if I < 0 then Res := VUndefined else Res := MapEntries(Args[0])^.Data[I + 1];
   Result := True;
@@ -3876,6 +3907,7 @@ begin
   MapEnsureIndex(Args[0]);
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
+  if not MapKeyHashed(K) then Exit(False);
   I := MapFind(Args[0], K);
   if I >= 0 then ValueArrayStore(MapEntries(Args[0]), I + 1, Arg(Args, Argc, 2))
   else MapAppend(Args[0], K, Arg(Args, Argc, 2));
@@ -3887,6 +3919,7 @@ function MapProto_Has(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin
   if not MapLikeThis(Args) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   Res := MkBool(MapFind(Args[0], Arg(Args, Argc, 1)) >= 0);
   Result := True;
 end;
@@ -3896,6 +3929,7 @@ var I: Integer; E: PValueArray;
 begin
   if not MapLikeThis(Args) then Exit(False);
   MapEnsureIndex(Args[0]);
+  if not MapKeyHashed(Arg(Args, Argc, 1)) then Exit(False);
   I := MapFind(Args[0], Arg(Args, Argc, 1));
   if I < 0 then begin Res := VFalse; Exit(True); end;
   E := MapEntries(Args[0]);
@@ -3951,6 +3985,7 @@ begin
   MapEnsureIndex(Args[0]);
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
+  if not MapKeyHashed(K) then Exit(False);
   if MapFind(Args[0], K) < 0 then MapAppend(Args[0], K, K);
   Res := Args[0];
   Result := True;

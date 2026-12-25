@@ -81,7 +81,7 @@ type
   end;
 
 const
-  { reserved, not committed: room for native recursion as deep as the main thread's }
+  { reserved, not committed: room for native recursion, more than the main thread usually has }
   FILE_THREAD_STACK = 64 * 1024 * 1024;
 
 var

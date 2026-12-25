@@ -191,9 +191,10 @@ const names = new Map<string, string>();
 // the type arguments of a class's `extends` or `implements` clause. So a `/` or
 // `/=` there is the SyntaxError any other token there is, at the `/`
 // (`class Box / 2 {}` and `class Box<T> / 2 {}` are `Expected "{" before class
-// body`), not the start of a regular expression (ADR 0329). In the head of a
-// `declare function`, and of a function that `--warning-unsupported-features`
-// skips, a `/` still starts one.
+// body`), not the start of a regular expression (ADR 0329). The same holds in
+// the head of a `declare function` and of a function that
+// `--warning-unsupported-features` skips, and wherever the parser asks for one
+// particular token, such as after `if` or a property's name (ADR 0332).
 class Box<T> implements Container {
   public value: T;
   private label?: string;
@@ -357,6 +358,14 @@ const area = shape as Shape.area();   // SyntaxError: Unexpected "(" after the t
 const size = (shape as Shape).area(); // calls area on the asserted value
 let total: number (compute());        // SyntaxError: Unexpected "(" after the type "number"
 const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
+```
+
+In an annotation, an arithmetic, equality, logical or assignment operator after a complete type is a `SyntaxError` as well, at the operator: `+`, `-`, `*`, `/`, `%`, `**`, `==`, `!=`, `===`, `!==`, `<=`, `&&`, `||`, `??`, `^`, `++`, `--`, and `+=` and the other compound assignments except the shifts (`<<=`, `>>=`, `>>>=`). This holds in the annotation of a binding, a parameter, a return type, a class field and `catch`. It does not reach inside brackets (`let o: { a: number + 1 }` still runs), a type alias's type, an interface's members or a `declare` declaration's types, and `>=`, `instanceof`, `?`, `!` and `~` are not in the list. In an assertion, the same operator ends the type and the expression goes on ([Operators After `as` and `satisfies`](#operators-after-as-and-satisfies)):
+
+```typescript
+let total: number + 2;                // SyntaxError: Unexpected "+" after the type "number"
+class Box { size: number / 2 }        // SyntaxError: Unexpected "/" after the type "number"
+const next = index as number + 1;     // (index as number) + 1
 ```
 
 A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A word spelled like a type operator is a name where TypeScript reads it as one: after a `.` (`Shapes.default`, `typeof ns.keyof`), after `typeof` (`typeof is`), `abstract` unless `new` follows (on the same line or the next) where a whole type starts (or on the same line for an object type's abstract construct signature, never as the operand of another type operator or as a member name), `asserts` unless a name or `this` follows on the same line, `is` unless a predicate target precedes it on the same line (`x is`, `this is`) or after `asserts x` / `asserts this` (same line or next), `in` except in a mapped type's key (`[K in T]`) or as a type parameter modifier on the same line, `const` and `out` except as type parameter modifiers on the same line (`<in T>`, `<out T>`, `<const T>`, `<in out T>`, `<const out T>` in function, arrow, method and asserted types' type parameter lists), and `declare` and `satisfies` wherever they appear in a type. `keyof`, `readonly`, `unique` and `infer` are also names when they stand as a predicate target (directly after `asserts` on the same line, or before `is` on the same line at the start of any return type), and otherwise take the operand after them, on the next line too, as `typeof`, `new` and `import` do.
