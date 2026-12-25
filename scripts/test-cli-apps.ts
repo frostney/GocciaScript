@@ -12850,6 +12850,212 @@ await section("REPL: a line that throws takes its queued jobs and timers with it
     throw new Error(`REPL ran a thrown line's queued work with the next line: ${stdout}\n${stderr}`);
 });
 
+await section("REPL: each line has its own budget of virtual timers, and one that spends it is reported...", async () => {
+  // The session keeps one engine: what earlier lines fired must not keep a
+  // later line's timers from firing (#3509, ADR 0347).
+  const chain = (length: number) =>
+    `n = 0; next = () => { n = n + 1; if (n < ${length}) setTimeout(next, 1); }; setTimeout(next, 1); 0`;
+  const proc = spawnSync([REPL], {
+    stdin: new TextEncoder().encode([
+      "let n = 0; let next;",
+      chain(9000),
+      '"first " + n',
+      chain(9001),
+      '"second " + n',
+      chain(20000),
+      '"third " + n',
+      'setTimeout(() => console.log("TIMER " + "FIRED"), 1); 0',
+      "",
+    ].join("\n")),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  const out = `${proc.stdout.toString()}\n${proc.stderr.toString()}`;
+  const lines = replOutputLines(out);
+  for (const line of ["'first 9000'", "'second 9001'", "'third 10001'", "TIMER FIRED"])
+    if (!lines.includes(line)) throw new Error(`REPL should print ${JSON.stringify(line)}: ${out}`);
+  if (lines.filter((line) => line.includes("Timer limit reached: 10000 timers")).length !== 1)
+    throw new Error(`REPL should report the one line that spent its timers: ${out}`);
+});
+
+await section("TestRunner: a test that spends the budget of virtual timers fails with an error that names it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const endless = "const next = () => setTimeout(next, 1); next();";
+    const run = (name: string, source: string[], ...flags: string[]) => {
+      const file = join(tmp, name);
+      writeFileSync(file, `${source.join("\n")}\n`);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", ...flags], { stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+    };
+    const waiting = [
+      `test("waits", async () => { ${endless} await new Promise(() => {}); });`,
+      'test("has its own budget", async () => { await new Promise((resolve) => setTimeout(resolve, 1)); console.log("SECOND " + "TEST"); });',
+    ];
+    // Without a deadline of its own the test ends the file; with one, only
+    // the test fails and the next one runs.
+    const file = run("waits.test.js", waiting);
+    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit, got exit ${file.exitCode}:\n${file.out}`);
+    const single = run("deadline.test.js", waiting, "--test-timeout=60000");
+    if (single.exitCode !== 1 || !single.out.includes("Timer limit reached: 10000 timers") || !containsLine(single.out, "SECOND TEST"))
+      throw new Error(`TestRunner should fail only the test that spent its timers, got exit ${single.exitCode}:\n${single.out}`);
+    // A file whose top-level await spends its load's budget is told so too.
+    const load = run("load.test.mjs", [`${endless} await new Promise(() => {});`, 'test("never", () => {});']);
+    if (load.exitCode !== 1 || !load.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a loading file met, got exit ${load.exitCode}:\n${load.out}`);
+    // So is one that is a Script, whose import waits.
+    writeFileSync(join(tmp, "waits.mjs"), `export const never = 1; ${endless} await new Promise(() => {});\n`);
+    const script = run("script.test.js", ['import { never } from "./waits.mjs";', 'test("never", () => {});'], "--source-type=script");
+    if (script.exitCode !== 1 || !script.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a Script's import met, got exit ${script.exitCode}:\n${script.out}`);
+    // Nothing waits for what a body or a hook leaves: it is dropped.
+    const left = run("left.test.js", [`test("leaves a chain", () => { ${endless} });`, `afterAll(() => { ${endless} });`]);
+    if (left.exitCode !== 0)
+      throw new Error(`TestRunner should drop an endless chain nothing waits for, got exit ${left.exitCode}:\n${left.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that --test-timeout ends takes its timers with it, and the next test's run in order...", async () => {
+  // The deadline stops the test wherever it is, so also while the queue puts
+  // a timer in its place: nothing of that may reach the next test (#3509).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    const rounds = 6;
+    writeFileSync(
+      file,
+      `${Array.from({ length: rounds }, (_, round) => [
+        `test("stopped ${round}", () => {`,
+        '  setTimeout(() => console.log("LEFT " + "OVER"), 0);',
+        '  setInterval(() => console.log("LEFT " + "OVER"), 1);',
+        "  Array.from({ length: 1000000 }, (_, i) => clearTimeout(setTimeout(() => {}, 1000000 - i)));",
+        "});",
+        `test("next ${round}", async () => {`,
+        "  const ran = [];",
+        "  let ticks = 0;",
+        '  const interval = setInterval(() => { ran.push("tick"); if (++ticks === 3) clearInterval(interval); }, 10);',
+        "  [25, 5, 15, 35].forEach((delay) => setTimeout(() => ran.push(delay), delay));",
+        "  await new Promise((resolve) => setTimeout(resolve, 50));",
+        '  expect(ran).toEqual([5, "tick", 15, "tick", 25, "tick", 35]);',
+        "});",
+      ].join("\n")).join("\n")}\n`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== rounds || report.failed !== rounds || !failures.every((text) => text.includes("stopped") && text.includes("TIMEOUT")))
+      throw new Error(`TestRunner should fail only the stopped tests: ${JSON.stringify({ passed: report.passed, failures })}`);
+    if ((proc.stdout.toString() + proc.stderr.toString()).includes("LEFT OVER"))
+      throw new Error("TestRunner ran a timer a stopped test left");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: an exception in a timer of a test that --test-timeout ends, and a timer its jobs start, are not the next test's...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", async () => {
+  setTimeout(() => { throw new Error("of the stopped test"); }, 0);
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  Promise.resolve().then(() => setTimeout(() => { throw new Error("of a job it queued"); }, 0));
+  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}
+});
+afterEach(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+test("next", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(1).toBe(1);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the drain of a test that --test-timeout ends does not go on inside the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", () => {
+  setTimeout(() => {
+    Promise.resolve().then(() => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+  }, 0);
+});
+test("next", async () => {
+  let ticks = 0;
+  await new Promise((resolve) => {
+    const interval = setInterval(() => { if (++ticks === 3) { clearInterval(interval); resolve(); } }, 1);
+  });
+  expect(ticks).toBe(3);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "described.test.js");
+    writeFileSync(
+      file,
+      `
+const ran = [];
+const interval = setInterval(() => {
+  ran.push("tick");
+  if (ran.length === 1) {
+    describe("slow", () => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+    clearTimeout(setTimeout(() => {}, 1));
+  }
+  if (ran.length === 6) clearInterval(interval);
+}, 10);
+[5, 15, 25, 35, 45].forEach((delay) => setTimeout(() => ran.push(delay), delay + 5));
+setTimeout(() => console.log("ORDER " + ran.join(" ")), 100);
+`,
+    );
+    const reportFile = join(tmp, "report.json");
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${reportFile}`, "--describe-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    const failures: string[] = JSON.parse(readFileSync(reportFile, "utf8")).files[0].failedTests;
+    if (failures.length !== 1 || !failures[0].includes("describe timed out after 60ms") || !output.includes("ORDER tick 5 15 tick 25 tick 35 45"))
+      throw new Error(`TestRunner should end the describe and go on with the timers in order: ${JSON.stringify(failures)}\n${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
   // Without a test runner a timer's exception is an uncaught error, as a
   // throwing queued callback is: the line fails with it, located where it

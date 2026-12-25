@@ -3752,9 +3752,11 @@ end;
 function ProtoFromNewTarget(Default: TValue; var P: TValue): Boolean;
 begin
   P := Default;
-  ConstructProtoTaken := True;
-  if IsObject(CurNewTarget) then Exit(GetPrototypeFromConstructor(CurNewTarget, Default, P));
   Result := True;
+  { a plain call, such as Error('x'), leaves the flag to the native construct running around it }
+  if not IsObject(CurNewTarget) then Exit;
+  ConstructProtoTaken := True;
+  Result := GetPrototypeFromConstructor(CurNewTarget, Default, P);
 end;
 
 function GetPrototypeFromConstructor(C, Default: TValue; var P: TValue): Boolean;
@@ -7607,7 +7609,7 @@ function ConstructNested(F: TValue; Args: PValue; Argc: Integer; NewTarget: TVal
 function Construct(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
 {$ENDIF}
 var O, ThisO: PObj; Proto, SavedNT, ProtoDummy: TValue; ArgBase, SavedTop: Integer; T: PFuncTemplate; BArgs: PValueArray;
-  N, Base, I: Integer;
+  N, Base, I: Integer; Taken, OuterTaken: Boolean;
 begin
   if not IsCallable(F) then Exit(ThrowTypeError('value is not a constructor'));
   O := ObjOf(F);
@@ -7631,11 +7633,15 @@ begin
     begin
       PushRoot(F); PushRoot(NewTarget);
     end;
+    { kept for an outer construct that took its prototype before the guest code that led here }
+    OuterTaken := ConstructProtoTaken;
     ConstructProtoTaken := False;
     ConstructNT := NewTarget;
     Result := CallValue(F, VUndefined, Args, Argc, Res);
     ConstructNT := VUndefined;
-    if Result and IsObject(Res) and not ConstructProtoTaken and (RootAt(TempTop - 1) <> RootAt(TempTop - 2)) and
+    Taken := ConstructProtoTaken;
+    ConstructProtoTaken := OuterTaken;
+    if Result and IsObject(Res) and not Taken and (RootAt(TempTop - 1) <> RootAt(TempTop - 2)) and
        IsObject(RootAt(TempTop - 1)) then
     begin
       PushRoot(Res);
@@ -7662,7 +7668,6 @@ begin
       Res := RootAt(TempTop - 1);
       PopRoots(1);
     end;
-    ConstructProtoTaken := False;
     PopRoots(2);
     Exit;
   end;
@@ -9821,7 +9826,8 @@ end;
   finalized, under an exception frame, on every entry to Execute) ---- }
 
 { opImport: the import call's referrer is the active script or module, the caller's for eval code and dynamic
-  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's) }
+  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's), marked #1 first: it names where the
+  specifier resolves from, not whose code asks (Goccia.Modules TLoadRules) }
 function XImport(Tpl: PFuncTemplate; Spec, Opts: TValue; var V: TValue): Boolean; noinline;
 var J: Integer; T: PFuncTemplate;
 begin
@@ -9834,7 +9840,8 @@ begin
     Dec(J);
   end;
   if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
-  Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V);
+  if T = Tpl then Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V)
+  else Result := ImportHook(#1 + T^.SourceName, T^.ModuleId, Spec, Opts, V);
 end;
 
 { 9.1.1.2.6 GetBindingValue of an object environment: the property may have gone since HasBinding (undefined,

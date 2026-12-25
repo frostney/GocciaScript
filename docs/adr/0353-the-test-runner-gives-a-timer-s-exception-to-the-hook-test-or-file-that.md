@@ -23,6 +23,8 @@ that `afterEach` left without waiting for it ran inside the next test for the sa
   like the one after the body, before the next test starts, and one that throws fails the test.
 - **A nested suite's `afterAll` drains too,** because tests can follow it. The file's own `afterAll` does not: what it
   leaves runs after the report, as before.
+- **Each of these drains has a budget of its own**
+  ([ADR 0347](0347-a-run-fires-at-most-10-000-of-the-virtual-timers-started-since-its-first.md)), as the one after the body.
 - **`beforeAll` does not drain.** What it starts, an interval for instance, is there for the tests, so a timer it
   leaves runs with the first test after it and fails that test when it throws.
 - **A hook that fails gives up the timers it left,** as before.
