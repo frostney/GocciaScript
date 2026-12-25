@@ -218,6 +218,10 @@ describe("type arguments after new", () => {
     expect(new Box<({ a, b: [c] }: Pair, ...rest: string[]) => void>().value).toBe(42);
   });
 
+  test("a predicate on a parameter named asserts", () => {
+    expect(new Box<{ check(asserts: unknown): asserts is string }>().value).toBe(42);
+  });
+
   test("a constrained infer", () => {
     expect(new Box<string[] extends (infer U extends string)[] ? U : never>().value).toBe(42);
   });

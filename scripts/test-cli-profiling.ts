@@ -337,9 +337,8 @@ function compileCounters(tmp: string, base: string, extension: string, text: str
  * the count and quadratic work quadruples it.
  *
  * A chain with a closing part nests: every `<` has a `>` and an argument
- * list, and only the innermost is a type argument list. What turns each
- * outer one away sits after the `,` behind the list it encloses, at its own
- * top level: a `?` with no `extends`, or a `-` that is no number's sign. */
+ * list, and only the innermost is a type argument list. Each outer one holds
+ * the construction or call around the next, which is no type. */
 export function verifyTypeArgumentProbeBound(): void {
   const tmp = mkdtemp("goccia-type-argument-probes-");
   try {

@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-25
 **Area:** `parser`, `types as comments`
-**Related:** [#2680](https://github.com/frostney/GocciaScript/issues/2680),
-[ADR 0307](0307-the-jsx-transformer-asks-the-parser-where-a-new-expression-s-type.md),
-[Type annotations](../type-annotations.md#angle-brackets-and-jsx)
+**Refines:** [ADR 0307](0307-the-jsx-transformer-asks-the-parser-where-a-new-expression-s-type.md), whose decision that
+the JSX transformer asks the parser stands. This replaces the two readers it describes and what is remembered of a `<`.
+**Related:** [#2680](https://github.com/frostney/GocciaScript/issues/2680), [Type annotations](../type-annotations.md#angle-brackets-and-jsx)
 
 ## Context
 
@@ -17,12 +17,13 @@ have turned types away, because many tokens, such as `new`, `-`, `?` and `as`, s
 ## Decision
 
 - **The list is type arguments when the reader takes all of it as types,** and the token after its `>` can follow such
-  a list. There is no second opinion: what the reader does not take is an expression, and the `<` compares.
-- **The reader knows every type form TypeScript accepts in a list,** apart from the two that
+  a list. There is no second opinion: what the reader does not take is parsed as an expression, and the `<` compares.
+- **The reader knows the type forms TypeScript accepts in a list,** apart from those that
   [Type annotations](../type-annotations.md#angle-brackets-and-jsx) names. A form that only TypeScript's parser takes
   and its checker always reports is not read.
-- **Calls, `new` expressions and JavaScript files use the same reader.** Two things differ: which tokens may follow the
-  list, and that a template literal type with substitutions is a type in TypeScript files alone.
+- **Every list that is read goes through the same reader:** a call's in a TypeScript file, and a `new` expression's in
+  a JavaScript file too. Two things differ: which tokens may follow the list, and that a template literal type with
+  substitutions is a type in TypeScript files alone.
 - **All that the reader reads a second time is a name or a destructuring pattern,** neither of which holds a type, so a
   list costs tokens in proportion to its length.
 - **What each `<` opens is remembered by its offset.** It is recorded as nothing when the reader reaches it and
@@ -33,5 +34,6 @@ have turned types away, because many tokens, such as `new`, `-`, `?` and `as`, s
 ## Consequences
 
 - `a < -1 > (c)` in a TypeScript file is a call, as in TypeScript, since `-1` is a literal type.
-- A new type form in TypeScript has to be added to the reader. Until then a list that holds it compares.
+- A new type form in TypeScript has to be added to the reader. Until then a list that holds it is read as an
+  expression, which most often is a `SyntaxError`.
 - `verifyTypeArgumentProbeBound` in `scripts/test-cli-profiling.ts` checks the cost.

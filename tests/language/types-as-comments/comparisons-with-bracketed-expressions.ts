@@ -72,6 +72,16 @@ describe("a '<' after a name that stays relational", () => {
     expect(results).toEqual([false, false]);
   });
 
+  test("with '>>', '>>>', '>=', '>>=' or '>>>=' where the list would close", () => {
+    const one = 1;
+    let shifted = 8;
+
+    // prettier-ignore
+    const results = [a < b >> (v), a < b >>> (v), a < b >= (v), one < (shifted >>= (1)), one < (shifted >>>= (1))];
+
+    expect(results).toEqual([false, false, false, true, true]);
+  });
+
   test("with a class expression in a conditional", () => {
     // prettier-ignore
     expect(1 < class extends Comparable {} ? u : v > (v)).toBe(false);

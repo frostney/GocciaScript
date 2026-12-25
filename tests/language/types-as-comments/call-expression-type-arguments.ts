@@ -479,8 +479,25 @@ describe("type arguments of each type form", () => {
     expect(id<`k-${string}` extends `k-${infer U extends number}` ? U : never>(4)).toBe(4);
   });
 
-  test("types nested more than 32 deep", () => {
+  test("types nested more than 32 deep beside a template literal type with a substitution", () => {
     // prettier-ignore
-    expect(id<[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[string]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]>(1)).toBe(1);
+    expect(id<`k-${string}`, [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[string]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]>(1)).toBe(1);
+  });
+
+  test("a destructured parameter with a computed key", () => {
+    expect(id<({ [key]: a, ["b"]: [c], [Symbol.iterator]: d }: Pair) => void>(1)).toBe(1);
+  });
+
+  test("a predicate on a parameter named asserts", () => {
+    expect(id<(asserts: unknown) => asserts is string>(1)).toBe(1);
+    expect(id<(asserts: unknown) => asserts asserts is string>(2)).toBe(2);
+    expect(id<{ check(asserts: unknown): asserts is string }>(3)).toBe(3);
+  });
+
+  test("a default right after the type arguments of a type parameter's constraint", () => {
+    // prettier-ignore
+    expect(id<{ m<T extends Array<number>=number[]>(x: T): T }>(1)).toBe(1);
+    // prettier-ignore
+    expect(id<{ m<T extends Array<Array<number>>=number[][]>(x: T): T }>(2)).toBe(2);
   });
 });

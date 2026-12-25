@@ -18301,8 +18301,8 @@ end;
 // So is a template literal type with substitutions in a JavaScript file, where
 // ``new C < `${b}` > (c)`` is a comparison.
 //
-// AStarts remembers what each '<' that opened a list can belong to, so that the
-// probe from that '<' need not read the list again: in `a < b < c < ...` the
+// AStarts remembers what each '<' that opened a list can belong to, so that a
+// probe from a '<' that opens none need not read on: in `a < b < c < ...` the
 // first probe answers for all of them. A list has nothing until it closes, so
 // one that this gives up in, or that the lexer raises in, is left with nothing.
 // That holds for a list too deep to read as well: the lists inside it are not
@@ -18311,15 +18311,21 @@ end;
 // It lexes under the probes' goal and raises nothing but a lexer error.
 function TGocciaParser.SkipTypeArgumentList(
   const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
+const
+  CLOSING_WITH_ASSIGN: TGocciaTokenTypeSet = [gttGreaterEqual,
+    gttRightShiftAssign, gttUnsignedRightShiftAssign];
 var
   // A '>>' or '>>>' that closed a type argument list owes the lists around
-  // it a '>' each.
+  // it a '>' each, and a '>=' owes the '=' of a type parameter's default.
   OwedGreater: Integer;
+  OwedAssign: Boolean;
 
   function PeekType: TGocciaTokenType;
   begin
     if OwedGreater > 0 then
       Result := gttGreater
+    else if OwedAssign then
+      Result := gttAssign
     else
       Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
   end;
@@ -18347,6 +18353,8 @@ var
   begin
     if OwedGreater > 0 then
       Dec(OwedGreater)
+    else if OwedAssign then
+      OwedAssign := False
     else
     begin
       if Assigned(FCompileProfile) then
@@ -18378,25 +18386,27 @@ var
     Result := True;
   end;
 
-  function CloseAngle: Boolean;
+  function PeekClosesAngle: Boolean;
   begin
-    Result := True;
-    case PeekType of
-      gttGreater:
-        AdvanceType;
-      gttRightShift:
-        begin
-          AdvanceType;
-          OwedGreater := 1;
-        end;
-      gttUnsignedRightShift:
-        begin
-          AdvanceType;
-          OwedGreater := 2;
-        end;
-    else
-      Result := False;
-    end;
+    Result := PeekType in [gttGreater, gttRightShift, gttUnsignedRightShift] +
+      CLOSING_WITH_ASSIGN;
+  end;
+
+  function CloseAngle: Boolean;
+  var
+    Closing: TGocciaTokenType;
+  begin
+    Result := PeekClosesAngle;
+    if not Result then
+      Exit;
+    Closing := PeekType;
+    AdvanceType;
+    if Closing in [gttRightShift, gttRightShiftAssign] then
+      OwedGreater := 1
+    else if Closing in [gttUnsignedRightShift, gttUnsignedRightShiftAssign] then
+      OwedGreater := 2;
+    if Closing in CLOSING_WITH_ASSIGN then
+      OwedAssign := True;
   end;
 
   function SkipType(const ADepth: Integer;
@@ -18421,13 +18431,13 @@ var
       if not SkipToken(gttComma) then
         Break;
       // A trailing comma, `Wrap<T,>`.
-    until PeekType in [gttGreater, gttRightShift, gttUnsignedRightShift];
+    until PeekClosesAngle;
     if not CloseAngle then
       Exit;
     Result := True;
-    // A '>>' that closes the list around this one too is a shift when this one
-    // is read on its own.
-    if OwedGreater > 0 then
+    // A '>>' that closes the list around this one too, or a '>=', is an operator
+    // when this one is read on its own.
+    if (OwedGreater > 0) or OwedAssign then
       Exit;
     Follower := PeekWithLexicalGoal(glgInputElementDiv);
     if Follower.TokenType in CALL_TYPE_ARGUMENT_FOLLOWERS then
@@ -18503,7 +18513,7 @@ var
       Result := False;
       if not SkipToken(gttLeftBrace) or not IsIdentifierNameToken(PeekType) then
         Exit;
-      if (Peek.Lexeme <> KEYWORD_WITH) and (Peek.Lexeme <> 'assert') then
+      if (Peek.Lexeme <> KEYWORD_WITH) and (Peek.Lexeme <> KEYWORD_ASSERT) then
         Exit;
       AdvanceType;
       if not SkipToken(gttColon) or not SkipToken(gttLeftBrace) then
@@ -18562,8 +18572,28 @@ var
       Result := SkipType(ADepth + 1, True) and SkipToken(gttRightBracket);
     end;
 
+    // The key of a property in a destructuring pattern. A computed one is a
+    // literal or a name, `[Symbol.iterator]`: the pattern is read again as a
+    // type when it opens no parameter, so nothing that nests is read here.
+    function SkipPatternKey: Boolean;
+    begin
+      if not SkipToken(gttLeftBracket) then
+      begin
+        Result := PeekIsPropertyName;
+        if Result then
+          AdvanceType;
+        Exit;
+      end;
+      Result := PeekIsName or
+        (PeekType in [gttString, gttNumber, gttBigInt, gttTemplate]);
+      if not Result then
+        Exit;
+      AdvanceType;
+      Result := SkipMembers and SkipToken(gttRightBracket);
+    end;
+
     // A parameter's name: an identifier, `this` or a destructuring pattern
-    // without defaults or computed names, `{ a, b: [c] }`.
+    // without defaults, `{ a, b: [c] }`.
     function SkipParameterName(const ANameDepth: Integer): Boolean;
     var
       IsShorthand: Boolean;
@@ -18594,9 +18624,8 @@ var
             begin
               SkipToken(gttSpread);
               IsShorthand := PeekIsName;
-              if not PeekIsPropertyName then
+              if not SkipPatternKey then
                 Exit;
-              AdvanceType;
               if SkipToken(gttColon) then
               begin
                 if not SkipParameterName(ANameDepth + 1) then
@@ -18664,31 +18693,35 @@ var
     // another, `A extends () => B extends C ? D : E ? F : G`. After a line
     // break, `is` or the name after `asserts` is an object type's next member.
     function SkipReturnType: Boolean;
+
+      function SkipIs: Boolean;
+      begin
+        Result := PeekIsContextualKeyword(KEYWORD_IS) and
+          not HasLineTerminatorBeforePeek;
+        if Result then
+          AdvanceType;
+      end;
+
     var
       BeforeTarget: Integer;
       BeforeTargetLexer: TGocciaLexerCheckpoint;
-      Asserts: Boolean;
+      IsAsserts: Boolean;
     begin
       if PeekIsName or (PeekType = gttThis) then
       begin
         BeforeTarget := FCurrent;
         if Assigned(FLexer) then
           BeforeTargetLexer := FLexer.CreateCheckpoint;
-        Asserts := PeekIsContextualKeyword(KEYWORD_ASSERTS);
-        if Asserts then
-          AdvanceType;
-        if not (Asserts and HasLineTerminatorBeforePeek) and
-           (PeekIsName or (PeekType = gttThis)) then
+        IsAsserts := PeekIsContextualKeyword(KEYWORD_ASSERTS);
+        AdvanceType;
+        // First, since `asserts is T` is about a parameter named `asserts`.
+        if SkipIs then
+          Exit(SkipType(ADepth + 1, True));
+        if IsAsserts and (PeekIsName or (PeekType = gttThis)) and
+           not HasLineTerminatorBeforePeek then
         begin
           AdvanceType;
-          if PeekIsContextualKeyword(KEYWORD_IS) and
-             not HasLineTerminatorBeforePeek then
-          begin
-            AdvanceType;
-            Exit(SkipType(ADepth + 1, True));
-          end;
-          if Asserts then
-            Exit(True);
+          Exit(not SkipIs or SkipType(ADepth + 1, True));
         end;
         FCurrent := BeforeTarget;
         if Assigned(FLexer) then
@@ -18717,6 +18750,7 @@ var
         FLexer.RestoreCheckpoint(BeforeParenLexer);
       // A '(' is only peeked with nothing owed, so nothing was owed here.
       OwedGreater := 0;
+      OwedAssign := False;
       Result := False;
     end;
 
@@ -19020,6 +19054,7 @@ var
 
 begin
   OwedGreater := 0;
+  OwedAssign := False;
   SkipList(0, Result);
 end;
 
@@ -19168,7 +19203,7 @@ end;
 // `createElement<string>(Foo, null)`. Nothing the file wrote can put a '<'
 // after that callee, so in any file the '<' opens type arguments, and the
 // transformer has already matched its '>'. They are stepped over whatever they
-// hold (SkipElementTypeArguments).
+// hold (TrySkipElementTypeArguments).
 function TGocciaParser.TryCollectCallExpressionTypeArguments(
   out ATypeArguments: TGocciaTypeRangeArray;
   const AAfterBareNew: Boolean;
