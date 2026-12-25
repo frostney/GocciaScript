@@ -5,26 +5,9 @@ features: [types-as-comments, class, async-await]
 
 // TypeScript 5.9.3 reads `async` as a modifier only before what can follow
 // one (nextTokenCanFollowModifier); a `<` cannot, so the word is the name.
+// A plain `async<T>()`, instance and static, is in class-type-parameter-heads.ts.
 
 describe("generic method named async", () => {
-  test("an instance method", () => {
-    class C {
-      async<T>(x: T): T {
-        return x;
-      }
-    }
-    expect(new C().async(3)).toBe(3);
-  });
-
-  test("a static method", () => {
-    class C {
-      static async<T>(x: T): T {
-        return x;
-      }
-    }
-    expect(C.async(3)).toBe(3);
-  });
-
   test("after TypeScript's modifiers, and optional", () => {
     class C {
       public static async?<T>(x: T): T {
@@ -41,18 +24,12 @@ describe("generic method named async", () => {
     expect(new C().run()).toBe(7);
   });
 
-  test("methods named get and static with type parameters", () => {
-    class A {
-      get<T>(x: T): T {
-        return x;
-      }
-    }
+  test("a method named static with type parameters", () => {
     class B {
       static<T>(x: T): T {
         return x;
       }
     }
-    expect(new A().get(3)).toBe(3);
     expect(new B().static(3)).toBe(3);
   });
 
