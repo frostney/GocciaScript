@@ -226,11 +226,9 @@ type
       // What SkipUntilSemicolon is skipping, so ASI applies the type-continuation
       // rule only to real type positions inside skipped declarations and `var`.
       // ssmTypeAlias is a type alias's type, from the token after its '='
-      // (SkipTypeAliasDeclaration), ssmTypeDeclaration the rest of an
-      // `import type`.
+      // (SkipTypeAliasDeclaration).
       TSkipSemicolonMode = (
         ssmTypeAlias,
-        ssmTypeDeclaration,
         ssmAmbientDeclaration,
         ssmVarDeclaration,
         ssmStatement
@@ -928,8 +926,7 @@ type
     function ParseDefiniteAssignmentAssertion(
       const AIsConst: Boolean): Boolean;
     procedure RejectDefiniteAssignmentWithoutAnnotation;
-    procedure SkipUntilSemicolon(
-      const AMode: TSkipSemicolonMode = ssmTypeDeclaration);
+    procedure SkipUntilSemicolon(const AMode: TSkipSemicolonMode);
     procedure SkipBlock;
     procedure SkipBalancedParens;
     procedure SkipStatementOrBlock;
@@ -1081,6 +1078,8 @@ type
     function EnumDeclaration: TGocciaStatement;
     function ParseEnumBody: TArray<TGocciaEnumMember>;
     function ImportDeclaration: TGocciaStatement;
+    function ImportClause(const ATypeOnly: Boolean): TGocciaStatement;
+    function ParseImportAttributesIfPresent(const ATypeOnly: Boolean): string;
     function ExportDeclaration(
       const ALeadingDecorators: TGocciaDecoratorList;
       const ALeadingStart: TGocciaToken): TGocciaStatement;
@@ -11447,57 +11446,63 @@ begin
   Result := Members;
 end;
 
-function TGocciaParser.ImportDeclaration: TGocciaStatement;
+// The attributes after an import's or a re-export's module path, and the
+// value of their `type` key. ATypeOnly marks those of a type-only import or
+// export, which loads nothing: they are read for their shape alone, so a
+// key the loader does not read is not refused, and neither is a key written
+// twice. TypeScript writes
+// `with { "resolution-mode": "import" }` there, and on the module path's
+// line it still reads `assert`, the word `with` replaced, before the same
+// braces. After `assert` a `/` divides, so the token after it is scanned
+// under the division goal, where it cannot raise an unterminated-regex
+// error.
+function TGocciaParser.ParseImportAttributesIfPresent(
+  const ATypeOnly: Boolean): string;
 var
-  Imports: TStringStringMap;
-  AttributeType, DuplicateBinding, ImportedName, LocalName, ModulePath,
-    NamespaceName: string;
-  ImportedNameToken: TGocciaToken;
-  Line, Column: Integer;
-  IsTypeOnlyBinding: Boolean;
-  SpecifierStart, ErasedFirstToken: Integer;
+  AttributeKey: string;
+  AttributeKeyColumn: Integer;
+  AttributeKeyLine: Integer;
+  AttributeKeyToken: TGocciaToken;
+  AttributeValueToken: TGocciaToken;
+  SeenTypeAttribute: Boolean;
+begin
+  Result := '';
+  SeenTypeAttribute := False;
+  if ATypeOnly and CheckUnescapedIdentifierKeyword(KEYWORD_ASSERT) and
+     not HasLineTerminatorBeforePeek and
+     CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+    Advance
+  else if not Match(gttWith) then
+    Exit;
 
-  { Imports keys on the local name, so a second binding of one name would
-    replace the first unseen: note it for the Module early error. }
-  procedure AddNamedImport(const ALocalName, AImportedName: string);
+  Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
+    SSuggestOpenBraceImportList);
+  while not Check(gttRightBrace) and not IsAtEnd do
   begin
-    if (DuplicateBinding = '') and Imports.ContainsKey(ALocalName) then
-      DuplicateBinding := ALocalName;
-    Imports.Add(ALocalName, AImportedName);
-  end;
-
-  function ParseImportAttributeTypeIfPresent: string;
-  var
-    AttributeKey: string;
-    AttributeKeyColumn: Integer;
-    AttributeKeyLine: Integer;
-    AttributeKeyToken: TGocciaToken;
-    AttributeValueToken: TGocciaToken;
-    SeenTypeAttribute: Boolean;
-  begin
-    Result := '';
-    SeenTypeAttribute := False;
-    if not Match(gttWith) then
-      Exit;
-
-    Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
-      SSuggestOpenBraceImportList);
-
-    while not Check(gttRightBrace) and not IsAtEnd do
+    AttributeKey := ConsumeLiteralPropertyName('Expected import attribute key',
+      'Use an identifier or string key in the import attribute bag');
+    AttributeKeyToken := Previous;
+    AttributeKeyLine := Previous.StartLine;
+    AttributeKeyColumn := Previous.Column;
+    Consume(gttColon, 'Expected ":" after import attribute key',
+      'Add ":" between the attribute key and value');
+    AttributeValueToken := ConsumeStringLiteral(
+      'Expected string import attribute value',
+      'Import attribute values must be string literals');
+    RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
+    // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
+    // type-only export's key of that shape is held neither to what the
+    // loader reads nor to being written once (ES2026 §16.2.2.1): both
+    // rules are about the attributes of a module request, and a type-only
+    // export requests no module. So `with { type: "json", type: "json" }`
+    // is accepted there, as TypeScript's parser accepts it; its checker
+    // reports every type-only export whose attributes are not one
+    // `resolution-mode` key. Any other key is refused as a value export's
+    // is.
+    if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
+       IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
     begin
-      AttributeKey := ConsumeLiteralPropertyName(
-        'Expected import attribute key',
-        'Use an identifier or string key in the import attribute bag');
-      AttributeKeyToken := Previous;
-      AttributeKeyLine := Previous.StartLine;
-      AttributeKeyColumn := Previous.Column;
-      Consume(gttColon, 'Expected ":" after import attribute key',
-        'Add ":" between the attribute key and value');
-      AttributeValueToken := ConsumeStringLiteral(
-        'Expected string import attribute value',
-        'Import attribute values must be string literals');
-      RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
-      // ES2026 16.2.1.1: WithClauseToAttributes may not list a key twice
+      // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
       if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
         raise TGocciaSyntaxError.Create(
           Format('Duplicate import attribute "%s"', [AttributeKey]),
@@ -11509,13 +11514,26 @@ var
           AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
           'GocciaScript currently supports only the "type" import attribute.');
       Result := AttributeValueToken.Lexeme;
-      if not Match(gttComma) then
-        Break;
     end;
-
-    Consume(gttRightBrace, 'Expected "}" after import attributes',
-      SSuggestCloseImportList);
+    if not Match(gttComma) then
+      Break;
   end;
+  Consume(gttRightBrace, 'Expected "}" after import attributes',
+    SSuggestCloseImportList);
+end;
+
+// After `import`: an import declaration, or a type-only one, which binds and
+// loads nothing (TGocciaEmptyStatement). `import type` is type-only only when
+// what follows `type` is no default binding named `type` (#1932). A type-only
+// import is read as a value import is (ImportClause) and ends where one ends:
+// at its ';', or under ASI at a line break, so a statement after it is never
+// erased with it (#3070). Its other form is TypeScript's import alias,
+// `import type A = require("m")` or `import type A = B.C`, which here only
+// names a type.
+function TGocciaParser.ImportDeclaration: TGocciaStatement;
+var
+  Line, Column, ErasedFirstToken: Integer;
+  Clause: TGocciaStatement;
 
   { `type` is a legal ImportedDefaultBinding (ECMA-262 §16.2.2), so `import
     type` is type-only only when a binding, "{" or "*" follows. One token of
@@ -11535,8 +11553,111 @@ var
        (FTokens[FCurrent + 2].TokenType = gttString));
   end;
 
+  // At the name after `import type`: whether an '=' follows it, on its line
+  // or a later one, as TypeScript reads an import alias.
+  function IsImportAliasStart: Boolean;
+  begin
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
+    Result := IsIdentifierBindingToken(Peek.TokenType) and
+      (FCurrent + 1 < FTokens.Count) and
+      (FTokens[FCurrent + 1].TokenType = gttAssign);
+  end;
+
+  // `A = require("m")` or `A = B.C`, then the end of the statement.
+  procedure SkipImportAlias;
+  begin
+    Advance;
+    Advance;
+    if CheckUnescapedIdentifierKeyword(KEYWORD_REQUIRE) and
+       CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    begin
+      Advance;
+      Advance;
+      ConsumeModuleSpecifier('Expected module path');
+      Consume(gttRightParen, 'Expected ")" after module path',
+        SSuggestCloseParenExpression);
+    end
+    else
+    begin
+      if not IsIdentifierNameToken(
+         PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+        RaiseSyntaxErrorAtCursor('Expected a name after "="',
+          SSuggestQualifiedTypeNameIdentifier);
+      Advance;
+      while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
+      begin
+        if not IsIdentifierNameToken(
+           PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+          RaiseSyntaxErrorAtCursor('Expected a name after "."',
+            SSuggestQualifiedTypeNameIdentifier);
+        Advance;
+      end;
+    end;
+    ConsumeSemicolonOrASI('Expected ";" after import declaration',
+      SSuggestAddSemicolon);
+  end;
+
+begin
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) or
+     IsTypeDefaultBindingStart then
+    Exit(ImportClause(False));
+  Line := Previous.StartLine;
+  Column := Previous.Column;
+  Advance;
+  ErasedFirstToken := FCurrent;
+  if IsImportAliasStart then
+    SkipImportAlias
+  else
+  begin
+    Clause := ImportClause(True);
+    Clause.Free;
+  end;
+  Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
+    etkImport);
+  RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedFirstToken);
+end;
+
+// The rest of an import declaration after `import`, or after `import type`
+// with ATypeOnly. A type-only import binds nothing, so its names are not
+// held to the rules for a binding of `eval` or `arguments`, as a type-only
+// specifier's are not, and `source` and `defer` are bindings in it, not
+// phases.
+function TGocciaParser.ImportClause(const ATypeOnly: Boolean): TGocciaStatement;
+var
+  Imports: TStringStringMap;
+  AttributeType, DuplicateBinding, ImportedName, LocalName, ModulePath,
+    NamespaceName: string;
+  ImportedNameToken: TGocciaToken;
+  Line, Column: Integer;
+  IsTypeOnlyBinding: Boolean;
+  SpecifierStart: Integer;
+
+  { Imports keys on the local name, so a second binding of one name would
+    replace the first unseen: note it for the Module early error. }
+  procedure AddNamedImport(const ALocalName, AImportedName: string);
+  begin
+    if (DuplicateBinding = '') and Imports.ContainsKey(ALocalName) then
+      DuplicateBinding := ALocalName;
+    Imports.Add(ALocalName, AImportedName);
+  end;
+
+  // A name the import binds: in a type-only import `eval` and `arguments`
+  // too (IsErasedEvalOrArgumentsSpecifier).
+  function ConsumeLocalBinding(const AMessage, ASuggestion: string):
+    TGocciaToken;
+  begin
+    // a name follows here (AsksAsOperator)
+    EnsureToken(FCurrent, glgInputElementDiv);
+    if IsErasedEvalOrArgumentsSpecifier(ATypeOnly, Peek) then
+      Result := Advance
+    else
+      Result := ConsumeImportBinding(AMessage, ASuggestion);
+  end;
+
   function IsSourcePhaseImportStart: Boolean;
   begin
+    if ATypeOnly then
+      Exit(False);
     if not CheckUnescapedIdentifierKeyword(KEYWORD_SOURCE) then
       Exit(False);
     // No expression starts after `source` here, nor after the token after
@@ -11554,24 +11675,12 @@ begin
   Line := Previous.StartLine;
   Column := Previous.Column;
 
-  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-     not IsTypeDefaultBindingStart then
-  begin
-    Advance;
-    ErasedFirstToken := FCurrent;
-    SkipUntilSemicolon;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
-      etkImport);
-    RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedFirstToken);
-    Exit;
-  end;
-
   if IsSourcePhaseImportStart then
   begin
     Advance;
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeImportBinding('Expected local name after "import source"',
+      LocalName := ConsumeLocalBinding('Expected local name after "import source"',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False, LocalName, '',
@@ -11580,7 +11689,7 @@ begin
       Consume(gttFrom, 'Expected "from" after source import binding',
         SSuggestAddFromAfterImport);
       ModulePath := ConsumeModuleSpecifier('Expected module path');
-      AttributeType := ParseImportAttributeTypeIfPresent;
+      AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
       ConsumeSemicolonOrASI('Expected ";" after import declaration',
         SSuggestAddSemicolon);
     except
@@ -11592,15 +11701,15 @@ begin
     Exit;
   end;
 
-  if Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_DEFER) and
-     CheckNext(gttStar) then
+  if not ATypeOnly and Check(gttIdentifier) and
+     (Peek.Lexeme = KEYWORD_DEFER) and CheckNext(gttStar) then
   begin
     Advance;
     SpecifierStart := Peek.Span.StartOffset;
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := ConsumeImportBinding(
+    NamespaceName := ConsumeLocalBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -11609,7 +11718,7 @@ begin
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
-    AttributeType := ParseImportAttributeTypeIfPresent;
+    AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
     ConsumeSemicolonOrASI('Expected ";" after import declaration',
       SSuggestAddSemicolon);
     Result := TGocciaImportDeclaration.Create(TStringStringMap.Create,
@@ -11624,7 +11733,7 @@ begin
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := ConsumeImportBinding(
+    NamespaceName := ConsumeLocalBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -11633,7 +11742,7 @@ begin
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
-    AttributeType := ParseImportAttributeTypeIfPresent;
+    AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
     ConsumeSemicolonOrASI('Expected ";" after import declaration',
       SSuggestAddSemicolon);
     Result := TGocciaImportDeclaration.Create(TStringStringMap.Create,
@@ -11646,7 +11755,7 @@ begin
   begin
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeImportBinding('Expected import binding',
+      LocalName := ConsumeLocalBinding('Expected import binding',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False, LocalName, '',
@@ -11661,7 +11770,7 @@ begin
           Advance;
           Consume(gttAs, 'Expected "as" after "*" in namespace import',
             SSuggestNamespaceImportAs);
-          NamespaceName := ConsumeImportBinding(
+          NamespaceName := ConsumeLocalBinding(
             'Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
           AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -11670,7 +11779,7 @@ begin
           Consume(gttFrom, 'Expected "from" after namespace import',
             SSuggestAddFromAfterImport);
           ModulePath := ConsumeModuleSpecifier('Expected module path');
-          AttributeType := ParseImportAttributeTypeIfPresent;
+          AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
           ConsumeSemicolonOrASI('Expected ";" after import declaration',
             SSuggestAddSemicolon);
           Result := TGocciaImportDeclaration.Create(Imports, ModulePath, SourceSpanAtPosition(Line, Column), NamespaceName, icpEvaluation, AttributeType);
@@ -11697,10 +11806,10 @@ begin
           begin
             // a name follows `as` (AsksAsOperator)
             EnsureToken(FCurrent, glgInputElementDiv);
-            if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+            if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, Peek) then
               LocalName := Advance.Lexeme
             else
-              LocalName := ConsumeImportBinding('Expected local name after "as"',
+              LocalName := ConsumeLocalBinding('Expected local name after "as"',
                 SSuggestProvideLocalName).Lexeme;
           end
           else if ImportedNameToken.TokenType = gttString then
@@ -11711,7 +11820,7 @@ begin
               SSuggestStringImportAs)
           else
           begin
-            if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+            if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, ImportedNameToken) then
               ValidateShorthandImportBinding(ImportedNameToken);
             LocalName := ImportedName;
           end;
@@ -11733,7 +11842,7 @@ begin
       Consume(gttFrom, 'Expected "from" after import binding',
         SSuggestAddFromAfterImport);
       ModulePath := ConsumeModuleSpecifier('Expected module path');
-      AttributeType := ParseImportAttributeTypeIfPresent;
+      AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
       ConsumeSemicolonOrASI('Expected ";" after import declaration',
         SSuggestAddSemicolon);
     except
@@ -11754,7 +11863,7 @@ begin
       ModulePath := AdvanceStringLiteral.Lexeme;
       FModuleSpecifierStart := Previous.Span.StartOffset;
       FModuleSpecifierEnd := Previous.Span.EndOffset;
-      AttributeType := ParseImportAttributeTypeIfPresent;
+      AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
       ConsumeSemicolonOrASI('Expected ";" after import declaration',
         SSuggestAddSemicolon);
     except
@@ -11788,10 +11897,10 @@ begin
       begin
         // a name follows `as` (AsksAsOperator)
         EnsureToken(FCurrent, glgInputElementDiv);
-        if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+        if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, Peek) then
           LocalName := Advance.Lexeme
         else
-          LocalName := ConsumeImportBinding('Expected local name after "as"',
+          LocalName := ConsumeLocalBinding('Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
       end
       else if ImportedNameToken.TokenType = gttString then
@@ -11802,7 +11911,7 @@ begin
           SSuggestStringImportAs)
       else
       begin
-        if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+        if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, ImportedNameToken) then
           ValidateShorthandImportBinding(ImportedNameToken);
         LocalName := ImportedName;
       end;
@@ -11822,7 +11931,7 @@ begin
     Consume(gttFrom, 'Expected "from" after imports',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
-    AttributeType := ParseImportAttributeTypeIfPresent;
+    AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
     ConsumeSemicolonOrASI('Expected ";" after import declaration',
       SSuggestAddSemicolon);
 
@@ -11924,80 +12033,6 @@ var
       (FTokens[ScanIndex + 1].TokenType = gttFrom);
   end;
 
-  // The attributes after a re-export's module path. ATypeOnly marks those of
-  // a type-only export, which loads nothing: they are read for their shape
-  // alone, so a key the loader does not read is not refused, and neither is
-  // a key written twice. TypeScript writes
-  // `with { "resolution-mode": "import" }` there, and on the module path's
-  // line it still reads `assert`, the word `with` replaced, before the same
-  // braces. After `assert` a `/` divides, so the token after it is scanned
-  // under the division goal, where it cannot raise an unterminated-regex
-  // error.
-  function ParseReExportAttributeTypeIfPresent(
-    const ATypeOnly: Boolean): string;
-  var
-    AttributeKey: string;
-    AttributeKeyColumn: Integer;
-    AttributeKeyLine: Integer;
-    AttributeKeyToken: TGocciaToken;
-    AttributeValueToken: TGocciaToken;
-    SeenTypeAttribute: Boolean;
-  begin
-    Result := '';
-    SeenTypeAttribute := False;
-    if ATypeOnly and CheckUnescapedIdentifierKeyword(KEYWORD_ASSERT) and
-       not HasLineTerminatorBeforePeek and
-       CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
-      Advance
-    else if not Match(gttWith) then
-      Exit;
-
-    Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
-      SSuggestOpenBraceImportList);
-    while not Check(gttRightBrace) and not IsAtEnd do
-    begin
-      AttributeKey := ConsumeLiteralPropertyName('Expected import attribute key',
-        'Use an identifier or string key in the import attribute bag');
-      AttributeKeyToken := Previous;
-      AttributeKeyLine := Previous.StartLine;
-      AttributeKeyColumn := Previous.Column;
-      Consume(gttColon, 'Expected ":" after import attribute key',
-        'Add ":" between the attribute key and value');
-      AttributeValueToken := ConsumeStringLiteral(
-        'Expected string import attribute value',
-        'Import attribute values must be string literals');
-      RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
-      // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
-      // type-only export's key of that shape is held neither to what the
-      // loader reads nor to being written once (ES2026 §16.2.2.1): both
-      // rules are about the attributes of a module request, and a type-only
-      // export requests no module. So `with { type: "json", type: "json" }`
-      // is accepted there, as TypeScript's parser accepts it; its checker
-      // reports every type-only export whose attributes are not one
-      // `resolution-mode` key. Any other key is refused as a value export's
-      // is.
-      if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
-         IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
-      begin
-        // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
-        if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
-          raise TGocciaSyntaxError.Create(
-            Format('Duplicate import attribute "%s"', [AttributeKey]),
-            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines);
-        SeenTypeAttribute := SeenTypeAttribute or (AttributeKey = KEYWORD_TYPE);
-        if AttributeKey <> KEYWORD_TYPE then
-          raise TGocciaSyntaxError.Create(
-            Format('Unsupported import attribute "%s"', [AttributeKey]),
-            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
-            'GocciaScript currently supports only the "type" import attribute.');
-        Result := AttributeValueToken.Lexeme;
-      end;
-      if not Match(gttComma) then
-        Break;
-    end;
-    Consume(gttRightBrace, 'Expected "}" after import attributes',
-      SSuggestCloseImportList);
-  end;
 begin
   FSpecifiers := nil;
   FImportAttributes := nil;
@@ -12306,7 +12341,7 @@ begin
     Consume(gttFrom, 'Expected "from" after wildcard export',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-    AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
+    AttributeType := ParseImportAttributesIfPresent(IsTypeOnlyExport);
     ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
       SSuggestAddSemicolon);
     if IsTypeOnlyExport then
@@ -12397,7 +12432,7 @@ begin
     if Match(gttFrom) then
     begin
       ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-      AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
+      AttributeType := ParseImportAttributesIfPresent(IsTypeOnlyExport);
       ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
         SSuggestAddSemicolon);
       if IsTypeOnlyExport then
@@ -20048,36 +20083,6 @@ var
       TokenContinuesBinaryExpression(Peek.TokenType);
   end;
 
-  function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
-  var
-    Token: TGocciaToken;
-  begin
-    Token := FTokens[AIndex];
-    Result := (Token.TokenType = gttIdentifier) and
-      (Token.Lexeme = KEYWORD_TYPE) and not Token.ContainsEscape;
-  end;
-
-  // Whether the '=' at Peek, the first token of its line, is the one the name
-  // of an `import type` is waiting for, directly after the name:
-  //
-  //   import type Shapes
-  //     = require("./shapes.js")
-  //
-  // TypeScript's declaration takes its '=' there on any line, so the '=' is
-  // not a token the grammar refuses, and rule 1 of ES2026 §12.10.1 Rules of
-  // Automatic Semicolon Insertion inserts a semicolon at a line break only
-  // before one that is. The skip starts at the name, after the `type`
-  // (ssmTypeDeclaration). A type alias reads its head, and an '=' on a later
-  // line, before its skip (SkipTypeAliasDeclaration).
-  function AssignContinuesImportTypeName: Boolean;
-  begin
-    Result := (AMode = ssmTypeDeclaration) and
-      (Peek.TokenType = gttAssign) and (StartIndex >= 1) and
-      (FCurrent - 1 = StartIndex) and
-      IsUnescapedTypeKeywordAt(StartIndex - 1) and
-      IsIdentifierNameToken(FTokens[StartIndex].TokenType);
-  end;
-
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
   // depth-counted below, that carve-out is what keeps a type argument list
@@ -20112,8 +20117,7 @@ var
   //
   // An alias's '=' may start a line as well as end one: `type GroupId` /
   // newline / `= 'names'` is one alias. SkipTypeAliasDeclaration reads that
-  // '=' before the skip of the type starts, and AssignContinuesImportTypeName
-  // the one of an `import type`.
+  // '=' before the skip of the type starts.
   //
   // The '.' of a qualified name is the same on both sides: `typeof shapes.` /
   // newline / `unit` and `typeof shapes` / newline / `.unit` are one type,
@@ -20134,7 +20138,7 @@ var
        (Peek.TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift]) then
       Exit(False);
-    if AMode in [ssmTypeAlias, ssmTypeDeclaration] then
+    if AMode = ssmTypeAlias then
     begin
       // A '>=', '>>=' or '>>>=' holds an '=' after the angle brackets it
       // closes. In an alias's type a break after one leaves the alias waiting
@@ -20153,10 +20157,9 @@ var
         if (AliasWalk.FaultIndex < 0) and (AliasWalk.TopAngleDepth > 0) then
           Exit(False);
       end;
-      Exit(not AssignContinuesImportTypeName and
-        ((FCurrent = StartIndex) or
-         not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
-           OpenerFollowsImport, DefaultLexicalGoal)));
+      Exit((FCurrent = StartIndex) or
+        not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+          OpenerFollowsImport, DefaultLexicalGoal));
     end;
     if AMode = ssmAmbientDeclaration then
     begin
