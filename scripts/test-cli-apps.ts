@@ -10674,6 +10674,11 @@ describe("leaves", () => {
   test("three", passes);
   test("four", () => { onTestFinished(() => { throwing("onTestFinished leaves"); }); });
   test("five", passes);
+  test("eight", () => { onTestFinished(async () => { throwing("onTestFinished waits"); await later(5); }); });
+});
+describe("rejects", () => {
+  afterAll(async () => { throwing("not run"); await null; throw new Error("teardown"); });
+  test("nine", passes);
 });
 describe("before", () => {
   beforeAll(async () => { throwing("beforeAll waits"); await later(5); });
@@ -10692,17 +10697,19 @@ describe("after", () => { test("seven", passes); });
     const ofHook = (kind: string, suite: string) =>
       `Hook "${kind}" in suite "${suite}" failed: Uncaught exception in a timer callback: Error: ${kind} ${suite === "leaves" ? "leaves" : "waits"}`;
     const expected = {
-      passed: 3,
-      failed: 3,
+      passed: 4,
+      failed: 4,
       skipped: 1,
-      suiteErrors: 4,
+      suiteErrors: 5,
       failures: [
         "Uncaught exception outside a test: Error: while loading",
         ofTest("one", "waits", "afterEach waits"),
         ofHook("afterAll", "waits"),
         ofTest("three", "leaves", "afterEach leaves"),
         ofTest("four", "leaves", "onTestFinished leaves"),
+        ofTest("eight", "leaves", "onTestFinished waits"),
         ofHook("afterAll", "leaves"),
+        'Hook "afterAll" in suite "rejects" failed: Callback threw an exception: Error: teardown',
         ofHook("beforeAll", "before"),
       ],
     };
@@ -10720,7 +10727,7 @@ test("passes", () => { expect(1).toBe(1); });
     );
     const lastProc = spawnSync([resolve(TESTRUNNER), "-P", last, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const lastOutput = lastProc.stdout.toString() + lastProc.stderr.toString();
-    if (lastProc.exitCode !== 1 || !lastOutput.includes("Uncaught exception in a timer callback: Error: last hook"))
+    if (lastProc.exitCode !== 1 || !lastOutput.includes('Hook "afterAll" in suite "" failed: Uncaught exception in a timer callback: Error: last hook'))
       throw new Error(`TestRunner should fail the file for its last hook's timer, got exit ${lastProc.exitCode}:\n${lastOutput}`);
   } finally {
     clean(tmp);

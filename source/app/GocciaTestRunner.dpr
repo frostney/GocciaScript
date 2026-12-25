@@ -1372,7 +1372,7 @@ begin
         WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
     end
     { no test ran, such as when a describe threw: what failed the files is named all the same }
-    else if JoinFailedTests(FResults) <> '' then
+    else if (Failed > 0) or (SuiteErrors > 0) then
       WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
   end;
   if IsJsonOutput then

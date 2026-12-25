@@ -3249,12 +3249,13 @@
       }
     }
     // a hook list: its error, else a rejection it left unhandled, else a queued job of it that threw, else a timer
-    // callback of it that threw. drains: the timers it left run before it ends, as a test's do, for tests follow it
+    // callback of it that threw. drains: unless it failed, the timers it left run before it ends, as a test's do, for
+    // tests follow it (ADR 0353)
     async function runUnit(run, drains) {
       const mark = work ? work.mark() : 0;
       let error = NONE;
       try { await run(); } catch (e) { error = e; }
-      const threw = shared && shared.timers ? (drains ? await shared.timers.drainTest() : shared.timers.takeError()) : null;
+      const threw = shared && shared.timers ? (drains && error === NONE ? await shared.timers.drainTest() : shared.timers.takeError()) : null;
       const timerError = threw !== null ? threw.error : NONE;
       if (!work) return { error, rejection: NONE, jobError: NONE, timerError };
       if (work.rejectionsPending()) await notifyRejections();
@@ -3275,8 +3276,15 @@
         totalTests: 0, passed: 0, failed: 0, skipped: 0, totalRunTests: 0, assertions: 0, suiteErrors: 0,
         failedTests: [],
       };
+      const outsideATest = (e) => {
+        result.suiteErrors++;
+        append(result.failedTests, { name: 'Uncaught exception outside a test: ' + describeThrown(e), error: '' });
+      };
+      // a timer that threw while the file loaded is no test's
+      const loading = shared && shared.timers ? shared.timers.takeError() : null;
+      if (loading !== null) outsideATest(loading.error);
       if (collectionError !== null) {
-        result.suiteErrors = 1;
+        result.suiteErrors++;
         append(result.failedTests, { name: collectionError, error: '' });
         return result;
       }
@@ -3292,13 +3300,6 @@
         discardPendingWork();
       };
       const unitFailed = (u) => u.error !== NONE || u.rejection !== NONE || u.jobError !== NONE || u.timerError !== NONE;
-      const outsideATest = (e) => {
-        result.suiteErrors++;
-        append(result.failedTests, { name: 'Uncaught exception outside a test: ' + describeThrown(e), error: '' });
-      };
-      // a timer that threw while the file loaded is no test's
-      const loading = shared && shared.timers ? shared.timers.takeError() : null;
-      if (loading !== null) outsideATest(loading.error);
       // what the describe bodies and the file's top level left: suite errors, and the tests still run
       if (work) {
         work.collected();
