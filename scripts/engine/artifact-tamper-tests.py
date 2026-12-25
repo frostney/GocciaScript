@@ -23,12 +23,13 @@ No two instructions share an inline cache in a file, except the two pairs the co
 (#3435). Two enums declared in one function, with one's first member definition turned into a class field's
 (opDefField) and both pointed at one cache, must be refused. So must a store pointed at a read's cache: a global
 store, an assignment's store (opSetGlobalRef) and a property store at a global read's, a property store at a
-string's property read's, and at a class field's define; a global store at the read of a global const; and a
-global read pointed at the pair of an assignment whose value runs code (opHasGlobalRef, opSetGlobalRef). Each such
-program runs first as compiled, with the loop count of a tier: on a build without the check the shared cache makes
-the store write a read-only global or property, define an own property past an inherited setter, or, in the
-baseline JIT, write the const. The compiler's own pairs, that assignment's and a
-super property's compound assignment and update (opGetSuperB, opSetSuperB), must load and run in each tier.
+string's property read's, and at a class field's define, and a global store at the read of a global const; a global
+read pointed at the pair of a store to a global name resolved before its value (opHasGlobalRef, opSetGlobalRef),
+before that pair in the code and after it; and a property read pointed at a super property update's pair
+(opGetSuperB, opSetSuperB). Each of these programs runs as compiled with the loop count of a tier, and is then
+tampered with: on a build without the check, a store pointed at a read's or define's cache writes a read-only
+global or property, defines an own property past an inherited setter, or, in the baseline JIT, writes the const. The compiler's own pairs, found in the
+file by their caches' keys, must load and run in each tier.
 
 Three cases tamper with a module's import reads (opModGetC, and opModGetUC in a nested function): one points a read
 at an array the module made, which must be refused as a cell table; one turns every read into a copy of the table,
@@ -244,11 +245,13 @@ def run_shared_cache_case(tmp, n, field_first):
     return None
 
 
-# Inline caches one instruction fills and another trusts (#3435). Each program runs a read and a store of one key
-# in a loop. A case points one instruction's cache at another's, which the compiler never does, and the verifier
-# must refuse the file. The loop count picks the tier the store runs in once the shared cache is filled (Execute,
-# the baseline JIT, FastLoop), where a file the verifier took would write what it must not: a read-only global, a
-# read-only property of String.prototype, or an own property past an inherited setter.
+# Inline caches one instruction fills and another trusts (#3435). Each program uses one key in a loop through two
+# instructions with caches of their own, a read or a define and then a store. A case points one instruction's cache
+# at another's in the same function, which the compiler never does, and the verifier must refuse the file. Each
+# program runs with the loop count of a tier once the shared cache is filled (Execute, the baseline JIT, FastLoop):
+# on a build without the check, the store writes a read-only global or property, or defines an own property past an
+# inherited setter, in every tier, and the global const's store writes the const in the baseline JIT, which compiles
+# the loop after a few runs whatever the count.
 SHARED_IC_TIERS = (('interpreter', 50), ('baseline JIT', 3000), ('hot loop', 60000))
 SHARED_IC_PREFIX = 'Object.defineProperty(globalThis, "zqRO", { value: 1, writable: false, configurable: true });\n'
 SHARED_IC_GLOBAL = SHARED_IC_PREFIX + '''const two = () => 2;
@@ -297,98 +300,9 @@ for (let i = 0; i < %d; i++) {
 }
 console.log("zqK", zqK, "refused", refused);
 '''
-
-
-def rename_key(data):
-    return data.replace('zqJ'.encode('utf-16-le'), 'zqK'.encode('utf-16-le'))
-
-
-def ic_users(data, op, flag_b=False):
-    """the file offsets, words and cache indices of the instructions of opcode op with small register operands (B a
-    flag of 0 or 1 when flag_b) and a small cache index"""
-    hits = []
-    for off in range(len(data) - 8):
-        if data[off] != op:
-            continue
-        (ins,) = struct.unpack_from('<Q', data, off)
-        a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
-        if a < 64 and (b < 2 if flag_b else b < 64) and c < 64:
-            hits.append((off, ins, c))
-    return hits
-
-
-def cache_at(d, op, c):
-    return [h for h in ic_users(d, op) if h[2] == c]
-
-
-# (case, program, the instructions to tamper with and, for its cache index, the instruction whose cache it takes,
-# the output as compiled for n runs, as a format of n times the last field)
-SHARED_IC_CASES = [
-    ('a global store sharing a global read\'s cache', SHARED_IC_GLOBAL,
-     lambda d: (ic_users(d, OP_SETGLOBAL, True), lambda c: cache_at(d, OP_GETGLOBAL, c - 1)), 'zqRO 1 refused %d', 2),
-    ('an assignment\'s store sharing a global read\'s cache', SHARED_IC_GLOBAL,
-     lambda d: (ic_users(d, OP_SETGLOBALREF), lambda c: cache_at(d, OP_GETGLOBAL, c - 2)), 'zqRO 1 refused %d', 2),
-    ('a global read sharing an assignment\'s pair of instructions', SHARED_IC_GLOBAL,
-     lambda d: ([h for h in ic_users(d, OP_GETGLOBAL) if cache_at(d, OP_HASGLOBALREF, h[2] + 2)],
-                lambda c: cache_at(d, OP_HASGLOBALREF, c + 2)), 'zqRO 1 refused %d', 2),
-    ('a property store sharing a global read\'s cache', SHARED_IC_GLOBAL_PROP,
-     lambda d: (ic_users(d, OP_SETPROP), lambda c: cache_at(d, OP_GETGLOBAL, c - 1)), 'zqRO 1 refused %d', 1),
-    ('a property store sharing a string\'s property read\'s cache', SHARED_IC_STRING,
-     lambda d: (ic_users(d, OP_SETPROP), lambda c: cache_at(d, OP_GETPROP, c - 1)), 'zqRO 1 refused %d', 1),
-    ('a property store sharing a class field\'s cache', SHARED_IC_FIELD,
-     lambda d: (ic_users(d, OP_SETPROP), lambda c: ic_users(d, OP_DEFFIELD)[:1]), 'setter %d own 0', 1),
-    ('a global store sharing a global const\'s read\'s cache', SHARED_IC_CONST,
-     lambda d: (ic_users(d, OP_SETGLOBAL, True), lambda c: cache_at(d, OP_GETGLOBAL, c - 1)), 'zqK 1 refused %d', 1,
-     rename_key),
-]
-SHARED_IC_REFUSAL = re.compile(r"invalid bytecode in .* at instruction \d+: inline cache (\d+) is instruction \d+'s too")
-
-
-def run_bytecode(gbc):
-    p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER] + FLAGS + [gbc],
-                       capture_output=True, timeout=120)
-    out = p.stdout.decode('utf-8', 'replace')
-    lines = [l for l in out.splitlines() if not l.startswith('Running ') and 'Lex:' not in l]
-    return p.returncode, lines, out + p.stderr.decode('utf-8', 'replace')
-
-
-def run_shared_ic_case(tmp, n, program, find, want_fmt, per_run, patch=None):
-    """the file runs as compiled (after patch); with the first instruction's cache pointed at the second's, it is
-    refused"""
-    js = os.path.join(tmp, 'sharedic.js')
-    gbc = os.path.join(tmp, 'sharedic.gbc')
-    open(js, 'w').write(program % n)
-    p = subprocess.run([BUNDLER] + FLAGS + [js, '--output=' + gbc], capture_output=True, timeout=120)
-    if p.returncode != 0:
-        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
-    data = open(gbc, 'rb').read()
-    if patch:
-        data = patch(data)
-        open(gbc, 'wb').write(data)
-    want = want_fmt % (n * per_run)
-    rc, lines, out = run_bytecode(gbc)
-    if rc != 0 or lines != [want]:
-        return 'as compiled: rc %d, got %r, expected %r' % (rc, (lines + [out])[:3], want)
-    users, others = find(data)
-    if len(users) != 1:
-        return 'found %d instructions to tamper with, expected 1 (has the encoding changed?)' % len(users)
-    off, ins, c = users[0]
-    other = others(c)
-    if len(other) != 1:
-        return 'found %d instructions whose cache to share, expected 1 (has the encoding changed?)' % len(other)
-    tampered = bytearray(data)
-    struct.pack_into('<Q', tampered, off, (ins & ((1 << 40) - 1)) | (other[0][2] << 40))
-    open(gbc, 'wb').write(tampered)
-    rc, lines, out = run_bytecode(gbc)
-    m = SHARED_IC_REFUSAL.search(out)
-    if rc == 0 or not m or int(m.group(1)) != other[0][2]:
-        return 'tampered: rc %d, expected the verifier to refuse the shared cache %d, got %r' % (
-            rc, other[0][2], (lines + [out])[:3])
-    return None
-
-
-# the pairs the compiler shares a cache between on purpose load and run: a global assignment whose value runs code
-# (opHasGlobalRef, opSetGlobalRef) and a super property's compound assignment and update (opGetSuperB, opSetSuperB)
+# the pairs the compiler shares a cache between on purpose: a store to a global name resolved before a value that runs
+# code (opHasGlobalRef, opSetGlobalRef) and a super property's compound assignment and update (opGetSuperB,
+# opSetSuperB)
 COMPILER_PAIRS_PROGRAM = '''globalThis.zqW = 0;
 const two = () => 2;
 class A { constructor() { this.v = 0; } get x() { return this.v; } set x(v) { this.v = v; } }
@@ -399,18 +313,155 @@ console.log("zqW", zqW, "sum", sum);
 '''
 
 
-def run_compiler_pairs_case(tmp, n):
-    js = os.path.join(tmp, 'pairs.js')
-    gbc = os.path.join(tmp, 'pairs.gbc')
-    open(js, 'w').write(COMPILER_PAIRS_PROGRAM % n)
+def rename_key(data):
+    return data.replace('zqJ'.encode('utf-16-le'), 'zqK'.encode('utf-16-le'))
+
+
+IDENT = re.compile(r'[A-Za-z_$][A-Za-z0-9_$]*$')
+
+
+def cache_tables(data):
+    """each function's inline cache keys and where they start: a count, then each key as a length and UTF-16 code
+    units (an internal key as -2 - its index), then the kind of the global declarations (0 to 2)"""
+    tables = []
+    off = 0
+    while off < len(data) - 8:
+        (n,) = struct.unpack_from('<i', data, off)
+        if not 1 <= n <= 4096:
+            off += 1
+            continue
+        p, keys = off + 4, []
+        for _ in range(n):
+            if p + 4 > len(data):
+                break
+            (k,) = struct.unpack_from('<i', data, p)
+            if -4 <= k <= -2:
+                keys.append(None)
+                p += 4
+                continue
+            if not 1 <= k <= 64 or p + 4 + 2 * k > len(data):
+                break
+            try:
+                key = data[p + 4:p + 4 + 2 * k].decode('utf-16-le')
+            except UnicodeDecodeError:
+                break
+            if not IDENT.match(key):
+                break
+            keys.append(key)
+            p += 4 + 2 * k
+        if len(keys) == n and p < len(data) and data[p] <= 2:
+            tables.append((off, keys))
+            off = p
+        else:
+            off += 1
+    return tables
+
+
+def ic_users(data, op, flag_b=False):
+    """the instructions of opcode op with small register operands (B a flag of 0 or 1 when flag_b) and a small cache
+    index: their file offsets, words, cache indices, and the key of that cache in the first cache table after them
+    (their function's, which follows its code) with that table's offset"""
+    tables = cache_tables(data)
+    hits = []
+    for off in range(len(data) - 8):
+        if data[off] != op:
+            continue
+        (ins,) = struct.unpack_from('<Q', data, off)
+        a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
+        if a < 64 and (b < 2 if flag_b else b < 64) and c < 64:
+            table = next((t for t in tables if t[0] > off), None)
+            if table and c < len(table[1]):
+                hits.append((off, ins, c, table[1][c], table[0]))
+    return hits
+
+
+def nth_user(data, op, key, nth, flag_b=False):
+    """the nth instruction of opcode op, in file order, whose cache's key is key"""
+    hits = [h for h in ic_users(data, op, flag_b) if h[3] == key]
+    return hits[nth] if nth < len(hits) else None
+
+
+# (case, program, the instruction to tamper with and the one whose cache it takes, each as (opcode, its cache's key,
+# which of them in file order), the output as compiled for n runs, the patch of the compiled file)
+SHARED_IC_CASES = [
+    ('a global store sharing a global read\'s cache', SHARED_IC_GLOBAL,
+     (OP_SETGLOBAL, 'zqRO', 0), (OP_GETGLOBAL, 'zqRO', 0), lambda n: 'zqRO 1 refused %d' % (2 * n), None),
+    ('an assignment\'s store sharing a global read\'s cache', SHARED_IC_GLOBAL,
+     (OP_SETGLOBALREF, 'zqRO', 0), (OP_GETGLOBAL, 'zqRO', 0), lambda n: 'zqRO 1 refused %d' % (2 * n), None),
+    ('a global read sharing an assignment\'s pair of instructions', SHARED_IC_GLOBAL,
+     (OP_GETGLOBAL, 'zqRO', 0), (OP_HASGLOBALREF, 'zqRO', 0), lambda n: 'zqRO 1 refused %d' % (2 * n), None),
+    # the read after the loop: the verifier meets it after the pair, as a third instruction on the pair's cache
+    ('a global read after an assignment\'s pair, on its cache', SHARED_IC_GLOBAL,
+     (OP_GETGLOBAL, 'zqRO', 1), (OP_HASGLOBALREF, 'zqRO', 0), lambda n: 'zqRO 1 refused %d' % (2 * n), None),
+    ('a property store sharing a global read\'s cache', SHARED_IC_GLOBAL_PROP,
+     (OP_SETPROP, 'zqRO', 0), (OP_GETGLOBAL, 'zqRO', 0), lambda n: 'zqRO 1 refused %d' % n, None),
+    ('a property store sharing a string\'s property read\'s cache', SHARED_IC_STRING,
+     (OP_SETPROP, 'zqRO', 0), (OP_GETPROP, 'zqRO', 0), lambda n: 'zqRO 1 refused %d' % n, None),
+    ('a property store sharing a class field\'s cache', SHARED_IC_FIELD,
+     (OP_SETPROP, 'zqF', 0), (OP_DEFFIELD, 'zqF', 0), lambda n: 'setter %d own 0' % n, None),
+    ('a global store sharing a global const\'s read\'s cache', SHARED_IC_CONST,
+     (OP_SETGLOBAL, 'zqK', 0), (OP_GETGLOBAL, 'zqK', 0), lambda n: 'zqK 1 refused %d' % n, rename_key),
+    ('a property read on a super property update\'s pair of instructions', COMPILER_PAIRS_PROGRAM,
+     (OP_GETPROP, 'v', 1), (OP_GETSUPERB, 'x', 0), lambda n: 'zqW %d sum %d' % (2 * n, 3 * n), None),
+]
+SHARED_IC_REFUSAL = re.compile(
+    r"invalid bytecode in .* at instruction \d+: inline cache (\d+) is instruction \d+'s (?:and its pair's )?too")
+
+
+def run_bytecode(gbc):
+    p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER] + FLAGS + [gbc],
+                       capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace')
+    lines = [l for l in out.splitlines() if not l.startswith('Running ') and 'Lex:' not in l]
+    return p.returncode, lines, out + p.stderr.decode('utf-8', 'replace')
+
+
+def compile_case(tmp, program, n):
+    js = os.path.join(tmp, 'sharedic.js')
+    gbc = os.path.join(tmp, 'sharedic.gbc')
+    open(js, 'w').write(program % n)
     p = subprocess.run([BUNDLER] + FLAGS + [js, '--output=' + gbc], capture_output=True, timeout=120)
     if p.returncode != 0:
-        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
-    data = open(gbc, 'rb').read()
-    for first, second, what in ((OP_HASGLOBALREF, OP_SETGLOBALREF, 'global assignment'),
-                                (OP_GETSUPERB, OP_SETSUPERB, 'super property update')):
-        if not {h[2] for h in ic_users(data, first)} & {h[2] for h in ic_users(data, second)}:
-            return 'found no %s whose two instructions share a cache (has the encoding changed?)' % what
+        return gbc, None, 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    return gbc, open(gbc, 'rb').read(), None
+
+
+def run_shared_ic_case(tmp, n, program, tamper, partner, want, patch):
+    """the file runs as compiled (after patch); with the first instruction's cache pointed at the second's, it is
+    refused"""
+    gbc, data, why = compile_case(tmp, program, n)
+    if why:
+        return why
+    if patch:
+        data = patch(data)
+        open(gbc, 'wb').write(data)
+    rc, lines, out = run_bytecode(gbc)
+    if rc != 0 or lines != [want(n)]:
+        return 'as compiled: rc %d, got %r, expected %r' % (rc, (lines + [out])[:3], want(n))
+    user, other = nth_user(data, *tamper), nth_user(data, *partner)
+    if not user or not other or user[4] != other[4]:
+        return 'found no %r and %r in one function (has the encoding changed?)' % (tamper, partner)
+    tampered = bytearray(data)
+    struct.pack_into('<Q', tampered, user[0], (user[1] & ((1 << 40) - 1)) | (other[2] << 40))
+    open(gbc, 'wb').write(tampered)
+    rc, lines, out = run_bytecode(gbc)
+    m = SHARED_IC_REFUSAL.search(out)
+    if rc == 0 or not m or int(m.group(1)) != other[2]:
+        return 'tampered: rc %d, expected the verifier to refuse the shared cache %d, got %r' % (
+            rc, other[2], (lines + [out])[:3])
+    return None
+
+
+def run_compiler_pairs_case(tmp, n):
+    """the compiler's own pairs load and run: each shares its cache (one cache, its key the reference's) as compiled"""
+    gbc, data, why = compile_case(tmp, COMPILER_PAIRS_PROGRAM, n)
+    if why:
+        return why
+    for first, second, key in ((OP_HASGLOBALREF, OP_SETGLOBALREF, 'zqW'), (OP_GETSUPERB, OP_SETSUPERB, 'x')):
+        a, b = nth_user(data, first, key, 0), nth_user(data, second, key, 0)
+        if not a or not b or (a[2], a[4]) != (b[2], b[4]):
+            return 'found no pair of opcodes %d and %d on one cache keyed %s (has the encoding changed?)' % (
+                first, second, key)
     want = 'zqW %d sum %d' % (2 * n, 3 * n)
     rc, lines, out = run_bytecode(gbc)
     if rc != 0 or lines != [want]:
@@ -787,9 +838,9 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             print('OK %s' % name)
     for tier, n in SHARED_IC_TIERS:
-        for case, program, find, want_fmt, per_run, *patch in SHARED_IC_CASES:
+        for case, program, tamper, partner, want, patch in SHARED_IC_CASES:
             name = '%s, %s' % (case, tier)
-            why = run_shared_ic_case(tmp, n, program, find, want_fmt, per_run, *patch)
+            why = run_shared_ic_case(tmp, n, program, tamper, partner, want, patch)
             if why:
                 bad += 1
                 print('BAD %s: %s' % (name, why))

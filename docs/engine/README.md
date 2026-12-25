@@ -609,7 +609,8 @@ verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-test
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
 TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
 function. It points an enum member's and a class field's define at one cache, a global, assignment or property
-store at a read's cache, a property store at a class field's, and a global read at an assignment's pair, and expects
+store at a read's cache, a property store at a class field's, a global read at an assignment's pair and a property
+read at a `super` update's pair, and expects
 the verifier to refuse each file; on a build without that check, each store's loop writes a read-only global or
 property, or defines an own property past an inherited setter, in each tier, or writes a global `const` in the
 baseline JIT. The compiler's own pairs load and run.

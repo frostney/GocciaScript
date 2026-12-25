@@ -66,12 +66,12 @@ var
   { an inline cache of this instruction's own. What one instruction fills, another trusts: a global read caches a
     read-only global's slot, which a global or property store with that cache would write, and a class field's
     define caches an add transition that skips the setters a property store must call. So no two instructions share
-    one, except the two pairs the compiler makes for one reference, each a cache only one of the pair fills:
-    opHasGlobalRef then opSetGlobalRef (ResolveName and StoreRefStatic: the name is resolved before the value runs,
-    and the store fills the cache with a writable data property, which is all the test trusts it for), and
-    opGetSuperB then opSetSuperB (a super property's compound assignment or update: neither fills the cache, which
-    only names the key). Users[K]: -1 none yet, the instruction of its only user, or -2 - the second instruction of
-    a pair }
+    one, except the two pairs the compiler makes for one reference, in either order, each a cache only one of the
+    pair fills: opHasGlobalRef and opSetGlobalRef (ResolveName and StoreRefStatic: a store to a global name resolved
+    before its value runs; the store fills the cache with a writable data property, which is all the test trusts it
+    for), and opGetSuperB and opSetSuperB (a super property's compound assignment or update: neither fills the cache,
+    which only names the key). Users[K]: -1 none yet, the instruction of its only user, or -2 - the first
+    instruction of a pair }
   procedure IC(K: Integer);
   var U: Integer; Other: TOp;
   begin
@@ -83,18 +83,13 @@ var
       Users[K] := PC;
       Exit;
     end;
-    if U >= 0 then
-    begin
-      Other := InsOp(T^.Code[U]);
-      if ((Other = opHasGlobalRef) and (Op = opSetGlobalRef)) or ((Other = opSetGlobalRef) and (Op = opHasGlobalRef)) or
-         ((Other = opGetSuperB) and (Op = opSetSuperB)) or ((Other = opSetSuperB) and (Op = opGetSuperB)) then
-      begin
-        Users[K] := -2 - PC;
-        Exit;
-      end;
-    end
-    else U := -2 - U;
-    Bad(Format('inline cache %d is instruction %d''s too', [K, U]));
+    if U <= -2 then Bad(Format('inline cache %d is instruction %d''s and its pair''s too', [K, -2 - U]));
+    Other := InsOp(T^.Code[U]);
+    if ((Other = opHasGlobalRef) and (Op = opSetGlobalRef)) or ((Other = opSetGlobalRef) and (Op = opHasGlobalRef)) or
+       ((Other = opGetSuperB) and (Op = opSetSuperB)) or ((Other = opSetSuperB) and (Op = opGetSuperB)) then
+      Users[K] := -2 - U
+    else
+      Bad(Format('inline cache %d is instruction %d''s too', [K, U]));
   end;
 
   procedure Upv(K: Integer);
