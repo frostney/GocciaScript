@@ -6442,10 +6442,11 @@ threadvar
     function }
   DelegationDepth: Integer;
 
-{ one more nested forward, or a RangeError past MAX_PROXY_DELEGATION of them; LeaveDelegation undoes it }
+{ one more nested forward, or a RangeError past MAX_PROXY_DELEGATION of them or where the native stack ends first;
+  LeaveDelegation undoes it }
 function EnterDelegation: Boolean;
 begin
-  if DelegationDepth >= MAX_PROXY_DELEGATION then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (DelegationDepth >= MAX_PROXY_DELEGATION) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(DelegationDepth);
   Result := True;
 end;
@@ -7753,7 +7754,7 @@ threadvar
 const
   { how far below the re-entry floor a frame push from the interpreter may still go: the native entries (CallValue,
     Construct, GeneratorResume) refuse at the floor, so a push here only meets this backstop through a native path
-    that skipped them; it stays within Goccia.Core's NATIVE_STACK_MARGIN }
+    that skipped them; both shrink with a small stack (NativeStackShare) and stay within Goccia.Core's margin }
   REENTRY_BACKSTOP_SLACK = 256 * 1024;
   { how far above the native stack guard (Goccia.Core NativeStackLow, where a built-in's call is refused) re-entering
     the interpreter is refused: the code that catches a refused re-entry (a generator resume refused before its body
@@ -7774,21 +7775,23 @@ begin
   { Goccia.Core's guard, not NativeStackBounds' NativeStackLimit (a smaller reserve): a re-entry is refused above the
     point where a built-in's call is }
   ReentryFloor := NativeGuardLimit;
-  if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + REENTRY_HEADROOM;
-  if ReentryFloor > REENTRY_BACKSTOP_SLACK then ReentryBackstop := ReentryFloor - REENTRY_BACKSTOP_SLACK
+  if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + NativeStackShare(REENTRY_HEADROOM);
+  if ReentryFloor <> 0 then ReentryBackstop := ReentryFloor - NativeStackShare(REENTRY_BACKSTOP_SLACK)
   else ReentryBackstop := 0;
   ReentryFloorSet := True;
 end;
 
 const
-  { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN, 512 KB) }
+  { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN; both
+    shrink with a small stack, NativeStackShare) }
   REALM_STACK_LOAN = 128 * 1024;
 
 procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
 var Lowered: PtrUInt;
 begin
   if not ReentryFloorSet then SetReentryFloor;
-  L.Limit := NativeGuardLend(REALM_STACK_LOAN);
+  Lowered := NativeStackShare(REALM_STACK_LOAN);
+  L.Limit := NativeGuardLend(Lowered);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   L.DepthLent := NativeDepthLend;
   L.DepthGrant := ReentryDepthGrant;
@@ -7799,8 +7802,7 @@ begin
   L.FloorSet := ReentryFloorSet;
   { a realm's set-up keeps the headroom above the lowered guard; a lazy build starts wherever its first use was, so
     it may enter the interpreter down to the lowered guard itself (still inside NATIVE_STACK_MARGIN) }
-  Lowered := REALM_STACK_LOAN;
-  if Setup then Lowered := REENTRY_HEADROOM + REALM_STACK_LOAN;
+  if Setup then Lowered := Lowered + NativeStackShare(REENTRY_HEADROOM);
   if L.Floor > Lowered then ReentryFloor := L.Floor - Lowered;
   if L.Backstop > Lowered then ReentryBackstop := L.Backstop - Lowered;
 end;

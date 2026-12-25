@@ -8,6 +8,8 @@ const
   // What a native stack keeps free for the error path once a check refuses to
   // go deeper (Goccia.StackLimit explains how the engine uses it).
   NATIVE_STACK_RESERVE = 256 * 1024;
+  // What a pass over a syntax tree keeps free (NativeStackWalkLimit).
+  NATIVE_STACK_WALK_RESERVE = 64 * 1024;
 
 // The lowest address of the calling thread's native stack and its size: the
 // system's bounds where it gives them, else the runtime library's. False when
@@ -21,11 +23,24 @@ function NativeStackPosition: NativeUInt;
 // stack above it on a stack smaller than four reserves. 0 when the bounds of
 // the thread's stack cannot be found. Found once per thread.
 function NativeStackLimit: NativeUInt;
+// Whether the calling thread's stack is a small one, whose NativeStackLimit
+// keeps less than the full reserve, or less than the engine's full margin
+// where an engine set it (SetNativeStackLimit).
+function NativeStackIsSmall: Boolean;
+// The lowest address a pass over a syntax tree may reach. Such a pass runs no
+// script, so it may use most of what NativeStackLimit keeps for one. It keeps
+// NATIVE_STACK_WALK_RESERVE, or an eighth of a stack smaller than eight of
+// them. 0 when the bounds of the thread's stack cannot be found, and where
+// calls use a stack of the host's that the program cannot see.
+function NativeStackWalkLimit: NativeUInt;
+// Whether the calling thread has used more than a quarter of its native
+// stack.
+function NativeStackQuarterUsed: Boolean;
 // Sets the calling thread's NativeStackLimit, for an engine that keeps its own
 // floors on the stack (Goccia.Core's StackGuardInit): the checks of the shared
 // parser and pattern compiler (Goccia.NestingLimit) then refuse where that
 // engine could no longer run what they produce.
-procedure SetNativeStackLimit(const ALimit: NativeUInt);
+procedure SetNativeStackLimit(const ALimit: NativeUInt; const AIsSmall: Boolean);
 
 implementation
 
@@ -350,6 +365,12 @@ threadvar
   { thread-owned: the thread's own stack }
   GNativeStackLimit: NativeUInt;
   { thread-owned: the thread's own stack }
+  GNativeStackIsSmall: Boolean;
+  { thread-owned: the thread's own stack }
+  GNativeStackLow: NativeUInt;
+  { thread-owned: the thread's own stack }
+  GNativeStackSize: NativeUInt;
+  { thread-owned: the thread's own stack }
   GNativeStackLimitFound: Boolean;
 
 function FindNativeStackLimit: NativeUInt;
@@ -365,14 +386,20 @@ begin
     Exit;
   Reserve := NATIVE_STACK_RESERVE;
   if StackSize < 4 * Reserve then
+  begin
     Reserve := StackSize div 4;
+    GNativeStackIsSmall := True;
+  end;
+  GNativeStackLow := StackLow;
+  GNativeStackSize := StackSize;
   Result := StackLow + Reserve;
 end;
 
-procedure SetNativeStackLimit(const ALimit: NativeUInt);
+procedure SetNativeStackLimit(const ALimit: NativeUInt; const AIsSmall: Boolean);
 begin
+  NativeStackLimit;
   GNativeStackLimit := ALimit;
-  GNativeStackLimitFound := True;
+  GNativeStackIsSmall := AIsSmall;
 end;
 
 function NativeStackLimit: NativeUInt;
@@ -383,6 +410,40 @@ begin
     GNativeStackLimitFound := True;
   end;
   Result := GNativeStackLimit;
+end;
+
+function NativeStackIsSmall: Boolean;
+begin
+  if not GNativeStackLimitFound then
+    NativeStackLimit;
+  Result := GNativeStackIsSmall;
+end;
+
+function NativeStackWalkLimit: NativeUInt;
+{$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+begin
+  Result := 0;
+end;
+{$ELSE}
+var
+  Reserve: NativeUInt;
+begin
+  if not GNativeStackLimitFound then
+    NativeStackLimit;
+  Reserve := NATIVE_STACK_WALK_RESERVE;
+  if GNativeStackSize < 8 * Reserve then
+    Reserve := GNativeStackSize div 8;
+  Result := GNativeStackLow + Reserve;
+end;
+{$ENDIF}
+
+function NativeStackQuarterUsed: Boolean;
+begin
+  if not GNativeStackLimitFound then
+    NativeStackLimit;
+  Result := (GNativeStackLow <> 0) and
+    (NativeStackPosition - GNativeStackLow <
+      GNativeStackSize - GNativeStackSize div 4);
 end;
 
 end.
