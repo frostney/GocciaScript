@@ -7872,7 +7872,8 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     // The JSX transform collapses an element onto fewer lines and rewrites its columns: every site of a .jsx, .tsx
     // or .js file with JSX is reported at the file's own line and column. The expected records are those
     // babel-plugin-istanbul gives for the same file (it instruments the source as written, before Babel's JSX
-    // transform), checked by hand line by line: a line that holds only JSX text is no executable line.
+    // transform), checked by hand line by line: a line that holds only JSX text is no executable line, and every
+    // line a record names is a line of the file.
     const jsxCoverage = async (name: string, source: string, args: string[] = []) => {
       const sourcePath = join(tmp, name);
       writeFileSync(sourcePath, source);
@@ -7899,13 +7900,6 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
       if (actual.join("\n") !== expected.join("\n"))
         throw new Error(`${what}: expected\n${expected.join("\n")}\ngot\n${actual.join("\n")}`);
     };
-    const lineCount = (source: string) => source.split(/\r\n|\n/).length - (/\r?\n$/.test(source) ? 1 : 0);
-    const expectLinesInFile = (what: string, record: string[], source: string) => {
-      for (const line of record.filter((r) => /^(DA|FN|BRDA):/.test(r))) {
-        const n = Number(line.slice(line.indexOf(":") + 1).split(",")[0]);
-        if (!(n >= 1 && n <= lineCount(source))) throw new Error(`${what}: ${line} names no line of the file`);
-      }
-    };
     const crElement = "const createElement = (tag, props, ...children) => ({ tag, props, children });";
 
     // The issue's file: JSX text over three lines moves every later line.
@@ -7918,7 +7912,6 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
       "DA:1,1", "DA:2,1", "DA:5,1", "DA:6,1", "DA:8,1", "LF:5", "LH:5",
       "BRDA:6,0,0,0", "BRDA:6,0,1,1", "BRF:2", "BRH:1",
     ]);
-    expectLinesInFile("JSX coverage LCOV", multilineRecord, multiline);
     expectEqual("JSX coverage JSON fnMap", Object.values(multilineReport.file.fnMap).map((fn: any) => fn.line), [1, 5]);
     expectEqual("JSX coverage JSON branchMap", Object.values(multilineReport.file.branchMap).map((b: any) => b.line), [6]);
     // the summary's detail marks the lines statements start on: not the JSX text, and the call on line 8 (its
@@ -7972,7 +7965,6 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
       "BRDA:7,0,0,1", "BRDA:7,0,1,0", "BRDA:13,1,0,1", "BRDA:13,1,1,0", "BRDA:13,2,0,1", "BRDA:13,2,1,1",
       "BRDA:18,3,0,1", "BRDA:18,3,1,0", "BRDA:19,4,0,1", "BRDA:20,5,0,0", "BRDA:20,5,1,1", "BRF:11", "BRH:7",
     ]);
-    expectLinesInFile("TSX coverage LCOV", movedRecord, moved);
     const loc = (l: any) => (l.start.line === undefined ? [] : [l.start.line, l.start.column, l.end.line, l.end.column]);
     const inOrder = (map: Record<string, any>) => Object.keys(map).sort((a, b) => Number(a) - Number(b)).map((k) => map[k]);
     const movedFile = movedReport.file;
@@ -8007,7 +7999,6 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
       "FN:2,(anonymous_0)", "FN:8,(anonymous_1)", "FNF:2", "FNH:2", "FNDA:1,(anonymous_0)", "FNDA:1,(anonymous_1)",
       "DA:2,1", "DA:3,1", "DA:8,1", "DA:9,1", "LF:4", "LH:4", "BRDA:8,0,0,0", "BRDA:8,0,1,1", "BRF:2", "BRH:1",
     ]);
-    expectLinesInFile("JS with JSX coverage LCOV", crlfRecord, crlf);
     // the columns too: a line break of two characters and the #! line move no column
     expectEqual("JS with JSX coverage JSON statementMap", inOrder(crlfReport.file.statementMap).map(loc), [
       [2, 22, 2, 77], [2, 52, 2, 76], [3, 10, 7, 4], [8, 10, 8, 40], [8, 17, 8, 40], [9, 0, 9, 25],
@@ -8058,6 +8049,17 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
         "FNDA:0,(anonymous_4)", "DA:1,1", "DA:2,1", "DA:3,1", "DA:9,1", "DA:10,1", "DA:11,1", "DA:12,1", "DA:13,1",
         "LF:8", "LH:8", "BRDA:13,0,0,1", "BRDA:13,0,1,0", "BRF:2", "BRH:1",
       ]);
+    const jsxTestJson = join(tmp, "jsx-coverage-card.json");
+    await $`${TESTRUNNER} --coverage --coverage-format=json --coverage-output=${jsxTestJson} --no-progress ${jsxTest}`.quiet();
+    const cardFile = coverageEntryFor(jsxTestJson, jsxTest);
+    expectEqual("JSX test file coverage JSON fnMap (GocciaTestRunner)",
+      inOrder(cardFile.fnMap).map((fn: any) => [loc(fn.decl), loc(fn.loc)]), [
+        [[1, 22, 1, 23], [1, 52, 1, 76]], [[3, 13, 3, 14], [3, 20, 8, 6]], [[9, 17, 9, 18], [9, 23, 15, 1]],
+        [[10, 18, 10, 19], [10, 24, 14, 3]], [[11, 24, 11, 25], [11, 29, 11, 30]],
+      ]);
+    expectEqual("JSX test file coverage JSON branchMap (GocciaTestRunner)",
+      inOrder(cardFile.branchMap).map((b: any) => [b.type, loc(b.loc), ...b.locations.map(loc)]),
+      [["if", [13, 4, 13, 45], [13, 4, 13, 45], []]]);
   } finally {
     clean(tmp);
   }

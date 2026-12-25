@@ -80,10 +80,10 @@ begin
     TestEntryAndImportSpellingsShareOneRecord);
   Test('resolved source path survives canonicalization',
     TestResolvedSourcePathSurvivesCanonicalization);
-  Test('a location translates through a source map, its start and its end each on its own',
-    TestLocationsTranslateThroughASourceMap);
   Test('canonical path is repo-relative under a repository',
     TestCanonicalPathIsRepoRelativeUnderARepository);
+  Test('a location translates through a source map, its start and its end each on its own',
+    TestLocationsTranslateThroughASourceMap);
 end;
 
 { A temporary file the canonicalizer can actually stat.  Returned as the
