@@ -190,6 +190,8 @@ type
     function ExtraHelpText: string; override;
     procedure ValidateCommandLine(const APaths: TStringList); override;
     procedure Validate; override;
+    procedure AddPerFileInputs(const AInputs: TStrings); override;
+    function FileRunMakesMoreEngines: Boolean; override;
     function InstallModeActive: Boolean;
     function ExclusiveModeName: string; override;
     procedure ValidateInstallMode(const APaths: TStringList);
@@ -638,6 +640,33 @@ end;
 { A root-config sandbox section switches sandbox mode on too; decided here so a host-mode option gets the
   sandbox-mode error rather than a host-mode check's. Its trust is checked in ExecuteWithPaths, once the audit log
   is open. --ignore-config-permissions ignores the section. }
+{ the inputs each file's engine reads: the engine options', then --globals and --host-environment. A sandbox run's
+  engines (the root and each runScript child, ConfigureSandboxEngine) read only the import map and the command line's
+  --modules }
+procedure TGocciaRunnerApp.AddPerFileInputs(const AInputs: TStrings);
+var
+  I: Integer;
+begin
+  if FSandboxActive then
+  begin
+    if EngineOptions.ImportMap.Present then
+      AInputs.Add(EngineOptions.ImportMap.LongName + '=' + EngineOptions.ImportMap.Value);
+    if EngineOptions.ModuleManifests.FromCommandLine then
+      for I := 0 to EngineOptions.ModuleManifests.Values.Count - 1 do
+        AInputs.Add(EngineOptions.ModuleManifests.LongName + '=' + EngineOptions.ModuleManifests.Values[I]);
+    Exit;
+  end;
+  AddEngineOptionInputs(AInputs);
+  AddOptionInputs(AInputs, FGlobalFiles);
+  AddOptionInputs(AInputs, FHostEnvironmentModule);
+end;
+
+{ a sandbox run: each runScript or shell goccia child is an engine of its own, set up as the root's }
+function TGocciaRunnerApp.FileRunMakesMoreEngines: Boolean;
+begin
+  Result := FSandboxActive;
+end;
+
 procedure TGocciaRunnerApp.Validate;
 var
   Verdict: TGocciaConfigTrustVerdict;
@@ -822,7 +851,7 @@ function TGocciaRunnerApp.DefineVirtualModules(const AEngine: TGocciaEngine; con
   out AError: string): Boolean;
 begin
   Result := Goccia.CLI.FileEngine.DefineVirtualModules(AEngine, RootConfigPath, AFileConfigPath, EngineOptions,
-    AError);
+    AError, RootConfigHeld, RootConfigText);
 end;
 
 function TGocciaRunnerApp.DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; out AError: string): Boolean;
@@ -856,6 +885,8 @@ end;
   limit's error and an open error name it (--hide-paths) }
 function ReadBytecodeFile(const AFileName, AShownName: string): RawByteString;
 var
+  Bytes: TBytes;
+  ExceededLimit: Boolean;
   Stream: TFileStream;
 begin
   Result := '';
@@ -869,11 +900,21 @@ begin
     end;
   end;
   try
-    if Stream.Size > GOCCIA_GBC_MAX_FILE_BYTES then
-      raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit', [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
-    SetLength(Result, Stream.Size);
-    if Stream.Size > 0 then
-      Stream.ReadBuffer(Result[1], Stream.Size);
+    try
+      if not ReadStreamHandleBytes(Stream.Handle, AFileName,
+         GOCCIA_GBC_MAX_FILE_BYTES, Bytes, ExceededLimit) then
+        raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit',
+          [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
+    except
+      on E: EReadError do
+      begin
+        E.Message := MessageNamingFileAs(E.Message, AFileName, AShownName);
+        raise;
+      end;
+    end;
+    SetLength(Result, Length(Bytes));
+    if Length(Bytes) > 0 then
+      Move(Bytes[0], Result[1], Length(Bytes));
   finally
     Stream.Free;
   end;
@@ -1794,6 +1835,7 @@ begin
           if HostDirectoryExists(Candidate) then
           begin
             for J := 0 to High(CONFIG_FILE_EXTENSIONS) do
+              { as ResolveExplicitConfigPath finds it; a pipe is not parsed here (below) }
               if FileExists(IncludeTrailingPathDelimiter(Candidate) +
                  CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[J]) then
               begin
@@ -1820,10 +1862,15 @@ begin
         ConfigPath := DiscoverConfigFile(StartDirectory, [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
       end;
     end;
-    if (ConfigPath = '') or not FileExists(ConfigPath) then
-      Exit;
-    EnsureConfigParsersRegistered;
-    Entries := ParseConfigFile(ConfigPath);
+    if RootConfigPath <> '' then
+      Entries := RootConfigEntries
+    else
+    begin
+      if (ConfigPath = '') or not HostPathNamesRegularFile(ConfigPath) then
+        Exit;
+      EnsureConfigParsersRegistered;
+      Entries := ParseConfigFile(ConfigPath);
+    end;
     for I := 0 to High(Entries) do
       if (Entries[I].Key = SANDBOX_CONFIG_KEY) or
          (Copy(Entries[I].Key, 1, Length(SANDBOX_CONFIG_KEY) + 1) = SANDBOX_CONFIG_KEY + '.') then
@@ -2005,6 +2052,7 @@ procedure TGocciaRunnerApp.AfterExecute;
 var
   Mode: Goccia.CLI.Options.TGocciaProfileMode;
   Opcodes, Functions, Compile: Boolean;
+  Source: TStringList;
 begin
   { the profile reports, as GocciaRunner prints and writes them (host mode only) }
   if (not FSandboxActive) and ProfilerOptions.Mode.Present and Assigned(FProfiler) then
@@ -2041,10 +2089,25 @@ begin
     if not IsJsonOutput then
     begin
       PrintCoverageSummary(FCoverageMain);
-      { the line listing reads the entry as source text: a bytecode file is not }
-      if (FCoveragePaths.Count = 1) and FileExists(FCoveragePaths[0]) and
-         not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
-        PrintCoverageDetail(FCoverageMain, FCoveragePaths[0]);
+      { the line listing reads the entry as source text: a bytecode file is not, and a pipe is read once, so its
+        listing comes from the text a --multifile run registered for it }
+      if (FCoveragePaths.Count = 1) and not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
+      begin
+        if SourceRegistry.IsRegistered(FCoveragePaths[0]) then
+        begin
+          Source := LoadSourceFile(FCoveragePaths[0]);
+          try
+            PrintCoverageDetail(FCoverageMain, FCoveragePaths[0], Source);
+          finally
+            Source.Free;
+          end;
+        end
+        else if HostPathNamesRegularFile(FCoveragePaths[0]) then
+          PrintCoverageDetail(FCoverageMain, FCoveragePaths[0])
+        else
+          WriteLn('No line listing for ', EngineOptions.ShownPath(FCoveragePaths[0]),
+            ': it is not a regular file, and it was read once.');
+      end;
     end;
     if CoverageOptions.Format.Matches(cfLcov) and (CoverageOptions.OutputPath.ValueOr('') <> '') then
       WriteCoverageLcov(FCoverageMain, CoverageOptions.OutputPath.Value);

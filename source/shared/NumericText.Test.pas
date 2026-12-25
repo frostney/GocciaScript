@@ -26,6 +26,7 @@ type
     procedure TestLongDecimalTruncationAndStickyRounding;
     procedure TestLargeExponentCancellationAndBounds;
     procedure TestLongDecimalStepCallback;
+    procedure TestTryNumericCharsCancelCheck;
     procedure TestFastPathMatchesExactConversion;
     procedure TestShortDecimalAllocations;
     procedure TestEveryRoundingModeConvertsToNearest;
@@ -69,6 +70,8 @@ begin
     TestLargeExponentCancellationAndBounds);
   Test('long decimal scan invokes and propagates step callback',
     TestLongDecimalStepCallback);
+  Test('TryStringToNumberChars and TryDecimalTextToNumberChars check cancel',
+    TestTryNumericCharsCancelCheck);
   Test('the fast path converts as the exact conversion does',
     TestFastPathMatchesExactConversion);
   Test('every floating-point rounding mode converts to nearest, ties to even',
@@ -537,6 +540,63 @@ begin
   end;
   Expect<Boolean>(Aborted).ToBe(True);
   Expect<Integer>(GStepCallCount).ToBe(1);
+end;
+
+var
+  GNumericCancelChecks: Integer;
+  GNumericCancelLimit: Integer;
+
+function NumericCancelCheck: Boolean;
+begin
+  Inc(GNumericCancelChecks);
+  Result := (GNumericCancelLimit > 0) and
+    (GNumericCancelChecks >= GNumericCancelLimit);
+end;
+
+procedure TNumericTextTests.TestTryNumericCharsCancelCheck;
+var
+  LongText: string;
+  Value: Double;
+begin
+  LongText := StringOfChar(' ', 40000) + StringOfChar('0', 40000) + '42' +
+    StringOfChar(' ', 40000);
+  GNumericCancelChecks := 0;
+  GNumericCancelLimit := 0;
+  Expect<Boolean>(TryStringToNumberChars(PWideChar(LongText), Length(LongText),
+    @NumericCancelCheck, Value)).ToBe(True);
+  Expect<Double>(Value).ToBe(42.0);
+  Expect<Boolean>(GNumericCancelChecks >= 6).ToBe(True);
+
+  GNumericCancelChecks := 0;
+  GNumericCancelLimit := 2;
+  Expect<Boolean>(TryStringToNumberChars(PWideChar(LongText), Length(LongText),
+    @NumericCancelCheck, Value)).ToBe(False);
+
+  LongText := '0x' + StringOfChar('0', 40000) + '10';
+  GNumericCancelChecks := 0;
+  GNumericCancelLimit := 0;
+  Expect<Boolean>(TryStringToNumberChars(PWideChar(LongText), Length(LongText),
+    @NumericCancelCheck, Value)).ToBe(True);
+  Expect<Double>(Value).ToBe(16.0);
+  Expect<Boolean>(GNumericCancelChecks >= 2).ToBe(True);
+
+  GNumericCancelChecks := 0;
+  GNumericCancelLimit := 1;
+  Expect<Boolean>(TryStringToNumberChars(PWideChar(LongText), Length(LongText),
+    @NumericCancelCheck, Value)).ToBe(False);
+
+  LongText := StringOfChar('0', 40000) + '1.5';
+  GNumericCancelChecks := 0;
+  GNumericCancelLimit := 0;
+  Expect<Boolean>(TryDecimalTextToNumberChars(PWideChar(LongText),
+    Length(LongText), @NumericCancelCheck, Value)).ToBe(True);
+  Expect<Double>(Value).ToBe(1.5);
+  Expect<Boolean>(GNumericCancelChecks >= 2).ToBe(True);
+
+  GNumericCancelChecks := 0;
+  GNumericCancelLimit := 1;
+  Expect<Boolean>(TryDecimalTextToNumberChars(PWideChar(LongText),
+    Length(LongText), @NumericCancelCheck, Value)).ToBe(False);
 end;
 
 procedure ExpectSameAsExact(const AText: string);

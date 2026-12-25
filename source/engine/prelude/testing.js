@@ -796,31 +796,35 @@
       return `Expected ${x}${n} ${relation} ${y}${note}`;
     }
     // a thrown value in a report: an error as show prints it, any other object that carries a string name and
-    // message as "Name: message" (when reading them throws, as show prints the object)
+    // message as "Name: message"
     function describeThrown(v) {
       const named = nameAndMessage(v);
       if (named !== undefined) return named;
-      // a value whose printing throws, as a getter in it may, is named by a fixed text, so a hook's failure is still
-      // recorded and the file goes on, as in Vitest
+      // printing calls none of the value's code; should it throw all the same, the value is named by a fixed text, so
+      // a hook's failure is still recorded and the file goes on, as in Vitest
       try { return show(v); } catch { return '<unprintable value>'; }
     }
-    // "Name: message" for an object other than an error that carries both as strings, and undefined for any other
-    // value or when reading them throws. A function is left to show, which prints it by its own name and reads no
-    // getter
+    // the value of a data property k on an object or its prototype chain, without calling a getter or trap: undefined
+    // for an accessor, for none, and past a proxy (console.js, chainData)
+    const dataOf = (o, k) => (shared && shared.chainData ? shared.chainData(o, k) : undefined);
+    // "Name: message" for an object other than an error that carries both as strings in data properties, and
+    // undefined for any other value: no getter or trap is called, so an accessor counts as none. A function is left
+    // to show, which prints it by its own name
     function nameAndMessage(v) {
       // (a matcher's name and message would be looked up on its class's prototype, which a script reaches)
       if (!isObject(v) || typeof v === 'function' || isError(v) || isAsym(v)) return undefined;
-      let name, message;
-      try { name = v.name; message = v.message; } catch { return undefined; }
+      const name = dataOf(v, 'name'), message = dataOf(v, 'message');
       return typeof name === 'string' && typeof message === 'string' ? name + ': ' + message : undefined;
     }
+    // a constructor by its own string name, read as a failure message reads a function's (console.js, ownName), and
+    // as show prints it when it has none
     function describeConstructor(c) {
-      const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
+      const name = isObject(c) && shared && shared.ownName ? shared.ownName(c) : '';
       return name !== '' ? name : show(c);
     }
     // an instance-of subject: an error as show prints it, a function by its own name as the rest of the message
-    // prints one, another object prefixed by its constructor's name. It is printed once, so a getter in it, or in a
-    // matcher's sample inside it, runs once
+    // prints one, another object prefixed by the name of the constructor it holds as data (a getter or a proxy
+    // names none). It is printed once, so a matcher's sample inside it is read once
     function describeInstance(v) {
       const named = nameAndMessage(v);
       if (named !== undefined) return named;
@@ -828,7 +832,7 @@
       // (a matcher's constructor would be looked up on its class's prototype, which a script reaches; a function
       // prints by its own name, as Vitest's message prints one)
       if (!isObject(v) || typeof v === 'function' || isError(v) || isAsym(v)) return rendered;
-      const ctor = v.constructor;
+      const ctor = dataOf(v, 'constructor');
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
           StringPrototypeStartsWith(rendered, ctorName + '(') ||

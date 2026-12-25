@@ -1103,4 +1103,33 @@ describe("ast.parse with expressions: type syntax", () => {
     expect(all(plain.root).filter((node) => node.kind.startsWith("TS"))).toEqual([]);
     expect(plain.root.children.map((node) => node.children.length)).toEqual([0, 0]);
   });
+
+  test("type arguments, assertions, and nested arrow return types in an arrow parameter default match a method default and a call argument", () => {
+    const forms = [
+      "new Map<string, number>()",
+      "f<string, number>(1)",
+      "b as Map<string, number>",
+      "b satisfies Record<string, number>",
+      "(b): Map<string, number> => d",
+      "a ? (b, c): Map<string, number> => d : e",
+      "new Map<string, Set<Array<number>>>()",
+    ];
+
+    for (const form of forms) {
+      const arrow = parseTypes(`const r = (q = ${form}) => q;\n`);
+      const method = parseTypes(`class C { m(q = ${form}) { return q; } }\n`);
+      const call = parseTypes(`call(${form});\n`);
+
+      const arrowParam = find(arrow.root, "Parameter");
+      const methodParam = find(method.root, "Parameter");
+      const callExpr = find(call.root, "CallExpression");
+
+      const arrowDefault = treeOf(arrow, arrowParam.children[arrowParam.children.length - 1]);
+      const methodDefault = treeOf(method, methodParam.children[methodParam.children.length - 1]);
+      const callArg = treeOf(call, callExpr.children[callExpr.children.length - 1]);
+
+      expect(arrowDefault).toEqual(methodDefault);
+      expect(arrowDefault).toEqual(callArg);
+    }
+  });
 });

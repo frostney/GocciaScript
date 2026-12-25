@@ -970,6 +970,11 @@ console.log("A string module export name that is not well-formed Unicode...");
   ];
   for (const [desc, source, column] of rows)
     assertSyntaxError(source, desc, MODULE, { messageIncludes: MESSAGE, line: 1, column });
+
+  // The suggestion says what a surrogate lacks (#3132). It gave the range of code points, which these names meet.
+  const { text } = runLoaderText(rows[0][1], MODULE);
+  if (!containsLine(text, '  Suggestion: A surrogate (U+D800 to U+DFFF) in an export name needs the other half of its pair, e.g., "\\ud83d\\ude00"'))
+    throw new Error(`a lone surrogate as an export name: expected the suggestion about its pair, got ${text}`);
 }
 
 // -- [no LineTerminator here] restrictions ------------------------------------
@@ -10417,24 +10422,20 @@ console.log("Nesting limit...");
     assertSyntaxError(`const f = ${open.repeat(200)}${inner}${close.repeat(200)};\n`,
       `${desc} 200 deep`, [], { messageIncludes: message, line: 1, column });
 
-  // The outer probe records "[x, y]" as a group. After the stray "]" the
-  // inner default's skip has one bracket too many closed, so the "[" brings it
-  // back to none open and the skip stops at the "," inside: the inner "(" is
-  // no arrow's parameter list, and the parser reports the ":" where a
-  // parenthesized expression needs ")". Stepping over the recorded group would
-  // pass that ",", reach "=>" and read the inner "(" as an arrow.
+  // A stray "]" ends the inner default's look-ahead there, so the "[x, y]" the
+  // outer probe has recorded is not stepped over and the "=>" not reached: the
+  // inner "(" is no arrow's parameter list, and the parser reports the ":"
+  // where a parenthesized expression needs ")".
   assertSyntaxError("const f = (a = (b: T = ] [x, y] [) => 1) => 1;\n",
     "a stray bracket before a recorded group in a nested default", [],
     { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
 
-  // Inside the outer default the ")" after "[" closes a bracket of another
-  // kind, so the "(" before "c" is never recorded as a group: recorded, the
-  // inner probe would step from it to the ")" before "=>" and read "(c: T"
-  // as an arrow's parameters, and the parser would report the "[" group's
-  // ")" instead of the ":".
+  // The ")" after "[" closes a bracket of another kind, so the inner default
+  // cannot be read ahead. After "(c: T" the group can only be parameters, so
+  // the parser reads the default and reports that ")".
   assertSyntaxError("const f = (b = (c: T = ([) )) => 1;\n",
     "a mismatched bracket inside a group in a nested default", [],
-    { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
+    { messageIncludes: "Expected expression", line: 1, column: 26 });
 
   // Below the limits the same shapes run: nested arrays, and a chain of
   // 2,000 method calls, the shape of the Unicode tables in Babel's bundle.
@@ -14627,6 +14628,44 @@ console.log("goccia:ast per-call compat isolation...");
     throw new Error(`goccia:ast script-only narrowing should succeed, got exit ${narrowRes.exitCode}: ${JSON.stringify(narrowRes.json.error)}`);
   if (normalizeLineEndings(narrowRes.json.output) !== "WithStatement|VariableDeclaration|SyntaxError|SyntaxError\n")
     throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
+}
+
+// -- Arrow parameter defaults with type arguments (#2833) --------------------
+console.log("Arrow parameter defaults with malformed type arguments...");
+{
+  const dir = mkdtemp("goccia-arrow-default-type-args-");
+  try {
+    const preamble = "const a = true, b = 1, c = 4, d = 2, e = 3; const f = (x) => x;\n";
+    // Each source is the second line of the file, reported at the column given.
+    const cases: [string, string, string, string, number][] = [
+      ["ts", "unclosed new type arguments", "((q = new Map<string, number()) => q)();", 'Expected ")" after expression', 33],
+      ["ts", "unclosed call type arguments", "((q = f<string, number(1)) => q)();", 'Expected ")" after expression', 28],
+      ["ts", "unclosed as type arguments", "((q = b as Map<string, number) => q)();", 'Unexpected ")" in type syntax', 30],
+      ["ts", "unclosed return type arguments", "((q = (b): Map<string, number => d) => q)();", 'Expected ")" after expression', 10],
+      ["ts", "empty call type arguments", "((q = f<>()) => q)();", "Expected expression", 9],
+      ["ts", "empty new type arguments", "((q = new Map<>()) => q)();", "Expected expression", 15],
+      ["ts", "empty slot in as type arguments", "((q = b as Map<, string>) => q)();", 'Expected a type before ","', 16],
+      ["ts", "trailing comma in implements type arguments", "((q = class C implements I<string,> {}) => q)();", 'Expected a type after ","', 35],
+      // What TypeScript refuses after a new expression's type arguments without a call.
+      ["ts", "new type arguments before +", "((q = new Map<string, number> + 1) => q)();", 'Expected ")" after expression', 36],
+      ["ts", "new type arguments before !", "((q = new Map<string, number>!) => q)();", "Expected expression", 31],
+      ["ts", "new type arguments before .", "((q = new Map<string, number>.size) => q)();", "Expected expression", 30],
+      // `(q: T` and `(q? =` can only be parameters, so the error is the default's own.
+      ["ts", "unclosed type arguments behind an annotation", "(q: T = a as M<a, b) => q;", 'Unexpected ")" in type syntax', 20],
+      ["ts", "unclosed type arguments behind an optional parameter", "(q? = a as M<a, b) => q;", 'Unexpected ")" in type syntax', 18],
+      ["ts", "unclosed type arguments behind an annotated pattern", "({ q }: T = a as M<a, b) => q;", 'Unexpected ")" in type syntax', 24],
+      ["ts", "a second > after extends type arguments", "(q: T = class extends B<a>>) => q;", 'Expected "{" before class body', 27],
+      // A .js file has no type arguments on a call, so `c > (d)` is no parameter and the `=>` is reported.
+      ["js", "comparisons that look like a call's type arguments", "((q = f < b, c > (d)) => q)();", 'Expected ")" after expression', 23],
+    ];
+    for (const [extension, desc, source, message, column] of cases) {
+      const path = join(dir, `case.${extension}`);
+      writeFileSync(path, `${preamble}${source}\n`);
+      assertSyntaxError("", `${desc} in an arrow default (.${extension})`, [path], { message, line: 2, column });
+    }
+  } finally {
+    clean(dir);
+  }
 }
 
 // -- Members and type arguments around a template inside new: refusals ----------

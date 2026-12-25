@@ -4821,39 +4821,39 @@ console.log("Assertion failure text...");
           "Expected { list: [ Error: boom { code: 1, name: 'Error' } ] } to equal { list: [ Error: boom { code: 1 } ] }",
         ],
         [
-          "print alike with no error in them: printed once",
+          "an accessor prints as one, so the sides differ",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1 }));",
-          "Expected { x: 1 } to strictly equal { x: 1 } (the difference is not printed)",
+          "Expected { x: [Getter] } to strictly equal { x: 1 }",
         ],
         [
-          "print alike, the second printing raises",
+          "an accessor beside an error prints as one",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(Object.assign(new A(), { e: ownName() }), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { e: ownName(), x: 1 }));",
-          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 } (the difference is not printed)",
+          "Expected { e: Error: boom, x: [Getter] } to strictly equal { e: Error: boom, x: 1 }",
         ],
         [
-          "print alike, an own name inside a property that cannot be printed: printed once",
+          "an accessor inside a property of an error prints as one",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = Object.assign(boom(), { omitted: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom } (the difference is not printed)",
+          "Expected { x: [Getter], e: Error: boom { omitted: { nested: Error: boom, bad: [Getter] } } } to strictly equal { x: 1, e: Error: boom }",
         ],
         [
-          "print alike, an own name inside a cause that cannot be printed: printed once",
+          "an accessor inside a cause prints as one",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom } (the difference is not printed)",
+          "Expected { x: [Getter], e: Error: boom { [cause]: { nested: Error: boom, bad: [Getter] } } } to strictly equal { x: 1, e: Error: boom }",
         ],
         [
-          "differ in an own name, a getter prints a pair of its own",
+          "a getter that would print a pair of its own is not called",
           "const a = { get trigger() { try { expect(ownName()).toEqual(boom()); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
-          "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
+          "Expected { trigger: [Getter], e: Error: boom } to equal { trigger: 1, e: Error: boom }",
         ],
         [
-          "differ in an own name, a getter fails an assertion whose sides print alike",
+          "a getter that would fail an assertion is not called",
           "const a = { get trigger() { try { expect(Symbol('s')).toEqual(Symbol('s')); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
-          "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
+          "Expected { trigger: [Getter], e: Error: boom } to equal { trigger: 1, e: Error: boom }",
         ],
         [
-          "differ in an own name, a getter prints a message of its own",
+          "a getter that would print a message of its own is not called",
           "const said = () => { try { expect(ownName()).toBe(1); } catch (err) { return err.message; } return 'passed'; }; expect({ get said() { return said(); }, e: ownName() }).toEqual({ said: said(), e: boom() });",
-          "Expected { said: 'Expected Error: boom to be 1', e: Error: boom { name: 'Error' } } to equal { said: 'Expected Error: boom to be 1', e: Error: boom }",
+          "Expected { said: [Getter], e: Error: boom } to equal { said: 'Expected Error: boom to be 1', e: Error: boom }",
         ],
         ["no message", "expect(new Error()).toBe(1);", "Expected Error to be 1"],
         ["empty name", "const e = boom(); e.name = ''; expect(e).toBe(1);", "Expected : boom to be 1"],
@@ -4872,8 +4872,8 @@ console.log("Assertion failure text...");
           "Expected Error: boom { [cause]: TypeError: inner } to be 1",
         ],
         ["enumerable cause", "const e = boom(); e.cause = 'c'; expect(e).toBe(1);", "Expected Error: boom { cause: 'c' } to be 1"],
-        ["cause getter hides itself", "expect(hiding('cause')).toBe(1);", "Expected Error: boom { cause: 1 } to be 1"],
-        ["errors getter hides itself", "expect(hiding('errors')).toBe(1);", "Expected Error: boom { errors: 1 } to be 1"],
+        ["enumerable cause getter", "expect(hiding('cause')).toBe(1);", "Expected Error: boom { cause: [Getter] } to be 1"],
+        ["enumerable errors getter", "expect(hiding('errors')).toBe(1);", "Expected Error: boom { errors: [Getter] } to be 1"],
         ["inherited cause", "expect(new Inherits('boom')).toBe(1);", "Expected Error: boom to be 1"],
         [
           "AggregateError",
@@ -4896,19 +4896,19 @@ console.log("Assertion failure text...");
           "expect({ e: throwing('name'), list: [throwing('message')] }).toBe(1);",
           "Expected { e: Error: boom, list: [ Error ] } to be 1",
         ],
-        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "Expected Error: boom to be 1"],
-        ["errors getter throws", "expect(throwing('errors')).toBe(1);", "Expected Error: boom to be 1"],
+        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "Expected Error: boom { [cause]: [Getter] } to be 1"],
+        ["errors getter throws", "expect(throwing('errors')).toBe(1);", "Expected Error: boom { [errors]: [Getter] } to be 1"],
         [
           "enumerable getter throws",
           "expect(Object.defineProperty(withCode(1), 'broken', { enumerable: true, get() { throw new RangeError('broken getter'); } })).toBe(1);",
-          "Expected Error: boom { code: 1 } to be 1",
+          "Expected Error: boom { code: 1, broken: [Getter] } to be 1",
         ],
-        ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "Expected Error: boom to be 1"],
-        ["cause that cannot be printed", "expect(new Error('boom', { cause: revoked() })).toBe(1);", "Expected Error: boom to be 1"],
+        ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "Expected Error: boom { name: [Getter] } to be 1"],
+        ["revoked proxy as a cause", "expect(new Error('boom', { cause: revoked() })).toBe(1);", "Expected Error: boom { [cause]: <Revoked Proxy> } to be 1"],
         [
-          "property that cannot be printed",
+          "revoked proxy and getter as properties",
           "expect(Object.assign(withCode(1), { held: revoked(), inner: { get a() { throw new RangeError('a getter'); } } })).toBe(1);",
-          "Expected Error: boom { code: 1 } to be 1",
+          "Expected Error: boom { code: 1, held: <Revoked Proxy>, inner: { a: [Getter] } } to be 1",
         ],
         ["enumerable stack", "expect(Object.defineProperty(boom(), 'stack', { value: 'S', enumerable: true })).toBe(1);", "Expected Error: boom to be 1"],
         ["message of two lines", "expect({ e: new Error('a\\nb') }).toBe(1);", "Expected { e: Error: a\nb } to be 1"],
@@ -4939,12 +4939,12 @@ console.log("Assertion failure text...");
         [
           "not.toThrow, enumerable getter throws",
           "expect(() => { throw throwing('code', true); }).not.toThrow();",
-          "Expected the function not to throw an exception but it threw: Error: boom",
+          "Expected the function not to throw an exception but it threw: Error: boom { code: [Getter] }",
         ],
         [
           "not.toThrow, enumerable cause getter throws",
           "expect(() => { throw throwing('cause', true); }).not.toThrow();",
-          "Expected the function not to throw an exception but it threw: Error: boom",
+          "Expected the function not to throw an exception but it threw: Error: boom { cause: [Getter] }",
         ],
         [
           "toThrow, object holding an error",
@@ -4978,7 +4978,7 @@ console.log("Assertion failure text...");
         ["returned rejection, subclass with no message", "return Promise.reject(new MyError());", "Promise rejected: MyError"],
         ["returned rejection, own name", "return Promise.reject(new Named('boom'));", "Promise rejected: ValidationFailure: boom"],
         ["returned rejection, name getter throws", "return Promise.reject(throwing('name'));", "Promise rejected: Error: boom"],
-        ["returned rejection, enumerable getter throws", "return Promise.reject(throwing('code', true));", "Promise rejected: Error: boom"],
+        ["returned rejection, enumerable getter throws", "return Promise.reject(throwing('code', true));", "Promise rejected: Error: boom { code: [Getter] }"],
         [
           "returned rejection, subclass with a message that is not a string",
           "const e = new MyError('boom'); e.message = 7; return Promise.reject(e);",
@@ -5097,7 +5097,8 @@ console.log("Assertion failure text...");
     // console.log prints in util.inspect's shapes: an object by its own
     // enumerable properties, of which an asymmetric matcher has none. Only the
     // test library's display, which messages and titles use, names a matcher,
-    // also while a getter it reads calls console.log.
+    // also while a getter of a matcher's sample, which the library reads to
+    // name the matcher, calls console.log.
     const consoleMatcherSrc = join(tmp, "console-matcher.test.js");
     writeFileSync(
       consoleMatcherSrc,
@@ -5105,10 +5106,10 @@ console.log("Assertion failure text...");
         "test('log', () => {",
         "  console.log({ n: expect.any(Number) });",
         "  console.log({ s: expect.stringContaining('x'), r: expect.stringMatching(/x/), a: expect.arrayContaining([1]), o: expect.objectContaining({ k: 1 }), b: expect.toBeOneOf([1]) });",
-        "  const logging = { get g() { console.log([expect.any(Number)]); return 1; } };",
+        "  const logging = expect.objectContaining({ get g() { console.log([expect.any(Number)]); return 1; } });",
         "  let message;",
-        "  try { expect(logging).toEqual(2); } catch (e) { message = e.message; }",
-        "  expect(message).toBe('Expected { g: 1 } to equal 2');",
+        "  try { expect(2).toEqual(logging); } catch (e) { message = e.message; }",
+        "  expect(message).toBe('Expected 2 to equal ObjectContaining {\"g\": 1}');",
         "});",
         "",
       ].join("\n"),
@@ -5222,9 +5223,9 @@ console.log("Assertion failure text...");
       'Hook "afterAll" in suite "a" failed: Callback threw an exception: ArrayContaining [1]',
       'Test "t": Expected 0 to equal ArrayContaining [1, 2]',
     ]);
-    // A hook's thrown value whose printing throws, by a getter under a string
-    // or a symbol key, is named by a fixed text: each failure is recorded and
-    // the file goes on, as in Vitest.
+    // A hook's thrown value with a getter that throws, under a string or a
+    // symbol key, prints the getter as [Getter] without calling it: each
+    // failure is recorded and the file goes on, as in Vitest.
     for (const key of ["b", "[s]"]) {
       const unprintableSrc = join(tmp, `unprintable-${key === "b" ? "string" : "symbol"}.test.js`);
       writeFileSync(
@@ -5236,9 +5237,10 @@ console.log("Assertion failure text...");
           "",
         ].join("\n"),
       );
+      const printed = key === "b" ? "{ a: 1, b: [Getter] }" : "{ a: 1, [Symbol(s)]: [Getter] }";
       expectFailures(failedTestsOf(unprintableSrc), [
-        'Test "one" in suite "d": Callback threw an exception: <unprintable value>',
-        'Test "two" in suite "d": Callback threw an exception: <unprintable value>',
+        `Test "one" in suite "d": Callback threw an exception: ${printed}`,
+        `Test "two" in suite "d": Callback threw an exception: ${printed}`,
         'Test "after": Expected 1 to be 2',
       ]);
     }
@@ -6369,11 +6371,9 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // 24 prints them (#3432), wherever its own properties are printed; an
     // array's other own keys follow its elements. The expected lines follow
     // Node's, without the class name Node puts in front of an instance and of
-    // an object without a prototype. Three differ from Node: it breaks the long
-    // line of escaped descriptions over several lines, it reads a proxy's
-    // target without calling the ownKeys trap (called once here), and it lists
-    // a proxied array's named and symbol keys, left out here so that printing
-    // the array calls no trap.
+    // an object without a prototype, and on one line where Node breaks the long
+    // line of escaped descriptions over several. A proxy prints as its target,
+    // read without calling a trap, as Node prints it (#2834).
     const symbols = join(tmp, "symbol-keys.js");
     writeFileSync(
       symbols,
@@ -6396,8 +6396,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         'console.log({ [Symbol("a\\ud83db")]: 1, [Symbol("\\ude00")]: 2, [Symbol("\\ud83d\\ude00")]: 3 });',
         // an index a frozen, sealed or redefined array keeps in its shape is printed once, as an element
         "console.log(Object.freeze([1, 2]), Object.seal([1, 2]), Object.defineProperty([1, 2], 0, { writable: false }));",
-        // a proxy's keys come from one call of its ownKeys trap, and a proxied array's are left out, so printing it
-        // calls no trap; the elements are read through the proxy, as before
+        // a proxy prints as its target, so printing it calls no trap
         "let ownKeysCalls = 0;",
         "const counted = new Proxy({ a: 1, [s]: 2 }, { ownKeys(t) { ownKeysCalls++; return Reflect.ownKeys(t); } });",
         "console.log(counted);",
@@ -6423,8 +6422,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
       "[ 1, 2 ] [ 1, 2 ] [ 1, 2 ]",
       "{ a: 1, Symbol(s): 2 }",
-      "1",
-      "[ 1, 2 ]",
+      "0",
+      "[ 1, 2, x: 3, Symbol(s): 4 ]",
       "",
     ].join("\n");
     const symbolsRun = await $`${RUNNER} ${symbols}`.nothrow().quiet();
@@ -6439,6 +6438,91 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedSymbolDepth = "{ a: [Object], Symbol(s): [Object] }";
     if (symbolDepthRun.exitCode !== 0 || symbolDepthOut !== expectedSymbolDepth)
       throw new Error(`Symbol keys under --inspect-depth=1 should render ${expectedSymbolDepth}, got (exit ${symbolDepthRun.exitCode}): ${symbolDepthOut}${symbolDepthRun.stderr.toString()}`);
+
+    // A Date, a RegExp and a boxed primitive print as Node 24 prints them, by
+    // their internal slot (#3448); a hole and a run of holes as <N empty
+    // items>, a key that is not an identifier in quotes, and an object met
+    // again inside itself as [Circular *N] with the outer one marked <ref *N>
+    // (#3449); an accessor as [Getter], [Setter] or [Getter/Setter], and a
+    // proxy as its target, without calling a getter or a trap (#2834). The
+    // expected lines are Node's util.inspect output for the same script,
+    // without the class name Node puts in front of Object.create(Date.prototype)
+    // (Date {}), of Object.create(RegExp.prototype) (RegExp {}) and of a
+    // DOMException (DOMException [AbortError]), and each on
+    // one line where Node breaks a long one over several. The default depth
+    // here, 5, prints what Node prints at its depth 4.
+    const forms = join(tmp, "node-forms.js");
+    writeFileSync(
+      forms,
+      [
+        'console.log(new Date(0), new Date(NaN), /x/g, Object(1), Object(-0), Object("ab"), Object(true), Object(1n), Object(Symbol("s")));',
+        "console.log({ d: new Date(0), r: /a/m, n: Object(1) });",
+        'const d = new Date(0); d.x = 1; const r = /x/g; r.lastIndex = 3; r.y = 1; const s = Object("ab"); s.k = 1; console.log(d, r, s);',
+        "console.log(Object.create(Date.prototype), Object.create(RegExp.prototype), Number.prototype, String.prototype, Boolean.prototype);",
+        "console.log([1, , 3]); const a = [1]; a[10] = 2; console.log(a);",
+        "const h = [, 1, , ]; h.k = 1; console.log(h, [, ], { a: [, 1] });",
+        'console.log({ "a b": 1, c: 2, "": 3, "q\'": 4, "l\\nb": 5, "1": 6, "ñ": 7, "$x": 8, class: 9 });',
+        'console.log(Object.defineProperty({}, "__proto__", { value: 1, enumerable: true }));',
+        'const ix = {}; ix[5] = "e"; ix.b = 1; console.log(ix);',
+        'console.log(["a\\nb", "it\'s", "b\'\\"`"]);',
+        "const o = { a: 1 }; o.self = o; console.log(o);",
+        'const l = [1]; l.push(l); const m = new Map(); m.set("k", m); const st = new Set(); st.add(st); console.log(l, m, st);',
+        "const two = {}; two.a = two; two.b = {}; two.b.c = two.b; two.b.d = two; console.log(two);",
+        'const e = new Error("e"); e.stack = "Error: e"; e.cause = e; const sy = {}; sy[Symbol("s")] = sy; console.log(e, sy);',
+        "const shared = { z: 1 }; console.log({ p: shared, q: shared });",
+        "console.log({ get g() { return 1; }, set s(v) {}, get gs() { return 1; }, set gs(v) {} });",
+        'console.log(new Proxy({ a: 1 }, { ownKeys() { throw new Error("trap"); } }));',
+        "const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); console.log(proxy, { p: proxy });",
+        // a cycle is found before the depth stops printing, as in Node
+        "const deep = { a: { b: { c: { d: {} } } } }; deep.a.b.c.d.back = deep; console.log(deep);",
+        // a DOMException by its own name and message, which are getters on its prototype (none is called)
+        'const dx = new DOMException("m", "AbortError"); dx.stack = "AbortError: m"; const dy = new DOMException("n", "NotFoundError"); delete dy.stack; console.log(dx, { dx }, dy);',
+        // an AggregateError's own errors that is an accessor prints as one, as its cause would
+        'const ag = new AggregateError([1], "a"); ag.stack = "AggregateError: a"; Object.defineProperty(ag, "errors", { get() { return [2]; } }); console.log(ag);',
+        "",
+      ].join("\n"),
+    );
+    const expectedForms = [
+      "1970-01-01T00:00:00.000Z Invalid Date /x/g [Number: 1] [Number: -0] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
+      "{ d: 1970-01-01T00:00:00.000Z, r: /a/m, n: [Number: 1] }",
+      "1970-01-01T00:00:00.000Z { x: 1 } /x/g { y: 1 } [String: 'ab'] { k: 1 }",
+      "{} {} {} {} {}",
+      "[ 1, <1 empty item>, 3 ]",
+      "[ 1, <9 empty items>, 2 ]",
+      "[ <1 empty item>, 1, <1 empty item>, k: 1 ] [ <1 empty item> ] { a: [ <1 empty item>, 1 ] }",
+      `{ '1': 6, 'a b': 1, c: 2, '': 3, "q'": 4, 'l\\nb': 5, 'ñ': 7, '$x': 8, class: 9 }`,
+      "{ ['__proto__']: 1 }",
+      "{ '5': 'e', b: 1 }",
+      `[ 'a\\nb', "it's", 'b\\'"\`' ]`,
+      "<ref *1> { a: 1, self: [Circular *1] }",
+      "<ref *1> [ 1, [Circular *1] ] <ref *1> Map(1) { 'k' => [Circular *1] } <ref *1> Set(1) { [Circular *1] }",
+      "<ref *1> { a: [Circular *1], b: <ref *2> { c: [Circular *2], d: [Circular *1] } }",
+      "<ref *1> [Error: e] { cause: [Circular *1] } <ref *1> { Symbol(s): [Circular *1] }",
+      "{ p: { z: 1 }, q: { z: 1 } }",
+      "{ g: [Getter], s: [Setter], gs: [Getter/Setter] }",
+      "{ a: 1 }",
+      "<Revoked Proxy> { p: <Revoked Proxy> }",
+      "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
+      "[AbortError: m] { dx: [AbortError: m] } [NotFoundError: n]",
+      "[AggregateError: a] { [errors]: [Getter] }",
+      "",
+    ].join("\n");
+    const formsRun = await $`${RUNNER} ${forms}`.nothrow().quiet();
+    const formsOut = scriptStdout(formsRun.stdout.toString());
+    if (formsRun.exitCode !== 0 || formsOut !== expectedForms)
+      throw new Error(`Node's printed forms should be:\n${expectedForms}\ngot (exit ${formsRun.exitCode}):\n${formsOut}${formsRun.stderr.toString()}`);
+    // past the depth, a Date or a boxed primitive with own keys prints as [Date] or [Number], a RegExp as its pattern,
+    // as Node prints them at its depth 1 (one less than --inspect-depth)
+    const slotDepth = join(tmp, "slot-depth.js");
+    writeFileSync(
+      slotDepth,
+      "const d = new Date(0); d.x = 1; const r = /x/; r.y = 1; const n = Object(1); n.k = 1;\nconsole.log({ a: { b: new Date(0), c: d, e: /x/, f: r, g: Object(1), h: n } });\n",
+    );
+    const slotDepthRun = await $`${RUNNER} --inspect-depth=2 ${slotDepth}`.nothrow().quiet();
+    const slotDepthOut = scriptStdout(slotDepthRun.stdout.toString()).trim();
+    const expectedSlotDepth = "{ a: { b: 1970-01-01T00:00:00.000Z, c: [Date], e: /x/, f: /x/, g: [Number: 1], h: [Number] } }";
+    if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
+      throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

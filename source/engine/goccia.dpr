@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics, ProcessEncoding;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, FileUtils, TextSemantics, ProcessEncoding;
 
 type
   TSampler = class(TThread)
@@ -622,7 +622,7 @@ begin
 end;
 
 var
-  FS: TFileStream; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
+  RawBytes: TBytes; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
   Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
@@ -730,20 +730,17 @@ begin
   T0 := GetTickCount64;
   { the file's bytes, decoded once (a string list would decode, split and join the lines again) }
   try
-    FS := TFileStream.Create(FileName, fmOpenRead or fmShareDenyWrite);
+    RawBytes := ReadFileBytes(FileName);
   except
-    on E: EFOpenError do
+    on E: EStreamError do
     begin
       WriteLn(ErrOutput, 'Error: ', E.Message);
       Halt(1);
     end;
   end;
-  try
-    SetLength(Raw, FS.Size);
-    if FS.Size > 0 then FS.ReadBuffer(Raw[1], FS.Size);
-  finally
-    FS.Free;
-  end;
+  SetLength(Raw, Length(RawBytes));
+  if Length(RawBytes) > 0 then Move(RawBytes[0], Raw[1], Length(RawBytes));
+  RawBytes := nil;
   if (Length(Raw) >= 3) and (Raw[1] = #$EF) and (Raw[2] = #$BB) and (Raw[3] = #$BF) then Delete(Raw, 1, 3);
   SrcText := DecodeSource(Raw);
   Raw := '';

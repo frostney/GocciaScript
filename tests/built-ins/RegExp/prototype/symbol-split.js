@@ -126,6 +126,29 @@ test("Symbol.split includes captures and stops at the limit", () => {
   expect(",a,".split(/,/)).toEqual(["", "a", ""]);
 });
 
+test("Symbol.split converts large limits modulo 2^32 (ToUint32)", () => {
+  const cases = [
+    [2 ** 32, 0],
+    [-(2 ** 32), 0],
+    [2 ** 53, 0],
+    [-(2 ** 53), 0],
+    [2 ** 53 + 2, 2],
+    [-(2 ** 53) - 2, 2],
+    [2 ** 63, 0],
+    [-(2 ** 63), 0],
+    [2 ** 63 + 2048, 2],
+    [-(2 ** 63) - 4096, 2],
+    [2 ** 64, 0],
+    [-(2 ** 64), 0],
+    [Infinity, 0],
+    [-Infinity, 0],
+    [NaN, 0],
+  ];
+  for (const [limit, expectedLength] of cases) {
+    expect(/,/[Symbol.split]("a,b", limit).length).toBe(expectedLength);
+  }
+});
+
 test("Symbol.split sets lastIndex on a splitter that a species constructor kept", () => {
   let splitter;
   class Species {

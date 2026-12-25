@@ -454,7 +454,7 @@ begin
       2: if Size = 4 then begin F := D; Move(F, B, 4); end else Move(D, B, 8);
     else
       begin
-        if IsNaN(D) or IsInfinite(D) then U64 := 0 else U64 := QWord(Int64(Trunc(D)));
+        U64 := DoubleToUint32Mod(D);
         Move(U64, B, 8);
       end;
     end;

@@ -1527,6 +1527,20 @@ console.log("Trust follows each file's own config...");
       expectExit(viaReal, 0, "trusted through a symlink");
       expectIncludes(viaReal.stdout, "RAN", "trusted through a symlink");
 
+      // A trusted config reached through a linked directory elsewhere keeps its
+      // trust: its relative scopes resolve from where the config is, not from
+      // the link's spelling (#3118 holds a piped config's text, never a regular one's).
+      mkdirSync(join(tmp, "real21b"));
+      mkdirSync(join(tmp, "shared21b"));
+      mkdirSync(join(tmp, "via21b"));
+      writeFileSync(join(tmp, "real21b", "goccia.json"), '{"permissions": {"allow-read": ["../shared21b"]}}\n');
+      writeFileSync(join(tmp, "real21b", "main.js"), 'console.log("RAN");\n');
+      symlinkSync(join(tmp, "real21b"), join(tmp, "via21b", "link"));
+      run(RUNNER, ["--trust-store=trust.json", "--trust", "real21b", "--yes"], { cwd: tmp });
+      const viaElsewhere = run(RUNNER, ["--trust-store=trust.json", join("via21b", "link", "main.js")], { cwd: tmp });
+      expectExit(viaElsewhere, 0, "trusted config through a linked directory elsewhere");
+      expectIncludes(viaElsewhere.stdout, "RAN", "trusted config through a linked directory elsewhere");
+
       // A symlinked config FILE governs the files beside the link, so it does
       // not inherit the trust of the config it points at.
       mkdirSync(join(tmp, "trusted"));
