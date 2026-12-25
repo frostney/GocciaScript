@@ -12721,7 +12721,7 @@ var
   // nothing for the field: a computed name is accepted only when evaluating
   // it would do nothing either, which is what TypeScript's checker asks of
   // it (a literal or `unique symbol` type, TS1166): a literal, a template
-  // with no substitution, a negative number, or a dotted name
+  // with no substitution, a negated literal, or a dotted name
   // (`[Symbol.iterator]`, `[s?.k]`).
   function IsInertComputedName(const AExpression: TGocciaExpression): Boolean;
   begin
@@ -13172,7 +13172,9 @@ begin
       // an instance or on the class: TypeScript emits nothing for it. What
       // the emitted program would lose is refused instead (TS1039, TS1206,
       // TS1166): an initializer, decorators, and a computed name whose
-      // evaluation could do anything.
+      // evaluation could do anything. A `declare readonly` field's literal
+      // initializer, which TypeScript's checker allows and its output drops,
+      // is refused too, as its value would never be set.
       if IsDeclare then
       begin
         if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
