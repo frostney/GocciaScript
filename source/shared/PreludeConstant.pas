@@ -1,8 +1,8 @@
 unit PreludeConstant;
 
-{ A JS prelude's text as the body of a Pascal string constant, which build.pas
-  writes into each prelude's include (source/engine/prelude). The text is
-  UTF-8, decoded by TextEncoding's strict decoder. Its ASCII stays as quoted
+{ A JS prelude's text as the body of a Pascal string constant, which
+  PreludeIncludes writes into each prelude's include in source/generated. The
+  text is UTF-8, decoded by TextEncoding's strict decoder. Its ASCII stays as quoted
   literals, so an ASCII prelude makes the same include as before; every other
   UTF-16 code unit it decodes to becomes #$XXXX (a surrogate pair above
   U+FFFF). Always four hex digits: FPC takes a character constant of more than
@@ -28,7 +28,7 @@ type
   end;
 
 { AText's lines as an expression of quoted literals and #$XXXX code units,
-  each line followed by #10 and joined to the next by " +" and a line break,
+  each line followed by #10 and joined to the next by " +" and a line feed,
   with the empty lines at its end left out. A line break is LF, CR LF or CR.
   False, with AProblem set, when AText is not UTF-8. }
 function PreludeConstantBody(const AText: TBytes; out ABody: string;
@@ -162,7 +162,7 @@ begin
   for L := 0 to Last do
   begin
     if L > 0 then
-      ABody := ABody + ' +' + LineEnding;
+      ABody := ABody + ' +'#10;
     ABody := ABody + LINE_INDENT + LineLiteral(Text, Starts[L], Stops[L]) +
       '#10';
   end;

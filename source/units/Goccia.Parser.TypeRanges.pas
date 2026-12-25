@@ -428,7 +428,7 @@ begin
   Index := FPosition + AOffset;
   if (Index <= 0) or (Index >= FEnd) then
     Exit(False);
-  Result := FTokens[Index - 1].EndLine < FTokens[Index].StartLine;
+  Result := LineTerminatorBetween(FTokens[Index - 1], FTokens[Index]);
 end;
 
 function TTypeReader.CurrentStart: Integer;

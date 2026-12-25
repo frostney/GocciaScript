@@ -551,6 +551,10 @@ function CallRebased(F, This: TValue; var R: TValue): Boolean;
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
 { the most frames a run may have (0: FRAME_MAX); past it a call throws a RangeError }
 procedure SetMaxFrames(N: Integer);
+{ how much of this thread's native stack, in bytes, stays free for a host's natives however deep the script that calls
+  them is (0: Goccia.Core's NATIVE_STACK_MARGIN alone); a call or a re-entry below it throws a RangeError. Lasts until
+  it is set again or the thread starts another engine, which begins without one }
+procedure SetNativeStackReserve(Bytes: PtrUInt);
 function FrameAt(I: Integer): PFrame; inline;
 {$IFDEF CPUWASM}
 procedure GrowFrameChunk;
@@ -749,6 +753,11 @@ procedure RecordTypedArrayIntrinsics(Root: TValue; const KindProtos: array of TV
   %TypedArray%.prototype had its length property or prototype changed: length is its element count }
 function TAProtoPristine(O: PObj): Boolean; inline;
 function NewNativeFunction(Fn: TNativeFn; const Name: UnicodeString; Length: Integer): TValue;
+const
+  { the largest Data of NewNativeFunctionData: 24 bits, below the function's realm (REALM_SHIFT) }
+  MAX_NATIVE_DATA = $FFFFFF;
+{ a native that finds Data in NativeData when it is called, read before it calls anything; a Data past MAX_NATIVE_DATA
+  is refused with EArgumentOutOfRangeException }
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
 procedure DefineNative(O: TValue; const Name: UnicodeString; Fn: TNativeFn; Length: Integer);
@@ -4905,8 +4914,15 @@ begin
   Result := True;
 end;
 
+procedure RefuseNativeData(Data: UInt32); noinline;
+begin
+  raise EArgumentOutOfRangeException.CreateFmt('A native function''s data is at most %d, not %d',
+    [MAX_NATIVE_DATA, Int64(Data)]);
+end;
+
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 begin
+  if Data > MAX_NATIVE_DATA then RefuseNativeData(Data);
   Result := NewNativeFunction(Fn, Name, Length);
   ObjOf(Result)^.Pad := ObjOf(Result)^.Pad or Data;
 end;
@@ -7520,7 +7536,7 @@ begin
         PushRoot(CurNewTarget);
         CurNewTarget := ConstructNT;
         ConstructNT := VUndefined;
-        NativeData := O^.Pad and $00FFFFFF;
+        NativeData := O^.Pad and MAX_NATIVE_DATA;
         NativeSelf := MkPtr(O);
         if MultiRealmAny and (FnRealm(O) <> CurRealm) then
         begin
@@ -10543,7 +10559,7 @@ begin
   PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
   CurNewTarget := VUndefined;
   NP := TempTop;
-  NativeData := O^.Pad and $00FFFFFF;
+  NativeData := O^.Pad and MAX_NATIVE_DATA;
   NativeSelf := MkPtr(O);
   Result := TNativeFn(O^.Native)(@R[A + 1], Argc, V);
   if RootCheck and (TempTop <> NP) then
@@ -10850,7 +10866,7 @@ begin
   PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
   CurNewTarget := VUndefined;
   NP := TempTop;
-  NativeData := O^.Pad and $00FFFFFF;
+  NativeData := O^.Pad and MAX_NATIVE_DATA;
   NativeSelf := MkPtr(O);
   Result := TNativeFn(O^.Native)(@VStack[SavedTop], 0, V);
   if RootCheck and (TempTop <> NP) then
@@ -10873,6 +10889,20 @@ end;
 function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 {$I Goccia.Jit.inc}
+
+{ the floors that stand on the stack guard, after it changed: the re-entry floor, and the compiled code's own, which its
+  next entry finds again }
+procedure FollowStackGuard;
+begin
+  if ReentryFloorSet then SetReentryFloor;
+  {$IFDEF GOCCIA_JIT}JitDepthMax := 0;{$ENDIF}
+end;
+
+procedure SetNativeStackReserve(Bytes: PtrUInt);
+begin
+  StackGuardReserve(Bytes);
+  FollowStackGuard;
+end;
 
 procedure JitTakeThread;
 begin
@@ -12398,7 +12428,7 @@ LReload:
             PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
             CurNewTarget := VUndefined;
             NP2 := TempTop;
-            NativeData := O^.Pad and $00FFFFFF;
+            NativeData := O^.Pad and MAX_NATIVE_DATA;
             NativeSelf := MkPtr(O);
             if MultiRealmAny and (FnRealm(O) <> CurRealm) then
             begin
@@ -13810,10 +13840,10 @@ begin
   Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
   if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   JitBlocked := JitBlockedNow;
-  { the re-entry floor from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had it }
+  { the floors from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had them }
   ReentryFloor := 0;
   ReentryBackstop := 0;
-  if ReentryFloorSet then SetReentryFloor;
+  FollowStackGuard;
   {$ENDIF}
 end;
 
@@ -13830,6 +13860,7 @@ procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
+  FollowStackGuard;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
   NativeDepth := 0;

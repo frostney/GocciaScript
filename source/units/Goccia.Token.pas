@@ -97,6 +97,10 @@ type
     property EndLine: Integer read GetEndLine;
     property EndColumn: Integer read GetEndColumn;
     property Span: TGocciaSourceSpan read GetSpan;
+    // Span's offsets, without the span: the source text's code units from
+    // StartOffset up to, not including, EndOffset.
+    property StartOffset: Integer read FStartOffset;
+    property EndOffset: Integer read FEndOffset;
     property ContainsEscape: Boolean read FContainsEscape;
     property TemplateValue: TGocciaTemplateTokenValue read GetTemplateValue;
   end;
@@ -154,6 +158,12 @@ type
     property Count: Integer read FCount;
     property Items[const AIndex: Integer]: TGocciaToken read GetItem; default;
   end;
+
+// Whether a line terminator stands in the source between the end of ABefore
+// and the start of AAfter, inside a comment too: what ABefore.EndLine <
+// AAfter.StartLine says, from the characters between the two tokens rather
+// than from either token's line. The tokens are of one list.
+function LineTerminatorBetween(const ABefore, AAfter: TGocciaToken): Boolean;
 
 implementation
 
@@ -373,6 +383,39 @@ begin
   if (AIndex < 0) or (AIndex >= FCount) then
     raise EListError.CreateFmt('Token index %d out of bounds (%d tokens)', [AIndex, FCount]);
   Result := At(AIndex);
+end;
+
+function LineTerminatorBetween(const ABefore, AAfter: TGocciaToken): Boolean;
+var
+  Coordinates: TGocciaSourceCoordinates;
+  Chars: PChar;
+  Index, Last: Integer;
+begin
+  Coordinates := GTokenLists[ABefore.FOwner].FCoordinates;
+  if (ABefore.FOwner <> AAfter.FOwner) or not Assigned(Coordinates) or
+     (AAfter.FStartOffset < ABefore.FEndOffset) then
+    Exit(ABefore.EndLine < AAfter.StartLine);
+  // The coordinates count a line at each #10, #13, U+2028 and U+2029, a #13
+  // before a #10 with it: one of them from ABefore's last character, which
+  // EndLine names the line of, up to AAfter puts AAfter on a later line.
+  Chars := PChar(Pointer(Coordinates.Text));
+  Last := AAfter.FStartOffset;
+  if Last > Length(Coordinates.Text) then
+    Last := Length(Coordinates.Text);
+  Index := ABefore.FEndOffset;
+  if Index > ABefore.FStartOffset then
+    Dec(Index);
+  if Index < 0 then
+    Index := 0;
+  while Index < Last do
+  begin
+    case Chars[Index] of
+      #10, #13, #$2028, #$2029:
+        Exit(True);
+    end;
+    Inc(Index);
+  end;
+  Result := False;
 end;
 
 function TGocciaTokenRec.GetSpan: TGocciaSourceSpan;
