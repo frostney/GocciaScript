@@ -1296,7 +1296,8 @@
     }
     function instanceOfURL(v) {
       if (v === null || (typeof v !== 'object' && typeof v !== 'function')) return false;
-      const proto = shared ? shared.urlPrototype : undefined;
+      // (URL is built on its first use, and shared inherits from Object.prototype: only its own property is read)
+      const proto = shared && ObjectPrototypeHasOwnProperty(shared, 'urlPrototype') ? shared.urlPrototype : undefined;
       for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) if (p === proto) return true;
       return false;
     }

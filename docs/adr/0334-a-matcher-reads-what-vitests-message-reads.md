@@ -45,6 +45,10 @@ Vitest 4.1.10, the release the differential check pins, prints values in two pla
   `Symbol.toStringTag` and `name`, as loupe prints it.
 - **A message's text runs none of the value's code, a matcher's sample included** ([ADR 0331](0331-printing-a-value-runs-none-of-its-code.md)):
   a getter in a sample prints as `[Getter]`, so a matcher in two places of a message prints alike.
+- **Comparing makes Vitest's `equals` reads.** `.toEqual()` and `.toStrictEqual()` read the `asymmetricMatch`
+  property of each side before they compare it, and walk both sides' prototypes for Vitest's
+  `a instanceof URL && b instanceof URL`, so a getter or a Proxy trap there runs, and what it throws fails the
+  assertion, as in Vitest. A plain object's `asymmetricMatch` method is not called, where Vitest calls it.
 - **A message keeps its text and makes Vitest's reads.** Each matcher makes the reads Vitest's makes, at the moment
   Vitest makes them: chai's printing of the subject, the actual and the expected value (in the order its message names
   them), the reads made on every call, the spy matchers' diff of each call, and the runner's copy, diff, printing and
@@ -91,8 +95,9 @@ Not chosen:
   again on every path that reaches it (2^n times through n arrays that each hold the next one twice). The same
   getters are read and the same first read throws. Trap reads
   follow Vitest's only where the two libraries read the same properties; pretty-format's plugins' tests, which read
-  `$$typeof` and `constructor` on each object Vitest prints, are not made, so a revoked proxy in an error's `cause`
-  throws from another trap than Vitest's. Also not made: a read of `Array[Symbol.species]`, a getter Vitest's array methods can reach; the
+  `$$typeof`, `constructor` and `constructor.name` on each object Vitest prints, and `nodeType` and `tagName` and call
+  `hasAttribute` on one whose constructor has a name, are not made: a getter only they reach can leave a test passing
+  that fails under Vitest, and a revoked proxy in an error's `cause` throws from another trap than Vitest's. Also not made: a read of `Array[Symbol.species]`, a getter Vitest's array methods can reach; the
   `toString` `toContain` calls on an item it looks for in a string, and the `Array.from` and inspection reads of an
   iterable it searches; `toBeOneOf`'s halving of its depth past 10,000 characters; the type tag `toHaveLength` reads;
   the `new thrown()` chai's class name makes of a thrown function without a name; the second reads of
