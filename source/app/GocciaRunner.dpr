@@ -1167,7 +1167,7 @@ begin
           host-owned module's is not shown (docs/module-resolution.md, Runtime code frames) }
         if Located then
           WriteLn(FailureText(AFileName, HostError, nil, Engine, '', nil, False, True, IsColorTerminal))
-        { an error without a location of its own (a refused import's PermissionDenied) keeps its name }
+        { an error without a location of its own (a refused read of the module itself) keeps its name }
         else if HostError.ErrorIsError and (HostError.ErrorName <> '') then
           WriteLn(FormatErrorWithSourceContext(ToWellFormedUTF16(HostError.ErrorName), ToWellFormedUTF16(HostError.ErrorText),
             ShownName, 0, 0, ASource, IsColorTerminal, ''))

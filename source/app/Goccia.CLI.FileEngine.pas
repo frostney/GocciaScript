@@ -144,7 +144,7 @@ function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
 { after InjectGlobals or DefineVirtualModules failed: whether what the module threw says where it stands, AFailure then
   what FailureText (without frames: the module is host-owned) and ErrorInfoOf report as they report a run's. AError
   becomes the error's name and message when it has one (a refused read's PermissionDenied) and stays as it is
-  otherwise. }
+  otherwise. A module that a spent limit stopped has no place, as in a run (AEngine.SetupAborted says which limit). }
 function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;
 
 type
@@ -993,6 +993,9 @@ end;
 
 function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; out AFailure: TGocciaRunResult): Boolean;
 begin
+  AFailure := Default(TGocciaRunResult);
+  if AEngine.SetupAborted <> gaNone then
+    Exit(False);
   if not AEngine.DescribeHostError(AFailure) or not AFailure.ErrorIsError then
     Exit(False);
   if AFailure.ErrorName <> '' then
