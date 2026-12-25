@@ -501,6 +501,8 @@ threadvar
   host's suggestion (an Error with that message when the realm has no PermissionDeniedCtor); False with the error
   that stopped it pending }
 function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString; var E: TValue): Boolean;
+{ whether E is one: an object with a capability of its own. Runs no script }
+function IsPermissionDenied(E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
 { the tick (GetTickCount64) the run's deadline falls at, 0 when it has none }
@@ -747,6 +749,11 @@ procedure RecordTypedArrayIntrinsics(Root: TValue; const KindProtos: array of TV
   %TypedArray%.prototype had its length property or prototype changed: length is its element count }
 function TAProtoPristine(O: PObj): Boolean; inline;
 function NewNativeFunction(Fn: TNativeFn; const Name: UnicodeString; Length: Integer): TValue;
+const
+  { the largest Data of NewNativeFunctionData: 24 bits, below the function's realm (REALM_SHIFT) }
+  MAX_NATIVE_DATA = $FFFFFF;
+{ a native that finds Data in NativeData when it is called, read before it calls anything; a Data past MAX_NATIVE_DATA
+  is refused with EArgumentOutOfRangeException }
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 procedure DefineHidden(O: TValue; const Name: UnicodeString; V: TValue);
 procedure DefineNative(O: TValue; const Name: UnicodeString; Fn: TNativeFn; Length: Integer);
@@ -2333,6 +2340,11 @@ begin
   PopRoots(2);
 end;
 
+function IsPermissionDenied(E: TValue): Boolean;
+begin
+  Result := IsObject(E) and (GetOwnSlot(ObjOf(E), AtomOf('capability')) >= 0);
+end;
+
 function LimitRemainingMs: Int64;
 var Now_: QWord;
 begin
@@ -3752,9 +3764,11 @@ end;
 function ProtoFromNewTarget(Default: TValue; var P: TValue): Boolean;
 begin
   P := Default;
-  ConstructProtoTaken := True;
-  if IsObject(CurNewTarget) then Exit(GetPrototypeFromConstructor(CurNewTarget, Default, P));
   Result := True;
+  { a plain call, such as Error('x'), leaves the flag to the native construct running around it }
+  if not IsObject(CurNewTarget) then Exit;
+  ConstructProtoTaken := True;
+  Result := GetPrototypeFromConstructor(CurNewTarget, Default, P);
 end;
 
 function GetPrototypeFromConstructor(C, Default: TValue; var P: TValue): Boolean;
@@ -4896,8 +4910,15 @@ begin
   Result := True;
 end;
 
+procedure RefuseNativeData(Data: UInt32); noinline;
+begin
+  raise EArgumentOutOfRangeException.CreateFmt('A native function''s data is at most %d, not %d',
+    [MAX_NATIVE_DATA, Int64(Data)]);
+end;
+
 function NewNativeFunctionData(Fn: TNativeFn; const Name: UnicodeString; Length: Integer; Data: UInt32): TValue;
 begin
+  if Data > MAX_NATIVE_DATA then RefuseNativeData(Data);
   Result := NewNativeFunction(Fn, Name, Length);
   ObjOf(Result)^.Pad := ObjOf(Result)^.Pad or Data;
 end;
@@ -7511,7 +7532,7 @@ begin
         PushRoot(CurNewTarget);
         CurNewTarget := ConstructNT;
         ConstructNT := VUndefined;
-        NativeData := O^.Pad and $00FFFFFF;
+        NativeData := O^.Pad and MAX_NATIVE_DATA;
         NativeSelf := MkPtr(O);
         if MultiRealmAny and (FnRealm(O) <> CurRealm) then
         begin
@@ -7607,7 +7628,7 @@ function ConstructNested(F: TValue; Args: PValue; Argc: Integer; NewTarget: TVal
 function Construct(F: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
 {$ENDIF}
 var O, ThisO: PObj; Proto, SavedNT, ProtoDummy: TValue; ArgBase, SavedTop: Integer; T: PFuncTemplate; BArgs: PValueArray;
-  N, Base, I: Integer;
+  N, Base, I: Integer; Taken, OuterTaken: Boolean;
 begin
   if not IsCallable(F) then Exit(ThrowTypeError('value is not a constructor'));
   O := ObjOf(F);
@@ -7631,11 +7652,15 @@ begin
     begin
       PushRoot(F); PushRoot(NewTarget);
     end;
+    { kept for an outer construct that took its prototype before the guest code that led here }
+    OuterTaken := ConstructProtoTaken;
     ConstructProtoTaken := False;
     ConstructNT := NewTarget;
     Result := CallValue(F, VUndefined, Args, Argc, Res);
     ConstructNT := VUndefined;
-    if Result and IsObject(Res) and not ConstructProtoTaken and (RootAt(TempTop - 1) <> RootAt(TempTop - 2)) and
+    Taken := ConstructProtoTaken;
+    ConstructProtoTaken := OuterTaken;
+    if Result and IsObject(Res) and not Taken and (RootAt(TempTop - 1) <> RootAt(TempTop - 2)) and
        IsObject(RootAt(TempTop - 1)) then
     begin
       PushRoot(Res);
@@ -7662,7 +7687,6 @@ begin
       Res := RootAt(TempTop - 1);
       PopRoots(1);
     end;
-    ConstructProtoTaken := False;
     PopRoots(2);
     Exit;
   end;
@@ -9821,7 +9845,8 @@ end;
   finalized, under an exception frame, on every entry to Execute) ---- }
 
 { opImport: the import call's referrer is the active script or module, the caller's for eval code and dynamic
-  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's) }
+  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's), marked #1 first: it names where the
+  specifier resolves from, not whose code asks (Goccia.Modules TLoadRules) }
 function XImport(Tpl: PFuncTemplate; Spec, Opts: TValue; var V: TValue): Boolean; noinline;
 var J: Integer; T: PFuncTemplate;
 begin
@@ -9834,7 +9859,8 @@ begin
     Dec(J);
   end;
   if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
-  Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V);
+  if T = Tpl then Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V)
+  else Result := ImportHook(#1 + T^.SourceName, T^.ModuleId, Spec, Opts, V);
 end;
 
 { 9.1.1.2.6 GetBindingValue of an object environment: the property may have gone since HasBinding (undefined,
@@ -10529,7 +10555,7 @@ begin
   PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
   CurNewTarget := VUndefined;
   NP := TempTop;
-  NativeData := O^.Pad and $00FFFFFF;
+  NativeData := O^.Pad and MAX_NATIVE_DATA;
   NativeSelf := MkPtr(O);
   Result := TNativeFn(O^.Native)(@R[A + 1], Argc, V);
   if RootCheck and (TempTop <> NP) then
@@ -10836,7 +10862,7 @@ begin
   PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
   CurNewTarget := VUndefined;
   NP := TempTop;
-  NativeData := O^.Pad and $00FFFFFF;
+  NativeData := O^.Pad and MAX_NATIVE_DATA;
   NativeSelf := MkPtr(O);
   Result := TNativeFn(O^.Native)(@VStack[SavedTop], 0, V);
   if RootCheck and (TempTop <> NP) then
@@ -12384,7 +12410,7 @@ LReload:
             PushRoot(CurNewTarget);   { a plain call: the native must not see an outer new.target }
             CurNewTarget := VUndefined;
             NP2 := TempTop;
-            NativeData := O^.Pad and $00FFFFFF;
+            NativeData := O^.Pad and MAX_NATIVE_DATA;
             NativeSelf := MkPtr(O);
             if MultiRealmAny and (FnRealm(O) <> CurRealm) then
             begin

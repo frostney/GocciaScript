@@ -206,8 +206,9 @@ Everything else needs a `read` grant covering the canonical path:
   inside the project (`ShadowRealm.prototype.importValue` counts as computed);
 - a `bytes` or data import outside the project.
 
-A computed specifier is detected at compile time: the bytecode compiler emits
-`OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode.
+A computed `import()` specifier is detected at compile time: the bytecode
+compiler emits `OP_COMPUTED_IMPORT_SPECIFIER` before the import opcode. An
+`importValue` call is marked when it runs, whatever its specifier.
 
 A **deny** removes the exemption too. A deny scope covering a project file
 refuses even its static imports, and an unscoped `read` deny refuses every host
@@ -251,7 +252,10 @@ path the alias maps it to.
 
 A denial raises a `PermissionDenied`, an `Error` subclass registered with the
 core error constructors; a refused dynamic `import()` or `fetch` rejects its
-promise with it rather than throwing. It is always the realm's own constructor, the one the
+promise with it rather than throwing. A refused `ShadowRealm.prototype.importValue`
+rejects with a `TypeError` of the calling realm instead, since no object may cross
+from the other realm; the host-side report still has the suggestion. A
+`PermissionDenied` is always the realm's own constructor, the one the
 host installed before any script ran: a script that replaces or deletes
 `globalThis.PermissionDenied` does not change the error a denial raises, and
 none of its code runs during the check.
@@ -277,17 +281,17 @@ settings resolve it, or an engine's `DiagnosticPathRoot`, relative to the root
 or as `<external>/<name>`:
 [Errors — Hidden paths](errors.md#hidden-paths)) and how to grant it: `--allow-read=<dir>`
 or `"allow-read"` in a `permissions` block for a read the capability does not
-cover (with a note that a computed `import()` is outside the module graph),
+cover (with a note that a computed `import()` and `importValue` are outside the module graph),
 `--allow-ffi[=<dir>]` for a library, `--allow-net=<host>` or `private` for a
 host. When a deny refused the request it names the deny instead: the read or
 ffi deny covering the path, or the net deny scope that matched the host
 (`refused by the net deny example.com`, `127.0.0.0/8`, or `private`), since
 no allow can override it.
 The suggestion also travels on the error object (never as a guest-visible
-property), so a denial that surfaces through a rejected `import()` or
-`fetch()` promise still reports it. A denial is located at the
+property), so a denial that surfaces through a rejected `import()`,
+`importValue` or `fetch()` promise still reports it. A denial is located at the
 guest request that caused it: the `import` or `export … from` declaration, the
-`import()` expression, or the `fetch()`/`FFI.open()` call — each at the
+`import()` expression, or the `importValue()`/`fetch()`/`FFI.open()` call — each at the
 position the parser records for that expression.
 
 ## Audit events
@@ -341,12 +345,12 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.Grants`, `.Allows`, `.AllowsPath`, `.AllowsUnscoped`, `.AllowsNetHost`, `.AllowsNetAddress`, `.NodeModulesCeiling`, `.DeniesAll`, `.DeniesPath`, `.DeniesNodeModules`, `.AllowsProviderPackage`, `.ProviderPackageDenyScope` | Queries |
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
-| `TGocciaEngine.Capabilities` | The run's set; set it before the host is prepared. With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
-| `Engine.ProjectRoot` | The exemption's project directory; override before running |
+| `TGocciaEngine.Capabilities` | The engine's set; set it before the host is prepared (later, it reaches module reads only). With it, module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes, and the `FFI` global is installed when it grants `ffi`. Without it, module reads are not judged, every network `fetch` is refused (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally) and there is no `FFI` |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
-| `Engine.AuditSink` | Receives each capability decision of the run ([Capability Audit](capability-audit.md)) |
+| `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 
-The `import` capability's `node_modules` scope is answered by the run's resolver
+The `import` capability's `node_modules` scope is answered by the engine's resolver
 (`TGocciaEngine.Resolver`), which the CLI tools build with the set; see
 [Embedding — Bare Specifiers and node_modules](embedding.md#bare-specifiers-and-node_modules).
 
