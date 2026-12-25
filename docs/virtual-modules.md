@@ -15,7 +15,8 @@ support them.
 ## Definition Schema
 
 A module map is an object whose keys are module addresses and whose values are
-descriptors. Every descriptor has `content` and may have `type`:
+descriptors. Every descriptor has `content` and may have `type`, each as its own
+property: a `type` the descriptor inherits does not count ([ADR 0352](adr/0352-the-host-reads-its-data-with-the-realm-s-own-json-parse-and-by-its-own-properties.md)):
 
 ```json
 {
