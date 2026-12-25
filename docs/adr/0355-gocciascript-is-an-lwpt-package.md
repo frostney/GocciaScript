@@ -34,7 +34,10 @@ every program and test gives the same result both ways on every platform CI cove
 
 **Everything the engine needs to compile is committed.** The prelude includes go into `source/generated` beside the
 locale, Unicode and time zone data, written by a script that CI checks, together with an empty prelude snapshot and the
-version include. The release pull request sets the version in both `lwpt.toml` and that include, as lwpt's own does.
+version include. The release pull request sets the version in both `lwpt.toml` and that include, as lwpt's own does. A
+project that compiles the engine from source gets that version, with the commit and the build date as `unknown`.
+GocciaScript's own builds keep today's values: a prebuild script writes an include with the version from git, the commit
+and the date, which is read before the committed one.
 
 **The prelude snapshot is made by a prebuild script.** lwpt runs only the root project's scripts, so that a dependency
 cannot run code during a build (lwpt's ADR-0011). The script compiles the program for the machine it runs on, runs it
@@ -44,10 +47,14 @@ snapshot on the include path.
 
 **lwpt's packages replace GocciaScript's copies** of the semver, command line, testing and HTTP client units. The last
 three first get what GocciaScript's copies have. **The TOML parser stays**: it builds the engine's own data tree, with
-Temporal values, which lwpt's package does not. This departs from lwpt's ADR-0017.
+Temporal values, which lwpt's package does not.
 
 **Shared units that stay are named `Goccia.<Unit>`,** and `Shared.inc` is folded into `Goccia.inc`. Pascal unit names
-must be unique in a program, and lwpt's packages bring their own `StringBuffer`, `FileUtils` and `Shared.inc`.
+must be unique in a program, and lwpt's packages bring their own `StringBuffer`, `FileUtils` and `Shared.inc`. They stay
+in `source/shared`.
+
+This departs from lwpt's ADR-0017 in two points: that record also has GocciaScript's TOML parser replaced, and its other
+shared units moved into packages of their own under `packages/`.
 
 **GocciaScript moves to lwpt 1.0.** The fixes and package changes it needs go into that release.
 
