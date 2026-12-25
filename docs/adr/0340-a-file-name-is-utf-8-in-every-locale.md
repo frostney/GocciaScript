@@ -45,7 +45,8 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   as it does `DefaultSystemCodePage`. Every open, existence check, stat, listing, rename and delete of the runtime
   library then sends the bytes the path was judged by.
 - **The locale's code page stays** for what the system exchanges as text: the console, the text of a command-line
-  argument, the text of an environment variable, and a child's environment (`ProcessEncoding.LocaleCodePage`).
+  argument, the text of an environment variable (`GOCCIA_DUMP`'s function name among them), and the text a program
+  puts in a child's environment (`ProcessEncoding.LocaleCodePage`).
 - **A path given on the command line** is read from the argument's own bytes as strict UTF-8 in every locale:
   `CLI.Parser` does so for each option that names a host path (`TOptionBase.NamesHostPath`, set by every path option
   and by every option that writes a file, an import scope's `node_modules=<dir>` and the whole of an `--alias`, its
@@ -55,19 +56,27 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`, each byte of the
   value outside UTF-8 shown as `\xHH` in every locale (`FileUtils.HostPathNotUTF8Message`).
 - **An environment variable that holds a path** (`HOME` and the other trust store variables, `TMPDIR`, `PATH` for a
-  child's program, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP`, `FPC_TOOLCHAIN_ROOT`, `LD_LIBRARY_PATH`) is
+  child's program, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `FPC_TOOLCHAIN_ROOT`, `LD_LIBRARY_PATH`) is
   read as the UTF-8 of its bytes (`ProcessEncoding.EnvironmentHostPath`); `LocaleEnvironmentVariable` is left to `build.pas`.
   A value whose bytes are not UTF-8 is read with U+FFFD for each such byte, so it names a directory that is not there:
   the run goes on, and the call that uses the variable fails to find it or, for the trust store, looks it up and writes
   it under that other name. Such a variable is not refused at the start, since most runs never read it.
-- **A child process** gets its program, working directory and parameters as UTF-8 bytes, and its environment in the
-  locale's code page (`TChildProcess`).
+- **A child process** gets its program, working directory and parameters as UTF-8 bytes (`TChildProcess`). Of its
+  environment, a variable the program sets to a path goes as UTF-8, since the child reads it so
+  (`TChildProcess.AddEnvironmentPath`: `TMPDIR` and the other temp variables `build.pas` gives a unit test program,
+  `GOCCIA_SNAPSHOT_OUT`, and the `GIT_CEILING_DIRECTORIES` and `GIT_INDEX_FILE` the test262 runner gives git); a
+  variable it sets to text goes in the locale's code page; and a variable it passes on from its own environment keeps
+  the bytes it was given, in every locale, the C locale included (`TChildProcess.InheritEnvironment`).
 - **A working directory whose name is not UTF-8** has no text. The runtime library would read it with U+FFFD for each
   such byte, which names another directory: a relative path, a config found from it and a scope given as `.` would
   each reach that directory. Every program built on `Goccia.CLI.Application` (GocciaRunner, GocciaTestRunner,
   GocciaBundler, GocciaBenchmarkRunner, GocciaREPL), `GocciaScriptLoaderBare` and the `goccia` binary ends after
   `--help` and before it resolves a path, with the directory's name and each byte that is not UTF-8 written as
-  `\xHH`, exit 2 (`FileUtils.HostWorkingDirectoryRefusal`). `TGocciaApplication.Run` itself does not check, so an
+  `\xHH`, exit 2 (`FileUtils.HostWorkingDirectoryRefusal`). A working directory whose name the system does not give
+  has no text either: deeper than the 4,096 bytes Linux's getcwd answers, or removed, the runtime library reads its
+  name as whatever its buffer held, so these programs end the same way with the system's reason,
+  `the working directory's name cannot be read: <reason>; run from another directory`.
+  `TGocciaApplication.Run` itself does not check, so an
   embedder's application is not refused. This answers #2915's third bullet: in
   such a directory the run ends with the reason, for every call, rather than applying a config.
 - **A name on disk that is not UTF-8** is not reached by a path: no text has its bytes. Copy-in refuses it with the
@@ -102,7 +111,10 @@ This is the outcome #2910, #2907 and #2915 preferred and ADR 0099 asks of Unix b
 - A file whose name a program in a single-byte locale wrote in that locale's bytes (`E9` for `é`) is not found by its
   text; it is found by a path only once it is renamed to UTF-8. Such a name was already refused by copy-in.
 - A config trusted under ISO-8859-1 from a directory with a non-ASCII name was stored under the path the locale's
-  code page read (`dÃ©` for `dé`). It is now looked up by its UTF-8 path, so it is asked about once more.
+  code page read (`dÃ©` for `dé`). It is now looked up by its UTF-8 path, so it is asked about once more. The old
+  entry stays in the store, where an older binary under that locale still honours it: `--list-trusted` shows it under
+  its old path, marked `(missing)`, and `--untrust` removes it by that path or by a directory above both entries, so
+  revoking the new entry alone leaves it.
 - What worked before and is now refused or not found:
   - in a directory whose name is not UTF-8, every program stops with exit 2, in every locale; the REPL ran there
     before in every locale, and GocciaBundler and `goccia` under UTF-8 and ISO-8859-1, reading a relative path from

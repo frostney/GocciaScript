@@ -17284,6 +17284,9 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           ["GocciaBundler src/e.js", "--output \\xE9.gbc", BUNDLER, `exec "$1" src/e.js "--output=$(printf '\\351.gbc')"`],
           ["GocciaBenchmarkRunner", "\\xE9.js", BENCHRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
           ["GocciaScriptLoaderBare", "\\xE9.js", BARE, `exec "$1" "$(printf '\\351.js')"`],
+          // the file stdin stands for, whose directory a relative import resolves against
+          ["GocciaScriptLoaderBare < src/e.js", "--source-name=\\xE9.js", BARE,
+            `exec "$1" "--source-name=$(printf '\\351.js')" < src/e.js`],
           ["GocciaRunner src/e.js", "--allow-import node_modules=/\\xE9", RUNNER,
             `exec "$1" src/e.js "--allow-import=node_modules=$(printf '/\\351')"`],
         ] as const) {

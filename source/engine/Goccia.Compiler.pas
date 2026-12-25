@@ -11804,7 +11804,7 @@ begin
     end;
     if SourceMap <> nil then TranslateTemplatePositions(Result, SourceMap);
     if (Goal <> 3) and (Goal <> 4) and (GetEnvironmentVariable('GOCCIA_DUMP') <> '') then
-      DumpTemplates(Result, EnvironmentHostPath('GOCCIA_DUMP'));
+      DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     Done := True;
   finally
     if C.Prof <> nil then

@@ -688,9 +688,12 @@ function ParamHostPath(const AIndex: Integer; out APath: string): Boolean;
 { '' when the working directory's name is UTF-8, so HostCurrentDirectory and
   ExpandFileName give text that names it; otherwise why a path relative to it
   has no text: its name, each byte outside a well-formed UTF-8 sequence
-  written as \xHH. The RTL reads such a name with U+FFFD in place of those
-  bytes, which names another directory. Windows and the WebAssembly builds
-  read the directory's name as text, and there this is always ''. }
+  written as \xHH, or why the system did not give its name. The RTL reads a
+  name that is not UTF-8 with U+FFFD in place of those bytes, and one the
+  system does not give (longer than the 4,096 bytes getcwd answers on Linux,
+  or the directory removed) as whatever its buffer held; each names another
+  directory. Windows and the WebAssembly builds read the directory's name as
+  text, and there this is always ''. }
 function HostWorkingDirectoryProblem: string;
 
 { HostWorkingDirectoryProblem with what to do about it, or '': the usage
@@ -4323,10 +4326,20 @@ begin
   {$ENDIF}
 end;
 
+const
+  { how HostWorkingDirectoryProblem begins when the system did not give the
+    name }
+  WORKING_DIRECTORY_UNREAD = 'the working directory''s name cannot be read';
+
 function HostWorkingDirectoryRefusal: string;
 begin
   Result := HostWorkingDirectoryProblem;
-  if Result <> '' then
+  if Result = '' then
+    Exit;
+  if Copy(Result, 1, Length(WORKING_DIRECTORY_UNREAD)) =
+     WORKING_DIRECTORY_UNREAD then
+    Result := Result + '; run from another directory'
+  else
     Result := Result + '; run from a directory whose name is UTF-8';
 end;
 
@@ -4348,18 +4361,22 @@ end;
 function HostWorkingDirectoryProblem: string;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 const
-  { PATH_MAX on Linux; a longer name makes getcwd fail, which the RTL
-    answers with the root as HostCurrentDirectory does }
+  { PATH_MAX on Linux, the most its getcwd answers }
   WORKING_DIRECTORY_CAPACITY = 4096;
 var
   Buffer: array[0..WORKING_DIRECTORY_CAPACITY] of AnsiChar;
+  Answer: PAnsiChar;
   Bytes: TBytes;
   Text: string;
   ErrorOffset, Count: Integer;
 begin
   Result := '';
-  if fpGetCwd(@Buffer[0], SizeOf(Buffer)) = nil then
-    Exit;
+  { on Linux fpGetCwd is the system call, which answers the name's length or
+    -1; elsewhere it is libc's, which answers the buffer or nil }
+  Answer := fpGetCwd(@Buffer[0], SizeOf(Buffer));
+  if (Answer = nil) or (PtrInt(Answer) = -1) then
+    Exit(WORKING_DIRECTORY_UNREAD + ': ' + SysErrorMessage(fpGetErrno));
+  Buffer[High(Buffer)] := #0;
   Count := StrLen(PAnsiChar(@Buffer[0]));
   SetLength(Bytes, Count);
   if Count > 0 then

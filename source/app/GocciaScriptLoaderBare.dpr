@@ -319,8 +319,10 @@ begin
       ParseSourceType(Copy(Arg, Length('--source-type=') + 1, MaxInt),
         AOptions)
     else if StartsStr('--source-name=', Arg) then
-      AOptions.SourceName := Copy(Arg, Length('--source-name=') + 1,
-        MaxInt)
+      { the file stdin stands for, whose directory a relative import resolves
+        against: a path }
+      AOptions.SourceName := HostPathArgument(I, Arg, '--source-name=',
+        PathRefusal)
     else if StartsStr('--timeout=', Arg) then
       ParseTimeout(Copy(Arg, Length('--timeout=') + 1, MaxInt), AOptions)
     else if StartsStr('--max-memory=', Arg) then

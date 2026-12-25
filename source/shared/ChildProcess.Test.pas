@@ -12,6 +12,7 @@ uses
   SysUtils,
 
   ChildProcess,
+  ProcessEncoding,
   TestingPascalLibrary,
   TimingUtils;
 
@@ -26,6 +27,9 @@ type
     procedure TestARunCommandChildDoesNotSeeAParentDescriptor;
     procedure TestOneByOneCloseReachesAboveALoweredLimit;
     procedure TestAChildGetsTheLocalesBytes;
+    procedure TestAChildGetsAPathEntryAsUTF8;
+    procedure TestAChildGetsTheInheritedBytes;
+    procedure TestAChildInheritsTheProcesssEnvironment;
     procedure TestAChildStartsInADirectoryTheLocaleNames;
     procedure TestAProgramTheLocaleNamesStarts;
     procedure TestAChildStartsByNameOrEndsWith127;
@@ -178,6 +182,11 @@ begin
     TestOneByOneCloseReachesAboveALoweredLimit);
   Test('A child gets its parameters as UTF-8 and its environment in the locale''s code page',
     TestAChildGetsTheLocalesBytes);
+  Test('A child gets a path entry as UTF-8 and a text entry in the locale''s code page under a Latin-1 locale',
+    TestAChildGetsAPathEntryAsUTF8);
+  Test('A child gets an inherited entry''s bytes under the C locale, without the left-out ones and with the ' +
+    'replaced one''s new value', TestAChildGetsTheInheritedBytes);
+  Test('A child inherits the process''s environment', TestAChildInheritsTheProcesssEnvironment);
   Test('A child starts in a directory whose name is not ASCII under a Latin-1 locale, and the process keeps its text',
     TestAChildStartsInADirectoryTheLocaleNames);
   Test('A program whose path is not ASCII starts under a Latin-1 locale, with and without an environment',
@@ -410,6 +419,112 @@ begin
     Expect<string>(ChildBytes('d' + Char($00E9))).ToBe('64 c3 a9 20 64 3f');
   finally
     RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ A path is UTF-8 in every locale (ADR 0340), and a program reads a variable
+  that holds one so (EnvironmentHostPath): under a Latin-1 locale the child
+  gets the path's UTF-8, and text beside it the locale's bytes. }
+procedure TChildProcessTests.TestAChildGetsAPathEntryAsUTF8;
+const
+  CP_LATIN1 = 28591;
+var
+  Saved: TProcessCodePages;
+  Child: TChildProcess;
+  Name: string;
+begin
+  Name := 'd' + Char($00E9);
+  Saved := UseProcessCodePage(CP_LATIN1);
+  try
+    Child := TChildProcess.Create(nil);
+    try
+      Child.Executable := '/bin/sh';
+      Child.Parameters.Add('-c');
+      Child.Parameters.Add('printf "%s %s" "$GOCCIA_PATH" "$GOCCIA_TEXT" | od -An -tx1 | tr -s '' \n'' ''  ''');
+      Child.Environment.Add('PATH=/usr/bin:/bin');
+      Child.AddEnvironmentPath('GOCCIA_PATH', Name);
+      Child.Environment.Add('GOCCIA_TEXT=' + Name);
+      Expect<string>(RunForOutput(Child)).ToBe('64 c3 a9 20 64 e9');
+      Expect<string>(Child.Environment[1]).ToBe('GOCCIA_PATH=' + Name);
+    finally
+      Child.Free;
+    end;
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+type
+  { Inherits an environment the test makes, as if the process had been
+    started with it }
+  TGivenEnvironmentChildProcess = class(TChildProcess)
+  public
+    procedure Inherit(const AEntries: PPAnsiChar;
+      const ALeaveOut: array of string);
+  end;
+
+procedure TGivenEnvironmentChildProcess.Inherit(const AEntries: PPAnsiChar;
+  const ALeaveOut: array of string);
+begin
+  InheritEnvironmentFrom(AEntries, ALeaveOut);
+end;
+
+{ Under the C locale no character outside ASCII is text, so an inherited
+  entry read as text would lose a path's UTF-8 and a Latin-1 byte alike; the
+  child gets them as the process was given them. A left-out variable is not
+  there, and an entry Environment holds replaces the inherited one. }
+procedure TChildProcessTests.TestAChildGetsTheInheritedBytes;
+var
+  Saved: TProcessCodePages;
+  Child: TGivenEnvironmentChildProcess;
+  Entries: array[0..4] of RawByteString;
+  Pointers: array[0..5] of PAnsiChar;
+  I: Integer;
+begin
+  Entries[0] := 'PATH=/usr/bin:/bin';
+  Entries[1] := 'GOCCIA_PROBE=d'#$C3#$A9#$E9;
+  Entries[2] := 'GOCCIA_GONE=x';
+  Entries[3] := 'GOCCIA_SET=old';
+  Entries[4] := 'GOCCIA_KEPT=y';
+  for I := 0 to High(Entries) do
+    Pointers[I] := PAnsiChar(Entries[I]);
+  Pointers[High(Pointers)] := nil;
+  Saved := UseProcessCodePage(CP_ASCII);
+  try
+    Child := TGivenEnvironmentChildProcess.Create(nil);
+    try
+      Child.Executable := '/bin/sh';
+      Child.Parameters.Add('-c');
+      Child.Parameters.Add('printf "%s|%s|%s|%s" "$GOCCIA_PROBE" "${GOCCIA_GONE-unset}" "$GOCCIA_SET" ' +
+        '"$GOCCIA_KEPT" | od -An -tx1 | tr -s '' \n'' ''  ''');
+      Child.Inherit(@Pointers[0], ['GOCCIA_GONE']);
+      Child.Environment.Add('GOCCIA_SET=new');
+      Expect<string>(RunForOutput(Child)).ToBe(
+        '64 c3 a9 e9 7c 75 6e 73 65 74 7c 6e 65 77 7c 79');
+    finally
+      Child.Free;
+    end;
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ InheritEnvironment takes the entries the process was started with }
+procedure TChildProcessTests.TestAChildInheritsTheProcesssEnvironment;
+var
+  Child: TChildProcess;
+begin
+  Child := TChildProcess.Create(nil);
+  try
+    Child.Executable := '/bin/sh';
+    Child.Parameters.Add('-c');
+    Child.Parameters.Add('printf "%s|%s" "$PATH" "${GOCCIA_ADDED-unset}"');
+    Child.InheritEnvironment(['GOCCIA_ADDED']);
+    Child.Environment.Add('GOCCIA_ADDED=z');
+    Expect<string>(RunForOutput(Child)).ToBe(
+      string(EnvironmentVariableBytes('PATH')) + '|z');
+  finally
+    Child.Free;
   end;
 end;
 

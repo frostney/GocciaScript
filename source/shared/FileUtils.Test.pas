@@ -79,6 +79,7 @@ type
     procedure TestListHostDirectoryMarksANameThatIsNotUTF8;
     procedure TestHostPathFromBytes;
     procedure TestHostWorkingDirectoryProblem;
+    procedure TestHostWorkingDirectoryProblemOfAnUnreadName;
     procedure TestHostCallsLookUpAPathByItsUTF8Bytes;
     procedure TestFindAllFilesSkipsFifoAndDirectoryWithMatchingExtension;
     procedure TestReadFileBytesReadsNamedPipe;
@@ -321,6 +322,14 @@ begin
       TestAWriteThroughASpellingCacheListsAgainForANewName,
       'the volume of this host''s temporary directory keeps letter case, so ' +
       'no name the cache lacks is refused');
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'the system does not give', TestHostWorkingDirectoryProblemOfAnUnreadName);
+  {$ELSE}
+  Skip('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'the system does not give', TestHostWorkingDirectoryProblemOfAnUnreadName,
+    'this host reads the working directory''s name as text');
+  {$IFEND}
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
   Test('ListHostDirectory marks a name whose bytes are not UTF-8',
     TestListHostDirectoryMarksANameThatIsNotUTF8);
@@ -2051,6 +2060,50 @@ begin
     'UTF-8: ' + FTempDir + '/c\xE9');
   Expect<string>(Refusal).ToBe(Problem + '; run from a directory whose ' +
     'name is UTF-8');
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
+
+{ A working directory deeper than the 4,096 bytes getcwd answers on Linux
+  (1,024 on macOS) has no name the system gives, and the RTL reads it as
+  whatever its buffer held: it is refused, not checked from that buffer. }
+procedure TFileUtilsTests.TestHostWorkingDirectoryProblemOfAnUnreadName;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+const
+  SEGMENT_COUNT = 22;
+var
+  Saved: string;
+  Segment: RawByteString;
+  Problem, Refusal: string;
+  I, Depth: Integer;
+begin
+  Saved := HostCurrentDirectory;
+  Segment := StringOfChar('a', 200);
+  Depth := 0;
+  Expect<Boolean>(SetCurrentDir(FTempDir)).ToBe(True);
+  try
+    for I := 1 to SEGMENT_COUNT do
+    begin
+      Expect<Integer>(FpMkdir(PAnsiChar(Segment), &755)).ToBe(0);
+      Inc(Depth);
+      Expect<Integer>(FpChdir(PAnsiChar(Segment))).ToBe(0);
+    end;
+    Problem := HostWorkingDirectoryProblem;
+    Refusal := HostWorkingDirectoryRefusal;
+  finally
+    for I := 1 to Depth do
+    begin
+      FpChdir('..');
+      FpRmdir(PAnsiChar(Segment));
+    end;
+    SetCurrentDir(Saved);
+  end;
+  Expect<string>(Copy(Problem, 1, 45)).ToBe(
+    'the working directory''s name cannot be read: ');
+  Expect<Boolean>(Length(Problem) > 45).ToBe(True);
+  Expect<string>(Refusal).ToBe(Problem + '; run from another directory');
 end;
 {$ELSE}
 begin

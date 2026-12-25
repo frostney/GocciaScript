@@ -783,8 +783,14 @@ never reachable from the guest.
   (exit 2), and a program started in a working directory whose name is not
   UTF-8 ends after `--help` with `the working directory's name is not UTF-8:
   <path>; run from a directory whose name is UTF-8`, each byte outside UTF-8
-  shown as `\xHH` (exit 2). The rule is every program's, not only sandbox mode's
-  ([Build System](build-system.md#executive-summary)).
+  shown as `\xHH` (exit 2); in one whose name the system does not give, such
+  as one deeper than the 4,096 bytes Linux gives, it ends with `the working
+  directory's name cannot be read: <reason>; run from another directory`
+  (exit 2). The rule is not only sandbox mode's: it holds for every program
+  built on `Goccia.CLI.Application`, for `GocciaScriptLoaderBare` and for the
+  `goccia` binary ([Build System](build-system.md#executive-summary)), while
+  the development tools that read `ParamStr` themselves, the test262 runner
+  among them, read their arguments as ADR 0340 describes.
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
