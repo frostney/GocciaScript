@@ -467,16 +467,18 @@ function StrFromUnicode(const S: UnicodeString): TValue;
 function StrToUnicode(S: PStr): UnicodeString;
 function StrHash(S: PStr): UInt32;
 const
-  { TryStrEquals, TryStrCompare, TryStrHash and TryAtomOf look at the deadline and a host's abort after this many code units }
+  { the Try functions on strings and atoms look at the deadline and a host's abort after this many code units }
   STR_CMP_POLL_UNITS = 65536;
-{ makes S's hash ahead of StrHash and Atomize, which cannot stop. False: the run is to stop, and S has no hash }
+{ makes S's hash ahead of StrHash, which cannot stop. False: the run is to stop, and S has no hash }
 function TryStrHash(S: PStr): Boolean;
 function StrEquals(A, B: PStr): Boolean;
 { False: the run is to stop, and Eq is not the answer }
 function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 function Atomize(S: PStr): PStr;
 function AtomOf(const S: UnicodeString): PStr;
-{ AtomOf, which looks at the limits as TryStrHash does. False: the run is to stop }
+{ Atomize and AtomOf, which look at the limits as they hash, compare and copy the text. False: the run is to stop, and
+  no atom was made }
+function TryAtomize(S: PStr; out Atom: PStr): Boolean;
 function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
@@ -508,6 +510,8 @@ const
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
 { NewKeyAtom of an atom's text, with the atom's hash }
 function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
+{ NewKeyAtomOf, which looks at the limits as it copies the text. False: the run is to stop, and no key was made }
+function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
 { a permanent cell allocated outside the atom tables (a Symbol, a BigInt a snapshot holds): HeapDone frees it with
   the engine's heap }
 procedure AddPermanentCell(P: Pointer);
@@ -2232,12 +2236,11 @@ begin
   if Result then S^.Hash := H;
 end;
 
-function TryStrEqualsLong(A, B: PStr; out Eq: Boolean): Boolean; noinline;
-var Done, Run, N: Integer; PA, PB: PWideChar;
+{ whether the N code units at PA and at PB are the same, looking at the limits between pieces. False: the run is to
+  stop, and Eq is not the answer }
+function TryUnitsEqual(PA, PB: PWideChar; N: Integer; out Eq: Boolean): Boolean; noinline;
+var Done, Run: Integer;
 begin
-  PA := StrChars(A);
-  PB := StrChars(B);
-  N := A^.Len;
   Done := 0;
   while Done < N do
   begin
@@ -2259,6 +2262,22 @@ begin
   Result := True;
 end;
 
+{ copies N code units, looking at the limits between pieces. False: the run is to stop, and the copy is not whole }
+function TryCopyUnits(Src, Dst: PWideChar; N: Integer): Boolean;
+var Done, Run: Integer;
+begin
+  Done := 0;
+  while Done < N do
+  begin
+    Run := N - Done;
+    if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+    Move(Src[Done], Dst[Done], Run * SizeOf(WideChar));
+    Inc(Done, Run);
+    if (Done < N) and InterruptPending then Exit(False);
+  end;
+  Result := True;
+end;
+
 function TryStrEquals(A, B: PStr; out Eq: Boolean): Boolean;
 begin
   if A = B then begin Eq := True; Exit(True); end;
@@ -2270,7 +2289,7 @@ begin
     Eq := CompareByte(StrChars(A)[0], StrChars(B)[0], A^.Len * 2) = 0;
     Exit(True);
   end;
-  Result := TryStrEqualsLong(A, B, Eq);
+  Result := TryUnitsEqual(StrChars(A), StrChars(B), A^.Len, Eq);
 end;
 
 function StrEquals(A, B: PStr): Boolean;
@@ -2372,26 +2391,72 @@ begin
   end;
 end;
 
-function AtomInsert(P: PWideChar; Len: Integer; H: UInt32): PStr;
-var J: Integer; Size: SizeInt;
+{ AtomFind, which looks at the limits as it compares a text of the same hash. False: the run is to stop }
+function TryAtomFind(P: PWideChar; Len: Integer; H: UInt32; out Atom: PStr): Boolean;
+var J: Integer; Eq: Boolean;
 begin
-  if (AtomCount + 1) * 2 > Length(AtomTable) then AtomGrow;
-  Size := (SizeOf(TStr) - SizeOf(WideChar) + Len * 2 + 7) and not 7;
+  if Length(AtomTable) = 0 then AtomGrow;
+  J := Integer(H) and AtomMask;
+  while True do
+  begin
+    Atom := AtomTable[J];
+    if Atom = nil then Exit(True);
+    if (Atom^.Hash = H) and (Atom^.Len = Len) then
+    begin
+      if not TryUnitsEqual(StrChars(Atom), P, Len, Eq) then Exit(False);
+      if Eq then Exit(True);
+    end;
+    J := (J + 1) and AtomMask;
+  end;
+end;
+
+{ the permanent string of an atom or a key atom, Size bytes with room for Len characters, which the caller copies in
+  before LinkAtom or LinkKeyAtom makes it known and charges it }
+function NewAtomBlock(Size: SizeInt; Len: Integer; H: UInt32; Extra: Word): PStr; inline;
+begin
   if Size < 16 then Size := 16;
   Result := GetMem(Size);
-  HeapNativeCharge(Size + NATIVE_BLOCK_OVERHEAD, True);
   Result^.Hdr.Size := Size;
   Result^.Hdr.Kind := ckString;
   Result^.Hdr.Flags := cfPermanent or cfOld;
+  Result^.Hdr.Extra := Extra;
   Result^.Len := Len;
   Result^.Hash := H;
   Result^.Atom := Result;
-  Result^.Hdr.Extra := 0;
-  if Len > 0 then Move(P^, StrChars(Result)[0], Len * 2);
-  J := Integer(H) and AtomMask;
+end;
+
+function AtomTextSize(Len: Integer): SizeInt; inline;
+begin
+  Result := (SizeOf(TStr) - SizeOf(WideChar) + Len * 2 + 7) and not 7;
+end;
+
+procedure LinkAtom(A: PStr); inline;
+var J: Integer;
+begin
+  HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
+  if (AtomCount + 1) * 2 > Length(AtomTable) then AtomGrow;
+  J := Integer(A^.Hash) and AtomMask;
   while AtomTable[J] <> nil do J := (J + 1) and AtomMask;
-  AtomTable[J] := Result;
+  AtomTable[J] := A;
   Inc(AtomCount);
+end;
+
+function AtomInsert(P: PWideChar; Len: Integer; H: UInt32): PStr;
+begin
+  Result := NewAtomBlock(AtomTextSize(Len), Len, H, 0);
+  if Len > 0 then Move(P^, StrChars(Result)[0], Len * 2);
+  LinkAtom(Result);
+end;
+
+{ the atom of Len characters at P, whose hash is H, made on first sight. False: the run is to stop, and none was made }
+function TryAtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32; out Atom: PStr): Boolean;
+begin
+  if not TryAtomFind(P, Len, H, Atom) then Exit(False);
+  if Atom <> nil then Exit(True);
+  Atom := NewAtomBlock(AtomTextSize(Len), Len, H, 0);
+  Result := TryCopyUnits(P, StrChars(Atom), Len);
+  if Result then LinkAtom(Atom)
+  else FreeMem(Atom);
 end;
 
 threadvar
@@ -2413,7 +2478,7 @@ end;
 
 function KeyPayloadOffset(Len: Integer): SizeInt; inline;
 begin
-  Result := (SizeOf(TStr) - SizeOf(WideChar) + Len * 2 + 7) and not 7;
+  Result := AtomTextSize(Len);
 end;
 
 threadvar
@@ -2428,30 +2493,25 @@ begin
   end;
 end;
 
-{ the key atom of Len characters at P, whose hash is Hash }
-function NewKeyAtomHashed(P: PWideChar; Len: Integer; Hash: UInt32; Flags: Word): PStr;
-var Size: SizeInt;
+procedure LinkKeyAtom(A: PStr);
 begin
-  Size := KeyPayloadOffset(Len) + 8;
-  if Size < 16 then Size := 16;
-  Result := GetMem(Size);
-  HeapNativeCharge(Size + NATIVE_BLOCK_OVERHEAD, True);
-  Result^.Hdr.Size := Size;
-  Result^.Hdr.Kind := ckString;
-  Result^.Hdr.Flags := cfPermanent or cfOld;
-  Result^.Hdr.Extra := Flags;
-  Result^.Len := Len;
-  if Len > 0 then Move(P^, StrChars(Result)[0], Len * SizeOf(WideChar));
-  Result^.Hash := Hash;
-  Result^.Atom := Result;
-  PValue(PByte(Result) + KeyPayloadOffset(Len))^ := VUndefined;
+  HeapNativeCharge(A^.Hdr.Size + NATIVE_BLOCK_OVERHEAD, True);
+  PValue(PByte(A) + KeyPayloadOffset(A^.Len))^ := VUndefined;
   if KeyAtomCount >= Length(KeyAtoms) then
   begin
     HeapNativeCharge(Int64(KeyAtomCount + 64) * SizeOf(PStr), True);
     SetLength(KeyAtoms, KeyAtomCount * 2 + 64);
   end;
-  KeyAtoms[KeyAtomCount] := Result;
+  KeyAtoms[KeyAtomCount] := A;
   Inc(KeyAtomCount);
+end;
+
+{ the key atom of Len characters at P, whose hash is Hash }
+function NewKeyAtomHashed(P: PWideChar; Len: Integer; Hash: UInt32; Flags: Word): PStr;
+begin
+  Result := NewAtomBlock(KeyPayloadOffset(Len) + 8, Len, Hash, Flags);
+  if Len > 0 then Move(P^, StrChars(Result)[0], Len * SizeOf(WideChar));
+  LinkKeyAtom(Result);
 end;
 
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
@@ -2464,6 +2524,15 @@ end;
 function NewKeyAtomOf(Atom: PStr; Flags: Word): PStr;
 begin
   Result := NewKeyAtomHashed(StrChars(Atom), Atom^.Len, StrHash(Atom), Flags);
+end;
+
+function TryNewKeyAtomOf(Atom: PStr; Flags: Word; out Key: PStr): Boolean;
+begin
+  { an atom has its hash }
+  Key := NewAtomBlock(KeyPayloadOffset(Atom^.Len) + 8, Atom^.Len, StrHash(Atom), Flags);
+  Result := TryCopyUnits(StrChars(Atom), StrChars(Key), Atom^.Len);
+  if Result then LinkKeyAtom(Key)
+  else FreeMem(Key);
 end;
 
 function KeyPayload(K: PStr): PValue; inline;
@@ -2480,6 +2549,14 @@ begin
   if Result = nil then Result := AtomInsert(StrChars(S), S^.Len, H);
   S^.Atom := Result;
   if (S^.Hdr.Flags and cfOld) <> 0 then ;   { atoms are permanent: no barrier needed }
+end;
+
+function TryAtomize(S: PStr; out Atom: PStr): Boolean;
+begin
+  Atom := PStr(S^.Atom);
+  if Atom <> nil then Exit(True);
+  Result := TryStrHash(S) and TryAtomOfCharsHashed(StrChars(S), S^.Len, S^.Hash, Atom);
+  if Result then S^.Atom := Atom;
 end;
 
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
@@ -2510,9 +2587,7 @@ function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 var H: UInt32; P: PWideChar;
 begin
   if S = '' then P := nil else P := @S[1];
-  if not TryHashChars(P, Length(S), H) then Exit(False);
-  Atom := AtomOfCharsHashed(P, Length(S), H);
-  Result := True;
+  Result := TryHashChars(P, Length(S), H) and TryAtomOfCharsHashed(P, Length(S), H, Atom);
 end;
 
 type

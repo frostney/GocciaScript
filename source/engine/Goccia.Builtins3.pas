@@ -155,7 +155,7 @@ begin
   if not AtomizeChecked(StrOf(S), K) then Exit(False);
   I := GetOwnSlot(ObjOf(SymbolRegistry), K);
   if I >= 0 then begin Res := GetSlot(ObjOf(SymbolRegistry), I); Exit(True); end;
-  S := NewSymbolOf(K);
+  if not NewSymbolOfChecked(K, S) then Exit(False);
   PushRoot(S);
   AddProperty(ObjOf(SymbolRegistry), K, S, pfDefault);
   Res := RootAt(TempTop - 1);

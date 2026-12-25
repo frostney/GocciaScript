@@ -19,6 +19,8 @@ procedure SeedMathRandom(Seed: QWord);
 function NewSymbolValue(const Desc: UnicodeString): TValue;
 { NewSymbolValue of an atom's text }
 function NewSymbolOf(Desc: PStr): TValue;
+{ NewSymbolOf, which looks at the run's limits as it copies a long text. False: the run is to stop }
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
 { empties an internal map without allocation or JS dispatch, even after a spent execution limit }
 procedure DiscardMapEntries(Map: TValue);
 function MapCount(M: TValue): Integer; inline;
@@ -3438,7 +3440,8 @@ end;
 var
   SymbolCounter: Integer = 0;
 
-function NewSymbolOf(Desc: PStr): TValue;
+{ the Symbol described by Desc whose key atom is Key }
+function SymbolWithKey(Desc, Key: PStr): TValue;
 var C: PByte;
 begin
   C := GetMem(24);
@@ -3450,9 +3453,21 @@ begin
   AddPermanentCell(C);
   Inc(SymbolCounter);
   PValue(C + 8)^ := MkPtr(Desc);
-  PPointer(C + 16)^ := NewKeyAtomOf(Desc, kfSymbol);
+  PPointer(C + 16)^ := Key;
   Result := MkPtr(C);
-  KeyPayload(PStr(PPointer(C + 16)^))^ := Result;   { symbols are permanent cells }
+  KeyPayload(Key)^ := Result;   { symbols are permanent cells }
+end;
+
+function NewSymbolOf(Desc: PStr): TValue;
+begin
+  Result := SymbolWithKey(Desc, NewKeyAtomOf(Desc, kfSymbol));
+end;
+
+function NewSymbolOfChecked(Desc: PStr; var Res: TValue): Boolean;
+var Key: PStr;
+begin
+  Result := NewKeyAtomOfChecked(Desc, kfSymbol, Key);
+  if Result then Res := SymbolWithKey(Desc, Key);
 end;
 
 function NewSymbol(const Desc: UnicodeString): TValue;
@@ -3472,8 +3487,7 @@ begin
   if (Argc >= 1) and (Args[1] <> VUndefined) then
   begin
     if not StrArg(Args, Argc, 1, S) then Exit(False);
-    if not AtomizeChecked(S, S) then Exit(False);
-    Res := NewSymbolOf(S);
+    if not AtomizeChecked(S, S) or not NewSymbolOfChecked(S, Res) then Exit(False);
   end
   else
   begin
@@ -3563,7 +3577,7 @@ begin
 end;
 
 { makes the hash of a long string key ahead of MapFind and MapAppend, which cannot stop inside it. False with the
-  abort of a run that is to stop pending. It never allocates }
+  abort of a run that is to stop pending. It allocates only that abort's error }
 function MapKeyHashed(K: TValue): Boolean; inline;
 begin
   Result := not IsString(K) or StrHashChecked(StrOf(K));

@@ -599,7 +599,7 @@ begin
             if (J.P > J.N) or (J.S[J.P] <> ':') then begin FreeSubs; PopRoots(1); Exit(JErr(J, 'Expected '':'' after property name')); end;
             Inc(J.P);
             if not JValue(J, V, Sub) then begin FreeSubs; PopRoots(1); Exit(False); end;
-            if not AtomOfChecked(T, K) then begin FreeSubs; PopRoots(1); Exit(False); end;
+            if not AtomOfChecked(T, K) then begin Sub.Free; FreeSubs; PopRoots(1); Exit(False); end;
             { 25.5.1.1: CreateDataProperty, the later of two equal names winning (__proto__ is an own property) }
             DefineOwn(RootAt(TempTop - 1), K, V, pfDefault);
             if J.Recs then

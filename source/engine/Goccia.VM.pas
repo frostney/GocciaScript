@@ -599,10 +599,12 @@ function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boo
 { makes S's hash ahead of StrHash, looking at the run's deadline and a host's abort inside a long string. False with
   the abort pending }
 function StrHashChecked(S: PStr): Boolean; inline;
-{ Atomize, with StrHashChecked's look at the limits }
+{ Atomize, which looks at the same limits as it hashes and copies a long string }
 function AtomizeChecked(S: PStr; var Key: PStr): Boolean; inline;
 { AtomOf, with the same look }
 function AtomOfChecked(const S: UnicodeString; var Key: PStr): Boolean;
+{ NewKeyAtomOf, with the same look }
+function NewKeyAtomOfChecked(Atom: PStr; Flags: Word; var Key: PStr): Boolean;
 const
   { the iterations of a native loop over a search's matches between two looks at the run's limits (PollMatchLoop) }
   MATCH_LOOP_POLL_STEPS = 1024;
@@ -2069,10 +2071,20 @@ begin
   Result := (S^.Len <= STR_CMP_POLL_UNITS) or TryStrHash(S) or PollDeadlineLimits;
 end;
 
+{ the Try function of a long text answers False for any interrupt; PollDeadlineLimits then tells whether the run is to
+  stop, and when it goes on the text is done in one go }
+function AtomizeLong(S: PStr; var Key: PStr): Boolean; noinline;
+begin
+  if TryAtomize(S, Key) then Exit(True);
+  Result := PollDeadlineLimits;
+  if Result then Key := Atomize(S);
+end;
+
 function AtomizeChecked(S: PStr; var Key: PStr): Boolean; inline;
 begin
-  Result := (S^.Len <= STR_CMP_POLL_UNITS) or (S^.Atom <> nil) or StrHashChecked(S);
-  if Result then Key := Atomize(S);
+  if S^.Len > STR_CMP_POLL_UNITS then Exit(AtomizeLong(S, Key));
+  Key := Atomize(S);
+  Result := True;
 end;
 
 function AtomOfChecked(const S: UnicodeString; var Key: PStr): Boolean;
@@ -2080,6 +2092,13 @@ begin
   if (Length(S) > STR_CMP_POLL_UNITS) and TryAtomOf(S, Key) then Exit(True);
   Result := (Length(S) <= STR_CMP_POLL_UNITS) or PollDeadlineLimits;
   if Result then Key := AtomOf(S);
+end;
+
+function NewKeyAtomOfChecked(Atom: PStr; Flags: Word; var Key: PStr): Boolean;
+begin
+  if (Atom^.Len > STR_CMP_POLL_UNITS) and TryNewKeyAtomOf(Atom, Flags, Key) then Exit(True);
+  Result := (Atom^.Len <= STR_CMP_POLL_UNITS) or PollDeadlineLimits;
+  if Result then Key := NewKeyAtomOf(Atom, Flags);
 end;
 
 function StrFromWideCharsChecked(P: PWideChar; N: Integer; var Res: TValue): Boolean;
