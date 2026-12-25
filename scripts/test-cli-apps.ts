@@ -22919,12 +22919,17 @@ await section("Memory budget: a substring of a built string is reserved before i
 // `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
 // `btoa` is left out: its live heap stays within the limit, but its peak, with
 // the garbage of the concatenations it builds its result from, passes it by
-// what the nursery holds, as on main (#2892).
+// what the nursery holds, as on main (#2892). The last three check the refusal
+// and the peak only: an error message and its stack, a resolved specifier and a
+// response's URL are copied more than once on their way in, so their counts
+// tell little.
 await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
   const tmp = makeTmp();
   try {
     const plain = '"a".repeat(2000000)';
-    const cases: Record<string, [input: string, expression: string, made: number]> = {
+    // made: the results kept before the refusal, or null where only the refusal and the peak are checked; module:
+    // the program is a module (import.meta, top-level await)
+    const cases: Record<string, [input: string, expression: string, made: number | null, module?: boolean]> = {
       "+": [plain, 's + "y"', 1],
       "+ with the string on the right": [plain, '"y" + s', 1],
       "concat": [plain, 's.concat("y")', 1],
@@ -22939,13 +22944,19 @@ await section("Memory budget: a string result is reserved before it is made (#28
       "replace with a RegExp": [plain, 's.replace(/a/, "b")', 2],
       "Error.prototype.toString": [plain, 'Error.prototype.toString.call({ name: "E", message: s })', 2],
       "Object.prototype.toString": [plain, "Object.prototype.toString.call({ [Symbol.toStringTag]: s })", 2],
+      "a TypeError that quotes a property key": [plain,
+        "(() => { try { return null[s]; } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()",
+        null],
+      "import.meta.resolve": [plain, 'import.meta.resolve("./" + s)', null, true],
+      "a HEAD response's URL": ['"data:," + "a".repeat(2000000)', 'await fetch(s, { method: "HEAD" })', null, true],
     };
     const failures: string[] = [];
-    for (const [label, [input, expression, made]] of Object.entries(cases)) {
+    for (const [label, [input, expression, made, module]] of Object.entries(cases)) {
       const file = join(tmp, "string-result.js");
       writeFileSync(
         file,
         [
+          ...(module ? ["export {};"] : []),
           `const s = ${input};`,
           "const kept = [];",
           "let made = 0;",
@@ -22972,9 +22983,12 @@ await section("Memory budget: a string result is reserved before it is made (#28
         continue;
       }
       const gc = json.memory?.gc;
-      if (run.exitCode !== 0 || (json.stdout ?? "").trim() !== `made=${made}, caught RangeError`)
-        failures.push(`${label}: the refusal should reach the script's catch block after ${made} kept ` +
-          `${made === 1 ? "result" : "results"}, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      const said = (json.stdout ?? "").trim();
+      const expected = made === null ? /^made=\d+, caught RangeError$/.test(said) : said === `made=${made}, caught RangeError`;
+      if (run.exitCode !== 0 || !expected)
+        failures.push(`${label}: the refusal should reach the script's catch block` +
+          (made === null ? "" : ` after ${made} kept ${made === 1 ? "result" : "results"}`) +
+          `, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
       if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
     }

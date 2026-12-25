@@ -76,6 +76,8 @@ describe("a string result is reserved before it is made", () => {
     ["replace with a RegExp", plain, (s) => s.replace(/a/, "b")],
     ["Error.prototype.toString", plain, (s) => Error.prototype.toString.call({ name: "E", message: s })],
     ["Object.prototype.toString", plain, (s) => Object.prototype.toString.call({ [Symbol.toStringTag]: s })],
+    // these two pass on main too, as guards: there the copy that passes the limit is garbage by the time the
+    // handler collects, so only the peak tells (scripts/test-cli-apps.ts checks it)
     ["import.meta.resolve", plain, (s) => import.meta.resolve("./" + s)],
     // the TypeError's message quotes the key; the limit's RangeError passes through
     ["a TypeError that quotes a property key", plain, (s) => {
@@ -114,8 +116,11 @@ describe("a string result is reserved before it is made", () => {
   });
 
   test("a response without a body keeps its URL within the limit", async () => {
-    // a HEAD response's URL is the request's, as long as the script made it
-    const url = "data:," + plain();
+    // a HEAD response's URL is the request's, as long as the script made it. The URL is a quarter of the other
+    // inputs: one of 2,000,000 code units and its copies on the way in do not fit beside the rest under 32 MiB, so
+    // the first fetch is refused (on main it was made past the limit). A guard on main too, for the reason above
+    // the import.meta.resolve case gives; scripts/test-cli-apps.ts checks the peak
+    const url = "data:," + "a".repeat(500000);
     const kept = [];
     let refused = "none";
     try {
