@@ -25165,7 +25165,7 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
       "main.test.js": "test(\"t\", () => { expect(1).toBe(1); });\n",
       "main.bench.js": "suite(\"s\", () => { bench(\"b\", { run: () => 1 }); });\n",
       "syntax.js": "export const answer = 1;\nexport const other = ;\n",
-      "syntax.mjs": "export const answer = 1;\nexport const other = ;\n",
+      "syntax": "export const answer = 1;\nexport const other = ;\n",
       "importer.js": "import { answer } from \"./syntax.js\";\nexport const copy = answer;\n",
       "throws.js": "export const answer = 1;\nthrow new Error(\"from the module\");\n",
       "missing.js": "export const first = 1;\nimport { answer } from \"./nowhere.js\";\nexport const copy = answer;\n",
@@ -25204,7 +25204,7 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
     for (const [app, entry] of [[RUNNER, "main.js"], [TESTRUNNER, "main.test.js"]] as const) {
       const quiet = app === TESTRUNNER ? ["--no-progress"] : [];
       expectReport(`${app} --globals, a syntax error`, [app, entry, "--globals=syntax.js", ...quiet], [...syntax, at("syntax.js", "2:22")]);
-      expectReport(`${app} --globals, a syntax error in .mjs`, [app, entry, "--globals=syntax.mjs", ...quiet], [...syntax, at("syntax.mjs", "2:22")]);
+      expectReport(`${app} --globals, a syntax error in a file without an extension`, [app, entry, "--globals=syntax", ...quiet], [...syntax, at("syntax", "2:22")]);
       expectReport(`${app} --globals, a syntax error in its import`, [app, entry, "--globals=importer.js", ...quiet], [...syntax, at("syntax.js", "2:22")]);
       expectReport(`${app} --globals, a throw`, [app, entry, "--globals=throws.js", ...quiet], thrown);
       expectReport(`${app} --globals, an import that is not there`, [app, entry, "--globals=missing.js", ...quiet], notFound);
