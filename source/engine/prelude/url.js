@@ -395,6 +395,9 @@
 
     lazy.resolve(G, 'URL', URL);
     lazy.resolve(G, 'URLSearchParams', URLSearchParams);
+    // the prototype the test library looks for on a value's chain, as Vitest's a instanceof URL does (testing.js),
+    // there once URL exists: before that, no value can have it
+    shared.urlPrototype = URL.prototype;
     // what fetch.js reads, taken here, before a script can reach URL.prototype; called through the captured
     // Reflect.apply (binding them, as uncurryThis does, would read the live Function.prototype.call's length and name)
     const hrefGet = getOwnPropertyDescriptor(URL.prototype, 'href').get;

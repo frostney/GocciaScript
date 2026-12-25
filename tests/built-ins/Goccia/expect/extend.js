@@ -443,16 +443,17 @@ describe("an async matcher as an assertion", () => {
 
   // as a synchronous matcher's result is read; Vitest reads message from every result and calls it, so a message
   // that is text or missing fails there with a TypeError
-  test("reads pass, and nothing else, once the matcher passes", async () => {
+  // (each read list is Vitest 4.1.10's, measured)
+  test("reads pass, then message, once the matcher passes", async () => {
     reads.length = 0;
     await expect(1).toReadItsResult();
-    expect(reads).toEqual(["pass"]);
+    expect(reads).toEqual(["pass", "message"]);
   });
 
-  test("reads pass, then message twice, once the matcher fails", async () => {
+  test("reads pass, then message, once the matcher fails", async () => {
     reads.length = 0;
     await expect(expect(2).toReadItsResult()).rejects.toThrow("read");
-    expect(reads).toEqual(["pass", "message", "message"]);
+    expect(reads).toEqual(["pass", "message"]);
   });
 
   test("a message that is text is the failure's message", async () => {

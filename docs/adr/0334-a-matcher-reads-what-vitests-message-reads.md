@@ -3,8 +3,12 @@
 **Date:** 2026-12-25
 **Area:** `testing`
 **Refines:** [ADR 0330](0330-a-failure-message-prints-a-function-by-its-own-name-and-kind.md), which reads no getter
-to name a function in a message; a matcher now also makes the reads Vitest's message makes, and a `test.each` title
-under `%s` turns a function into text as Vitest does. The rest of ADR 0330 stands.
+to name a function in a message; a matcher now also makes the reads Vitest's message makes, a function's `name` and
+`Symbol.toStringTag` getters included, and a `test.each` title prints a function as Vitest does. A message's text still
+names a function by ADR 0330's form. And
+[ADR 0331](0331-printing-a-value-runs-none-of-its-code.md), whose printing runs none of a value's code: that stands for
+every message's text, which now prints a matcher's sample the same way, where ADR 0331 read it and printed the matcher
+by its name when that threw; and a `test.each` title, which ADR 0331 printed without reading a getter, is Vitest's.
 **Related:** [#3450](https://github.com/frostney/GocciaScript/issues/3450),
 [#3263](https://github.com/frostney/GocciaScript/issues/3263),
 [Testing API: Errors in failure messages](../testing-api.md#errors-in-failure-messages)
@@ -34,15 +38,26 @@ Vitest 4.1.10, the release the differential check pins, prints values in two pla
 - **A title is Vitest's, line for line.** `formatTitle`, the parts of `format` it calls and loupe are ported into
   `prelude/testing.js`. A title reads what Vitest's reads, in its order, and an error thrown while it is made
   propagates out of `test.each` and `describe.each`, as in Vitest. Under `%s` a function is turned into text by
-  `String`, as Vitest does, so a revoked proxy throws there; under `%o`, `%O` and `$name` it prints by ADR 0330's form,
-  reading no getter, which is the one place a title reads less than Vitest's.
+  `String`, as Vitest does, so a revoked proxy throws there, and under `%o`, `%O` and `$name` by its
+  `Symbol.toStringTag` and `name`, as loupe prints it.
+- **A message's text runs none of the value's code, a matcher's sample included** ([ADR 0331](0331-printing-a-value-runs-none-of-its-code.md)):
+  a getter in a sample prints as `[Getter]`, so a matcher in two places of a message prints alike.
 - **A message keeps its text and makes Vitest's reads.** Each matcher makes the reads Vitest's makes, at the moment
   Vitest makes them: chai's printing of the subject, the actual and the expected value (in the order its message
   names them), the reads made on every call, the spy matchers' diff of each call, and the runner's copy, diff,
   printing and serialization of the two sides, made where the runner records a test's failure. Their text is thrown
-  away; the message is this library's own. An error one of them throws propagates where Vitest lets it, and one the
+  away; the message is this library's own, made before them, so it prints each value as Vitest's printer met it,
+  before a getter's read could change it. An error one of them throws propagates where Vitest lets it, and one the
   runner's step throws is the test's failure in the assertion's place. `expect.extend` matchers are read as Vitest
-  reads their result: `pass`, `message`, `actual`, `expected` and `meta`, in that order, then the two sides.
+  reads their result: `pass`, `message`, `actual`, `expected` and `meta`, in that order, then the two sides. Where
+  Vitest prints a matcher (its chai inspect hook and `toAsymmetricMatcher`), it prints a second time without `toJSON`
+  when the first throws, and an error from inside the matcher comes out as pretty-format's `PrettyFormatPluginError`;
+  both are made here too.
+- **Values whose reads can run no code skip the reads made on a pass.** Before `toHaveBeenCalledWith`,
+  `toHaveProperty`, `toContain` and `toMatchObject` read a value on every call, one walk asks the host whether it is a
+  primitive, or a plain object, array or function without an accessor, symbol key, proxy or key Vitest's printing
+  calls, holding only such values, with the intrinsic prototypes it reaches unchanged. Such a value's reads can run no
+  code and throw nothing, so they are left out; any other value is read as Vitest reads it.
 
 Not chosen:
 
@@ -67,11 +82,15 @@ Not chosen:
   `toHaveBeenCalledWith`, `toHaveProperty` with a value, `toContain` and `toMatchObject` read their values on every
   call.
 - Some reads still differ from Vitest's. `toMatchObject` reads each key of the two values once, where Vitest's
-  `subsetEquality` reads it up to five times. A matcher's sample printed in this library's own message is read once
-  more than Vitest reads it. In both cases the same getters are read and the same first read throws. Trap reads
+  `subsetEquality` reads it up to five times, and walks a pair of arrays it meets again once, where Vitest walks it
+  again on every path that reaches it (2^n times through n arrays that each hold the next one twice). The same
+  getters are read and the same first read throws. Trap reads
   follow Vitest's only where the two libraries read the same properties; pretty-format's plugins' tests, which read
   `$$typeof` and `constructor` on each object Vitest prints, are not made. When a read the runner makes throws,
   `afterEach` still runs; under Vitest the error escapes the runner's handler and skips it.
+- An `expect.extend` matcher printed inside another's arguments is printed afresh at each layer, as Vitest prints it,
+  so the reads of matchers nested in each other's arguments grow tenfold a layer past seven: Vitest takes 30 ms for
+  eight layers and did not finish fourteen in five minutes, and neither does this library.
 - `toBeNaN` converts its value with `Number()` and `toHaveLength` counts an object's own keys, so on an object with a
   `length` the verdict is this library's own, and the reads that follow it differ from Vitest's.
 - `tests/built-ins/Goccia/expect/vitestReads.js` and the title checks in `scripts/test-cli.ts` pin the reads and the
