@@ -36,6 +36,8 @@
   // whether an object holds a URL record: set by URL's static block when the deferred set-up runs (ADR 0269). Until
   // then no URL exists, so testing.js recognises a URL without forcing the set-up and no instance carries a brand
   let hasURLRecord = null;
+  // (the searchParams console.js shows for a URL: set by URL's static block)
+  let urlParamsView = null;
 
   // The rest builds URL and URLSearchParams on the first use of either (deferred set-up, ADR 0269): the global
   // properties are placeholders until then, and the build reads nothing a script can change, only what the lines
@@ -384,6 +386,14 @@
 
       static {
         hasURLRecord = (o) => #r in o;
+        // (a URL's own searchParams once a script has read it, else one parsed from its query and tied to nothing, so
+        // that printing a URL leaves it as it was: its getter would make and keep the URL's own)
+        urlParamsView = (u) => {
+          if (u.#params !== null) return u.#params;
+          const p = new URLSearchParams();
+          paramsList(p, u.#r[9] ? '' : u.#r[8]);
+          return p;
+        };
         urlSetQueryFromParams = (u, s) => {
           if (s === '') { u.#r[9] = true; u.#r[8] = ''; } else { u.#r[9] = false; u.#r[8] = s; }
         };
@@ -408,10 +418,11 @@
       // (a script may have replaced Array.prototype's iterator before the build runs, so no for...of)
       const names = ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search',
         'searchParams', 'hash'], parts = [];
-      for (let i = 0; i < names.length; i++) append(parts, [names[i], getOwnPropertyDescriptor(URL.prototype, names[i]).get]);
+      for (let i = 0; i < names.length; i++)
+        append(parts, [names[i], names[i] === 'searchParams' ? null : getOwnPropertyDescriptor(URL.prototype, names[i]).get]);
       shared.consoleView(shared.isURL, (u) => {
         const list = [];
-        for (let i = 0; i < parts.length; i++) append(list, [parts[i][0], ReflectApply(parts[i][1], u, [])]);
+        for (let i = 0; i < parts.length; i++) append(list, [parts[i][0], parts[i][1] === null ? urlParamsView(u) : ReflectApply(parts[i][1], u, [])]);
         return [0, list];
       });
       shared.consoleView(isParams, (p) => [1, listOf(p)]);

@@ -118,6 +118,21 @@ test("a script's replaced globals and prototype methods are not what formats", (
   expect(ran).toEqual([]);
 });
 
+test("an array's hole reads the data its prototype chain holds there and runs no getter, and a long array returns", () => {
+  const ran = [];
+  const upper = (descriptors) => Object.create(Array.prototype, descriptors);
+  const holed = Object.setPrototypeOf([, 1], upper({ 0: { value: "7" } }));
+  const getterHole = Object.setPrototypeOf([, 1], upper({ 0: { get() { ran.push("hole getter"); return "8"; } } }));
+  const proxyHole = Object.setPrototypeOf([,], new Proxy(Array.prototype, {
+    getOwnPropertyDescriptor(t, k) { ran.push("hole proxy"); return Reflect.getOwnPropertyDescriptor(t, k); },
+    get(t, k, r) { ran.push("hole proxy get"); return Reflect.get(t, k, r); },
+  }));
+  const long = ["1.5"];
+  long.length = 2 ** 32 - 1;
+  for (const spec of SPECIFIERS) for (const v of [holed, getterHole, proxyHole, long]) console.log(spec, v);
+  expect(ran).toEqual([]);
+});
+
 test("a script's accessor on Symbol.prototype[Symbol.toPrimitive] is not read by a conversion", () => {
   const ran = [];
   const saved = Object.getOwnPropertyDescriptor(Symbol.prototype, Symbol.toPrimitive);
@@ -125,7 +140,11 @@ test("a script's accessor on Symbol.prototype[Symbol.toPrimitive] is not read by
     Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, {
       get() { ran.push("Symbol.prototype[Symbol.toPrimitive] getter"); return saved.value; }, configurable: true,
     });
-    for (const spec of SPECIFIERS) console.log(spec, new Date(0), Object(Symbol("s")));
+    // (each value is the specifier's own, as a second one would only be appended after the text)
+    for (const spec of SPECIFIERS) {
+      console.log(spec, new Date(0));
+      console.log(spec, Object(Symbol("s")));
+    }
   } finally {
     Object.defineProperty(Symbol.prototype, Symbol.toPrimitive, saved);
   }

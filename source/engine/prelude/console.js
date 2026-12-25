@@ -322,8 +322,14 @@
   }
   const boxedSlot = (slot) => slot >= SLOT_NUMBER && slot <= SLOT_SYMBOL;
   const showsSymbols = (v, kinds) => !boxedSlot(kinds >> SLOT_SHIFT) && OWN_FORM_TAGS[toStringTag(v, kinds)] !== true;
-  // a function's name: its own name when that is a data property holding a string, else ''
-  const ownName = (f) => { const d = getOwnPropertyDescriptor(f, 'name'); return d !== undefined && isData(d) && typeof d.value === 'string' ? d.value : ''; };
+  // a function's name: its own name when that is a data property holding a string, else ''. A proxy's is its target's,
+  // read without a trap, and a revoked one has none
+  function ownName(f) {
+    f = proxyTarget(f);
+    if (f === undefined) return '';
+    const d = getOwnPropertyDescriptor(f, 'name');
+    return d !== undefined && isData(d) && typeof d.value === 'string' ? d.value : '';
+  }
   // the first Symbol.toStringTag data property on a function's prototype chain that names a kind of function, or
   // Function
   function functionKind(f) {
@@ -404,25 +410,35 @@
       if (d !== undefined && isData(d) && typeof d.value === 'string' && d.value !== '' && StringPrototypeIncludes(stack, d.value))
         append(skip, own[i]);
     }
+    const cause = chainDescriptor(e, 'cause');
+    const showCause = cause !== undefined && !ObjectPrototypePropertyIsEnumerable(e, 'cause') && !(HIDDEN && ObjectPrototypeHasOwnProperty(e, 'cause'));
+    const errors = chainDescriptor(e, 'errors');
+    // (an accessor only when it is the error's own, as Node lists one)
+    const showErrors = errors !== undefined && (isData(errors) ? listOf(errors.value) : ObjectPrototypeHasOwnProperty(e, 'errors')) &&
+      !ObjectPrototypePropertyIsEnumerable(e, 'errors') && !(HIDDEN && ObjectPrototypeHasOwnProperty(e, 'errors'));
+    // (past the depth no entry is rendered, only told apart from none, so a chain of causes, or of errors held in
+    // properties, is not walked further; protoEntries lists none there)
+    if (depth >= DEPTH) {
+      if (showCause || showErrors || (HIDDEN ? getOwnPropertySymbols(e).length > 0 : (kinds & SYMBOL_KEYS) !== 0 && enumerableSymbols(e).length > 0))
+        return brief();
+      const keys = HIDDEN ? getOwnPropertyNames(e) : ObjectKeys(e);
+      for (let i = 0; i < keys.length; i++) if (!ArrayPrototypeIncludes(skip, keys[i])) return brief();
+      return { text: stack, multi: StringPrototypeIncludes(stack, '\n') };
+    }
     const p = properties(e, depth, true, skip, false, kinds, 0);
     multi = multi || p.multi;
-    const cause = chainDescriptor(e, 'cause');
-    if (cause !== undefined && !ObjectPrototypePropertyIsEnumerable(e, 'cause') && !(HIDDEN && ObjectPrototypeHasOwnProperty(e, 'cause'))) {
+    if (showCause) {
       const r = isData(cause) ? render(cause.value, true, depth + 1, true) : { text: accessorText(cause), multi: false };
       multi = multi || r.multi;
       append(p.entries, '[cause]: ' + r.text);
     }
-    const errors = chainDescriptor(e, 'errors');
-    // (an accessor only when it is the error's own, as Node lists one)
-    if (errors !== undefined && (isData(errors) ? listOf(errors.value) : ObjectPrototypeHasOwnProperty(e, 'errors')) &&
-        !ObjectPrototypePropertyIsEnumerable(e, 'errors') && !(HIDDEN && ObjectPrototypeHasOwnProperty(e, 'errors'))) {
+    if (showErrors) {
       const r = isData(errors) ? render(errors.value, true, depth + 1, true) : { text: accessorText(errors), multi: false };
       multi = multi || r.multi;
       append(p.entries, '[errors]: ' + r.text);
     }
     multi = protoEntries(e, ctor, owner, depth, p.entries) || multi;
     if (p.entries.length === 0) return { text: stack, multi: StringPrototypeIncludes(stack, '\n') };
-    if (depth >= DEPTH) return brief();
     return { text: join(stack, '{', '}', p.entries, multi), multi };
   }
   // Node's improveStack: the first line of an error's stack that names a plain error class (Error, TypeError) while
@@ -1509,21 +1525,32 @@
     if (seen === undefined) seen = new MapCtor();
     else if (MapPrototypeHas(seen, v)) return '';
     const len = v.length;
-    // (a text that long is no number)
-    if (len > 65536 && !EXACT) return NOT_A_NUMBER;
+    // (a number specifier reads no further than the first comma: Number finds none in a text with one, and parseInt
+    // and parseFloat stop there, so an array longer than this is joined up to its first comma, and a sparse one
+    // 2 ** 32 - 1 long is not walked)
+    const last = len > 65536 && !EXACT ? 1 : len;
     MapPrototypeSet(seen, v, true);
     let s = '';
-    for (let i = 0; i < len; i++) {
+    for (let i = 0; i < last; i++) {
       if (i > 0) s += ',';
-      const e = ObjectPrototypeHasOwnProperty(v, i) ? v[i] : undefined;
+      const e = elementOf(v, i);
       if (e === undefined || e === null) continue;
-      const p = typeof e === 'object' || typeof e === 'function' ? primitiveOf(e, HINT_STRING, seen) : e;
+      const p = e === NO_PRIMITIVE ? e : typeof e === 'object' || typeof e === 'function' ? primitiveOf(e, HINT_STRING, seen) : e;
       const text = p === NO_PRIMITIVE ? p : primitiveText(p);
       if (text === NO_PRIMITIVE) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }
       s += text;
     }
     MapPrototypeDelete(seen, v);
-    return s;
+    return last < len ? s + ',' : s;
+  }
+  // element i of an array without accessors of its own, as join reads it: its own value or, at a hole, the data
+  // property its prototype chain holds at i (undefined for none); NO_PRIMITIVE where a getter or a proxy there would
+  // run
+  function elementOf(v, i) {
+    if (ObjectPrototypeHasOwnProperty(v, i)) return v[i];
+    const d = chainLookup(v, i);
+    if (d === undefined) return undefined;
+    return d === BLOCKED || !isData(d) ? NO_PRIMITIVE : d.value;
   }
   const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? StringCtor(args[0]) : 'default');
   const elapsed = (start) => {

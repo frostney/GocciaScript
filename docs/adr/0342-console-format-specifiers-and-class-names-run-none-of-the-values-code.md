@@ -39,7 +39,8 @@ value's code.
   found as a data property on the value's chain and answering from the value's internal slot: `Number.prototype`'s,
   `String.prototype`'s, `Boolean.prototype`'s, `BigInt.prototype`'s, `Symbol.prototype`'s and `Date.prototype`'s
   `valueOf` and `toString`, `Object.prototype.toString`, `Error.prototype.toString`, `Array.prototype.toString` with
-  the built-in `join` (an array's elements converted the same way, a typed array's joined), `Function.prototype.toString`,
+  the built-in `join` (an array's elements converted the same way, a hole read from a data property its prototype chain
+  holds there, a typed array's joined), `Function.prototype.toString`,
   and the `toString` of `URL` and `URLSearchParams`. A proxy converts as its target would through the built-ins that
   need no internal slot of the receiver. Wherever the conversion would call anything else, `%s` prints the object as
   the console prints it one level deep, and `%d`, `%i` and `%f` print `NaN`. Node's choice between `String` and
@@ -62,7 +63,9 @@ value's code.
   or Set iterator and an object of a host class have slots of their own, a promise is printed by its state and
   result, and an iterator by what is left in it, read without stepping it (`iteratorEntries`). A `URL`,
   `URLSearchParams` and `Headers` print as Node's own inspectors print them, from their internal state, through a
-  view their prelude registers with the console when it builds the class (`shared.consoleView`).
+  view their prelude registers with the console when it builds the class (`shared.consoleView`). A URL's view shows
+  the `searchParams` a script has already read, or else one parsed from its query, so printing a URL does not make
+  the one its getter keeps.
 - **`%j` is not supported** and prints as written: Node's `%j` is `JSON.stringify`, which calls `toJSON` and every
   getter.
 

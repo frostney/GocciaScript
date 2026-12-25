@@ -64,6 +64,19 @@ const namedValues = (ran) => {
   class OverProxy extends new Proxy(Plain, forwarding) {}
   const overProxy = new OverProxy();
   const branded = Object.defineProperty(new WeakMap(), "x", { ...getter("weak map accessor", 1), enumerable: true });
+  // proxies a script put further up a chain than the first prototype, where %o's prototype properties look for a
+  // constructor's name: as an upper prototype's constructor, revoked, as an upper prototype, and as a class's parent
+  class UnderProxy { constructor() { this.x = 1; } }
+  Object.setPrototypeOf(UnderProxy.prototype, { constructor: new Proxy(class Upper {}, traps("upper constructor proxy")) });
+  class UnderRevoked {}
+  const revocable = Proxy.revocable(class Gone {}, {});
+  revocable.revoke();
+  Object.setPrototypeOf(UnderRevoked.prototype, { constructor: revocable.proxy });
+  class UnderProxyPrototype {}
+  Object.setPrototypeOf(UnderProxyPrototype.prototype, Object.create(new Proxy({}, traps("upper prototype proxy"))));
+  class ProxyParent {}
+  Object.setPrototypeOf(ProxyParent, new Proxy(class Base {}, traps("parent class proxy")));
+  class SubOfProxyParent extends ProxyParent {}
 
   const promise = Object.defineProperty(Promise.resolve(1), "then", getter("promise.then", () => {}));
   const map = new Map([[1, 2]]);
@@ -87,6 +100,7 @@ const namedValues = (ran) => {
     Object.setPrototypeOf(new WeakRef({}), Object.create(null)),
     Object.setPrototypeOf(new FinalizationRegistry(() => {}), Object.create(null)),
     Object.setPrototypeOf(new Map([[1, 2]]).keys(), Object.create(null)), Object.setPrototypeOf(new Set([1]).values(), null),
+    new UnderProxy(), new UnderRevoked(), new UnderProxyPrototype(), ProxyParent, SubOfProxyParent, new SubOfProxyParent(),
   ];
   armed = true;
   return values;
@@ -109,6 +123,17 @@ test("a class whose chain leads back to itself through a proxy names its instanc
   let printed = 0;
   for (const print of Object.values(PRINTS)) {
     print(new Looped());
+    printed++;
+  }
+  expect(printed).toBe(Object.keys(PRINTS).length);
+});
+
+test("an error whose causes run far past the depth prints without walking them all", () => {
+  let error = new Error("leaf");
+  for (const i of Array(50000).keys()) error = new Error(`e${i}`, { cause: error });
+  let printed = 0;
+  for (const print of Object.values(PRINTS)) {
+    print(error);
     printed++;
   }
   expect(printed).toBe(Object.keys(PRINTS).length);
