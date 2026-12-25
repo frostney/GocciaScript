@@ -109,6 +109,8 @@
   // built-in kinds below is printed without trying each kind's brand
   const ownKeyKinds = n.ownKeyKinds, NAMED_KEYS = 1, SYMBOL_KEYS = 2, PROXY_KEYS = 4, ACCESSORS = 8, INDEX_KEYS = 16;
   const QUOTED_KEYS = 32, SLOT_SHIFT = 6;
+  // (ownKeyKinds(v, KIND_ONLY) leaves the key bits out, at a cost that does not grow with v's keys)
+  const KIND_ONLY = true;
   const SLOT_DATE = 1, SLOT_REGEXP = 2, SLOT_NUMBER = 3, SLOT_STRING = 4, SLOT_BOOLEAN = 5, SLOT_BIGINT = 6,
     SLOT_SYMBOL = 7, SLOT_MODULE_NAMESPACE = 8, SLOT_ARGUMENTS = 9, SLOT_MAP_OR_SET = 10, SLOT_BINARY = 11;
   const inspectTarget = n.inspectTarget, denseLength = n.denseLength, ReflectOwnKeys = Reflect.ownKeys;
@@ -189,7 +191,7 @@
   // chain has it, or when a proxy or a module namespace (whose bindings can throw) ends the walk
   function chainDescriptor(o, k) {
     while (o !== null) {
-      const kinds = ownKeyKinds(o);
+      const kinds = ownKeyKinds(o, KIND_ONLY);
       if ((kinds & PROXY_KEYS) !== 0 || (kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return undefined;
       const d = getOwnPropertyDescriptor(o, k);
       if (d !== undefined) return d;
@@ -285,7 +287,7 @@
       let name = ownName(f);
       if (name === '') name = '(anonymous)';
       let parent = getPrototypeOf(f);
-      if (parent !== null && (ownKeyKinds(parent) & PROXY_KEYS) !== 0) parent = inspectTarget(parent);
+      if (parent !== null && (ownKeyKinds(parent, KIND_ONLY) & PROXY_KEYS) !== 0) parent = inspectTarget(parent);
       const superName = parent !== null && typeof parent === 'function' ? ownName(parent) : '';
       return '[class ' + name + (superName !== '' ? ' extends ' + superName : '') + ']';
     }
@@ -299,7 +301,7 @@
   // on its prototype chain; neither getter is called. A proxied function prints as its target, and a revoked one as
   // [Function] (render)
   function displayFunction(f) {
-    if ((ownKeyKinds(f) & PROXY_KEYS) !== 0) {
+    if ((ownKeyKinds(f, KIND_ONLY) & PROXY_KEYS) !== 0) {
       f = inspectTarget(f);
       if (f === null) return '[Function]';
     }

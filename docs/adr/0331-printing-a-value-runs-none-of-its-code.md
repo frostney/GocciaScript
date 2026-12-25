@@ -1,4 +1,4 @@
-# Printing a value runs none of its code, and console.log prints it as Node 24 does
+# Printing a value calls none of its getters or traps, and console.log prints it as Node 24 does
 
 **Date:** 2026-12-24
 **Area:** `console`, `testing`
@@ -29,13 +29,16 @@ ISO text, a boxed primitive as its value, a hole as `undefined` and a cycle as `
 
 ## Decision
 
-- **Printing runs no script code, in either form.** An own accessor prints as Node prints it, a proxy as its
-  innermost target and a revoked one as `<Revoked Proxy>`. What `console.js` needs to know of an object it learns
-  from the host without running code: whether it is a proxy and its target, whether it may have an accessor (only
-  then is each property read from its descriptor), which internal slot it has, and how many of an array's first
+- **Printing calls no getter, setter or Proxy trap, in either form.** An own accessor prints as Node prints it, a
+  proxy as its innermost target and a revoked one as `<Revoked Proxy>`. What `console.js` needs to know of an object
+  it learns from the host without running code: whether it is a proxy and its target, whether it may have an accessor
+  (only then is each property read from its descriptor), which internal slot it has, and how many of an array's first
   elements are held densely. An error's `name`, `message`, `stack`, `cause` and `errors`, a function's `name` and its
   `Symbol.toStringTag`, and the tag Object.prototype.toString gives, are read as data properties along the prototype
-  chain; an accessor there counts as none, and a proxy or a module namespace ends the walk.
+  chain; an accessor there counts as none, and a proxy or a module namespace ends the walk. A `DOMException`'s `name`
+  and `message`, which are getters on its prototype, are read from the exception's internal slots instead, without
+  calling them. Two reads the test library makes outside the printer still call code: the `Name: message` it reads
+  from a thrown object that is not an error, and a matcher's sample, which it reads to name the matcher.
 - **The console form prints what Node 24 prints** for a `Date`, a `RegExp` and a boxed primitive (by its internal
   slot, not its prototype, then its own enumerable properties in braces), for holes (`<1 empty item>`, runs counted),
   for a key that is not an identifier of ASCII letters, digits and underscores (in quotes, `['__proto__']` for an own
@@ -44,8 +47,8 @@ ISO text, a boxed primitive as its value, a hole as `undefined` and a cycle as `
   in Node; an object met twice but not inside itself prints twice. The depth and width printing stops at stay as
   they were.
 - **The display form keeps its other forms.** A failure message prints a date, a regular expression and a boxed
-  primitive as an object, a hole as `undefined`, a key without quotes, and a cycle until the depth limit, as before;
-  the issues that asked for Node's forms left the message out of scope.
+  primitive as an object, a hole as `undefined`, a key without quotes, a nested string quoted but not escaped, and a
+  cycle until the depth limit, as before; the issues that asked for Node's forms left the message out of scope.
 
 Not chosen:
 
@@ -63,6 +66,10 @@ Not chosen:
 
 - A getter's value no longer shows in a printed value or a failure message: `{ x: [Getter] }` where `{ x: 1 }` was
   printed, and `expect(o).toEqual(p)` for two objects that differ in a getter's value prints alike.
+- A `test.each` title that prints a row holding an accessor changes with it (`title { x: [Getter] }`), and so does
+  the key of an external snapshot stored under that title; the snapshot's own text does not change.
+- `console.table`, which prints its argument as `console.log` does, no longer reads a getter either, where Node's
+  table reads each cell.
 - A proxied array prints its named and symbol keys after its elements, and a proxied function its kind
   (`[AsyncFunction af]`) and name, read from the target.
 - A nested string with a line break prints on one line (`'a\nb'`), so `console.log` of a container breaks lines only

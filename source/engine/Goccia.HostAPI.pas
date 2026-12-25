@@ -3677,7 +3677,8 @@ const
   with OWN_SYMBOL_KEYS, since only its traps know its keys. Its bits from SLOT_SHIFT up name the internal slot the
   object has, which a script cannot add or fake (its prototype does not count): 0 for none of those named above.
   console.js asks it first, so printing an object or a list without such keys allocates nothing for them, and an
-  object without an accessor is read without a descriptor for each property }
+  object without an accessor is read without a descriptor for each property. With a second argument true it stops
+  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only }
 function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64;
 
@@ -3724,6 +3725,12 @@ begin
       Kinds := Kinds or OWN_QUOTED_KEYS;
     S := O^.Shape;
     if S^.HasAccessors and (O^.OKind <> okProxy) then Kinds := Kinds or OWN_ACCESSORS;
+    { ownKeyKinds(obj, true): what the object is, without its keys, at a cost that does not grow with them }
+    if (Argc >= 2) and (Args[2] = VTrue) then
+    begin
+      Res := MkNumber(Kinds);
+      Exit;
+    end;
     for I := 0 to S^.Count - 1 do
     begin
       if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
@@ -4004,7 +4011,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
   DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
-  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 1);
+  DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 2);
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);

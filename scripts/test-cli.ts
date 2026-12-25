@@ -6371,7 +6371,9 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // proxy as its target, without calling a getter or a trap (#2834). The
     // expected lines are Node's util.inspect output for the same script,
     // without the class name Node puts in front of Object.create(Date.prototype)
-    // (Date {}) and on one line where Node breaks the last one over several.
+    // (Date {}) and of a DOMException (DOMException [AbortError]), and each on
+    // one line where Node breaks a long one over several. The default depth
+    // here, 5, prints what Node prints at its depth 4.
     const forms = join(tmp, "node-forms.js");
     writeFileSync(
       forms,
@@ -6396,6 +6398,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "const { proxy, revoke } = Proxy.revocable({}, {}); revoke(); console.log(proxy, { p: proxy });",
         // a cycle is found before the depth stops printing, as in Node
         "const deep = { a: { b: { c: { d: {} } } } }; deep.a.b.c.d.back = deep; console.log(deep);",
+        // a DOMException by its own name and message, which are getters on its prototype (none is called)
+        'const dx = new DOMException("m", "AbortError"); dx.stack = "AbortError: m"; const dy = new DOMException("n", "NotFoundError"); delete dy.stack; console.log(dx, { dx }, dy);',
         "",
       ].join("\n"),
     );
@@ -6420,13 +6424,15 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ a: 1 }",
       "<Revoked Proxy> { p: <Revoked Proxy> }",
       "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
+      "[AbortError: m] { dx: [AbortError: m] } [NotFoundError: n]",
       "",
     ].join("\n");
     const formsRun = await $`${RUNNER} ${forms}`.nothrow().quiet();
     const formsOut = scriptStdout(formsRun.stdout.toString());
     if (formsRun.exitCode !== 0 || formsOut !== expectedForms)
       throw new Error(`Node's printed forms should be:\n${expectedForms}\ngot (exit ${formsRun.exitCode}):\n${formsOut}${formsRun.stderr.toString()}`);
-    // past the depth, a Date or a boxed primitive with own keys prints as [Date] or [Number], a RegExp as its pattern
+    // past the depth, a Date or a boxed primitive with own keys prints as [Date] or [Number], a RegExp as its pattern,
+    // as Node prints them at its depth 1 (one less than --inspect-depth)
     const slotDepth = join(tmp, "slot-depth.js");
     writeFileSync(
       slotDepth,

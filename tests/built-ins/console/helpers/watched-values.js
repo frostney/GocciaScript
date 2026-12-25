@@ -87,10 +87,30 @@ export const watchedValues = () => {
   const Derived = class extends Base {};
   Object.setPrototypeOf(Derived, new Proxy(Base, traps("class parent proxy")));
 
+  // a getter at an index: an array's, dense and after a hole, an object's and a String object's past its characters
+  const indexed = Object.defineProperty([1, 2, 3], 1, getter("array[1]", 2));
+  const sparse = Object.defineProperty([1, , 3], 3, getter("sparse array[3]", 4));
+  const indexKey = Object.defineProperty({ a: 1 }, 0, getter("object[0]", 1));
+  const stringObject = Object.defineProperty(Object("ab"), 5, getter("String object[5]", 1));
+  // objects whose layout changed after a getter was added: a property deleted, the object frozen, hundreds of keys
+  const deleted = Object.defineProperty({ a: 1, b: 2 }, "g", getter("deleted.g", 1));
+  delete deleted.a;
+  const frozen = Object.freeze(Object.defineProperty({ a: 1 }, "g", getter("frozen.g", 1)));
+  const wide = {};
+  for (const i of Array.from({ length: 300 }, (_, k) => k)) wide["k" + i] = i;
+  Object.defineProperty(wide, "g", getter("wide.g", 1));
+  // a class instance, an object without a prototype, an ArrayBuffer, a DataView and a Promise with a getter each
+  class Instance { constructor() { Object.defineProperty(this, "g", getter("instance.g", 1)); } }
+  const nullProto = Object.create(null, { g: getter("null prototype.g", 1) });
+  const buffer = Object.defineProperty(new ArrayBuffer(2), "g", getter("ArrayBuffer.g", 1));
+  const view = Object.defineProperty(new DataView(new ArrayBuffer(2)), "g", getter("DataView.g", 1));
+  const promise = Object.defineProperty(Promise.resolve(1), "g", getter("Promise.g", 1));
+
   const values = [
     accessors, proxy, proxyOfProxy, proxiedArray, proxiedFunction, revocable.proxy, overProxy, tagged, errorParts,
     inherited, aggregate, proxyCause, date, regexp, boxed, lyingLength, arrayLike, new LyingSet([accessors]),
-    new LyingMap([[proxy, accessors]]), typed, fn, kinded, Derived,
+    new LyingMap([[proxy, accessors]]), typed, fn, kinded, Derived, indexed, sparse, indexKey, stringObject, deleted,
+    frozen, wide, new Instance(), nullProto, buffer, view, promise,
   ];
   // each again inside an object, an array, a Map and a Set, and as a cause
   const nested = [{ values }, [values], new Map([[values, values]]), new Set([values]), new Error("n", { cause: values })];
