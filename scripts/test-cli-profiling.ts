@@ -331,10 +331,10 @@ function compileCounters(tmp: string, base: string, extension: string, text: str
 
 /** A chain of `<` that opens no type argument list costs probe tokens in
  * proportion to its length, whatever ends it (#2673). Every `<` in the chain
- * is probed. A probe that fails records where it failed, so the probes from
- * the later `<` stop at the next of them instead of scanning to the end
- * again. Each chain is compiled at two lengths, the second twice the first:
- * linear work doubles the count and quadratic work quadruples it.
+ * is probed. A probe remembers what each `<` it passes opens, so a later
+ * probe from one of them that opens no list reads nothing again. Each chain
+ * is compiled at two lengths, the second twice the first: linear work doubles
+ * the count and quadratic work quadruples it.
  *
  * A chain with a closing part nests: every `<` has a `>` and an argument
  * list, and only the innermost is a type argument list. What turns each

@@ -266,8 +266,7 @@ describe("type arguments read as type syntax whole", () => {
 });
 
 // A comparison chain that is no type argument list decides the lists inside it
-// that would fail as well. A negative number is one the token scan turns away
-// and the type reader takes, so such a list is left to its own reading.
+// that would fail as well, and leaves each other list to its own reading.
 describe("a negative number in a conditional type after a comparison chain", () => {
   const id = (value) => value;
   const a = 1;
@@ -308,9 +307,9 @@ describe("a type predicate after a comparison chain", () => {
   });
 });
 
-// An index signature keeps a list from being read as type syntax whole, so the
-// token scan decides each of these.
-describe("type arguments the token scan decides", () => {
+// Words that join or start an expression elsewhere, each beside an index
+// signature.
+describe("type arguments with as, satisfies, void and in", () => {
   const id = (value) => value;
 
   test("a type predicate whose type is in parentheses", () => {
@@ -407,4 +406,81 @@ describe("type arguments the token scan decides", () => {
   });
 });
 
+});
+
+describe("type arguments of each type form", () => {
+  const id = (value) => value;
+
+  test("a negative number", () => {
+    expect(id<-1>(1)).toBe(1);
+    expect(id<string, -1 | -2n>(2)).toBe(2);
+  });
+
+  test("lists of types in brackets", () => {
+    const v = 3;
+
+    expect(id<(a: number) => void>(1)).toBe(1);
+    expect(id<[first: string, second?: number]>(2)).toBe(2);
+    expect(id<{ x: number }>(3)).toBe(3);
+    expect(id<(typeof v)[]>(4)).toBe(4);
+    expect(id<new () => object>(5)).toBe(5);
+  });
+
+  test("an object type with methods and accessors", () => {
+    expect(id<{ read(key: string): number; reset?(): void; map<T>(x: T): T }>(1)).toBe(1);
+    expect(id<{ get size(): number; set size(v: number) }>(2)).toBe(2);
+    expect(id<{ get(): number; set?: string; readonly: true }>(3)).toBe(3);
+  });
+
+  test("an object type with call, construct and index signatures", () => {
+    expect(id<{ (x: number): string; <T>(x: T): T }>(1)).toBe(1);
+    expect(id<{ new (x: number): object; new <T>(x: T): T }>(2)).toBe(2);
+    expect(id<{ readonly [key: string]: number }>(3)).toBe(3);
+  });
+
+  test("an object type with a computed name", () => {
+    expect(id<{ [Symbol.iterator](): Iterator<string>; ["key"]: 1 }>(1)).toBe(1);
+  });
+
+  test("an object type whose next member is named is", () => {
+    // prettier-ignore
+    expect(id<{ read(): string
+      is: boolean }>(1)).toBe(1);
+    // prettier-ignore
+    expect(id<{ check(): asserts
+      key: boolean }>(2)).toBe(2);
+  });
+
+  test("a function type with destructured, this and rest parameters", () => {
+    expect(id<({ a, b: [c] }: Pair, [d, , ...e]: number[]) => void>(1)).toBe(1);
+    expect(id<(this: Date, ...rest: string[]) => asserts this is Date>(2)).toBe(2);
+  });
+
+  test("a constrained infer", () => {
+    expect(id<string[] extends (infer U extends string)[] ? U : never>(1)).toBe(1);
+    expect(id<string extends infer U extends string ? U : never>(2)).toBe(2);
+  });
+
+  test("a conditional type as the return type of a function type after extends", () => {
+    // prettier-ignore
+    expect(id<A extends () => B extends C ? 1 : 2 ? 3 : 4>(1)).toBe(1);
+    // prettier-ignore
+    expect(id<A extends infer U extends () => B extends C ? 1 : 2 ? U : 4>(2)).toBe(2);
+  });
+
+  test("an import type with attributes", () => {
+    expect(id<import("./types", { with: { "resolution-mode": "import" } }).Key<string>>(1)).toBe(1);
+  });
+
+  test("beside a template literal type with a substitution", () => {
+    expect(id<`k-${string}`, -1>(1)).toBe(1);
+    expect(id<`k-${string}`, { read(key: string): number; [key: string]: unknown }>(2)).toBe(2);
+    expect(id<`k-${string}`, ({ a }: Pair) => void>(3)).toBe(3);
+    expect(id<`k-${string}` extends `k-${infer U extends number}` ? U : never>(4)).toBe(4);
+  });
+
+  test("types nested more than 32 deep", () => {
+    // prettier-ignore
+    expect(id<[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[string]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]>(1)).toBe(1);
+  });
 });
