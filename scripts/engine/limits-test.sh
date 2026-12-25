@@ -302,42 +302,61 @@ check mem-own-entries --max-memory=32MiB 'RangeError' \
   'try { Object.entries("x".repeat(2000000)); console.log("returned"); } catch (e) { console.log(e.name); }'
 # a limit below what the engine's own set-up needs ends before the script as a spent limit does: the fatal line and
 # exit 1, in script mode and with --test (the set-up a test file adds runs under the limit too)
+setup_fatal() { printf "Fatal error: The engine's set-up does not fit under the memory limit of %s bytes" "$1"; }
 for lim in 1 1000 100000 400000; do
-  check "mem-setup-$lim" "--max-memory=$lim" "Fatal error: The engine's set-up does not fit under the memory limit of $lim bytes" \
-    'console.log("ran");'
-  check "mem-setup-test-$lim" "--max-memory=$lim --test" \
-    "Fatal error: The engine's set-up does not fit under the memory limit of $lim bytes" \
-    'test("t", () => { expect(1).toBe(1); });'
+  check "mem-setup-$lim" "--max-memory=$lim" "$(setup_fatal $lim)" 'console.log("ran");'
+  check "mem-setup-test-$lim" "--max-memory=$lim --test" "$(setup_fatal $lim)" 'test("t", () => { expect(1).toBe(1); });'
 done
 # a test file's goccia.json sets the limit the same way
 mkdir -p "$D/setup-config"
 echo '{ "max-memory": 1000 }' > "$D/setup-config/goccia.json"
 echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-config/t.test.js"
 got=$(timeout 20 "$ENGINE" --test "$D/setup-config/t.test.js" 2>&1); rc=$?
-if [ "$got" != "Fatal error: The engine's set-up does not fit under the memory limit of 1000 bytes" ] || [ $rc -ne 1 ]; then
+if [ "$got" != "$(setup_fatal 1000)" ] || [ $rc -ne 1 ]; then
   echo "FAIL mem-setup-config (goccia.json max-memory 1000, --test): exit $rc, output: $got"
   fails=$((fails + 1))
 fi
-# from just below the set-up's need to well above it: each limit ends with the set-up's fatal line, or the set-up fits
-# and the file runs; a script whose own compile passes the limit is refused at its first line, as any limit the script
-# reaches is. Never an unhandled exception (exit 217) or --test's setup error (exit 4)
+# from below the set-up's need to above it (about 0.62 MB for a script, 1.33 MB with --test): each limit ends with the
+# set-up's fatal line, or the set-up fits and the file runs; a script whose own compile passes the limit is refused at
+# its first line, as any limit the script reaches is. Never an unhandled exception (exit 217) or --test's setup error
+# (exit 4), which main gave across these ranges
 echo 'console.log("ran");' > "$D/setup-sweep.js"
 echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-sweep.test.js"
-for ((lim = 400000; lim <= 1300000; lim += 2000)); do
-  setup_fatal="Fatal error: The engine's set-up does not fit under the memory limit of $lim bytes"
-  if ((lim % 10000 == 0)); then
-    got=$(timeout 20 "$ENGINE" --max-memory=$lim "$D/setup-sweep.js" 2>&1); rc=$?
-    case "$rc $got" in
-      "0 ran" | "1 $setup_fatal" | "1 Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit") ;;
-      *) echo "FAIL mem-setup-sweep (--max-memory=$lim): exit $rc, output: $got"; fails=$((fails + 1)) ;;
-    esac
-  fi
+for ((lim = 400000; lim <= 1300000; lim += 10000)); do
+  got=$(timeout 20 "$ENGINE" --max-memory=$lim "$D/setup-sweep.js" 2>&1); rc=$?
+  case "$rc $got" in
+    "0 ran" | "1 $(setup_fatal $lim)" | "1 Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit") ;;
+    *) echo "FAIL mem-setup-sweep (--max-memory=$lim): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+  esac
+done
+for ((lim = 600000; lim <= 1600000; lim += 5000)); do
   got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/setup-sweep.test.js" 2>&1); rc=$?
   case "$rc $got" in
-    '0 __GOCCIATEST__ {"'* | "1 $setup_fatal") ;;
+    '0 __GOCCIATEST__ {"'* | "1 $(setup_fatal $lim)") ;;
     *) echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
   esac
 done
+# well above the set-up's need, both run
+check mem-setup-fits --max-memory=2000000 'ran' 'console.log("ran");'
+got=$(timeout 20 "$ENGINE" --max-memory=2000000 --test "$D/setup-sweep.test.js" 2>&1); rc=$?
+case "$rc $got" in
+  '0 __GOCCIATEST__ {"totalTests":1,"passed":1,"failed":0,'*) ;;
+  *) echo "FAIL mem-setup-fits-test (--max-memory=2000000 --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+esac
+# a realm whose set-up the limit refuses throws the limit's RangeError (it was the stack overflow's); once the script
+# lets go of what it kept, a realm is made again
+check mem-realm-setup --max-memory=16MiB \
+  "$(printf 'realm RangeError Allocation failed: GC heap size exceeds the configured memory limit\n2')" \
+  'const kept = []; let at = "none", msg = "none";
+try {
+  for (const i of Array.from({ length: 100000 }, (_, k) => k)) {
+    at = "array"; kept.push(new Array(1000).fill(i));
+    if (i % 20 === 0) { at = "realm"; new ShadowRealm(); }
+  }
+} catch (e) { msg = at + " " + e.name + " " + e.message; }
+kept.length = 0;
+console.log(msg);
+console.log(new ShadowRealm().evaluate("1 + 1"));'
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 

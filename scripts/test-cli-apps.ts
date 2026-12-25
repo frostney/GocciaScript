@@ -13771,8 +13771,9 @@ await section("Runner: under --max-memory a large array joins old space only wit
       throw new Error(`${expression} 40 times: peakLiveBytes ${gc.peakLiveBytes} should be within limitBytes ${gc.limitBytes}`);
   }
   // 50,000 small arrays stay in the nursery; each kept 150,000-element rest
-  // array is allocated in old space. The run is refused before the heap
-  // passes the limit, as the script sees it and as the peak counts it.
+  // array is allocated in old space. A guard: main refuses this run within
+  // the limit too, and the counted nursery must not move the refusal past it,
+  // as the script sees the heap or as the peak counts it.
   const kept = [
     "const small = [];",
     "for (const i of Array.from({ length: 50000 }, (_, k) => k)) small.push([i, i, i, i, i, i, i, i]);",

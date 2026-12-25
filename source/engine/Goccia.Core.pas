@@ -419,7 +419,8 @@ threadvar
     left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
   ReserveRefusedBytes, ReserveRefusedOld: Int64;
   { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
-    adds them: a refused charge's native raises its own exception, as a regular expression's compile does) }
+    adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
+    the native recovers from, retrying smaller, still counts }
   HeapRefusals: Int64;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
@@ -1434,6 +1435,14 @@ begin
   if Result then GCStress := False;
 end;
 
+{ a cell of OldSize bytes born old would pass the major trigger, or take old space, the nursery's used part (the cell
+  joins old space while those bytes are still held) and the charged bytes past the limit }
+function OldCellCollects(OldSize: SizeInt): Boolean; inline;
+begin
+  Result := (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100))
+    or OverCeiling(OldSize + (NurseryTop - NurseryStart));
+end;
+
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
 var OldSize: SizeInt;
 begin
@@ -1455,14 +1464,14 @@ begin
     { direct old-space allocation still counts toward the major trigger, with the bytes AllocOld charges for it: a
       small cell's size class (2,064 bytes take 4,096), so that a cell the test let through does not find the heap
       over the limit once it is made, and refuse with no collection before it. The limit's test counts the nursery's
-      used part as well: the cell joins old space while those bytes are still held }
+      used part as well (OldCellCollects). When the nursery's garbage alone took the heap past the limit, the minor
+      collection is enough; the major one, which tests the limit, runs when the test still holds after it }
     OldSize := Size;
     if OldSize <= LARGE_LIMIT then OldSize := ClassSizes[ClassOf[OldSize shr 3]];
-    if (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
-       OverCeiling(OldSize + (NurseryTop - NurseryStart)) then
+    if OldCellCollects(OldSize) then
     begin
       CollectMinor;
-      CollectMajor;
+      if OldCellCollects(OldSize) then CollectMajor;
     end;
     Result := AllocOld(Size, Kind);
     { the room the nursery's bound was fitted to is smaller by the cell }
