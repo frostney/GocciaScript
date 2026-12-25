@@ -1113,6 +1113,7 @@ const
   LATIN1_OF_E_ACUTE: array[0..0] of Byte = ($E9);
 var
   HostPath: TStringOption;
+  Help: TFlagOption;
   Options: TOptionArray;
   Decoded, Message: string;
   IsUsageError: Boolean;
@@ -1120,10 +1121,12 @@ var
 begin
   Decoded := 'd' + Char($00E9);
   HostPath := TStringOption.Create('host-path', 'A host path');
+  Help := TFlagOption.Create('help', 'Show this help message');
   try
     HostPath.NamesHostPath := True;
-    SetLength(Options, 1);
+    SetLength(Options, 2);
     Options[0] := HostPath;
+    Options[1] := Help;
     Message := '';
     IsUsageError := False;
     try
@@ -1138,7 +1141,7 @@ begin
       end;
     end;
     Expect<Boolean>(IsUsageError).ToBe(True);
-    Expect<string>(Message).ToBe('--host-path ' + Decoded + ': the path''s ' +
+    Expect<string>(Message).ToBe('--host-path d\xE9: the path''s ' +
       'bytes are not UTF-8, and a file name is UTF-8 in every locale');
 
     Message := '';
@@ -1150,9 +1153,29 @@ begin
       on E: TCLIUsageError do
         Message := E.Message;
     end;
-    Expect<string>(Message).ToBe(Decoded + ': the path''s bytes are not ' +
+    Expect<string>(Message).ToBe('d\xE9: the path''s bytes are not ' +
       'UTF-8, and a file name is UTF-8 in every locale');
+
+    { --help answers, wherever it stands: the refusal waits for the whole
+      command line }
+    Message := '';
+    try
+      Positionals := ParseArguments([Decoded, '--help'],
+        [ArgumentBytes('d', LATIN1_OF_E_ACUTE), ArgumentBytes('--help', [])],
+        Options, True);
+      try
+        Expect<Integer>(Positionals.Count).ToBe(0);
+      finally
+        Positionals.Free;
+      end;
+    except
+      on E: TCLIUsageError do
+        Message := E.Message;
+    end;
+    Expect<string>(Message).ToBe('');
+    Expect<Boolean>(Help.Present).ToBe(True);
   finally
+    Help.Free;
     HostPath.Free;
   end;
 end;

@@ -17061,29 +17061,43 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         const args = join(work, "args");
         mkdirSync(join(args, "src"), { recursive: true });
         writeFileSync(join(args, "src", "e.js"), "1;\n");
+        // the message shows the option, then the value with each byte outside UTF-8 as \xHH, in every locale
         for (const [what, command] of [
           ["--copy-rw d\\xE9", `exec "$1" src/e.js --copy-rw "$(printf 'd\\351')"`],
           ["--copy src=/x\\xE9", `exec "$1" --copy "src=$(printf '/x\\351')" --entry /x/e.js`],
           ["--entry /src/\\xE9.js", `exec "$1" --copy src --entry "$(printf '/src/\\351.js')"`],
           ["--alias x=/src/\\xE9.js", `exec "$1" src/e.js --copy src --alias "x=$(printf '/src/\\351.js')"`],
-          ["the entry \\xE9.js", `exec "$1" "$(printf '\\351.js')" --sandbox`],
+          ["\\xE9.js", `exec "$1" "$(printf '\\351.js')" --sandbox`],
         ] as const) {
           const proc = runShell(row, args, command);
-          check(`${what} with ${row.label}`, proc.exitCode === 2 && proc.stderr.includes(notUTF8Argument),
-            `expected the argument refused with the reason and exit 2, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+          check(`${what} with ${row.label}`, proc.exitCode === 2 && proc.stderr.includes(`${what}: ${notUTF8Argument}`),
+            `expected "${what}: ${notUTF8Argument}" and exit 2, got exit=${proc.exitCode} stderr=${proc.stderr}`);
         }
         // every program reads its positional paths and path options the same way
-        for (const [what, program, command] of [
-          ["GocciaTestRunner \\xE9.js", TESTRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
-          ["GocciaBundler \\xE9.js", BUNDLER, `exec "$1" "$(printf '\\351.js')"`],
-          ["GocciaBundler src/e.js --output=\\xE9.gbc", BUNDLER, `exec "$1" src/e.js "--output=$(printf '\\351.gbc')"`],
-          ["GocciaBenchmarkRunner \\xE9.js", BENCHRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
-          ["GocciaScriptLoaderBare \\xE9.js", BARE, `exec "$1" "$(printf '\\351.js')"`],
-          ["GocciaRunner --allow-import=node_modules=/\\xE9", RUNNER, `exec "$1" src/e.js "--allow-import=node_modules=$(printf '/\\351')"`],
+        for (const [name, shown, program, command] of [
+          ["GocciaTestRunner", "\\xE9.js", TESTRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
+          ["GocciaBundler", "\\xE9.js", BUNDLER, `exec "$1" "$(printf '\\351.js')"`],
+          ["GocciaBundler src/e.js", "--output \\xE9.gbc", BUNDLER, `exec "$1" src/e.js "--output=$(printf '\\351.gbc')"`],
+          ["GocciaBenchmarkRunner", "\\xE9.js", BENCHRUNNER, `exec "$1" "$(printf '\\351.js')" --no-progress`],
+          ["GocciaScriptLoaderBare", "\\xE9.js", BARE, `exec "$1" "$(printf '\\351.js')"`],
+          ["GocciaRunner src/e.js", "--allow-import node_modules=/\\xE9", RUNNER,
+            `exec "$1" src/e.js "--allow-import=node_modules=$(printf '/\\351')"`],
         ] as const) {
           const proc = runShell(row, args, command, program);
-          check(`${what} with ${row.label}`, proc.exitCode === 2 && proc.stderr.includes(notUTF8Argument),
-            `expected the argument refused with the reason and exit 2, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+          check(`${name} ${shown} with ${row.label}`, proc.exitCode === 2 && proc.stderr.includes(`${shown}: ${notUTF8Argument}`),
+            `expected "${shown}: ${notUTF8Argument}" and exit 2, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+        }
+        // --help answers whatever else the command line holds, before or after it (CLI conventions: help exits 0)
+        for (const [name, program] of [
+          ["GocciaRunner", RUNNER], ["GocciaTestRunner", TESTRUNNER], ["GocciaBundler", BUNDLER],
+          ["GocciaBenchmarkRunner", BENCHRUNNER], ["GocciaREPL", REPL], ["GocciaScriptLoaderBare", BARE],
+        ] as const) {
+          for (const command of [`exec "$1" "$(printf '\\351.js')" --help`, `exec "$1" --help "$(printf '\\351.js')"`]) {
+            const help = runShell(row, args, command, program);
+            check(`${name} ${command.slice(8)} with ${row.label}`,
+              help.exitCode === 0 && help.stdout.length > 0 && !help.stderr.includes(notUTF8Argument),
+              `expected help and exit 0, got exit=${help.exitCode} stderr=${help.stderr}`);
+          }
         }
       }
     });
@@ -17189,6 +17203,14 @@ await section("A path names the same file in every locale: imports, config outpu
     writeFileSync(join(mods, "deny.js"), 'import { v } from "./deny/é.js";\nconsole.log(v);\n');
     writeFileSync(join(mods, "main.js"), 'import { v } from "x";\nconsole.log(v);\n');
     writeFileSync(join(mods, "é.js"), 'console.log("found");\n');
+    // the ?-named file a locale's '?' would have opened in é.js's place, which the deny below names (Windows has no
+    // such name)
+    if (process.platform !== "win32") writeFileSync(join(mods, "deny", "?.js"), 'export const v = "read the ?-named file";\n');
+    // the other programs' entries, which import the same module
+    writeFileSync(join(mods, "é.test.js"), 'import { v } from "./lib/é.js";\ntest("v", () => { expect(v).toBe("found"); });\n');
+    writeFileSync(join(mods, "é.bench.js"),
+      'import { bench } from "goccia:microbench";\nimport { v } from "./lib/é.js";\nconsole.log(v);\nbench(v, () => v);\n');
+    writeFileSync(join(mods, "é-lib.js"), 'export { v } from "./lib/é.js";\n');
     writeFileSync(join(mods, "map.json"), JSON.stringify({ imports: { x: "./lib/é.js" } }));
     // é as ISO-8859-1 would have sent it, read as UTF-8: another name, which must not reach the denied directory
     writeFileSync(join(mods, "latin.js"), 'import { v } from "./denied-Ã©/x.js";\nconsole.log(v);\n');
@@ -17223,13 +17245,31 @@ await section("A path names the same file in every locale: imports, config outpu
         check(`${what} with ${label}`, proc.exitCode === 0 && proc.stdout.split("\n")[0] === "found",
           `expected found and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
       }
+      // each program reads its entry, and the REPL its import map, by the UTF-8 of its name
+      const tested = run(TESTRUNNER, mods, ["é.test.js", "--allow-read=.", "--no-progress"], env);
+      check(`GocciaTestRunner é.test.js with ${label}`, tested.exitCode === 0 && tested.stdout.includes("Passed: 1"),
+        `expected the test passed and exit 0, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
+      const benched = run(BENCHRUNNER, mods, ["é.bench.js", "--allow-read=.", "--no-progress"],
+        { ...env, GOCCIA_BENCH_CALIBRATION_MS: "50", GOCCIA_BENCH_ROUNDS: "3" });
+      check(`GocciaBenchmarkRunner é.bench.js with ${label}`, benched.exitCode === 0 && benched.stdout.includes("found"),
+        `expected found and exit 0, got exit=${benched.exitCode} stdout=${benched.stdout} stderr=${benched.stderr}`);
+      const compiled = run(BUNDLER, mods, ["é-lib.js", "--output=é-lib.gbc"], env);
+      check(`GocciaBundler é-lib.js with ${label}`,
+        compiled.exitCode === 0 && hexNames(mods, (name) => name.endsWith(".gbc")).includes(hex("é-lib.gbc")),
+        `expected é-lib.gbc and exit 0, got exit=${compiled.exitCode} stderr=${compiled.stderr}`);
+      rmSync(join(mods, "é-lib.gbc"), { force: true });
+      const mapped = run(REPL, mods, ["--import-map=map.json", "--allow-read=."], env,
+        'import("x").then((m) => console.log(m.v));\n');
+      check(`GocciaREPL --import-map=map.json with ${label}`, mapped.stdout.includes("found"),
+        `expected found, got exit=${mapped.exitCode} stdout=${mapped.stdout} stderr=${mapped.stderr}`);
       const denied = run(RUNNER, mods, ["deny.js", "--allow-read=.", "--deny-read=./deny/é.js"], env);
       check(`--deny-read=./deny/é.js with ${label}`, denied.exitCode === 1 && denied.stdout.includes("PermissionDenied"),
         `expected the import denied and exit 1, got exit=${denied.exitCode} stdout=${denied.stdout} stderr=${denied.stderr}`);
       const ceilingDenied = run(RUNNER, packages,
         ["bare.mjs", "--allow-import=node_modules", `--deny-import=node_modules=${packages}`], env);
       check(`--deny-import=node_modules=<pé> with ${label}`,
-        ceilingDenied.exitCode === 1 && !ceilingDenied.stdout.includes("found"),
+        ceilingDenied.exitCode === 1 && ceilingDenied.stdout.includes("PermissionDenied") &&
+          !ceilingDenied.stdout.includes("found"),
         `expected the import denied and exit 1, got exit=${ceilingDenied.exitCode} stdout=${ceilingDenied.stdout} stderr=${ceilingDenied.stderr}`);
       const latin = run(RUNNER, mods, ["latin.js", "--allow-read=.", "--deny-read=./denied-é"], env);
       check(`./denied-Ã©/x.js under a deny of ./denied-é with ${label}`,

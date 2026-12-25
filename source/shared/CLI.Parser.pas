@@ -155,15 +155,31 @@ begin
   Result := Copy(Body, Separator + 1, MaxInt);
 end;
 
-{ AText, or, when ABytes are the argument's bytes for a host path, the text
-  of those bytes as UTF-8; AShown names the argument in the error }
-function ArgumentValue(const AText: string; const ABytes: RawByteString;
-  const AIsHostPath: Boolean; const AShown: string): string;
+{ AText in AValue, or, when ABytes are the argument's bytes for a host path,
+  the text of those bytes as UTF-8. False when those bytes are not UTF-8: the
+  first such argument's refusal, AOption naming its option (empty for a
+  positional), is kept in ARefusal and raised once the whole command line is
+  read, so --help still answers. }
+function TryArgumentValue(const AText: string; const ABytes: RawByteString;
+  const AIsHostPath: Boolean; const AOption: string; out AValue: string;
+  var ARefusal: string): Boolean;
 begin
+  AValue := AText;
   if not AIsHostPath then
-    Exit(AText);
-  if not HostPathFromBytes(ABytes, Result) then
-    raise TCLIUsageError.Create(HostPathNotUTF8Message(AShown));
+    Exit(True);
+  Result := HostPathFromBytes(ABytes, AValue);
+  if (not Result) and (ARefusal = '') then
+    ARefusal := HostPathNotUTF8Message(AOption, ABytes);
+end;
+
+{ Whether the command line asked for help (an option named `help` is
+  present), which answers before a refused path argument }
+function HelpRequested(const AOptions: TOptionArray): Boolean;
+var
+  Option: TOptionBase;
+begin
+  Option := FindOption(AOptions, 'help');
+  Result := Assigned(Option) and Option.Present;
 end;
 
 function ParseArguments(const AArgs: array of string;
@@ -177,12 +193,13 @@ function ParseArguments(const AArgs: array of string;
   const APositionalPaths: Boolean): TStringList;
 var
   I: Integer;
-  Arg, Name, Value: string;
+  Arg, Name, Value, Decoded, Refusal: string;
   Option: TOptionBase;
   HasEquals, HasBytes: Boolean;
   ValueBytes: RawByteString;
 begin
   HasBytes := Length(ABytes) = Length(AArgs);
+  Refusal := '';
   ValueBytes := '';
   Result := TStringList.Create;
   try
@@ -214,9 +231,10 @@ begin
             ValueBytes := ABytes[I];
         end;
 
-        Option.ApplyExplicit(ArgumentValue(Value, ValueBytes,
-          HasBytes and Option.NamesHostPath, '--' + Name + ' ' + Value),
-          HasEquals);
+        if TryArgumentValue(Value, ValueBytes, HasBytes and
+           Option.NamesHostPath, '--' + Name, Decoded,
+           Refusal) then
+          Option.ApplyExplicit(Decoded, HasEquals);
       end
       else if (Length(Arg) > 2) and (Arg[1] = SHORT_FLAG_CHAR) and
               (Arg[3] = FLAG_VALUE_SEPARATOR) and
@@ -242,8 +260,10 @@ begin
           Inc(I);
           if HasBytes then
             ValueBytes := ABytes[I];
-          Option.ApplyExplicit(ArgumentValue(AArgs[I], ValueBytes,
-            HasBytes and Option.NamesHostPath, Arg + ' ' + AArgs[I]), False);
+          if TryArgumentValue(AArgs[I], ValueBytes, HasBytes and
+             Option.NamesHostPath, Arg, Decoded,
+             Refusal) then
+            Option.ApplyExplicit(Decoded, False);
         end
         else
           Option.Apply('');
@@ -260,16 +280,22 @@ begin
           if ValueBytes[1] = FLAG_VALUE_SEPARATOR then
             Delete(ValueBytes, 1, 1);
         end;
-        Option.ApplyExplicit(ArgumentValue(Value, ValueBytes,
-          HasBytes and Option.NamesHostPath, Arg), False);
+        if TryArgumentValue(Value, ValueBytes, HasBytes and
+           Option.NamesHostPath, Copy(Arg, 1, 2), Decoded, Refusal) then
+          Option.ApplyExplicit(Decoded, False);
       end
       else if HasBytes and APositionalPaths then
-        Result.Add(ArgumentValue(Arg, ABytes[I], True, Arg))
+      begin
+        if TryArgumentValue(Arg, ABytes[I], True, '', Decoded, Refusal) then
+          Result.Add(Decoded);
+      end
       else
         Result.Add(Arg);
 
       Inc(I);
     end;
+    if (Refusal <> '') and not HelpRequested(AOptions) then
+      raise TCLIUsageError.Create(Refusal);
   except
     Result.Free;
     raise;

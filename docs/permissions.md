@@ -781,8 +781,9 @@ never reachable from the guest.
   whose bytes are not UTF-8 is refused before the run with
   `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`
   (exit 2), and a program started in a working directory whose name is not
-  UTF-8 ends after `--help` with `the working directory's name is not UTF-8: <path>`
-  (exit 2). The rule is every program's, not only sandbox mode's
+  UTF-8 ends after `--help` with `the working directory's name is not UTF-8:
+  <path>; run from a directory whose name is UTF-8`, each byte outside UTF-8
+  shown as `\xHH` (exit 2). The rule is every program's, not only sandbox mode's
   ([Build System](build-system.md#executive-summary)).
 - A config path is read as written there.
 - The default target is `/<basename>`, for files and directories alike, so

@@ -246,19 +246,30 @@ begin
       [Name, Copy(AArgument, EqualPos + 1, MaxInt)]);
 end;
 
-{ The command-line argument AIndex (from 0), a path, as the text of its bytes
-  read as UTF-8 (ADR 0340), less the APrefix it starts with }
-function HostPathArgument(const AIndex: Integer; const APrefix: string): string;
+{ The command-line argument AIndex (from 0), AArgument as text, a path, less
+  the APrefix it starts with: on Linux and macOS the text of its bytes read as
+  UTF-8 (ADR 0340), elsewhere AArgument, the text a file call takes. When the
+  bytes are not UTF-8, the first such argument's refusal is kept in ARefusal,
+  raised once every argument is read so --help still answers. }
+function HostPathArgument(const AIndex: Integer;
+  const AArgument, APrefix: string; var ARefusal: string): string;
 begin
+  {$IFDEF UNIX}
   if not ParamHostPath(AIndex + 1, Result) then
-    raise TCLIUsageError.Create(HostPathNotUTF8Message(LocaleParamStr(
-      AIndex + 1)));
+  begin
+    if ARefusal = '' then
+      ARefusal := HostPathNotUTF8Message('', ParamBytes(AIndex + 1));
+    Result := AArgument;
+  end;
+  {$ELSE}
+  Result := AArgument;
+  {$ENDIF}
   Result := Copy(Result, Length(APrefix) + 1, MaxInt);
 end;
 
 procedure ParseOptions(out AOptions: TBareOptions);
 var
-  Arg: string;
+  Arg, PathRefusal: string;
   Arguments: TCommandLineArguments;
   I: Integer;
 begin
@@ -267,6 +278,7 @@ begin
   AOptions.FileName := STDIN_PATH_MARKER;
   AOptions.ProfileMode := Goccia.CLI.Options.pmAll;
 
+  PathRefusal := '';
   Arguments := GetCommandLineArguments;
   for I := 0 to High(Arguments) do
   begin
@@ -330,18 +342,21 @@ begin
       ParseProfileMode(Copy(Arg, Length('--profile=') + 1, MaxInt),
         AOptions)
     else if StartsStr('--profile-output=', Arg) then
-      AOptions.ProfileOutputPath := HostPathArgument(I, '--profile-output=')
+      AOptions.ProfileOutputPath := HostPathArgument(I, Arg,
+        '--profile-output=', PathRefusal)
     else if StartsStr('--', Arg) or
        ((Length(Arg) = 2) and (Arg[1] = '-') and (Arg[2] <> '-')) then
       raise Exception.Create('Unknown option: ' + Arg)
     else if not AOptions.FileNameExplicit then
     begin
-      AOptions.FileName := HostPathArgument(I, '');
+      AOptions.FileName := HostPathArgument(I, Arg, '', PathRefusal);
       AOptions.FileNameExplicit := True;
     end
     else
       raise Exception.Create('Unexpected argument: ' + Arg);
   end;
+  if PathRefusal <> '' then
+    raise TCLIUsageError.Create(PathRefusal);
 
   if not AOptions.SourceTypeExplicit and
      IsModuleSourceFileName(AOptions.FileName) then

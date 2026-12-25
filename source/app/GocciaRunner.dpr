@@ -1830,13 +1830,16 @@ begin
     ConfigPath := RootConfigPath;
     if ConfigPath = '' then
     begin
-      { a path is the text of the argument's bytes as UTF-8, as the parser reads
-        it (ADR 0340); an argument whose bytes are not UTF-8 names no file and
-        is kept as the parser shows it }
+      { on Linux and macOS a path is the text of the argument's bytes as UTF-8,
+        as the parser reads it (ADR 0340); an argument whose bytes are not UTF-8
+        names no file and is kept as the parser shows it. Elsewhere the parser's
+        text is the path. }
       Arguments := GetCommandLineArguments;
+      {$IFDEF UNIX}
       for I := 0 to High(Arguments) do
         if ParamHostPath(I + 1, Candidate) then
           Arguments[I] := Candidate;
+      {$ENDIF}
       StartDirectory := '';
       for I := 0 to High(Arguments) do
       begin

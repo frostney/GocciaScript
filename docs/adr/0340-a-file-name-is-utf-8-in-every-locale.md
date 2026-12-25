@@ -52,7 +52,8 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   key included) and for the positional paths of the programs built on `Goccia.CLI.Application`; the `goccia` binary
   and `GocciaScriptLoaderBare` read their file the same way (`ParamHostPath`). An argument whose bytes are not UTF-8
   names no text, so it is a usage error with the reason, exit 2:
-  `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`.
+  `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`, each byte of the
+  value outside UTF-8 shown as `\xHH` in every locale (`FileUtils.HostPathNotUTF8Message`).
 - **An environment variable that holds a path** (`HOME` and the other trust store variables, `TMPDIR`, `PATH` for a
   child's program, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP`, `FPC_TOOLCHAIN_ROOT`, `LD_LIBRARY_PATH`) is
   read as the UTF-8 of its bytes (`ProcessEncoding.EnvironmentHostPath`); `LocaleEnvironmentVariable` is left to `build.pas`.
@@ -69,8 +70,8 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   `\xHH`, exit 2 (`FileUtils.HostWorkingDirectoryRefusal`). `TGocciaApplication.Run` itself does not check, so an
   embedder's application is not refused. This answers #2915's third bullet: in
   such a directory the run ends with the reason, for every call, rather than applying a config.
-- **A name on disk that is not UTF-8** is not reached by a path: no text has its bytes. Copy-in's listing still shows
-  it with the reason it is skipped (ADR 0268). Test and benchmark discovery leaves it out without a word, as it already
+- **A name on disk that is not UTF-8** is not reached by a path: no text has its bytes. Copy-in refuses it with the
+  reason, exit 1 (ADR 0268). Test and benchmark discovery leaves it out without a word, as it already
   did under a UTF-8 locale.
 - **A sandbox target** is compared as its UTF-16 text after `.` and `..` are resolved, so an unpaired surrogate is not
   U+FFFD (#2888).
@@ -109,6 +110,19 @@ This is the outcome #2910, #2907 and #2915 preferred and ADR 0099 asks of Unix b
   - under ISO-8859-1, a path argument typed in that locale's bytes (`E9` for `é`) is a usage error, a test or benchmark
     file whose name is in Latin-1 bytes is no longer discovered, and a path variable in those bytes
     (`HOME=/home/jos\xE9`) names another directory.
+- Under ISO-8859-1 and ISO-8859-15 a file name the console prints (`Running script (bytecode): é.js`, the bundler's
+  `Compiled to` line) is written in the locale's bytes, `E9`, where it was `C3 A9`: the name is text now, and the
+  console writes text in the locale. A config trusted from a directory with a non-ASCII name under ISO-8859-1 is
+  untrusted again, so a run with no terminal and no `--yes` fails with exit 2 until it is trusted once more. An
+  import scope's provider form written in Latin-1 bytes is refused with the path's message, and so is a stray
+  positional argument of the REPL, or a second input beside stdin, whose bytes are not UTF-8: the parser refuses it
+  before the program can say what else is wrong with it. A refused path argument waits for the whole command line,
+  so `--help` anywhere on it still answers.
+- `--module`'s name is read as text, as before, though a name such as `./é.js` can stand for a file beside its base;
+  under a single-byte locale such a name typed on the command line does not match the import that spells it. A
+  config's `module` entries, which are UTF-8 text, do.
 - A text argument that is not a path is decoded as before (ADR 0280), and so is a text environment variable.
-- The development tools that parse `ParamStr` themselves (the test262, fuzz and compliance runners, `build.pas`)
-  still read their arguments through the locale's code page; they are run on ASCII paths by the build.
+- The development tools that parse `ParamStr` themselves (the fuzz and compliance runners, `build.pas`) still read
+  their arguments through the locale's code page; the build runs them on ASCII paths, where the two agree. The
+  test262 runner reads an argument whose bytes are UTF-8 as that text, since it gives its workers their paths as
+  UTF-8 (`TChildProcess`).

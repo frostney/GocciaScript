@@ -548,9 +548,11 @@ function HostWorkingDirectoryProblem: string;
   error a program gives before it resolves a relative path (ADR 0340) }
 function HostWorkingDirectoryRefusal: string;
 
-{ The usage error for a path argument whose bytes are not UTF-8: AShown names
-  the argument, `<value>` or `<option> <value>` }
-function HostPathNotUTF8Message(const AShown: string): string;
+{ The usage error for a path argument whose bytes, ABytes, are not UTF-8:
+  `[<option>] <value>`, AOption naming the option when there is one and each
+  byte of the value outside UTF-8 shown as \xHH }
+function HostPathNotUTF8Message(const AOption: string;
+  const ABytes: RawByteString): string;
 
 implementation
 
@@ -3184,9 +3186,18 @@ begin
     Result := Result + '; run from a directory whose name is UTF-8';
 end;
 
-function HostPathNotUTF8Message(const AShown: string): string;
+function HostPathNotUTF8Message(const AOption: string;
+  const ABytes: RawByteString): string;
+var
+  Bytes: TBytes;
 begin
-  Result := AShown + ': the path''s bytes are not UTF-8, and a file name is ' +
+  SetLength(Bytes, Length(ABytes));
+  if Length(ABytes) > 0 then
+    Move(ABytes[1], Bytes[0], Length(ABytes));
+  Result := HostNameBytesForMessage(Bytes);
+  if AOption <> '' then
+    Result := AOption + ' ' + Result;
+  Result := Result + ': the path''s bytes are not UTF-8, and a file name is ' +
     'UTF-8 in every locale';
 end;
 
