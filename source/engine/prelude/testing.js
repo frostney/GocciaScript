@@ -225,6 +225,7 @@
   const CHAI_INSPECT = Symbol.for('chai/inspect'), NODE_INSPECT = Symbol.for('nodejs.util.inspect.custom');
   const MapCtor = Map, SetCtor = Set, mapSet = Map.prototype.set, setAdd = Set.prototype.add;
   const ObjectCreate = Object.create, DateCtor = global.Date, RegExpCtor = RegExp, ErrorPrototype = Error.prototype;
+  const ErrorPrototypeToString = Error.prototype.toString;
   const Uint8ArrayPrototype = global.Uint8Array.prototype;
   const WeakMapPrototypeHas = uncurryThis(weakMapHas);
 
@@ -420,7 +421,7 @@
       return key + ' => ' + loupe(entry[1], options);
     }
     function loupeMap(map, options) {
-      if (map.size === 0) return 'Map{}';
+      if ((plainCollection(map) ? sizeOf(map) : map.size) === 0) return 'Map{}';
       options.truncate -= 7;
       const entries = [];
       apply(mapForEach, map, [(value, key) => { append(entries, [key, value]); }]);
@@ -442,7 +443,7 @@
       return '/' + loupeTruncate(value.source, options.truncate - (2 + flags.length)) + '/' + flags;
     }
     function loupeSet(set, options) {
-      if (set.size === 0) return 'Set{}';
+      if ((plainCollection(set) ? sizeOf(set) : set.size) === 0) return 'Set{}';
       options.truncate -= 7;
       const values = [];
       apply(setForEach, set, [(value) => { append(values, value); }]);
@@ -3078,13 +3079,19 @@
         else vitestStringify(results[i]);
       }
     }
+    // err.toString(), with the realm's Error.prototype.toString as captured when no object on the way to it has one
+    function errorText(err) {
+      for (let o = err; o !== null && o !== ErrorPrototype; o = ObjectGetPrototypeOf(o))
+        if (ObjectPrototypeHasOwnProperty(o, 'toString')) return err.toString();
+      return apply(ErrorPrototypeToString, err, []);
+    }
     // toThrow's reads before its check, by the form of its expectation: chai's assertThrows, which Vitest uses for a
     // string, a RegExp or no expectation, names the thrown value whenever it checks that something was thrown (with
     // no expectation, or not negated); a class's name is read whenever something was thrown or the check is negated
     function throwReadsBefore(threw, thrown, e, negated) {
       if (e === undefined || typeof e === 'string' || isRegExp(e)) {
         if (e !== undefined && negated) return undefined;
-        if (hasPrototype(thrown, ErrorPrototype)) return thrown.toString();
+        if (hasPrototype(thrown, ErrorPrototype)) return errorText(thrown);
         if (typeof thrown === 'function') return thrown.name;
         return thrown;
       }
@@ -3126,12 +3133,18 @@
     }
     // getObjectSubset(actual, expected): the part of the received value toMatchObject prints, which Vitest makes on
     // every call before it checks the result
+    // A pair of arrays met again is walked once: Vitest maps it again on every path that reaches it, which takes 2^n
+    // steps through n arrays that each hold the next one twice
     function vitestSubset(object, subset) {
-      const seen = new WeakMapCtor();
+      const seen = new WeakMapCtor(), arrays = new WeakMapCtor();
       const walk = (object, subset) => {
         if (isArray(object)) {
           if (isArray(subset) && subset.length === object.length) {
+            let bySubset = WeakMapPrototypeGet(arrays, object);
+            if (bySubset === undefined) WeakMapPrototypeSet(arrays, object, bySubset = new WeakMapCtor());
+            else if (WeakMapPrototypeHas(bySubset, subset)) return WeakMapPrototypeGet(bySubset, subset);
             const out = [];
+            WeakMapPrototypeSet(bySubset, subset, out);
             // (subset.map: a hole in the subset stays one, and each element is read before the received one)
             for (let i = 0; i < subset.length; i++) {
               if (!(i in subset)) continue;
