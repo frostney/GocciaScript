@@ -734,7 +734,7 @@ function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
-function ReserveStringHeap(Len: Int64): Boolean;
+function ReserveStringHeap(Len: Int64): Boolean; inline;
 { StrFromWideCharsChecked of S: a heap string whose length the script chose, made from a native one }
 function StrFromUnicodeChecked(const S: UnicodeString; var Res: TValue): Boolean;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
@@ -4569,7 +4569,7 @@ begin
   Result := ConcatStrings(A, B, Res) or ThrowMemoryLimit;
 end;
 
-function ReserveStringHeap(Len: Int64): Boolean;
+function ReserveStringHeap(Len: Int64): Boolean; inline;
 begin
   Result := HeapReserveString(Len) or ThrowMemoryLimit;
 end;

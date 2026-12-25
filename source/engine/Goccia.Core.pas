@@ -2045,8 +2045,11 @@ begin
 end;
 
 function HeapReserveString(Len: Int64): Boolean;
+var Size: Int64;
 begin
-  Result := HeapReserveCell(SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar));
+  { HeapReserveCell's test written out: a short string's check is one call (the case conversions, fromCharCode) }
+  Size := SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar);
+  Result := ((Size + 7) and not 7 <= (NurseryLimit - NurseryStart) div 16) or HeapReserve(CellBytes(Size));
 end;
 
 function THeapExternalCharge.TryGrow(const ABytes: Int64; const ACanCollect: Boolean): Boolean;
