@@ -9,9 +9,9 @@
 
 ## Context
 
-GocciaScript's first goal is to be embedded, but a Pascal project cannot depend on it as it depends on a library. The
-engine only compiles after `build.pas` has generated includes for it, so each project that embeds it has to fetch the
-source, run that step and set the search paths itself.
+GocciaScript's first goal is to be embedded, but a Pascal project cannot depend on it the way it depends on a
+library. The engine only compiles after `build.pas` has generated includes for it, so each project that embeds it has
+to fetch the source, run that step and set the search paths itself.
 
 [lwpt](https://github.com/frostney/lwpt) is the package manager and build tool of the sister projects. It installs a
 dependency from its repository at a release tag and puts its source on the compiler's search paths. It also builds,
@@ -33,14 +33,17 @@ are deleted. What lwpt lacks is added to lwpt, not worked around here. The switc
 every program and test gives the same result both ways on every platform CI covers.
 
 **Everything the engine needs to compile is committed.** The prelude includes go into `source/generated` beside the
-locale, Unicode and time zone data, written by a script that CI checks, together with an empty prelude snapshot.
+locale, Unicode and time zone data, written by a script that CI checks, together with an empty prelude snapshot and the
+version include. The release pull request sets the version in both `lwpt.toml` and that include, as lwpt's own does.
 
 **The prelude snapshot is made by a prebuild script.** lwpt runs only the root project's scripts, so that a dependency
-cannot run code during a build (lwpt's ADR-0011). A project that wants the fast start adds the two entries for it to its
-own `lwpt.toml`.
+cannot run code during a build (lwpt's ADR-0011). The script compiles the program for the machine it runs on, runs it
+once to record the compiled preludes, and writes them as an include in the project. A project that wants the fast start
+adds two entries to its own `lwpt.toml`: the script, and that include's directory, which has to come before the empty
+snapshot on the include path.
 
-**lwpt's packages replace GocciaScript's copies** of the command line, testing, HTTP client and semver units, once each
-package has what GocciaScript's copy has. **The TOML parser stays**: it builds the engine's own data tree, with
+**lwpt's packages replace GocciaScript's copies** of the semver, command line, testing and HTTP client units. The last
+three first get what GocciaScript's copies have. **The TOML parser stays**: it builds the engine's own data tree, with
 Temporal values, which lwpt's package does not. This departs from lwpt's ADR-0017.
 
 **Shared units that stay are named `Goccia.<Unit>`,** and `Shared.inc` is folded into `Goccia.inc`. Pascal unit names
