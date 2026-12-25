@@ -590,9 +590,7 @@ All compiled binaries go to the `build/` directory:
 | `build/GocciaBundler` | `source/app/GocciaBundler.dpr` | Bundler (source to `.gbc`) |
 | `build/HashMap.Test` | `*.Test.pas` | Pascal unit test binaries |
 
-Intermediate files (`.o`, `.or`, `.ppu`, generated resource lists) go to `build/compiled/` to keep the source tree clean. Each executable target compiles into an isolated `build/compiled/targets/<target>/` unit cache, and Pascal unit test programs compile into isolated `build/compiled/tests/<test-program>/` subdirectories so one program's FPC unit cache cannot poison the next.
-
-A development build uses a cache of its own beside the production one, with `-dev` after its name. FPC does not recompile a unit for new options, so with one cache a development build would keep units a production build made, without their checks.
+Intermediate files (`.o`, `.or`, `.ppu`, generated resource lists) go to `build/compiled/` to keep the source tree clean. Each executable target compiles into an isolated `build/compiled/targets/<target>/` unit cache, and Pascal unit test programs compile into isolated `build/compiled/tests/<test-program>/` subdirectories so one program's FPC unit cache cannot poison the next. A development build uses a cache of its own beside the production one, with `-dev` after its name. FPC does not recompile a unit for new options, so with one cache a development build would keep units a production build made, without their checks.
 
 ## Compiler Configuration
 
