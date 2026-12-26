@@ -3,6 +3,9 @@ description: Under ASI, a function in an expression container may leave out its 
 features: [jsx, automatic-semicolon-insertion]
 ---*/
 
+// This program ran before the container check as well; the tests keep the
+// check from refusing what a program may hold.
+
 const createElement = (tag, props, ...children) => ({ tag, props, children })
 
 // prettier-ignore

@@ -2269,7 +2269,7 @@ console.log("JSX preprocessor termination...");
       desc: "JSX container with a / after await, which divides or starts a regular expression",
       source: "const e = <p>{await /a/.test(s)}</p>;\n",
       message:
-        'JSX: A "/" after "await" or "yield" in the expression container divides after a name and starts a regular expression after an operator; put the word or the regular expression in parentheses',
+        'JSX: The text in the expression container reads as other tokens where "await" or "yield" is a name than where it is an operator; put parentheses around what each applies to',
       line: 1,
       column: 21,
     },
@@ -2278,8 +2278,8 @@ console.log("JSX preprocessor termination...");
       source: "const e = <p>{a\n-->b}</p>;\n",
       message:
         'JSX: Expected no "<!--" and no "-->" at the start of a line in the expression container, which --compat-annex-b reads as a comment to the end of its line',
-      line: 1,
-      column: undefined,
+      line: 2,
+      column: 1,
     },
   ])
     assertSyntaxError(source, desc, [], {

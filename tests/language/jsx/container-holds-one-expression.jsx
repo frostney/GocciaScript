@@ -6,40 +6,49 @@ features: [jsx, dynamic-import]
 const createElement = (tag, props, ...children) => ({ tag, props, children });
 const Fragment = "fragment";
 
+// The module's load fails with a SyntaxError whose message holds MESSAGE.
+const refuses = async (load, message) => {
+  const error = await load().then(() => undefined, (reason) => reason);
+  expect(error instanceof SyntaxError).toBe(true);
+  expect(error.message).toContain(message);
+};
+
 describe("text that would end its place in the element's call", () => {
-  const refuses = async (load, message) => {
+  // The helper's text, which the transform before the check copied into the
+  // call, sets globalThis.containerEscapeRan when it runs.
+  const refusesEscape = async (load, message) => {
     globalThis.containerEscapeRan = undefined;
-    await expect(load()).rejects.toThrow(message);
+    await refuses(load, message);
     expect(globalThis.containerEscapeRan).toBe(undefined);
   };
 
   test("is refused in a child container", async () => {
-    await refuses(() => import("./helpers/container-child-escape.jsx"),
+    await refusesEscape(() => import("./helpers/container-child-escape.jsx"),
       'JSX: Expected "}" to end the expression container, found ")"');
   });
 
   test("is refused in an attribute's value", async () => {
-    await refuses(() => import("./helpers/container-attribute-escape.jsx"),
+    await refusesEscape(() => import("./helpers/container-attribute-escape.jsx"),
       'JSX: Expected "}" to end the value of attribute a, found ":"');
   });
 
   test("is refused in a spread attribute", async () => {
-    await refuses(() => import("./helpers/container-spread-attribute-escape.jsx"),
+    await refusesEscape(() => import("./helpers/container-spread-attribute-escape.jsx"),
       'JSX: Expected "}" to end the spread attribute, found ")"');
   });
 
   test("is refused in a spread child", async () => {
-    await refuses(() => import("./helpers/container-spread-child-escape.jsx"),
+    await refusesEscape(() => import("./helpers/container-spread-child-escape.jsx"),
       'JSX: Expected "}" to end the spread child, found ")"');
   });
 
   test("is refused in an element inside a fragment", async () => {
-    await refuses(() => import("./helpers/container-escape-in-fragment.jsx"),
+    await refusesEscape(() => import("./helpers/container-escape-in-fragment.jsx"),
       'JSX: Expected "}" to end the expression container, found ")"');
   });
 
   test("is refused around elements, in an element inside an attribute's value", async () => {
-    await refuses(() => import("./helpers/container-escape-in-attribute.jsx"),
+    await refusesEscape(() => import("./helpers/container-escape-in-attribute.jsx"),
       'JSX: Expected "}" to end the expression container, found ")"');
   });
 
@@ -55,6 +64,11 @@ describe("text that would end its place in the element's call", () => {
   test("is refused when a spread attribute holds no expression", async () => {
     await refuses(() => import("./helpers/container-empty-spread.jsx"),
       "JSX: Expected an expression in the spread attribute");
+  });
+
+  test("is refused where await reads as other tokens as a name than as an operator", async () => {
+    await refuses(() => import("./helpers/container-await-tokens.jsx"),
+      'reads as other tokens where "await" or "yield" is a name than where it is an operator');
   });
 });
 

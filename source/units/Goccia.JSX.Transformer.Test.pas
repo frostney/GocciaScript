@@ -110,9 +110,12 @@ begin
     TestTypeParametersOnTheLineAfterFunction);
 end;
 
-{ The message of the syntax error that transforming ASource raises, and its
+{ The message of the syntax error that transforming ASource raises, with
+  automatic semicolon insertion on when AAutomaticSemicolonInsertion, and its
   line and column; an empty message when it raises none. }
-function TransformError(const ASource: string; out ALine, AColumn: Integer): string;
+function TransformErrorUnder(const ASource: string;
+  const AAutomaticSemicolonInsertion: Boolean;
+  out ALine, AColumn: Integer): string;
 var
   TransformResult: TGocciaJSXTransformResult;
 begin
@@ -120,7 +123,9 @@ begin
   ALine := 0;
   AColumn := 0;
   try
-    TransformResult := TGocciaJSXTransformer.Transform(ASource, 'input.jsx');
+    TransformResult := TGocciaJSXTransformer.Transform(ASource, 'input.jsx',
+      DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME, False, False,
+      AAutomaticSemicolonInsertion);
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;
   except
@@ -131,6 +136,11 @@ begin
       AColumn := E.Column;
     end;
   end;
+end;
+
+function TransformError(const ASource: string; out ALine, AColumn: Integer): string;
+begin
+  Result := TransformErrorUnder(ASource, False, ALine, AColumn);
 end;
 
 function TransformedSource(const ASource, AFileName: string): string;
@@ -451,9 +461,9 @@ end;
 procedure TJSXTransformerTests.TestContainerReadAsEveryKindOfFunction;
 const
   ESCAPE = 'JSX: Expected "}" to end the expression container, found ")"';
-  SLASH = 'JSX: A "/" after "await" or "yield" in the expression container ' +
-    'divides after a name and starts a regular expression after an ' +
-    'operator; put the word or the regular expression in parentheses';
+  DIVERGE = 'JSX: The text in the expression container reads as other ' +
+    'tokens where "await" or "yield" is a name than where it is an ' +
+    'operator; put parentheses around what each applies to';
   COMMENT = 'JSX: Expected no "<!--" and no "-->" at the start of a line in ' +
     'the expression container, which --compat-annex-b reads as a comment ' +
     'to the end of its line';
@@ -472,9 +482,19 @@ begin
     'const e = <p>{<b />, await /a), (globalThis.hit = 1), (b/g}</p>;',
     Line, Column)).ToBe(ESCAPE);
   Expect<string>(TransformError('const e = <p>{await /a/.test(s)}</p>;', Line,
-    Column)).ToBe(SLASH);
+    Column)).ToBe(DIVERGE);
   Expect<Integer>(Line).ToBe(1);
   Expect<Integer>(Column).ToBe(21);
+  // Where one reading stops at a regular expression it cannot end, another
+  // that divides may still hold the text whole.
+  Expect<string>(TransformError('const e = <p>{await ++ / 1}</p>;', Line,
+    Column)).ToBe(DIVERGE);
+  Expect<string>(TransformError('const e = <p>{await is / 1}</p>;', Line,
+    Column)).ToBe(DIVERGE);
+  // A reading that stops where the others read the same tokens refuses
+  // nothing: `yield` ends at the line break where it is an operator.
+  Expect<string>(TransformError('const e = <p>{yield' + #10 + '+1}</p>;',
+    Line, Column)).ToBe('');
   Expect<string>(TransformError('const e = <p>{await}</p>;', Line,
     Column)).ToBe('');
   Expect<string>(TransformError('const e = <p>{await x}{yield}</p>;', Line,
@@ -486,33 +506,41 @@ begin
   Expect<string>(TransformError('const e = <p>{1 <!--x[f(g(' + #10 +
     ')), (globalThis.hit = 1), ((5 <!--y))]' + #10 + '}</p>;', Line,
     Column)).ToBe(COMMENT);
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(17);
   Expect<string>(TransformError('const e = <p>{a' + #10 + '-->b}</p>;', Line,
     Column)).ToBe(COMMENT);
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(1);
   Expect<string>(TransformError('const e = <p>{a-->b}</p>;', Line,
     Column)).ToBe('');
 end;
 
-{ The text is read as the most permissive program reads it: under ASI, as a
-  semicolon-free function body, and an element that spans lines ends on its
-  own last line, where an `as` may follow it. What the program itself
-  refuses, its parse refuses. }
+{ The text is read under the program's own options: a semicolon-free function
+  body under ASI, which a program without it refuses. An element that spans
+  lines ends on its own last line, where an `as` may follow it. }
 procedure TJSXTransformerTests.TestContainerTakesWhatTheProgramMayHold;
+const
+  SEMICOLON_FREE = 'const e = <p>{[1].map((n) => {' + #10 +
+    '  const q = n' + #10 + '  return q' + #10 + '})}</p>;';
 var
   Line, Column: Integer;
 begin
-  Expect<string>(TransformError('const e = <p>{[1].map((n) => {' + #10 +
-    '  const q = n' + #10 + '  return q' + #10 + '})}</p>;', Line,
+  Expect<string>(TransformErrorUnder(SEMICOLON_FREE, True, Line,
     Column)).ToBe('');
-  Expect<string>(TransformError('const e = <p q={() => {' + #10 +
-    '  const r = 1' + #10 + '  return r' + #10 + '}} />;', Line,
+  Expect<string>(TransformErrorUnder('const e = <p q={() => {' + #10 +
+    '  const r = 1' + #10 + '  return r' + #10 + '}} />;', True, Line,
     Column)).ToBe('');
+  Expect<Boolean>(TransformErrorUnder(SEMICOLON_FREE, False, Line,
+    Column) <> '').ToBe(True);
   Expect<string>(TransformedSource('const e = <p>{<b>' + #10 +
     '</b> as T}</p>;', 'input.tsx')).ToBe('const e = createElement("p", ' +
     'null, createElement("b", null) as T);');
 end;
 
 { A pragma's value is copied into each call, so one that is not a name or
-  names joined by dots is ignored, as TypeScript and esbuild ignore it. }
+  names joined by dots is ignored, as TypeScript and esbuild ignore such a
+  value in their `@jsx` pragma. }
 procedure TJSXTransformerTests.TestPragmaThatIsNotANameIsIgnored;
 begin
   Expect<string>(TransformedSource('/* @jsxFactory h),(f()),(h */' + #10 +

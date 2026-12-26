@@ -3,6 +3,9 @@ description: An element that spans lines in an expression container can be follo
 features: [jsx, types-as-comments]
 ---*/
 
+// This program ran before the container check as well; the tests keep the
+// check from refusing what a program may hold.
+
 const createElement = (tag: string, props: unknown, ...children: unknown[]) => ({ tag, children });
 
 // prettier-ignore

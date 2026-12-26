@@ -3,6 +3,9 @@ description: In a script, an expression container may hold `await` as a name out
 features: [jsx, async-await, generators]
 ---*/
 
+// This program ran before the container check as well; the tests keep the
+// check from refusing what a program may hold.
+
 const createElement = (tag, props, ...children) => ({ tag, props, children });
 
 test("await is a name outside an async function", () => {

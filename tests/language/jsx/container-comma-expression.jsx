@@ -1,5 +1,5 @@
 /*---
-description: A comma expression in an expression container is one value, its last, as TypeScript, esbuild and Bun read it
+description: A comma expression in an expression container is one value, its last, as TypeScript reads it
 features: [jsx]
 ---*/
 

@@ -138,6 +138,9 @@ type
     // is asked for. A container's transformer uses the same two.
     FCheckParser: TGocciaParser;
     FCheckLexer: TGocciaLexer;
+    // Whether the program's parser inserts semicolons, which the parsers
+    // that read a container's text do as it does.
+    FAutomaticSemicolonInsertion: Boolean;
     FHasJSX: Boolean;
     FFileName: string;
     FJSXDepth: Integer;
@@ -356,7 +359,9 @@ type
       const AFactoryName: string = DEFAULT_JSX_FACTORY_NAME;
       const AFragmentName: string = DEFAULT_JSX_FRAGMENT_NAME;
       const ACollectTokens: Boolean = False;
-      const ACollectComments: Boolean = False): TGocciaJSXTransformResult;
+      const ACollectComments: Boolean = False;
+      const AAutomaticSemicolonInsertion: Boolean = False):
+      TGocciaJSXTransformResult;
   end;
 
 implementation
@@ -368,7 +373,8 @@ uses
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.TextEncoding,
-  Goccia.TextSemantics;
+  Goccia.TextSemantics,
+  Goccia.Token;
 
 const
   INITIAL_TOKEN_CAPACITY = 64;
@@ -448,7 +454,8 @@ class function TGocciaJSXTransformer.Transform(const ASource: string;
   const AFactoryName: string;
   const AFragmentName: string;
   const ACollectTokens: Boolean;
-  const ACollectComments: Boolean): TGocciaJSXTransformResult;
+  const ACollectComments: Boolean;
+  const AAutomaticSemicolonInsertion: Boolean): TGocciaJSXTransformResult;
 var
   Transformer: TGocciaJSXTransformer;
 begin
@@ -456,6 +463,7 @@ begin
   try
     Transformer.Initialize(ASource, AFileName, AFactoryName, AFragmentName,
       ACollectTokens, ACollectComments);
+    Transformer.FAutomaticSemicolonInsertion := AAutomaticSemicolonInsertion;
     try
       Transformer.ScanPragmas;
       Transformer.TransformSource(False);
@@ -3563,6 +3571,7 @@ begin
     Inner.FListParser := FListParser;
     Inner.FListLexer := FListLexer;
     Inner.FCheckParser := FCheckParser;
+    Inner.FAutomaticSemicolonInsertion := FAutomaticSemicolonInsertion;
     Inner.FCheckLexer := FCheckLexer;
     try
       Inner.CopyJSXExpression(AKind, AAttributeName);
@@ -3626,15 +3635,18 @@ begin
 end;
 
 { The parsers that read a container's text take whatever an expression may
-  hold in any file: every compatibility option, a semicolon-free function
-  body among them. What the program's own options refuse in the text, its
-  parse refuses after this pass. }
-procedure ConfigureContainerParser(const AParser: TGocciaParser);
+  hold in any file, every compatibility option but one: they insert
+  semicolons as the program's parser does, AAutomaticSemicolonInsertion,
+  since that changes where a function body's statements end. What the
+  program's other options refuse in the text, its parse refuses after this
+  pass. }
+procedure ConfigureContainerParser(const AParser: TGocciaParser;
+  const AAutomaticSemicolonInsertion: Boolean);
 var
   Options: TGocciaParserOptions;
 begin
   FillChar(Options, SizeOf(Options), 0);
-  Options.AutomaticSemicolonInsertion := True;
+  Options.AutomaticSemicolonInsertion := AAutomaticSemicolonInsertion;
   Options.VarDeclarationsEnabled := True;
   Options.FunctionDeclarationsEnabled := True;
   Options.TraditionalForLoopsEnabled := True;
@@ -3671,15 +3683,16 @@ end;
 
   This pass does not know what kind of function the text stands in, and
   `await` and `yield` are operators in some and names in others. A text that
-  holds either word is read as each kind reads it: refused when a reading
-  ends at a `)`, `]` or `}` before the text's own `}`, and accepted when one
-  reads it whole. Another reading that fails, or ends at another token,
-  reads the same tokens as the one accepted, so the program's parse fails
-  where that kind applies; the one exception is a `/` after `await` or
-  `yield`, which divides after a name and starts a regular expression after
-  an operator, and the text is then refused unless every reading is whole.
-  So is one with an HTML-like comment, which `--compat-annex-b` reads to the
-  end of its line, past the `}`. *)
+  holds either word is read as each kind reads it, and accepted when one
+  reading holds it whole. Another reading that ends at a `)`, `]` or `}`
+  could close what the pass writes around the text, and the text is refused.
+  Another that fails, or ends at another token, is left to the program's
+  parse, which fails there too, but only when it read the same tokens as the
+  whole one up to that point: a `/` that divides after a name and starts a
+  regular expression after an operator (`await ++ / 1`, `await is / 1`)
+  makes the tokens differ, and what the program reads past the `}` is then
+  unknown, so the text is refused. So is one with an HTML-like comment,
+  which `--compat-annex-b` reads to the end of its line, past the `}`. *)
 procedure TGocciaJSXTransformer.CheckContainer(const AKind: TContainerKind;
   const AAttributeName: string; const AStart, AStartLine, AStartColumn,
   AFirstElement: Integer);
@@ -3688,9 +3701,14 @@ const
   ELEMENT_LINES_STAND_IN = ' _(' + #10 + ') ';
   MAX_FOUND_LENGTH = 20;
   // The kinds of function a text is read as: an async generator, none, an
-  // async function and a generator.
-  READ_AS_ASYNC: array[0..3] of Boolean = (True, False, True, False);
-  READ_AS_GENERATOR: array[0..3] of Boolean = (True, False, False, True);
+  // async function and a generator. A text with one of `await` and `yield`
+  // needs the first two, one with both all four.
+  READING_KINDS = 4;
+  READINGS_FOR_ONE_WORD = 2;
+  READ_AS_ASYNC: array[0..READING_KINDS - 1] of Boolean =
+    (True, False, True, False);
+  READ_AS_GENERATOR: array[0..READING_KINDS - 1] of Boolean =
+    (True, False, False, True);
 type
   TPiece = record
     TextStart: Integer;
@@ -3699,6 +3717,10 @@ type
     Line: Integer;
     Column: Integer;
   end;
+  TTokenMark = record
+    Kind: TGocciaTokenType;
+    Start: Integer;
+  end;
   TReading = record
     Whole: Boolean;
     Failed: Boolean;
@@ -3706,19 +3728,21 @@ type
     NextStart: Integer;
     NextEnd: Integer;
     NextChar: Char;
-    SlashAfterAwait: Integer;
+    // Where the parser stopped, as an offset of the lexer's input, and the
+    // tokens it read up to there, when there is more than one reading.
+    ErrorOffset: Integer;
     ErrorMessage: string;
     ErrorLine: Integer;
     ErrorColumn: Integer;
+    Tokens: array of TTokenMark;
   end;
 var
-  Finish, From, Line, Column, Index, PieceIndex, ReadingCount, Reading,
-    SlashAfterAwait: Integer;
-  HasAwait, HasYield, HasWhole: Boolean;
+  Finish, From, Line, Column, Index, ReadingCount, Reading, Whole,
+    Differs: Integer;
   Pieces: array of TPiece;
-  Readings: array[0..3] of TReading;
+  Readings: array[0..READING_KINDS - 1] of TReading;
   Text: TStringBuffer;
-  TextRead, Found: string;
+  TextRead: string;
   Lexer: TGocciaLexer;
   Parser: TGocciaParser;
 
@@ -3767,89 +3791,153 @@ var
   function HoldsText(const AText: string; const AFrom, ATo: Integer;
     const AWord: string): Boolean;
   var
-    Index, Steps: Integer;
+    TextIndex, Steps: Integer;
   begin
     Steps := COMPILE_LIMIT_STEPS;
-    for Index := AFrom to ATo - Length(AWord) do
+    for TextIndex := AFrom to ATo - Length(AWord) do
     begin
       CountStep(Steps);
-      if (AText[Index] = AWord[1]) and
-         (CompareByte(AText[Index], AWord[1],
+      if (AText[TextIndex] = AWord[1]) and
+         (CompareByte(AText[TextIndex], AWord[1],
            Length(AWord) * SizeOf(Char)) = 0) then
         Exit(True);
     end;
     Result := False;
   end;
 
-  // Reads AFrom ..< ATo (0-based) of the lexer's input as the kind of
-  // function AKindIndex names. A parser that fails is replaced, so that what
-  // it left half read does not reach the next reading.
+  // Reads AFrom ..< ATo (0-based) of the lexer's input, AText, as the kind
+  // of function AKindIndex names. A parser that fails is replaced, so that
+  // what it left half read does not reach the next reading.
   procedure ReadAs(var AParser: TGocciaParser; const ALexer: TGocciaLexer;
-    const AFrom, ATo, AKindIndex: Integer; out AReading: TReading);
+    const AText: string; const AFrom, ATo, AKindIndex: Integer;
+    const AKeepTokens: Boolean; out AReading: TReading);
   var
-    ErrorIndex: Integer;
+    ErrorIndex, TokenIndex: Integer;
+    HTMLCommentIndex, HTMLCommentLine, HTMLCommentColumn: Integer;
   begin
     AReading.Whole := False;
     AReading.Failed := False;
     AReading.IsSequence := False;
     AReading.NextStart := ATo;
     AReading.NextEnd := ATo;
-    AReading.SlashAfterAwait := -1;
+    AReading.NextChar := #0;
+    AReading.ErrorOffset := -1;
     AParser.SetFunctionContext(READ_AS_ASYNC[AKindIndex],
       READ_AS_GENERATOR[AKindIndex]);
     try
       AReading.Whole := AParser.ReadsOneExpression(AFrom, ATo,
-        AReading.NextStart, AReading.NextEnd, AReading.IsSequence,
-        AReading.SlashAfterAwait);
+        AReading.NextStart, AReading.NextEnd, AReading.IsSequence);
+      if not AReading.Whole and (AReading.NextStart < Length(AText)) then
+        AReading.NextChar := AText[AReading.NextStart + 1];
     except
       on E: TGocciaSyntaxError do
       begin
         AReading.Failed := True;
         AReading.ErrorMessage := E.Message;
+        AReading.ErrorOffset := ALexer.SourceCoordinates.OffsetAtPosition(
+          E.Line, E.Column);
         if Length(Pieces) = 0 then
         begin
           AReading.ErrorLine := E.Line;
           AReading.ErrorColumn := E.Column;
         end
         else
-          LocateOffset(ALexer.SourceCoordinates.OffsetAtPosition(E.Line,
-            E.Column), ErrorIndex, AReading.ErrorLine, AReading.ErrorColumn);
+          LocateOffset(AReading.ErrorOffset, ErrorIndex, AReading.ErrorLine,
+            AReading.ErrorColumn);
       end;
     end;
     if ALexer.HTMLCommentRead then
+    begin
+      LocateOffset(ALexer.HTMLCommentOffset, HTMLCommentIndex,
+        HTMLCommentLine, HTMLCommentColumn);
       RaiseJSXError(Format('JSX: Expected no "<!--" and no "-->" at the ' +
         'start of a line in %s, which --compat-annex-b reads as a comment ' +
         'to the end of its line', [ContainerName(AKind, AAttributeName)]),
-        AStartLine, AStartColumn);
+        HTMLCommentLine, HTMLCommentColumn);
+    end;
+    if AKeepTokens then
+    begin
+      SetLength(AReading.Tokens, ALexer.Tokens.Count);
+      for TokenIndex := 0 to ALexer.Tokens.Count - 1 do
+      begin
+        AReading.Tokens[TokenIndex].Kind :=
+          ALexer.Tokens[TokenIndex].TokenType;
+        AReading.Tokens[TokenIndex].Start :=
+          ALexer.Tokens[TokenIndex].StartOffset;
+      end;
+    end
+    else
+      AReading.Tokens := nil;
     if AReading.Failed then
     begin
       AParser.Free;
       AParser := TGocciaParser.CreateFromLexer(ALexer, FFileName, nil);
-      ConfigureContainerParser(AParser);
+      ConfigureContainerParser(AParser, FAutomaticSemicolonInsertion);
     end;
   end;
 
   procedure ReadEach(var AParser: TGocciaParser; const ALexer: TGocciaLexer;
     const AText: string; const AFrom, ATo: Integer);
   var
+    HasAwait, HasYield: Boolean;
     KindIndex: Integer;
   begin
     HasAwait := HoldsText(AText, AFrom + 1, ATo + 1, KEYWORD_AWAIT);
     HasYield := HoldsText(AText, AFrom + 1, ATo + 1, KEYWORD_YIELD);
     if HasAwait and HasYield then
-      ReadingCount := 4
+      ReadingCount := READING_KINDS
     else if HasAwait or HasYield then
-      ReadingCount := 2
+      ReadingCount := READINGS_FOR_ONE_WORD
     else
       ReadingCount := 1;
     for KindIndex := 0 to ReadingCount - 1 do
+      ReadAs(AParser, ALexer, AText, AFrom, ATo, KindIndex, ReadingCount > 1,
+        Readings[KindIndex]);
+  end;
+
+  procedure RaiseNotWhole(const AReading: TReading);
+  var
+    PieceIndex: Integer;
+    Found: string;
+  begin
+    LocateOffset(AReading.NextStart, Index, Line, Column);
+    PieceIndex := -1;
+    if Length(Pieces) > 0 then
+      PieceIndex := PieceAt(AReading.NextStart);
+    if (PieceIndex >= 0) and (Index >= Pieces[PieceIndex].Finish) then
+      Found := '<'
+    else
+      Found := Copy(FSource, Index, AReading.NextEnd - AReading.NextStart);
+    if Length(Found) > MAX_FOUND_LENGTH then
+      Found := Copy(Found, 1, MAX_FOUND_LENGTH) + '...';
+    RaiseJSXError(Format('JSX: Expected "}" to end %s, found "%s"',
+      [ContainerName(AKind, AAttributeName), Found]), Line, Column);
+  end;
+
+  // The offset where AReading, which does not hold the text whole, reads
+  // other tokens than AWhole, which does, or -1 when it reads the same
+  // tokens up to where it stops and stops at one of them.
+  function FirstDifference(const AReading, AWhole: TReading): Integer;
+  var
+    TokenIndex: Integer;
+    StopsAtToken: Boolean;
+  begin
+    StopsAtToken := not AReading.Failed;
+    for TokenIndex := 0 to High(AReading.Tokens) do
     begin
-      ReadAs(AParser, ALexer, AFrom, ATo, KindIndex, Readings[KindIndex]);
-      Readings[KindIndex].NextChar := #0;
-      if not Readings[KindIndex].Failed and not Readings[KindIndex].Whole and
-         (Readings[KindIndex].NextStart < Length(AText)) then
-        Readings[KindIndex].NextChar := AText[Readings[KindIndex].NextStart + 1];
+      if (TokenIndex > High(AWhole.Tokens)) or
+         (AReading.Tokens[TokenIndex].Kind <>
+          AWhole.Tokens[TokenIndex].Kind) or
+         (AReading.Tokens[TokenIndex].Start <>
+          AWhole.Tokens[TokenIndex].Start) then
+        Exit(AReading.Tokens[TokenIndex].Start);
+      if AReading.Tokens[TokenIndex].Start = AReading.ErrorOffset then
+        StopsAtToken := True;
     end;
+    if StopsAtToken then
+      Result := -1
+    else
+      Result := AReading.ErrorOffset;
   end;
 
 begin
@@ -3866,7 +3954,7 @@ begin
       FCheckLexer := CreateContainerLexer(FSource, FFileName);
       FCheckParser := TGocciaParser.CreateFromLexer(FCheckLexer, FFileName,
         nil);
-      ConfigureContainerParser(FCheckParser);
+      ConfigureContainerParser(FCheckParser, FAutomaticSemicolonInsertion);
     end;
     ReadEach(FCheckParser, FCheckLexer, FSource, AStart - 1, Finish - 1);
   end
@@ -3893,7 +3981,7 @@ begin
     Parser := nil;
     try
       Parser := TGocciaParser.CreateFromLexer(Lexer, FFileName, nil);
-      ConfigureContainerParser(Parser);
+      ConfigureContainerParser(Parser, FAutomaticSemicolonInsertion);
       ReadEach(Parser, Lexer, TextRead, 0, Length(TextRead));
     finally
       Parser.Free;
@@ -3901,53 +3989,35 @@ begin
     end;
   end;
 
-  SlashAfterAwait := -1;
+  Whole := -1;
   for Reading := 0 to ReadingCount - 1 do
-    if (SlashAfterAwait < 0) and (Readings[Reading].SlashAfterAwait >= 0) then
-      SlashAfterAwait := Readings[Reading].SlashAfterAwait;
-
-  // A reading that ends before the `}`: the first, which reads `await` and
-  // `yield` as operators, wherever it ends, and another where a `)`, `]` or
-  // `}` ends it, which could close what the pass writes around the text.
-  // Another token there, with the same tokens before it, fails the
-  // program's parse too, as in `{yield 1}` read outside a generator.
-  for Reading := 0 to ReadingCount - 1 do
-    if not Readings[Reading].Failed and not Readings[Reading].Whole and
-       ((Reading = 0) or (SlashAfterAwait >= 0) or
-        CharInSet(Readings[Reading].NextChar, [')', ']', '}'])) then
-    begin
-      LocateOffset(Readings[Reading].NextStart, Index, Line, Column);
-      PieceIndex := -1;
-      if Length(Pieces) > 0 then
-        PieceIndex := PieceAt(Readings[Reading].NextStart);
-      if (PieceIndex >= 0) and (Index >= Pieces[PieceIndex].Finish) then
-        Found := '<'
-      else
-        Found := Copy(FSource, Index,
-          Readings[Reading].NextEnd - Readings[Reading].NextStart);
-      if Length(Found) > MAX_FOUND_LENGTH then
-        Found := Copy(Found, 1, MAX_FOUND_LENGTH) + '...';
-      RaiseJSXError(Format('JSX: Expected "}" to end %s, found "%s"',
-        [ContainerName(AKind, AAttributeName), Found]), Line, Column);
-    end;
-
-  HasWhole := False;
-  for Reading := 0 to ReadingCount - 1 do
-    if Readings[Reading].Whole then
-      HasWhole := True;
-  if not HasWhole then
+    if (Whole < 0) and Readings[Reading].Whole then
+      Whole := Reading;
+  // No reading holds the text: the first one says where it goes wrong.
+  if Whole < 0 then
+  begin
+    if not Readings[0].Failed then
+      RaiseNotWhole(Readings[0]);
     RaiseJSXError(Format('JSX: %s in %s', [Readings[0].ErrorMessage,
       ContainerName(AKind, AAttributeName)]), Readings[0].ErrorLine,
       Readings[0].ErrorColumn);
+  end;
 
   for Reading := 0 to ReadingCount - 1 do
-    if not Readings[Reading].Whole and (SlashAfterAwait >= 0) then
+    if not Readings[Reading].Whole then
     begin
-      LocateOffset(SlashAfterAwait, Index, Line, Column);
-      RaiseJSXError(Format('JSX: A "/" after "await" or "yield" in %s ' +
-        'divides after a name and starts a regular expression after an ' +
-        'operator; put the word or the regular expression in parentheses',
-        [ContainerName(AKind, AAttributeName)]), Line, Column);
+      if not Readings[Reading].Failed and
+         CharInSet(Readings[Reading].NextChar, [')', ']', '}']) then
+        RaiseNotWhole(Readings[Reading]);
+      Differs := FirstDifference(Readings[Reading], Readings[Whole]);
+      if Differs >= 0 then
+      begin
+        LocateOffset(Differs, Index, Line, Column);
+        RaiseJSXError(Format('JSX: The text in %s reads as other tokens ' +
+          'where "await" or "yield" is a name than where it is an ' +
+          'operator; put parentheses around what each applies to',
+          [ContainerName(AKind, AAttributeName)]), Line, Column);
+      end;
     end;
 
   for Reading := 0 to ReadingCount - 1 do

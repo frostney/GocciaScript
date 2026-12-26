@@ -83,6 +83,7 @@ type
     FCollectComments: Boolean;
     FHTMLComments: Boolean;
     FHTMLCommentRead: Boolean;
+    FHTMLCommentOffset: Integer;
     FStandardIdentifiers: Boolean;
     FComments: TGocciaCommentSpanArray;
     FCommentCount: Integer;
@@ -217,6 +218,8 @@ type
     // An HTML-like comment was skipped: a detected entry that settles on
     // Module is parsed again without them (ADR 0222).
     property HTMLCommentRead: Boolean read FHTMLCommentRead;
+    // The 0-based offset of the first HTML-like comment read, when one was.
+    property HTMLCommentOffset: Integer read FHTMLCommentOffset;
     // ES2026 12.7: a source identifier's non-ASCII characters are ID_Start /
     // ID_Continue only. Off by default: GocciaScript keeps its extension that
     // accepts any non-ASCII character (emoji identifiers).
@@ -1048,6 +1051,8 @@ begin
         if (FCurrent + 3 <= FLimit) and (FSource[FCurrent + 1] = '!') and
            (FSource[FCurrent + 2] = '-') and (FSource[FCurrent + 3] = '-') then
         begin
+          if not FHTMLCommentRead then
+            FHTMLCommentOffset := FCurrent - 1;
           FHTMLCommentRead := True;
           SkipUntilLineTerminator;
         end
@@ -1057,6 +1062,8 @@ begin
         if LineStart and (FCurrent + 2 <= FLimit) and
            (FSource[FCurrent + 1] = '-') and (FSource[FCurrent + 2] = '>') then
         begin
+          if not FHTMLCommentRead then
+            FHTMLCommentOffset := FCurrent - 1;
           FHTMLCommentRead := True;
           SkipUntilLineTerminator;
         end
