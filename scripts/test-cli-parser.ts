@@ -11454,6 +11454,9 @@ console.log("A for head is read once, as the loop it is...");
       { desc: "a for await head with a division", loop: "for await (x / y) {}", message: needsOfOrIn, column: 14, async: true },
       { desc: "a for await head with an initializer", loop: "for await (let i = 0; ; ) {}", message: needsOf, column: 18, async: true },
       { desc: "a for await head with a semicolon", loop: "for await (x; ; ) {}", message: needsOf, column: 13, async: true },
+      // An `await` that begins its head is the operator, and the head that of
+      // the for await loop, whose `of` it lacks.
+      { desc: "a for await head that begins with await", loop: "for await (await 1; ; ) {}", message: needsOf, column: 12, async: true },
       { desc: "a for await head with in", loop: "for await (x in o) {}", message: "'for await...in' is not valid JavaScript syntax", column: 1, async: true },
       { desc: "a type annotation on a for-of binding", loop: "for (const y: number of xs) {}", message: needsOfOrIn, column: 13, ts: true },
     ];
@@ -11588,6 +11591,7 @@ console.log("A for head is read once, as the loop it is...");
       { desc: "yield before in in a generator", source: 'const g = { *m() {\n  for (yield in o) {}\n} };\n', word: "yield" },
       { desc: "await before of in an async function", source: 'const run = async () => {\n  for (await of (x)) {}\n};\n', word: "await" },
       { desc: "await before in in an async function", source: 'const run = async () => {\n  for (await in o) {}\n};\n', word: "await" },
+      { desc: "await before a template in an async function", source: 'const run = async () => {\n  for (await `t` of xs) {}\n};\n', word: "await" },
     ];
     for (const { desc, source, word } of operatorTargets)
       for (const flags of [[traditionalLoops], [warningRecovery], [traditionalLoops, forInLoops]]) {
@@ -11715,6 +11719,15 @@ console.log("A for head is read once, as the loop it is...");
     for (const flags of [[], [forInLoops]])
       assertSyntaxError("const q = () => { for (await f(); ; ) {} };\n", `await before an operand in a sync function (${named(flags)})`, flags,
         { message: traditionalDisabled, line: 1, column: 19 });
+    // Without a `;` of its own the head is a for-of or for-in head in every
+    // profile, and the word a name there: refused after it, where `of` or `in`
+    // goes.
+    for (const head of ["for (await y of []) {}", "for (await y in {}) {}"])
+      for (const strictness of [[], nonStrictMode])
+        for (const flags of [[], [forInLoops], [traditionalLoops], [forInLoops, traditionalLoops], [warningRecovery],
+          [warningRecovery, forInLoops, traditionalLoops]])
+          assertSyntaxError(`const q = () => { ${head} };\n`, `${head} in a sync function (${named([...strictness, ...flags])})`,
+            [...strictness, ...flags], { message: needsOfOrIn, line: 1, column: 30 });
 
     // A head that starts with a `yield` operator, without a `;` of its own,
     // whose reading fails inside the brackets after the word: that error, as

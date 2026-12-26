@@ -10937,8 +10937,14 @@ begin
   // `for (await f(); ; )` in a function that is not async: the `await` it
   // can only have meant as the operator, as Unary reports it, where
   // for(init; test; update) heads are read. While they are not, the word is
-  // read as a name, and the head is that loop's or a malformed one.
-  if ReadsTraditionalForHeads then
+  // read as a name, and the head is that loop's or a malformed one. A head
+  // without a `;` of its own, `for (await y of [])`, is a for-of or for-in
+  // head in every profile, refused where its target ends; its `;` is looked
+  // for only once the refusal would be made, so a valid head is not searched.
+  if ReadsTraditionalForHeads and
+     CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
+     not IsAwaitOperatorContext and IsAwaitOperandWithoutAwaitContext and
+     ForHeadHasOwnSemicolon(FCurrent, False, False) then
     RefuseAwaitExpressionWithoutAwaitContext;
   TargetExpr := TargetForForHead;
   TargetEnd := FCurrent;
