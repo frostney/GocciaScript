@@ -564,6 +564,8 @@ begin
     begin
       ArraySetLengthAny(P, I);
       if D.HasWritable and not D.Writable then ArrayLockLength(P);
+      SetFailReason := sfDeleteStopped;
+      SetFailIndex := I - 1;
       Ok := False;
       Exit(True);
     end;
@@ -576,6 +578,17 @@ begin
   P := ObjOf(O);
   if D.HasWritable and not D.Writable then ArrayLockLength(P);
   Result := True;
+end;
+
+{ 10.4.2.4 ArraySetLength with a descriptor of only a value: the [[DefineOwnProperty]] of an array's length that an
+  ordinary [[Set]] makes (10.1.9.2 step 2.d.iv), for the VM's assignment (ArraySetLengthHook) }
+function ArraySetLengthValue(A, V: TValue; var Ok: Boolean): Boolean;
+var D: TPropDesc;
+begin
+  EmptyDesc(D);
+  D.HasValue := True;
+  D.Value := V;
+  Result := ArrayDefineLength(A, D, Ok);
 end;
 
 { 10.5.6 [[DefineOwnProperty]] of a proxy, through its trap }
@@ -2024,6 +2037,7 @@ begin
   TemplateCache := VUndefined;
   RealmVals([@TemplateCache]);
   SetReceiverHook := @SetWithReceiver;
+  ArraySetLengthHook := @ArraySetLengthValue;
   SetProtoHook := @SetPrototypeOfV;
   ProxyCheckHook := @ProxyCheckOM;
   ToObjectHook := @ToObjectV;

@@ -104,6 +104,9 @@ var
   ProxySetHook: function(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;
   { Goccia.ObjModel's O.[[Set]](Key, V, Receiver) (super property assignment) }
   SetReceiverHook: function(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;
+  { Goccia.ObjModel's [[DefineOwnProperty]] of an array's length with only a value, 10.4.2.4 ArraySetLength: the one
+    rule that an assignment, Reflect.set and Object.defineProperty share; Ok is its result }
+  ArraySetLengthHook: function(A, V: TValue; var Ok: Boolean): Boolean = nil;
   { Goccia.ObjModel's 10.5 invariant checks after a trap returned: Kind 0 get (Res the value), 1 has (reported
     absent), 2 deleteProperty (reported deleted), 3 ownKeys (Res the trap result, replaced by the key list),
     4 ownKeys without a trap (Res the target's own keys). Then what the VM asks a proxy for: 5 its own string keys,
@@ -5783,7 +5786,7 @@ end;
 
 { 10.1.9.2 OrdinarySetWithOwnDescriptor (receiver = the object): Ok False where [[Set]] returns false }
 function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean;
-var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx, NewLen: Int64; Dummy: TValue;
+var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx: Int64; Dummy: TValue;
   U: PUpval;
 begin
   Ok := True;
@@ -5856,30 +5859,12 @@ begin
   begin
     if Key = AtomLength then
     begin
+      { ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor step 2.a: the length read before the value is converted }
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;   { a read-only length }
-      { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: ToUint32 and ToNumber of the value must agree }
-      PushRoot(Obj);
-      if not ArrayLengthFromValue(V, NewLen) then begin PopRoots(1); Exit(False); end;
-      O := ObjOf(RootAt(TempTop - 1));
-      PopRoots(1);
-      { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 12-13: a read-only length the conversion made (a valueOf
-        that froze the array): false. Step 12 accepts the length the array already has, which this branch
-        refuses too (#2829) }
-      if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-      if NewLen < ArrayLength(O) then
-      begin
-        { index properties in the shape: the deletion from the end, stopped by a non-configurable one }
-        Idx := ArrayDropShapeIndices(O, NewLen);
-        if Idx > NewLen then
-        begin
-          ArraySetLengthAny(O, Idx);
-          SetFailReason := sfDeleteStopped;
-          SetFailIndex := Idx - 1;
-          Ok := False;
-          Exit(True);
-        end;
-      end;
-      Exit(ArraySetLengthReserved(MkPtr(O), NewLen));
+      { step 2.d.iv: the array's [[DefineOwnProperty]] of length with only the value, §10.4.2.4 ArraySetLength.
+        Its conversions of V may make the length read-only (a valueOf that freezes the array); the length the
+        array already has is then accepted, any other refused }
+      Exit(ArraySetLengthHook(Obj, V, Ok));
     end;
   end;
   { setters and read-only properties on the prototype chain }
