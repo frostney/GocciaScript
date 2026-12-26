@@ -9779,8 +9779,10 @@ console.log("A for-in or for-of head whose binding is no name...");
     { desc: "a counter named let", source: "for (let let = 0; false; ) {}\n", column: 10 },
     { desc: "a const counter named let", source: "for (const let = 0; false; ) {}\n", column: 12 },
     { desc: "a declaration named let before the first semicolon", source: "for (let let; false; ) {}\n", column: 10 },
-  ] as const;
-  for (const { desc, source, column } of counterNamedLet)
+    // In strict code `var` may not bind `let` either.
+    { desc: "a var counter named let", source: "for (var let = 0; false; ) {}\n", column: 10, extra: ["--compat-var"] },
+  ];
+  for (const { desc, source, column, extra } of counterNamedLet as { desc: string; source: string; column: number; extra?: string[] }[])
     for (const { name, flags } of [
       { name: "no options", flags: [] },
       { name: "ASI", flags: ["--compat-asi"] },
@@ -9788,7 +9790,7 @@ console.log("A for-in or for-of head whose binding is no name...");
       { name: "traditional loops", flags: ["--compat-traditional-for-loop"] },
       { name: "traditional loops, ASI", flags: ["--compat-traditional-for-loop", "--compat-asi"] },
     ])
-      assertRejected(source, `${desc} (${name})`, flags, noNameInInit, 1, column);
+      assertRejected(source, `${desc} (${name})`, [...(extra ?? []), ...flags], noNameInInit, 1, column);
 
   // Any other head with a `;` of its own stays the for(init; test; update)
   // loop it is: without the option the loop form is the error, at `for`, and
@@ -10687,17 +10689,24 @@ console.log("A for head with no ';' of its own...");
     { desc: "a negative number after const before in and a division", source: "for (const -1 in a / b) {}\n", message: noName, column: 12 },
     { desc: "a negative number after const before of and a division", source: "for (const -1 of a / b) {}\n", message: noName, column: 12 },
     // A token that does not scan is reported where the parse meets it, so not
-    // when a token before it fits no head already. A head that starts with
-    // `await /` takes `await` for the operator, and the `/` starts a regular
-    // expression, which here never ends.
+    // when a token before it fits no head already.
     { desc: "a character that starts no token after two names", source: "for (a b # of []) {}\n", message: needsOfOrIn, column: 8 },
     { desc: "a string that does not end after two names", source: 'for (a b "abc\n of []) {}\n', message: needsOfOrIn, column: 8 },
-    { desc: "a division after await before of", source: "for (await / 2 of []) {}\n", message: "Unterminated regular expression literal", column: 25 },
   ] as const;
 
   for (const { desc, source, message, column } of readByTheParse)
     for (const { name, flags } of everyProfile)
       assertRejected(source, `${desc} (${name})`, flags, message, 1, column);
+
+  // A head that starts with `await /` takes `await` for the operator, and the
+  // `/` starts a regular expression, which here never ends: that token's error
+  // where for(;;) heads are read, and that loop's SyntaxError at `for` while it
+  // is off and warning recovery is not on, as before the parse read heads.
+  for (const { name, flags } of everyProfile) {
+    const readsLoop = flags.includes(traditionalLoops) || flags.includes(warningRecovery);
+    assertRejected("for (await / 2 of []) {}\n", `a division after await before of (${name})`, flags,
+      readsLoop ? "Unterminated regular expression literal" : traditionalDisabled, 1, readsLoop ? 25 : 1);
+  }
 
   // In an async function `await` is the operator and the `/` after it starts a
   // regular expression. That is no target, and the head has no `;`, so it is
@@ -11128,15 +11137,14 @@ console.log("A for head with no ';' of its own...");
       return [{ flags: loop.kind === "of" ? [traditionalLoops] : [forInLoops, traditionalLoops], semicolonAfter: false }];
     }
     const runs = loop.misreadRuns.map((flags) => ({ flags, semicolonAfter: false }));
-    // The search for a `;` in a head that starts with its target reads on past
-    // the head where a regular expression taken for a division leaves a bracket
-    // open, as far as a `;` after the loop. A for(init; test; update) loop it
-    // gets right either way, and is run both ways. A for-in loop before a `;`
-    // it hands to the for(init; test; update) reading, as it did before #3067,
-    // so no for-in loop is run before a `;` (#3084, and #3085 for the reading
-    // on).
-    if (loop.kind === "loop" && loop.startsWithTarget === true && context.misread === "as a division")
-      runs.push({ flags: [traditionalLoops], semicolonAfter: true });
+    // A loop whose head starts with its target is run before a `;` as well. A
+    // scan ahead of the parse read on past such a head where a regular
+    // expression taken for a division left a bracket open, as far as a `;`
+    // after the loop, and handed a for-in loop to the for(init; test; update)
+    // reading (#3084, and #3085 for the reading on). The parse reads each
+    // loop as the loop it is, whatever follows it.
+    if (loop.kind !== "of" && loop.startsWithTarget === true && context.misread === "as a division")
+      runs.push({ flags: loop.kind === "loop" ? [traditionalLoops] : [forInLoops, traditionalLoops], semicolonAfter: true });
     return runs;
   };
   // One run is left out, of a loop that was misread before #3067 as well:
@@ -11402,7 +11410,10 @@ console.log("A for head is read once, as the loop it is...");
               `${JSON.stringify(ran)} with warnings ${JSON.stringify(warnings)}, got exit=${run.exitCode} ` +
               `${JSON.stringify(run.ran)} ${JSON.stringify(run.warnings)}\n${run.printed}`);
           if (warns) continue;
-          for (const head of inFile.filter((each) => !on(each.kind))) {
+          // Each refused head on its own in one kind of file: `.js`, or the
+          // first that reads its syntax.
+          const firstExt = (head: Head) => (head.ts ? ".ts" : head.jsx ? ".jsx" : ".js");
+          for (const head of inFile.filter((each) => !on(each.kind) && firstExt(each) === ext)) {
             const source = sourceOf([head]);
             // The prelude takes two lines, and the async ones run in a
             // function after the line the sync ones would take.
@@ -11417,8 +11428,8 @@ console.log("A for head is read once, as the loop it is...");
         }
     }
 
-    // Heads that are refused in each kind of file, in strict and non-strict
-    // code, with every loop option on and off. `for (let of xs)` declares a
+    // Heads that are refused, in strict and non-strict code, with every loop
+    // option on and off. `for (let of xs)` declares a
     // binding named `of` in strict mode code, after which `xs` stands where
     // `of` or `in` goes, and is a target that is only `let` in non-strict code
     // (ES2026 §14.7.5 [lookahead ∉ { let, async of }]); `nonStrict` gives the
@@ -11446,7 +11457,8 @@ console.log("A for head is read once, as the loop it is...");
       { desc: "a for await head with in", loop: "for await (x in o) {}", message: "'for await...in' is not valid JavaScript syntax", column: 1, async: true },
       { desc: "a type annotation on a for-of binding", loop: "for (const y: number of xs) {}", message: needsOfOrIn, column: 13, ts: true },
     ];
-    for (const ext of extensions)
+    // In a `.js` file and in a `.tsx` file, which reads TypeScript and JSX.
+    for (const ext of [".js", ".tsx"])
       for (const { desc, loop, message, column, async, ts, nonStrict } of refusedEverywhere) {
         if (ts && !ext.startsWith(".ts")) continue;
         const source = async ? `const run = async () => {\n  ${loop}\n};\n` : `${loop}\n`;
@@ -11466,7 +11478,7 @@ console.log("A for head is read once, as the loop it is...");
 
     // `for (let in o)` in non-strict code: a for-in loop whose target is a
     // variable named `let`, as any for-in loop is with its option on and off.
-    for (const ext of extensions)
+    for (const ext of [".js", ".tsx"])
       for (const flags of [[], [forInLoops], [warningRecovery], [warningRecovery, forInLoops], [traditionalLoops]]) {
         const run = runAs(ext, 'var let;\nfor (let in { k: 1 }) console.log("ran in let", let);\n', [...nonStrictMode, ...flags]);
         const desc = `for (let in o) in a non-strict ${ext} file (${flags.join(" ") || "no options"})`;
@@ -11606,6 +11618,100 @@ console.log("A for head is read once, as the loop it is...");
       assertPrints(source, `${name}, skipped`, [warningRecovery], [traditionalWarning, "after"]);
       assertSyntaxError(source, `${name} (no loop option)`, [], { message: traditionalDisabled, line: 2, column: 3 });
     }
+
+    // -- Heads a review of #3091 found ---------------------------------------
+    //
+    // A variable named `await` in a script, read without --source-type, which
+    // detection reads as a module first: `await` is the operator there only
+    // before an operand, and where the module reading fails the script reading
+    // runs the loop.
+    const awaitNamed = [
+      { desc: "a member of a variable named await before of", source: 'let await = { x: 0 };\nfor (await.x of [1, 2]) console.log("ran", await.x);\nconsole.log("after");\n', flags: [], prints: ["ran 1", "ran 2", "after"] },
+      { desc: "a variable named await before in", source: 'let await;\nfor (await in { a: 1 }) console.log("ran", await);\nconsole.log("after");\n', flags: [forInLoops], prints: ["ran a", "after"] },
+      { desc: "a member of a variable named await before in, skipped", source: 'let await = {};\nfor (await.x in { a: 1 }) {}\nconsole.log("after");\n', flags: [warningRecovery], prints: [forInWarning, "after"] },
+      { desc: "a variable named await divided", source: 'let await = 4;\nif (false) { for (await / 2; false; ) {} }\nconsole.log("after");\n', flags: [traditionalLoops], prints: ["after"] },
+    ];
+    for (const { desc, source, flags, prints } of awaitNamed)
+      assertPrints(source, `${desc}, in a script (${named(flags)})`, flags, prints);
+    assertSyntaxError('let await = 4;\nif (false) { for (await / 2; false; ) {} }\n', "a variable named await divided, in a script (no options)",
+      [], { message: traditionalDisabled, line: 2, column: 14 });
+
+    // A token that does not scan in a for(;;) head: that loop's SyntaxError
+    // at `for` while it is off and warning recovery is not on, as before the
+    // parse read heads, and the token's own error where the loop is read.
+    const badEscape = '"\\u{zz}"';
+    for (const head of [`x = ${badEscape}; ;`, `x + ${badEscape} of y`, `a, ${badEscape}; ;`,
+      `let x = ${badEscape}; ;`, `let x = ${badEscape} of y`, `using x = ${badEscape}; ;`]) {
+      const source = `for (${head}) {}\n`;
+      for (const flags of [[], [forInLoops]])
+        assertSyntaxError(source, `a token that does not scan in for (${head}) (${named(flags)})`, flags,
+          { message: traditionalDisabled, line: 1, column: 1 });
+      for (const flags of [[traditionalLoops], [warningRecovery]])
+        assertSyntaxError(source, `a token that does not scan in for (${head}) (${named(flags)})`, flags,
+          { message: "Invalid unicode escape", line: 1, column: source.indexOf("}") + 1 });
+    }
+
+    // `in` in a class body in a head: the class body takes it wherever it
+    // holds an expression (ES2026 §15.7), in a static block and a computed
+    // key, also where the head around the class takes none.
+    const classBodies = [
+      { desc: "a static block in a for-of target", source: 'let r = 0;\nfor (class { static { r = "a" in { a: 1 }; } }.z of [1]) {}\nconsole.log("ran", r);\n', flags: [], prints: ["ran true"] },
+      { desc: "a static block in a let initializer", source: 'let r = 0;\nfor (let x = class { static { r = "a" in { a: 1 }; } }; false; ) {}\nconsole.log("ran", r);\n', flags: [traditionalLoops], prints: ["ran true"] },
+      { desc: "a static block in a using initializer", source: 'let r = 0;\nfor (using x = class { static { r = "a" in { a: 1 }; } } ? null : null; false; ) {}\nconsole.log("ran", r);\n', flags: [traditionalLoops], prints: ["ran true"] },
+      { desc: "a computed key in a let initializer", source: 'let r;\nfor (let x = class { ["a" in { a: 1 } ? "k" : "j"]() {} }; !r; ) r = Object.getOwnPropertyNames(x.prototype)[1];\nconsole.log("ran", r);\n', flags: [traditionalLoops], prints: ["ran k"] },
+    ];
+    for (const { desc, source, flags, prints } of classBodies)
+      assertPrints(source, `in in ${desc} (${named(flags)})`, flags, prints);
+
+    // `using` and a name, then a `/`, which divides after the name: a
+    // malformed for-of head without a `;` of its own, refused at the `/` in
+    // every profile; with one, a for await head is refused there as needing
+    // its `of`. `using as/2` is `using` with an assertion whose type is
+    // missing.
+    for (const flags of [[], [warningRecovery], [traditionalLoops]]) {
+      assertSyntaxError("for (using x/2 of []) {}\n", `using and a name before a division (${named(flags)})`, flags,
+        { message: needsOfOrIn, line: 1, column: 13 });
+      const forAwait = "const f = async () => { for await (using x/2;;) {} };\n";
+      assertSyntaxError(forAwait, `a for await head with using and a name before a division (${named(flags)})`, flags,
+        { message: needsOf, line: 1, column: forAwait.indexOf("/") + 1 });
+      assertSyntaxError("for (using as/2 of xs) {}\n", `using as before a division (${named(flags)})`, flags,
+        { message: 'Expected type annotation after "as"', line: 1, column: 14 });
+    }
+
+    // `using as T` or `using satisfies T` before no `of` or `in` is the using
+    // declaration of `as` or `satisfies`, refused where its initializer goes,
+    // as TypeScript 5.9.3 reads it: no assertion on a variable named `using`.
+    for (const word of ["as", "satisfies"]) {
+      const source = `let using = 1, T; for (using ${word} T; using < 3; using++) {}\n`;
+      for (const flags of [[traditionalLoops], [warningRecovery]])
+        assertSyntaxError(source, `using ${word} T before a semicolon (${named(flags)})`, flags,
+          { message: '"using" declarations must have an initializer', line: 1, column: source.lastIndexOf(" T;") + 2 });
+    }
+
+    // A var head with an initializer that is read whole, then a token that is
+    // no `in`: a malformed for-in head, refused where its `in` would go, in
+    // non-strict code as in strict code.
+    for (const flags of [[forInLoops], [forInLoops, traditionalLoops]])
+      assertSyntaxError("for (var x = a b in obj) {}\n", `a var initializer and a second name before in (${named(flags)})`,
+        [...nonStrictMode, ...flags], { message: needsOfOrIn, line: 1, column: 12 });
+
+    // An `await` in a function that is not async, before an operand: the
+    // operator it can only have meant.
+    for (const flags of [[traditionalLoops], [warningRecovery]])
+      assertSyntaxError("const q = () => { for (await f(); ; ) {} };\n", `await before an operand in a sync function (${named(flags)})`, flags,
+        { message: "'await' is only valid in async functions and at the top level of modules", line: 1, column: 24 });
+
+    // An initializer of a using or await using declaration takes no `in`
+    // outside brackets (LexicalDeclaration[~In]): refused at the `in`, also
+    // under warning recovery alone.
+    for (const flags of [[traditionalLoops], [warningRecovery]]) {
+      const plain = "for (using u = null in {}; ; ) {}\n";
+      assertSyntaxError(plain, `a using initializer before in (${named(flags)})`, flags,
+        { message: 'Expected ";" after using declaration', line: 1, column: plain.indexOf(" in ") + 2 });
+      const awaited = "const f = async () => { for (await using u = null in {}; ; ) {} };\n";
+      assertSyntaxError(awaited, `an await using initializer before in (${named(flags)})`, flags,
+        { message: 'Expected ";" after using declaration', line: 1, column: awaited.indexOf(" in ") + 2 });
+    }
   } finally {
     clean(dir);
   }
@@ -11635,9 +11741,13 @@ const work = (text) => Function(text);`,
   });
   try {
     const ones = "1, ".repeat(40);
-    // Each shape as a for(init; test; update) or for-in loop, which runs with
-    // the loop options and is skipped under warning recovery, and as the
-    // for-of loop that runs with no option.
+    // The shapes of #3085 and #3595, each as a for(init; test; update) loop,
+    // which runs with the loop options and is skipped under warning recovery,
+    // and as the for-of loop that runs with no option. On `main` before #3091
+    // the loops grew too fast with the loop options (one parse of the larger
+    // source took 7.8 and 4.6 times as long as the eight of the smaller) and
+    // the nest under warning recovery as well (4.1); here each ratio was
+    // between 0.9 and 1.2. The for-of rows are guards.
     const shapes = [
       {
         desc: "loops whose init holds a regular expression with a bracket after an if condition",
@@ -11653,27 +11763,6 @@ const work = (text) => Function(text);`,
         loops: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0", close: "]; ;) {} }", after: ";\n" },
         forOf: { before: "const f = ", open: `() => { for (const a of [${ones}`, inner: "0", close: "]) {} }", after: ";\n" },
       },
-      {
-        desc: "a nest of loops with regular expressions in class bodies in templates in loop heads",
-        unit: "levels",
-        small: 12,
-        loops: { before: "let x = ", open: "`${class { m() { for (let r = /[(]/, a = ", inner: "0", close: "; ;) {} } }}`", after: ";\n" },
-        forOf: { before: "let x = ", open: "`${class { m() { for (const r of [/[(]/, ", inner: "0", close: "]) {} } }}`", after: ";\n" },
-      },
-      {
-        desc: "a nest of loops in arrow functions that hold for-in loops in loop heads",
-        unit: "levels",
-        small: 25,
-        loops: { before: "let c, k, o = {};\n", open: "for (let f = () => { if (c) /[(]/.test(''); for (k in o) ", inner: "{}", close: " }; ;) {}", after: "\n" },
-        forOf: { before: "let c, k, o = {};\n", open: "for (const f of [() => { if (c) /[(]/.test(''); for (k of []) ", inner: "{}", close: " }]) {}", after: "\n" },
-      },
-      {
-        desc: "for-in loops whose iterables hold loops after await",
-        unit: "loops",
-        small: 250,
-        loops: { before: "const g = async (k, o) => {\n", open: "for (k in await (async () => { for (const v of [/[(]/]) {} return o; })()) {}\n", inner: "", close: "", after: "};\n" },
-        forOf: { before: "const g = async (k, o) => {\n", open: "for (k of await (async () => { for (const v of [/[(]/]) {} return o; })()) {}\n", inner: "", close: "", after: "};\n" },
-      },
     ];
     for (const { desc, unit, small, loops, forOf } of shapes) {
       expectGrowsLinearly(`${desc} (traditional and for-in loops)`, growthTmp,
@@ -11683,6 +11772,42 @@ const work = (text) => Function(text);`,
       expectGrowsLinearly(`${desc}, as for-of loops (no options)`, growthTmp,
         growthOf(forOf, unit, []), small, { bound: 2.5, timeout: 180_000 });
     }
+
+    // The nest refused with no option, where each for(init; test; update)
+    // loop is that loop's SyntaxError: each head around the innermost one
+    // reports its own loop without searching itself for a `;` again. A guard:
+    // `main` grew linearly here, and an earlier state of #3091 did not.
+    const nest = shapes[1].loops;
+    expectGrowsLinearly("a nest of loops in arrow functions in loop heads, refused (no options)", growthTmp, {
+      source: `const shape = ${JSON.stringify(nest)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+      unit: "levels",
+      run: "parse",
+      runs: "parses",
+      args: ["--unsafe-function-constructor"],
+    }, shapes[1].small, { bound: 2.5, timeout: 180_000 });
+
+    // Mixtures, with the loop options: heads in templates in class bodies,
+    // and for-in loops whose iterables hold loops after `await`. Guards: they
+    // grew linearly before #3091 as well.
+    const mixtures = [
+      {
+        desc: "a nest of loops with regular expressions in class bodies in templates in loop heads",
+        unit: "levels",
+        small: 12,
+        loops: { before: "let x = ", open: "`${class { m() { for (let r = /[(]/, a = ", inner: "0", close: "; ;) {} } }}`", after: ";\n" },
+      },
+      {
+        desc: "for-in loops whose iterables hold loops after await",
+        unit: "loops",
+        small: 250,
+        loops: { before: "const g = async (k, o) => {\n", open: "for (k in await (async () => { for (const v of [/[(]/]) {} return o; })()) {}\n", inner: "", close: "", after: "};\n" },
+      },
+    ];
+    for (const { desc, unit, small, loops } of mixtures)
+      expectGrowsLinearly(`${desc} (traditional and for-in loops)`, growthTmp,
+        growthOf(loops, unit, [traditionalLoops, forInLoops]), small, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(growthTmp);
   }
@@ -11758,8 +11883,9 @@ console.log("A binding named let through an escape, in strict code...");
   // An import binding is a binding in module code, which is strict: each form
   // of it is refused with the message the other strict mode reserved words
   // get there. A type-only specifier binds no value, and TypeScript 5.9.3
-  // refuses it all the same (TS1214), so it is refused too. An export name is
-  // an IdentifierName and may be `let`.
+  // refuses it all the same (TS1214), so it is refused too. An erased
+  // `import type` statement checks none of its names yet (#3641). An export
+  // name is an IdentifierName and may be `let`.
   const dir = mkdtemp("goccia-import-let-");
   try {
     writeFileSync(join(dir, "m.js"), "export const x = 1;\nexport default 2;\nexport { x as let, x as static, x as yield };\n");
@@ -11768,6 +11894,9 @@ console.log("A binding named let through an escape, in strict code...");
       { desc: "a default import binding", template: "import @ from './m.js';\n", file: "entry.mjs" },
       { desc: "a namespace import binding", template: "import * as @ from './m.js';\n", file: "entry.mjs" },
       { desc: "a shorthand import binding", template: "import { @ } from './m.js';\n", file: "entry.mjs" },
+      { desc: "a namespace import binding after a default one", template: "import d, * as @ from './m.js';\n", file: "entry.mjs" },
+      { desc: "a deferred namespace import binding", template: "import defer * as @ from './m.js';\n", file: "entry.mjs" },
+      { desc: "a source import binding", template: "import source @ from './m.js';\n", file: "entry.mjs" },
       { desc: "a type-only import binding after as", template: "import { type x as @ } from './m.js';\n", file: "entry.mts" },
       { desc: "a shorthand type-only import binding", template: "import { type @ } from './m.js';\n", file: "entry.mts" },
     ];

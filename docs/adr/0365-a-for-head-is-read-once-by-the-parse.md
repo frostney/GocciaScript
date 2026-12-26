@@ -57,7 +57,8 @@ search past a `/` for heads that start with no declaration, so it read those hea
   binding goes. Warning recovery does not skip it. An `of` after an operand at the head's depth ends the search, since
   no expression has one there. A bracket that is not closed leaves no `;` at the head's depth after it. A token that
   does not scan ends the search with none, and where the parse meets that token before any token that fits no head, the
-  lexer's error is reported as itself. A search that reaches the nesting limit leaves the head to the `for(;;)`
+  lexer's error is reported as itself, or, in a head read as a `for(;;)` head, that loop's `SyntaxError` at `for` while
+  it is off and warning recovery is not on, as before. A search that reaches the nesting limit leaves the head to the `for(;;)`
   reading's error. The search still tells a division from a regular expression by the token before the `/`, but it runs
   only on a head that is a `SyntaxError` either way, past the token where the parse failed, where no goal is right, and
   it only picks which of two errors is reported.
@@ -82,7 +83,11 @@ goal of every token it reads, so only reading the head with the parse settles al
   `for (const -1 of [1, 2)` and `for (a b # of [])` are each refused at the first token that fits no head, in every
   profile, and `for await (x / y)` at the `/`.
 - Parsing a head costs the same whatever its loops hold: #3085's loops and #3595's nests parse in time that grows with
-  their size, with every loop option, under warning recovery and in the default profile.
+  their size, with every loop option, under warning recovery and in the default profile, where each loop of the nest is
+  reported as off without a search. An error of a head's grammar deep in a nest of heads is still searched for its `;`
+  by each head around it, so it is reported in time that grows with the square of the nest's depth, as it was before
+  (#3642), and so is a loop that is off deep in a nest of `var x = init in obj` heads of ES2026 B.3.5 in non-strict
+  code, each of which is searched for its `in` to report that loop at its own `for`.
 - A head that is a `SyntaxError` is still searched once for its `;`, so which error it gets can depend on a guessed `/`
   past the point where it went wrong. Whether a head is accepted never does.
 - A `for...in` head while `--compat-for-in-loop` is off and warning recovery is not on is still not read past its `in`:
