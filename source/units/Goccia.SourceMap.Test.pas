@@ -6,15 +6,15 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
   TestingPascalLibrary,
-  TextEncoding,
-  TextSemantics,
 
   Goccia.Base64,
+  Goccia.FileUtils,
   Goccia.SourceMap,
   Goccia.SourceMap.Consumer,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
 
 type
   TSourceMapTests = class(TTestSuite)
@@ -79,7 +79,7 @@ end;
 
 procedure TSourceMapTests.WriteFixtureFile(const APath, AText: string);
 begin
-  FileUtils.WriteUTF8FileText(APath, AText);
+  Goccia.FileUtils.WriteUTF8FileText(APath, AText);
 end;
 
 procedure TSourceMapTests.TestVersionIsThree;

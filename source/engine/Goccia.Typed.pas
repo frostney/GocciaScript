@@ -18,7 +18,7 @@ unit Goccia.Typed;
 interface
 
 uses
-  SysUtils, Math, BigInteger, Goccia.Core, Goccia.Shared, Goccia.BigIntV;
+  SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Shared, Goccia.BigIntV;
 
 const
   ckBytes = 10;

@@ -15,7 +15,7 @@ function TryDecodeFFIUTF8String(const AValue: PAnsiChar;
 implementation
 
 uses
-  TextEncoding;
+  Goccia.TextEncoding;
 
 function TryEncodeFFIUTF8String(const AText: string;
   out ABytes: TBytes): Boolean;

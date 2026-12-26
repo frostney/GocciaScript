@@ -1,6 +1,6 @@
 unit CLI.Parser;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -27,7 +27,7 @@ uses
   {$IFDEF MSWINDOWS},
   Windows{$ENDIF},
 
-  ProcessEncoding;
+  Goccia.ProcessEncoding;
 
 {$IFDEF MSWINDOWS}
 type

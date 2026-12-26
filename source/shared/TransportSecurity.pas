@@ -3,7 +3,7 @@ unit TransportSecurity;
 // Cross-platform TLS transport for blocking sockets.
 // macOS uses SecureTransport, Windows uses SChannel, Unix uses OpenSSL.
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -305,18 +305,18 @@ uses
   {$IFDEF UNIX}
   {$IFNDEF DARWIN}
   ctypes,
-  CriticalSections,
-  DynamicLibraries,
+  Goccia.CriticalSections,
+  Goccia.DynamicLibraries,
   OpenSSL,
-  SigPipeGuard,
+  Goccia.SigPipeGuard,
   {$ENDIF}
   {$ENDIF}
   {$IFDEF MSWINDOWS}
   Windows,
   {$ENDIF}
   Math,
-  TextEncoding,
-  TimingUtils;
+  Goccia.TextEncoding,
+  Goccia.TimingUtils;
 
 const
   TSB_NONE = 0;
@@ -1083,7 +1083,7 @@ end;
 { OpenSSL's socket BIO writes with plain write(2), so MSG_NOSIGNAL cannot reach
   it, and a write to a peer that reset the connection raises SIGPIPE: the
   handshake, a read (a key update), a write and SSL_shutdown's close_notify
-  all write. Each of those calls therefore runs under SigPipeGuard, so the
+  all write. Each of those calls therefore runs under Goccia.SigPipeGuard, so the
   write fails with EPIPE (SSL_ERROR_SYSCALL) and the process, the embedder's
   own handlers and every other thread are left alone. Darwin and the BSDs set
   SO_NOSIGPIPE on the socket instead. }

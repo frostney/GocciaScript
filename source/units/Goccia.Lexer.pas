@@ -9,9 +9,8 @@ uses
   Generics.Collections,
   SysUtils,
 
-  StringBuffer,
-
   Goccia.SourceSpan,
+  Goccia.StringBuffer,
   Goccia.Token;
 
 type
@@ -244,17 +243,16 @@ type
 implementation
 
 uses
-  NumericText,
-  TextEncoding,
-  TextSemantics,
-  TimingUtils,
-
   Goccia.Error,
   Goccia.Error.Suggestions,
   Goccia.Identifier,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
-  Goccia.NativeLimits;
+  Goccia.NativeLimits,
+  Goccia.NumericText,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
+  Goccia.TimingUtils;
 
 // SysUtils.CharInSet for WideChar is not inline, which makes every character
 // test in the scanning loops a call. Same test, inlined.
@@ -740,7 +738,7 @@ begin
 end;
 
 // Refuses the character the token starts with, named whole: the source is
-// UTF-16, so a character outside the BMP is two code units (TextSemantics
+// UTF-16, so a character outside the BMP is two code units (Goccia.TextSemantics
 // DescribeCharacterAt).
 procedure TGocciaLexer.RaiseUnexpectedCharacter;
 begin
@@ -1315,7 +1313,7 @@ begin
   if CodePoint > MAX_UNICODE_CODE_POINT then
     raise TGocciaLexerError.Create('Invalid unicode code point', FLine, FColumn, FFileName, GetSourceLines,
       SSuggestUnicodeCodePointRange);
-  Result := TextEncoding.CodePointToUTF16(CodePoint);
+  Result := Goccia.TextEncoding.CodePointToUTF16(CodePoint);
 end;
 
 function TGocciaLexer.ScanHexEscape: string;
@@ -1340,7 +1338,7 @@ begin
       SSuggestHexEscapeFormat);
 
   CodePoint := StrToInt('$' + HexStr);
-  Result := TextEncoding.CodePointToUTF16(CodePoint);
+  Result := Goccia.TextEncoding.CodePointToUTF16(CodePoint);
 end;
 
 procedure TGocciaLexer.AppendStringEscape(var ASB: TStringBuffer;
@@ -1350,7 +1348,7 @@ begin
     'u': ASB.Append(ScanUnicodeEscape);
     'x': ASB.Append(ScanHexEscape);
   else
-    ASB.Append(TextEncoding.CodePointToUTF16(AOctalValue));
+    ASB.Append(Goccia.TextEncoding.CodePointToUTF16(AOctalValue));
   end;
 end;
 
@@ -1497,7 +1495,7 @@ begin
 
   if CodePoint > MAX_UNICODE_CODE_POINT then
     Exit(False);
-  ASB.Append(TextEncoding.CodePointToUTF16(CodePoint));
+  ASB.Append(Goccia.TextEncoding.CodePointToUTF16(CodePoint));
   Result := True;
 end;
 
@@ -1523,7 +1521,7 @@ begin
     Exit(False);
 
   CodePoint := StrToInt('$' + HexStr);
-  ASB.Append(TextEncoding.CodePointToUTF16(CodePoint));
+  ASB.Append(Goccia.TextEncoding.CodePointToUTF16(CodePoint));
   Result := True;
 end;
 

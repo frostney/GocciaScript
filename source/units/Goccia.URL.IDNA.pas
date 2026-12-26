@@ -38,11 +38,11 @@ uses
 
   Generated.IDNAData,
   Generated.UnicodeNormalizationData,
-  StringBuffer,
-  TextSemantics,
-  UnicodeNormalization,
 
-  Goccia.NativeLimits;
+  Goccia.NativeLimits,
+  Goccia.StringBuffer,
+  Goccia.TextSemantics,
+  Goccia.UnicodeNormalization;
 
 type
   TCodePoints = TArray<Cardinal>;

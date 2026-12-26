@@ -11,13 +11,13 @@ uses
   Process,
   SysUtils,
 
-  ChildProcess in 'source/shared/ChildProcess.pas',
-  FileUtils in 'source/shared/FileUtils.pas',
-  FPCSafeSEH in 'source/shared/FPCSafeSEH.pas',
-  FPCToolchain in 'source/shared/FPCToolchain.pas',
-  PreludeIncludes in 'source/shared/PreludeIncludes.pas',
-  ProcessEncoding in 'source/shared/ProcessEncoding.pas',
-  ProcessorDetection in 'source/shared/ProcessorDetection.pas',
+  Goccia.ChildProcess in 'source/shared/Goccia.ChildProcess.pas',
+  Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas',
+  Goccia.FPCSafeSEH in 'source/shared/Goccia.FPCSafeSEH.pas',
+  Goccia.FPCToolchain in 'source/shared/Goccia.FPCToolchain.pas',
+  Goccia.PreludeIncludes in 'source/shared/Goccia.PreludeIncludes.pas',
+  Goccia.ProcessEncoding in 'source/shared/Goccia.ProcessEncoding.pas',
+  Goccia.ProcessorDetection in 'source/shared/Goccia.ProcessorDetection.pas',
 
   base64;
 
@@ -411,7 +411,7 @@ begin
     begin
       // -O4 for aggressive optimization. The one -O4 optimization that is
       // unsafe for this engine, FASTMATH, is force-disabled at the source level
-      // in Shared.inc ({$OPTIMIZATION NOFASTMATH}) because it violates the
+      // in Goccia.inc ({$OPTIMIZATION NOFASTMATH}) because it violates the
       // IEEE-754 double semantics JavaScript requires (it miscompiled the
       // edge-case Temporal hoursInDay DST math — PR #797). Keeping the guard in
       // source rather than here makes it a compiler-enforced invariant that
@@ -716,7 +716,7 @@ begin
 end;
 
 { Copies the compiled resources units link into AUnitDirectory, each one missing there or with other bytes: a unit FPC
-  reuses from its .ppu finds its resource there, not beside its source. source/shared/*.res (the Windows manifest FileUtils links) always, and
+  reuses from its .ppu finds its resource there, not beside its source. source/shared/*.res (the Windows manifest Goccia.FileUtils links) always, and
   source/generated/*.res (the engine's data) when AWithEngineData. }
 procedure CopyLinkedResources(const AUnitDirectory: string; const AWithEngineData: Boolean);
 var
@@ -893,7 +893,7 @@ begin
   end;
 end;
 
-{ Brings the committed prelude includes up to date (PreludeIncludes), so an edited prelude is what gets compiled. A
+{ Brings the committed prelude includes up to date (Goccia.PreludeIncludes), so an edited prelude is what gets compiled. A
   prelude that is not UTF-8 stops the build with its file, line and column, in FPC's own error form and on standard
   error, so that neither a filter of the build's output for errors nor one of standard output hides it. }
 procedure UpdateEnginePreludes;
@@ -1392,7 +1392,7 @@ begin
   UpdateEnginePreludes;
   EnsureEngineSnapshot(ATarget);
   UnitDir := UnitDirectoryOfMode(TargetUnitOutputDirectory(ATarget)) + GocciaVariantSuffix;
-  { ICU linked in or not changes what ICU.pas compiles to, and FPC does not recompile a unit for a new define }
+  { ICU linked in or not changes what Goccia.ICU.pas compiles to, and FPC does not recompile a unit for a new define }
   if WasmICUDirectory <> '' then
   begin
     if not FileExists(WasmICUDirectory + DirectorySeparator + 'lib' + DirectorySeparator + 'libicuuc.a') then
@@ -1848,7 +1848,7 @@ end;
   directory the program took its permissions from gets them back first, as scripts/run-unit-tests.sh gives them. }
 procedure RemoveTestTempDir(const ATempRoot, AName, ATempDir: string);
 var
-  { FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
+  { Goccia.FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
   RemoveError: UnicodeString;
   {$IFDEF UNIX}
   Ignored: string;
