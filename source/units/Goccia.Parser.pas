@@ -104,7 +104,9 @@ type
 
   // What the type argument list that a '<' opens can belong to, by the token
   // after it. A list that is none, such as `< b + 1 >`, can belong to nothing.
-  TGocciaTypeArgumentUse = (tauCall, tauConstructor);
+  // tauInstantiation is a list on a value that no call follows, `f<string>;`
+  // (TypeScript's instantiation expression).
+  TGocciaTypeArgumentUse = (tauCall, tauConstructor, tauInstantiation);
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
@@ -330,6 +332,9 @@ type
     // comparison chain in JavaScript. Resolved once from the source file's
     // extension; see IsTypeScriptExtension.
     FAllowsTypeScriptOnlySyntax: Boolean;
+    // A `.tsx` file keeps every comparison that runs as one where a value's
+    // type arguments could close (CanFollowInstantiationTypeArguments).
+    FIsTSXFile: Boolean;
     // Which text a preprocessor wrote rather than copied; nil when nothing
     // rewrote the source. Not owned.
     FPreprocessorOriginMap: TGocciaOriginMap;
@@ -920,7 +925,8 @@ type
       const AStarts: TGocciaTypeArgumentStarts = nil): Boolean;
     function TryCollectCallExpressionTypeArguments(
       out ATypeArguments: TGocciaTypeRangeArray;
-      const AAfterBareNew: Boolean = False;
+      out AInstantiation: Boolean;
+      const AArgumentsOnly: Boolean = False;
       const AStarts: TGocciaTypeArgumentStarts = nil): Boolean;
     function TrySkipElementTypeArguments(
       out ATypeArguments: TGocciaTypeRangeArray): Boolean;
@@ -948,9 +954,12 @@ type
       const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
     function CanFollowConstructorTypeArguments(const AGreater,
       AFollower: TGocciaToken): Boolean;
-    function TryReadTypeArgumentList(const AUse: TGocciaTypeArgumentUse;
+    function CanFollowInstantiationTypeArguments(const AGreater,
+      AFollower: TGocciaToken): Boolean;
+    function TryReadTypeArgumentList(const AUses: TGocciaTypeArgumentUses;
       const AStarts: TGocciaTypeArgumentStarts;
-      out ATypeArguments: TGocciaTypeRangeArray): Boolean;
+      out ATypeArguments: TGocciaTypeRangeArray;
+      out AUse: TGocciaTypeArgumentUse): Boolean;
     procedure SkipUnsupportedFunctionSignature(
       const AIsAsync: Boolean = False);
     // Centralized 'async function' check: enforces same-line constraint,
@@ -1291,11 +1300,35 @@ const
   AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace,
     gttExtends];
 
+  // What ends the type of an `as` or `satisfies` assertion
+  // (CollectExpressionTypeAnnotation).
+  ASSERTED_TYPE_TERMINATORS: array[0..46] of TGocciaTokenType = (
+    gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
+    gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
+    gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
+    gttLess, gttLessEqual, gttGreater, gttGreaterEqual,
+    gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
+    gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
+    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
+    gttPercentAssign, gttPowerAssign, gttLeftShiftAssign, gttRightShiftAssign,
+    gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
+    gttBitwiseXorAssign, gttNullishCoalescingAssign,
+    gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs);
+
   // What makes type arguments a call's or a tagged template's: a '(' or a
   // template after them. A class's `extends` expression, ambient or not, goes
   // on past type arguments only before one of these (#3115).
   CALL_TYPE_ARGUMENT_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen,
     gttTemplate, gttTemplateHead];
+
+  // The tokens that start an expression in TypeScript's isStartOfExpression,
+  // less '(', '[', a template, '<', '+', '-' and '/', which the type argument
+  // follower rules weigh apart (CanFollowConstructorTypeArguments).
+  TYPESCRIPT_EXPRESSION_STARTS = [gttNumber, gttBigInt, gttString,
+    gttRegex, gttTrue, gttFalse, gttNull, gttIdentifier, gttLet, gttStatic,
+    gttFrom, gttClass, gttNew, gttThis, gttSuper, gttImport, gttFunction,
+    gttTypeof, gttVoid, gttDelete, gttNot, gttBitwiseNot, gttIncrement,
+    gttDecrement, gttSlashAssign, gttLeftBrace, gttHash, gttAt];
 
   // What a `/` scans as: an operator under the Div goal, a regular expression
   // under the RegExp goal (AsksAsOperator).
@@ -1440,6 +1473,7 @@ begin
   FCompileProfile := TGocciaCompileProfiler.Instance;
   FFileName := AFileName;
   FAllowsTypeScriptOnlySyntax := IsTypeScriptFileName(AFileName);
+  FIsTSXFile := SameText(ExtractFileExt(AFileName), EXT_TSX);
   FSourceLinesField := ASourceLines;
   FCurrent := 0;
   FWarningCount := 0;
@@ -1482,6 +1516,7 @@ begin
   FCompileProfile := TGocciaCompileProfiler.Instance;
   FFileName := AFileName;
   FAllowsTypeScriptOnlySyntax := IsTypeScriptFileName(AFileName);
+  FIsTSXFile := SameText(ExtractFileExt(AFileName), EXT_TSX);
   FSourceLinesField := ASourceLines;
   FCurrent := 0;
   FWarningCount := 0;
@@ -4602,6 +4637,22 @@ begin
   Result := Call;
 end;
 
+{ Whether type arguments that no call follows were erased from AExpr,
+  `f<string>` (TypeScript's instantiation expression, CallTail). What is left
+  is the value `f`, but it is no reference: TypeScript does not let it be
+  assigned to or updated (TS2364, TS2357), and neither does this parser. }
+function IsInstantiationExpression(const AExpr: TGocciaExpression): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if not Assigned(AExpr) then
+    Exit;
+  for I := 0 to AExpr.TypeAssertionCount - 1 do
+    if AExpr.TypeAssertions[I].Kind = takInstantiation then
+      Exit(True);
+end;
+
 function TGocciaParser.UnarySlow: TGocciaExpression;
 var
   Operator: TGocciaToken;
@@ -4711,7 +4762,8 @@ begin
         // Only allow on identifiers and member expressions
         if not ((Right is TGocciaIdentifierExpression) or
                 (Right is TGocciaMemberExpression) or
-                (Right is TGocciaPrivateMemberExpression)) then
+                (Right is TGocciaPrivateMemberExpression)) or
+           IsInstantiationExpression(Right) then
           raise TGocciaSyntaxError.Create('Invalid target for increment/decrement',
             Operator.StartLine, Operator.Column, FFileName, FSourceLines,
             SSuggestValidIncrementTarget);
@@ -4890,8 +4942,9 @@ var
   PendingTypeArguments, TypeArguments: TGocciaTypeRangeArray;
   Token: TGocciaToken;
   SpreadSpan: TGocciaSourceSpan;
-  Line, Column: Integer;
+  Line, Column, ListStart: Integer;
   CurrentType: TGocciaTokenType;
+  Instantiation: Boolean;
 begin
   Result := ACallee;
 
@@ -4994,7 +5047,8 @@ begin
             // Only allow on identifiers and member expressions
             if not ((Result is TGocciaIdentifierExpression) or
                     (Result is TGocciaMemberExpression) or
-                    (Result is TGocciaPrivateMemberExpression)) then
+                    (Result is TGocciaPrivateMemberExpression)) or
+               IsInstantiationExpression(Result) then
               raise TGocciaSyntaxError.Create('Invalid target for increment/decrement',
                 Line, Column, FFileName, FSourceLines,
                 SSuggestValidIncrementTarget);
@@ -5032,9 +5086,22 @@ begin
           // template were already probed inside `new`'s callee (`PrimarySlow`);
           // if `new` declined them, `CallTail` must not take a template here
           // and reorder them to `(new X)<T>`x``, so only a call's '(' follows.
+          // A list that no call follows, `f<string>;`, is erased from the
+          // value it applies to and recorded on it, as an assertion is: the
+          // value goes on as the chain's link (TypeScript's instantiation
+          // expression), and it is no assignment target
+          // (IsInstantiationExpression).
+          ListStart := Peek.Span.StartOffset;
           if not TryCollectCallExpressionTypeArguments(PendingTypeArguments,
+            Instantiation,
             (Result is TGocciaNewExpression) and (FBareNewEnd = FCurrent)) then
             Break;
+          if Instantiation then
+          begin
+            RecordTypeAssertion(Result, takInstantiation, ListStart,
+              Previous.Span.EndOffset, PendingTypeArguments);
+            PendingTypeArguments := nil;
+          end;
         end;
     else
       Break;
@@ -8075,7 +8142,9 @@ begin
   Left := ALeft;
 
   // Single-parameter unparenthesized arrow: ident [no LineTerminator here] => body
-  if Left is TGocciaIdentifierExpression then
+  // A value with type arguments, `(f<T>) => 1`, is no parameter.
+  if (Left is TGocciaIdentifierExpression) and
+     not IsInstantiationExpression(Left) then
   begin
     if CheckWithLexicalGoal(gttArrow, glgInputElementDiv) and
        not HasLineTerminatorBetween(Previous, FTokens[FCurrent]) then
@@ -8140,6 +8209,9 @@ begin
     Column := OperatorToken.Column;
     Right := AssignmentInheritingConsequentDepth;
 
+    if IsInstantiationExpression(Left) then
+      raise TGocciaSyntaxError.Create('Invalid assignment target', Left.Line,
+        Left.Column, FFileName, FSourceLines, SSuggestValidAssignmentTarget);
     // Check for destructuring assignment
     if (Operator = gttAssign) and IsAssignmentPattern(Left) then
     begin
@@ -12130,6 +12202,10 @@ end;
 // `[` outside a class body, where it starts no computed member name), is a
 // SyntaxError where it stands (#3471). Any other expression goes in
 // parentheses.
+//
+// In TypeScript source a decorator's call may take type arguments,
+// `@d<string>()`, as a call elsewhere does; they are erased with it. Only a
+// call takes them: `@d<string> class C {}` stays an error, as in TypeScript.
 function TGocciaParser.ParseDecoratorExpression(
   const AInClassBody: Boolean): TGocciaExpression;
 var
@@ -12139,6 +12215,8 @@ var
   Line, Column: Integer;
   CalleeEnd, Token: TGocciaToken;
   SpreadSpan: TGocciaSourceSpan;
+  TypeArguments: TGocciaTypeRangeArray;
+  Instantiation: Boolean;
 
   // `await` where it is the operator and `yield` in a generator are no
   // IdentifierReference (ES2026 §13.1). At the top level of a source whose
@@ -12203,6 +12281,9 @@ begin
       CountChainLink;
     end;
 
+    TypeArguments := nil;
+    if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+      TryCollectCallExpressionTypeArguments(TypeArguments, Instantiation, True);
     if Check(gttLeftParen) then
     begin
       { Read before Advance consumes the `(`, as in Call. }
@@ -12233,6 +12314,7 @@ begin
       end;
       Result := TGocciaCallExpression.Create(Result, Arguments,
         SourceSpanFromToken(CalleeEnd));
+      Result.AddTypeRanges(TypeArguments);
       NoteDirectEvalCandidate(TGocciaCallExpression(Result));
       CountChainLink;
     end;
@@ -13640,6 +13722,7 @@ var
   ClassGenericParams, ClassImplementsClause, FieldType: string;
   ClassTypeRanges, FieldTypeRanges: TGocciaTypeRangeArray;
   TypeStart: Integer;
+  LastAssertion: TGocciaTypeAssertion;
   InstancePropertyTypes: TStringStringMap;
   MemberDecorators: TGocciaDecoratorList;
   Elements: TGocciaClassElementArray;
@@ -13715,6 +13798,22 @@ begin
         raise TGocciaSyntaxError.Create('Expected superclass expression',
           Previous.StartLine, Previous.Column, FFileName, FSourceLines,
           SSuggestProvideSuperclassName);
+      // `class A extends B<T>` with the `{` or `implements` on the next line
+      // reads `B<T>` as a value with type arguments; the list is the clause's,
+      // as on one line, and TypeScript gives both the same tree.
+      if IsInstantiationExpression(SuperClassExpression) then
+      begin
+        LastAssertion := SuperClassExpression.TypeAssertions[
+          SuperClassExpression.TypeAssertionCount - 1];
+        if (LastAssertion.Kind = takInstantiation) and
+           not (SuperClassExpression.HasParenRange and
+                (SuperClassExpression.ParenEndOffset >
+                 LastAssertion.EndOffset)) then
+        begin
+          AppendTypeRanges(ClassTypeRanges, LastAssertion.TypeRanges);
+          SuperClassExpression.DropLastTypeAssertion;
+        end;
+      end;
       if SuperClassExpression is TGocciaIdentifierExpression then
         SuperClass := TGocciaIdentifierExpression(SuperClassExpression).Name
       else
@@ -15085,12 +15184,28 @@ end;
 // '?' of its own, or — after a complete operand — a token on a new line that
 // cannot continue the expression (the automatic semicolon insertion boundary).
 // A block arrow body is a brace group, so `=> { ... }` skips whole too.
+//
+// Type syntax outside every bracket is stepped over as the parse reads it, so
+// that its ',', '?' and ':' end nothing: a call's, a value's or a `new`
+// expression's type arguments, through the readers the parse uses; the type
+// of an `as` or `satisfies` assertion, through the parse's own collector; and
+// a generic arrow function's type parameters (#3475). `f<string, number>(x)`,
+// `x as Map<string, number>` and `<A, B>(y: A) => y` are one operand each. The
+// readers share one record of what each '<' opens, so a line of comparisons
+// `a < b < c ...` is read once.
 procedure TGocciaParser.SkipAssignmentExpressionForProbe;
 var
   Depth, QuestionDepth: Integer;
   ScanState: TScanLexicalState;
   Token: TGocciaToken;
   CurrentType: TGocciaTokenType;
+  // Whether the tokens since a `new` outside every bracket can still be its
+  // callee, whose type arguments are a constructor's.
+  InNewCallee: Boolean;
+  // Whether the operand just stepped over is an asserted type, after which a
+  // '<' is a comparison: no call follows an assertion.
+  AfterAssertion: Boolean;
+  Starts: TGocciaTypeArgumentStarts;
 
   // Whether a token on a new line can follow a complete operand within the
   // same expression: a binary, assignment or conditional operator, a call,
@@ -15109,9 +15224,73 @@ var
     end;
   end;
 
+  // The type arguments at the cursor, if the parse reads its '<' as theirs.
+  function SkipTypeArguments: Boolean;
+  var
+    TypeArguments: TGocciaTypeRangeArray;
+    Instantiation: Boolean;
+  begin
+    if not Assigned(Starts) then
+      Starts := TGocciaTypeArgumentStarts.Create;
+    if InNewCallee then
+      Result := TryCollectNewExpressionTypeArguments(TypeArguments, Starts)
+    else
+      Result := TryCollectCallExpressionTypeArguments(TypeArguments,
+        Instantiation, False, Starts);
+  end;
+
+  // The type parameters of a generic arrow function at the cursor, where an
+  // operand starts, as Primary reads them (SkipToGenericArrowParameters), up
+  // to the '(' of its parameters.
+  function SkipTypeParameters: Boolean;
+  var
+    SavedCurrent: Integer;
+    SavedLexer: TGocciaLexerCheckpoint;
+  begin
+    SavedCurrent := FCurrent;
+    if Assigned(FLexer) then
+      SavedLexer := FLexer.CreateCheckpoint;
+    Result := (CollectGenericParameters(False) <> '') and
+      CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv);
+    if not Result then
+    begin
+      RewindTo(SavedCurrent);
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
+    end;
+  end;
+
+  // From the `as` or `satisfies` at the cursor over the type it asserts, as
+  // TryParseTypeAssertion reads it. False where the type collector reports
+  // an error; a lexer error goes on to the probe, which restores the lexer.
+  function SkipAssertedType: Boolean;
+  var
+    IsAs: Boolean;
+  begin
+    IsAs := Peek.TokenType = gttAs;
+    Advance;
+    if IsAs and Check(gttConst) then
+    begin
+      Advance;
+      Exit(True);
+    end;
+    try
+      Result := CollectTypeAnnotationTokens(ASSERTED_TYPE_TERMINATORS,
+        KEYWORD_IS, KEYWORD_SATISFIES, False, True, '', False) <> '';
+    except
+      on E: TGocciaLexerError do
+        raise;
+      on E: TGocciaSyntaxError do
+        Result := False;
+    end;
+  end;
+
 begin
   Depth := 0;
   QuestionDepth := 0;
+  InNewCallee := False;
+  AfterAssertion := False;
+  Starts := nil;
   InitScanLexicalState(ScanState);
   ScanState.RecordsGroups := True;
   try
@@ -15143,6 +15322,65 @@ begin
         if not ScanState.NeedsOperand and HasLineTerminatorBetween(Previous, Token) and
            not ContinuesExpression(Token) then
           Exit;
+
+        if ScanState.NeedsOperand and (CurrentType = gttLess) and
+           SkipTypeParameters then
+        begin
+          InNewCallee := False;
+          Continue;
+        end;
+        if not ScanState.NeedsOperand then
+        begin
+          // After an asserted type or a postfix `++` or `--` a '<' stays a
+          // comparison here, as it did before this scan read type arguments:
+          // `x as any < b, c > (d)` and `x++ < b, c > (d)` end at the ','.
+          if (CurrentType = gttLess) and not AfterAssertion and
+             not (Previous.TokenType in [gttIncrement, gttDecrement]) and
+             SkipTypeArguments then
+          begin
+            // A template after a constructor's type arguments is still its
+            // callee's, `new A<B>`t`()`.
+            InNewCallee := InNewCallee and
+              (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               [gttTemplate, gttTemplateHead]);
+            ScanState.NeedsOperand := False;
+            ScanState.PreviousWasCompleteOperand := True;
+            Continue;
+          end;
+          if ((CurrentType = gttAs) or
+              ((CurrentType = gttIdentifier) and
+               (Token.Lexeme = KEYWORD_SATISFIES))) and
+             not HasLineTerminatorBetween(Previous, Token) then
+          begin
+            if not SkipAssertedType then
+              Exit;
+            InNewCallee := False;
+            AfterAssertion := True;
+            ScanState.NeedsOperand := False;
+            ScanState.PreviousWasCompleteOperand := True;
+            Continue;
+          end;
+        end;
+        AfterAssertion := False;
+
+        // `new`, then the name or the group it constructs, members and
+        // templates, until its arguments or anything else. A '.' right after
+        // `new` is `new.target`, which constructs nothing.
+        case CurrentType of
+          gttNew:
+            InNewCallee := True;
+          gttDot:
+            InNewCallee := InNewCallee and (Previous.TokenType <> gttNew);
+          gttHash, gttLeftBracket, gttTemplate, gttTemplateHead:
+            ;
+          gttLeftParen:
+            InNewCallee := InNewCallee and (Previous.TokenType = gttNew);
+        else
+          InNewCallee := InNewCallee and
+            (IsIdentifierNameToken(CurrentType) or
+             (CurrentType in [gttThis, gttSuper])) and
+            (Previous.TokenType in [gttNew, gttDot, gttHash]);
+        end;
       end;
 
       if CurrentType in [gttTemplateHead, gttTemplate] then
@@ -15167,6 +15405,7 @@ begin
     end;
   finally
     EndScanLexicalState(ScanState);
+    Starts.Free;
   end;
 end;
 
@@ -16183,10 +16422,10 @@ begin
   end;
 end;
 
-// Probes whether '<' at AIndex opens call-site or constructor type arguments
-// (`id<A, B>(x)`, `new Map<K, V>()`) inside an expression stepped over by
-// SkipTypeExpression, delegating to the parser's own type-argument probes.
-// Never raises.
+// Probes whether '<' at AIndex opens call-site, instantiation or constructor
+// type arguments (`id<A, B>(x)`, `id<A, B>`, `new Map<K, V>()`) inside an
+// expression stepped over by SkipTypeExpression, delegating to the parser's
+// own type-argument probes. Never raises.
 function TGocciaParser.TrySkipTypeExpressionCallTypeArguments(
   var AIndex: Integer; const ALastIndex: Integer;
   const AUseLexer, AAfterNew: Boolean;
@@ -16195,7 +16434,7 @@ var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   DummyRanges: TGocciaTypeRangeArray;
-  Matched: Boolean;
+  Matched, Instantiation: Boolean;
 begin
   Result := False;
   if (AIndex < 0) or (AIndex >= FTokens.Count) or
@@ -16213,8 +16452,8 @@ begin
       Matched := TryCollectNewExpressionTypeArguments(DummyRanges,
         AStarts)
     else
-      Matched := TryCollectCallExpressionTypeArguments(DummyRanges, False,
-        AStarts);
+      Matched := TryCollectCallExpressionTypeArguments(DummyRanges,
+        Instantiation, False, AStarts);
     if Matched and (AUseLexer or (FCurrent <= ALastIndex + 1)) then
     begin
       AIndex := FCurrent;
@@ -19730,18 +19969,7 @@ begin
   // refuses it before ValidateTypeSyntaxTokens records any.
   FTypeDefaultCount := 0;
   try
-    Result := CollectTypeAnnotationTokens([
-    gttSemicolon, gttComma, gttRightParen, gttRightBracket, gttRightBrace,
-    gttColon, gttQuestion, gttAnd, gttOr, gttNullishCoalescing,
-    gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
-    gttLess, gttLessEqual, gttGreater, gttGreaterEqual,
-    gttLeftShift, gttRightShift, gttUnsignedRightShift, gttBitwiseXor,
-    gttEqual, gttNotEqual, gttLooseEqual, gttLooseNotEqual,
-    gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
-    gttPercentAssign, gttPowerAssign, gttLeftShiftAssign, gttRightShiftAssign,
-    gttUnsignedRightShiftAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
-    gttBitwiseXorAssign, gttNullishCoalescingAssign,
-    gttLogicalAndAssign, gttLogicalOrAssign, gttInstanceof, gttIn, gttAs],
+    Result := CollectTypeAnnotationTokens(ASSERTED_TYPE_TERMINATORS,
     KEYWORD_IS, KEYWORD_SATISFIES, False, True, LoopSeparator, True);
     // An assertion is a committed parse, so its type is held to type syntax
     // as an annotation's is.
@@ -19831,8 +20059,9 @@ end;
 // the list is erased, so an expression in it would be erased too. This steps
 // over the list from its '<' as TypeScript's parser does (parser.ts,
 // parseTypeArgumentsInExpression) and answers what it can belong to, a call, a
-// constructor or both, by the token after it; at anything that is no type it
-// answers neither, which keeps the comparison reading.
+// constructor, a value that no call follows, or several of them, by the token
+// after it; at anything that is no type it answers none, which keeps the
+// comparison reading.
 //
 // The types are names and qualified names with type arguments, literals,
 // template literal types, `keyof`, `typeof`, `readonly`, `unique` and `infer`,
@@ -19986,6 +20215,8 @@ var
       Include(AUses, tauCall);
     if CanFollowConstructorTypeArguments(Previous, Follower) then
       Include(AUses, tauConstructor);
+    if CanFollowInstantiationTypeArguments(Previous, Follower) then
+      Include(AUses, tauInstantiation);
     if Assigned(AStarts) and (AUses <> []) then
       AStarts.AddOrSetValue(StartOffset, AUses);
   end;
@@ -20617,8 +20848,8 @@ end;
 // reports the member access, and before '[' on the next line; this parser reads
 // none of those.
 //
-// STARTS_EXPRESSION is TypeScript's isStartOfExpression without the tokens the
-// other two sets hold. IsAwaitOperandStart lists what starts an operand too; it
+// TYPESCRIPT_EXPRESSION_STARTS is TypeScript's isStartOfExpression without the
+// tokens the other two sets hold. IsAwaitOperandStart lists what starts an operand too; it
 // takes `as`, an operator here, and not '/=', which TypeScript counts as the
 // start of a regular expression.
 function TGocciaParser.CanFollowConstructorTypeArguments(const AGreater,
@@ -20630,43 +20861,99 @@ const
     gttGreater, gttGreaterEqual, gttRightShift, gttRightShiftAssign,
     gttUnsignedRightShift, gttUnsignedRightShiftAssign, gttDot,
     gttOptionalChaining, gttLeftBracket];
-  STARTS_EXPRESSION: TGocciaTokenTypeSet = [gttNumber, gttBigInt, gttString,
-    gttRegex, gttTrue, gttFalse, gttNull, gttIdentifier, gttLet, gttStatic,
-    gttFrom, gttClass, gttNew, gttThis, gttSuper, gttImport, gttFunction,
-    gttTypeof, gttVoid, gttDelete, gttNot, gttBitwiseNot, gttIncrement,
-    gttDecrement, gttSlashAssign, gttLeftBrace, gttHash, gttAt];
 begin
   if AFollower.TokenType in ENDS_OR_OPENS_ARGUMENTS then
     Exit(True);
   if not FAllowsTypeScriptOnlySyntax or
      (AFollower.TokenType in NEVER_FOLLOWS) then
     Exit(False);
-  Result := not (AFollower.TokenType in STARTS_EXPRESSION) or
+  Result := not (AFollower.TokenType in TYPESCRIPT_EXPRESSION_STARTS) or
     HasLineTerminatorBetween(AGreater, AFollower) or
     ((AFollower.TokenType = gttIdentifier) and
      (AFollower.Lexeme = KEYWORD_SATISFIES));
 end;
 
-// Whether the '<' at the cursor opens type arguments for AUse, and if so steps
-// over them (SkipTypeArgumentList). Otherwise the cursor and the lexer are back
-// where they were, and the '<' is left to the relational operator.
+// Whether AFollower, the token after AGreater and the one at the cursor, lets
+// the list that AGreater closes be the type arguments of a value that no call
+// follows: TypeScript's instantiation expression, `const g = f<string>;`,
+// erased to `const g = f;`. Only TypeScript source has one.
+//
+// TypeScript reads one where it reads a constructor's
+// (CanFollowConstructorTypeArguments), and before a '[' on the next line,
+// which then indexes the value. It reads one before '.' and '?.' too, and
+// reports a member access after it (TS1477, "An instantiation expression
+// cannot be followed by a property access"); so here a '.' keeps the
+// comparison, as after `new`, and a '?.' takes the list only when a call or an
+// index follows it, `f<string>?.(x)`. A '(' or a template makes the list a
+// call's (tauCall).
+//
+// Unlike after `new`, a '/' on the same line keeps the comparison (below).
+//
+// A `.tsx` file reads the list only before a token that no operand starts
+// with, so that no comparison that runs there changes (#3443): not after a
+// line break, and not before '[', '/', `as`, `satisfies` or a name, where
+// `a < b > c` compares.
+function TGocciaParser.CanFollowInstantiationTypeArguments(const AGreater,
+  AFollower: TGocciaToken): Boolean;
+const
+  STARTS_OPERAND = TYPESCRIPT_EXPRESSION_STARTS + [gttLeftBracket, gttSlash,
+    gttAs];
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  if not FAllowsTypeScriptOnlySyntax or
+     (AFollower.TokenType in CALL_TYPE_ARGUMENT_FOLLOWERS) or
+     (FIsTSXFile and (AFollower.TokenType in STARTS_OPERAND)) then
+    Exit(False);
+  case AFollower.TokenType of
+    // A '/' on the list's line keeps the comparison with the regular
+    // expression it starts, `a < b > /x/.test(s)`, which runs as that; it
+    // divides in TypeScript, which then refuses the rest.
+    gttLeftBracket, gttSlash:
+      Result := HasLineTerminatorBetween(AGreater, AFollower);
+    gttOptionalChaining:
+      begin
+        SavedCurrent := FCurrent;
+        if Assigned(FLexer) then
+          SavedLexer := FLexer.CreateCheckpoint;
+        Advance;
+        Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+          [gttLeftParen, gttLeftBracket];
+        FCurrent := SavedCurrent;
+        if Assigned(FLexer) then
+          FLexer.RestoreCheckpoint(SavedLexer);
+      end;
+  else
+    Result := CanFollowConstructorTypeArguments(AGreater, AFollower);
+  end;
+end;
+
+// Whether the '<' at the cursor opens type arguments for one of AUses, and if
+// so steps over them (SkipTypeArgumentList) and gives that use in AUse; the
+// first of AUses that the list can belong to, in the order of the type.
+// Otherwise the cursor and the lexer are back where they were, and the '<' is
+// left to the relational operator.
 //
 // AStarts is a caller's own memo, for a scan over tokens that were lexed
 // before: they are fixed, so what a list reads as there may not be what it
 // reads as once the tokens are lexed again. Without one the parser's memo
 // serves, for a '<' that has no token after it yet.
 function TGocciaParser.TryReadTypeArgumentList(
-  const AUse: TGocciaTypeArgumentUse;
+  const AUses: TGocciaTypeArgumentUses;
   const AStarts: TGocciaTypeArgumentStarts;
-  out ATypeArguments: TGocciaTypeRangeArray): Boolean;
+  out ATypeArguments: TGocciaTypeRangeArray;
+  out AUse: TGocciaTypeArgumentUse): Boolean;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   Starts: TGocciaTypeArgumentStarts;
-  Known: TGocciaTypeArgumentUses;
+  Known, Found: TGocciaTypeArgumentUses;
+  Use: TGocciaTypeArgumentUse;
 begin
   Result := False;
   ATypeArguments := nil;
+  AUse := Low(TGocciaTypeArgumentUse);
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
@@ -20681,10 +20968,19 @@ begin
           FTypeArgumentStarts := TGocciaTypeArgumentStarts.Create;
         Starts := FTypeArgumentStarts;
       end;
-      Result := not (Assigned(Starts) and
+      if not (Assigned(Starts) and
           Starts.TryGetValue(FTokens[FCurrent].Span.StartOffset, Known) and
-          not (AUse in Known)) and
-        (AUse in SkipTypeArgumentList(Starts));
+          (Known * AUses = [])) then
+      begin
+        Found := SkipTypeArgumentList(Starts) * AUses;
+        for Use := Low(TGocciaTypeArgumentUse) to High(TGocciaTypeArgumentUse) do
+          if Use in Found then
+          begin
+            AUse := Use;
+            Result := True;
+            Break;
+          end;
+      end;
     end;
   except
     on E: TGocciaLexerError do
@@ -20705,8 +21001,11 @@ end;
 function TGocciaParser.TryCollectNewExpressionTypeArguments(
   out ATypeArguments: TGocciaTypeRangeArray;
   const AStarts: TGocciaTypeArgumentStarts): Boolean;
+var
+  Use: TGocciaTypeArgumentUse;
 begin
-  Result := TryReadTypeArgumentList(tauConstructor, AStarts, ATypeArguments);
+  Result := TryReadTypeArgumentList([tauConstructor], AStarts, ATypeArguments,
+    Use);
 end;
 
 // FTypeArgumentStarts holds source offsets, so what one call finds out about
@@ -20726,7 +21025,9 @@ begin
     Result := -1;
 end;
 
-// Call-site type arguments (`fn<T>(x)`, `obj.fn<T>(x)`, `tag<T>`...``).
+// Call-site type arguments (`fn<T>(x)`, `obj.fn<T>(x)`, `tag<T>`...``), and
+// those of a value that no call follows (`const g = fn<string>;`, TypeScript's
+// instantiation expression), which AInstantiation tells apart.
 //
 // They are read for TypeScript source (FAllowsTypeScriptOnlySyntax), and in
 // any source for a JSX element (below). GocciaScript erases type syntax in
@@ -20737,11 +21038,11 @@ end;
 // Annotations proposal, which leaves generic call syntax out for this exact
 // reason.
 //
-// The token after the closing '>' has to be a '(' or a template
-// (CALL_TYPE_ARGUMENT_FOLLOWERS). TypeScript takes more
-// (canFollowTypeArgumentsInExpression) for instantiation expressions
-// (`const g = fn<string>;`), which GocciaScript does not accept, so they are
-// deliberately left out. AAfterBareNew takes the '(' alone.
+// A call's list is followed by a '(' or a template
+// (CALL_TYPE_ARGUMENT_FOLLOWERS); a value's by what
+// CanFollowInstantiationTypeArguments takes, which is TypeScript's rule
+// (canFollowTypeArgumentsInExpression). AArgumentsOnly takes the '(' alone:
+// after `new X` with no argument list, and in a decorator.
 //
 // A JSX element's type arguments (`<Foo<string> />`) reach the parser as the
 // type arguments of the call the JSX transformer writes for the element:
@@ -20751,13 +21052,16 @@ end;
 // hold (TrySkipElementTypeArguments).
 function TGocciaParser.TryCollectCallExpressionTypeArguments(
   out ATypeArguments: TGocciaTypeRangeArray;
-  const AAfterBareNew: Boolean;
+  out AInstantiation: Boolean;
+  const AArgumentsOnly: Boolean;
   const AStarts: TGocciaTypeArgumentStarts): Boolean;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
+  Use: TGocciaTypeArgumentUse;
 begin
   ATypeArguments := nil;
+  AInstantiation := False;
   if FollowsPreprocessorText then
     Exit(TrySkipElementTypeArguments(ATypeArguments));
   if not FAllowsTypeScriptOnlySyntax then
@@ -20766,8 +21070,13 @@ begin
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
-  Result := TryReadTypeArgumentList(tauCall, AStarts, ATypeArguments);
-  if Result and AAfterBareNew and
+  if AArgumentsOnly then
+    Result := TryReadTypeArgumentList([tauCall], AStarts, ATypeArguments, Use)
+  else
+    Result := TryReadTypeArgumentList([tauCall, tauInstantiation], AStarts,
+      ATypeArguments, Use);
+  AInstantiation := Result and (Use = tauInstantiation);
+  if Result and AArgumentsOnly and
      (PeekWithLexicalGoal(glgInputElementDiv).TokenType <> gttLeftParen) then
   begin
     Result := False;
@@ -23409,6 +23718,10 @@ begin
       (AExpr is TGocciaComputedPropertyAssignmentExpression) or
       (AExpr is TGocciaPrivatePropertyAssignmentExpression)) then
     raise TGocciaSyntaxError.Create('Parenthesized destructuring target',
+      AExpr.Line, AExpr.Column, FFileName, FSourceLines,
+      SSuggestDestructuringInvalidTarget);
+  if IsInstantiationExpression(AExpr) then
+    raise TGocciaSyntaxError.Create('Invalid destructuring target',
       AExpr.Line, AExpr.Column, FFileName, FSourceLines,
       SSuggestDestructuringInvalidTarget);
 

@@ -741,7 +741,10 @@ export function verifyModuleRecordLookupBound(): void {
  * each of them closes, and the look-ahead at an inner `(` steps over a group
  * recorded there instead of reading it again. Each shape is compiled at two
  * depths, the second twice the first: linear work doubles the count, and
- * reading every nested group again at each level quadruples it. */
+ * reading every nested group again at each level quadruples it. The type
+ * syntax in a return-typed arrow's body inside a conditional is read by the
+ * same look-ahead (#3475), and its shapes are checked for both counters;
+ * only the arrow probe counter bounds those that hold no type argument list. */
 export function verifyArrowProbeBound(): void {
   const tmp = mkdtemp("goccia-arrow-probes-");
   try {
@@ -769,6 +772,35 @@ export function verifyArrowProbeBound(): void {
           `"${open}${inner}${close}" nested ${depth} deep (.${extension})`).arrowProbeTokens);
       if (!(short > 0) || long > short * 2.5)
         throw new Error(`"${open}${inner}${close}" (.${extension}) must cost arrow probe tokens in proportion to its size: ${short} at 150 levels, ${long} at 300`);
+    }
+
+    // The probe reads the type syntax in a return-typed arrow's body as the
+    // parse does (#3475, ADR 0351): its type argument lists count as
+    // type-argument probe tokens, an asserted type and a generic arrow's type
+    // parameters are not counted, as a type annotation is not, and the rest
+    // counts as arrow probe tokens. Each counter
+    // stays in proportion to the size of a chain of such conditionals and of a
+    // nest of them, in arguments and in parameter defaults. (A nest in each
+    // other's consequents, and a line of comparisons in one body, cost the
+    // square of their size before this reading too: #3553.)
+    const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
+    const bodies: [string, (n: number) => string, number][] = [
+      ["a chain of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies asserting a type with two arguments", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
+      ["a chain of bodies constructing with two type arguments", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies that are generic arrows", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
+      ["a nest of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
+      ["a nest of parameter defaults whose bodies assert a type with two arguments", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
+    ];
+    for (const [what, text, size] of bodies) {
+      const [short, long] = [size, size * 2].map((n) =>
+        compileCounters(tmp, `body-${n}`, "ts", `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.ts)`));
+      for (const counter of ["arrowProbeTokens", "typeArgumentProbeTokens"]) {
+        if (long[counter] > Math.max(short[counter], 1) * 2.5)
+          throw new Error(`${what} (.ts) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
+      }
+      if (!(short.arrowProbeTokens > 0))
+        throw new Error(`${what} (.ts) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
     }
   } finally {
     clean(tmp);

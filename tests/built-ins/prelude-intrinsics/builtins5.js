@@ -128,13 +128,16 @@ test("the enum, pattern matching and decorator helpers", () => {
   expect(expectClean(r, ARRAY_ITERATION)).toEqual(["g", [2, 3], true, 7, true, true]);
 });
 
-test("a decorated anonymous class named by a computed symbol key", () => {
-  const key = Symbol("key");
-  let name;
-  const decorate = (value, context) => { name = context.name; return value; };
-  // SetFunctionName reads the symbol's [[Description]], not Symbol.prototype.description
+// the context's name is the property key (CreateDecoratorContextObject): no description of the symbol and no toString
+// of the number is looked up
+test.each([
+  { kind: "symbol", key: Symbol("key") },
+  { kind: "integer", key: 2, name: "2" },
+])("a decorated anonymous class at a computed $kind key", ({ key, name = key }) => {
+  let contextName;
+  const decorate = (value, context) => { contextName = context.name; return value; };
   expectClean(wire.watch(() => ({ [key]: @decorate class {} })));
-  expect(name).toBe("[key]");
+  expect(contextName).toBe(name);
 });
 
 test("every builtins5 built-in has a case", () => {

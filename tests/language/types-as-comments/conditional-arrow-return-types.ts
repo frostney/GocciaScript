@@ -191,3 +191,111 @@ describe("return-typed arrows in conditional branches with compound assignments"
     expect(pick(0, 5)(2)).toBe(3);
   });
 });
+
+// #3475: the look ahead for the conditional's ':' reads type syntax in the
+// body as the parse does, so a ',', '?' or ':' inside it ends nothing.
+describe("type syntax with a comma in the body of a return-typed arrow in a conditional", () => {
+  const f = (q: unknown, r?: unknown) => [q, r];
+  class Box<A, B> {
+    value: unknown;
+
+    constructor(value: unknown) {
+      this.value = value;
+    }
+  }
+
+  test("a call's type arguments", () => {
+    const pick = (c: boolean) => (c ? (x: number): unknown[] => f<string, number>(x) : 0);
+
+    expect((pick(true) as (x: number) => unknown[])(2)).toEqual([2, undefined]);
+    expect(pick(false)).toBe(0);
+  });
+
+  test("a new expression's type arguments", () => {
+    const pick = (c: boolean) => (c ? (x: number): unknown => new Box<string, number>(x) : 0);
+    const made = (pick(true) as (x: number) => Box<string, number>)(3);
+
+    expect(made.value).toBe(3);
+  });
+
+  test("the type of an as or satisfies assertion", () => {
+    const pick = (c: boolean) => (c ? (x: number): unknown => x as Map<string, number> : 0);
+    const also = (c: boolean) => (c ? (x: number): unknown => x satisfies Record<string, number> | number : 0);
+
+    expect((pick(true) as (x: number) => unknown)(4)).toBe(4);
+    expect((also(true) as (x: number) => unknown)(5)).toBe(5);
+  });
+
+  test("a conditional type in an assertion", () => {
+    const pick = (c: boolean) => (c ? (x: number): unknown => x as number extends string ? 1 : 2 : 0);
+
+    expect((pick(true) as (x: number) => unknown)(6)).toBe(6);
+  });
+
+  test("a value's type arguments", () => {
+    const pick = (c: boolean) => (c ? (x: number): unknown => f<string, number> : 0);
+
+    expect((pick(true) as (x: number) => unknown)(0)).toBe(f);
+  });
+
+  test("a generic arrow function's type parameters", () => {
+    const pick = (c: boolean) => (c ? (x: number): unknown => <A, B>(y: A, z?: B) => [x, y] : 0);
+    const inner = (pick(true) as (x: number) => (y: number) => unknown[])(1);
+
+    expect(inner(2)).toEqual([1, 2]);
+  });
+
+  test("in a method's parameter default", () => {
+    const a = true;
+    class C {
+      m(q = a ? (x: number): unknown => x as Map<string, number> : 0) {
+        return q;
+      }
+    }
+
+    expect((new C().m() as (x: number) => unknown)(7)).toBe(7);
+  });
+
+  test("in an arrow function's parameter default", () => {
+    const a = true;
+    const g = (q = a ? (x: number): unknown[] => f<string, number>(x) : 0) => q;
+
+    expect((g() as (x: number) => unknown[])(8)).toEqual([8, undefined]);
+  });
+
+  test("in a chain of conditionals", () => {
+    const pick = (n: number) =>
+      n === 0 ? (x: number): unknown => f<string, number>(x)
+        : n === 1 ? (x: number): unknown => x as Map<string, number>
+          : (x: number): unknown => new Box<string, number>(x);
+
+    expect((pick(0) as (x: number) => unknown)(1)).toEqual([1, undefined]);
+    expect((pick(1) as (x: number) => unknown)(2)).toBe(2);
+    expect(((pick(2) as (x: number) => Box<string, number>)(3)).value).toBe(3);
+  });
+
+  test("after an asserted type, a '<' in a case label is a comparison, as it was", () => {
+    const seen: string[] = [];
+    const c = 0, x = 5, b = 2, d = 3;
+    switch (false) {
+      case c ? (x): T => x as any < b, c > (d) : seen.push("as");
+    }
+    switch (false) {
+      case c ? (x): T => x satisfies number < b, c > (d) : seen.push("satisfies");
+    }
+
+    expect(seen).toEqual(["as", "satisfies"]);
+  });
+
+  test("after a postfix update, a '<' in a case label keeps the reading it had", () => {
+    const seen: string[] = [];
+    let c = 0, x = 5, b = 2, d = 3;
+    switch (true) {
+      case c ? (x): T => x++ < b, c > (d) : seen.push("case");
+      default:
+        seen.push("default");
+    }
+
+    expect(seen).toEqual(["default"]);
+  });
+});
