@@ -13779,8 +13779,11 @@ begin
       DefiniteLine := 0;
       DefiniteColumn := 0;
       // No expression starts after a class member's name, so the token there
-      // is read under the Div goal (#3136).
-      if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) and
+      // is read under the Div goal (#3136). A getter or setter takes no `?`:
+      // TypeScript refuses it at the `?` (TS1005), so the accessor's own
+      // "Expected "("" stands there (#3567).
+      if not IsGetter and not IsSetter and
+         CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) and
          ((not IsAsync and not IsGenerator) or
           CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
           CheckNextWithLexicalGoal(gttLess, glgInputElementDiv)) then

@@ -3487,6 +3487,14 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a `!` after a generic method's name", "class C { m!<T>() {} }\n", [], MEMBER, 1, 12],
     ["a `!` after an optional field's `?`", "class C { x?!: number; }\n", [], MEMBER, 1, 13],
     ["a `!` after a getter's name", "class C { get x!() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    // No accessor takes a `?` (#3567): TypeScript refuses each at the `?`
+    // (TS1005); a field or method named get or set keeps its `?`.
+    ["a `?` after a getter's name", "class C { get x?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `?` after a setter's name", "class C { set x?(v) {} }\n", [], 'Expected "(" after setter name', 1, 16],
+    ["a `?` after a static private getter's name", "class C { static get #x?() { return 3; } }\n", [], 'Expected "(" after getter name', 1, 24],
+    ["a `?` after a computed getter's name", "class C { get [1]?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 18],
+    ["a `?` after a static computed setter's name", "class C { static set [1]?(v) {} }\n", [], 'Expected "(" after setter name', 1, 25],
+    ["a `?` after a getter's name under ASI", "class C { get x?() { return 1; } }\n", ASI, 'Expected "(" after getter name', 1, 16],
     ["a `!` on the line after a field's name", "class C {\nx\n!: number;\n}\n", [], MEMBER, 3, 1],
     ["a `!` on the line after a field's name under ASI", "class C {\nx\n!: number;\n}\n", ASI,
       "Expected method or property name", 3, 1],
@@ -3620,6 +3628,12 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
     ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
     ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+    // An accessor's `?` (#3567), in a TypeScript file too, and on an
+    // abstract accessor's signature.
+    ["a `?` after a getter's name (.ts)", "class C { get x?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `?` after a setter's name under ASI (.ts)", "class C { set x?(v) {} }\n", ASI, 'Expected "(" after setter name', 1, 16],
+    ["a `?` after a static private getter's name (.ts)", "class C { static get #x?() { return 3; } }\n", [], 'Expected "(" after getter name', 1, 24],
+    ["a `?` after an abstract getter's name (.ts)", "abstract class C { abstract get x?(): number }\n", [], 'Expected "(" after getter name', 1, 34],
     // The class body's `}` ends a field's type in a TypeScript file, so a
     // conditional type without its `?` or `:` is refused there (#2732).
     ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
@@ -5524,8 +5538,9 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "slash after bigint member name", source: `class C { 1n / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
     { desc: "slash after computed member name", source: `const k = "m";\nclass C { [k] / 2 () {} }\n${after}`, message: memberTail, line: 2, column: 15 },
     { desc: "slash after optional member marker", source: `class C { m? / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
-    { desc: "slash after optional getter marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 18 },
-    { desc: "slash after optional setter marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 18 },
+    // An accessor takes no `?` (#3567): the error stands at the `?`.
+    { desc: "slash after a getter's refused optional marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 16 },
+    { desc: "slash after a setter's refused optional marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 16 },
     { desc: "slash after object-literal async method name", source: `const o = { async m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 21 },
     { desc: "slash after object-literal generator method name", source: `const o = { *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 16 },
     { desc: "slash after object-literal async generator method name", source: `const o = { async *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 22 },
