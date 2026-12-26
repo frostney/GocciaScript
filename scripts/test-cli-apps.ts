@@ -472,6 +472,93 @@ await section("Loader: compact-json omits build, memory, stdout, stderr...", asy
   if (typeof file.timing?.total_ns !== "number") throw new Error("compact-json per-file timing should be present");
 });
 
+await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
+  // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
+  // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and
+  // with each type, in GocciaRunner, GocciaTestRunner and a GocciaBundler .gbc. Windows file names cannot hold a
+  // control character, so there only the missing-file half runs.
+  const tmp = makeNativeTmp();
+  try {
+    const realFiles = process.platform !== "win32";
+    const chars = [...Array.from({ length: 0x1f }, (_, i) => String.fromCharCode(i + 1)), "\x7f", "\u2028"];
+    writeFileSync(join(tmp, "key.txt"), "ok");
+    writeFileSync(join(tmp, "key.js"), "export const v = 'key';\n");
+    const statics: string[] = [];
+    const reads: string[] = [];
+    const expected: string[] = [];
+    if (realFiles) {
+      chars.forEach((ch, i) => {
+        writeFileSync(join(tmp, `m${ch}.js`), `export const v = ${i};\n`);
+        writeFileSync(join(tmp, `t${ch}.txt`), `text ${i}`);
+        writeFileSync(join(tmp, `d${ch}.json`), `{"v": ${i}}`);
+        writeFileSync(join(tmp, `b${ch}.bin`), new Uint8Array([i]));
+        const spec = (name: string) => JSON.stringify(`./${name}`);
+        statics.push(
+          `import { v as m${i} } from ${spec(`m${ch}.js`)};`,
+          `import t${i} from ${spec(`t${ch}.txt`)} with { type: "text" };`,
+          `import d${i} from ${spec(`d${ch}.json`)} with { type: "json" };`,
+          `import b${i} from ${spec(`b${ch}.bin`)} with { type: "bytes" };`,
+          `import defer * as n${i} from ${spec(`m${ch}.js`)};`,
+        );
+        reads.push(
+          `out.push([m${i}, t${i}, d${i}.v, b${i}[0], n${i}.v].join(","));`,
+          `out.push([(await import(${spec(`m${ch}.js`)})).v, (await import(${spec(`t${ch}.txt`)}, { with: { type: "text" } })).default,` +
+            ` (await import(${spec(`d${ch}.json`)}, { with: { type: "json" } })).default.v,` +
+            ` (await import(${spec(`b${ch}.bin`)}, { with: { type: "bytes" } })).default[0],` +
+            ` (await import.defer(${spec(`m${ch}.js`)})).v].join(","));`,
+        );
+        expected.push(`${i},text ${i},${i},${i},${i}`, `${i},text ${i},${i},${i},${i}`);
+      });
+    }
+    // the issue's rows: no file has these names, so none loads, and each error names the specifier as written
+    for (const [spec, options] of [
+      ["./key.txt\x01text", ""],
+      ["./key.txt\x01json", ""],
+      ["./key.js\x01json", ""],
+      ["./key.txt\x01json", ', { with: { type: "text" } }'],
+    ]) {
+      reads.push(
+        `out.push(await import(${JSON.stringify(spec)}${options}).then(() => "loaded", (e) => e.message));`,
+      );
+      expected.push(`Module not found: "${spec}"`);
+    }
+    const body = [...statics, "const out = [];", ...reads].join("\n");
+    writeFileSync(join(tmp, "entry.js"), `${body}\nconsole.log(JSON.stringify(out));\n`);
+    writeFileSync(join(tmp, "entry.test.js"),
+      `${body}\ntest("specifiers", () => { expect(out).toEqual(${JSON.stringify(expected)}); });\n`);
+    const runIn = (command: string[]) => {
+      const proc = spawnSync([resolve(command[0]), ...command.slice(1)], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    };
+    const lastJsonLine = (text: string) => normalizeLineEndings(text).split("\n").find((line) => line.startsWith("["));
+    const direct = runIn([RUNNER, "entry.js", "--allow-read=."]);
+    if (direct.exitCode !== 0 || lastJsonLine(direct.stdout) !== JSON.stringify(expected))
+      throw new Error(`GocciaRunner: ${direct.stdout}${direct.stderr}`);
+    const tested = runIn([TESTRUNNER, "entry.test.js", "--allow-read=.", "--no-progress"]);
+    if (tested.exitCode !== 0) throw new Error(`GocciaTestRunner: ${tested.stdout}${tested.stderr}`);
+    if (realFiles) {
+      // a module mock of such a file replaces it: the mocks are kept by their whole address
+      writeFileSync(join(tmp, "mock.test.js"), [
+        'import { vi } from "vitest";',
+        'import { v } from "./m\\x01.js";',
+        'import { v as plain } from "./key.js";',
+        'vi.mock("./m\\x01.js", () => ({ v: "mocked" }));',
+        'test("mock", () => { expect(v).toBe("mocked"); expect(plain).toBe("key"); });',
+        "",
+      ].join("\n"));
+      const mocked = runIn([TESTRUNNER, "mock.test.js", "--allow-read=.", "--no-progress"]);
+      if (mocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock: ${mocked.stdout}${mocked.stderr}`);
+    }
+    const bundled = runIn([BUNDLER, "entry.js", "--output=entry.gbc"]);
+    if (bundled.exitCode !== 0) throw new Error(`GocciaBundler: ${bundled.stdout}${bundled.stderr}`);
+    const fromBytecode = runIn([RUNNER, "entry.gbc", "--allow-read=."]);
+    if (fromBytecode.exitCode !== 0 || lastJsonLine(fromBytecode.stdout) !== JSON.stringify(expected))
+      throw new Error(`GocciaRunner entry.gbc: ${fromBytecode.stdout}${fromBytecode.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: output keeps an empty last console line...", async () => {
   // One element per console line, empty lines included, at the top level and
   // in files[] alike.

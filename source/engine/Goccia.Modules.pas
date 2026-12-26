@@ -145,6 +145,10 @@ var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
 function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeString;
+{ whether Spec holds an unpaired surrogate. Such a name has no UTF-8 bytes, so it names no host file (ADR 0296): a
+  resolver gives `Module not found` for it, naming it as written, before it converts it to look for a file, which
+  would leave the surrogate out and reach the file named by the rest }
+function SpecifierHasUnpairedSurrogate(const Spec: UnicodeString): Boolean;
 { Existing host file's canonical path, or empty for a host key or a custom file system. }
 function HostRealFilePath(const Path: UnicodeString): UnicodeString;
 { the source of the module at Path, as the host has it (a module entry read from stdin, or a section of a file):
@@ -420,14 +424,6 @@ begin
   inherited;
 end;
 
-
-{ a module request as its import wrote it: the specifier without the type an import attribute added (#1 type) }
-function RequestSpecifier(const Request: UnicodeString): UnicodeString;
-var P: Integer;
-begin
-  P := Pos(#1, Request);
-  if P > 0 then Result := Copy(Request, 1, P - 1) else Result := Request;
-end;
 
 { GocciaScript's SyntaxError for an import of a name its module does not export }
 function MissingExportMessage(const Request, Name: UnicodeString): UnicodeString;
@@ -888,6 +884,11 @@ begin
     Result.VirtualKey := True;
     Exit;
   end;
+  if SpecifierHasUnpairedSurrogate(Spec) then
+  begin
+    Result.Path := #0 + 'Module not found: "' + Spec + '"';
+    Exit;
+  end;
   if IsAbsoluteFilePath(Spec) then Result := HostFileAddress(UnicodeString(ExpandFileName(string(Spec))))
   else
   begin
@@ -906,6 +907,20 @@ end;
 function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeString;
 begin
   Result := ResolvePath(Spec, Referrer).Path;
+end;
+
+function SpecifierHasUnpairedSurrogate(const Spec: UnicodeString): Boolean;
+var I: Integer;
+begin
+  I := 1;
+  while I <= Length(Spec) do
+  begin
+    if (Spec[I] >= #$D800) and (Spec[I] <= #$DBFF) and (I < Length(Spec)) and (Spec[I + 1] >= #$DC00) and
+       (Spec[I + 1] <= #$DFFF) then Inc(I, 2)
+    else if (Spec[I] >= #$D800) and (Spec[I] <= #$DFFF) then Exit(True)
+    else Inc(I);
+  end;
+  Result := False;
 end;
 
 threadvar
@@ -1048,25 +1063,30 @@ begin
   if (Src <> '') and (Src[1] = #$FEFF) then Delete(Src, 1, 1);
 end;
 
-{ a request key (ModuleRequestKey) resolved against its referrer, preserving its import type }
+{ a request key (ModuleRequestKey) resolved against its referrer: its specifier as written, with its import type }
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
-var P: Integer;
+var Spec, AType: UnicodeString;
 begin
-  if Req = HostSourceSpecifier then
+  { a key no compile made (one a bytecode file's verifier let through) is a specifier with no type }
+  if not ModuleRequestParts(Req, Spec, AType) then
+  begin
+    Spec := Req;
+    AType := '';
+  end;
+  if (AType = '') and (Spec = HostSourceSpecifier) then
   begin
     Result := Default(TModuleAddress);
-    Result.Path := Req;
+    Result.Path := Spec;
     Exit;
   end;
-  P := Pos(#1, Req);
-  if P = 0 then Exit(ResolvePath(Req, Referrer));
+  if AType = '' then Exit(ResolvePath(Spec, Referrer));
   TypedImportRequest := True;
   try
-    Result := ResolvePath(Copy(Req, 1, P - 1), Referrer);
+    Result := ResolvePath(Spec, Referrer);
   finally
     TypedImportRequest := False;
   end;
-  Result.ModuleType := Copy(Req, P + 1, MaxInt);
+  Result.ModuleType := AType;
 end;
 
 { Different extensions can select the same implicit data or text loader. }
@@ -1742,7 +1762,8 @@ begin
     if SourceOnly and NativeModuleHasNoSource(Resolved) then
     begin
       M.RequestsState := 0;
-      Exit(ThrowError('SyntaxError', 'Module source is not available for "' + M.Info.Requests[I] + '"'));
+      Exit(ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(M.Info.Requests[I]) +
+        '"'));
     end;
     if not LoadModule(Resolved, D) then
     begin
@@ -3738,7 +3759,8 @@ begin
     if Preloads then Loaded := LoadGraph(Address, M)
     else if FromSource then
     begin
-      if NativeModuleHasNoSource(Address) then Loaded := ThrowError('SyntaxError', 'Module source is not available for "' + Spec + '"')
+      if NativeModuleHasNoSource(Address) then
+        Loaded := ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(Spec) + '"')
       else Loaded := LoadModule(Address, M);
     end
     else Loaded := LoadAndLink(Address, M);
@@ -3805,7 +3827,7 @@ begin
     end
     else
     begin
-      ThrowError('SyntaxError', 'Module source is not available for "' + Spec + '"');
+      ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(Spec) + '"');
       R := Pending;
       Pending := VUndefined;
       SettleImport(Rec, False, R);
@@ -3976,13 +3998,11 @@ begin
     PopRoots(1);
     Exit(Reject);
   end;
-  { the loading runs as a job: import() never evaluates synchronously }
-  if AType <> '' then
-  begin
-    S := StrFromUnicode(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType));
-    PopRoots(1);
-    PushRoot(S);
-  end;
+  { the loading runs as a job: import() never evaluates synchronously. The record keeps the request as a static
+  import's is kept, its specifier and its type apart (ModuleRequestKey) }
+  S := StrFromUnicode(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType));
+  PopRoots(1);
+  PushRoot(S);
   Flags := 0;
   if Ph = IMPORT_PHASE_DEFER then Flags := Flags or IMPORT_DEFER;
   if Ph = IMPORT_PHASE_SOURCE then Flags := Flags or IMPORT_SOURCE;

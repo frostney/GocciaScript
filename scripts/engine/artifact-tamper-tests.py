@@ -52,6 +52,9 @@ function's registers. The verifier must refuse each, with its own message.
 Another case gives a closure 65,536 and then 65,537 upvalue descriptors: the verifier must accept the first, which
 a compiled function can have, and refuse the second (#3000).
 
+A case rewrites a module's requests, written as the type's length in decimal digits, U+0001, the type and the
+specifier since bytecode version 211 (#3116), into text in no such form: the verifier must refuse each.
+
 One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
 the verifier must refuse it.
 
@@ -675,6 +678,36 @@ def run_throw_kind_case(tmp):
     return None
 
 
+def run_request_key_case(tmp):
+    """a module request is written as the type's length in decimal digits, U+0001, the type and the specifier
+    (#3116): the file runs as compiled, and is refused with its requests turned into text in no such form: no digits
+    first, a type longer than what follows, and a length with a leading zero"""
+    js = os.path.join(tmp, 'request.js')
+    gbc = os.path.join(tmp, 'request.gbc')
+    open(os.path.join(tmp, 'request-dep.js'), 'w').write('export const v = "dep ran";\n')
+    open(js, 'w').write('import { v } from "./request-dep.js";\nconsole.log(v);\n')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    key = '0\x01./request-dep.js'
+    def text(t):
+        return struct.pack('<I', len(t)) + t.encode('utf-16-le')
+    hits = data.count(text(key))
+    if hits < 2:
+        return 'found the request key %d times, expected it as the request and in its import (has the form changed?)' % hits
+    for form, want_ok in ((key, True), ('x\x01./request-dep.js', False), ('99\x01/request-dep.js', False),
+                          ('00\x01/request-dep.js', False)):
+        open(gbc, 'wb').write(data.replace(text(key), text(form)))
+        p = subprocess.run([RUNNER, gbc, '--allow-read=' + tmp], capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if want_ok and (p.returncode != 0 or 'dep ran' not in out):
+            return '%r: rc %d, expected the file to run, got %r' % (form, p.returncode, out[-300:])
+        if not want_ok and (p.returncode == 0 or 'invalid module request' not in out):
+            return '%r: rc %d, expected the verifier to refuse it, got %r' % (form, p.returncode, out[-300:])
+    return None
+
+
 def run_flag_bits_case(tmp):
     """invalid flag bits on opRegExp (out of 0..255 or both u and v), opDefGetterC and opAddPriv must be refused
     by the bytecode verifier"""
@@ -885,6 +918,12 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD invalid flag bits and operands on opRegExp, opDefGetter, opDefGetterC and opAddPriv: %s' % why)
     else:
         print('OK invalid flag bits and operands on opRegExp, opDefGetter, opDefGetterC and opAddPriv')
+    why = run_request_key_case(tmp)
+    if why:
+        bad += 1
+        print('BAD a module request in no form the compiler writes: %s' % why)
+    else:
+        print('OK a module request in no form the compiler writes')
     why = run_throw_kind_case(tmp)
     if why:
         bad += 1
