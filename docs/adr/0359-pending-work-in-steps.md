@@ -45,9 +45,10 @@ stays; and `Run` keeps what it does.
   that clock stands still while a fetch, the embedder's work or an `Atomics.waitAsync` wait with a timeout is under
   way, so the order of what fires does not depend on how long they take. A wait without a timeout does not hold it,
   because what notifies it may be one of the timers.
-- **A turn is finite.** It fires the timers that were due and waiting when it began, before anything else of the turn
-  took time or started one, each followed by its promise callbacks, and takes the finished fetches, async waits, host
-  work and at most 100 finalization callbacks. What they start waits for the next turn. A timer that always starts
+- **A turn is finite.** What it runs is settled before the first of the script's callbacks: the finished fetches, async
+  waits and host work are delivered, and the fetch tasks and the timers that are due and waiting are noted. Then the
+  promise callbacks, the fetch tasks, at most 100 finalization callbacks and the timers run, each followed by its
+  promise callbacks. What they start waits for the next turn. A timer that always starts
   another one therefore ends no turn late, and the budget of 10,000 timers, which bounds a run in which no time
   passes, is not needed and does not apply.
 - **After a stall** the due timers fire in the order of their times. An interval that missed one or more of its times
@@ -57,8 +58,10 @@ stays; and `Run` keeps what it does.
   kept for the next wait. Work of the embedder's that only its own `Pump` can wait for is pumped 10 ms at a time, as
   in a run.
 - **Errors.** A callback that throws ends itself alone. `RunPending` returns its error, one for each call, also when
-  `Start` or `Call` ran the callback: their own result is that of the code the host asked for. With
-  `FailOnUnhandledRejection` a rejection without a handler is returned the same way. A `Start` or `Call` that throws
+  `Start` or `Call` ran the callback: their own result is that of the code the host asked for. A `Run` that comes before
+  that `RunPending` fails with it, because it takes over the work that is left. With
+  `FailOnUnhandledRejection` a rejection without a handler is returned the same way, once the promise callbacks that an
+  error kept from running have had their chance to handle it. A `Start` or `Call` that throws
   leaves all other work too, as does a globals module that fails to load between two steps. A limit or a stop request
   drops everything that is left, as after a run, because an aborted script must not run again. Without
   `FailOnUnhandledRejection` each entry ends by forgetting the rejections it left, `Run` included, so that an engine

@@ -66,6 +66,9 @@ function JobErrorHeld: Boolean;
 { the first promise rejected with no handler, as TakeUnhandledRejection finds it, no longer tracked, nor those before
   it: a host that runs pending work in steps reports each once }
 function TakeFirstRejection(out Reason: TValue): Boolean;
+{ whether a tracked rejection has no handler still; those that no longer count are forgotten, so that a host whose
+  scripts handle their rejections late keeps no list of them }
+function RejectionHeld: Boolean;
 { the tracked rejections forgotten; the events about them still fire }
 procedure ForgetRejections;
 { P's rejection, made or still to come, is the host's: no longer reported as one without a handler, by event or error }
@@ -99,6 +102,10 @@ function AsyncGeneratorNext: TValue; noinline;
   promise reaction made by then or await keeps the one current when it was made and runs in it }
 function GetAsyncContext: TValue;
 procedure SetAsyncContext(V: TValue);
+{ the context as an entry of the host's finds it, for the one that a limit or a stop request ends in the middle of a
+  callback: no script code runs after that to put it back }
+procedure KeepAsyncContext;
+procedure RestoreAsyncContext;
 
 implementation
 
@@ -120,6 +127,8 @@ type
 threadvar
   PromiseProto, PromiseCtor, ThenFn, AsyncGenNextFn, Jobs, Scratch: TValue;
   AsyncCtx: TValue;
+  { KeepAsyncContext's }
+  EntryAsyncCtx: TValue;
   AsyncCtxRootedGen: Integer;
   JobHead, JobCount: Integer;
   AtomThen, AtomResolve: PStr;
@@ -183,6 +192,16 @@ end;
 procedure SetAsyncContext(V: TValue);
 begin
   AsyncCtx := V;
+end;
+
+procedure KeepAsyncContext;
+begin
+  EntryAsyncCtx := AsyncCtx;
+end;
+
+procedure RestoreAsyncContext;
+begin
+  AsyncCtx := EntryAsyncCtx;
 end;
 
 { ---------------- jobs ---------------- }
@@ -459,6 +478,24 @@ begin
   E := ObjOf(Rejected)^.Elements;
   for J := I to N - 1 do E^.Data[J - I] := E^.Data[J];
   ArraySetLength(ObjOf(Rejected), N - I);
+end;
+
+function RejectionHeld: Boolean;
+var I, N: Integer; E: PValueArray; P: TValue;
+begin
+  Result := False;
+  if not SameEngine(RejectedRootedGen) or not IsObject(Rejected) then Exit;
+  E := ObjOf(Rejected)^.Elements;
+  N := 0;
+  for I := 0 to ArrayLen(ObjOf(Rejected)) - 1 do
+  begin
+    P := E^.Data[I];
+    if not IsObject(P) or ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) <> 0) then Continue;
+    E^.Data[N] := P;
+    Inc(N);
+  end;
+  ArraySetLength(ObjOf(Rejected), N);
+  Result := N > 0;
 end;
 
 procedure ForgetRejections;
@@ -1893,8 +1930,9 @@ begin
   AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@Scratch);
   if FirstInEngine(AsyncCtxRootedGen) then
   begin
-    AddRoot(@AsyncCtx);
+    AddRoot(@AsyncCtx); AddRoot(@EntryAsyncCtx);
     AsyncCtx := VUndefined;
+    EntryAsyncCtx := VUndefined;
   end;
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');

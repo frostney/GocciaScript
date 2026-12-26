@@ -10,7 +10,7 @@
 - **Waiting** — `RunPending(TimeoutMs)` waits at most that long, and any thread can end the wait with `WakeHandle`
 - **Errors and limits** — A callback that throws is reported by `RunPending` and leaves the other work in place. The engine's limits hold for each entry, and one that is spent drops the work that is left
 
-`Run` runs an entry to its end: every timer fires and every `fetch` is answered before it returns ([Embedding](embedding.md#running-a-script-or-a-module)). A host that has other things to do on that thread uses the entries on this page instead. They take the same [settings, limits and callbacks](embedding.md#engine-api) and return the same `TGocciaRunResult`.
+`Run` runs an entry to its end: every timeout fires and every `fetch` is answered before it returns ([Embedding](embedding.md#running-a-script-or-a-module)). A host that has other things to do on that thread uses the entries on this page instead. They take the same [settings, limits and callbacks](embedding.md#engine-api) and return the same `TGocciaRunResult`.
 
 ## A Host's Loop
 
@@ -73,11 +73,11 @@ A wake ends the wait that is under way, or the next one when none is, so it is n
 While a host runs an engine in steps, its timers follow the system's monotonic clock:
 
 - A timer fires in the first turn after its time, never before it. After the host stalled, the timers that came due fire in the order of their times.
-- An interval that missed several of its times fires once, and its next time is one period later.
+- An interval that missed several of its times fires once, and is next due one period after that.
 - [The timer limit](errors.md#the-timer-limit) is `Run`'s alone, since time passes between turns.
 - What the script reads from `Date` and `performance.now()` is unchanged. A [host environment](host-environment.md) that supplies its own clock does not move the timers.
 
-`Run` on the same engine runs what the steps left to its end, on the virtual clock, waiting modules and Scripts included, and an error among it fails that run. Steps after it are in real time again.
+`Run` on the same engine runs what the steps left to its end, on the virtual clock, waiting modules and Scripts included, and an error among it fails that run, also one that `RunPending` had yet to return. An entry of an earlier step that nothing is left to settle goes on waiting, and does not fail a run that is not its own. Steps after it are in real time again.
 
 **A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine. While a `fetch`, the host's own work or an `Atomics.waitAsync` wait with a timeout is under way the clock stands still, as in `Run`, and `RunPending` waits for it in real time.
 
@@ -91,7 +91,7 @@ With `FailOnUnhandledRejection`, a promise rejected with no handler is returned 
 
 ## Limits
 
-[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions.
+[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions. A globals module, a config and a JavaScript manifest that the host loads between steps are held to them too, because the promise callbacks that are left run with them.
 
 When a limit or a stop request ends an entry, `Aborted` says which, and the engine drops all the work that is left, that of earlier steps included, as [after a run](embedding.md#execution-limits). The engine itself stays usable. An entry that was stopped before it began made nothing, so it leaves the work as it was.
 

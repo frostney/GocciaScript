@@ -226,7 +226,10 @@ const
     '    if (t.interval >= 0) {'#10 +
     '      const period = clamped(t.interval, t.nesting);'#10 +
     '      t.callAt += period;'#10 +
-    '      if (paced && t.callAt < now) t.callAt = now + period;'#10 +
+    '      if (paced && !fake) {'#10 +
+    '        pace();   // the timers before it in this turn took time'#10 +
+    '        if (t.callAt <= now) t.callAt = now + period;'#10 +
+    '      }'#10 +
     '      t.nesting++;'#10 +
     '    }'#10 +
     '    else MapPrototypeDelete(queue, t.id);'#10 +
@@ -305,9 +308,6 @@ const
     '  }'#10 +
     '  // before anything else of the turn runs; whether fireDue has something to run in it'#10 +
     '  function startTurn() {'#10 +
-    '    // (a step that a limit stopped in a callback left these)'#10 +
-    '    active.length = 0;'#10 +
-    '    taskNesting = 0;'#10 +
     '    settle();'#10 +
     '    if (paced) pace();'#10 +
     '    turnAt = fake ? realNow : now;'#10 +
@@ -569,7 +569,9 @@ const
     '    MapPrototypeForEach(queue, (t) => { t.armed = true; });'#10 +
     '    for (let i = 0; i < active.length; i++) active[i].armed = false;'#10 +
     '  }'#10 +
-    '  shared.timers = { fireNext, setPaced, startTurn, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  // the host, after a limit or a stop request ended an entry, whose timers it dropped'#10 +
+    '  function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }'#10 +
+    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;

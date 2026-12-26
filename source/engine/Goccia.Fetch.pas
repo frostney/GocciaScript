@@ -62,8 +62,8 @@ procedure DiscardFetches;
   (whose signals are then observed), for the run's interrupt, or until the tick Until_ (0: none). False when script
   failed or the run ended }
 function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
-{ whether FetchPump would settle something without waiting (a request that finished, a signal deadline that passed);
-  otherwise Due is the tick of the next signal deadline, High(QWord) for none }
+{ whether FetchPump would do something without waiting (a request that finished, one that waits for its turn and has a
+  slot since others were cancelled, a signal deadline that passed); otherwise Due is the tick of the next signal deadline, High(QWord) for none }
 function FetchReady(out Due: QWord): Boolean;
 { while a host that runs pending work in steps waits for every kind of work at once, a request that finishes sets its
   event E too; nil once it waits no longer }
@@ -1539,6 +1539,9 @@ begin
   for I := 0 to High(Pendings) do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
   if Due <= GetTickCount64 then Result := True;
+  if not Result and (RunningCount < MAX_FETCH_WORKERS) then
+    for I := 0 to High(Pendings) do
+      if not Started(Pendings[I]) then Exit(True);
 end;
 
 procedure FetchAlsoWakes(E: PRTLEvent);

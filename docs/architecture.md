@@ -193,7 +193,7 @@ checks all sources again. Results delivered by a pump during which the deadline 
 run their reactions. [ADR 0195](adr/0195-the-event-loop-pumps-embedder-host-work-in-bounded-turns.md)
 records why.
 
-**Steps:** a host that [runs the engine in steps](running-in-steps.md) does not use this loop. `TGocciaEngine.Start` and `Call` run the microtasks alone, and `RunPending` waits for the first work of any kind (`WaitForPendingWork`) and runs one turn of it (`RunTurn`), in the order above, with the timers on the monotonic clock ([ADR 0359](adr/0359-pending-work-in-steps.md)).
+**Steps:** a host that [runs the engine in steps](running-in-steps.md) does not use this loop. `TGocciaEngine.Start` and `Call` run the microtasks alone, and `RunPending` waits for the first work of any kind (`WaitForPendingWork`) and runs one turn of it (`RunTurn`), with the timers on the monotonic clock ([ADR 0359](adr/0359-pending-work-in-steps.md)). A turn takes what is ready when it begins: the notified async waits, the finished fetches and the embedder's results, then the microtasks, the fetch tasks, the FinalizationRegistry cleanups and the due timers. Unlike the loop above, it fires a due timer while a `fetch` is still under way.
 
 When nothing is left but a FinalizationRegistry cell still waits on its target, the loop collects once, so a cleanup that came due still runs.
 

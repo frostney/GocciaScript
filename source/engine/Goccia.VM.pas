@@ -928,7 +928,7 @@ function CreateRealm(var R: Integer): Boolean;
   registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack holds, so a first use at
   a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
   the exception pending when F did not run (Ran False) or threw. }
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue = nil; ArgCount: Integer = 0): Boolean;
 { Top past the register bound every call checks (STACK_MAX, more while RunSetup runs F) }
 function ValueStackFull(Top: Integer): Boolean; noinline;
 { V appended to the running realm's list of the intrinsics preludes register (MapIntrinsic maps one realm's to
@@ -3041,7 +3041,7 @@ threadvar
   { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
   SetupDepth: Integer;
 
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
 var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
@@ -3058,7 +3058,7 @@ begin
     Result := False;
     Inc(SetupDepth);
     try
-      Result := CallValue(F, VUndefined, nil, 0, Res);
+      Result := CallValue(F, VUndefined, Args, ArgCount, Res);
     finally
       Dec(SetupDepth);
       if Result then Pending := RootAt(TempTop - 1);
@@ -3131,7 +3131,7 @@ begin
   Inc(SetupDepth);
   NativeStackLend(Loan, True);
   try
-    Result := CallValue(F, VUndefined, nil, 0, Res);
+    Result := CallValue(F, VUndefined, Args, ArgCount, Res);
   finally
     NativeStackReturn(Loan);
     Dec(SetupDepth);

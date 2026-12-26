@@ -181,6 +181,9 @@ function ReadPendingWork(out Work: TPendingWork): Boolean;
 { the timers follow the monotonic clock from here on (a host runs pending work in steps), or wait for a run, which moves
   their clock from one to the next }
 function SetTimersPaced(On: Boolean): Boolean;
+{ an entry that a limit or a stop request ended may have stopped inside a timer's callback: what that left half done in
+  the timers is put right }
+procedure RecoverTimers;
 { the promise callbacks that are ready, with the rejection events they bring and what those queue, until none is }
 function RunReadyJobs: Boolean;
 { waits until a turn has something to run, Signal is set, TimeoutMs passed (negative: no bound) or the run's abort handle
@@ -188,7 +191,7 @@ function RunReadyJobs: Boolean;
   timers' clock is not paced (a deterministic engine), so no time passes unless Work.HoldsClock, and the clock moves by
   the wait instead. Signal is taken only by a wait, so a wake that came while there was none ends the next. False with an error pending: a limit, a stop request or the embedder's Pump }
 function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
-{ one turn: the promise callbacks, fetch tasks, embedder work, async waits, finished fetches, FinalizationRegistry
+{ one turn: the finished fetches, async waits, embedder work, promise callbacks, fetch tasks, FinalizationRegistry
   cleanups and timers that are ready when it starts, with the promise callbacks each brings. It waits for nothing, and
   what it starts waits for the next turn. False with an uncaught error pending; the work it had not come to stays }
 function RunTurn: Boolean;
@@ -5212,11 +5215,13 @@ constructor TWakeSignal.Create;
 begin
   inherited Create;
   FEvent := RTLEventCreate;
+  { on Windows a system without room for another handle gives none, and a wait on none would not wait }
+  if FEvent = nil then raise EOSError.Create('The engine could not make the event that wakes it');
 end;
 
 destructor TWakeSignal.Destroy;
 begin
-  RTLEventDestroy(FEvent);
+  if FEvent <> nil then RTLEventDestroy(FEvent);
   inherited Destroy;
 end;
 
@@ -5231,7 +5236,6 @@ begin
   Result := InterlockedExchange(FRequested, 0) <> 0;
 end;
 
-
 { shared.timers[Name](Arg), in Res; True with Res undefined in a host without timers }
 function CallTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
 var T, F: TValue; Timers, Key: PStr;
@@ -5244,15 +5248,15 @@ begin
   Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and CallValue(F, VUndefined, @Arg, 1, Res);
 end;
 
-{ shared.timers[Name](), a look at the timers that runs nothing of the script's: outside the entry's limits, so that it
-  is not charged and a low frame limit does not refuse it }
-function AskTimers(const Name: UnicodeString; out Res: TValue): Boolean;
+{ shared.timers[Name](Arg), a call that runs nothing of the script's: outside the entry's limits, so that it is not
+  charged and a low frame limit does not refuse it }
+function AskTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
 var T, F: TValue; Timers, Key: PStr; Ran: Boolean;
 begin
   Res := VUndefined;
   Timers := AtomOf('timers');
   Key := AtomOf(Name);
-  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and RunSetup(F, Res, Ran);
+  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and RunSetup(F, Res, Ran, @Arg, 1);
 end;
 
 function TimersWaiting: Boolean;
@@ -5265,6 +5269,12 @@ function SetTimersPaced(On: Boolean): Boolean;
 var R: TValue;
 begin
   Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure RecoverTimers;
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('stopped', VUndefined, R) then Pending := VUndefined;
 end;
 
 function RunReadyJobs: Boolean;
@@ -5297,7 +5307,7 @@ begin
   Work.TimerMs := -1;
   if TimersWaiting then
   begin
-    Result := AskTimers('untilDue', R);
+    Result := AskTimers('untilDue', VUndefined, R);
     { timers are there whatever kept the look from them }
     if not Result then Work.TimerMs := 0
     else if IsNumber(R) then Work.TimerMs := NumOf(R);
@@ -5326,9 +5336,10 @@ function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: 
 const
   LONGEST_WAIT_MS = 3600000;
   LONGEST_TIMEOUT_MS = 1000000000000;   { some 30 years: in nanoseconds it is within an Int64 }
-var Work: TPendingWork; Until_, Left, Limit: Int64; Slice: Cardinal; Ms: Double; R: TValue; Ok: Boolean;
+var Work: TPendingWork; Until_, Left, Limit: Int64; Slice: Cardinal; Ms: Double; R: TValue; Ok, Waited: Boolean;
 begin
   Until_ := 0;
+  Waited := False;
   if TimeoutMs > LONGEST_TIMEOUT_MS then TimeoutMs := LONGEST_TIMEOUT_MS;
   if TimeoutMs > 0 then Until_ := GetNanoseconds + TimeoutMs * 1000000;
   try
@@ -5340,13 +5351,15 @@ begin
       FetchAlsoWakes(Signal.Event);
       SharedAsyncAlsoWakes(Signal.Event);
       if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
+      { a wake that came during the wait has ended it, also when something else is ready by now: it ends no other }
+      if Waited and Signal.Take then Exit(True);
       if not ReadPendingWork(Work) then Exit(False);
       if not Work.Any or (Work.OutsideMs = 0) or (Work.TimerMs = 0) or (TimeoutMs = 0) then Exit(True);
       if ClockStands and not Work.HoldsClock and (Work.TimerMs > 0) then
       begin
         { nothing but a timer comes by itself, at a time that comes when it is asked for }
         if (TimeoutMs < 0) or (Work.TimerMs < TimeoutMs) then Ms := Work.TimerMs else Ms := TimeoutMs;
-        Exit(CallTimers('pass', MkNumber(Ms), R));
+        Exit(AskTimers('pass', MkNumber(Ms), R));
       end;
       { from here on it waits, which a wake that came before ends }
       if Signal.Take then Exit(True);
@@ -5360,6 +5373,7 @@ begin
       if (Work.OutsideMs > 0) and (Work.OutsideMs < Ms) then Ms := Work.OutsideMs;
       if not ClockStands and (Work.TimerMs > 0) and (Work.TimerMs < Ms) then Ms := Work.TimerMs;
       Slice := Ceil(Ms);
+      Waited := True;
       if EmbedderWorkPending then
       begin
         { its Pump waits for the embedder's own wake, and the engine's other work is looked at between its waits }
@@ -5395,26 +5409,23 @@ const
 var R: TValue; Tasks: Int64; Due: QWord; I: Integer; Fires: Boolean;
 begin
   Result := False;
-  { which timers it fires, before anything of it can start another or take time }
+  { what it runs is settled before the first promise callback, whose code may start more: which fetch tasks and timers,
+    and the answers that came from outside, whose promise callbacks run with those that are ready }
+  Tasks := FetchTaskMark;
   Fires := TimersWaiting;
   if Fires then
   begin
-    if not AskTimers('startTurn', R) then Exit;
+    if not AskTimers('startTurn', VUndefined, R) then Exit;
     Fires := R = VTrue;
   end;
   ClearKeptObjects;
+  if AsyncWaitsPending then PumpAsyncWaits;
+  { ready without one pending: a cancelled request that has ended, to be let go of }
+  if (FetchPending or FetchReady(Due)) and not FetchPump(True, GetTickCount64) then Exit;
+  if EmbedderWorkPending and not PumpEmbedderWork(0) then Exit;
   if not Checkpoint then Exit;
-  Tasks := FetchTaskMark;
   while FetchTaskPendingBefore(Tasks) do
     if not RunFetchTask or not Checkpoint then Exit;
-  if EmbedderWorkPending and (not PumpEmbedderWork(0) or not Checkpoint) then Exit;
-  if AsyncWaitsPending then
-  begin
-    PumpAsyncWaits;
-    if not Checkpoint then Exit;
-  end;
-  { ready without one pending: a cancelled request that has ended, to be let go of }
-  if (FetchPending or FetchReady(Due)) and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit;
   for I := 1 to MAX_CLEANUPS do
   begin
     if not WeakCleanupPending then Break;
@@ -5466,6 +5477,7 @@ begin
       if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
       if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
     end;
+    if AbortKind <> 0 then RestoreAsyncContext;
     DiscardFetches;
     DiscardAsyncWaits;
     DiscardWeakCleanup(WeakMark);

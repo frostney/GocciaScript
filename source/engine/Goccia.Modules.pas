@@ -3480,7 +3480,13 @@ begin
   PopRoots(1);
   case PromiseStatus(P, R) of
     1: ;
-    2: begin Pending := R; Exit(False); end;
+    2:
+      begin
+        { the caller reports it, so it is not a rejection without a handler too }
+        Pending := R;
+        HandleRejection(P);
+        Exit(False);
+      end;
   else
     Exit(ThrowTypeError('The module ' + StackSourceForDisplay(Path) + ' did not finish evaluating'));
   end;

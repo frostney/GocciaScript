@@ -48,6 +48,7 @@ type
   TTransport = class(TInterfacedObject, IGocciaFetchTransport)
   public
     Held: IGocciaFetchResponder;
+    Requests: Integer;
     { answers by itself, on a thread }
     Answers: TLater;
     procedure Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
@@ -58,6 +59,9 @@ type
   public
     WaitsLeft: Integer;
     WithAnswer, Raises: Boolean;
+    { asked for from inside the pump }
+    WakeUp: IGocciaWakeHandle;
+    Stop: IGocciaAbortHandle;
     { the engine's first root for it }
     Promise: TValue;
     function Mark: QWord; override;
@@ -163,6 +167,7 @@ end;
 
 procedure TTransport.Fetch(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
 begin
+  Inc(Requests);
   Held := AResponder;
   if Answers = nil then Exit;
   Answers.Responder := AResponder;
@@ -188,10 +193,12 @@ function TWork.Pump(ATimeoutMs: Cardinal): Boolean;
 var Answer: TValue;
 begin
   Result := True;
+  if Stop <> nil then Stop.Request;
   if Raises then raise Exception.Create('the pump raises');
   if not HasPending or (ATimeoutMs = 0) then Exit;
   Dec(WaitsLeft);
   if WaitsLeft > 0 then Exit;
+  if WakeUp <> nil then WakeUp.Wake;
   Answer := MkInt(42);
   if WithAnswer then Check(GetV(GlobalObj, AtomOf('answer'), Answer), 'answer is not there');
   ResolvePendingPromise(Promise, Answer);
@@ -220,6 +227,14 @@ begin
   Result := True;
 end;
 
+{ setContext(value): the async context, as AsyncLocalStorage's run sets it }
+function SetContextNative(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  if AArgc >= 1 then SetAsyncContext(AArgs[1]) else SetAsyncContext(VUndefined);
+  AValue := VUndefined;
+  Result := True;
+end;
+
 constructor THost.Create(ADeterministic: Boolean; const ATransport: IGocciaFetchTransport);
 var Err: UnicodeString; Profile: TLangProfile;
 begin
@@ -236,6 +251,7 @@ begin
   Check(Engine.PrepareHost(Err), 'host setup: ' + string(Err));
   DefineNative(GlobalObj, 'sleep', @SleepNative, 1);
   DefineNative(GlobalObj, 'enter', @EnterNative, 0);
+  DefineNative(GlobalObj, 'setContext', @SetContextNative, 1);
 end;
 
 destructor THost.Destroy;
@@ -410,6 +426,20 @@ begin
     Host.Free;
   end;
 
+  { a callback of the turn that takes long: an interval that is late by then is next due a whole period after it fires }
+  Host := THost.Create;
+  try
+    CheckOk(Host.Engine.Start('/slow.js', 'globalThis.at = []; setTimeout(() => sleep(200), 40);' +
+      'const ticks = setInterval(() => { at.push(performance.now()); if (at.length === 2) clearInterval(ticks); }, 50);' +
+      'globalThis.gap = () => at[1] - at[0];'), 'an interval beside a slow callback');
+    Sleep(100);
+    CheckDone(RunAll(Host), 'an interval beside a slow callback');
+    CheckOk(Host.Call('gap', VUndefined, Value), 'its gap');
+    Check(NumOf(Value) >= 49, Format('an interval that was late fired again after %.1f ms', [NumOf(Value)]));
+  finally
+    Host.Free;
+  end;
+
   { the time the script measures is the time its timers wait, and a callback that always starts another timer, or
     another promise callback at each, does not keep a turn from ending }
   Host := THost.Create;
@@ -527,8 +557,27 @@ begin
 end;
 
 procedure CheckWake;
-var Host: THost; R: TGocciaRunResult; Thread: TLater; WakeUp: IGocciaWakeHandle; Began: Double;
+var Host: THost; R: TGocciaRunResult; Thread: TLater; WakeUp: IGocciaWakeHandle; Began: Double; Work: TWork;
 begin
+  { a wake that comes during a wait, together with something to run, ends that wait and no other }
+  Host := THost.Create;
+  Work := nil;
+  try
+    CheckOk(Host.Engine.Start('/far.js', 'setTimeout(() => {}, ' + IntToStr(LONG_MS) + ');'), 'a far timer');
+    Work := NewWork(Host, 1);
+    Work.WakeUp := Host.Engine.WakeHandle;
+    CheckOk(Host.Engine.Start('/reaction.js', 'hostPromise.then((v) => console.log(v));'), 'host work');
+    R := Host.Engine.RunPending(-1);
+    Check(R.Ok and R.HasPending, 'a wait with a wake and an answer: ' + Describe(R));
+    Expect(Host.Printed, '42', 'a wait with a wake and an answer');
+    Began := Milliseconds;
+    CheckOk(Host.Engine.RunPending(50), 'the wait after it');
+    Check(Milliseconds - Began >= 50, 'a wake that came during a wait ended the next one too');
+  finally
+    Host.Free;
+    Work.Free;
+  end;
+
   Host := THost.Create;
   try
     CheckOk(Host.Engine.Start('/wake.js', 'setTimeout(() => console.log("fired"), ' + IntToStr(LONG_MS) + ');'),
@@ -641,6 +690,19 @@ begin
     CheckDone(Host.Call('stopFar', VUndefined, Value), 'the far timer stopped');
     Host.Engine.MaxInstructions := 0;
 
+    { a timer's callback that a limit ends leaves neither its async context nor its nesting level behind, after which a
+      zero delay is four milliseconds }
+    Host.Engine.TimeoutMs := 50;
+    CheckOk(Host.Engine.Start('/nested.js', '{ let level = 0; setContext(5);' +
+      'const next = () => { if (++level === 9) while (true) {} setTimeout(next, 0); }; setTimeout(next, 0);' +
+      'setContext(undefined); }'), 'nested timers');
+    CheckAborted(RunAll(Host), gaTimeout, 'a nested timer without an end');
+    Host.Engine.TimeoutMs := 0;
+    Check(GetAsyncContext = VUndefined, 'the async context of a callback that was stopped');
+    R := Host.Engine.Start('/zero.js', 'setTimeout(() => {}, 0);');
+    Check(R.Ok and (R.NextDueMs >= 0) and (R.NextDueMs <= 1), 'a timer after a nested one that was stopped: ' + Describe(R));
+    CheckDone(RunAll(Host), 'a timer after a nested one that was stopped');
+
     { a frame limit too low for a look at the timers does not hide them }
     CheckOk(Host.Engine.Start('/frames.js', 'setTimeout(() => console.log("fired"), 1);'), 'a timer');
     Host.Engine.MaxFrames := 1;
@@ -731,6 +793,16 @@ begin
     CheckOk(Host.Engine.Run('/ignored.js', 'rejects();'), 'a run whose rejections do not count');
     Host.Engine.FailOnUnhandledRejection := True;
     CheckOk(Host.Engine.Run('/after.js', '1;'), 'a run after rejections that did not count');
+    { one that a callback handles which an error kept from running }
+    CheckOk(Host.Engine.Start('/handled.js', 'setTimeout(() => { const p = Promise.reject("handled");' +
+      'queueMicrotask(() => p.catch(() => {})); throw new RangeError("callback"); }, 0);'), 'a rejection handled late');
+    CheckFailed(Host.Engine.RunPending(-1), 'RangeError: callback', 'the callback''s error');
+    CheckDone(Host.Engine.RunPending(-1), 'a rejection that its callback handles');
+    { those that are handled make no list }
+    CheckOk(Host.Engine.Start('/quiet.js', 'globalThis.quiet = () => { Promise.reject(1).catch(() => {}); };'),
+      'a handled rejection');
+    for Turns := 1 to 100 do CheckDone(Host.Call('quiet', VUndefined, Value), 'a handled rejection');
+    Check(RejectionMark = 0, Format('%d handled rejections are kept', [RejectionMark]));
   finally
     Host.Free;
   end;
@@ -753,7 +825,22 @@ begin
       end;
       Check(Raised and (TempTop = Top), Format('a pump that raises: %d roots more', [TempTop - Top]));
     end;
+    { a stop request from inside it drops the work, exception or not }
+    CheckOk(Host.Engine.Start('/dropped.js', 'setTimeout(() => console.log("dropped"), 1);'), 'a timer');
+    Work.Stop := Host.Engine.CaptureAbortHandle;
+    Raised := False;
+    try
+      Host.Engine.RunPending(0);
+    except
+      on E: Exception do Raised := E.Message = 'the pump raises';
+    end;
+    Check(Raised, 'a pump that asks to stop and raises');
+    CheckDone(Host.Engine.RunPending(-1), 'after a pump that asked to stop');
+    Expect(Host.Printed, '', 'the work before a pump that asked to stop');
+    Work.Stop := nil;
     Work.Raises := False;
+    Work.Promise := NewPendingPromise;
+    Check(InjectGlobalBinding('hostPromise', Work.Promise), 'could not install hostPromise');
     CheckOk(Host.Engine.Start('/raised.js', 'hostPromise.then((v) => console.log(v));'), 'after a pump that raised');
     CheckDone(RunAll(Host), 'after a pump that raised');
     Expect(Host.Printed, '42', 'after a pump that raised');
@@ -815,6 +902,42 @@ begin
     Check(Pos('timer', Lines + Host.Printed) > 0, 'the next turns fire it');
   finally
     Host.Free;
+  end;
+
+  { a turn that begins with a promise callback which starts a fetch leaves its answer to the next }
+  Host := THost.Create;
+  try
+    CheckOk(Host.Engine.Start('/left.js', 'setTimeout(() => { queueMicrotask(() => {' +
+      ' fetch("data:,x").then(() => console.log("answer")); }); throw new RangeError("timer"); }, 0);'), 'a timer');
+    CheckFailed(Host.Engine.RunPending(-1), 'RangeError: timer', 'a timer that throws');
+    R := Host.Engine.RunPending(0);
+    Check(R.Ok and R.HasPending, 'the turn after it: ' + Describe(R));
+    Expect(Host.Printed, '', 'a turn does not run a fetch task it started');
+    CheckDone(RunAll(Host), 'the turns after that');
+    Expect(Host.Printed, 'answer', 'the turns after that');
+  finally
+    Host.Free;
+  end;
+
+  { more requests than run at a time: giving up those that do lets the last one start }
+  Transport := TTransport.Create;
+  Ref := Transport;
+  Thread := Later;
+  Host := THost.Create(False, Ref);
+  try
+    CheckOk(Host.Engine.Start('/many.js', 'const c = new AbortController(); const url = "http://example.test/";' +
+      'Array.from({ length: 16 }, () => fetch(url, { signal: c.signal }).catch(() => {}));' +
+      'fetch(url).then((r) => r.text()).then((t) => console.log(t)); globalThis.giveUp = () => c.abort();'),
+      'many requests');
+    Check(Transport.Requests = 16, Format('%d requests started at once', [Transport.Requests]));
+    R := Host.Call('giveUp', VUndefined, Value);
+    Check(R.Ok and R.HasPending and (R.NextDueMs = 0), 'a request that can start: ' + Describe(R));
+    Transport.Answers := Thread;
+    CheckDone(RunAll(Host), 'the request that waited for its turn');
+    Expect(Host.Printed, 'the answer', 'the request that waited for its turn');
+  finally
+    Host.Free;
+    if Transport.Answers <> nil then Finish(Thread) else Thread.Free;
   end;
 
   { the first fetch there is starts in the wait, from a getter the host's own work runs: its answer ends the wait }
@@ -913,7 +1036,7 @@ end;
 
 { Run runs to its end on the virtual clock, the work that steps left included, and steps go on from there }
 procedure CheckRun;
-var Host: THost; R: TGocciaRunResult; Began: Double; Err: UnicodeString;
+var Host: THost; R: TGocciaRunResult; Began: Double; Err: UnicodeString; Value: TValue;
 begin
   Host := THost.Create;
   try
@@ -948,6 +1071,20 @@ begin
     CheckFailed(R, 'RangeError: late', 'a run that ends a module which fails');
     Check(Pos('late.mjs', string(R.ErrorFile)) > 0, 'the module that failed: ' + string(R.ErrorFile));
     CheckDone(Host.Engine.RunPending(0), 'after that run');
+    { and so does an error that no RunPending returned }
+    CheckOk(Host.Engine.Start('/held.js', 'queueMicrotask(() => { throw new RangeError("held"); });'),
+      'a callback that throws');
+    CheckFailed(Host.Engine.Run('/value.js', '1;'), 'RangeError: held', 'a run after a callback that threw');
+    CheckDone(Host.Engine.RunPending(0), 'an error that a run returned');
+    { a module that nothing settles goes on waiting, and is not the run's }
+    CheckOk(Host.Engine.Start('/open.mjs', 'await new Promise((r) => { globalThis.open = r; }); console.log("open");'),
+      'a module that waits for the host');
+    CheckOk(Host.Engine.Run('/value.js', '1;'), 'a run beside a module that waits for the host');
+    R := Host.Engine.RunPending(0);
+    Check(R.Ok and R.Waiting and not R.HasPending, 'the module after that run: ' + Describe(R));
+    CheckOk(Host.Call('open', VUndefined, Value), 'what the module waits for');
+    CheckDone(Host.Engine.RunPending(0), 'the module that went on');
+    Expect(Host.Printed, 'open', 'the module that went on');
     CheckFailed(Host.Engine.Run('/never.mjs', 'await new Promise(() => {});'), 'Promise did not settle',
       'a run whose module waits for nothing');
     R := Host.Engine.Run('/fails.js',
@@ -989,6 +1126,14 @@ begin
     Expect(Host.Printed, 'first', 'a virtual timer that is due');
     CheckDone(Host.Engine.RunPending(R.NextDueMs), 'the last virtual timer');
     Expect(Host.Printed, 'second', 'the last virtual timer');
+    { moving the clock is not the script's work }
+    CheckOk(Host.Engine.Start('/charge.js', 'setTimeout(() => console.log("charged"), 100);'), 'a virtual timer');
+    Host.Engine.MaxInstructions := 1;
+    R := Host.Engine.RunPending(1);
+    Check(R.Ok and (R.NextDueMs = 99) and (R.InstructionCount = 0), 'a wait under an instruction limit: ' + Describe(R));
+    Host.Engine.MaxInstructions := 0;
+    CheckDone(RunAll(Host), 'the timer after it');
+    Expect(Host.Printed, 'charged', 'the timer after it');
     { a wait on shared memory that only a timer ends does not stop the clock }
     for Turns := 0 to 1 do
     begin
@@ -1018,7 +1163,7 @@ end;
 { calls that are refused before anything of the engine is touched }
 procedure CheckRefusedCalls;
 var Host: THost; R: TGocciaRunResult; Value, F: TValue; Many: array of TValue; I, Top: Integer;
-  Template: TGocciaEngineTemplate; Engine: TGocciaEngine; Err: UnicodeString;
+  Template: TGocciaEngineTemplate; Engine: TGocciaEngine; Err: UnicodeString; Stop: IGocciaAbortHandle;
 begin
   Host := THost.Create;
   try
@@ -1033,8 +1178,11 @@ begin
     Check(R.Ok and (Value = MkInt(1000)), 'a call with many arguments: ' + Describe(R));
     SetLength(Many, TEMP_ROOTS_MAX);
     for I := 0 to High(Many) do Many[I] := VUndefined;
+    Stop := Host.Engine.CaptureAbortHandle;
     R := Host.Engine.Call(RootAt(Top - 1), VUndefined, Many, Value);
     CheckFailed(R, 'Call cannot pass', 'a call with more arguments than there is room for');
+    { the abort handle was for that call }
+    Stop.Request;
     Check(R.HasPending and (TempTop = Top) and (Value = VUndefined), 'it changes nothing: ' + Describe(R));
     PopRoots(1);
     CheckDone(RunAll(Host), 'the work beside it');
@@ -1064,8 +1212,8 @@ end;
 
 { a globals module that the host adds between steps }
 procedure CheckGlobalsBetweenSteps;
-var Host: THost; R: TGocciaRunResult; Err: UnicodeString; Path: string; Lines: TStringList; Mode: TFPURoundingMode;
-  Raised: Boolean; Kept: TFPURoundingMode;
+var Host: THost; R: TGocciaRunResult; Err: UnicodeString; Path: string; Lines, Files: TStringList; Mode: TFPURoundingMode;
+  Raised, Loaded: Boolean; Kept: TFPURoundingMode; Throws, Manifest, Endless: UnicodeString; I: Integer;
 
   procedure StartWaiting(const AFile: string);
   begin
@@ -1073,23 +1221,58 @@ var Host: THost; R: TGocciaRunResult; Err: UnicodeString; Path: string; Lines: T
       'a module that waits');
   end;
 
+  { each in a file of its own: an engine evaluates a module once }
+  function ModuleFile(const AName, ASource: string): UnicodeString;
+  begin
+    Lines.Text := ASource;
+    Lines.SaveToFile(Path + AName);
+    Files.Add(Path + AName);
+    Result := UnicodeString(Path + AName);
+  end;
+
 begin
-  Path := GetTempFileName(GetTempDir, 'steps') + '.mjs';
+  Path := GetTempFileName(GetTempDir, 'steps');
+  Files := TStringList.Create;
+  Files.Add(Path);
   Lines := TStringList.Create;
   Host := THost.Create;
   Mode := GetRoundMode;
   try
+    { one that throws reports its error once, and what it calls does not enter the engine beside it }
+    Host.Engine.FailOnUnhandledRejection := True;
+    Nested := Host;
+    NestedErrors := '';
+    Throws := ModuleFile('.throws.mjs', 'enter(); throw new RangeError("globals");');
+    StartWaiting('/throws.mjs');
+    Loaded := Host.Engine.InjectModuleGlobals(Throws, Err);
+    Check(not Loaded and (Err = 'globals'), 'globals that throw: ' + string(Err));
+    Check(Pos('RunPending cannot be called', NestedErrors) = 1, 'an entry inside globals: ' + NestedErrors);
+    CheckDone(RunAll(Host), 'a module that waited beside globals that threw');
+    Expect(Host.Printed, 'went on', 'a module that waited beside globals that threw');
+    Host.Engine.FailOnUnhandledRejection := False;
+    { a manifest runs the promise callbacks that are left, under the limits }
+    Manifest := ModuleFile('.manifest.mjs', 'await null; export default {};');
+    CheckOk(Host.Engine.Start('/left.js', 'setTimeout(() => { queueMicrotask(() => { while (true) {} });' +
+      'throw new RangeError("timer"); }, 0);'), 'a timer');
+    CheckFailed(RunAll(Host), 'RangeError: timer', 'a timer that leaves a promise callback');
+    Host.Engine.TimeoutMs := 50;
+    Loaded := Host.Engine.DefineModuleManifestVirtualModules(Manifest, Err);
+    Check(not Loaded and
+      (Host.Engine.SetupAborted = gaTimeout), 'a manifest beside a promise callback without an end: ' + string(Err));
+    Host.Engine.TimeoutMs := 0;
+    CheckDone(Host.Engine.RunPending(0), 'after that manifest');
+    Loaded := Host.Engine.DefineModuleManifestVirtualModules(Manifest, Err);
+    Check(Loaded, 'the manifest again: ' + string(Err));
     { one that fails leaves the module that waits, as an entry that throws does }
     StartWaiting('/beside.mjs');
-    Check(not Host.Engine.InjectModuleGlobals(UnicodeString(Path), Err), 'globals that are not there');
+    Check(not Host.Engine.InjectModuleGlobals(Throws, Err), 'globals that throw again');
     CheckDone(RunAll(Host), 'a module that waited beside globals that failed');
     Expect(Host.Printed, 'went on', 'a module that waited beside globals that failed');
     { one that a limit ends drops it }
-    Lines.Text := 'while (true) {}';
-    Lines.SaveToFile(Path);
+    Endless := ModuleFile('.endless.mjs', 'while (true) {}');
     StartWaiting('/dropped.mjs');
     Host.Engine.TimeoutMs := 50;
-    Check(not Host.Engine.InjectModuleGlobals(UnicodeString(Path), Err), 'globals without an end');
+    Check(not Host.Engine.InjectModuleGlobals(Endless, Err), 'globals without an end');
     R := Host.Engine.RunPending(-1);
     CheckDone(R, 'after globals without an end');
     Expect(Host.Printed, '', 'the work beside globals without an end');
@@ -1099,7 +1282,7 @@ begin
     LimitTimerFailsStart := 3;
     try
       try
-        Host.Engine.InjectModuleGlobals(UnicodeString(Path), Err);
+        Host.Engine.InjectModuleGlobals(Endless, Err);
       except
         on E: Exception do Raised := True;
       end;
@@ -1114,11 +1297,27 @@ begin
     StartWaiting('/after.mjs');
     CheckDone(RunAll(Host), 'the engine after it');
     Expect(Host.Printed, 'went on', 'the engine after it');
+    { the same for the module of a host environment }
+    Host.Engine.HostEnvironment := ModuleFile('.environment.mjs', 'export default {};');
+    Host.Engine.TimeoutMs := 60000;
+    Host.Engine.MaxInstructions := 100000;
+    Raised := False;
+    LimitTimerFailsStart := 3;
+    try
+      try
+        Host.Engine.Start('/environment.js', '1;');
+      except
+        on E: Exception do Raised := True;
+      end;
+    finally
+      LimitTimerFailsStart := 0;
+    end;
+    Check(Raised and not InstrCounted, 'a host environment whose time limit cannot start should leave no limit');
   finally
     Host.Free;
     Lines.Free;
-    DeleteFile(Path);
-    DeleteFile(ChangeFileExt(Path, ''));
+    for I := 0 to Files.Count - 1 do DeleteFile(Files[I]);
+    Files.Free;
   end;
 end;
 
