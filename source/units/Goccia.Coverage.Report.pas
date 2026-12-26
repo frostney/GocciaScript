@@ -29,14 +29,13 @@ implementation
 uses
   SysUtils,
 
-  BaseMap,
-  HostOutputFiles,
-  OrderedStringMap,
-  StringBuffer,
-  TextSemantics,
-
+  Goccia.BaseMap,
+  Goccia.HostOutputFiles,
   Goccia.JSON.Utils,
-  Goccia.TextFiles;
+  Goccia.OrderedStringMap,
+  Goccia.StringBuffer,
+  Goccia.TextFiles,
+  Goccia.TextSemantics;
 
 type
   TFileCovPair = TBaseMap<string, TGocciaFileCoverage>.TKeyValuePair;

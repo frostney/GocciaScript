@@ -132,10 +132,6 @@ function IsRelativeSpecifier(const ASpecifier: string): Boolean;
 implementation
 
 uses
-  StringIndex,
-  TextEncoding,
-  TextSemantics,
-
   Goccia.Constants.ConstructorNames,
   Goccia.Constants.PropertyNames,
   Goccia.EngineFault,
@@ -145,6 +141,9 @@ uses
   Goccia.Keywords.Reserved,
   Goccia.Packages.Address,
   Goccia.SourcePipeline,
+  Goccia.StringIndex,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
   Goccia.Token;
 
 const

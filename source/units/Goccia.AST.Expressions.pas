@@ -8,14 +8,13 @@ uses
   Classes,
   Generics.Collections,
 
-  BigInteger,
-  CriticalSections,
-  HashMap,
-  OrderedStringMap,
-
   Goccia.AST.Node,
+  Goccia.BigInteger,
+  Goccia.CriticalSections,
   Goccia.Error.CallDiagnostics,
+  Goccia.HashMap,
   Goccia.Modules.Phases,
+  Goccia.OrderedStringMap,
   Goccia.SourceSpan,
   Goccia.Token;
 

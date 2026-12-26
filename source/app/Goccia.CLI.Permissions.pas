@@ -23,10 +23,10 @@ unit Goccia.CLI.Permissions;
 interface
 
 uses
-  CLI.ConfigFile,
   CLI.Options,
 
-  Goccia.Capabilities;
+  Goccia.Capabilities,
+  Goccia.CLI.ConfigFile;
 
 type
   TGocciaHonoredCapabilities = set of TGocciaCapability;
@@ -208,12 +208,11 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
-  JSONParser,
-  SHA256,
-  TextEncoding,
-
-  Goccia.JSON.Utils;
+  Goccia.FileUtils,
+  Goccia.JSON.Utils,
+  Goccia.JSONParser,
+  Goccia.SHA256,
+  Goccia.TextEncoding;
 
 const
   PERMISSION_KEY_PREFIX = PERMISSIONS_CONFIG_KEY + '.';

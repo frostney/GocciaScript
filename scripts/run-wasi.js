@@ -38,7 +38,7 @@ const { createFetchDevice } = require('./lib/wasi-fetch-device');
 
 const USAGE = 'usage: node scripts/run-wasi.js [--dir <path>[::<name>]]... | --no-dir [--icu-data <directory>] ' +
   '[--fetch-device [--fetch-device-log <file>]] <module> [arguments...]';
-// where a module that links ICU looks for its data (ICU_WASI_DATA_DIRECTORY in source/shared/ICU.pas)
+// where a module that links ICU looks for its data (ICU_WASI_DATA_DIRECTORY in source/shared/Goccia.ICU.pas)
 const ICU_DATA_DIRECTORY = '/.goccia/icu';
 // Minimal valid WebAssembly module containing a tag and try_table (catch 0 0),
 // used to explain a CompileError when the Node.js runtime lacks exnref support.

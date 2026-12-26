@@ -368,6 +368,16 @@ begin
     Check(RunResult.Ok and (RunResult.ResultText = '42') and (Work.Discards = 3),
       'the next run could not deliver new host work: ' + RunResult.ErrorMessage);
 
+    if not ABare then
+    begin
+      { a module that throws once its host work came ends its run there: a timer that is due does not run }
+      RunResult := Engine.Run('external-late-throw.mjs', 'hostReady(); await hostPromise(); hostPromise();' +
+        'setTimeout(() => { throw new Error("timer"); }, 0); throw new RangeError("entry");');
+      Check(not RunResult.Ok and (RunResult.ErrorName = 'RangeError') and not Work.HasPending,
+        'a timer ran after its module had failed: ' + RunResult.ErrorName + ': ' + RunResult.ErrorMessage);
+      Work.Ready := False;
+    end;
+
     { host environments that start host work release it when the run fails: one that throws, and one that loads
       before an entry that does not compile (a bare engine has no module content provider, so it cannot load one) }
     if not ABare then

@@ -5,9 +5,9 @@ program Goccia.NumberRemainder.Test;
 uses
   Math,
 
-  NumberBits,
   TestingPascalLibrary,
 
+  Goccia.NumberBits,
   Goccia.NumberRemainder;
 
 type

@@ -300,7 +300,7 @@ When a parser implements a format with spec-defined newline semantics, test the 
 - Do not treat `LineEnding` / `sLineBreak` as the expected runtime result for parsed data just because the test is running on Windows.
 - Prefer explicit `\r\n` or `#13#10` fixtures when adding regression tests for multiline parsing, folding, or block-scalar behavior.
 - Assert the format-defined canonical result. Example: TOML multiline strings normalize recognized newlines to LF (`\n`) even when the source text uses CRLF.
-- For parser inputs that come from files, use `Goccia.TextFiles.ReadUTF8FileText` for file I/O and `TextSemantics` helpers (`CreateFileTextLines`, `StringListToLFText`, newline normalization) for parser-facing text. Avoid `TStringList.LoadFromFile` and `string(UTF8String(...))`. Keep file text as `UTF8String` until parser entry, canonicalize parser-facing source text to LF through the shared text semantics, and add at least one regression that hits the real file-loading path with non-ASCII data.
+- For parser inputs that come from files, use `Goccia.TextFiles.ReadUTF8FileText` for file I/O and `Goccia.TextSemantics` helpers (`CreateFileTextLines`, `StringListToLFText`, newline normalization) for parser-facing text. Avoid `TStringList.LoadFromFile` and `string(UTF8String(...))`. Keep file text as `UTF8String` until parser entry, canonicalize parser-facing source text to LF through the shared text semantics, and add at least one regression that hits the real file-loading path with non-ASCII data.
 - When code needs a "10 characters" or "first identifier code point" style rule on UTF-8 text, do not use raw `Length`, `Copy`, or byte indexing on `string`/`UTF8String`; those operate on bytes under our FPC settings.
 - Keep one public-surface regression in `tests/` and, when the parser exposes a reusable native utility like `TGocciaTOMLParser`, add a focused Pascal regression alongside it as well.
 
@@ -456,7 +456,7 @@ Local runs create missing snapshots. Existing mismatches fail until the runner i
 detected as CI by Vitest's `std-env` provider conventions—including GitHub Actions, GitLab, TeamCity, Buildkite,
 CircleCI, `CI`, and `CONTINUOUS_INTEGRATION`—do not write snapshots and fail on missing, mismatched, or obsolete
 entries. External snapshots are unavailable for stdin input. Existing inline snapshots can be compared from stdin, but
-they cannot be created or updated there. An external snapshot is stored under its test's title, with the suites' names before it and a counter after, so a title that changes leaves the old entry obsolete and its test without one. That includes a `test.each` title, which prints its arguments as a failure message prints them ([Errors in failure messages](testing-api.md#errors-in-failure-messages)): `test.each([[new Error("boom")]])("row %s", …)` stores its snapshot as `row Error: boom 1`. After a title changes, `--update-snapshots` writes the new entry and removes the old one.
+they cannot be created or updated there. An external snapshot is stored under its test's title, with the suites' names before it and a counter after, so a title that changes leaves the old entry obsolete and its test without one. That includes a `test.each` title, which prints its arguments as Vitest's title does ([Parameterized Tests](testing-api.md#focus-placeholders-and-parameterized-tests)): `test.each([[new Error("boom")]])("row %s", …)` stores its snapshot as `row Error: boom 1`. After a title changes, `--update-snapshots` writes the new entry and removes the old one.
 
 Register a Vitest/pretty-format-compatible serializer when a test value needs a
 domain-specific representation. The most recently registered serializer runs
@@ -506,7 +506,7 @@ The runner prints a human summary, optionally writes the shared compliance JSON 
 The harness and any file-backed parser regression must read source text as
 UTF-8 bytes first and decode it strictly before handing UTF-16 text to the
 parser. Do not place encoded bytes in a Pascal string or rely on compiler code
-pages. The shared `TextEncoding` and `FileUtils` boundaries keep behavior
+pages. The shared `Goccia.TextEncoding` and `Goccia.FileUtils` boundaries keep behavior
 identical on Windows and non-Windows hosts and prevent mojibake such as
 `José -> JosÃ©`.
 
@@ -653,7 +653,7 @@ The `GocciaTestRunner` program:
    installed host, and collects results.
 6. Frees the file's engine (`TGocciaEngine.Destroy`), and its heap with it, on the thread that ran the file. Every file starts on a fresh heap; there is no collection between files.
 7. Aggregates pass/fail/skip counts across all files.
-8. Prints a summary with total statistics.
+8. Prints a summary with total statistics and a `Failed Tests:` line that names each failure, a test's or a file's, with the text of the JSON report's `failedTests`. A file that failed outside a test, such as a `describe` callback that threw or timed out (`Describe "broken": Error: in the describe`), a top-level throw or rejection, a parse error, a failed import or a spent limit, is named there whether or not any test ran. A file with no test and no failure adds nothing to the line.
 
 ## CLI Behavior Tests (CI Integration)
 

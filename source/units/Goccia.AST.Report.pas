@@ -205,8 +205,6 @@ implementation
 uses
   Classes,
 
-  TextSemantics,
-
   Goccia.AST.Expressions,
   Goccia.AST.Statements,
   Goccia.Error,
@@ -216,6 +214,7 @@ uses
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.SourceSpan,
+  Goccia.TextSemantics,
   Goccia.Token;
 
 const

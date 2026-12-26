@@ -343,9 +343,8 @@ fi
 # from below the set-up's need to above it (about 0.62 MB for a script, 1.33 MB with --test): each limit ends with the
 # set-up's fatal line, or the set-up fits and the file runs, and once a limit runs the file no larger one is the
 # set-up's. A script whose own compile passes the limit is refused at its first line, and a test file whose run does
-# ends with the limit's suite error, as any limit a script reaches does; a suite error with no message, near 1.33 MB,
-# is #3557. Never an unhandled exception (exit 217) or --test's setup error (exit 4), which main gave across these
-# ranges
+# ends with the limit's suite error, as any limit a script reaches does. Never an unhandled exception (exit 217),
+# --test's setup error (exit 4), which main gave across these ranges, or a suite error with no message (#3557)
 echo 'console.log("ran");' > "$D/setup-sweep.js"
 echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-sweep.test.js"
 ran=
@@ -362,8 +361,7 @@ for ((lim = 600000; lim <= 1600000; lim += 5000)); do
   got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/setup-sweep.test.js" 2>&1); rc=$?
   case "$rc $got" in
     '0 __GOCCIATEST__ {"totalTests":1,"passed":1,"failed":0,'* | \
-    '0 __GOCCIATEST__ {"suiteError":"RangeError: Allocation failed: GC heap size exceeds the configured memory limit"}' | \
-    '0 __GOCCIATEST__ {"suiteError":""}') ran=$lim ;;
+    '0 __GOCCIATEST__ {"suiteError":"RangeError: Allocation failed: GC heap size exceeds the configured memory limit"}') ran=$lim ;;
     "1 $(setup_fatal $lim)") [ -z "$ran" ] || { echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): the set-up's fatal line above $ran, which ran the file"; fails=$((fails + 1)); } ;;
     *) echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
   esac
@@ -389,6 +387,56 @@ try {
 kept.length = 0;
 console.log(msg);
 console.log(new ShadowRealm().evaluate("1 + 1"));'
+# --test at every limit from the one the set-up does not fit under to the one the file fits under (#3557): a run the
+# limit refuses in the suites names the limit's RangeError, a run that reports has run the whole file, and a set-up
+# that does not fit says so. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the
+# file reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 8 KB on Linux
+# x86-64); a coarse pass whose first limit already reports starts above the refusals, and a sweep that meets no
+# refusal after the set-up has missed them, and both fail.
+MEM_RANGE='RangeError: Allocation failed: GC heap size exceeds the configured memory limit'
+printf '%s\n' 'test("t", () => { expect(1).toBe(1); });' > "$D/reason-pass.test.js"
+printf '%s\n' 'describe("broken", () => { throw new Error("in the describe"); });' > "$D/reason-broken.test.js"
+REPORT_pass='{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[]}'
+REPORT_broken='{"totalTests":0,"passed":0,"failed":0,"skipped":0,"totalRunTests":0,"assertions":0,"suiteErrors":1,"failedTests":[{"name":"Describe \"broken\": Error: in the describe","error":""}]}'
+for kind in pass broken; do
+  report_var=REPORT_$kind
+  report=${!report_var}
+  reports=
+  for ((lim = 200000; lim <= 8000000; lim += 10000)); do
+    got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/reason-$kind.test.js" 2>&1)
+    [ "$got" = "__GOCCIATEST__ $report" ] && { reports=$lim; break; }
+  done
+  if [ -z "$reports" ]; then
+    echo "FAIL mem-test-reason-$kind: no --max-memory up to 8000000 runs the file"; fails=$((fails + 1)); continue
+  fi
+  if [ "$reports" -eq 200000 ]; then
+    echo "FAIL mem-test-reason-$kind: --max-memory=200000 already runs the file: the sweep starts above the refusals"
+    fails=$((fails + 1)); continue
+  fi
+  refused=0 wrong=0 first=
+  for ((lim = reports - 20000; lim <= reports + 2500; lim += 250)); do
+    got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/reason-$kind.test.js" 2>&1); rc=$?
+    case "$rc $got" in
+      "0 __GOCCIATEST__ {\"suiteError\":\"$MEM_RANGE\"}") refused=$((refused + 1)) ;;
+      # the whole report; a set-up that does not fit
+      "0 __GOCCIATEST__ $report" | "1 $(setup_fatal $lim)") ;;
+      *) wrong=$((wrong + 1)); [ -n "$first" ] || first="--max-memory=$lim: exit $rc, output: $got" ;;
+    esac
+  done
+  if [ $wrong -gt 0 ]; then
+    echo "FAIL mem-test-reason-$kind: $wrong limits below $((reports + 2500)) report neither the file nor the limit, first $first"
+    fails=$((fails + 1))
+  elif [ $refused -eq 0 ]; then
+    echo "FAIL mem-test-reason-$kind: no limit from $((reports - 20000)) to $((reports + 2500)) was refused after the set-up"
+    fails=$((fails + 1))
+  fi
+done
+# suites that end with no error to name (a test whose promise never settles): the suite error says so
+printf '%s\n' 'test("pending", () => new Promise(() => {}));' > "$D/reason-pending.test.js"
+got=$(timeout 20 "$ENGINE" --test "$D/reason-pending.test.js" 2>&1); rc=$?
+if [ "$got" != '__GOCCIATEST__ {"suiteError":"the test suites did not finish"}' ] || [ $rc -ne 0 ]; then
+  echo "FAIL test-pending-reason (--test): exit $rc, output: $got"; fails=$((fails + 1))
+fi
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 

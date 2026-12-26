@@ -32,7 +32,7 @@ uses
   Classes,
   Generics.Collections,
 
-  OrderedStringMap;
+  Goccia.OrderedStringMap;
 
 type
   TGocciaSourceRegistry = class
@@ -62,9 +62,8 @@ type
 implementation
 
 uses
-  TextSemantics,
-
-  Goccia.TextFiles;
+  Goccia.TextFiles,
+  Goccia.TextSemantics;
 
 { TGocciaSourceRegistry }
 

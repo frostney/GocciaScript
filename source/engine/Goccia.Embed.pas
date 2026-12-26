@@ -511,7 +511,7 @@ function DiscoverProjectRoot(const EntryFileName: string): string;
 implementation
 
 uses
-  Math, FileUtils, TimingUtils, BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
+  Math, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Sandbox.Context;
@@ -644,61 +644,6 @@ begin
   R.ErrorFile := Copy(Loc, 1, C1 - 1);
   R.ErrorLine := StrToIntDef(string(Copy(Loc, C1 + 1, C2 - C1 - 1)), 0);
   R.ErrorColumn := StrToIntDef(string(Copy(Loc, C2 + 1, MaxInt)), 0);
-end;
-
-{ the uncaught value as text without running script (the report is made after the run; its string properties come
-  from Goccia.ObjModel's StringDataProperty, as GocciaRunner's TryGetStringDataProperty reads them): a primitive's
-  string, a symbol's descriptive string, an object with a string name or message as Error.prototype.toString joins
-  them (20.5.3.4), any other object as "[object Tag]" (GocciaRunner's ThrownValueFallbackText) }
-function ThrownText(V: TValue): UnicodeString;
-const
-  okDate = 18; { Goccia.Date's }
-var S, D: TValue; Tag, N, M, HN, HM: UnicodeString; HasN, HasM: Boolean;
-begin
-  if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
-  begin
-    D := SymbolDescription(V);
-    if D = VUndefined then Exit('Symbol()');
-    Exit('Symbol(' + StrToUnicode(StrOf(D)) + ')');
-  end;
-  if IsObject(V) then
-  begin
-    if ObjOf(V)^.OKind = okProxy then Exit('[object Proxy]');
-    HasN := StringDataProperty(V, AtomOf('name'), N);
-    HasM := StringDataProperty(V, AtomOf('message'), M);
-    { a host prelude's error (a DOMException) reads them through getters: the name and message it was made with }
-    if not (HasN and HasM) and ErrorHeader(V, HN, HM) then
-    begin
-      if not HasN then N := HN;
-      if not HasM then M := HM;
-      HasN := True;
-      HasM := True;
-    end;
-    if HasN or HasM then
-    begin
-      if not HasN then N := 'Error';
-      if N = '' then Exit(M);
-      if M = '' then Exit(N);
-      Exit(N + ': ' + M);
-    end;
-    if not StringDataProperty(V, SymKey(SymToStringTagW), Tag) then
-      case ObjOf(V)^.OKind of
-        okArray: Tag := 'Array';
-        okArguments, okArgumentsOrd: Tag := 'Arguments';
-        okFunction, okNative, okBound: Tag := 'Function';
-        okError: Tag := 'Error';
-        okBoolean: Tag := 'Boolean';
-        okNumber: Tag := 'Number';
-        okStringObj: Tag := 'String';
-        okDate: Tag := 'Date';
-      else Tag := 'Object';
-      end;
-    Exit('[object ' + Tag + ']');
-  end;
-  Result := '';
-  if ToStringV(V, S) and IsString(S) then Result := StrToUnicode(StrOf(S))
-  else if (AbortKind <> 0) and IsObject(Pending) then Result := ThrownText(Pending);
-  Pending := VUndefined;
 end;
 
 { the uncaught value in parts (R.ErrorMessage already holds its text), from its string data properties only }

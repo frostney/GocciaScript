@@ -19,7 +19,7 @@ const
 
 function IsStdinPath(const APath: string): Boolean;
 { The program on standard input, decoded as UTF-8 and split into lines as a
-  file named on the command line is (StandardInput). Raises EConvertError at
+  file named on the command line is (Goccia.StandardInput). Raises EConvertError at
   the first byte that is not UTF-8. }
 function ReadSourceFromStdin: TStringList;
 
@@ -75,8 +75,8 @@ uses
   StrUtils,
   SysUtils,
 
-  StandardInput,
-  TextSemantics;
+  Goccia.StandardInput,
+  Goccia.TextSemantics;
 
 const
   PART_INFIX_OPEN  = '[part';

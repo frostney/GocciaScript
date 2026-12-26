@@ -968,6 +968,29 @@ await section("Bare Loader: .mjs module inference...", async () => {
   }
 });
 
+await section("Bare Loader and Test262 Runner: a module that throws after a top-level await fails, however long it waited...", async () => {
+  const memory = "const memory = new Int32Array(new SharedArrayBuffer(4));";
+  const waits = [
+    "await null;",
+    `${memory} await Atomics.waitAsync(memory, 0, 0, 20).value;`,
+    // a wait that nothing ends does not keep the run from failing
+    `${memory} await Atomics.waitAsync(memory, 0, 0, 20).value; Atomics.waitAsync(memory, 0, 0);`,
+  ];
+  for (const command of [[BARE, "--source-type=module"], [TEST262RUNNER, "--eval-host", "--source-type=module"]])
+    for (const wait of waits) {
+      const proc = spawnSync(command, {
+        stdin: new TextEncoder().encode(`print("before");\n${wait}\nthrow new RangeError("late failure");\n`),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const stdout = normalizeLineEndings(proc.stdout.toString());
+      const stderr = normalizeLineEndings(proc.stderr.toString());
+      if (proc.exitCode !== 1 || stdout !== "before\n" || !stderr.includes("RangeError: late failure"))
+        throw new Error(`${command.join(" ")}: a module that throws after \`${wait}\` should fail with its error, exited ${proc.exitCode}:\n${stdout}${stderr}`);
+    }
+});
+
 await section("Bare Loader: for-in scope survives Goccia.gc...", async () => {
   const source = [
     "function f() {",
@@ -1774,6 +1797,11 @@ await section("test262 runner: negative tests need the expected error in the exp
       ["resolution-rejected.js", [...negative("resolution", "SyntaxError", ["module"]), "$DONOTEVALUATE();", "import { missing } from './resolution_FIXTURE.js';"], "PASS", ""],
       ["runtime-module.js", [...negative("runtime", "TypeError", ["module"]), "export {};", 'throw new TypeError("x");'], "PASS", ""],
       ["runtime-module-wrong-type.js", [...negative("runtime", "TypeError", ["module"]), "export {};", 'throw new RangeError("x");'], "FAIL", "got RangeError"],
+      // #3590: a module that throws after it waited, and a class that only
+      // running code of the test could name
+      ["runtime-module-late.js", [...negative("runtime", "RangeError", ["module"]), "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;", 'throw new RangeError("x");'], "PASS", ""],
+      ["runtime-module-late-none.js", [...negative("runtime", "RangeError", ["module"]), "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;"], "FAIL", "none thrown"],
+      ["runtime-trapped-name.js", [...negative("runtime", "RangeError"), 'throw { constructor: new Proxy(() => {}, { get() { return "RangeError"; } }), message: "x" };'], "FAIL", "expected RangeError"],
       ["runtime-unresolvable.js", [...negative("runtime", "ReferenceError"), "unresolvable;"], "PASS", ""],
       ["runtime-none.js", [...negative("runtime", "ReferenceError"), "var x = 1;"], "FAIL", "none thrown"],
       // #2067: a runtime negative is graded on the test Script's own
@@ -7017,6 +7045,22 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
         exitCode: 0,
         stdout: "handled",
         error: null,
+        module: true,
+      },
+      {
+        name: "older rejection than a module's own error after it waited",
+        source: 'Promise.reject(new Error("older"));\nawait Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;\nconsole.log("end of wait");\nthrow new RangeError("late failure");\n',
+        exitCode: 1,
+        stdout: "end of wait",
+        error: "RangeError: late failure",
+        module: true,
+      },
+      {
+        name: "a listener that throws beside a module's own error after it waited",
+        source: 'addEventListener("unhandledrejection", () => { console.log("told"); throw new Error("listener"); });\nawait Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;\nconsole.log("end of wait");\nthrow new RangeError("late failure");\n',
+        exitCode: 1,
+        stdout: "end of wait",
+        error: "RangeError: late failure",
         module: true,
       },
       {
@@ -21318,28 +21362,38 @@ await section("Loader: an aborted fetch records an abandoned audit event...", ()
 
 await section("Loader: an aborted fetch's worker reports its address decision after the abandoned event...", () => withFetchTestServer(async (baseUrl) => {
   const tmp = makeTmp();
-  const audit = join(tmp, "aborted-hops-audit.jsonl");
   try {
     // the fixture answers at once: line 2's worker connects (its resolved-address decision is made) and finishes
     // during line 3's busy wait, which runs no pump, so line 4's abort cancels a request whose worker is done. Line
-    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event
-    const { exitCode, json, stderr } = await runLoaderJsonAsync(
-      `const c = new AbortController();\n` +
-      `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
-      `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= 300) break; }\n` +
-      `c.abort();\n` +
-      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
-      `await fetch("${baseUrl}/after-abort");\nname;\n`,
-      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
-      { timeout: 15_000 },
-    );
-    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
-      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
-    // the aborted request's own events, by its fetch() call's line
-    const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
-    checkAbandonedAudit("Aborted fetch whose worker had finished", events);
-    if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
-      throw new Error(`The worker's address decision should follow the abandoned event: ${JSON.stringify(events)}`);
+    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event.
+    // Neither the script nor its host can see that the worker is done, and one that is not when the engine ends
+    // reports to no one (docs/capability-audit.md). So a run without the decision is repeated with twice the wait,
+    // and only the longest one fails
+    for (let wait = 300; ; wait *= 2) {
+      const audit = join(tmp, `aborted-hops-${wait}-audit.jsonl`);
+      const { exitCode, json, stderr } = await runLoaderJsonAsync(
+        `const c = new AbortController();\n` +
+        `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
+        `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= ${wait}) break; }\n` +
+        `c.abort();\n` +
+        `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
+        `await fetch("${baseUrl}/after-abort");\nname;\n`,
+        ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+        { timeout: 15_000 },
+      );
+      if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+        throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
+      // the aborted request's own events, by its fetch() call's line
+      const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
+      checkAbandonedAudit("Aborted fetch whose worker had finished", events);
+      if (events.length === 3 && wait < 4_800) {
+        console.log(`  the worker was not done ${wait} ms after its fetch() call: repeated with twice the wait`);
+        continue;
+      }
+      if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
+        throw new Error(`The worker's address decision should follow the abandoned event (waited ${wait} ms): ${JSON.stringify(events)}`);
+      break;
+    }
   } finally {
     clean(tmp);
   }

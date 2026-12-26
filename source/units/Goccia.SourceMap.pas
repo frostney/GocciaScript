@@ -78,13 +78,12 @@ type
 implementation
 
 uses
-  HostOutputFiles,
-  StringBuffer,
-  TextEncoding,
-
   Goccia.Base64,
+  Goccia.HostOutputFiles,
   Goccia.JSON.Utils,
-  Goccia.SourceMap.VLQ;
+  Goccia.SourceMap.VLQ,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding;
 
 { TGocciaSourceMap }
 

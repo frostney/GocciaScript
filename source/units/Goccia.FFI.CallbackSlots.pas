@@ -70,7 +70,7 @@ implementation
 uses
   SysUtils,
 
-  CriticalSections;
+  Goccia.CriticalSections;
 
 type
   TGocciaFFICallbackSlot = record
