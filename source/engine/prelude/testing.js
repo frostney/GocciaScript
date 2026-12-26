@@ -697,35 +697,61 @@
       if (last < template.length) output += formatAttribute(StringPrototypeSlice(template, last));
       return output;
     }
-    // the rows of a test.each or test.for table: the array itself, or a tagged template's header row of names and then
-    // its values, one object for each row
-    function tableRows(eachArgs, name) {
-      const table = arg(eachArgs, 0), interp = [];
-      for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);
-      const tagged = isArray(table) && isArray(table.raw);
-      if (!tagged) requireExactly(eachArgs, 1, name);
-      if (!isArray(table)) throw new TypeError(`${name} expects a table array`);
-      if (!tagged) return table;
-      const header = filterList(mapList(StringPrototypeSplit(ArrayPrototypeJoin(table, ''), '|'), (s) => StringPrototypeTrim(s)), (s) => s !== '');
+    // ---------------- test.each and test.for tables ----------------
+    // Vitest 4.1.10's formatTemplateString (@vitest/runner): the names are the first line of the template's text,
+    // trimmed and with every space taken out, split at |; each full set of values after them is a row, an object with
+    // those names, and values that fill no whole row are dropped
+    function templateRows(strings, values) {
+      const text = replaceMatches(StringPrototypeTrim(ArrayPrototypeJoin(strings, '')), / /g, () => '');
+      const header = StringPrototypeSplit(StringPrototypeSplit(text, '\n')[0], '|');
       const rows = [];
-      for (let k = 0; k < interp.length; k += header.length) {
+      const count = (values.length - values.length % header.length) / header.length;
+      for (let i = 0; i < count; i++) {
         const row = {};
-        for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);
+        for (let j = 0; j < header.length; j++) put(row, header[j], values[i * header.length + j]);
         append(rows, row);
       }
       return rows;
     }
-    function makeEach(name, register) {
+    // the table of .each or .for, as Vitest's takes it: an array followed by values (a tagged template's strings and
+    // expressions, or any array given more arguments) is a template, read now (templateRows); any other first argument
+    // is the table itself, read when a test or suite is registered from it (tableCall)
+    function eachTable(args) {
+      const cases = arg(args, 0);
+      if (!isArray(cases) || args.length < 2) return cases;
+      const values = [];
+      for (let i = 1; i < args.length; i++) append(values, args[i]);
+      return templateRows(cases, values);
+    }
+    // cases.every(fn) or cases.forEach(fn), the table's own method, as Vitest calls it: a hole is no row, and a table
+    // that is no array is read through the every and forEach it has, or fails
+    function tableCall(cases, method, name, fn) {
+      const f = cases === null || cases === undefined ? undefined : cases[method];
+      if (typeof f !== 'function') throw new TypeError(`${name} expects a table array`);
+      return apply(f, cases, [fn]);
+    }
+    // a registration of .each or .for: a title and a function, or for a .todo form a title and an optional function
+    function requireTableRegistration(regArgs, name, todo) {
+      if (!todo) return requireRegistration(regArgs, name);
+      if (regArgs.length < 1 || regArgs.length > 2) requireExactly(regArgs, 2, name);
+      if (typeof arg(regArgs, 0) !== 'string') throw new TypeError(`${name} expects first argument to be a string`);
+    }
+    // test.each and describe.each, as Vitest 4.1.10's: when every row of the table is an array each row is spread into
+    // the arguments, and otherwise every row, an array included, is passed whole; either way the title is filled from
+    // the row's items (an array's elements, any other row as the only item). todo: a .todo form, whose function is
+    // optional and never called. register(title, fn) adds the test or suite
+    function makeEach(name, register, todo) {
       return (...eachArgs) => {
-        const rows = tableRows(eachArgs, name);
+        const cases = eachTable(eachArgs);
         return (...regArgs) => {
-          requireRegistration(regArgs, name);
+          requireTableRegistration(regArgs, name, todo);
           const title = arg(regArgs, 0), fn = arg(regArgs, 1);
-          for (let index = 0; index < rows.length; index++) {
-            const row = rows[index];
-            const args = isArray(row) ? row : [row];
-            register(formatTitle(title, args, index), () => apply(fn, undefined, args));
-          }
+          const arrayOnly = tableCall(cases, 'every', name, isArray);
+          tableCall(cases, 'forEach', name, (row, index) => {
+            const items = isArray(row) ? row : [row];
+            register(formatTitle(title, items, index),
+              arrayOnly ? () => apply(fn, undefined, items) : () => apply(fn, undefined, [row]));
+          });
         };
       };
     }
@@ -736,19 +762,15 @@
     // never called. register(title, fn) adds the test or suite
     function makeFor(name, register, kind) {
       return (...forArgs) => {
-        const rows = tableRows(forArgs, name);
+        const cases = eachTable(forArgs);
         return (...regArgs) => {
-          if (kind === 'todo') {
-            if (regArgs.length < 1 || regArgs.length > 2) requireExactly(regArgs, 2, name);
-            if (typeof arg(regArgs, 0) !== 'string') throw new TypeError(`${name} expects first argument to be a string`);
-          } else requireRegistration(regArgs, name);
+          requireTableRegistration(regArgs, name, kind === 'todo');
           const title = arg(regArgs, 0), fn = arg(regArgs, 1);
-          for (let index = 0; index < rows.length; index++) {
-            const item = rows[index];
+          tableCall(cases, 'forEach', name, (item, index) => {
             const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];
             register(formatTitle(title, items, index),
               kind === 'test' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));
-          }
+          });
         };
       };
     }
@@ -770,6 +792,9 @@
       return arg(args, 0) ? describe : describe.skip;
     });
     put(describe, 'each', makeEach('describe.each', (title, fn) => describe(title, fn)));
+    put(describe.skip, 'each', makeEach('describe.each', (title, fn) => describe.skip(title, fn)));
+    put(describe.only, 'each', makeEach('describe.each', (title, fn) => describe.only(title, fn)));
+    put(describe.todo, 'each', makeEach('describe.each', (title) => describe.todo(title), true));
     put(describe, 'for', makeFor('describe.for', (title, fn) => describe(title, fn), 'suite'));
     put(describe.skip, 'for', makeFor('describe.for', (title, fn) => describe.skip(title, fn), 'suite'));
     put(describe.only, 'for', makeFor('describe.for', (title, fn) => describe.only(title, fn), 'suite'));
@@ -788,6 +813,7 @@
     put(test, 'each', makeEach('test.each', (title, fn) => test(title, fn)));
     put(test.skip, 'each', makeEach('test.each', (title, fn) => test.skip(title, fn)));
     put(test.only, 'each', makeEach('test.each', (title, fn) => test.only(title, fn)));
+    put(test.todo, 'each', makeEach('test.each', (title) => test.todo(title), true));
     put(test, 'for', makeFor('test.for', (title, fn) => test(title, fn), 'test'));
     put(test.skip, 'for', makeFor('test.for', (title, fn) => test.skip(title, fn), 'test'));
     put(test.only, 'for', makeFor('test.for', (title, fn) => test.only(title, fn), 'test'));
