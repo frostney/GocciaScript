@@ -456,7 +456,7 @@ Local runs create missing snapshots. Existing mismatches fail until the runner i
 detected as CI by Vitest's `std-env` provider conventions—including GitHub Actions, GitLab, TeamCity, Buildkite,
 CircleCI, `CI`, and `CONTINUOUS_INTEGRATION`—do not write snapshots and fail on missing, mismatched, or obsolete
 entries. External snapshots are unavailable for stdin input. Existing inline snapshots can be compared from stdin, but
-they cannot be created or updated there. An external snapshot is stored under its test's title, with the suites' names before it and a counter after, so a title that changes leaves the old entry obsolete and its test without one. That includes a `test.each` title, which prints its arguments as a failure message prints them ([Errors in failure messages](testing-api.md#errors-in-failure-messages)): `test.each([[new Error("boom")]])("row %s", …)` stores its snapshot as `row Error: boom 1`. After a title changes, `--update-snapshots` writes the new entry and removes the old one.
+they cannot be created or updated there. An external snapshot is stored under its test's title, with the suites' names before it and a counter after, so a title that changes leaves the old entry obsolete and its test without one. That includes a `test.each` title, which prints its arguments as Vitest's title does ([Parameterized Tests](testing-api.md#focus-placeholders-and-parameterized-tests)): `test.each([[new Error("boom")]])("row %s", …)` stores its snapshot as `row Error: boom 1`. After a title changes, `--update-snapshots` writes the new entry and removes the old one.
 
 Register a Vitest/pretty-format-compatible serializer when a test value needs a
 domain-specific representation. The most recently registered serializer runs
@@ -653,7 +653,7 @@ The `GocciaTestRunner` program:
    installed host, and collects results.
 6. Frees the file's engine (`TGocciaEngine.Destroy`), and its heap with it, on the thread that ran the file. Every file starts on a fresh heap; there is no collection between files.
 7. Aggregates pass/fail/skip counts across all files.
-8. Prints a summary with total statistics.
+8. Prints a summary with total statistics and a `Failed Tests:` line that names each failure, a test's or a file's, with the text of the JSON report's `failedTests`. A file that failed outside a test, such as a `describe` callback that threw or timed out (`Describe "broken": Error: in the describe`), a top-level throw or rejection, a parse error, a failed import or a spent limit, is named there whether or not any test ran. A file with no test and no failure adds nothing to the line.
 
 ## CLI Behavior Tests (CI Integration)
 
