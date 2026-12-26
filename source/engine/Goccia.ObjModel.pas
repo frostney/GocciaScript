@@ -1622,7 +1622,7 @@ begin
   if not ThisSymbol(Args[0], S) then Exit(False);
   D := SymbolDescription(S);
   if D = VUndefined then Res := StrFromUnicode('Symbol()')
-  else Res := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+  else Exit(StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(D)) + ')', Res));
   Result := True;
 end;
 
