@@ -133,6 +133,31 @@ test("an array's hole reads the data its prototype chain holds there and runs no
   expect(ran).toEqual([]);
 });
 
+test("an array over 65,536 long checks its later elements and runs none of their code", () => {
+  // (what each prints, NaN where join would throw or call the element's own code, is pinned in scripts/test-cli.ts)
+  const ran = [];
+  const after = (second, length) => {
+    const a = ["1.5", second];
+    a.length = length;
+    return a;
+  };
+  const values = [];
+  for (const length of [65536, 65537]) {
+    values.push(after(Symbol("s"), length));
+    values.push(after({ toString() { ran.push("element toString"); return "2"; } }, length));
+    values.push(after(Object.create(null), length));
+  }
+  const tailGetter = Object.setPrototypeOf(["1.5"], Object.create(Array.prototype, {
+    70000: { get() { ran.push("tail hole getter"); return "8"; } },
+  }));
+  tailGetter.length = 80000;
+  const sparse = ["1.5"];
+  sparse.length = 2 ** 32 - 1;
+  values.push(tailGetter, sparse);
+  for (const spec of ["%d", "%i", "%f"]) for (const v of values) console.log(spec, v);
+  expect(ran).toEqual([]);
+});
+
 test("a script's accessor on Symbol.prototype[Symbol.toPrimitive] is not read by a conversion", () => {
   const ran = [];
   const saved = Object.getOwnPropertyDescriptor(Symbol.prototype, Symbol.toPrimitive);

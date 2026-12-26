@@ -6462,9 +6462,11 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
       throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
     // Format specifiers (#3494) print what Node 24's util.format prints for the same script, run at
-    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. The last line
-    // differs from Node on purpose: %d of an object with a valueOf of its own prints NaN, as no specifier runs the
-    // value's code, where Node prints 4 (ADR 0342).
+    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. These differ
+    // from Node on purpose (ADR 0342): the arrays of 65,536 and 65,537 elements whose second is a symbol, an object
+    // with its own toString or a null-prototype object print NaN, as no specifier runs the value's code or raises,
+    // where Node throws or calls that toString; so does the array whose hole reads a symbol from its prototype; and
+    // the last line, %d of an object with a valueOf of its own, prints NaN where Node prints 4.
     const specifiers = join(tmp, "specifiers.js");
     writeFileSync(
       specifiers,
@@ -6488,6 +6490,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "const long = [\"1.5\"]; long.length = 65537; console.log(\"%i|%f|%d\", long, long, long);",
         "const holed = Object.setPrototypeOf([, 1], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", holed, holed, holed);",
         "const hole = Object.setPrototypeOf([,], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", hole, hole, hole);",
+        "const later = (second, length) => { const a = [\"1.5\", second]; a.length = length; return a; };",
+        "for (const length of [65536, 65537]) for (const second of [Symbol(), { toString() { return \"2\"; } }, Object.create(null)]) { const a = later(second, length); console.log(\"%i|%f|%d\", a, a, a); }",
+        "const tail = Object.setPrototypeOf([\"1.5\"], Object.create(Array.prototype, { 70000: { value: Symbol() } })); tail.length = 80000; console.log(\"%i|%f\", tail, tail);",
+        "const dense = Array.from({ length: 70000 }, (_, i) => i + 0.5); console.log(\"%i|%f|%d\", dense, dense, dense);",
         "console.log(\"%o\", { a: [1, 2] });",
         "console.log(\"%o\", [1, [2, [3, [4, [5, [6]]]]]]);",
         "console.log(\"%o\", Object.defineProperty({ a: 1 }, \"hidden\", { value: 2 }));",
@@ -6536,6 +6542,14 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "1|1.5|NaN",
       "NaN|7|7",
       "7|7|7",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN",
+      "0|0.5|NaN",
       "{ a: [ 1, 2, [length]: 2 ] }",
       "[ 1, [ 2, [ 3, [ 4, [ 5, [Array], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ]",
       "{ a: 1, [hidden]: 2 }",

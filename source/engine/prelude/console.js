@@ -1526,8 +1526,9 @@
     else if (MapPrototypeHas(seen, v)) return '';
     const len = v.length;
     // (a number specifier reads no further than the first comma: Number finds none in a text with one, and parseInt
-    // and parseFloat stop there, so an array longer than this is joined up to its first comma, and a sparse one
-    // 2 ** 32 - 1 long is not walked)
+    // and parseFloat stop there, so an array longer than this is joined up to its first comma, and the elements after
+    // it are only checked for whether join could convert them (restConverts), at a cost that follows the elements
+    // the array holds: a sparse one 2 ** 32 - 1 long is not walked)
     const last = len > 65536 && !EXACT ? 1 : len;
     MapPrototypeSet(seen, v, true);
     let s = '';
@@ -1540,8 +1541,48 @@
       if (text === NO_PRIMITIVE) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }
       s += text;
     }
+    if (last < len && !restConverts(v, len, seen)) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }
     MapPrototypeDelete(seen, v);
     return last < len ? s + ',' : s;
+  }
+  // whether join converts an element with built-ins alone: a primitive but a symbol, or an object primitiveOf
+  // converts to one (its text is not made)
+  function converts(e, seen) {
+    if (e === undefined || e === null) return true;
+    const p = typeof e === 'object' || typeof e === 'function' ? primitiveOf(e, HINT_STRING, seen) : e;
+    return p !== NO_PRIMITIVE && typeof p !== 'symbol';
+  }
+  // whether join could convert every element of v (an array without accessors of its own) after the first, told
+  // without making their text: its dense elements, then its other own index keys, then, while it has a hole, each
+  // index key of its prototype chain that v does not hold, since a hole reads the data property the chain holds there
+  // as join does (a getter there, or a proxy or module namespace on the chain, converts by no built-in alone). The
+  // cost follows the keys the array and its chain hold, not its length
+  function restConverts(v, len, seen) {
+    const dense = denseLength(v);
+    for (let i = 1; i < dense; i++) if (!converts(v[i], seen)) return false;
+    if (dense >= len) return true;
+    const own = getOwnPropertyNames(v);
+    let held = dense;
+    for (let j = 0; j < own.length; j++) {
+      const at = indexOf(own[j]);
+      if (at < dense || at >= len) continue;
+      held++;
+      if (at > 0 && !converts(v[at], seen)) return false;
+    }
+    if (held >= len) return true;
+    for (let o = getPrototypeOf(v); o !== null; o = getPrototypeOf(o)) {
+      const kinds = ownKeyKinds(o, KIND_ONLY);
+      if ((kinds & PROXY_KEYS) !== 0 || (kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return false;
+      const keys = getOwnPropertyNames(o);
+      for (let j = 0; j < keys.length; j++) {
+        const at = indexOf(keys[j]);
+        if (at < 1 || at >= len || ObjectPrototypeHasOwnProperty(v, at)) continue;
+        // (the nearest object on the chain that holds the index is the one join reads)
+        const e = elementOf(v, at);
+        if (e === NO_PRIMITIVE || !converts(e, seen)) return false;
+      }
+    }
+    return true;
   }
   // element i of an array without accessors of its own, as join reads it: its own value or, at a hole, the data
   // property its prototype chain holds at i (undefined for none); NO_PRIMITIVE where a getter or a proxy there would

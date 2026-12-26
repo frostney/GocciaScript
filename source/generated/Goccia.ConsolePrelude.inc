@@ -1529,8 +1529,9 @@ const
     '    else if (MapPrototypeHas(seen, v)) return '''';'#10 +
     '    const len = v.length;'#10 +
     '    // (a number specifier reads no further than the first comma: Number finds none in a text with one, and parseInt'#10 +
-    '    // and parseFloat stop there, so an array longer than this is joined up to its first comma, and a sparse one'#10 +
-    '    // 2 ** 32 - 1 long is not walked)'#10 +
+    '    // and parseFloat stop there, so an array longer than this is joined up to its first comma, and the elements after'#10 +
+    '    // it are only checked for whether join could convert them (restConverts), at a cost that follows the elements'#10 +
+    '    // the array holds: a sparse one 2 ** 32 - 1 long is not walked)'#10 +
     '    const last = len > 65536 && !EXACT ? 1 : len;'#10 +
     '    MapPrototypeSet(seen, v, true);'#10 +
     '    let s = '''';'#10 +
@@ -1543,8 +1544,48 @@ const
     '      if (text === NO_PRIMITIVE) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }'#10 +
     '      s += text;'#10 +
     '    }'#10 +
+    '    if (last < len && !restConverts(v, len, seen)) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }'#10 +
     '    MapPrototypeDelete(seen, v);'#10 +
     '    return last < len ? s + '','' : s;'#10 +
+    '  }'#10 +
+    '  // whether join converts an element with built-ins alone: a primitive but a symbol, or an object primitiveOf'#10 +
+    '  // converts to one (its text is not made)'#10 +
+    '  function converts(e, seen) {'#10 +
+    '    if (e === undefined || e === null) return true;'#10 +
+    '    const p = typeof e === ''object'' || typeof e === ''function'' ? primitiveOf(e, HINT_STRING, seen) : e;'#10 +
+    '    return p !== NO_PRIMITIVE && typeof p !== ''symbol'';'#10 +
+    '  }'#10 +
+    '  // whether join could convert every element of v (an array without accessors of its own) after the first, told'#10 +
+    '  // without making their text: its dense elements, then its other own index keys, then, while it has a hole, each'#10 +
+    '  // index key of its prototype chain that v does not hold, since a hole reads the data property the chain holds there'#10 +
+    '  // as join does (a getter there, or a proxy or module namespace on the chain, converts by no built-in alone). The'#10 +
+    '  // cost follows the keys the array and its chain hold, not its length'#10 +
+    '  function restConverts(v, len, seen) {'#10 +
+    '    const dense = denseLength(v);'#10 +
+    '    for (let i = 1; i < dense; i++) if (!converts(v[i], seen)) return false;'#10 +
+    '    if (dense >= len) return true;'#10 +
+    '    const own = getOwnPropertyNames(v);'#10 +
+    '    let held = dense;'#10 +
+    '    for (let j = 0; j < own.length; j++) {'#10 +
+    '      const at = indexOf(own[j]);'#10 +
+    '      if (at < dense || at >= len) continue;'#10 +
+    '      held++;'#10 +
+    '      if (at > 0 && !converts(v[at], seen)) return false;'#10 +
+    '    }'#10 +
+    '    if (held >= len) return true;'#10 +
+    '    for (let o = getPrototypeOf(v); o !== null; o = getPrototypeOf(o)) {'#10 +
+    '      const kinds = ownKeyKinds(o, KIND_ONLY);'#10 +
+    '      if ((kinds & PROXY_KEYS) !== 0 || (kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return false;'#10 +
+    '      const keys = getOwnPropertyNames(o);'#10 +
+    '      for (let j = 0; j < keys.length; j++) {'#10 +
+    '        const at = indexOf(keys[j]);'#10 +
+    '        if (at < 1 || at >= len || ObjectPrototypeHasOwnProperty(v, at)) continue;'#10 +
+    '        // (the nearest object on the chain that holds the index is the one join reads)'#10 +
+    '        const e = elementOf(v, at);'#10 +
+    '        if (e === NO_PRIMITIVE || !converts(e, seen)) return false;'#10 +
+    '      }'#10 +
+    '    }'#10 +
+    '    return true;'#10 +
     '  }'#10 +
     '  // element i of an array without accessors of its own, as join reads it: its own value or, at a hole, the data'#10 +
     '  // property its prototype chain holds at i (undefined for none); NO_PRIMITIVE where a getter or a proxy there would'#10 +
