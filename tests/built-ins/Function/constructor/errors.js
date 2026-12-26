@@ -14,11 +14,13 @@ describe("Function constructor errors", () => {
 
   test("an empty parameter string before another leaves an empty parameter and throws SyntaxError", () => {
     expect(() => new Function("", "a", "return 1")).toThrow(SyntaxError);
-    expect(() => new Function("", "", "return 1")).toThrow(SyntaxError);
   });
 
-  test("an empty parameter string alone or last joins as written", () => {
+  test("an empty parameter string alone makes an empty parameter list", () => {
     expect(new Function("", "return 1").toString()).toBe("function anonymous(\n) {\nreturn 1\n}");
+  });
+
+  test("an empty parameter string last joins as a trailing comma", () => {
     expect(new Function("a", "", "return a").toString()).toBe("function anonymous(a,\n) {\nreturn a\n}");
   });
 

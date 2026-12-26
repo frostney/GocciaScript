@@ -609,16 +609,22 @@ test("an assignment through super takes the receiver's current length when conve
   expect(array.length).toBe(2);
 });
 
-test("Reflect.set with another array as receiver decides by the receiver's length", () => {
-  const target = [1, 2];
+test("Reflect.set with another array as receiver takes the receiver's current length when converting freezes it", () => {
+  const target = [1, 2, 3];
   const receiver = [7, 8];
-  const same = lengthActing(2, () => Object.freeze(receiver));
-  expect(Reflect.set(target, "length", same, receiver)).toBe(true);
-  const other = [7, 8];
-  const larger = lengthActing(3, () => Object.freeze(other));
-  expect(Reflect.set(target, "length", larger, other)).toBe(false);
-  expect(other.length).toBe(2);
-  expect(target.length).toBe(2);
+  const value = lengthActing(2, () => Object.freeze(receiver));
+  expect(Reflect.set(target, "length", value, receiver)).toBe(true);
+  expect(receiver.length).toBe(2);
+  expect(target.length).toBe(3);
+});
+
+test("Reflect.set with another array as receiver refuses another length when converting freezes the receiver", () => {
+  const target = [1, 2, 3];
+  const receiver = [7, 8];
+  const value = lengthActing(3, () => Object.freeze(receiver));
+  expect(Reflect.set(target, "length", value, receiver)).toBe(false);
+  expect(receiver.length).toBe(2);
+  expect(target.length).toBe(3);
 });
 
 test("assigning length throws RangeError when the conversions disagree after the first froze the array", () => {

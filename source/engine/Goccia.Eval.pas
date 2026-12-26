@@ -1115,7 +1115,7 @@ type
   TParsedProgramCheck = function(Prog: TGocciaProgram; var Err: UnicodeString): Boolean;
 
 function ParseAndCompileChecked(const Source, FileName: UnicodeString; AsExpression: Boolean; var T: PFuncTemplate;
-  var Err: UnicodeString; Goal: Integer; Check: TParsedProgramCheck): Boolean;
+  var Err: UnicodeString; Goal: Integer; Check: TParsedProgramCheck; ParseOnly: Boolean = False): Boolean;
 var L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; Settled: TGocciaSourceType; NoInfo: TModuleInfo;
   Map: TGocciaSourceMap; ErrName: UnicodeString;
 begin
@@ -1145,6 +1145,12 @@ begin
       begin
         ParseErrorName := 'SyntaxError';
         Exit;
+      end;
+      { a parse that only validates: nothing is compiled, and T is left as it was }
+      if ParseOnly then
+      begin
+        CompileFailKind := 0;
+        Exit(True);
       end;
       CompileFailKind := 2;
       T := CompileProgram(Prog, FileName, AsExpression, Goal, nil, '', Map);
@@ -1190,6 +1196,8 @@ begin
   if (Prog.Body.Count <> 1) or not (Prog.Body[0] is TGocciaExpressionStatement) then Exit;
   E := TGocciaExpressionStatement(Prog.Body[0]).Expression;
   if not (E is TGocciaFunctionExpression) then Exit;
+  { a return type the parser erased: only parameter text that closes the list can write one there }
+  if (TGocciaFunctionExpression(E).ReturnType <> '') or (Length(TGocciaFunctionExpression(E).TypeRanges) <> 0) then Exit;
   if not TGocciaFunctionExpression(E).SourceRange.GetRange(Whole, Start, Len) then Exit;
   Result := (Start = 1) and (Start + Len = Length(Whole) - 1);
 end;
@@ -1211,7 +1219,7 @@ end;
   GocciaScript, the function is non-strict unless its body says "use strict" (this is then the global object
   for a call without a receiver), whatever the profile makes other code. }
 function CompileDynamic(const Src: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString;
-  Check: TParsedProgramCheck = nil): Boolean;
+  Check: TParsedProgramCheck = nil; ParseOnly: Boolean = False): Boolean;
 var Saved, Pr: TLangProfile;
 begin
   Saved := ActiveProfile;
@@ -1221,7 +1229,7 @@ begin
   SetActiveProfile(Pr);
   DynFuncAnonymous := True;
   try
-    Result := ParseAndCompileChecked(Src, '<Function>', True, T, Err, 0, Check);
+    Result := ParseAndCompileChecked(Src, '<Function>', True, T, Err, 0, Check, ParseOnly);
   finally
     DynFuncAnonymous := False;
     SetActiveProfile(Saved);
@@ -1238,6 +1246,7 @@ const
     'AsyncGeneratorFunction');
 var I: Integer; Params, Body, Src, Err: UnicodeString; S: TValue; T: PFuncTemplate; Clo: TValue; Kind: Integer;
   Prof: TGocciaCompileProfiler; Ident, Err2: UnicodeString; Depth, Depth2: Integer; T2: PFuncTemplate;
+  ParamsOk: Boolean;
 begin
   Kind := NativeData;
   { a restricted profile creates functions from strings only with unsafe-function-constructor; the host audits
@@ -1265,30 +1274,35 @@ begin
   end;
   { the compile profile: the source is a unit of its own (its kind, its parameters length-prefixed, its body: no
     split of the same text between them makes another), and so are its parameters and its body parsed on their
-    own, as GocciaScript validates them (their results are not used: the whole source decides) }
+    own: the parameters' parse is the check below, the body's a parse for the profile alone (the whole source
+    decides) }
   Prof := TGocciaCompileProfiler.Instance;
   Depth := -1;
+  Depth2 := -1;
   if Prof <> nil then
   begin
     Ident := IntToStr(Kind) + ':' + IntToStr(Length(Params)) + ':' + Params + Body;
     Depth := Prof.UnitDepth;
     Prof.BeginUnit('<Function>', Ident);
     Depth2 := Prof.UnitDepth;
-    Prof.BeginUnit('<Function:params>', Ident);
-    CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T2, Err2);
-    Prof.EndUnitTo(Depth2);
-    Prof.BeginUnit('<Function:body>', Ident);
-    CompileDynamic(Heads[Kind] + #10') {'#10 + Body + #10'})', T2, Err2);
-    Prof.EndUnitTo(Depth2);
-    Pending := VUndefined;
   end;
   try
     { ES2026 20.2.1.1.1 CreateDynamicFunction steps 17-18: the parameters parse as FormalParameters on their own,
       before the body: in a function with an empty body, which must then be the whole source and nothing else. A
-      comment, template, string or bracket they open, or a parenthesis they close, is refused here, where no body
-      text can end it }
-    if not CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err, @CheckDynamicParams) then
-      Exit(ThrowError('SyntaxError', Err));
+      comment, template, string or bracket they open, or a parenthesis they close (with a return type after it,
+      too), is refused here, where no body text can end it. The parse only validates: the whole source below
+      compiles the parameters again }
+    if Prof <> nil then Prof.BeginUnit('<Function:params>', Ident);
+    ParamsOk := CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err, @CheckDynamicParams, True);
+    if Prof <> nil then Prof.EndUnitTo(Depth2);
+    if not ParamsOk then Exit(ThrowError('SyntaxError', Err));
+    if Prof <> nil then
+    begin
+      Prof.BeginUnit('<Function:body>', Ident);
+      CompileDynamic(Heads[Kind] + #10') {'#10 + Body + #10'})', T2, Err2);
+      Prof.EndUnitTo(Depth2);
+      Pending := VUndefined;
+    end;
     { steps 19-24: the body as a FunctionBody, then the source as the function expression. With the parameters
       known to be FormalParameters, the source is that one function exactly when the body is a FunctionBody; the
       test is on the parse, so no text of either runs when it is not }

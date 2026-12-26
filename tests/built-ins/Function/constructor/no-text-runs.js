@@ -5,10 +5,13 @@ features: [Function, unsafe-function-constructor]
 
 // ES2026 20.2.1.1.1 CreateDynamicFunction parses the parameters as
 // FormalParameters and the body as a FunctionBody, each on its own, and
-// throws its SyntaxError before anything is evaluated. Each text below closes
-// the function early, so its source is more than the one function expression
-// the constructor wraps it in; the assignment after the early close must not
-// run, and a throw there must not replace the SyntaxError.
+// throws its SyntaxError before anything is evaluated. The first texts below
+// close the function early in the body or the parameters, so the source is
+// more than the one function expression the constructor wraps them in: the
+// assignment after the early close must not run, and a throw there must not
+// replace the SyntaxError. The last texts make a source that is one function,
+// but with parameters that are not the parameter text: only the parse of the
+// parameters on their own refuses them.
 const constructors = [
   ["Function", Function],
   ["GeneratorFunction", Object.getPrototypeOf({ *g() {} }.g).constructor],
@@ -23,9 +26,10 @@ const texts = [
   ["a body that closes the function into a sequence", ["}, globalThis.hit = 1, function(){"]],
   ["a body that closes the function into a call", ["}).call(globalThis.hit = 1, function(){"]],
   ["a body that closes the function into a binary expression", ["} + (globalThis.hit = 1) + function(){"]],
-  ["parameters that open a comment the body closes", ["/*", "*/ ) { globalThis.hit = 1; } + function( ) {"]],
-  ["parameters that open a template the body closes", ["a = `", "` ) {} ; globalThis.hit = 1; (function(){"]],
-  ["parameters that open a function the body closes", ["a) { (function(b", "}) }"]],
+  ["parameters that open a comment the body closes", ["/*", "*/){"]],
+  ["parameters that open a template the body closes", ["a = `", "`) {"]],
+  ["parameters that open a function the body closes", ["a) { (function(b", "})"]],
+  ["parameters that close the list and write a return type", ["a): (x", "return a"]],
 ];
 
 for (const [name, make] of constructors) {
