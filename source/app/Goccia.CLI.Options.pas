@@ -854,6 +854,9 @@ begin
     'Maximum object inspection depth for console output (default: 5)', 'Engine');
   FModule := TRepeatableOption.Create('module',
     'Virtual module definition (name=source or name={descriptor})', 'Engine');
+  { the name is matched against an import, and a relative one names a file
+    beside the working directory; the source is text }
+  FModule.ModuleNameBeforeEquals := True;
   FModules := TRepeatableOption.Create('modules',
     'Path to a virtual modules manifest (repeatable)', 'Engine');
   FModules.AcceptsObject := True;

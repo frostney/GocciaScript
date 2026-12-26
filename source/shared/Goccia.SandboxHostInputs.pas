@@ -82,21 +82,10 @@ type
       refused, and the run fails. }
     swaSkipUnknownRealPath,
     { The sandbox path below the input holds an unpaired surrogate, which
-      no host file name spells. Skipped, and the run fails. }
-    swaSkipNameUnpairedSurrogate,
-    { The sandbox path below the input holds a character the process's file
-      system code page lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
-      HostPathSurvivesCodePage). RTL path helpers, fallbacks, and console
-      output convert through DefaultFileSystemCodePage, turning unspellable
-      characters into '?', so write-back skips the file per ADR 0265 and the
-      run fails. }
-    swaSkipNameNotInCodePage,
-    { The input's own path below the directory write-back writes under (a
-      file input's name, a config input's route) holds such a character.
-      Copy-in reads a host name as its UTF-8 bytes in every locale, so it
-      copied the file; write-back skips it under the same ADR 0265 code-page
-      rule, and the run fails. }
-    swaSkipHostPathNotInCodePage
+      no host file name spells. Skipped, and the run fails. Every other name
+      is written as its UTF-8, the file-system code page in every locale
+      (Goccia.ProcessEncoding, ADR 0340). }
+    swaSkipNameUnpairedSurrogate
   );
 
   TSandboxWriteBackItem = record
@@ -661,18 +650,8 @@ begin
     Result.WriteRoot := APin.Root;
     Result.WriteRootIdentity := APin.RootIdentity;
     Result.WriteRoute := APin.Route;
-    { The route is walked one name at a time, split through the code page
-      (TryHostDirectoryIdentityBeneath, as the write): a name it cannot
-      spell would be looked up as another one. }
-    if not HostPathSurvivesCodePage(APin.Route) then
-    begin
-      Identified := False;
-      Problem := 'its path has a character that this locale''s encoding ' +
-        'cannot spell; run under a UTF-8 locale to write it back';
-    end
-    else
-      Identified := TryHostDirectoryIdentityBeneath(APin.Root,
-        APin.RootIdentity, APin.Route, Result.WriteRouteIdentity, Problem);
+    Identified := TryHostDirectoryIdentityBeneath(APin.Root,
+      APin.RootIdentity, APin.Route, Result.WriteRouteIdentity, Problem);
     { The pin was taken for the input as the config check found it: the
       input itself for a directory, its directory for a file. An input that
       has since turned from one into the other has a route that leads
@@ -1123,17 +1102,13 @@ begin
           Result[Count].RelativePath;
       { The names below the input are the sandbox's, checked as the script
         gave them and before anything converts them for the host. The plan
-        records which of the two reasons it met, so the report never judges
-        another part of the path than the plan did. }
+        records the reason it met, so the report never judges another part
+        of the path than the plan did. }
       BelowInput := Copy(Paths[I], Length(Origin.SandboxPath) + 1, MaxInt);
       if not Origin.ReadWrite then
         Result[Count].Action := swaSkipReadOnly
       else if not HostPathIsWellFormed(BelowInput) then
         Result[Count].Action := swaSkipNameUnpairedSurrogate
-      else if not HostPathSurvivesCodePage(BelowInput) then
-        Result[Count].Action := swaSkipNameNotInCodePage
-      else if not HostPathSurvivesCodePage(Result[Count].RelativePath) then
-        Result[Count].Action := swaSkipHostPathNotInCodePage
       else
         Result[Count].Action := WriteBackActionFor(HostPath,
           OriginWriteDirectory(Origin));
@@ -1221,24 +1196,6 @@ begin
         Inc(Skipped);
         Result := False;
       end;
-      swaSkipNameNotInCodePage:
-      begin
-        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
-          ' has a character in its name that this locale''s encoding ' +
-          'cannot spell, skipped (run under a UTF-8 locale to write ' +
-          'it back)');
-        Inc(Skipped);
-        Result := False;
-      end;
-      swaSkipHostPathNotInCodePage:
-      begin
-        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].HostPath +
-          ' has a character in its path that this locale''s encoding ' +
-          'cannot spell, skipped (run under a UTF-8 locale to write ' +
-          'it back)');
-        Inc(Skipped);
-        Result := False;
-      end;
     end;
 
   { Every input written under must still be the directory that was copied.
@@ -1247,14 +1204,13 @@ begin
     directory to compare against; a half-applied write-back is worse than
     none, so nothing is written. An input counts as written under when the
     run changed a file below it, also when that file is refused or skipped
-    here: one skipped for its name would have been written under another
-    locale, and the other inputs' files are not written beside a replaced
-    input either way. }
+    here: the other inputs' files are not written beside a replaced input
+    either way. }
   Replaced := False;
   for I := 0 to High(APlan) do
     if (APlan[I].Action in [swaWrite, swaSkipOutside,
-       swaSkipUnknownRealPath, swaSkipNameUnpairedSurrogate,
-       swaSkipNameNotInCodePage, swaSkipHostPathNotInCodePage]) and (APlan[I].OriginIndex >= 0) and
+       swaSkipUnknownRealPath, swaSkipNameUnpairedSurrogate]) and
+       (APlan[I].OriginIndex >= 0) and
        FOrigins[APlan[I].OriginIndex].ReadWrite then
     begin
       Origin := FOrigins[APlan[I].OriginIndex];

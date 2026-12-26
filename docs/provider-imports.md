@@ -284,6 +284,12 @@ GocciaRunner --update=lib --accept-moved-tags --allow-import=github:acme
 | `--update[=<key>,…]` | Re-resolves the tags of every provider entry, or of the keys given. A commit pin cannot change and is not re-resolved. |
 | `--accept-moved-tags` | With `--update`: re-pins a tag that now names another commit. |
 
+On Linux and macOS the values of `--add`, `--remove` and `--update` are read
+from the argument's bytes as UTF-8 in every locale, as an `--alias` is, so a key
+names the same entry under `C` or ISO-8859-1 as under a UTF-8 locale. A value
+whose bytes are not UTF-8 fails with status 2 and the message a path argument
+gets ([ADR 0366](adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md)).
+
 The import map edited is the `goccia.json` found walking up from the working
 directory, created by `--add` when there is none. Only its `imports` member
 changes; every other byte stays, and so does the file's mode (narrowed by the

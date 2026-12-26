@@ -18140,6 +18140,121 @@ await section("A path names the same file in every locale: imports, config outpu
   if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
 });
 
+await section("A module name and an import-map key on the command line name the same module in every locale (#3627)...", async () => {
+  // Each row is its own check; every failing row is reported, not only the first. `--module`'s name and the values of
+  // `--add`, `--remove` and `--update` are read from the argument's bytes as UTF-8 in every locale (ADR 0366), so each
+  // locale expects what a UTF-8 locale gives. Bun passes arguments as UTF-8, as a script or a UTF-8 terminal does.
+  // Windows takes no code page from a locale variable, so only the default runs there.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  const locales: [string, Record<string, string>][] = [["no locale variable", {}]];
+  if (process.platform !== "win32") {
+    locales.push(
+      ["LANG=en_US.UTF-8", { LANG: "en_US.UTF-8" }],
+      ["LANG=de_DE.ISO8859-1", { LANG: "de_DE.ISO8859-1" }],
+      ["LANG=de_DE.ISO8859-15", { LANG: "de_DE.ISO8859-15" }],
+      ["LC_ALL=C", ASCII_LOCALE],
+      ["LC_ALL=POSIX", { LC_ALL: "POSIX" }],
+    );
+  }
+  const run = (program: string, cwd: string, args: string[], env: Record<string, string>) => {
+    const proc = spawnSync([resolve(program), ...args], {
+      cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
+  };
+  const tmp = makeNativeTmp();
+  try {
+    const mods = join(tmp, "modules");
+    mkdirSync(mods);
+    writeFileSync(join(mods, "rel.js"), 'import { v } from "./é.js";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "bare.js"), 'import { v } from "host:é";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "rel.test.js"), 'import { v } from "./é.js";\ntest("v", () => { expect(v).toBe("found"); });\n');
+    const source = 'export const v = "found";';
+    const descriptor = JSON.stringify({ content: source });
+    // the guard: a config's module entry, UTF-8 text, which already worked in every locale
+    mkdirSync(join(mods, "cfg"));
+    writeFileSync(join(mods, "cfg", "rel.js"), 'import { v } from "./é.js";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "cfg", "goccia.json"), JSON.stringify({ module: `./é.js=${source}` }));
+    for (const [label, env] of locales) {
+      for (const [what, dir, args] of [
+        ["--module=./é.js=<source>", mods, ["rel.js", `--module=./é.js=${source}`]],
+        ["--module ./é.js=<descriptor>", mods, ["rel.js", "--module", `./é.js=${descriptor}`]],
+        ["--module=host:é=<source>", mods, ["bare.js", `--module=host:é=${source}`]],
+        ["config module ./é.js", join(mods, "cfg"), ["rel.js"]],
+      ] as const) {
+        const proc = run(RUNNER, dir, [...args], env);
+        check(`${what} with ${label}`, proc.exitCode === 0 && proc.stdout.split(/\r?\n/)[0] === "found",
+          `expected found and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+      }
+      const tested = run(TESTRUNNER, mods, ["rel.test.js", "-P", "--no-progress", `--module=./é.js=${source}`], env);
+      check(`GocciaTestRunner --module=./é.js with ${label}`, tested.exitCode === 0,
+        `expected the test to pass, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
+
+      // --remove and --update name the key goccia.json holds; neither reaches the network here
+      const packages = join(tmp, `packages-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+      mkdirSync(packages);
+      writeFileSync(join(packages, "goccia.json"), JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } }));
+      const removed = run(RUNNER, packages, ["--remove", "é"], env);
+      check(`--remove é with ${label}`,
+        removed.exitCode === 0 && JSON.stringify(JSON.parse(readFileSync(join(packages, "goccia.json"), "utf-8"))) ===
+          '{"imports":{}}',
+        `expected the entry removed and exit 0, got exit=${removed.exitCode} stdout=${removed.stdout} stderr=${removed.stderr}`);
+      writeFileSync(join(packages, "goccia.json"), JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } }));
+      // the key is found, so the update asks for the package's import grant before any fetch
+      const updated = run(RUNNER, packages, ["--update=é"], env);
+      check(`--update=é with ${label}`,
+        updated.exitCode === 1 && updated.stderr.includes("import: github:o/r@v1.0.0") &&
+          !updated.stderr.includes("to update"),
+        `expected the entry found and its grant asked for, exit 1, got exit=${updated.exitCode} stderr=${updated.stderr}`);
+    }
+
+    if (process.platform !== "win32") {
+      // a name or key whose bytes are not UTF-8 names no module: a usage error before any file is touched or fetched,
+      // showing only --module's name and the whole value of the other three; a source in ISO-8859-1's bytes is text
+      // and runs
+      const shell = (command: string, env: Record<string, string>, cwd = mods) => {
+        const proc = spawnSync(["/bin/sh", "-c", command, "sh", resolve(RUNNER)], {
+          cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+        });
+        return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
+      };
+      for (const [label, env] of locales) {
+        const refused = shell(`exec "$1" rel.js "--module=./$(printf 'd\\351').js=export const v = 1;"`, env);
+        check(`--module=./d<E9>.js with ${label}`,
+          refused.exitCode === 2 && refused.stderr.includes("--module ./d\\xE9.js: the path's bytes are not UTF-8") &&
+            !refused.stderr.includes("export const"),
+          `expected the name refused and exit 2, got exit=${refused.exitCode} stderr=${refused.stderr}`);
+        const text = shell(`exec "$1" rel.js "--module=./é.js=export const v = \\"found$(printf '\\351')\\";"`, env);
+        check(`--module=./é.js=<source with E9> with ${label}`, text.exitCode === 0 && text.stdout.startsWith("found"),
+          `expected the source run and exit 0, got exit=${text.exitCode} stdout=${text.stdout} stderr=${text.stderr}`);
+        const keys = join(tmp, `keys-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+        mkdirSync(keys);
+        const held = JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } });
+        writeFileSync(join(keys, "goccia.json"), held);
+        for (const [what, args, shown] of [
+          // the deny stops a build that reads the key wrongly before it fetches anything
+          ["--add d<E9>=github:o/r@v1.0.0", `--add "$(printf 'd\\351')=github:o/r@v1.0.0" --deny-import=github:o`,
+            "--add d\\xE9=github:o/r@v1.0.0:"],
+          ["--remove d<E9>", `--remove "$(printf 'd\\351')"`, "--remove d\\xE9:"],
+          ["--update=d<E9>", `"--update=$(printf 'd\\351')"`, "--update d\\xE9:"],
+        ] as const) {
+          const key = shell(`exec "$1" ${args}`, env, keys);
+          check(`${what} with ${label}`,
+            key.exitCode === 2 && key.stderr.includes(`${shown} the path's bytes are not UTF-8`) &&
+              readFileSync(join(keys, "goccia.json"), "utf-8") === held,
+            `expected the key refused, goccia.json untouched and exit 2, got exit=${key.exitCode} stderr=${key.stderr}`);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
+});
+
 await section("goccia:ast expression-style example: fixes quotes, trailing commas (specifier lists included) and long lines, keeping them only under --copy-rw...", async () => {
   const tmp = makeNativeTmp();
   try {
