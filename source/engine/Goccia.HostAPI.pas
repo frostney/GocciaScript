@@ -4698,12 +4698,19 @@ end;
 
 { HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
   that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
-  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint). False, with its error, once the
+  entry module threw after it had waited at a top-level await: the run fails with that and ends there, as when a module
+  throws at once, before a listener hears of it or anything else runs }
 function Checkpoint: Boolean;
-var Ran: Boolean;
+var Ran: Boolean; Reason: TValue;
 begin
   repeat
     if not RunMicrotasks then Exit(False);
+    if EntryEvaluationFailed(Reason) then
+    begin
+      Pending := Reason;
+      Exit(False);
+    end;
     if not RunRejectionTask(Ran) then Exit(False);
   until not Ran;
   Result := True;
