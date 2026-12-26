@@ -27,6 +27,8 @@ type
     procedure TestContainerTextCannotLeaveItsPlace;
     procedure TestContainerErrorStandsWhereTheTextGoesWrong;
     procedure TestCommaExpressionStaysOneValue;
+    procedure TestContainerReadAsEveryKindOfFunction;
+    procedure TestContainerTakesWhatTheProgramMayHold;
     procedure TestPragmaThatIsNotANameIsIgnored;
     procedure TestTypeParametersOnTheLineAfterAName;
     procedure TestTypeParametersOnTheLineAfterFunction;
@@ -96,6 +98,10 @@ begin
     TestContainerErrorStandsWhereTheTextGoesWrong);
   Test('a comma expression in a container stays one value',
     TestCommaExpressionStaysOneValue);
+  Test('a container is read as every kind of function it may stand in',
+    TestContainerReadAsEveryKindOfFunction);
+  Test('a container takes what the program around it may hold',
+    TestContainerTakesWhatTheProgramMayHold);
   Test('a factory pragma that is not a name or dotted names is ignored',
     TestPragmaThatIsNotANameIsIgnored);
   Test('type parameters on the line after a declaration''s or method''s name',
@@ -434,6 +440,75 @@ begin
   Expect<string>(TransformedSource('const e = <p {...a, b}>{...c, d}</p>;',
     'input.jsx')).ToBe(
     'const e = createElement("p", Object.assign({}, (a, b)),...(c, d));');
+end;
+
+(* `await` and `yield` are names outside the functions that make them
+  operators, and a `/` after a name divides: text that escapes in one kind of
+  function is refused, whichever kind it stands in, and so is a `/` after
+  either word, whose tokens differ by kind. A text that only one kind reads
+  is left to the program's parse. An HTML-like comment, which
+  `--compat-annex-b` reads past the `}`, is refused. *)
+procedure TJSXTransformerTests.TestContainerReadAsEveryKindOfFunction;
+const
+  ESCAPE = 'JSX: Expected "}" to end the expression container, found ")"';
+  SLASH = 'JSX: A "/" after "await" or "yield" in the expression container ' +
+    'divides after a name and starts a regular expression after an ' +
+    'operator; put the word or the regular expression in parentheses';
+  COMMENT = 'JSX: Expected no "<!--" and no "-->" at the start of a line in ' +
+    'the expression container, which --compat-annex-b reads as a comment ' +
+    'to the end of its line';
+var
+  Line, Column: Integer;
+begin
+  Expect<string>(TransformError('const await = 4;' + #10 +
+    'const e = <p>{await /a), (globalThis.hit = 1), (b/g}</p>;',
+    Line, Column)).ToBe(ESCAPE);
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(23);
+  Expect<string>(TransformError(
+    'const e = <p>{yield /a), (globalThis.hit = 1), (b/g}</p>;',
+    Line, Column)).ToBe(ESCAPE);
+  Expect<string>(TransformError(
+    'const e = <p>{<b />, await /a), (globalThis.hit = 1), (b/g}</p>;',
+    Line, Column)).ToBe(ESCAPE);
+  Expect<string>(TransformError('const e = <p>{await /a/.test(s)}</p>;', Line,
+    Column)).ToBe(SLASH);
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(21);
+  Expect<string>(TransformError('const e = <p>{await}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{await x}{yield}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{yield 1}{await f()}</p>;',
+    Line, Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{await (/a/)}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{1 <!--x[f(g(' + #10 +
+    ')), (globalThis.hit = 1), ((5 <!--y))]' + #10 + '}</p>;', Line,
+    Column)).ToBe(COMMENT);
+  Expect<string>(TransformError('const e = <p>{a' + #10 + '-->b}</p>;', Line,
+    Column)).ToBe(COMMENT);
+  Expect<string>(TransformError('const e = <p>{a-->b}</p>;', Line,
+    Column)).ToBe('');
+end;
+
+{ The text is read as the most permissive program reads it: under ASI, as a
+  semicolon-free function body, and an element that spans lines ends on its
+  own last line, where an `as` may follow it. What the program itself
+  refuses, its parse refuses. }
+procedure TJSXTransformerTests.TestContainerTakesWhatTheProgramMayHold;
+var
+  Line, Column: Integer;
+begin
+  Expect<string>(TransformError('const e = <p>{[1].map((n) => {' + #10 +
+    '  const q = n' + #10 + '  return q' + #10 + '})}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p q={() => {' + #10 +
+    '  const r = 1' + #10 + '  return r' + #10 + '}} />;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformedSource('const e = <p>{<b>' + #10 +
+    '</b> as T}</p>;', 'input.tsx')).ToBe('const e = createElement("p", ' +
+    'null, createElement("b", null) as T);');
 end;
 
 { A pragma's value is copied into each call, so one that is not a name or

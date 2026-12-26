@@ -26,7 +26,18 @@ child, esbuild and Bun in a spread attribute; all four take one in a spread chil
 in an arena of its own, and the method says whether the next token is the end of the text and whether the expression
 is a comma expression. Text that is not one expression is a `SyntaxError` at the first token that does not belong,
 with the parser's message and the name of the braces it is in. Empty braces are a `SyntaxError` for an attribute's value
-or a spread; a child's are left out, as before. One parser serves the whole file, as in ADR 0307.
+or a spread; a child's are left out, as before. One parser serves every container in the file that holds no element,
+as in ADR 0307.
+
+**The text is read as every kind of function reads it.** The transformer does not know whether a container stands in
+an async function, a generator, both or neither, and `await` and `yield` are operators in some and names in others. A
+text that holds either word is read once for each kind, and refused when a reading ends at a `)`, `]` or `}` before
+its own `}`, which could close what the transformer writes around it. A reading that fails, or ends at another token,
+reads the same tokens as one that succeeds, so the program's own parse fails where that kind applies (`{yield 1}`
+outside a generator); the exception is a `/` right after `await` or `yield`, which divides after a name and starts a regular expression after an
+operator, and such a text is refused unless every reading is whole. The check's lexer reads HTML-like comments, and a
+text with one is refused, since `--compat-annex-b` reads it to the end of its line, past the `}`. The check's parser
+takes every compatibility option, automatic semicolon insertion among them, so it refuses only what no program takes.
 
 **A comma expression is one value.** As TypeScript reads it, `{a, b}` holds one expression in every place, and it goes
 into the call in parentheses, `(a, b)`, as a comparison already did. A container that TypeScript reads as one
@@ -36,8 +47,13 @@ Bun.
 
 **A nested element stands in for itself.** An element inside a container was checked when it was read. For the
 container's own check, its text is copied with each such element replaced by a call, `_()`, and read by a parser of its
-own, so the text a check reads is never longer than the container's own however deep containers nest. A position in
-that copy is mapped back to the file.
+own, so the text a check reads is about as long as the container's own text, however deep containers nest. The
+stand-in for an element that spans lines holds a line break between its parentheses, so what follows it is on its last
+line, as an `as` after it is. A position in that copy is mapped back to the file.
+
+**A pragma's value is a name.** The value of a `@jsxFactory` or `@jsxFragment` pragma is copied into every call too, so
+one that is not a name or names joined by dots is ignored and the default name stays, as TypeScript and esbuild ignore
+such a value in their `@jsx` pragma.
 
 The alternative was to wrap every container in parentheses and check that its brackets balance. It would refuse less
 and still report a stray `)`, but it is a second set of rules for what the parser reads, and its errors would stand at
@@ -47,6 +63,7 @@ a bracket instead of at the token that does not belong.
 
 - No text in braces can end the call it is copied into; the parser decides what a container holds, so the two agree
   by construction.
+- `{await /a/.test(s)}` in an async function is refused, though it is valid there; parentheses settle it. An HTML-like comment in braces is refused in every file.
 - A spread attribute with a comma expression, `{...a, b}`, which Babel, esbuild and Bun refuse, runs and spreads `b`,
   as in TypeScript.
 - Every container is lexed and parsed one more time. A file of 1 MB that is nearly all containers took 27% longer to

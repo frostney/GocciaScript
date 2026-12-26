@@ -1141,10 +1141,15 @@ type
       expression, the JSX transformer's expression container: True when it
       holds nothing after the expression. ANextStart and ANextEnd are where
       the token after it starts and ends, AEndOffset at the end;
-      AIsSequence, whether the expression is a comma expression. Raises the
-      TGocciaSyntaxError of bytes that do not start with an expression. }
+      AIsSequence, whether the expression is a comma expression;
+      ASlashAfterAwait, the offset of the first `/` or `/=` read right after
+      `await` or `yield`, which the kind of function the bytes stand in
+      reads as division or as a regular expression, or -1. Raises the
+      TGocciaSyntaxError of bytes that do not start with an expression, with
+      ASlashAfterAwait set for the tokens read before it. }
     function ReadsOneExpression(const AStartOffset, AEndOffset: Integer;
-      out ANextStart, ANextEnd: Integer; out AIsSequence: Boolean): Boolean;
+      out ANextStart, ANextEnd: Integer; out AIsSequence: Boolean;
+      out ASlashAfterAwait: Integer): Boolean;
     function Expression: TGocciaExpression;
     function AtEnd: Boolean;
     function GetWarning(const AIndex: Integer): TGocciaParserWarning; {$IFDEF FPC}inline;{$ENDIF}
@@ -20785,22 +20790,37 @@ end;
 // and freed with it, whatever else is parsing on this thread.
 function TGocciaParser.ReadsOneExpression(const AStartOffset,
   AEndOffset: Integer; out ANextStart, ANextEnd: Integer;
-  out AIsSequence: Boolean): Boolean;
+  out AIsSequence: Boolean; out ASlashAfterAwait: Integer): Boolean;
 var
   Arena, PreviousArena: TGocciaASTArena;
   Next: TGocciaToken;
+  Index: Integer;
 begin
   FLexer.Restart(AStartOffset, AEndOffset);
   FCurrent := 0;
+  ASlashAfterAwait := -1;
   Arena := TGocciaASTArena.Create;
   try
     PreviousArena := ActivateASTArena(Arena);
     try
-      AIsSequence := ParseExpressionUnchecked is TGocciaSequenceExpression;
-      Next := PeekWithLexicalGoal(glgInputElementDiv);
-      Result := Next.TokenType = gttEOF;
-      ANextStart := Next.Span.StartOffset;
-      ANextEnd := Next.Span.EndOffset;
+      try
+        AIsSequence := ParseExpressionUnchecked is TGocciaSequenceExpression;
+        Next := PeekWithLexicalGoal(glgInputElementDiv);
+        Result := Next.TokenType = gttEOF;
+        ANextStart := Next.Span.StartOffset;
+        ANextEnd := Next.Span.EndOffset;
+      finally
+        for Index := 0 to FTokens.Count - 2 do
+          if (FTokens[Index].TokenType = gttIdentifier) and
+             ((FTokens[Index].Lexeme = KEYWORD_AWAIT) or
+              (FTokens[Index].Lexeme = KEYWORD_YIELD)) and
+             (FTokens[Index + 1].TokenType in
+               [gttSlash, gttSlashAssign, gttRegex]) then
+          begin
+            ASlashAfterAwait := FTokens[Index + 1].Span.StartOffset;
+            Break;
+          end;
+      end;
     finally
       RestoreASTArena(PreviousArena);
     end;

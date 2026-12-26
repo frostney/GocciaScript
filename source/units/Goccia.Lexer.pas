@@ -466,6 +466,7 @@ begin
   FCommentCount := 0;
   FSplitCount := 0;
   FEOFEmitted := False;
+  FHTMLCommentRead := False;
   SetRange(AStartOffset, AEndOffset);
 end;
 
