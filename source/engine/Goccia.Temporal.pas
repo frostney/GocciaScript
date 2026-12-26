@@ -23,10 +23,10 @@ function TemporalInternals: TValue;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, Goccia.BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
   Goccia.Snapshot, Goccia.Temporal.Utils, Goccia.Temporal.Calendar, Goccia.Temporal.TimeZone,
   Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup,
-  Goccia.ThreadState, ProcessEncoding;
+  Goccia.ThreadState, Goccia.ProcessEncoding;
 
 {$I Goccia.Temporal.inc}
 

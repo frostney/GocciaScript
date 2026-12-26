@@ -127,6 +127,7 @@ type
     FSetupAborted: TGocciaAbort;
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
+    FNativeStackReserve: PtrUInt;
     FHostReady: Boolean;
     { the template the engine came from (NewEngine), and whether it is a clone of its image whose per-engine host
       settings PrepareHost has still to apply }
@@ -181,7 +182,6 @@ type
     FAuditDeliveryFailed: Boolean;
     { the capability set FFI.open judges libraries by (Capabilities); FFI is installed when it grants ffi }
     FCapabilities: TGocciaCapabilities;
-    FHasCapabilities: Boolean;
     FFetchMaxResponseBytes: Integer;
     FFetchTransport: IGocciaFetchTransport;
     FInspectDepth: Integer;
@@ -214,6 +214,15 @@ type
     { Goccia.VM's AuditHook: the script's decisions, located at its call site }
     function AuditFromScript(Kind: TAuditKind; Allow: Boolean; const Subject, Reason: UnicodeString): Boolean;
     procedure SetCapabilities(const Value: TGocciaCapabilities);
+    procedure SetProjectRoot(const Value: string);
+    procedure SetResolver(Value: TModuleResolver);
+    procedure SetContentCheck(const Value: TModuleContentCheck);
+    procedure SetCacheLookup(const Value: TModuleCacheLookup);
+    procedure SetCacheStore(const Value: TModuleCacheStore);
+    procedure SetProviderGraph(const Value: TProviderGraphCheck);
+    procedure InstallReadPolicy;
+    procedure InstallImportSettings;
+    function BeginSetUpLoads: TLoadRules;
     function ProviderRandom(Realm: Integer; out D: Double): Boolean;
     function ProviderClock(Kind: Integer; out Ns: Int64): Boolean;
     function LoadHostEnvironment: Boolean;
@@ -227,8 +236,8 @@ type
     function HostSettings: TGocciaHostSettings;
     procedure SetHeapSnapshots(V: Boolean);
     procedure SetOnModuleWarning(const Value: TGocciaModuleWarningEvent);
+    procedure SetNativeStackReserve(Value: PtrUInt);
     function RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
-    function RunEntryHooked(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function RunEntered(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function RunTestsEntered(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
     function RunBenchmarksEntered(Deterministic: Boolean; out Entries: TGocciaBenchEntries; out Total: Integer;
@@ -346,26 +355,28 @@ type
       still serves the host's own users (AbortSignal.timeout) }
     property ExposeTimers: Boolean read FExposeTimers write FExposeTimers;
     { GocciaScriptLoaderBare's engine, the core without a runtime: the global object of Goccia.HostAPI's bare host
-      (print, Goccia, no console or web APIs) and no module content provider, so an import that finds its file fails
-      with ERR_MODULE_LOADING_UNSUPPORTED }
+      (print, Goccia, no console or web APIs) and no module content provider, so an import of a file it may read
+      (ProjectRoot, Capabilities) fails with ERR_MODULE_LOADING_UNSUPPORTED }
     property Bare: Boolean read FBare write FBare;
     { report the entry's completion value (TGocciaRunResult.ResultText) }
     property ResultForm: TGocciaResultForm read FResultForm write FResultForm;
     { console lines go here instead of to stdout (nil: stdout) }
     property OnConsole: TGocciaConsoleEvent read FOnConsole write FOnConsole;
-    { the run's import resolution (an import map, aliases, node_modules), not owned; nil for relative and absolute
-      paths only }
-    property Resolver: TModuleResolver read FResolver write FResolver;
+    { the import settings (Resolver to ProviderGraph, Capabilities and ProjectRoot) hold from when they are set until
+      they are changed or the engine is freed (set them on its thread): for every import of a script, between two runs too, and for none of the
+      loads that set the engine up (globals modules, manifests; docs/embedding.md, Module Resolution).
+      The resolver (an import map, aliases, node_modules) is not owned; nil for relative and absolute paths only }
+    property Resolver: TModuleResolver read FResolver write SetResolver;
     { each module file's bytes before they load (the resolver's provider packages checked against their pins);
       nil for none }
-    property ModuleContentCheck: TModuleContentCheck read FModuleContentCheck write FModuleContentCheck;
+    property ModuleContentCheck: TModuleContentCheck read FModuleContentCheck write SetContentCheck;
     { a cache of compiled modules (docs/embedding.md, Module compile cache): the entry and each module file it loads
       are looked up by path, source text and completion setting before they compile, and stored after a compile from
       source; nil for either: no lookups, or no stores }
-    property ModuleCacheLookup: TModuleCacheLookup read FModuleCacheLookup write FModuleCacheLookup;
-    property ModuleCacheStore: TModuleCacheStore read FModuleCacheStore write FModuleCacheStore;
+    property ModuleCacheLookup: TModuleCacheLookup read FModuleCacheLookup write SetCacheLookup;
+    property ModuleCacheStore: TModuleCacheStore read FModuleCacheStore write SetCacheStore;
     { whether a file is a provider package's, reached as that package (the read policy admits it); nil for none }
-    property ProviderGraph: TProviderGraphCheck read FProviderGraph write FProviderGraph;
+    property ProviderGraph: TProviderGraphCheck read FProviderGraph write SetProviderGraph;
     property OnWarning: TGocciaWarningEvent read FOnWarning write FOnWarning;
     { an imported module's parse warnings, from setup loads (virtual modules, globals) and the run alike; set on
       the engine's thread }
@@ -389,8 +400,10 @@ type
       only for a run it returns as gaHostAbort, and by the test and benchmark suites (RunTests, RunBenchmarks) that run
       afterwards. The hosts that raise EGocciaCapabilityAuditDeliveryError tell that abort from a host's own by it }
     property AuditDeliveryFailed: Boolean read FAuditDeliveryFailed;
-    { the run's capability set (ADR 0122): with the ffi capability the FFI global is installed, and FFI.open judges
-      each library by its scopes. Set before the host is prepared; without it there is no FFI }
+    { the engine's capability set (ADR 0122), TGocciaCapabilities.None until it is set: module files are read by its
+      read scopes beside ProjectRoot, fetch() judges destinations by its net scopes, and with the ffi capability the
+      FFI global is installed, and FFI.open judges each library by its scopes. Set before the host is prepared: set
+      later, it reaches module reads alone, and fetch() and FFI keep the set the host was prepared with }
     property Capabilities: TGocciaCapabilities read FCapabilities write SetCapabilities;
     { fetch()'s response-body ceiling in bytes (--max-fetch-bytes); 0 for the default (8 MiB) }
     property FetchMaxResponseBytes: Integer read FFetchMaxResponseBytes write FFetchMaxResponseBytes;
@@ -414,9 +427,10 @@ type
       phase import of a source text module gives one }
     property JSModuleSources: Boolean read FJSModuleSources write FJSModuleSources;
     { the read capability's module-graph exemption (ADR 0122): a literal import inside this directory (canonical) needs
-      no read grant (by default the nearest goccia config's directory above the entry, else the entry's). With Capabilities set (and no sandbox) the run's module reads are judged by them (Goccia.HostAPI
-      SetReadPolicy) }
-    property ProjectRoot: string read FProjectRoot write FProjectRoot;
+      no read grant. '' until the host sets it: no exemption, so only a read grant lets a script import a file (ADR
+      0348). DiscoverProjectRoot finds the directory the command-line programs set. A sandbox's files are its own, and
+      judged by neither }
+    property ProjectRoot: string read FProjectRoot write SetProjectRoot;
     { what the host loads for a config between these (its manifests and globals modules) is read under the run's
       read capability, as the script's own reads are }
     { the error the host's last failed load threw (a globals module's, a manifest's) described in R as a run's:
@@ -447,6 +461,10 @@ type
       environment) is charged to it too. }
     property InstructionBudget: IGocciaInstructionBudget read FInstructionBudget write FInstructionBudget;
     property MaxFrames: Integer read FMaxFrames write FMaxFrames;
+    { the native stack in bytes that stays free for the host's own natives, however deep the script that calls them is;
+      set on the engine's thread, in force at once. It keeps at most half the thread's stack and always leaves 2 MiB, so
+      nothing on a stack of 2 MiB or less, and it reads back as it was set; 0 for the engine's margin alone }
+    property NativeStackReserve: PtrUInt read FNativeStackReserve write SetNativeStackReserve;
     { the heap limit in bytes, set as the running thread's HeapCeiling when this engine runs (each thread has its
       own); 0 for the default (Goccia.HostAPI DefaultHeapCeiling) }
     property MaxMemory: Int64 read FMaxMemory write FMaxMemory;
@@ -486,14 +504,14 @@ function RecommendedProfile: TLangProfile;
 { a new engine's settings as TGocciaEngine.Create leaves them: RecommendedProfile, an empty config object, timers exposed }
 function DefaultHostSettings: TGocciaHostSettings;
 function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
-{ the read capability's project for an entry (ADR 0122): the nearest goccia config's directory above it, else its
-  own directory, canonical }
+{ the project of an entry as the command-line programs name it (ProjectRoot): the nearest goccia config's directory
+  above it, else its own directory, canonical }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 
 implementation
 
 uses
-  Math, FileUtils, TimingUtils, BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
+  Math, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState, Goccia.Sandbox.Context;
@@ -816,11 +834,13 @@ end;
 constructor TGocciaEngine.Create;
 begin
   inherited Create;
+  FCapabilities := TGocciaCapabilities.None;
   FProfile := RecommendedProfile;
   FConfigJson := '{}';
   FExposeTimers := True;
   if CloneBareEngine then FCloned := True
   else EngineInit;
+  InstallImportSettings;
   { the heap's counters start at zero with it, so all it has run so far is set-up's (InitIntrinsics ends with one) }
   FSetUpCollections := GCMinorCount + GCMajorCount;
 end;
@@ -829,6 +849,7 @@ constructor TGocciaEngine.CreateFrom(Template: TGocciaEngineTemplate);
 var Err: UnicodeString;
 begin
   inherited Create;
+  FCapabilities := TGocciaCapabilities.None;
   FTemplate := Template;
   FProfile := Template.Settings.Profile;
   FConfigJson := Template.Settings.ConfigJson;
@@ -844,6 +865,7 @@ begin
   end
   else
     EngineInit;
+  InstallImportSettings;
   { set-up's collections, the host's included for a clone (its image's counts are the set-up's) }
   FSetUpCollections := GCMinorCount + GCMajorCount;
 end;
@@ -1050,7 +1072,68 @@ end;
 procedure TGocciaEngine.SetCapabilities(const Value: TGocciaCapabilities);
 begin
   FCapabilities := Value;
-  FHasCapabilities := True;
+  InstallReadPolicy;
+end;
+
+procedure TGocciaEngine.SetProjectRoot(const Value: string);
+begin
+  FProjectRoot := Value;
+  InstallReadPolicy;
+end;
+
+procedure TGocciaEngine.SetResolver(Value: TModuleResolver);
+begin
+  FResolver := Value;
+  SetHostResolver(Value);
+end;
+
+procedure TGocciaEngine.SetContentCheck(const Value: TModuleContentCheck);
+begin
+  FModuleContentCheck := Value;
+  SetModuleContentCheck(Value);
+end;
+
+procedure TGocciaEngine.SetCacheLookup(const Value: TModuleCacheLookup);
+begin
+  FModuleCacheLookup := Value;
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
+end;
+
+procedure TGocciaEngine.SetCacheStore(const Value: TModuleCacheStore);
+begin
+  FModuleCacheStore := Value;
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
+end;
+
+procedure TGocciaEngine.SetProviderGraph(const Value: TProviderGraphCheck);
+begin
+  FProviderGraph := Value;
+  SetProviderGraphCheck(Value);
+end;
+
+procedure TGocciaEngine.InstallReadPolicy;
+begin
+  SetReadPolicy(True, FCapabilities, FProjectRoot, AuditRead);
+end;
+
+{ what the thread's imports go through, this engine's from its creation until it is freed: an import() runs when its
+  job does, which can be between two runs (ADR 0346) }
+procedure TGocciaEngine.InstallImportSettings;
+begin
+  SetHostResolver(FResolver);
+  SetModuleContentCheck(FModuleContentCheck);
+  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
+  SetArtifactCheck(CheckArtifact);
+  SetProviderGraphCheck(FProviderGraph);
+  InstallReadPolicy;
+end;
+
+{ the modules the host loads to set the engine up reach none of its import settings, from here until SetHostLoadRules
+  puts back the rules this returns; one loaded from a callback of a run is a part of that run }
+function TGocciaEngine.BeginSetUpLoads: TLoadRules;
+begin
+  Result := SetHostLoadRules(lrSetUp);
+  if FEntryDepth > 0 then SetHostLoadRules(Result);
 end;
 
 function TGocciaEngine.ModuleLoaded(const Path: UnicodeString): Boolean;
@@ -1134,7 +1217,6 @@ end;
 
 procedure TGocciaEngine.BeginGuestLoads;
 begin
-  SetReadPolicy(FHasCapabilities and not SandboxActive, FCapabilities, FProjectRoot, AuditRead);
   SetGuestLoads(True);
 end;
 
@@ -1147,7 +1229,6 @@ procedure TGocciaEngine.EndGuestLoads;
 begin
   SetGuestScope('');
   SetGuestLoads(False);
-  SetReadPolicy(False, TGocciaCapabilities.None, '', nil);
 end;
 
 function TGocciaEngine.GuestReadAllowed(const Path: UnicodeString; var Err: UnicodeString): Boolean;
@@ -1166,12 +1247,20 @@ begin
   ModuleWarningHook := Value;
 end;
 
+procedure TGocciaEngine.SetNativeStackReserve(Value: PtrUInt);
+begin
+  FNativeStackReserve := Value;
+  Goccia.VM.SetNativeStackReserve(Value);
+end;
+
 { the thread's engine and the host's state around it freed (Destroy's, and an engine image's capture teardown) }
 procedure HostEngineDone;
 begin
   ModuleWarningHook := nil;
   SetModuleCache(nil, nil);
   SetModuleContentCheck(nil);
+  SetArtifactCheck(nil);
+  SetProviderGraphCheck(nil);
   SetReadPolicy(False, TGocciaCapabilities.None, '', nil);
   SetModuleLoadingUnsupported(False);
   CompileCoverage := False;
@@ -1198,6 +1287,8 @@ begin
   InjectFaultAt('engine-free');
   {$ENDIF}
   HostEngineDone;
+  { the reserve is this engine's: what else the thread runs, such as a parser, has the stack to itself again }
+  if FNativeStackReserve <> 0 then NativeStackReserve := 0;
   inherited Destroy;
 end;
 
@@ -1209,8 +1300,6 @@ begin
   else Result := UnicodeString(ExpandFileName(FileName));
 end;
 
-{ the read capability's project (ADR 0122), as GocciaScript's engine finds it: the directory of the nearest goccia
-  config above the entry, or the entry's own directory }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
@@ -1281,8 +1370,7 @@ begin
     { the count of the seeds this process made keeps two engines seeded in the same nanosecond apart }
     SeedMathRandom(FreshRandomSeed(QWord(PtrUInt(Self)), QWord(LongWord(InterLockedIncrement(MathRandomSeedCount)))));
   { fetch() judges destinations by the capability set (none without one) }
-  if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport)
-  else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes, FFetchTransport);
+  SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport);
   SetInspectDepth(FInspectDepth);
   SetStackPathRoot(FDiagnosticPathRoot);
   SetModuleLoadingUnsupported(FBare);
@@ -1303,7 +1391,7 @@ function TGocciaEngine.InstallHost(var Err: UnicodeString): Boolean;
 begin
   ApplyEngineSettings(True);
   Result := InstallHostFor(HostSettings, Err);
-  if Result and FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
+  if Result and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
   FHostReady := Result;
   if not Result then Exit;
   FinishHostInstall;
@@ -1322,6 +1410,8 @@ begin
     if FTemplate.Settings.Deterministic then TimeZoneOverride := '';
     EngineDone;
     EngineInit;
+    if FNativeStackReserve <> 0 then NativeStackReserve := FNativeStackReserve;
+    InstallImportSettings;
     FCloned := False;
     FHostReady := False;
     FSetUpCollections := GCMinorCount + GCMajorCount;
@@ -1329,7 +1419,7 @@ begin
   end;
   ApplyEngineSettings(False);
   Result := True;
-  if FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
+  if FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
   FHostReady := Result;
 end;
 
@@ -1404,15 +1494,12 @@ end;
 
 function TGocciaEngine.DefineConfigVirtualModulesFrom(const ConfigPath: UnicodeString; Held: Boolean;
   const Bytes: RawByteString; var Err: UnicodeString): Boolean;
-var Previous: TArtifactCheck; PreviousSources: Boolean;
+var Previous: TLoadRules; PreviousSources: Boolean;
 begin
   TakeHostError;
   if not HostReady(Err) then Exit(False);
-  { a config's JavaScript manifests import as InjectModuleGlobals' module does: their bytecode imports are checked
-    against the engine's settings, and the check in force before (a run's, when a provider calls this) comes back }
-  Previous := CurrentArtifactCheck;
+  Previous := BeginSetUpLoads;
   PreviousSources := JSModuleSourcesEnabled;
-  SetArtifactCheck(CheckArtifact);
   SetJSModuleSources(FJSModuleSources);
   try
     if Held then
@@ -1420,7 +1507,7 @@ begin
     else
       Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
   finally
-    SetArtifactCheck(Previous);
+    SetHostLoadRules(Previous);
     SetJSModuleSources(PreviousSources);
   end;
 end;
@@ -1452,7 +1539,7 @@ begin
 end;
 
 function TGocciaEngine.InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
-var WeakMark, ModuleMark, EvaluationMark: Int64; RecordMark: Integer; Previous: TArtifactCheck; PreviousSources: Boolean;
+var WeakMark, ModuleMark, EvaluationMark: Int64; RecordMark: Integer; Previous: TLoadRules; PreviousSources: Boolean;
 begin
   TakeHostError;
   { setup arms the engine's limits for the globals module and disarms them after: inside an entry (a host callback,
@@ -1472,16 +1559,13 @@ begin
   Result := False;
   LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
   Result := False;
-  { a bytecode module the globals module imports (a provided module's answer) is checked as a run's imports are; the
-    check in force before comes back }
-  Previous := CurrentArtifactCheck;
+  Previous := BeginSetUpLoads;
   PreviousSources := JSModuleSourcesEnabled;
-  SetArtifactCheck(CheckArtifact);
   SetJSModuleSources(FJSModuleSources);
   try
     Result := Goccia.HostAPI.InjectModuleGlobals(Path, Err);
   finally
-    SetArtifactCheck(Previous);
+    SetHostLoadRules(Previous);
     SetJSModuleSources(PreviousSources);
     case LimitAbortKind of
       1: FSetupAborted := gaTimeout;
@@ -1507,20 +1591,17 @@ begin
 end;
 
 function TGocciaEngine.DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
-var Previous: TArtifactCheck; PreviousSources: Boolean;
+var Previous: TLoadRules; PreviousSources: Boolean;
 begin
   TakeHostError;
   if not HostReady(Err) then Exit(False);
-  { as InjectModuleGlobals: the manifest module's bytecode imports are checked against the engine's settings, and
-    the check in force before comes back }
-  Previous := CurrentArtifactCheck;
+  Previous := BeginSetUpLoads;
   PreviousSources := JSModuleSourcesEnabled;
-  SetArtifactCheck(CheckArtifact);
   SetJSModuleSources(FJSModuleSources);
   try
     Result := Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
   finally
-    SetArtifactCheck(Previous);
+    SetHostLoadRules(Previous);
     SetJSModuleSources(PreviousSources);
   end;
 end;
@@ -1815,27 +1896,12 @@ begin
   if Result.Aborted <> gaHostAbort then FAuditDeliveryFailed := False;
 end;
 
-{ RunEntryHooked, whose run hooks (resolver, content check, compiled module cache, bytecode check, provider graph) end
-  with it however it ends: a later setup load reaches none of a host's callbacks }
 function TGocciaEngine.RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
-begin
-  try
-    Result := RunEntryHooked(FileName, Source);
-  finally
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
-  end;
-end;
-
-function TGocciaEngine.RunEntryHooked(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
 var Kind, Phase, I, ScriptId: Integer; T: PFuncTemplate;
   Err, EntryKey: UnicodeString; LoadFailed: TModuleLoadFailure;
   S, Thrown, Completion, Imports: TValue; Start: Int64;
   Compiled, HasErrorLocation, FailedToLoad, Finished, Rooted: Boolean; EnvAbort, EnvMark: Integer;
-  EnvEvaluationMark: Int64;
+  EnvEvaluationMark: Int64; EnvRules: TLoadRules;
   EnvAbortName, EnvAbortMessage: UnicodeString;
 begin
   Result := Default(TGocciaRunResult);
@@ -1859,23 +1925,16 @@ begin
   SetStackPathRoot(FDiagnosticPathRoot);
   SetConsoleSink(FOnConsole);
   SetJSModuleSources(FJSModuleSources);
-  { the project the entry is in, unless the host named one }
-  if (FProjectRoot = '') and FHasCapabilities and not SandboxActive then FProjectRoot := DiscoverProjectRoot(FileName);
-  { the read policy judges a config's host-environment module as the script's reads, not the command line's }
-  SetReadPolicy(FHostEnvironmentGuest and FHasCapabilities and not SandboxActive, FCapabilities, FProjectRoot,
-    AuditRead);
+  { the root's real path as it is now }
+  InstallReadPolicy;
   { coverage: the run's code compiled with a line for every source line, and run through the coverage hook }
   CompileCoverage := FCoverage;
   CoverageOn := FCoverage;
   FRunFile := FileName;
   if Assigned(FAuditSink) then AuditHook := AuditFromScript else AuditHook := nil;
-  SetHostResolver(FResolver);
-  SetModuleContentCheck(FModuleContentCheck);
-  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
-  SetProviderGraphCheck(FProviderGraph);
-  SetArtifactCheck(CheckArtifact);
   TakeResolveCandidate;
-  { the JavaScript host environment, before the entry: a provider that does not load fails the run with its error }
+  { the JavaScript host environment, before the entry: a provider that does not load fails the run with its error. The
+    read policy judges a config's as the script's reads, not the command line's }
   if FHostEnvironmentGuest then SetGuestLoads(True);
   try
     EnvAbort := 0;
@@ -1886,9 +1945,11 @@ begin
       EnvMark := ModuleCount;
       EnvEvaluationMark := ModuleEvaluationStartMark;
       Compiled := False;
+      EnvRules := SetHostLoadRules(lrHostEnvironment);
       try
         Compiled := LoadHostEnvironment;
       finally
+        SetHostLoadRules(EnvRules);
         EnvAbort := AbortKind;
         { the abort's error, read while the limits are still in force }
         if EnvAbort <> 0 then
@@ -1916,7 +1977,6 @@ begin
   finally
     SetGuestLoads(False);
   end;
-  SetReadPolicy(FHasCapabilities and not SandboxActive, FCapabilities, FProjectRoot, AuditRead);
   if not Compiled or (EnvAbort <> 0) then
   begin
     PushRoot(Pending);
@@ -1947,11 +2007,6 @@ begin
     if (EnvAbort = 4) and (HostAbortMessage = SHostRunCancelled) then ReportHostCancellation(Result);
     PopRoots(1);
     Pending := VUndefined;
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
     Exit;
   end;
   FModuleMark := ModuleCount;
@@ -1971,6 +2026,7 @@ begin
   Rooted := False;
   try
     LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    StartRunTimers;
     { the completion value, rooted through the event loop; the value a failed run threw, kept there for the
       discard }
     PushRoot(VUndefined);
@@ -2167,11 +2223,6 @@ begin
         ProfileStop;
         SetProvidedSource('', '');
         ClearParsedEntryModule;
-        SetHostResolver(nil);
-        SetModuleContentCheck(nil);
-        SetModuleCache(nil, nil);
-        SetArtifactCheck(nil);
-        SetProviderGraphCheck(nil);
         if Rooted then PopRoots(1);
         { a test or benchmark file whose entry ran to its end keeps its limits for its suites (RunTests and
           RunBenchmarks disarm them); every other end disarms them here, an exception a host callback raised
@@ -2190,12 +2241,6 @@ begin
   Json := '';
   Err := '';
   FLateError := '';
-  { the tests import as the file did: its resolver (import map, node_modules, providers) and their checks }
-  SetHostResolver(FResolver);
-  SetModuleContentCheck(FModuleContentCheck);
-  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
-  SetArtifactCheck(CheckArtifact);
-  SetProviderGraphCheck(FProviderGraph);
   Result := False;
   try
     Result := RunTestSuites(Json, Err, FLateError);
@@ -2223,12 +2268,6 @@ begin
       { the module evaluations the abort cut short load again on a later run, as an entry's do }
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
     finally
-      { the run's hooks end with it even when the embedder's own clean-up raises }
-      SetHostResolver(nil);
-      SetModuleContentCheck(nil);
-      SetModuleCache(nil, nil);
-      SetArtifactCheck(nil);
-      SetProviderGraphCheck(nil);
       LimitsDisarm;
     end;
   end;
@@ -2268,12 +2307,6 @@ begin
   BenchDescribeThrown := @DescribeBenchThrown;
   Aborted := gaNone;
   Err := '';
-  { the benchmarks import as the file did: its resolver and their checks }
-  SetHostResolver(FResolver);
-  SetModuleContentCheck(FModuleContentCheck);
-  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
-  SetArtifactCheck(CheckArtifact);
-  SetProviderGraphCheck(FProviderGraph);
   if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
   Result := False;
   try
@@ -2297,12 +2330,6 @@ begin
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
       ProfileStop;
     finally
-      { the run's hooks end with it even when the embedder's own clean-up raises }
-      SetHostResolver(nil);
-      SetModuleContentCheck(nil);
-      SetModuleCache(nil, nil);
-      SetArtifactCheck(nil);
-      SetProviderGraphCheck(nil);
       LimitsDisarm;
     end;
   end;
@@ -2345,13 +2372,7 @@ begin
   SetActiveProfile(FProfile);
   SetStackPathRoot(FDiagnosticPathRoot);
   SetJSModuleSources(FJSModuleSources);
-  if (FProjectRoot = '') and FHasCapabilities and not SandboxActive then FProjectRoot := DiscoverProjectRoot(FileName);
-  SetReadPolicy(FHasCapabilities and not SandboxActive, FCapabilities, FProjectRoot, AuditRead);
-  SetHostResolver(FResolver);
-  SetModuleContentCheck(FModuleContentCheck);
-  SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
-  SetArtifactCheck(CheckArtifact);
-  SetProviderGraphCheck(FProviderGraph);
+  InstallReadPolicy;
   Base := TempTop;
   try
     Kind := EntryGoal(FSourceKind, FileName);
@@ -2383,11 +2404,6 @@ begin
   finally
     PopRoots(TempTop - Base);
     Pending := VUndefined;
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
   end;
 end;
 

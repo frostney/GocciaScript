@@ -32,7 +32,7 @@ uses
   Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
-  FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
+  Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
   Goccia.ThreadState;
 
 const
@@ -589,10 +589,16 @@ begin
 end;
 
 { a descriptor object for D (referenced from here on): kind, size, alignment and (an array's) length; an
-  aggregate's field accessors are made with it }
-function NewTypeObject(D: TGocciaFFITypeDescriptor): TValue;
+  aggregate's field accessors are made with it. False, D released, once the accessors' native data has no number left
+  for its fields }
+function NewTypeObject(D: TGocciaFFITypeDescriptor; var Res: TValue): Boolean;
 var Id, I, N, F: Integer; Name: UnicodeString; Fun: TValue;
 begin
+  if D.IsAggregate and (Length(FieldRefs) + FieldCountOf(D) > MAX_NATIVE_DATA + 1) then
+  begin
+    D.ReleaseReference;
+    Exit(ThrowError('RangeError', Format(SErrorFFIAggregateFieldLimit, [MAX_NATIVE_DATA + 1])));
+  end;
   Id := Length(Descs);
   SetLength(Descs, Id + 1);
   Descs[Id] := D;
@@ -623,8 +629,9 @@ begin
   DefineOwn(RootAt(TempTop - 1), AtomOf('size'), MkInt(D.Size), pfEnumerable);
   DefineOwn(RootAt(TempTop - 1), AtomOf('alignment'), MkInt(D.Alignment), pfEnumerable);
   if D.Kind = ftkArray then DefineOwn(RootAt(TempTop - 1), AtomOf('length'), MkInt(D.ElementCount), pfEnumerable);
-  Result := RootAt(TempTop - 1);
+  Res := RootAt(TempTop - 1);
   PopRoots(1);
+  Result := True;
 end;
 
 { ---------------- marshalling ---------------- }
@@ -1515,8 +1522,7 @@ begin
         Exit(ThrowTypeError(E.Message));
       end;
     end;
-    Res := NewTypeObject(D);
-    Result := True;
+    Result := NewTypeObject(D, Res);
   finally
     ReleaseTypes(Types, Ret);
   end;
@@ -1542,8 +1548,7 @@ begin
   finally
     E.ReleaseReference;
   end;
-  Res := NewTypeObject(D);
-  Result := True;
+  Result := NewTypeObject(D, Res);
 end;
 
 { ---------------- FFILibrary ---------------- }
@@ -1567,6 +1572,12 @@ begin
     end;
   end;
   B := Length(Bounds);
+  { a bound function finds its binding through its native data }
+  if B > MAX_NATIVE_DATA then
+  begin
+    Sig.Free;
+    Exit(ThrowError('RangeError', Format(SErrorFFIBindingLimit, [MAX_NATIVE_DATA + 1])));
+  end;
   SetLength(Bounds, B + 1);
   Bounds[B].Symbol := Sym;
   Bounds[B].Sig := Sig;
@@ -1847,11 +1858,13 @@ end;
 { FFI.struct and FFI.union (NativeData 1: union): the definition's own enumerable fields in order }
 function FFI_Aggregate(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Def, Keys, K, FV: TValue; Fields: array of TGocciaFFIFieldDescriptor; N, I: Integer; Len: Int64;
-  D: TGocciaFFITypeDescriptor;
+  D: TGocciaFFITypeDescriptor; IsUnion: Boolean;
 begin
+  { read first: a getter of the definition runs other natives, which leave their own data in NativeData }
+  IsUnion := NativeData = 1;
   if Argc < 1 then
   begin
-    if NativeData = 1 then Exit(ThrowTypeError(SErrorFFIUnionRequiresDefinition));
+    if IsUnion then Exit(ThrowTypeError(SErrorFFIUnionRequiresDefinition));
     Exit(ThrowTypeError(SErrorFFIStructRequiresDefinition));
   end;
   Def := Args[1];
@@ -1874,7 +1887,7 @@ begin
       if not ParseType(FV, tpStorage, Fields[I].TypeDescriptor) then Exit;
     end;
     try
-      if NativeData = 1 then D := TGocciaFFITypeDescriptor.CreateUnion(Fields)
+      if IsUnion then D := TGocciaFFITypeDescriptor.CreateUnion(Fields)
       else D := TGocciaFFITypeDescriptor.CreateStruct(Fields);
     except
       on E: Exception do
@@ -1883,8 +1896,7 @@ begin
         Exit(ThrowTypeError(E.Message));
       end;
     end;
-    Res := NewTypeObject(D);
-    Result := True;
+    Result := NewTypeObject(D, Res);
   finally
     PopRoots(2);
     for I := 0 to High(Fields) do
@@ -1918,8 +1930,7 @@ begin
   finally
     E.ReleaseReference;
   end;
-  Res := NewTypeObject(D);
-  Result := True;
+  Result := NewTypeObject(D, Res);
 end;
 
 { FFI.metadata(value): an aggregate's buffer, byteOffset, size and (an array's) length }

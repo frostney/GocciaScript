@@ -12,10 +12,9 @@ implementation
 uses
   SysUtils,
 
-  LazyPublishedCache,
-  UnicodeICU,
-
-  Goccia.RegExp.UnicodeData;
+  Goccia.LazyPublishedCache,
+  Goccia.RegExp.UnicodeData,
+  Goccia.UnicodeICU;
 
 const
   IDENTIFIER_START_PROPERTY = 'ID_Start';

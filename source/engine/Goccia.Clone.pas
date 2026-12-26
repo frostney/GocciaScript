@@ -120,7 +120,7 @@ uses
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
   Goccia.VM,
-  TimingUtils;
+  Goccia.TimingUtils;
 
 {$IF DEFINED(UNIX) AND DEFINED(CPU64) AND NOT DEFINED(CPUWASM)}
   {$DEFINE GOCCIA_CLONE_ARENAS}

@@ -42,9 +42,8 @@ uses
   Generics.Collections,
   SysUtils,
 
-  GitRefs,
-
   Goccia.Capabilities,
+  Goccia.GitRefs,
   Goccia.Packages.Address,
   Goccia.Packages.Crawl,
   Goccia.Packages.Lockfile,
@@ -214,16 +213,15 @@ function TryParseAddArgument(const AArgument: string; out AKey, ASpec,
 implementation
 
 uses
-  DetailedError,
-  FileUtils,
-  HostFileLock,
-  SHA256,
-  TextEncoding,
-
+  Goccia.DetailedError,
   Goccia.EngineFault,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
+  Goccia.HostFileLock,
   Goccia.JSON.Utils,
-  Goccia.Packages.ImportMapEdit;
+  Goccia.Packages.ImportMapEdit,
+  Goccia.SHA256,
+  Goccia.TextEncoding;
 
 const
   REFS_MAX_BYTES = 8 * 1024 * 1024;

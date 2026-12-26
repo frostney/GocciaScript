@@ -103,17 +103,17 @@ uses
   StrUtils,
   SysUtils,
 
-  ChildProcess,
-  ConsoleStreams,
-  FileUtils,
   Pipes,
-  ProcessEncoding,
-  ProcessorDetection,
-  StringBuffer,
-  TextEncoding,
 
+  Goccia.ChildProcess,
+  Goccia.ConsoleStreams,
   Goccia.EngineFault,
-  Goccia.JSON.Utils;
+  Goccia.FileUtils,
+  Goccia.JSON.Utils,
+  Goccia.ProcessEncoding,
+  Goccia.ProcessorDetection,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding;
 
 procedure DrainPipe(const APipe: TInputPipeStream; const ATarget: TStream);
 var
@@ -458,7 +458,7 @@ end;
 
 procedure TComplianceWorker.Execute;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   FCoordinator.RunCases;
 end;

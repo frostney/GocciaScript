@@ -337,6 +337,10 @@ procedure CollectMajor;
   NURSERY_MIN_ROOM), so that the collection that tests the limit runs before the heap can pass it. Never below the
   cells allocated already (IsYoung tests against the bound); a minor collection applies it to the emptied nursery }
 procedure NurseryFitCeiling;
+{ NurseryFitCeiling's bound after old space or the charged bytes grew without a minor collection (a cell born old, a
+  charge): lowered to the room they leave, never raised and never below the cells allocated already, so the nursery's
+  used part does not take the heap past HeapCeiling before the next collection tests it }
+procedure NurseryFitDown;
 const
   NURSERY_MIN_ROOM = 64 * 1024;
 threadvar
@@ -414,6 +418,10 @@ threadvar
     HeapCeiling itself (0: none since a reservation fitted), and the heap and charged external bytes that collection
     left: Goccia.VM's ThrowMemoryLimit counts it toward the run's end when the refusal reaches the script (ADR 0210) }
   ReserveRefusedBytes, ReserveRefusedOld: Int64;
+  { the reservations HeapReserve refused on this thread so far, after its collection (Goccia.VM's MemoryRefusalCount
+    adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
+    the native recovers from, retrying smaller, still counts }
+  HeapRefusals: Int64;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -703,6 +711,10 @@ function InterruptPending: Boolean; inline;
 { records how far this thread's native stack may grow (its bounds from the system, a margin kept for the
   error path); call it on the thread, before deep recursion is possible }
 procedure StackGuardInit;
+{ the guard again with Bytes more of the stack kept free above its margin, for the native code a host lets a script
+  call (Goccia.VM SetNativeStackReserve): at most half the stack, and always RESERVE_LEAVES left, so nothing on a stack
+  of that size or less; nothing either where the bounds are unknown }
+procedure StackGuardReserve(Bytes: PtrUInt);
 { True once less than the margin of the native stack is left: a native recursion (a Proxy without traps around a
   prototype cycle, a chain of bound functions) then throws a RangeError instead of overflowing the stack }
 function NativeStackLow: Boolean; noinline;
@@ -783,7 +795,7 @@ function TimeOriginInit: Boolean;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry,
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
   Goccia.EngineFault,
   Goccia.ThreadState;
 
@@ -894,6 +906,9 @@ const
   SMALL_STACK = 1024 * 1024;
   NATIVE_STACK_PART = 16;
   NESTING_CHECK_PART = 17;
+  { what a host's reserve (StackGuardReserve) never takes: the floors above, the JIT's a little higher, and as much
+    again for the script and the host's preludes }
+  RESERVE_LEAVES = 2 * 1024 * 1024;
 
 threadvar
   NativeStackLimit: PtrUInt;   { 0: unguarded }
@@ -913,6 +928,11 @@ begin
 end;
 
 procedure StackGuardInit;
+begin
+  StackGuardReserve(0);
+end;
+
+procedure StackGuardReserve(Bytes: PtrUInt);
 var Low, Size: NativeUInt;
 begin
   NativeStackLimit := 0;
@@ -921,6 +941,10 @@ begin
   begin
     NativeStackMargin := MarginOf(Size, NATIVE_STACK_PART, NATIVE_STACK_MARGIN);
     if NativeStackMargin = NATIVE_STACK_MARGIN then NativeStackMargin := 0;
+    if Size <= RESERVE_LEAVES then Bytes := 0
+    else if Bytes > Size - RESERVE_LEAVES then Bytes := Size - RESERVE_LEAVES;
+    if Bytes > Size div 2 then Bytes := Size div 2;
+    Low := Low + Bytes;
     NativeStackLimit := Low + NativeStackShare(NATIVE_STACK_MARGIN);
     { the shared parser's and pattern compiler's nesting checks (Goccia.NestingLimit): on a stack that is not small above
       Goccia.VM's re-entry floor (REENTRY_HEADROOM above this guard), with room to run what they produce, so code nested
@@ -1359,6 +1383,8 @@ begin
   TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
   {$ENDIF}
   TempTop := 0;
+  { a limit set before the heap (goccia's --max-memory, an agent's, a test262 case's) bounds the set-up's nursery too }
+  NurseryFitDown;
 end;
 
 
@@ -1425,6 +1451,14 @@ begin
   if Result then GCStress := False;
 end;
 
+{ a cell of OldSize bytes born old would pass the major trigger, or take old space, the nursery's used part (the cell
+  joins old space while those bytes are still held) and the charged bytes past the limit }
+function OldCellCollects(OldSize: SizeInt): Boolean; inline;
+begin
+  Result := (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100))
+    or OverCeiling(OldSize + (NurseryTop - NurseryStart));
+end;
+
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
 var OldSize: SizeInt;
 begin
@@ -1445,16 +1479,19 @@ begin
     end;
     { direct old-space allocation still counts toward the major trigger, with the bytes AllocOld charges for it: a
       small cell's size class (2,064 bytes take 4,096), so that a cell the test let through does not find the heap
-      over the limit once it is made, and refuse with no collection before it }
+      over the limit once it is made, and refuse with no collection before it. The limit's test counts the nursery's
+      used part as well (OldCellCollects). When the nursery's garbage alone took the heap past the limit, the minor
+      collection is enough; the major one, which tests the limit, runs when the test still holds after it }
     OldSize := Size;
     if OldSize <= LARGE_LIMIT then OldSize := ClassSizes[ClassOf[OldSize shr 3]];
-    if (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
-       OverCeiling(OldSize) then
+    if OldCellCollects(OldSize) then
     begin
       CollectMinor;
-      CollectMajor;
+      if OldCellCollects(OldSize) then CollectMajor;
     end;
     Result := AllocOld(Size, Kind);
+    { the room the nursery's bound was fitted to is smaller by the cell }
+    NurseryFitDown;
     { born old: the stores that fill it (a rest parameter's or an arguments array's elements, copied without a
       write barrier as into a young cell) may put young values in it, so it starts remembered }
     if (Kind = ckValueArray) or (Kind = ckObject) then Remember(Result);
@@ -1778,6 +1815,20 @@ begin
   NurseryLimit := Lim;
 end;
 
+procedure NurseryFitDown;
+var Room: Int64; Lim, Top: PByte;
+begin
+  if (HeapCeiling <= 0) or InMinor then Exit;
+  Room := HeapCeiling - GCOldBytes;
+  Room := Room - HeapChargedExternalBytes;
+  if Room < NURSERY_MIN_ROOM then Room := NURSERY_MIN_ROOM;
+  if Room >= NurseryLimit - NurseryStart then Exit;
+  Lim := NurseryStart + Room;
+  Top := NurseryTop;
+  if Lim < Top then Lim := Top;
+  NurseryLimit := Lim;
+end;
+
 procedure CollectMinor;
 var I: Integer; C: PCell; Used: Int64;
 begin
@@ -1964,6 +2015,7 @@ begin
   if Permanent then Inc(PermBytes, Delta);
   Ceiling := HeapCeiling;
   if (Delta <= 0) or (Ceiling <= 0) or (AbortKind = 3) then Exit;
+  NurseryFitDown;
   Now := HeapUsedBytes + HeapChargedExternalBytes;
   if (Now > Ceiling) and (Now > ChargeCheckAt) and not ChargePending then
   begin
@@ -2002,6 +2054,7 @@ begin
     ReserveCollecting := False;
   end;
   Result := HeapHasRoom(Bytes);
+  if not Result then Inc(HeapRefusals);
   ReserveRefusedBytes := 0;
   { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
     room for is recorded, so that a refusal the script then gets counts (a request larger than the limit itself never
@@ -2032,6 +2085,7 @@ begin
   ReserveRefusedBytes := 0;   { (a smaller retry that fits: the native recovered, so no refusal reached the script) }
   Inc(EngineExternalBytes, ABytes);
   Inc(FBytes, ABytes);
+  NurseryFitDown;
 end;
 
 procedure THeapExternalCharge.Release(const ABytes: Int64);
@@ -2048,6 +2102,7 @@ end;
 procedure HeapExternalAdd(Delta: Int64);
 begin
   InterLockedExchangeAdd64(HeapExternalBytes, Delta);
+  if Delta > 0 then NurseryFitDown;
 end;
 
 { whether Size more bytes of old space take the heap past HeapCeiling: then a full collection runs first, and the
@@ -3698,6 +3753,7 @@ begin
     { (remembered as AllocCell's old-born cells are: what fills it may be young) }
     C := AllocOld(Size, ckObject);
     Remember(C);
+    NurseryFitDown;
     Inc(GCAllocatedBytes, C^.Size);
     if HeapUsedBytes > GCPeakBytes then GCPeakBytes := HeapUsedBytes;
   end;
@@ -4259,7 +4315,7 @@ end;
 
 function NumberToStr(D: Double): TValue;
 begin
-  Result := StrFromUnicode(NumericText.NumberToString(D));
+  Result := StrFromUnicode(Goccia.NumericText.NumberToString(D));
 end;
 
 { cold: the RTL string of the conversion stays out of PrimitiveToNumber's frame }
@@ -4267,7 +4323,7 @@ function StringToNumberV(V: TValue): Double; noinline;
 var S: PStr;
 begin
   S := StrOf(V);
-  if not NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
+  if not Goccia.NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
     Result := NaN;
 end;
 

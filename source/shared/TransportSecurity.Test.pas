@@ -1,6 +1,6 @@
 program TransportSecurityTest;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   {$IFDEF UNIX}cthreads, BaseUnix, Sockets,{$ENDIF}
@@ -11,7 +11,7 @@ uses
 
   NetworkCancellation,
   TestingPascalLibrary,
-  TimingUtils,
+  Goccia.TimingUtils,
   TransportSecurity;
 
 type

@@ -11,7 +11,7 @@ uses
   Process,
   SysUtils,
 
-  ChildProcess,
+  Goccia.ChildProcess,
   TestingPascalLibrary,
 
   Goccia.Base64,

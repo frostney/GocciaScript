@@ -184,10 +184,11 @@ if [ "$got" != 'ran 0' ] || [ $rc -ne 0 ]; then
   fails=$((fails + 1))
 fi
 # The stop is early, not only at the end of the compile. Each file below runs to its end with no limit, printing
-# "ran ...". Its time is measured on this machine: the median of three runs, less the median of three runs of a file
-# that does nothing (the process's start-up and exit). The limit is a quarter of that time, at least 50 ms (a few ticks
-# of any system timer). A pass that did not look at the deadline would run to its end, so the stopped run must end
-# before halfway between the limit and the whole run. No fixed time is held.
+# "ran ...". Its time is measured on this machine: the median of three runs, less what the limit's clock does not cover,
+# which is the median of three runs of a file that does nothing (the process's start-up and exit) and the engine's
+# "load" time for the file (GOCCIA_PHASES: it reads and decodes the file and sets the engine up). The limit is a quarter
+# of the time left, at least 50 ms (a few ticks of any system timer). A pass that did not look at the deadline would run
+# to its end, so the stopped run must end before halfway between the limit and the whole run. No fixed time is held.
 now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
 median3() { printf '%s\n' "$@" | sort -n | sed -n 2p; }
 run_ms() {
@@ -198,20 +199,30 @@ run_ms() {
 printf '%s\n' 'console.log("ran");' > "$D/nothing.js"
 START_MS=$(median3 "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")")
 # early_stop NAME FILE [NUM DEN]: FILE prints "ran ..." with no limit, and under NUM/DEN of its time (a quarter
-# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early
+# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early.
+# A busy machine can hold up one run and not the others, so there are up to three attempts, each with its own times
+# (as scripts/test-cli-apps.ts's expectEarlyStop). A pass that does not look at the deadline runs to its end in each.
 early_stop() {
-  local name=$1 file=$2 num=${3:-1} den=${4:-4} whole limit bound got rc t0 t1 stopped
-  got=$(timeout 120 "$ENGINE" "$file" 2>&1); rc=$?
-  case $got in ran*) ;; *) echo "FAIL $name-unlimited: exit $rc, output: $got (want ran ...)"; fails=$((fails + 1)); return ;; esac
-  whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS ))
-  limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
-  bound=$((limit + (whole - limit) / 2))
-  t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
-  stopped=$((t1 - t0 - START_MS))
-  if [ "$got" != "Fatal error: file timed out after ${limit}ms" ] || [ $rc -ne 1 ] || [ "$stopped" -ge "$bound" ]; then
-    echo "FAIL $name: --timeout=$limit should stop within $bound ms (the whole run takes $whole ms), took $stopped ms, exit $rc, output: $got"
-    fails=$((fails + 1))
-  fi
+  local name=$1 file=$2 num=${3:-1} den=${4:-4} attempt missed="" whole load limit bound got rc t0 t1 stopped
+  # not one of the timed runs: under GOCCIA_PHASES the lexer reads the clock at each token
+  got=$(GOCCIA_PHASES=1 timeout 120 "$ENGINE" "$file" 2> "$D/phases"); rc=$?
+  load=$(sed -n 's/^phases ms: load \([0-9][0-9]*\) .*/\1/p' "$D/phases")
+  case "$got ${load:-none}" in
+    ran*[0-9]) ;;
+    *) echo "FAIL $name-unlimited: exit $rc, output: $got $(tail -5 "$D/phases") (want ran ... and a load time)"; fails=$((fails + 1)); return ;;
+  esac
+  for attempt in 1 2 3; do
+    whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS - load ))
+    limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
+    bound=$((limit + (whole - limit) / 2))
+    t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
+    stopped=$((t1 - t0 - START_MS - load))
+    [ "$got" = "Fatal error: file timed out after ${limit}ms" ] && [ $rc -eq 1 ] && [ "$stopped" -lt "$bound" ] && return
+    missed="$missed
+  attempt $attempt: --timeout=$limit should stop within $bound ms (the whole run takes $whole ms), took $stopped ms, exit $rc, output: $got"
+  done
+  echo "FAIL $name:$missed"
+  fails=$((fails + 1))
 }
 # a module imported inside a try while the script runs: neither its catch nor its finally runs
 printf '%s\n' '(async () => {' '  try { await import("./compile-heavy.js"); console.log("imported"); }' \
@@ -228,9 +239,12 @@ early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
 early_stop scan-statements "$D/scan-statements.js"
 # one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
 # deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
-# a numeral of many digits: a hexadecimal one's conversion, and a legacy octal one's digit check and conversion
+# a numeral of many digits: the lexer's loop over a hexadecimal one and, later in the same run, its conversion, with no
+# pre-parse before them (GOCCIA_LAZY=0), whose own look would stop the run; and a legacy octal one's digit check and
+# conversion
 long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
-long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; early_stop hex "$D/hex.js" 7 10
+long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; GOCCIA_LAZY=0 early_stop hex "$D/hex.js"
+GOCCIA_LAZY=0 early_stop hex-conversion "$D/hex.js" 7 10
 long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy-octal "$D/legacy-octal.js"
 # a regular expression literal, compiled once to check it, and an array literal of holes
 long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
@@ -300,6 +314,71 @@ check mem-reserve --max-memory=32MiB 'RangeError' \
 # script at the next key, where a native that did not poll ran a full collection for every nursery it filled
 check mem-own-entries --max-memory=32MiB 'RangeError' \
   'try { Object.entries("x".repeat(2000000)); console.log("returned"); } catch (e) { console.log(e.name); }'
+# a limit below what the engine's own set-up needs ends before the script as a spent limit does: the fatal line and
+# exit 1, in script mode and with --test (the set-up a test file adds runs under the limit too)
+setup_fatal() { printf "Fatal error: The engine's set-up does not fit under the memory limit of %s bytes" "$1"; }
+for lim in 1 1000 100000 400000; do
+  check "mem-setup-$lim" "--max-memory=$lim" "$(setup_fatal $lim)" 'console.log("ran");'
+  check "mem-setup-test-$lim" "--max-memory=$lim --test" "$(setup_fatal $lim)" 'test("t", () => { expect(1).toBe(1); });'
+done
+# a test file's goccia.json sets the limit the same way
+mkdir -p "$D/setup-config"
+echo '{ "max-memory": 1000 }' > "$D/setup-config/goccia.json"
+echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-config/t.test.js"
+got=$(timeout 20 "$ENGINE" --test "$D/setup-config/t.test.js" 2>&1); rc=$?
+if [ "$got" != "$(setup_fatal 1000)" ] || [ $rc -ne 1 ]; then
+  echo "FAIL mem-setup-config (goccia.json max-memory 1000, --test): exit $rc, output: $got"
+  fails=$((fails + 1))
+fi
+# from below the set-up's need to above it (about 0.62 MB for a script, 1.33 MB with --test): each limit ends with the
+# set-up's fatal line, or the set-up fits and the file runs, and once a limit runs the file no larger one is the
+# set-up's. A script whose own compile passes the limit is refused at its first line, and a test file whose run does
+# ends with the limit's suite error, as any limit a script reaches does; a suite error with no message, near 1.33 MB,
+# is #3557. Never an unhandled exception (exit 217) or --test's setup error (exit 4), which main gave across these
+# ranges
+echo 'console.log("ran");' > "$D/setup-sweep.js"
+echo 'test("t", () => { expect(1).toBe(1); });' > "$D/setup-sweep.test.js"
+ran=
+for ((lim = 400000; lim <= 1300000; lim += 10000)); do
+  got=$(timeout 20 "$ENGINE" --max-memory=$lim "$D/setup-sweep.js" 2>&1); rc=$?
+  case "$rc $got" in
+    "0 ran" | "1 Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit") ran=$lim ;;
+    "1 $(setup_fatal $lim)") [ -z "$ran" ] || { echo "FAIL mem-setup-sweep (--max-memory=$lim): the set-up's fatal line above $ran, which ran the script"; fails=$((fails + 1)); } ;;
+    *) echo "FAIL mem-setup-sweep (--max-memory=$lim): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+  esac
+done
+ran=
+for ((lim = 600000; lim <= 1600000; lim += 5000)); do
+  got=$(timeout 20 "$ENGINE" --max-memory=$lim --test "$D/setup-sweep.test.js" 2>&1); rc=$?
+  case "$rc $got" in
+    '0 __GOCCIATEST__ {"totalTests":1,"passed":1,"failed":0,'* | \
+    '0 __GOCCIATEST__ {"suiteError":"RangeError: Allocation failed: GC heap size exceeds the configured memory limit"}' | \
+    '0 __GOCCIATEST__ {"suiteError":""}') ran=$lim ;;
+    "1 $(setup_fatal $lim)") [ -z "$ran" ] || { echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): the set-up's fatal line above $ran, which ran the file"; fails=$((fails + 1)); } ;;
+    *) echo "FAIL mem-setup-sweep-test (--max-memory=$lim --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+  esac
+done
+# well above the set-up's need, both run
+check mem-setup-fits --max-memory=2000000 'ran' 'console.log("ran");'
+got=$(timeout 20 "$ENGINE" --max-memory=2000000 --test "$D/setup-sweep.test.js" 2>&1); rc=$?
+case "$rc $got" in
+  '0 __GOCCIATEST__ {"totalTests":1,"passed":1,"failed":0,'*) ;;
+  *) echo "FAIL mem-setup-fits-test (--max-memory=2000000 --test): exit $rc, output: $got"; fails=$((fails + 1)) ;;
+esac
+# a realm whose set-up the limit refuses throws the limit's RangeError (it was the stack overflow's); once the script
+# lets go of what it kept, a realm is made again
+check mem-realm-setup --max-memory=16MiB \
+  "$(printf 'realm RangeError Allocation failed: GC heap size exceeds the configured memory limit\n2')" \
+  'const kept = []; let at = "none", msg = "none";
+try {
+  for (const i of Array.from({ length: 100000 }, (_, k) => k)) {
+    at = "array"; kept.push(new Array(1000).fill(i));
+    if (i % 20 === 0) { at = "realm"; new ShadowRealm(); }
+  }
+} catch (e) { msg = at + " " + e.name + " " + e.message; }
+kept.length = 0;
+console.log(msg);
+console.log(new ShadowRealm().evaluate("1 + 1"));'
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 

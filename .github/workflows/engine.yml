@@ -592,6 +592,16 @@ jobs:
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/frame-bound-stop-test
           fi
 
+      - name: A host's native finds the reserved stack however deep the script that calls it is
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/native-stack-reserve-test scripts/engine/native-stack-reserve-test.pas
+          timeout 120 build/native-stack-reserve-test
+          # compiled calls nest on the native stack too: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/native-stack-reserve-test
+          fi
+
       - name: A timeout reports the file's limit after tests and describe callbacks that ran under deadlines of their own
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -637,6 +647,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/injected-globals-test scripts/engine/injected-globals-test.pas
           timeout 60 build/injected-globals-test
+
+      - name: The host parses the JSON it is given whatever a script did to the global JSON
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/host-data-parse-test scripts/engine/host-data-parse-test.pas
+          timeout 60 build/host-data-parse-test
 
       - name: Engines one after another on one thread run under GCStress
         run: |
@@ -688,11 +704,18 @@ jobs:
           timeout 120 build/intrinsics-tenured-test
 
       - name: Temporal, Intl, the host modules and the web platform set up on first use read as the eager engine's, in every profile and with the JIT
+        # the whole test links the runner's units, whose snapshot holds the host's preludes, as the shipped programs do;
+        # against the engine target's units each of its 2,100 engines compiles them again, so only the first uses run so
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
-            -obuild/lazy-setup-test scripts/engine/lazy-setup-test.pas
-          timeout 300 build/lazy-setup-test
-          GOCCIA_JIT_HOT=8 timeout 300 build/lazy-setup-test
+          fixture=$(mktemp -d build/lazy-setup.XXXXXX)
+          mkdir "$fixture/runner" "$fixture/engine"
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture/runner" \
+            -o"$fixture/runner/lazy-setup-test" scripts/engine/lazy-setup-test.pas
+          timeout 300 "$fixture/runner/lazy-setup-test"
+          GOCCIA_JIT_HOT=8 timeout 300 "$fixture/runner/lazy-setup-test"
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -FU"$fixture/engine" \
+            -o"$fixture/engine/lazy-setup-test" scripts/engine/lazy-setup-test.pas
+          timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 
       - name: An embedder holds a deferred global before any script runs without building it, and gets the realm's own value
         run: |
@@ -777,6 +800,24 @@ jobs:
             -obuild/module-provider-test scripts/engine/module-provider-test.pas
           timeout 20 build/module-provider-test
 
+      - name: An engine keeps nothing of an import() that settled or that a failed run dropped
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/import-records-test scripts/engine/import-records-test.pas
+          timeout 60 build/import-records-test
+
+      - name: A script's import follows its engine's settings whenever it runs, and a set-up load reaches none
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/import-rules-test scripts/engine/import-rules-test.pas
+          timeout 60 build/import-rules-test
+
+      - name: A script imports no module file until the host names a folder or grants read
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/module-read-default-test scripts/engine/module-read-default-test.pas
+          timeout 60 build/module-read-default-test
+
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -794,6 +835,12 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/embedder-host-work-test scripts/engine/embedder-host-work-test.pas
           python3 scripts/engine/embedder-host-work-test.py build/embedder-host-work-test
+
+      - name: Each run has its own budget of virtual timers, and one that spends it fails
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/timer-budget-test scripts/engine/timer-budget-test.pas
+          timeout 60 build/timer-budget-test
 
       - name: A provider package's download ends at the run's deadline
         run: |

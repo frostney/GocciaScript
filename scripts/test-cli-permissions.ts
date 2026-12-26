@@ -2723,7 +2723,7 @@ console.log("A path whose real path is unknown is refused, never judged by its s
       }
       const events = readEvents(join(proj, "audit.jsonl"));
       expectEvent(events, join(data, "loop", "key.txt"), "deny", UNRESOLVED_REASON, "audit of a path below a link loop");
-      expectEvent(events, join(outsidePlain, "key.txt"), "deny", "a computed import specifier needs a read grant",
+      expectEvent(events, join(outsidePlain, "key.txt"), "deny", "a computed import() or an importValue() needs a read grant",
         "audit of a plain link out of the scope");
 
       // A scope that names such a link is refused at start, allow and deny alike, on the command line and in a

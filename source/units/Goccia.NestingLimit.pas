@@ -88,7 +88,7 @@ const
   // the deepest native re-entry, also on a stack of 128 KiB. So code that does
   // not nest deeply never looks up the bounds of the thread's stack.
   NESTING_UNCHECKED_DEPTH = 8;
-  // The same on a stack that is not small (NativeStackBounds): this much uses
+  // The same on a stack that is not small (Goccia.NativeStackBounds): this much uses
   // a few hundred kilobytes at most, less than what such a stack keeps free.
   NESTING_ACCEPTED_DEPTH = 32;
 
@@ -116,7 +116,7 @@ function TreeTooTallForNativeStack(const AHeight: Integer): Boolean;
 implementation
 
 uses
-  NativeStackBounds;
+  Goccia.NativeStackBounds;
 
 function NestingDepthExceeded(const ADepth: Integer): Boolean;
 begin

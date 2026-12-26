@@ -102,7 +102,7 @@ for explicit targets, test selection, parallelism and scoped cleaning.
 
 ### FPC 3.2.2 and 3.2.4
 
-CI builds with FPC 3.3.1 from fpc-toolchain (the build [`toolchain.lock`](../../toolchain.lock) pins), which the engine in `source/engine` needs (see [Build System — How `build.pas` Works](../build-system.md#how-buildpas-works)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Three RTL interfaces differ between those two, and `Shared.inc` defines a symbol for each on 3.2.2 only:
+CI builds with FPC 3.3.1 from fpc-toolchain (the build [`toolchain.lock`](../../toolchain.lock) pins), which the engine in `source/engine` needs (see [Build System — How `build.pas` Works](../build-system.md#how-buildpas-works)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Three RTL interfaces differ between those two, and `Goccia.inc` defines a symbol for each on 3.2.2 only:
 
 - `GOCCIA_FPC_CONSTREF_COMPARERS` — `Generics.Defaults` comparers take `constref` arguments on 3.2.2 and `const` on 3.2.4 (and Delphi). Declare a comparison function as `{$IFDEF GOCCIA_FPC_CONSTREF_COMPARERS}constref{$ELSE}const{$ENDIF} A, B: T`.
 - `GOCCIA_FPC_CONSTREF_COLLECTION_NOTIFY` — a `Generics.Collections` list's virtual `Notify` takes its value as `constref` on 3.2.2 and `const` on 3.2.4 (and Delphi); an override declares it the same way (`TUnicodeStringList`).
@@ -133,7 +133,7 @@ targets from empty unit directories on purpose:
 ```bash
 ./build.pas --clean loaderbare
 ./build.pas --clean testrunner
-./build.pas --clean tests --test=TimingUtils
+./build.pas --clean tests --test=Goccia.TimingUtils
 ```
 
 Switching compilers needs no `--clean` either. FPC gives every build of one
@@ -242,7 +242,7 @@ This affects any code that converts `Int64` fields to `Double` for floating-poin
 
 Do **not** inspect raw byte arrays of `Double` values to check the sign bit (e.g., `Bytes[7] and $80`). This assumes little-endian byte layout and breaks on big-endian platforms.
 
-Instead, use the helpers in `NumberBits` (`source/shared/NumberBits.pas`), which compare the value as a whole 64-bit integer:
+Instead, use the helpers in `Goccia.NumberBits` (`source/shared/Goccia.NumberBits.pas`), which compare the value as a whole 64-bit integer:
 
 ```pascal
 // WRONG — assumes little-endian byte order
@@ -251,9 +251,9 @@ begin
   Result := (V = 0.0) and ((Bytes[7] and $80) <> 0);
 end;
 
-// CORRECT — endian-neutral: NumberBits.IsNegativeZero compares
+// CORRECT — endian-neutral: Goccia.NumberBits.IsNegativeZero compares
 // DoubleToBits(V) with the sign bit alone (1 shl 63)
-Result := NumberBits.IsNegativeZero(V);
+Result := Goccia.NumberBits.IsNegativeZero(V);
 ```
 
 This works because `DoubleToBits` copies the whole `Double` into a `UInt64`, so the sign is bit 63 of the integer regardless of byte ordering. Use `DoubleToBits` / `BitsToDouble` for any other bit-level test.
@@ -352,7 +352,7 @@ one-character string per character.
 GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `Format`,
 `Exception.Message` and `TStringList` items are AnsiStrings, `TFileStream` and
 `FindFirst` take and return AnsiString file names, and `WriteLn` converts text
-to the output's code page. The `ProcessEncoding` unit sets their code pages for
+to the output's code page. The `Goccia.ProcessEncoding` unit sets their code pages for
 the whole process, an embedding application's included ([ADR
 0280](../adr/0280-process-text-is-utf-8-in-every-locale.md), [ADR
 0340](../adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
@@ -363,33 +363,33 @@ message keeps every character of the text it quotes; only a lone surrogate,
 which UTF-8 cannot hold, becomes U+FFFD. On Windows the unit also makes UTF-8
 the code page of file names and, in a console application, of `Output`,
 `StdOut`, `ErrOutput` and `StdErr`, so output redirected to a file or a pipe is
-UTF-8 bytes. When one of those handles is a console, the `ConsoleOutput` unit
+UTF-8 bytes. When one of those handles is a console, the `Goccia.ConsoleOutput` unit
 replaces the text file's write function: each flush converts the UTF-8 in the
 buffer to UTF-16 and writes it with `WriteConsoleW`, so every `Write` and
 `WriteLn` to the console shows characters outside the console's code page
 without changing it. The RTL opens the standard text files again for each new
 thread, so this covers the main thread, which writes what the workers capture. A
-unit that converts strings through the RTL before `FileUtils` or `ConsoleOutput`
+unit that converts strings through the RTL before `Goccia.FileUtils` or `Goccia.ConsoleOutput`
 is initialized lists it in its uses.
 
 On Linux and macOS the unit installs a string manager of its own. Every RTL file
-call sends a path's UTF-8, the bytes it was judged by, in every locale. The
-standard text files use the locale's code page (`LocaleCodePage`), from the
-first of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: ASCII for
-`C`, `POSIX` or an ASCII codeset, ISO-8859-1 or ISO-8859-15 for those codesets,
-and UTF-8 otherwise. The command line and the environment are in that code page
-too, which `ParamStr` and `GetEnvironmentVariable` ignore: read text with
-`CLI.Parser`, `LocaleParamStr` and `LocaleEnvironmentVariable`, and a path from
-its own bytes as UTF-8 with an option's `NamesHostPath`, `CLI.Parser`'s
-positional paths, `FileUtils.ParamHostPath`, `EnvironmentHostPath` or
-`HostTempDirectory`. `TChildProcess` gives a child its program, directory and
-parameters as UTF-8 and its environment in the locale's bytes. Under UTF-8,
-malformed bytes and a lone surrogate become U+FFFD; a single-byte code page
-writes a character it lacks as `?`, drops a lone surrogate, and under ASCII
-reads a byte above 0x7F as U+FFFD. The programs refuse a working directory whose
-name is not UTF-8, which has no text (`HostWorkingDirectoryRefusal`). The unit
-uses no `cwstring` or `setlocale`, iconv only for a code page code sets
-explicitly, and ASCII case mapping. On WASI every code page is UTF-8.
+call sends a path's UTF-8, as it is judged. The standard text files use the
+locale's code page, from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
+set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or -15
+for those codesets, and UTF-8 otherwise. The command line and the environment
+are in that code page too, which `ParamStr` and `GetEnvironmentVariable` miss:
+read text with `CLI.Parser`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
+and a path from its own bytes as UTF-8 with `CLI.Parser` (`NamesHostPath` and
+positional paths), `Goccia.FileUtils.ParamHostPath`, `EnvironmentHostPath` or
+`HostTempDirectory`. `TChildProcess` gives a child its program, directory,
+parameters and `AddEnvironmentPath` paths as UTF-8, other environment text in
+the locale's bytes, and inherited entries as they came (`InheritEnvironment`).
+Under UTF-8, malformed bytes and a lone surrogate become U+FFFD; a single-byte
+code page writes a missing character as `?`, drops a lone surrogate, and under
+ASCII reads a byte above 0x7F as U+FFFD. The programs refuse a working directory
+with no UTF-8 name (`HostWorkingDirectoryRefusal`). The unit uses no `cwstring`
+or `setlocale`, iconv only for a code page set explicitly, and ASCII case
+mapping; on WASI every code page is UTF-8.
 
 A report written for another program to read is UTF-8 whatever the locale ([JSON
 Output](../json-output.md)), so it must not go through `WriteLn` to standard
@@ -397,8 +397,8 @@ output, which on Linux and macOS converts it to the locale's code page, nor
 through `TStringList` or `Format`, which make a lone surrogate U+FFFD. Build
 such a report as a `string`, in a `TStringBuffer` or a `TList<string>`, write it
 to standard output with `WriteUTF8` or `WriteUTF8Line` from
-`source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
-from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
+`source/shared/Goccia.ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
+from `source/shared/Goccia.HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
 (`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`
 and an ISO-8859-1 locale, and checks that console text stays in the locale's
 code page.
@@ -418,7 +418,7 @@ parent's end of a child's input pipe is inherited as well, so a child reading
 its standard input sees end of file only once every child started while that
 end was open has exited.
 
-Start processes with `TChildProcess` from `source/shared/ChildProcess.pas`.
+Start processes with `TChildProcess` from `source/shared/Goccia.ChildProcess.pas`.
 It closes every descriptor above standard error in the child, just before
 exec. On Linux 5.9 and later on x86-64, i386 and AArch64 it does so with one
 `close_range(2)` call. On macOS the child lists the descriptors it holds
@@ -447,7 +447,7 @@ Windows holds a program's file calls to 260 characters (`MAX_PATH`, the
 terminating NUL included) unless the program declares itself long-path aware
 and the system enables long paths (the `LongPathsEnabled` policy) (#2904).
 `source/shared/WindowsManifest.res` is the application manifest that declares
-it; every program that links `source/shared/FileUtils.pas` embeds it on Windows
+it; every program that links `source/shared/Goccia.FileUtils.pas` embeds it on Windows
 (every shipped program does). `scripts/generate-windows-manifest.js` writes it,
 with no other tool; `node scripts/generate-windows-manifest.js --check` fails
 when the committed file differs from what it would write, and CI's

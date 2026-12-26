@@ -41,12 +41,12 @@ The issues asked for one rule at one place rather than a fix per call.
 
 On Linux and macOS a file name is the UTF-8 of its text in every locale, as it is on Windows (UTF-16) and WASI.
 
-- **The one place.** `ProcessEncoding` sets `DefaultFileSystemCodePage` and `DefaultRTLFileSystemCodePage` to UTF-8,
+- **The one place.** `Goccia.ProcessEncoding` sets `DefaultFileSystemCodePage` and `DefaultRTLFileSystemCodePage` to UTF-8,
   as it does `DefaultSystemCodePage`. Every open, existence check, stat, listing, rename and delete of the runtime
   library then sends the bytes the path was judged by.
 - **The locale's code page stays** for what the system exchanges as text: the console, the text of a command-line
   argument, the text of an environment variable (`GOCCIA_DUMP`'s function name among them), and the text a program
-  puts in a child's environment (`ProcessEncoding.LocaleCodePage`).
+  puts in a child's environment (`Goccia.ProcessEncoding.LocaleCodePage`).
 - **A path given on the command line** is read from the argument's own bytes as strict UTF-8 in every locale:
   `CLI.Parser` does so for each option that names a host path (`TOptionBase.NamesHostPath`, set by every path option
   and by every option that writes a file, an import scope's `node_modules=<dir>` and the whole of an `--alias`, its
@@ -54,10 +54,10 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   and `GocciaScriptLoaderBare` read their file the same way (`ParamHostPath`). An argument whose bytes are not UTF-8
   names no text, so it is a usage error with the reason, exit 2:
   `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`, each byte of the
-  value outside UTF-8 shown as `\xHH` in every locale (`FileUtils.HostPathNotUTF8Message`).
+  value outside UTF-8 shown as `\xHH` in every locale (`Goccia.FileUtils.HostPathNotUTF8Message`).
 - **An environment variable that holds a path** (`HOME` and the other trust store variables, `TMPDIR`, `PATH` for a
   child's program, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `FPC_TOOLCHAIN_ROOT`, `LD_LIBRARY_PATH`) is
-  read as the UTF-8 of its bytes (`ProcessEncoding.EnvironmentHostPath`); `LocaleEnvironmentVariable` is left to `build.pas`.
+  read as the UTF-8 of its bytes (`Goccia.ProcessEncoding.EnvironmentHostPath`); `LocaleEnvironmentVariable` is left to `build.pas`.
   A value whose bytes are not UTF-8 is read with U+FFFD for each such byte, so it names a directory that is not there:
   the run goes on, and the call that uses the variable fails to find it or, for the trust store, looks it up and writes
   it under that other name. Such a variable is not refused at the start, since most runs never read it.
@@ -72,7 +72,7 @@ On Linux and macOS a file name is the UTF-8 of its text in every locale, as it i
   each reach that directory. Every program built on `Goccia.CLI.Application` (GocciaRunner, GocciaTestRunner,
   GocciaBundler, GocciaBenchmarkRunner, GocciaREPL), `GocciaScriptLoaderBare` and the `goccia` binary ends after
   `--help` and before it resolves a path, with the directory's name and each byte that is not UTF-8 written as
-  `\xHH`, exit 2 (`FileUtils.HostWorkingDirectoryRefusal`). A working directory whose name the system does not give
+  `\xHH`, exit 2 (`Goccia.FileUtils.HostWorkingDirectoryRefusal`). A working directory whose name the system does not give
   has no text either: deeper than the 4,096 bytes Linux's getcwd answers, or removed, the runtime library reads its
   name as whatever its buffer held, so these programs end the same way with the system's reason,
   `the working directory's name cannot be read: <reason>; run from another directory`.
@@ -103,7 +103,7 @@ This is the outcome #2910, #2907 and #2915 preferred and ADR 0099 asks of Unix b
   result it gives under `en_US.UTF-8`. `scripts/test-cli-apps.ts` runs those rows under each locale.
 - `HostPathSurvivesEncoding`, `HostPathSurvivesCodePage`, `HostPathRefusal` and `HostPathCodePageRefusal` refuse only
   a path with an embedded NUL or an unpaired surrogate; they stay as guards of the code page setting. Write-back's
-  code-page skips (ADR 0265) are no longer reached; their code is left for the work on `SandboxHostInputs` (#2887,
+  code-page skips (ADR 0265) are no longer reached; their code is left for the work on `Goccia.SandboxHostInputs` (#2887,
   #2911, #2913), and their tests set the file-system code page themselves. The "the config's directory has a name that
   is not UTF-8" refusal (ADR 0268) is removed: a config's path is text, since a program does not start in a directory
   whose name is not UTF-8.

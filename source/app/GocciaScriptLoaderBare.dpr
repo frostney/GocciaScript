@@ -22,10 +22,11 @@ uses
   CLI.Options,
   CLI.Parser,
   CLI.Units,
-  FileUtils,
-  ProcessEncoding,
-  TextSemantics,
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.TextSemantics,
 
+  Goccia.Capabilities,
   Goccia.CLI.FileEngine,
   Goccia.CLI.Options,
   Goccia.CLI.Stdin,
@@ -403,6 +404,9 @@ procedure ConfigureEngine(const AEngine: TGocciaEngine;
   const AOptions: TBareOptions);
 begin
   AEngine.Bare := True;
+  { it loads no module file, so an import is refused for that (ERR_MODULE_LOADING_UNSUPPORTED), not for where the file
+    is }
+  AEngine.Capabilities := TGocciaCapabilities.None.Allow(gcRead);
   AEngine.ExposeTimers := False;
   AEngine.Profile := BareProfile(AOptions);
   case AOptions.SourceType of

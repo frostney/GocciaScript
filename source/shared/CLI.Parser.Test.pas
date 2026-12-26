@@ -1,17 +1,17 @@
 program CLI.Parser.Test;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   Classes,
   SysUtils,
   TypInfo,
 
-  CLI.ConfigFile,
   CLI.Options,
   CLI.Parser,
   TestingPascalLibrary,
 
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.Help;
 
 type

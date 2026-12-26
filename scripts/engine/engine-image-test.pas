@@ -25,7 +25,7 @@ uses
   Goccia.VM,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
-  TimingUtils;
+  Goccia.TimingUtils;
 
 const
   SCRIPTS: array[0..3] of UnicodeString = (
@@ -585,6 +585,7 @@ begin
         end;
         if E.Cloned then Inc(Clones);
         E.Resolver := Resolver;
+        E.ProjectRoot := '/';
         E.SourceKind := gskModule;
         E.ResultForm := grfString;
         R := E.Run('/main.js', 'import { v } from "./served.js"; v;');
@@ -937,7 +938,12 @@ begin
       HookThread.Template := Template;
       HookThread.Start;
       HookThread.WaitFor;
-      if not Det then Want := Copy(HookThread.Results)
+      if not Det then
+      begin
+        Want := Copy(HookThread.Results);
+        for I := 0 to High(Want) do
+          if Want[I] <> 'served' then Fail('a built engine over a thread''s file source: ' + Want[I]);
+      end
       else
       begin
         WriteLn('over a thread''s file source: ', string.Join(', ', HookThread.Results));

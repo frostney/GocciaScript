@@ -123,6 +123,8 @@ Code, tests or output that worked in 0.20.0 can behave differently:
 - **Release archives:** they ship `fixtures/`, and the native ones their FFI fixture library, so the bundled test suite runs from an unpacked native archive (#3090).""" },
   # 0.22.0: #3455 was squash-merged with the two names missing from its subject.
   { pattern = '(?m)^(- fix\(engine\): ) on a deeply nested array and ( up a long prototype chain no longer end the process \(#2788, #2789\) \(#3455\))$', replace = "$1`flat` on a deeply nested array and `Reflect.set`$2" },
+  # 0.22.0: #3564 is breaking for Pascal hosts; the CLI names the folder itself.
+  { pattern = '(?m)^(- feat\(embedding\)!: a Pascal host names the folder a script.s imports may read \(#3564\))$', replace = "$1 — breaking for embedders: `TGocciaEngine` no longer guesses the project, and unset `Capabilities` refuse module files too. A host whose scripts import files adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names a folder or `read` grant of its own (docs/embedding.md, Capabilities and Audit); the CLI is unchanged" },
 ]
 
 [git]

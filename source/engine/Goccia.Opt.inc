@@ -7294,14 +7294,14 @@ begin
       MovRI(jCX, TAG_INT);
       AluRR($09, jAX, jCX, True);
       L3 := JmpFwd;
-      PatchHere(L1); PatchHere(L2); PatchHere(L4);
-      MovqRX(jAX, 0);
-      MovRI(jCX, QWord($FFF8000000000000));
-      AluRR($39, jAX, jCX, True);
-      L1 := JccFwd(ccNE);
+      { a NaN the canonical one: a typed array element's bytes may be any NaN's, whose bits would be another value's
+        tag }
+      PatchHere(L2);
       MovRI(jAX, CANON_NAN);
-      PatchHere(L1);
-      PatchHere(L3);
+      L2 := JmpFwd;
+      PatchHere(L1); PatchHere(L4);
+      MovqRX(jAX, 0);
+      PatchHere(L2); PatchHere(L3);
     end;
   end;
 end;

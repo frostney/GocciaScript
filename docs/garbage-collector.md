@@ -58,7 +58,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | After that minor collection, old space has grown since the last major one by more than 64 MiB or by its size after that collection, whichever is larger (`GOCCIA_MAJOR_FLOOR_MB` and `GOCCIA_MAJOR_GROWTH_PCT` override the two) | Major as well |
 | After that minor collection, old space and the external bytes are over the memory limit (`OverCeiling`) | Major as well |
 | After that minor collection, the shapes made since the last major collection outnumber those it left, and at least 65,536 (`ShapesDueMajor`) | Major as well |
-| A cell allocated directly in old space that trips the growth or limit test | Minor and major, before it is allocated |
+| A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part too) | Minor, then major when the test still holds after it, before the cell is allocated |
 | An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again |
 | `Goccia.gc()` | Minor and major |
 | The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`) | Minor |
@@ -176,7 +176,7 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 
 `HeapCeiling` (per engine thread, in `Goccia.Core`) bounds the heap. It is set from `--max-memory=<bytes>`, the
 `max-memory` key of `goccia.json`, or `TGocciaEngine.MaxMemory`; without one it is `DefaultHeapCeiling` (`Goccia.HostAPI`):
-half of `GetAvailableMemoryBytes` (`MemoryDetection`: the smallest memory limit of the process's own Linux cgroup and of each cgroup above it,
+half of `GetAvailableMemoryBytes` (`Goccia.MemoryDetection`: the smallest memory limit of the process's own Linux cgroup and of each cgroup above it,
 such as a `systemd-run` scope or a container, when one is set, else physical memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap. The process reads it once, at the first engine that needs it, and every later engine and run takes that value.
 
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
@@ -192,10 +192,20 @@ platform's deferred globals, which are set up on their first use
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
 1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
-The nursery never holds more than the ceiling leaves free: `NurseryFitCeiling` sets the nursery's bound to the room
-between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's
-size. So the minor collection, and the major collection that tests the limit after it, run before the heap can pass
-the ceiling. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
+Under a ceiling the nursery holds no more than the room the ceiling leaves free, except near the floor below:
+`NurseryFitCeiling` sets the nursery's bound to the room between old space plus external bytes and the ceiling, at
+least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's size, after each minor collection and where a host sets the
+limit. Old space and the charged bytes also grow without a minor collection: a cell allocated directly in old space, a
+charge for native storage (`THeapExternalCharge`, a SharedArrayBuffer's block, a sandbox search's memory) and a
+structure charge. After each, on the thread that made it, `NurseryFitDown` lowers the bound to the room left, never
+below the cells the nursery holds; `HeapInit` fits it too, for a limit set before the heap. A cell allocated directly
+in old space runs the minor collection first when old space, the nursery's used part, the charged bytes and the cell
+together would pass the ceiling, and the major collection after it when they still would (an allocation that may not
+collect, `NewObjectNoGC`, only fits the bound, so the next allocation that does not fit collects). So the minor collection, and the major
+collection that tests the limit after it, run before the heap can pass the ceiling. Within 64 KiB of the ceiling the bound stays at 64 KiB, or at the whole nursery when that is smaller
+(`GOCCIA_NURSERY_KB` below 64): there the nursery's used part can take the heap past the ceiling by less than that
+before the next minor collection tests it, since a bound fitted closer would collect at nearly every allocation and
+start most cells in old space. A structure charge that takes the heap past the ceiling sets the nursery's bound to its top, so the next
 allocation runs those collections. A cell that only the cut bound makes look large is measured again after them, so a
 small cell never starts in old space. Once charges take the heap past the ceiling again by a sixteenth of it more than
 the last major collection left, they ask again. Atoms and symbols are never freed, so once they alone pass the

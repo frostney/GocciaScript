@@ -58,7 +58,7 @@ import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -5886,6 +5886,67 @@ await section("Loader: ShadowRealm.importValue inherits the host module aliases.
   }
 });
 
+await section("Loader: ShadowRealm.importValue needs a read grant inside the project too...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "value.js"), "export const value = 7;\n");
+    writeFileSync(join(tmp, "entry.mjs"), [
+      'import { value } from "./value.js";',
+      'console.log("static: " + value);',
+      'const computed = ["./value", "js"].join(".");',
+      'for (const specifier of ["./value.js", computed]) {',
+      '  await new ShadowRealm().importValue(specifier, "value").then(',
+      '    (v) => console.log("importValue: " + v),',
+      '    (e) => console.log("importValue: " + (e instanceof TypeError)),',
+      "  );",
+      "}",
+      "",
+    ].join("\n"));
+    const audit = join(tmp, "audit.jsonl");
+    const runs: [string[], string, string][] = [
+      [[], "true", "deny"],
+      [["--allow-read=value.js"], "7", "allow"],
+      [["--allow-read=.", "--deny-read=other.js"], "7", "allow"],
+    ];
+    for (const [grants, answer, decision] of runs) {
+      const proc = spawnSync(
+        [resolve(RUNNER), "entry.mjs", "--unsafe-shadowrealm", `--audit-log=${audit}`, ...grants],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
+      );
+      const lines = proc.stdout.toString().split(/\r?\n/).filter((line) => /^(static|importValue): /.test(line));
+      const reads = readCapabilityEvents(audit).events
+        .filter((event) => event.kind === "read.file" && event.subject.endsWith("value.js"))
+        .map((event) => event.decision);
+      if (proc.exitCode !== 0 ||
+          lines.join() !== `static: 7,importValue: ${answer},importValue: ${answer}` ||
+          reads.join() !== `${decision},${decision}`)
+        throw new Error(`importValue with [${grants}]: ${lines.join()} and reads ${reads.join()}: ${proc.stderr.toString()}`);
+    }
+    writeFileSync(join(tmp, "uncaught.mjs"), 'await new ShadowRealm().importValue("./value.js", "value");\n');
+    const uncaught = spawnSync([resolve(RUNNER), "uncaught.mjs", "--unsafe-shadowrealm"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const report = uncaught.stdout.toString() + uncaught.stderr.toString();
+    if (uncaught.exitCode === 0 ||
+        !report.includes("TypeError: ShadowRealm.prototype.importValue: the module could not be loaded, or threw") ||
+        !report.includes("needs a read grant: --allow-read=") || !report.includes("uncaught.mjs:1:"))
+      throw new Error(`An uncaught importValue refusal should suggest the grant, got ${uncaught.exitCode}: ${report}`);
+
+    // the suggestion for an error the module itself throws stays out: the report does not show the message it is about
+    writeFileSync(join(tmp, "throws.js"), "const missing = undefined;\nmissing();\n");
+    writeFileSync(join(tmp, "imports.mjs"), 'import "./throws.js";\n');
+    writeFileSync(join(tmp, "realm.mjs"), 'await new ShadowRealm().importValue("./throws.js", "value");\n');
+    for (const [entry, suggests] of [["imports.mjs", true], ["realm.mjs", false]] as const) {
+      const threw = spawnSync([resolve(RUNNER), entry, "--unsafe-shadowrealm", "--allow-read=."],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const text = threw.stdout.toString() + threw.stderr.toString();
+      if (threw.exitCode === 0 || !text.includes("TypeError: ") || text.includes("Suggestion:") !== suggests)
+        throw new Error(`${entry} should report the module's error, got ${threw.exitCode}: ${text}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: relative aliases use the invocation or config directory...", async () => {
   const tmp = makeTmp();
   try {
@@ -6772,6 +6833,28 @@ await section("Loader: --globals from JS module...", async () => {
     const fetching = runLoaderJson("fetched;\n", [`--globals=${fetchingPath}`]).json;
     if (fetching.files?.[0]?.result !== "from a task")
       throw new Error(`--globals JS module should await a data: fetch, got ${fetching.files?.[0]?.result} ${JSON.stringify(fetching.files?.[0]?.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #3507: the host parses a later --globals JSON file and a --global value with
+// the engine's own JSON.parse, not the one a --globals JS module left on the
+// global object
+await section("Loader: a --globals JS module that replaces JSON.parse changes no later --globals file or --global...", async () => {
+  const tmp = makeTmp();
+  try {
+    const modulePath = join(tmp, "module.js");
+    writeFileSync(modulePath, 'JSON.parse = () => ({ fromScript: "the module\'s JSON.parse ran" });\nexport const fromModule = 1;\n');
+    const dataPath = join(tmp, "data.json");
+    writeFileSync(dataPath, '{"limit": 10}\n');
+    const { json } = runLoaderJson(
+      '[typeof limit === "undefined" ? "no limit" : limit, typeof fromScript, typeof retries, retries, fromModule].join(" ");\n',
+      [`--globals=${modulePath}`, `--globals=${dataPath}`, "--global=retries=3"],
+    );
+    const result = json.files?.[0]?.result;
+    if (result !== "10 undefined number 3 1")
+      throw new Error(`the module's JSON.parse reached the host's data: ${result} ${JSON.stringify(json.files?.[0]?.error)}`);
   } finally {
     clean(tmp);
   }
@@ -10649,6 +10732,154 @@ await section("TestRunner: a timer or queued callback that throws after the repo
   }
 });
 
+await section("TestRunner: a timer that throws in a hook or while the file loads fails that, not the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const hooks = join(tmp, "hooks.test.js");
+    writeFileSync(
+      hooks,
+      `
+const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const throwing = (text) => setTimeout(() => { throw new Error(text); }, 1);
+const passes = async () => { await later(5); expect(1).toBe(1); };
+throwing("while loading");
+describe("waits", () => {
+  let first = true;
+  afterEach(async () => { if (first) { first = false; throwing("afterEach waits"); await later(5); } });
+  afterAll(async () => { throwing("afterAll waits"); await later(5); });
+  test("one", passes);
+  test("two", passes);
+});
+describe("leaves", () => {
+  let first = true;
+  afterEach(() => { if (first) { first = false; throwing("afterEach leaves"); } });
+  afterAll(() => { throwing("afterAll leaves"); });
+  test("three", passes);
+  test("four", () => { onTestFinished(() => { throwing("onTestFinished leaves"); }); });
+  test("five", passes);
+  test("eight", () => { onTestFinished(async () => { throwing("onTestFinished waits"); await later(5); }); });
+});
+describe("rejects", () => {
+  afterAll(async () => { throwing("not run"); await null; throw new Error("teardown"); });
+  test("nine", passes);
+  test("ten", () => { onTestFinished(() => { throwing("not run"); throw new Error("finished"); }); });
+});
+describe("starts one for the tests", () => {
+  beforeAll(() => { throwing("beforeAll leaves"); });
+  describe("inner", () => {
+    beforeAll(async () => { await later(5); });
+    test("eleven", passes);
+  });
+});
+describe("starts an interval for the tests", () => {
+  let id;
+  beforeAll(() => { id = setInterval(() => { throwing("from the interval"); }, 2); });
+  afterAll(() => { clearInterval(id); });
+  test("twelve", passes);
+});
+describe("before", () => {
+  beforeAll(async () => { throwing("beforeAll waits"); await later(5); });
+  test("six", passes);
+});
+describe("after", () => { test("seven", passes); });
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", hooks, "--no-progress", "--output=json"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const file = JSON.parse(proc.stdout.toString()).files[0];
+    const observed = { passed: file.passed, failed: file.failed, skipped: file.skipped, suiteErrors: file.suiteErrors, failures: file.failedTests };
+    const ofTest = (name: string, suite: string, text: string) =>
+      `Test "${name}" in suite "${suite}": uncaught exception in a timer callback: Error: ${text}`;
+    const ofHook = (kind: string, suite: string) =>
+      `Hook "${kind}" in suite "${suite}" failed: Uncaught exception in a timer callback: Error: ${kind} ${suite === "leaves" ? "leaves" : "waits"}`;
+    const expected = {
+      passed: 6,
+      failed: 5,
+      skipped: 1,
+      suiteErrors: 7,
+      failures: [
+        "Uncaught exception outside a test: Error: while loading",
+        ofTest("one", "waits", "afterEach waits"),
+        ofHook("afterAll", "waits"),
+        ofTest("three", "leaves", "afterEach leaves"),
+        ofTest("four", "leaves", "onTestFinished leaves"),
+        ofTest("eight", "leaves", "onTestFinished waits"),
+        ofHook("afterAll", "leaves"),
+        'Test "ten" in suite "rejects": Callback threw an exception: Error: finished',
+        'Hook "afterAll" in suite "rejects" failed: Callback threw an exception: Error: teardown',
+        ofHook("beforeAll", "before"),
+        "Uncaught exception outside a test: Error: beforeAll leaves",
+        "Uncaught exception outside a test: Error: from the interval",
+      ],
+    };
+    if (JSON.stringify(observed) !== JSON.stringify(expected))
+      throw new Error(`TestRunner should fail what scheduled each timer, got ${JSON.stringify(observed, null, 2)}`);
+
+    // the file's own afterAll, which no test follows
+    const last = join(tmp, "last.test.js");
+    writeFileSync(
+      last,
+      `
+afterAll(async () => { setTimeout(() => { throw new Error("last hook"); }, 1); await new Promise((resolve) => setTimeout(resolve, 5)); });
+test("passes", () => { expect(1).toBe(1); });
+`,
+    );
+    const lastProc = spawnSync([resolve(TESTRUNNER), "-P", last, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const lastOutput = lastProc.stdout.toString() + lastProc.stderr.toString();
+    if (lastProc.exitCode !== 1 || !lastOutput.includes('Hook "afterAll" in suite "" failed: Uncaught exception in a timer callback: Error: last hook'))
+      throw new Error(`TestRunner should fail the file for its last hook's timer, got exit ${lastProc.exitCode}:\n${lastOutput}`);
+
+    // the hooks of a test that --test-timeout ended are still its own
+    const late = join(tmp, "late.test.js");
+    writeFileSync(
+      late,
+      `
+let first = true;
+afterEach(() => { if (first) { first = false; setTimeout(() => { throw new Error("after the timeout"); }, 1); } });
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+test("never ends", () => { for (const _ of endless); });
+test("passes", async () => { await new Promise((resolve) => setTimeout(resolve, 5)); expect(1).toBe(1); });
+`,
+    );
+    const lateProc = spawnSync([resolve(TESTRUNNER), "-P", late, "--no-progress", "--output=json", "--test-timeout=300"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const lateFile = JSON.parse(lateProc.stdout.toString()).files[0];
+    if (lateFile.passed !== 1 || lateFile.failed !== 1 || lateFile.suiteErrors !== 0 || !lateFile.failedTests[0].includes('"never ends"'))
+      throw new Error(`TestRunner should fail only the test that timed out, got ${JSON.stringify(lateFile, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a file in which no test ran is still told what failed it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "collected.test.js");
+    writeFileSync(file, 'describe("broken", () => { throw new Error("in the describe"); });\n');
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 1 || !output.includes('Test Results Failed Tests: Describe "broken": Error: in the describe'))
+      throw new Error(`TestRunner should name the describe that threw, got exit ${proc.exitCode}:\n${output}`);
+
+    // a timer that threw while the file loaded is reported beside it
+    const both = join(tmp, "both.test.js");
+    writeFileSync(
+      both,
+      'setTimeout(() => { throw new Error("while loading"); }, 1);\nawait new Promise((resolve) => setTimeout(resolve, 5));\n' +
+        'describe("broken", () => { throw new Error("in the describe"); });\n',
+    );
+    const bothProc = spawnSync([resolve(TESTRUNNER), "-P", both, "--no-progress", "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const bothFile = JSON.parse(bothProc.stdout.toString()).files[0];
+    const bothExpected = ["Uncaught exception outside a test: Error: while loading", 'Describe "broken": Error: in the describe'];
+    if (bothFile.suiteErrors !== 2 || JSON.stringify(bothFile.failedTests) !== JSON.stringify(bothExpected))
+      throw new Error(`TestRunner should report both, got ${JSON.stringify(bothFile, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a file that fails with work still queued does not reach the next file...", async () => {
   const tmp = makeTmp();
   try {
@@ -12034,6 +12265,7 @@ await section("Compile profiling: every counter grows with its shape...", verify
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
+await section("Compile profiling: a program's modules cost lookups in proportion to their count (#3016)...", verifyModuleRecordLookupBound);
 await section("Compile profiling: a module entry is lexed and parsed once (#3010)...", verifyModuleEntryParsedOnce);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
@@ -12749,6 +12981,212 @@ await section("REPL: a line that throws takes its queued jobs and timers with it
     throw new Error(`REPL did not report the thrown line and go on: ${stdout}\n${stderr}`);
   if (lines.includes("JOB FROM THROWN LINE") || lines.includes("TIMER FROM THROWN LINE"))
     throw new Error(`REPL ran a thrown line's queued work with the next line: ${stdout}\n${stderr}`);
+});
+
+await section("REPL: each line has its own budget of virtual timers, and one that spends it is reported...", async () => {
+  // The session keeps one engine: what earlier lines fired must not keep a
+  // later line's timers from firing (#3509, ADR 0347).
+  const chain = (length: number) =>
+    `n = 0; next = () => { n = n + 1; if (n < ${length}) setTimeout(next, 1); }; setTimeout(next, 1); 0`;
+  const proc = spawnSync([REPL], {
+    stdin: new TextEncoder().encode([
+      "let n = 0; let next;",
+      chain(9000),
+      '"first " + n',
+      chain(9001),
+      '"second " + n',
+      chain(20000),
+      '"third " + n',
+      'setTimeout(() => console.log("TIMER " + "FIRED"), 1); 0',
+      "",
+    ].join("\n")),
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  const out = `${proc.stdout.toString()}\n${proc.stderr.toString()}`;
+  const lines = replOutputLines(out);
+  for (const line of ["'first 9000'", "'second 9001'", "'third 10001'", "TIMER FIRED"])
+    if (!lines.includes(line)) throw new Error(`REPL should print ${JSON.stringify(line)}: ${out}`);
+  if (lines.filter((line) => line.includes("Timer limit reached: 10000 timers")).length !== 1)
+    throw new Error(`REPL should report the one line that spent its timers: ${out}`);
+});
+
+await section("TestRunner: a test that spends the budget of virtual timers fails with an error that names it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const endless = "const next = () => setTimeout(next, 1); next();";
+    const run = (name: string, source: string[], ...flags: string[]) => {
+      const file = join(tmp, name);
+      writeFileSync(file, `${source.join("\n")}\n`);
+      const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", ...flags], { stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+    };
+    const waiting = [
+      `test("waits", async () => { ${endless} await new Promise(() => {}); });`,
+      'test("has its own budget", async () => { await new Promise((resolve) => setTimeout(resolve, 1)); console.log("SECOND " + "TEST"); });',
+    ];
+    // Without a deadline of its own the test ends the file; with one, only
+    // the test fails and the next one runs.
+    const file = run("waits.test.js", waiting);
+    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit, got exit ${file.exitCode}:\n${file.out}`);
+    const single = run("deadline.test.js", waiting, "--test-timeout=60000");
+    if (single.exitCode !== 1 || !single.out.includes("Timer limit reached: 10000 timers") || !containsLine(single.out, "SECOND TEST"))
+      throw new Error(`TestRunner should fail only the test that spent its timers, got exit ${single.exitCode}:\n${single.out}`);
+    // A file whose top-level await spends its load's budget is told so too.
+    const load = run("load.test.mjs", [`${endless} await new Promise(() => {});`, 'test("never", () => {});']);
+    if (load.exitCode !== 1 || !load.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a loading file met, got exit ${load.exitCode}:\n${load.out}`);
+    // So is one that is a Script, whose import waits.
+    writeFileSync(join(tmp, "waits.mjs"), `export const never = 1; ${endless} await new Promise(() => {});\n`);
+    const script = run("script.test.js", ['import { never } from "./waits.mjs";', 'test("never", () => {});'], "--source-type=script");
+    if (script.exitCode !== 1 || !script.out.includes("Timer limit reached: 10000 timers"))
+      throw new Error(`TestRunner should name the timer limit a Script's import met, got exit ${script.exitCode}:\n${script.out}`);
+    // Nothing waits for what a body or a hook leaves: it is dropped.
+    const left = run("left.test.js", [`test("leaves a chain", () => { ${endless} });`, `afterAll(() => { ${endless} });`]);
+    if (left.exitCode !== 0)
+      throw new Error(`TestRunner should drop an endless chain nothing waits for, got exit ${left.exitCode}:\n${left.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that --test-timeout ends takes its timers with it, and the next test's run in order...", async () => {
+  // The deadline stops the test wherever it is, so also while the queue puts
+  // a timer in its place: nothing of that may reach the next test (#3509).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    const rounds = 6;
+    writeFileSync(
+      file,
+      `${Array.from({ length: rounds }, (_, round) => [
+        `test("stopped ${round}", () => {`,
+        '  setTimeout(() => console.log("LEFT " + "OVER"), 0);',
+        '  setInterval(() => console.log("LEFT " + "OVER"), 1);',
+        "  Array.from({ length: 1000000 }, (_, i) => clearTimeout(setTimeout(() => {}, 1000000 - i)));",
+        "});",
+        `test("next ${round}", async () => {`,
+        "  const ran = [];",
+        "  let ticks = 0;",
+        '  const interval = setInterval(() => { ran.push("tick"); if (++ticks === 3) clearInterval(interval); }, 10);',
+        "  [25, 5, 15, 35].forEach((delay) => setTimeout(() => ran.push(delay), delay));",
+        "  await new Promise((resolve) => setTimeout(resolve, 50));",
+        '  expect(ran).toEqual([5, "tick", 15, "tick", 25, "tick", 35]);',
+        "});",
+      ].join("\n")).join("\n")}\n`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== rounds || report.failed !== rounds || !failures.every((text) => text.includes("stopped") && text.includes("TIMEOUT")))
+      throw new Error(`TestRunner should fail only the stopped tests: ${JSON.stringify({ passed: report.passed, failures })}`);
+    if ((proc.stdout.toString() + proc.stderr.toString()).includes("LEFT OVER"))
+      throw new Error("TestRunner ran a timer a stopped test left");
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: an exception in a timer of a test that --test-timeout ends, and a timer its jobs start, are not the next test's...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", async () => {
+  setTimeout(() => { throw new Error("of the stopped test"); }, 0);
+  await new Promise((resolve) => setTimeout(resolve, 1));
+  Promise.resolve().then(() => setTimeout(() => { throw new Error("of a job it queued"); }, 0));
+  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}
+});
+afterEach(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+test("next", async () => {
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(1).toBe(1);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the drain of a test that --test-timeout ends does not go on inside the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "stopped.test.js");
+    writeFileSync(
+      file,
+      `
+test("stopped", () => {
+  setTimeout(() => {
+    Promise.resolve().then(() => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+  }, 0);
+});
+test("next", async () => {
+  let ticks = 0;
+  await new Promise((resolve) => {
+    const interval = setInterval(() => { if (++ticks === 3) { clearInterval(interval); resolve(); } }, 1);
+  });
+  expect(ticks).toBe(3);
+});
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", "--test-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(proc.stdout.toString());
+    const failures: string[] = report.files[0].failedTests;
+    if (report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].includes("stopped") || !failures[0].includes("TIMEOUT"))
+      throw new Error(`TestRunner should fail only the stopped test: ${JSON.stringify({ passed: report.passed, failures })}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "described.test.js");
+    writeFileSync(
+      file,
+      `
+const ran = [];
+const interval = setInterval(() => {
+  ran.push("tick");
+  if (ran.length === 1) {
+    describe("slow", () => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} });
+    clearTimeout(setTimeout(() => {}, 1));
+  }
+  if (ran.length === 6) clearInterval(interval);
+}, 10);
+[5, 15, 25, 35, 45].forEach((delay) => setTimeout(() => ran.push(delay), delay + 5));
+setTimeout(() => console.log("ORDER " + ran.join(" ")), 100);
+`,
+    );
+    const reportFile = join(tmp, "report.json");
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress", `--output=${reportFile}`, "--describe-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    const failures: string[] = JSON.parse(readFileSync(reportFile, "utf8")).files[0].failedTests;
+    if (failures.length !== 1 || !failures[0].includes("describe timed out after 60ms") || !output.includes("ORDER tick 5 15 tick 25 tick 35 45"))
+      throw new Error(`TestRunner should end the describe and go on with the timers in order: ${JSON.stringify(failures)}\n${output}`);
+  } finally {
+    clean(tmp);
+  }
 });
 
 await section("REPL: a timer callback that throws is reported like a line that throws, and the session continues...", async () => {
@@ -13921,6 +14359,58 @@ await section("Runner: a loop of regular expression matches charges --max-instru
   } finally {
     clean(tmp);
   }
+});
+
+await section("Runner: under --max-memory a large array joins old space only within the limit, the nursery's used part counted...", () => {
+  // A 100,000-element array is larger than a sixteenth of the nursery, so it is
+  // allocated straight in old space. The test before it counts what the
+  // nursery holds, and the nursery's bound is fitted again after it: forty of
+  // them, all garbage, keep the heap's peak within the limit.
+  const limit = 16 * 1024 * 1024;
+  const garbage = (expression: string) => [
+    "const codes = Array.from({ length: 100000 }, () => 97);",
+    "const f = (...a) => a.length;",
+    "let n = 0;",
+    `for (const _ of Array.from({ length: 40 })) n += ${expression};`,
+    "console.log(n);",
+    "",
+  ].join("\n");
+  for (const expression of ["f(...codes)", "[...codes].length"]) {
+    const { exitCode, json, stderr } = runLoaderJson(garbage(expression), [`--max-memory=${limit}`], { timeout: 60_000 });
+    if (exitCode !== 0 || String(json?.stdout ?? "").trim() !== "4000000")
+      throw new Error(`${expression} 40 times should print 4000000 and exit 0 (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
+    const gc = json.memory.gc;
+    if (gc.limitBytes !== limit || gc.peakLiveBytes > gc.limitBytes)
+      throw new Error(`${expression} 40 times: peakLiveBytes ${gc.peakLiveBytes} should be within limitBytes ${gc.limitBytes}`);
+  }
+  // 50,000 small arrays stay in the nursery; each kept 150,000-element rest
+  // array is allocated in old space. A guard: main refuses this run within
+  // the limit too, and the counted nursery must not move the refusal past it,
+  // as the script sees the heap or as the peak counts it.
+  const kept = [
+    "const small = [];",
+    "for (const i of Array.from({ length: 50000 }, (_, k) => k)) small.push([i, i, i, i, i, i, i, i]);",
+    "const codes = Array.from({ length: 150000 }, () => 97);",
+    "const f = (...a) => a;",
+    "const kept = [];",
+    "let name = 'none'; let most = 0;",
+    "try {",
+    "  for (const _ of Array.from({ length: 40 })) {",
+    "    kept.push(f(...codes));",
+    "    const used = Goccia.gc.bytesAllocated;",
+    "    if (used > most) most = used;",
+    "  }",
+    "} catch (e) { name = e.name; }",
+    "const max = Goccia.gc.maxBytes;",
+    "kept.length = 0; small.length = 0;",
+    "console.log(name, most <= max ? 'within' : `past by ${most - max}`);",
+    "",
+  ].join("\n");
+  const { exitCode, json, stderr } = runLoaderJson(kept, [`--max-memory=${limit}`], { timeout: 60_000 });
+  if (exitCode !== 0 || String(json?.stdout ?? "").trim() !== "RangeError within")
+    throw new Error(`the kept arrays should be refused within the limit (exit ${exitCode}): ${JSON.stringify(json?.stdout)} ${stderr}`);
+  if (json.memory.gc.peakLiveBytes > json.memory.gc.limitBytes)
+    throw new Error(`the kept arrays: peakLiveBytes ${json.memory.gc.peakLiveBytes} should be within limitBytes ${json.memory.gc.limitBytes}`);
 });
 
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
@@ -20999,28 +21489,38 @@ await section("Loader: an aborted fetch records an abandoned audit event...", ()
 
 await section("Loader: an aborted fetch's worker reports its address decision after the abandoned event...", () => withFetchTestServer(async (baseUrl) => {
   const tmp = makeTmp();
-  const audit = join(tmp, "aborted-hops-audit.jsonl");
   try {
     // the fixture answers at once: line 2's worker connects (its resolved-address decision is made) and finishes
     // during line 3's busy wait, which runs no pump, so line 4's abort cancels a request whose worker is done. Line
-    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event
-    const { exitCode, json, stderr } = await runLoaderJsonAsync(
-      `const c = new AbortController();\n` +
-      `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
-      `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= 300) break; }\n` +
-      `c.abort();\n` +
-      `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
-      `await fetch("${baseUrl}/after-abort");\nname;\n`,
-      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
-      { timeout: 15_000 },
-    );
-    if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
-      throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
-    // the aborted request's own events, by its fetch() call's line
-    const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
-    checkAbandonedAudit("Aborted fetch whose worker had finished", events);
-    if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
-      throw new Error(`The worker's address decision should follow the abandoned event: ${JSON.stringify(events)}`);
+    // 6's fetch pumps again while the engine runs, and the finished worker's decision follows the abandoned event.
+    // Neither the script nor its host can see that the worker is done, and one that is not when the engine ends
+    // reports to no one (docs/capability-audit.md). So a run without the decision is repeated with twice the wait,
+    // and only the longest one fails
+    for (let wait = 300; ; wait *= 2) {
+      const audit = join(tmp, `aborted-hops-${wait}-audit.jsonl`);
+      const { exitCode, json, stderr } = await runLoaderJsonAsync(
+        `const c = new AbortController();\n` +
+        `const p = fetch("${baseUrl}/aborted-hops", { signal: c.signal });\n` +
+        `const t0 = Date.now(); for (const _ of Array(1e9).keys()) { if (Date.now() - t0 >= ${wait}) break; }\n` +
+        `c.abort();\n` +
+        `let name = "";\ntry { await p; } catch (e) { name = e.name; }\n` +
+        `await fetch("${baseUrl}/after-abort");\nname;\n`,
+        ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+        { timeout: 15_000 },
+      );
+      if (exitCode !== 0 || json.files?.[0]?.result !== "AbortError")
+        throw new Error(`An aborted fetch should reject with AbortError, got ${exitCode} ${JSON.stringify(json.files?.[0]?.result)}: ${stderr} ${JSON.stringify(json.error ?? json.files?.[0]?.error)}`);
+      // the aborted request's own events, by its fetch() call's line
+      const events = readCapabilityEvents(audit).events.filter((event) => event.source?.line === 2);
+      checkAbandonedAudit("Aborted fetch whose worker had finished", events);
+      if (events.length === 3 && wait < 4_800) {
+        console.log(`  the worker was not done ${wait} ms after its fetch() call: repeated with twice the wait`);
+        continue;
+      }
+      if (events.length !== 4 || events[3].kind !== "net.fetch" || events[3].decision !== "allow")
+        throw new Error(`The worker's address decision should follow the abandoned event (waited ${wait} ms): ${JSON.stringify(events)}`);
+      break;
+    }
   } finally {
     clean(tmp);
   }

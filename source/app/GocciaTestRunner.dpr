@@ -17,15 +17,15 @@ uses
   StrUtils,
   SysUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
-  ConsoleStreams,
-  FileUtils,
-  HostOutputFiles,
-  StringBuffer,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.FileUtils,
+  Goccia.HostOutputFiles,
+  Goccia.StringBuffer,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
   Goccia.Application,
   Goccia.CapabilityAudit,
@@ -184,7 +184,7 @@ procedure TGocciaTestThread.Execute;
 var
   OwnsJit: Boolean;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
@@ -898,6 +898,8 @@ begin
       begin
         Res.ErrorMessage := 'the test report could not be read';
         Res.SuiteErrors := 1;
+        SetLength(Res.FailedTests, 1);
+        Res.FailedTests[0] := ShownName + ': ' + Res.ErrorMessage;
       end
       else
       begin
@@ -1364,6 +1366,9 @@ begin
         WriteLn(Format('Test Results Engine Timing: Lex: (in Compile) | Parse: (in Compile) | Compile: %s | ' +
           'Execute: %s | Total: %s', [FormatDuration(ATiming.CompileTimeNanoseconds),
           FormatDuration(ATiming.ExecuteTimeNanoseconds), FormatDuration(ATiming.TotalTimeNanoseconds)]));
+    end;
+    { also when no test ran, such as when a describe threw }
+    if (RunTests > 0) or (Failed > 0) or (SuiteErrors > 0) then
       if FinalizationUnattributed then
         if JoinFailedTests(FResults) = '' then
           WriteLn('Test Results Failed Tests: ', FFinalizationError)
@@ -1371,7 +1376,6 @@ begin
           WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults), ',', FFinalizationError)
       else
         WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
-    end;
   end;
   if IsJsonOutput then
     WriteResultsJSON('', IsCompactJsonOutput, ATiming, AMemory)

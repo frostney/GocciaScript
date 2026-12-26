@@ -6,16 +6,16 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
   CLI.Options,
   CLI.Parser,
-  FileUtils,
   TestingPascalLibrary,
 
   Goccia.CLI.Application,
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
-  Goccia.CLI.SandboxMode;
+  Goccia.CLI.SandboxMode,
+  Goccia.FileUtils;
 
 type
   TSandboxModeTests = class(TTestSuite)

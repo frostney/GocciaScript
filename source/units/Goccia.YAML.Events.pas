@@ -18,8 +18,7 @@ uses
   Generics.Collections,
   SysUtils,
 
-  OrderedStringMap,
-
+  Goccia.OrderedStringMap,
   Goccia.YAML.Scanner;
 
 type
@@ -140,7 +139,7 @@ function YAMLEventText(const AEvent: TGocciaYAMLEvent): string;
 implementation
 
 uses
-  StringBuffer;
+  Goccia.StringBuffer;
 
 const
   TAG_HANDLE_PRIMARY = '!';

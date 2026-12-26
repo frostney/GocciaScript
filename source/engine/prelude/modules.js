@@ -33,10 +33,10 @@
   // tagged with shared.EXPORT_LIST.
   const formats = Object.create(null);
   shared.dataFormats = formats;
-  // import.meta of a module at path: url (a file: URL) and resolve(specifier), as GocciaScript has them
-  shared.initImportMeta = (meta, path) => {
+  // import.meta of a module (its record's id) at path: url (a file: URL) and resolve(specifier), as GocciaScript has them
+  shared.initImportMeta = (meta, path, module) => {
     meta.url = n.fileURL(path);
-    meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args.length > 0 ? args[0] : undefined); } }.resolve;
+    meta.resolve = { resolve(...args) { return n.metaResolve(path, args.length, args.length > 0 ? args[0] : undefined, module); } }.resolve;
   };
   const EXPORT_LIST = Symbol('export list');
   shared.EXPORT_LIST = EXPORT_LIST;
@@ -177,7 +177,10 @@
       if (descriptor === null || typeof descriptor !== 'object' || ArrayIsArray(descriptor) ||
           !ObjectHasOwn(descriptor, 'content'))
         throw new TypeError(`Virtual module "${address}" must be an object with content`);
-      const type = descriptor.type === undefined ? 'javascript' : descriptor.type;
+      // the descriptor's own type, as its content is: a type a script of an earlier run put on Object.prototype is
+      // not this module's
+      const ownType = ObjectHasOwn(descriptor, 'type') ? descriptor.type : undefined;
+      const type = ownType === undefined ? 'javascript' : ownType;
       const content = descriptor.content;
       const path = isRelative(address) && base ? joinPath(base, address) : address;
       const isFile = n.isAbsolutePath(path);
@@ -213,6 +216,10 @@
           break;
         }
         default:
+          // a primitive is named as it is; an object, a function or a symbol is not converted, which would run a
+          // toString, a join or a Symbol.toPrimitive a script of an earlier run put on a prototype
+          if ((type !== null && (typeof type === 'object' || typeof type === 'function')) || typeof type === 'symbol')
+            throw new TypeError(`Virtual module "${address}" has a type that is not a string`);
           throw new TypeError(`Virtual module "${address}" has an unknown type "${type}"`);
       }
       registry[key] = make;

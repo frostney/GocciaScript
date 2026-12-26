@@ -8,15 +8,14 @@ uses
   Classes,
   SysUtils,
 
-  StringBuffer,
-
   Goccia.Error,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
   Goccia.Lexer,
   Goccia.OriginMap,
   Goccia.Parser,
-  Goccia.SourceMap;
+  Goccia.SourceMap,
+  Goccia.StringBuffer;
 
 const
   DEFAULT_JSX_FACTORY_NAME = 'createElement';
@@ -278,14 +277,13 @@ type
 implementation
 
 uses
-  TextEncoding,
-  TextSemantics,
-
   Goccia.Error.Messages,
   Goccia.FileExtensions,
   Goccia.JSX.CharacterReferences,
   Goccia.NativeLimits,
-  Goccia.NestingLimit;
+  Goccia.NestingLimit,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
 
 const
   INITIAL_TOKEN_CAPACITY = 64;

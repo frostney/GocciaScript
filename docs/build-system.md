@@ -54,7 +54,7 @@ The build script supports two modes via `--dev` (default) and `--prod` flags. Th
 ./build.pas --prod    # Production build of all components
 ```
 
-Builds all components in order: tests, runner, loaderbare, fuzzharness, testrunner, test262runner, tomlcompliancerunner, yamlcompliancerunner, benchmarkrunner, bundler, repl, and engine, the target for the engine's own command-line binary in `build/engine/goccia` (see [Engine](engine/README.md#build)). Each application embeds the engine's compiled JavaScript preludes: `build.pas` compiles it, runs it once to snapshot the preludes, and compiles it again when the snapshot changed. The default full build does not clean first; pass `--clean` explicitly when you need to remove stale build artifacts. `./build.pas generate` writes only the sources those builds generate (the version include, the preludes and the test262 corrections) and builds nothing; the full build leaves it out, and CI's `compile-programs.py` runs it before it builds several applications at once, so that none of them rewrites a file another one's compiler is reading. The date baked into the version include is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set, as `compile-programs.py` sets it once for its whole step, to the UTC date unless its environment sets one.
+Builds all components in order: tests, runner, loaderbare, fuzzharness, testrunner, test262runner, tomlcompliancerunner, yamlcompliancerunner, benchmarkrunner, bundler, repl, and engine, the target for the engine's own command-line binary in `build/engine/goccia` (see [Engine](engine/README.md#build)). Each application embeds the engine's compiled JavaScript preludes: `build.pas` compiles it, runs it once to snapshot the preludes, and compiles it again when the snapshot changed. The default full build does not clean first; pass `--clean` explicitly when you need to remove stale build artifacts. `./build.pas generate` writes only the sources those builds generate (the version include, the test262 corrections and, where a prelude changed, its [committed include](adding-built-in-types.md#a-new-prelude-file) in `source/generated`) and builds nothing; the full build leaves it out, and CI's `compile-programs.py` runs it before it builds several applications at once, so that none of them rewrites a file another one's compiler is reading. The date baked into the version include is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set, as `compile-programs.py` sets it once for its whole step, to the UTC date unless its environment sets one.
 
 ### Build Specific Components
 
@@ -69,7 +69,7 @@ Builds all components in order: tests, runner, loaderbare, fuzzharness, testrunn
 ./build.pas benchmarkrunner  # Performance benchmark runner
 ./build.pas bundler          # Bundler (compile to .gbc)
 ./build.pas tests            # Pascal unit tests
-./build.pas tests --test=HashMap --test=OrderedMap --run-tests  # Selected programs
+./build.pas tests --test=Goccia.HashMap --test=Goccia.OrderedMap --run-tests  # Selected programs
 ```
 
 During development, always name the needed targets and run only the relevant test files or directories; the contribution gate still requires the full JavaScript suite. Multiple components can be specified:
@@ -412,12 +412,12 @@ inspect-depth = 5
 allow-ffi = true
 ```
 
-**CLI vs. embedding** — Config file discovery is automatic for all CLI applications (`GocciaRunner`, in host and sandbox mode, `GocciaTestRunner`, `GocciaBenchmarkRunner`, `GocciaBundler`, `GocciaREPL`) because they inherit from `TGocciaCLIApplication`. When embedding the engine directly, config file loading is not automatic. Use the shared `CLI.ConfigFile` unit to get the same behavior.
+**CLI vs. embedding** — Config file discovery is automatic for all CLI applications (`GocciaRunner`, in host and sandbox mode, `GocciaTestRunner`, `GocciaBenchmarkRunner`, `GocciaBundler`, `GocciaREPL`) because they inherit from `TGocciaCLIApplication`. When embedding the engine directly, config file loading is not automatic. Use the shared `Goccia.CLI.ConfigFile` unit to get the same behavior.
 
 **Note:** `ApplyConfigFile` only handles `.json` out of the box. To support `.json5` and `.toml` config files, call `EnsureConfigParsersRegistered` (in `Goccia.CLI.Application`) first, as `TGocciaCLIApplication.Execute` does, or register your own parsers with `RegisterConfigParser`.
 
 ```pascal
-uses CLI.ConfigFile, CLI.Options, Goccia.CLI.Application;
+uses Goccia.CLI.ConfigFile, CLI.Options, Goccia.CLI.Application;
 
 // Register the JSON5 and TOML parsers (required before discovery)
 EnsureConfigParsersRegistered;
@@ -588,7 +588,7 @@ All compiled binaries go to the `build/` directory:
 | `build/GocciaFuzzHarness` | `source/app/GocciaFuzzHarness.dpr` | Crash harness that drives one input through the lexer, parser, compiler, and VM |
 | `build/GocciaBenchmarkRunner` | `source/app/GocciaBenchmarkRunner.dpr` | Performance benchmark runner for files or stdin input |
 | `build/GocciaBundler` | `source/app/GocciaBundler.dpr` | Bundler (source to `.gbc`) |
-| `build/HashMap.Test` | `*.Test.pas` | Pascal unit test binaries |
+| `build/Goccia.HashMap.Test` | `*.Test.pas` | Pascal unit test binaries |
 
 Intermediate files (`.o`, `.or`, `.ppu`, generated resource lists) go to `build/compiled/` to keep the source tree clean. Each executable target compiles into an isolated `build/compiled/targets/<target>/` unit cache, and Pascal unit test programs compile into isolated `build/compiled/tests/<test-program>/` subdirectories so one program's FPC unit cache cannot poison the next. A development build uses a cache of its own beside the production one, with `-dev` after its name. FPC does not recompile a unit for new options, so with one cache a development build would keep units a production build made, without their checks.
 
@@ -628,11 +628,11 @@ These are the flags of the Pascal test programs and the TOML compliance runner. 
 | Define | — | `-dPRODUCTION` |
 | Output | `build/` | `build/` |
 
-### `Shared.inc` and `Goccia.inc`
+### `Goccia.inc`
 
-Common compiler settings live in `source/shared/Shared.inc`, which is included by `source/units/Goccia.inc`. Engine units include `Goccia.inc` (which pulls in `Shared.inc` and adds Goccia-specific defines); shared infrastructure units include `Shared.inc` directly. Both include `HostPlatform.inc`, which names what the target host lacks ([WebAssembly](webassembly.md#what-the-host-lacks)).
+Compiler settings and defines live in `source/shared/Goccia.inc`, which every unit outside `source/engine` includes. It includes `HostPlatform.inc`, which names what the target host lacks ([WebAssembly](webassembly.md#what-the-host-lacks)).
 
-`Shared.inc` provides:
+It provides:
 
 ```pascal
 {$IFDEF FPC}
@@ -645,7 +645,7 @@ Common compiler settings live in `source/shared/Shared.inc`, which is included b
 {$modeswitch advancedrecords}     // Records with methods
 ```
 
-Under the current project settings, `string` and `Char` are UTF-16 under both FreePascal and Delphi. `Length`, `Copy`, indexing, source spans, and ordinary ECMAScript String operations therefore count UTF-16 code units. Encoded data uses `TBytes` and the explicit adapters in `TextEncoding.pas`.
+Under the current project settings, `string` and `Char` are UTF-16 under both FreePascal and Delphi. `Length`, `Copy`, indexing, source spans, and ordinary ECMAScript String operations therefore count UTF-16 code units. Encoded data uses `TBytes` and the explicit adapters in `Goccia.TextEncoding.pas`.
 
 Overflow and range checks are enabled in development mode for safety. In production builds, the `-dPRODUCTION` define disables these checks for maximum performance.
 
@@ -668,7 +668,7 @@ It:
 7. Applies `FPC_TARGET_CPU` and `FPC_TARGET_OS`, when set, as the compiler's `-P<cpu>` and `-T<os>` target overrides.
 8. For the `tests` target, auto-discovers all `*.Test.pas` files under `source/units/`, `source/shared/` and `source/app/` (including `source/app/compliance/`), applying the selected filters, compiling concurrently with a separate unit-output directory for each program and mode (`build/compiled/tests/<test-program>/`, with `-dev` for a development build), and optionally running the selected binaries.
 
-Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchain`](https://github.com/frostney/fpc-toolchain) action, pinned by commit, which caches the toolchain between runs. CI installs the build [`toolchain.lock`](../toolchain.lock) pins: no workflow names a version, so the action reads the lock, and `pr.yml`'s `build-main` and `benchmark-layouts` put the PR's lock over their base checkout so the PR and `main` builds they compare use one compiler. A bump changes `identity` and `sha256sums` there and also requires the [Win32 manifest re-audit](contributing/win32-safeseh.md#re-auditing-a-toolchain-update). In `ci.yml` the `build` job asks the action for its matrix target: the Linux runner cross-compiles the Linux and Windows targets and the macOS runner the Darwin ones, with `fpc -P<cpu> -T<os>` picking the compiler and the toolchain's `fpc.cfg` supplying the units and binutils. The toolchain's Apple Silicon build carries its own x86_64 cross compiler, so the macOS runner compiles `x86_64-darwin` without Rosetta 2. The Linux targets link against the pinned Ubuntu 20.04 (x86_64) and 18.04 (aarch64) glibc libraries that the job downloads and checks by SHA-256, not the runner's own, so a release needs glibc 2.29 on x86_64 and 2.17 on aarch64. The job then runs [`check-glibc-floor.sh`](../.github/scripts/check-glibc-floor.sh), which fails it when a Linux binary needs a newer glibc than its target's limit: 2.34 for x86_64, the glibc of the image the website builds on, which runs those binaries; 2.17 for aarch64. The script holds the limits and their reasons ([ADR 0248](adr/0248-linux-release-binaries-start-on-the-website-build-image-glibc.md)). The source outside `source/engine` builds on FPC 3.2.2 and 3.2.4 as well; `Shared.inc` defines the symbols that cover the three RTL interfaces 3.2.4 changed.
+Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchain`](https://github.com/frostney/fpc-toolchain) action, pinned by commit, which caches the toolchain between runs. CI installs the build [`toolchain.lock`](../toolchain.lock) pins: no workflow names a version, so the action reads the lock, and `pr.yml`'s `build-main` and `benchmark-layouts` put the PR's lock over their base checkout so the PR and `main` builds they compare use one compiler. A bump changes `identity` and `sha256sums` there and also requires the [Win32 manifest re-audit](contributing/win32-safeseh.md#re-auditing-a-toolchain-update). In `ci.yml` the `build` job asks the action for its matrix target: the Linux runner cross-compiles the Linux and Windows targets and the macOS runner the Darwin ones, with `fpc -P<cpu> -T<os>` picking the compiler and the toolchain's `fpc.cfg` supplying the units and binutils. The toolchain's Apple Silicon build carries its own x86_64 cross compiler, so the macOS runner compiles `x86_64-darwin` without Rosetta 2. The Linux targets link against the pinned Ubuntu 20.04 (x86_64) and 18.04 (aarch64) glibc libraries that the job downloads and checks by SHA-256, not the runner's own, so a release needs glibc 2.29 on x86_64 and 2.17 on aarch64. The job then runs [`check-glibc-floor.sh`](../.github/scripts/check-glibc-floor.sh), which fails it when a Linux binary needs a newer glibc than its target's limit: 2.34 for x86_64, the glibc of the image the website builds on, which runs those binaries; 2.17 for aarch64. The script holds the limits and their reasons ([ADR 0248](adr/0248-linux-release-binaries-start-on-the-website-build-image-glibc.md)). The source outside `source/engine` builds on FPC 3.2.2 and 3.2.4 as well; `Goccia.inc` defines the symbols that cover the three RTL interfaces 3.2.4 changed.
 
 ## Project Structure for Compilation
 
@@ -688,21 +688,20 @@ GocciaScript/
 │   │   ├── Goccia.CLI.Application.pas  # CLI application base class
 │   │   ├── Goccia.CLI.Help.pas         # CLI help generation
 │   ├── shared/           # Shared infrastructure
-│   │   ├── Shared.inc    # Common compiler settings
+│   │   ├── Goccia.inc    # Compiler settings and defines
 │   │   ├── TestingPascalLibrary.pas  # Pascal test framework (TTestSuite)
-│   │   ├── TimingUtils.pas   # Cross-platform timing and duration formatting
-│   │   ├── HashMap.pas       # Purpose-built hash maps
-│   │   ├── OrderedMap.pas    # Ordered hash maps
-│   │   ├── OrderedStringMap.pas  # String-keyed ordered maps
-│   │   ├── StringBuffer.pas  # String buffer
-│   │   ├── FileUtils.pas     # File utilities
-│   │   ├── BaseMap.pas       # Base map type
-│   │   └── JSONParser.pas    # JSON parser
-│   ├── generated/        # Generated runtime data
+│   │   ├── Goccia.TimingUtils.pas   # Cross-platform timing and duration formatting
+│   │   ├── Goccia.HashMap.pas       # Purpose-built hash maps
+│   │   ├── Goccia.OrderedMap.pas    # Ordered hash maps
+│   │   ├── Goccia.OrderedStringMap.pas  # String-keyed ordered maps
+│   │   ├── Goccia.StringBuffer.pas  # String buffer
+│   │   ├── Goccia.FileUtils.pas     # File utilities
+│   │   ├── Goccia.BaseMap.pas       # Base map type
+│   │   └── Goccia.JSONParser.pas    # JSON parser
+│   ├── generated/        # Generated runtime data and prelude includes (scripts/generate-*)
 │   │   ├── Generated.TimeZoneData.pas # Timezone resource metadata/link unit
 │   │   └── Generated.TimeZoneData.res # Embedded IANA TZif resource
 │   └── units/            # Goccia engine units
-│       ├── Goccia.inc    # Goccia compiler directives (includes Shared.inc)
 │       ├── Goccia.Bytecode*.pas # Bytecode definitions, templates, modules, binary I/O
 │       ├── Goccia.VM*.pas       # Bytecode VM, frames, closures, upvalues, exceptions
 │       ├── *.pas         # All engine unit source files
@@ -723,7 +722,7 @@ GocciaScript/
 
 The generator requires `zic`, `tar`, and `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.TimeZoneData.res}`.
 
-Temporal embeds this generated timezone resource by default through `source/units/Goccia.inc`. Define `GOCCIA_TEMPORAL_NO_EMBEDDED_TZDATA` to build without the resource fallback.
+Temporal embeds this generated timezone resource by default through `source/shared/Goccia.inc`. Define `GOCCIA_TEMPORAL_NO_EMBEDDED_TZDATA` to build without the resource fallback.
 
 ### Generated Intl Data
 
@@ -731,7 +730,7 @@ Temporal embeds this generated timezone resource by default through `source/unit
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.IntlData.res}`.
 
-Intl embeds this generated CLDR resource by default through `source/units/Goccia.inc`. Define `GOCCIA_INTL_NO_EMBEDDED_CLDR` to build without the resource fallback.
+Intl embeds this generated CLDR resource by default through `source/shared/Goccia.inc`. Define `GOCCIA_INTL_NO_EMBEDDED_CLDR` to build without the resource fallback.
 
 ### Generated Unicode Data
 
@@ -741,7 +740,7 @@ Intl embeds this generated CLDR resource by default through `source/units/Goccia
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.UnicodeData.res}`.
 
-RegExp embeds this generated UCD resource by default through `source/units/Goccia.inc`. Define `GOCCIA_REGEXP_NO_EMBEDDED_UCD` to build without the resource fallback. When system ICU is available, the engine queries ICU directly for Unicode property data; the embedded resource serves as a fallback for systems without ICU.
+RegExp embeds this generated UCD resource by default through `source/shared/Goccia.inc`. Define `GOCCIA_REGEXP_NO_EMBEDDED_UCD` to build without the resource fallback. When system ICU is available, the engine queries ICU directly for Unicode property data; the embedded resource serves as a fallback for systems without ICU.
 
 ### Generated Encoding Data
 
@@ -802,7 +801,7 @@ Job graph: `plan -> build (+ build-main, benchmark-layouts, fault-build) -> test
 
 Runs on **ubuntu-latest x64 only**, except that `npm-package` also uses the package on Windows; workload suites may fan out through matrices on that platform. `wasm` builds `wasm32-wasip1` modules there, and `win32-link` cross-compiles for `i386-win32`.
 
-**`win32-link`** — Installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Win32Exceptions.Test` stay on `main`. It runs beside `build`, and nothing waits on it.
+**`win32-link`** — Installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Goccia.Win32Exceptions.Test` stay on `main`. It runs beside `build`, and nothing waits on it.
 
 **`build`** — Installs FPC, compiles all binaries with `--prod`, runs the YAML compliance suite with the `GocciaYAMLComplianceRunner` it built (`.github/scripts/run-yaml-compliance.sh`, as `ci.yml`'s `test` job does), stages the `source/app/*.dpr` binaries plus Pascal test executables, and uploads that staged set as `build-pr`.
 

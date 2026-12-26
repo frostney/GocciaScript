@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BUNDLER, RUNNER, TESTRUNNER } from "./binaries";
 import { clean, mkdtemp } from "./tmpdir";
@@ -90,6 +90,45 @@ export function verifyModuleIdentity() {
     assert.ok(unicodeCaseOutput.includes("non-ASCII case aliases match: true\n"), unicodeCaseOutput);
     assert.equal(unicodeCaseOutput.match(/^non-ASCII case evaluated$/gm)?.length, 1, unicodeCaseOutput);
 
+    // A hard link is a second name of one file, and no real path joins the two. The loader takes two names for one
+    // record only when they differ in ASCII case alone and the host says they are one file (#3016): a case-only
+    // hard link on a case-sensitive volume shares the record, while a hard link of another name, or one whose
+    // names differ in non-ASCII case, loads a record of its own. A volume that refuses hard links skips the check.
+    write("real/hard.mjs", ['console.log("hard link evaluated");', "export const identity = {};"]);
+    write("real/\u00d6l.mjs", ['console.log("non-ASCII hard link evaluated");', "export const identity = {};"]);
+    let hardLinked = false;
+    try {
+      linkSync(join(real, "hard.mjs"), join(real, "other-name.mjs"));
+      hardLinked = true;
+    } catch {
+      // hard links unavailable here
+    }
+    if (hardLinked) {
+      // Each spelling is linked only where the volume does not already take it for the other.
+      const caseSensitive = !existsSync(join(real, "HARD.mjs"));
+      const accentFolded = existsSync(join(real, "\u00f6l.mjs"));
+      if (caseSensitive) linkSync(join(real, "hard.mjs"), join(real, "HARD.mjs"));
+      if (!accentFolded) linkSync(join(real, "\u00d6l.mjs"), join(real, "\u00f6l.mjs"));
+      write("hard-links.mjs", [
+        'import * as lower from "./real/hard.mjs";',
+        'import * as upper from "./real/HARD.mjs";',
+        'import * as other from "./real/other-name.mjs";',
+        'import * as accented from "./real/\u00d6l.mjs";',
+        'import * as accentedLower from "./real/\u00f6l.mjs";',
+        'console.log("hard link case aliases match:", upper === lower);',
+        'console.log("hard link of another name matches:", other === lower);',
+        'console.log("non-ASCII case hard links match:", accented === accentedLower);',
+      ]);
+      const hardOutput = run(RUNNER, "hard-links.mjs");
+      assert.ok(hardOutput.includes("hard link case aliases match: true\n"), hardOutput);
+      assert.ok(hardOutput.includes("hard link of another name matches: false\n"), hardOutput);
+      assert.equal(hardOutput.match(/^hard link evaluated$/gm)?.length, 2, hardOutput);
+      // Where the volume folds the accented letter the two spellings are one name of one file; where it does not they
+      // are two hard links, which the loader's ASCII-only case judgement keeps apart.
+      assert.ok(hardOutput.includes(`non-ASCII case hard links match: ${accentFolded}\n`), hardOutput);
+      assert.equal(hardOutput.match(/^non-ASCII hard link evaluated$/gm)?.length, accentFolded ? 1 : 2, hardOutput);
+    }
+
     // import.meta names the real file, whichever spelling loaded the module first, and resolves from its directory.
     write("real/meta.mjs", [
       "export const url = import.meta.url;",
@@ -141,7 +180,7 @@ export function verifyModuleIdentity() {
       symlinkSync(join(project, "fb", "lib.mjs"), join(project, "fa", "lib.mjs"));
       write("lib-main.mjs", ['import "./fa/lib.mjs";']);
       write("virtual-lib-main.mjs", ['import "./fa/vlib.mjs";']);
-      const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm");
+      const libOutput = run(RUNNER, "lib-main.mjs", "--unsafe-shadowrealm", "--allow-read=.");
       assert.ok(libOutput.includes("lib imports: real directory | real directory | real directory\n"), libOutput);
       assert.match(libOutput, /^lib meta: file:\/\/\S*\/fb\/lib\.mjs file:\/\/\S*\/fb\/sib\.mjs$/m, libOutput);
 
@@ -376,6 +415,47 @@ export function verifyModuleIdentity() {
       "--module", `${snapshotPath}=export const read = () => 'overlay';`,
     );
     assert.match(snapshotOutput, /Heap snapshots: observations=1 objects=1 passed=1 refused=0 failed=0/);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// A rewritten module is loaded again (ADR 0139), and every later import of the file, a new importer's included, gets
+// the newest record and not one it replaced, now that records are found through tables (#3016).
+export function verifyReloadedModuleRecord() {
+  console.log("A rewritten module's newest record is the one later imports find...");
+  const tmp = mkdtemp("goccia-module-reload-");
+  try {
+    writeFileSync(join(tmp, "reload.js"), [
+      'import fs from "fs";',
+      "// a rewrite is seen when the file is newer than the loaded one: wait for the clock to move on",
+      "const later = () => {",
+      "  const until = Date.now() + 20;",
+      "  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() > until }) }) });",
+      "};",
+      'fs.writeFileSync("/m.js", "export const v = 1;");',
+      'const first = await import("/m.js");',
+      "later();",
+      'fs.writeFileSync("/m.js", "export const v = 2;");',
+      'const second = await import("/m.js");',
+      'const third = await import("/m.js");',
+      'fs.writeFileSync("/user.js", \'import { v } from "./m.js";\\nexport const seen = v;\');',
+      'const user = await import("/user.js");',
+      "later();",
+      'fs.writeFileSync("/m.js", "export const v = 3;");',
+      'const fourth = await import("/m.js");',
+      'const fifth = await import("/m.js");',
+      'console.log("values:", [first.v, second.v, third.v, user.seen, fourth.v, fifth.v].join(" "));',
+      'console.log("records:", first !== second, second === third, fourth !== second, fourth === fifth);',
+    ].join("\n") + "\n");
+    const proc = spawnSync(
+      [resolve(RUNNER), "--copy", `${tmp}=/`, "--entry=/reload.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const output = `${proc.stdout}${proc.stderr}`.replaceAll("\r\n", "\n");
+    assert.equal(proc.exitCode, 0, output);
+    assert.ok(output.includes("values: 1 2 2 2 3 3\n"), output);
+    assert.ok(output.includes("records: true true true true\n"), output);
   } finally {
     clean(tmp);
   }

@@ -7,7 +7,7 @@ interface
 uses
   SysUtils,
 
-  OrderedStringMap;
+  Goccia.OrderedStringMap;
 
 const
   { Script-visible resolution failures name the specifier exactly as the import
@@ -133,7 +133,7 @@ type
       write FPreferBytecodeCompanions;
     { The GetTickCount64 tick a resolution may not wait for the network past
       (a provider package's download), 0 for none: the run's deadline, which
-      the engine sets while it resolves the run's imports. }
+      the engine sets while it resolves an import. }
     property RunDeadline: QWord read FRunDeadline write FRunDeadline;
     { The logical source candidate for a physical companion returned by Resolve.
       Physical package containment checks still operate on the actual file. }
@@ -174,10 +174,9 @@ function CommonJSFileMessage(const AModulePath: string): string;
 implementation
 
 uses
-  FileUtils,
-
   Goccia.EngineFault,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.Modules.NodeResolution;
 
 const

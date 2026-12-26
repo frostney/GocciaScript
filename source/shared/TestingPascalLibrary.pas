@@ -1,6 +1,6 @@
 unit TestingPascalLibrary;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -8,7 +8,7 @@ uses
   Generics.Collections,
   SysUtils,
 
-  DetailedError;
+  Goccia.DetailedError;
 
 type
   // Forward declarations
@@ -153,13 +153,13 @@ function UniqueTempFileName(const APrefix: string): string;
 function RemoveTempTree(const APath: string): Boolean;
 
 type
-  // The code pages the applications set from the locale (ProcessEncoding), as
+  // The code pages the applications set from the locale (Goccia.ProcessEncoding), as
   // UseProcessCodePage found them.
   TProcessCodePages = record
     System, FileSystem, RTLFileSystem, Locale: TSystemCodePage;
   end;
 
-// Makes ACodePage the locale's code page (ProcessEncoding.LocaleCodePage), as a
+// Makes ACodePage the locale's code page (Goccia.ProcessEncoding.LocaleCodePage), as a
 // process started under that locale has it, and gives back the code pages as
 // they were. The system code page stays UTF-8 (ADR 0280) and so do the
 // file-system ones (ADR 0340): the locale's code page is the console's, the
@@ -197,12 +197,12 @@ uses
   Generics.Defaults,
   TypInfo,
 
-  { FileUtils brings in ProcessEncoding, so every test program holds text as
+  { Goccia.FileUtils brings in Goccia.ProcessEncoding, so every test program holds text as
     the applications do (ADR 0280) }
-  FileUtils,
-  NumericText,
-  OSErrors,
-  ProcessEncoding;
+  Goccia.FileUtils,
+  Goccia.NumericText,
+  Goccia.OSErrors,
+  Goccia.ProcessEncoding;
 
 var
   CurrentDescribeSuite: TTestSuite;
@@ -226,7 +226,7 @@ begin
   Result.Locale := LocaleCodePage;
   { the process holds text and file names as UTF-8 under every locale (ADR
     0280, ADR 0340); only the console, and the command line and environment
-    read through ProcessEncoding.TextFromLocaleBytes, take the locale's }
+    read through Goccia.ProcessEncoding.TextFromLocaleBytes, take the locale's }
   SetLocaleCodePage(ACodePage);
 end;
 

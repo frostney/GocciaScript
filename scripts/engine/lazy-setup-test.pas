@@ -17,7 +17,14 @@ program LazySetupTest;
   that defines toLocaleString on Temporal's prototypes): the request is held until the outer build ends, then ends the
   run, a run the host ended before its first use (it ends there, as
   the engine without deferred set-up ends it at its next call), and a memory refusal waiting for the next call when
-  the first use comes (thrown at that call, not at the read). Prints "Lazy set-up: passed".
+  the first use comes (thrown at that call, not at the read). Prints "Lazy set-up: passed". With the argument
+  --first-uses it stops before the limits.
+
+  Each engine is made afresh, so what the test costs is what making one costs. Linked against the runner's units it
+  reads the host's preludes from their snapshot (Goccia.Snapshot), as the shipped programs do. The engine target's
+  units have no snapshot of them: every engine then parses and compiles them, and a build at a first use of one parses
+  its functions from source. Temporal and Intl, the builds the limits are checked around, are in both snapshots. CI runs
+  the whole test with the runner's units and --first-uses with the engine target's.
 
   Four probes do the same for the host modules set up on their first import (ADR 0267: goccia:json5, jsonl, csv, tsv,
   yaml, toml, semver and node:async_hooks): their first imports with the global listing before and after, first uses
@@ -995,9 +1002,12 @@ begin
     for Mode := Low(TMode) to High(TMode) do
       if not PROBES[I].CompatOnly or (Mode = mCompat) then CheckProbe(PROBES[I], Mode);
   CheckListing;
-  CheckLimits;
-  CheckMemory;
-  CheckStack;
+  if ParamStr(1) <> '--first-uses' then
+  begin
+    CheckLimits;
+    CheckMemory;
+    CheckStack;
+  end;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' lazy set-up checks failed');

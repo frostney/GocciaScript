@@ -20,11 +20,11 @@ uses
   Classes,
 
   CLI.Options,
-  SandboxHostInputs,
-  UnicodeStringList,
 
   Goccia.CLI.Options,
-  Goccia.CLI.Permissions;
+  Goccia.CLI.Permissions,
+  Goccia.SandboxHostInputs,
+  Goccia.UnicodeStringList;
 
 type
   { sdfJsonContents is sdfJson with each created or changed file's bytes. }
@@ -165,10 +165,9 @@ implementation
 uses
   SysUtils,
 
-  FileUtils,
-
   Goccia.CLI.Application,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.Sandbox.Context,
   Goccia.ScriptLoader.Input;
 

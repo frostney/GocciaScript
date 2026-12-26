@@ -8,19 +8,19 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
   CLI.Options,
-  CriticalSections,
 
   Goccia.Application,
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.FileSettings,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.StandardDescriptors,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,
+  Goccia.CriticalSections,
   Goccia.ScriptLoader.SourceRegistry;
 
 type
@@ -359,12 +359,6 @@ uses
 
   CLI.Parser,
   CLI.Units,
-  FileUtils,
-  HostOutputFiles,
-  ProcessEncoding,
-  ProcessorDetection,
-  TextEncoding,
-  TextSemantics,
 
   Goccia.CLI.Help,
   Goccia.Coverage,
@@ -373,14 +367,20 @@ uses
   Goccia.EngineFault,
   Goccia.Error.Suggestions,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.FloatingPoint,
+  Goccia.HostOutputFiles,
   Goccia.Keywords.Reserved,
   Goccia.Modules.Configuration,
+  Goccia.ProcessEncoding,
+  Goccia.ProcessorDetection,
   Goccia.Profiler,
   Goccia.Profiler.Compile,
   Goccia.ScriptLoader.Globals,
   Goccia.ScriptLoader.Input,
+  Goccia.TextEncoding,
   Goccia.TextFiles,
+  Goccia.TextSemantics,
   Goccia.TOML;
 
 const
@@ -437,7 +437,7 @@ end;
 
 { Extract top-level key-value pairs from a parsed TOML document, flattening
   one level of nested tables to `parent.child` keys (the ParseJSONConfig
-  contract in CLI.ConfigFile). }
+  contract in Goccia.CLI.ConfigFile). }
 procedure AppendNodeEntries(const AObject: TGocciaDataNode;
   const APrefix: string; const ANested: Boolean;
   var AEntries: TConfigEntryArray; var ACount: Integer);
@@ -1264,7 +1264,7 @@ begin
       [AConfigPath, AKey, APath, Problem, AOptionLongName]);
   { The check above is the state now; the write may come at the end of the
     run. Pin the route so the write cannot be carried elsewhere by a
-    directory swapped for a link in between (HostOutputFiles). }
+    directory swapped for a link in between (Goccia.HostOutputFiles). }
   RegisterConfinedHostOutput(APath, CanonicalCapabilityPath(APath),
     CanonicalCapabilityPath(ExtractFileDir(AConfigPath)));
 end;

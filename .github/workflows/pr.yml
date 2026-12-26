@@ -85,6 +85,10 @@ jobs:
       - name: Check formatting
         run: ./format.pas --check
 
+      # Before any build, since build.pas brings the includes up to date itself
+      - name: Check prelude includes
+        run: ./scripts/generate-preludes.pas --check
+
       - name: Check build-system behavior
         run: python3 scripts/test-build-system.py
 
@@ -267,7 +271,7 @@ jobs:
   # change what a Win32 program links (its entry in .github/job-plan.yml), and
   # is skipped otherwise. It builds beside `build`, and no job waits on it.
   # Left out: ci.yml's fault-build (fault injection adds only project units)
-  # and its debug build of Win32Exceptions.Test. It uses this workflow's
+  # and its debug build of Goccia.Win32Exceptions.Test. It uses this workflow's
   # toolchain step and flags, so a change to ci.yml's own build settings still
   # needs a dispatched ci.yml run (docs/contributing/workflow.md, Full CI).
   win32-link:
@@ -374,7 +378,7 @@ jobs:
           bun run scripts/generate-thread-state.ts --check
 
       - name: Check that the Windows manifest resource matches its generator
-        # every program that links FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
+        # every program that links Goccia.FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
         run: node scripts/generate-windows-manifest.js --check
 
       - name: Check parallel CI compilation

@@ -76,8 +76,8 @@ uses
   Process,
   StrUtils,
 
-  ChildProcess,
-  FileUtils,
+  Goccia.ChildProcess,
+  Goccia.FileUtils,
 
   Goccia.Base64;
 

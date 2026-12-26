@@ -11,13 +11,13 @@ uses
   Process,
   SysUtils,
 
-  ChildProcess in 'source/shared/ChildProcess.pas',
-  FileUtils in 'source/shared/FileUtils.pas',
-  FPCSafeSEH in 'source/shared/FPCSafeSEH.pas',
-  FPCToolchain in 'source/shared/FPCToolchain.pas',
-  PreludeConstant in 'source/shared/PreludeConstant.pas',
-  ProcessEncoding in 'source/shared/ProcessEncoding.pas',
-  ProcessorDetection in 'source/shared/ProcessorDetection.pas',
+  Goccia.ChildProcess in 'source/shared/Goccia.ChildProcess.pas',
+  Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas',
+  Goccia.FPCSafeSEH in 'source/shared/Goccia.FPCSafeSEH.pas',
+  Goccia.FPCToolchain in 'source/shared/Goccia.FPCToolchain.pas',
+  Goccia.PreludeIncludes in 'source/shared/Goccia.PreludeIncludes.pas',
+  Goccia.ProcessEncoding in 'source/shared/Goccia.ProcessEncoding.pas',
+  Goccia.ProcessorDetection in 'source/shared/Goccia.ProcessorDetection.pas',
 
   base64;
 
@@ -33,34 +33,6 @@ const
     'tests', 'runner', 'loaderbare', 'fuzzharness', 'testrunner',
     'test262runner', 'tomlcompliancerunner', 'yamlcompliancerunner',
     'benchmarkrunner', 'bundler', 'repl', 'engine', 'listingscan', 'generate');
-
-  { The JS preludes compiled into the engine, as (source in source/engine/prelude, include, constant) }
-  GOCCIA_PRELUDES: array[0..24, 0..2] of string = (
-    ('builtins5.js', 'Goccia.Builtins5.inc', 'Builtins5Src'),
-    ('disposal.js', 'Goccia.Disposal.inc', 'DisposalSrc'),
-    ('iterhelpers.js', 'Goccia.IterHelpers.inc', 'IterHelpersSrc'),
-    ('regexp.js', 'Goccia.RegExpPrelude.inc', 'RegExpSrc'),
-    ('temporal.js', 'Goccia.Temporal.inc', 'TemporalSrc'),
-    ('intl.js', 'Goccia.Intl.inc', 'IntlSrc'),
-    ('testing.js', 'Goccia.Testing.inc', 'TestingSrc'),
-    ('microbench.js', 'Goccia.Microbench.inc', 'MicrobenchSrc'),
-    ('host.js', 'Goccia.HostPrelude.inc', 'HostSrc'),
-    ('url.js', 'Goccia.UrlPrelude.inc', 'UrlSrc'),
-    ('web.js', 'Goccia.WebPrelude.inc', 'WebSrc'),
-    ('modules.js', 'Goccia.ModulesPrelude.inc', 'ModulesSrc'),
-    ('console.js', 'Goccia.ConsolePrelude.inc', 'ConsoleSrc'),
-    ('fetch.js', 'Goccia.FetchPrelude.inc', 'FetchSrc'),
-    ('json5.js', 'Goccia.Json5Prelude.inc', 'Json5Src'),
-    ('delimited.js', 'Goccia.DelimitedPrelude.inc', 'DelimitedSrc'),
-    ('jsonl.js', 'Goccia.JsonlPrelude.inc', 'JsonlSrc'),
-    ('datatree.js', 'Goccia.DataTreePrelude.inc', 'DataTreeSrc'),
-    ('semver.js', 'Goccia.SemverPrelude.inc', 'SemverSrc'),
-    ('asynchooks.js', 'Goccia.AsyncHooksPrelude.inc', 'AsyncHooksSrc'),
-    ('events.js', 'Goccia.EventsPrelude.inc', 'EventsSrc'),
-    ('timers.js', 'Goccia.TimersPrelude.inc', 'TimersSrc'),
-    ('vitest.js', 'Goccia.VitestPrelude.inc', 'VitestSrc'),
-    ('sandbox.js', 'Goccia.SandboxPrelude.inc', 'SandboxSrc'),
-    ('test262host.js', 'Goccia.Test262Host.inc', 'Test262HostSrc'));
 
 var
   I: Integer;
@@ -439,7 +411,7 @@ begin
     begin
       // -O4 for aggressive optimization. The one -O4 optimization that is
       // unsafe for this engine, FASTMATH, is force-disabled at the source level
-      // in Shared.inc ({$OPTIMIZATION NOFASTMATH}) because it violates the
+      // in Goccia.inc ({$OPTIMIZATION NOFASTMATH}) because it violates the
       // IEEE-754 double semantics JavaScript requires (it miscompiled the
       // edge-case Temporal hoursInDay DST math — PR #797). Keeping the guard in
       // source rather than here makes it a compiler-enforced invariant that
@@ -744,7 +716,7 @@ begin
 end;
 
 { Copies the compiled resources units link into AUnitDirectory, each one missing there or with other bytes: a unit FPC
-  reuses from its .ppu finds its resource there, not beside its source. source/shared/*.res (the Windows manifest FileUtils links) always, and
+  reuses from its .ppu finds its resource there, not beside its source. source/shared/*.res (the Windows manifest Goccia.FileUtils links) always, and
   source/generated/*.res (the engine's data) when AWithEngineData. }
 procedure CopyLinkedResources(const AUnitDirectory: string; const AWithEngineData: Boolean);
 var
@@ -921,38 +893,28 @@ begin
   end;
 end;
 
-{ each JS prelude, UTF-8 text, as a Pascal UnicodeString constant, one line each (PreludeConstant). A prelude
-  that is not UTF-8 stops the build with its file, line and column, in FPC's own error form and on standard error,
-  so that neither a filter of the build's output for errors nor one of standard output hides it. }
-procedure GenerateEnginePreludes;
+{ Brings the committed prelude includes up to date (Goccia.PreludeIncludes), so an edited prelude is what gets compiled. A
+  prelude that is not UTF-8 stops the build with its file, line and column, in FPC's own error form and on standard
+  error, so that neither a filter of the build's output for errors nor one of standard output hides it. }
+procedure UpdateEnginePreludes;
 var
+  Stale: TStringList;
+  Error: UnicodeString;
   K: Integer;
-  Path: string;
-  Body: UnicodeString;
-  Problem: TPreludeTextProblem;
-  Text: TStringList;
 begin
-  EnsureDirectory(GocciaGeneratedDirectory);
   { scripts/engine/build.sh wrote the version include here, ahead of the one build.pas writes into source/units }
   DeleteFile(GocciaGeneratedDirectory + DirectorySeparator + 'Goccia.Version.Generated.inc');
-  for K := 0 to High(GOCCIA_PRELUDES) do
-  begin
-    Path := 'source/engine/prelude/' + GOCCIA_PRELUDES[K, 0];
-    if not PreludeConstantBody(ReadFileBytes(Path), Body, Problem) then
+  Stale := TStringList.Create;
+  try
+    if not UpdatePreludeIncludes(False, Stale, Error) then
     begin
-      WriteLn(ErrOutput, Path, '(', Problem.Line, ',', Problem.Column, ') Error: ', Problem.Message);
+      WriteLn(ErrOutput, Error);
       Halt(1);
     end;
-    Text := TStringList.Create;
-    try
-      Text.Add('{ generated by build.pas from ' + GOCCIA_PRELUDES[K, 0] + ' }');
-      Text.Add('const');
-      Text.Add('  ' + GOCCIA_PRELUDES[K, 2] + ' =');
-      Text.Add(Body + ';');
-      WriteIfChanged(GocciaGeneratedDirectory + DirectorySeparator + GOCCIA_PRELUDES[K, 1], Text.Text);
-    finally
-      Text.Free;
-    end;
+    for K := 0 to Stale.Count - 1 do
+      WriteLn('Updated ', Stale[K], ': commit it with the prelude');
+  finally
+    Stale.Free;
   end;
 end;
 
@@ -973,14 +935,11 @@ begin
   Result := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snapshot-' + ATarget + GocciaVariantSuffix;
 end;
 
-{ an empty snapshot until the program has made one }
+{ Until the program has made its snapshot, the include path leads past this directory to the empty one in
+  source/generated }
 procedure EnsureEngineSnapshot(const ATarget: string);
 begin
   EnsureDirectory(GocciaSnapshotDirectory(ATarget));
-  if not FileExists(GocciaSnapshotDirectory(ATarget) + DirectorySeparator + 'Goccia.PreludeSnapshot.inc') then
-    WriteIfChanged(GocciaSnapshotDirectory(ATarget) + DirectorySeparator + 'Goccia.PreludeSnapshot.inc',
-      'const' + LineEnding + '  GocciaPreludeSnapshotSize = 0;' + LineEnding +
-      '  GocciaPreludeSnapshot: array[0..0] of Byte = (0);' + LineEnding);
 end;
 
 { The compiler arguments of an engine program. The engine always compiles optimized: its code
@@ -1071,11 +1030,12 @@ begin
     Args.Add('-Fusource/generated');
     Args.Add('-Fusource/app');
     Args.Add('-Fi' + GocciaSnapshotDirectory(ATarget));
-    Args.Add('-Fi' + GocciaGeneratedDirectory);
     Args.Add('-Fisource/engine');
     Args.Add('-Fisource/units');
     Args.Add('-Fisource/shared');
     Args.Add('-Fisource/generated');
+    { after source/generated: builds used to write the prelude includes here, and an old one must not be compiled }
+    Args.Add('-Fi' + GocciaGeneratedDirectory);
     Args.Add('-Fisource/app');
     Args.Add('-Fisource');
     Args.Add('-FU' + AUnitDirectory);
@@ -1403,10 +1363,10 @@ begin
       Halt(1);
     end;
   end;
-  GenerateEnginePreludes;
+  UpdateEnginePreludes;
   EnsureEngineSnapshot(ATarget);
   UnitDir := UnitDirectoryOfMode(TargetUnitOutputDirectory(ATarget)) + GocciaVariantSuffix;
-  { ICU linked in or not changes what ICU.pas compiles to, and FPC does not recompile a unit for a new define }
+  { ICU linked in or not changes what Goccia.ICU.pas compiles to, and FPC does not recompile a unit for a new define }
   if WasmICUDirectory <> '' then
   begin
     if not FileExists(WasmICUDirectory + DirectorySeparator + 'lib' + DirectorySeparator + 'libicuuc.a') then
@@ -1566,15 +1526,15 @@ begin
   BuildEngineProgram('source/app/GocciaScriptLoaderBare.dpr', 'loaderbare', 'build' + DirectorySeparator + 'GocciaScriptLoaderBare');
 end;
 
-{ generate: writes the sources the engine programs generate (the version include, which every run writes, the JS
-  preludes and the test262 corrections) and builds nothing. CI's compile-programs.py runs it before it builds several
+{ generate: brings the sources the engine programs are built from up to date (the version include, which every run
+  writes, the committed prelude includes and the test262 corrections) and builds nothing. CI's compile-programs.py runs it before it builds several
   engine programs at once: each build then finds them unchanged and writes none of them while another one's compiler
   reads them, so no build compiles a unit again because a file it read was replaced in the meantime. }
 procedure GenerateEngineSources;
 begin
-  GenerateEnginePreludes;
+  UpdateEnginePreludes;
   GenerateTest262Corrections;
-  WriteLn('Generated the engine programs'' sources in ', GocciaGeneratedDirectory);
+  WriteLn('The engine programs'' generated sources are up to date in source/generated and ', GocciaGeneratedDirectory);
 end;
 
 { listingscan: two FPC miscompiles that only the generated code shows, both fixed in fpc-toolchain's 3.3.1+10 and kept
@@ -1603,7 +1563,7 @@ var
   K, N: Integer;
 begin
   CheckEngineCompiler;
-  GenerateEnginePreludes;
+  UpdateEnginePreludes;
   GenerateTest262Corrections;
   UnitDir := UnitDirectoryOfMode(TargetUnitOutputDirectory('listingscan'));
   if LocaleEnvironmentVariable('FPC_TARGET_CPU') <> '' then
@@ -1867,7 +1827,7 @@ end;
   directory the program took its permissions from gets them back first, as scripts/run-unit-tests.sh gives them. }
 procedure RemoveTestTempDir(const ATempRoot, AName, ATempDir: string);
 var
-  { FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
+  { Goccia.FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
   RemoveError: UnicodeString;
   {$IFDEF UNIX}
   Ignored: string;

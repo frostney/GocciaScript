@@ -116,7 +116,7 @@ function TokName(K: TTok): string;
 implementation
 
 uses
-  Goccia.Identifier, Goccia.NativeLimits, TextSemantics, NumericText;
+  Goccia.Identifier, Goccia.NativeLimits, Goccia.TextSemantics, Goccia.NumericText;
 
 const
   LS = #$2028;
