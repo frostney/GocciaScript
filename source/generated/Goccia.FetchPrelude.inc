@@ -1016,9 +1016,31 @@ const
     '        return s;'#10 +
     '      };'#10 +
     '    };'#10 +
+    '    // (an error''s prototype read directly: instanceof would call a Symbol.hasInstance a script defined)'#10 +
+    '    const TypeErrorProto = TypeError.prototype, RangeErrorProto = RangeError.prototype;'#10 +
+    '    const isTypeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === TypeErrorProto;'#10 +
+    '    const isRangeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === RangeErrorProto;'#10 +
+    '    // whether u parses as a URL (the URL parser''s TypeError; any other error, such as the stack''s or memory''s limit,'#10 +
+    '    // goes on to the caller)'#10 +
+    '    const parsesAsURL = (u) => {'#10 +
+    '      try { new URLCtor(u); return true; } catch (e) { if (isTypeError(e)) return false; throw e; }'#10 +
+    '    };'#10 +
     '    // the URL parses and has no credentials, as new Request(input, init) requires'#10 +
     '    const requestURLParses = (u) => {'#10 +
-    '      try { return !urlCredentials(new URLCtor(u)); } catch { return false; }'#10 +
+    '      let parsed;'#10 +
+    '      try { parsed = new URLCtor(u); } catch (e) { if (isTypeError(e)) return false; throw e; }'#10 +
+    '      return !urlCredentials(parsed);'#10 +
+    '    };'#10 +
+    '    const invalidRequestURL = (u) => new TypeError(`Invalid fetch URL: ''${u}'' is not a valid URL without credentials`);'#10 +
+    '    // the error of a request URL that does not parse or has credentials, or null for one that is right. The net layer'#10 +
+    '    // is asked about it without a method, which writes no audit line for a host it allows: it refuses most such URLs'#10 +
+    '    // itself, with its TypeError and a line that refuses "<invalid URL>" or the host, and an error of the engine''s'#10 +
+    '    // own, such as a RangeError for the stack''s limit, goes on. A URL it reads (it reads more loosely than the URL'#10 +
+    '    // Standard), or whose host it refuses first, gives fetch''s own TypeError; a refused host still writes its line'#10 +
+    '    const requestURLError = (u) => {'#10 +
+    '      if (requestURLParses(u)) return null;'#10 +
+    '      try { n.fetchCheck(u); } catch (e) { if (isTypeError(e) || isRangeError(e)) return e; }'#10 +
+    '      return invalidRequestURL(u);'#10 +
     '    };'#10 +
     '    // Web IDL RequestInit, every member in lexicographic order. Those that change nothing else here (cache, credentials,'#10 +
     '    // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of'#10 +
@@ -1055,7 +1077,7 @@ const
     '    // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch''s own frame and the'#10 +
     '    // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves'#10 +
     '    const fetch = { fetch(input, init = undefined) {'#10 +
-    '      let url, dataURL = null;'#10 +
+    '      let url, dataURL = null, converted = false, checked = false;'#10 +
     '      let method = ''GET'';'#10 +
     '      let redirect = 0;'#10 +
     '      let signal = null;'#10 +
@@ -1067,26 +1089,16 @@ const
     '        // Request), then init a RequestInit. The steps below are new Request(input, init)''s on what they give'#10 +
     '        url = toUSVString(input);'#10 +
     '        const o = requestInit(init, "execute ''fetch''");'#10 +
+    '        converted = true;'#10 +
     '        // a data: URL is answered here, without the network, so the net capability does not judge it'#10 +
     '        dataURL = dataURLOf(url);'#10 +
-    '        // new Request(input, init) parses the URL, and refuses one with credentials, before its other checks. The net'#10 +
-    '        // layer refuses most such URLs itself, with its error and an audit line that refuses "<invalid URL>" or the'#10 +
-    '        // host; it is asked without a method, which writes no line for a URL it would allow. A URL only the URL'#10 +
-    '        // standard refuses (the net layer reads more loosely), or whose host the net layer refuses first, gives this'#10 +
-    '        // TypeError. A host the net layer refuses still writes that refusal''s line'#10 +
-    '        if (dataURL === null && !requestURLParses(url)) {'#10 +
-    '          try { n.fetchCheck(url); } catch (urlError) { if (urlError instanceof TypeError) throw urlError; }'#10 +
-    '          throw new TypeError(`Invalid fetch URL: ''${url}'' is not a valid URL without credentials`);'#10 +
-    '        }'#10 +
     '        // new Request(input, init)''s checks on the members that change nothing else here, in its order: a non-null'#10 +
     '        // window, a referrer that does not parse (there is no base URL), the mode "navigate", and "only-if-cached"'#10 +
     '        // outside the mode "same-origin" (a string input''s mode is "cors" by default)'#10 +
     '        if (o.window !== undefined && o.window !== null)'#10 +
     '          throw new TypeError("Failed to execute ''fetch'': RequestInit''s window member must be null.");'#10 +
     '        if (o.referrer !== undefined && o.referrer !== '''') {'#10 +
-    '          let parsed = true;'#10 +
-    '          try { new URLCtor(o.referrer); } catch { parsed = false; }'#10 +
-    '          if (!parsed) throw new TypeError(`Failed to execute ''fetch'': The referrer ''${o.referrer}'' is not a valid URL.`);'#10 +
+    '          if (!parsesAsURL(o.referrer)) throw new TypeError(`Failed to execute ''fetch'': The referrer ''${o.referrer}'' is not a valid URL.`);'#10 +
     '        }'#10 +
     '        const mode = o.mode === undefined ? ''cors'' : o.mode;'#10 +
     '        if (mode === ''navigate'')'#10 +
@@ -1118,8 +1130,19 @@ const
     '        if (bodyInit !== null && (method === ''GET'' || method === ''HEAD''))'#10 +
     '          throw new TypeError(`fetch request with ${method} method cannot have a body`);'#10 +
     '        // the net capability judges the request only now, every argument converted and checked: a call that fails a'#10 +
-    '        // conversion or a check sends nothing and leaves no audit line'#10 +
-    '        if (dataURL === null) n.fetchCheck(url, method);'#10 +
+    '        // conversion or a check sends nothing and leaves no audit line. new Request(input, init) parses the URL before'#10 +
+    '        // its checks, and refuses one with credentials; that matters only when the URL is wrong, so the URL is parsed'#10 +
+    '        // here, after the checks passed, or in the catch below when one failed, and a refused request builds no URL'#10 +
+    '        // record (#2737). The host is judged first, without a method, which audits only a refusal: a URL the net layer'#10 +
+    '        // cannot read is its TypeError, a host it refuses its PermissionDenied. A request it lets through is parsed'#10 +
+    '        // with the URL Standard, which refuses some URLs the net layer reads, and only then judged with its method,'#10 +
+    '        // which audits the allow, so a request that is not sent is never audited as allowed'#10 +
+    '        checked = true;'#10 +
+    '        if (dataURL === null) {'#10 +
+    '          n.fetchCheck(url);'#10 +
+    '          if (!requestURLParses(url)) throw invalidRequestURL(url);'#10 +
+    '          n.fetchCheck(url, method);'#10 +
+    '        }'#10 +
     '        if (bodyInit !== null) {'#10 +
     '          const extracted = extractBody(bodyInit, true);'#10 +
     '          bodyBytes = extracted.bytes;'#10 +
@@ -1130,7 +1153,12 @@ const
     '        }'#10 +
     '        if (headerObj !== null) headers = combinedList(headersList(headerObj));'#10 +
     '      } catch (error) {'#10 +
-    '        return apply(promiseReject, Promise, [error]);'#10 +
+    '        // a check failed: the URL, which the standard parses first, gives its error instead when it is wrong'#10 +
+    '        let reason = error;'#10 +
+    '        if (converted && !checked && dataURL === null) {'#10 +
+    '          try { const urlError = requestURLError(url); if (urlError !== null) reason = urlError; } catch (e) { reason = e; }'#10 +
+    '        }'#10 +
+    '        return apply(promiseReject, Promise, [reason]);'#10 +
     '      }'#10 +
     '      if (dataURL !== null) {'#10 +
     '        return new Promise((resolve, reject) => {'#10 +

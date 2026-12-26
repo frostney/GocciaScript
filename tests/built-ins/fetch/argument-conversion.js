@@ -132,6 +132,25 @@ describe("fetch's argument conversion", () => {
     await expect(call("http://[bad", { get body() { throw error; } })).rejects.toBe(error);
   });
 
+  test("a Symbol.hasInstance on TypeError does not change which error a bad URL gives", async () => {
+    let calls = 0;
+    Object.defineProperty(TypeError, Symbol.hasInstance, {
+      value: () => { calls++; throw new EvalError("hook"); },
+      configurable: true,
+    });
+    const reasons = [];
+    try {
+      for (const [url, init] of [["http://[bad", { method: "OPTIONS" }], ["http://[bad", undefined], ["http://127.0.0.1 /", undefined]]) {
+        try { await call(url, init); } catch (e) { reasons.push(Object.getPrototypeOf(e) === TypeError.prototype ? e.message : String(e)); }
+      }
+    } finally {
+      delete TypeError[Symbol.hasInstance];
+    }
+    expect(calls).toBe(0);
+    expect(reasons.length).toBe(3);
+    for (const reason of reasons) expect(reason.startsWith("Invalid fetch URL")).toBe(true);
+  });
+
   test("a buffer body converts as a BufferSource", async () => {
     const resizable = new ArrayBuffer(1, { maxByteLength: 2 });
     await expect(call("data:,x", { method: "POST", body: resizable })).rejects.toThrow("must not be resizable");

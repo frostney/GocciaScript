@@ -63,4 +63,5 @@ file from another instruction set.
   `call`/`apply`/`bind`/`Reflect.apply`, construction, generators and async functions across a suspension, default
   parameters, a parameter or variable named `arguments`, writes and deletes, `with`, a direct eval call site and deep
   tail calls. `tests/language/arguments-explicit/length/` runs the cases strict code allows with every function
-  strict, so each reaches the fast path or its turn-back to the object.
+  strict, so each reaches the fast path or its turn-back to the object, except the generator and async cases, which
+  keep the object.

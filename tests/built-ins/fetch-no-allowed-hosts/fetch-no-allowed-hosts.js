@@ -41,6 +41,8 @@ describe("fetch without allowed hosts", () => {
       ["ex\u00e4mple.test", "xn--exmple-cua.test"],
       ["ex\u0100mple.test", "xn--exmple-4za.test"],
       ["\u65e5\u672c.test", "xn--wgv71a.test"],
+      // a zero width joiner outside the context it needs: ToASCII refuses it, so the name stays as written
+      ["ex\u200dmple.test", "ex\u200dmple.test"],
     ];
     for (const [host, checked] of hosts) {
       let caught;
@@ -53,12 +55,6 @@ describe("fetch without allowed hosts", () => {
       expect(caught.message).toBe(`net: ${checked}`);
       expect(caught.scope).toBe(checked);
     }
-  });
-
-  test("a host ToASCII refuses is an invalid URL, which fetch rejects before the net capability judges the request", async () => {
-    // a zero width joiner outside the context it needs: the URL Standard's host parser fails, so the URL does not parse
-    await expect(fetch("http://ex\u200dmple.test/a")).rejects.toThrow(TypeError);
-    await expect(fetch("http://ex\u200dmple.test/a")).rejects.toThrow("Invalid fetch URL");
   });
 
   test("the host judged is the one the URL parser reads from any spelling the URL Standard accepts", async () => {

@@ -6,36 +6,40 @@
 and [ADR 0221](0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)'s "A host ToASCII refuses stays
 refused", for the URL a script passes to `fetch()`; a redirect's `Location` and their other decisions stand.
 **Related:** [#3646](https://github.com/frostney/GocciaScript/issues/3646),
-[#3628](https://github.com/frostney/GocciaScript/issues/3628), [Fetch](../built-ins-fetch.md#fetch),
-[Capability Audit](../capability-audit.md)
+[#3628](https://github.com/frostney/GocciaScript/issues/3628), [#2737](https://github.com/frostney/GocciaScript/issues/2737),
+[Fetch](../built-ins-fetch.md#fetch), [Capability Audit](../capability-audit.md)
 
 ## Context
 
 WHATWG Fetch's `fetch(input, init)` runs `new Request(input, init)`, which parses the URL with the URL Standard's
 parser, and refuses a URL with a username or password, before it looks at `init`'s members. `fetch()` left the URL to
 the `net` layer (`fetchCheck`), which it asks only after every member has been checked. That layer reads URLs more
-loosely than the URL Standard (a space in a host, a label ToASCII refuses), so a URL `new URL()` refuses could reach
-the `net` checks and the client, which refused it there with its own error, and a failed member check hid the URL's
-error.
+loosely than the URL Standard (a space in a host, a label ToASCII refuses), so a URL `new URL()` refuses could be
+audited as allowed and reach the client, which refused it there with its own error, and a failed member check hid the
+URL's error. Parsing the URL on every call would undo #2737's change, after which a refused request builds no URL
+record: for a long URL the record is most of what such a call allocates.
 
 ## Decision
 
-- **The URL is parsed first.** Once its arguments are converted, `fetch()` (`prelude/fetch.js`) parses a URL that is
-  not a `data:` URL with the URL Standard's parser, as `new URL()` does, and refuses one that does not parse or has
-  credentials, before the Request constructor's other checks.
-- **The `net` layer is asked about such a URL without a method.** It refuses most of them itself, with its
-  `TypeError` and an audit event that refuses `<invalid URL>` or the host it reads. Asked without a method, it writes
-  no event for a URL it would allow. A URL it would allow, or whose host it refuses first, rejects with `fetch()`'s
-  own `TypeError`; the host's refusal writes its event.
-- **Nothing in the HTTP client changes.** `Goccia.Fetch.pas` and its parse are as they were; the prelude makes the
-  check before the request reaches them.
+- **The URL's error comes first wherever it can be seen.** Once its arguments are converted, `fetch()`
+  (`prelude/fetch.js`) runs the Request constructor's checks on `init`. When one fails, it parses the URL with the URL
+  Standard's parser, as `new URL()` does, and a URL that does not parse or has credentials gives its error instead.
+- **The `net` layer judges the host before the URL is parsed.** When the checks pass, `fetchCheck` is called without a
+  method, which audits only a refusal: a URL it cannot read is its `TypeError`, a host it refuses its
+  `PermissionDenied`. Only a request it lets through is parsed with the URL Standard; one that does not parse rejects
+  with `fetch()`'s own `TypeError`. Then `fetchCheck` judges the method and audits the allow.
+- **On the failure path the `net` layer gives the URL's error when it can.** A URL that fails the parse there goes to
+  `fetchCheck` without a method: its `TypeError` and its refusal's audit event are kept, and a URL it reads, or whose
+  host it refuses, gives `fetch()`'s own `TypeError`.
+- **Nothing in the HTTP client changes.** `Goccia.Fetch.pas` and its parse are as they were.
 
 ## Consequences
 
-- A URL `new URL()` refuses is a `TypeError` from `fetch()` and never reaches the `net` checks' allow or the client,
-  so the client's `HTTP host contains a non-ASCII code unit` no longer answers a script's own URL.
-- A conversion error still comes first, as Web IDL converts the arguments before the constructor's steps.
-- A call that sends a request parses its URL twice, once in the prelude and once in the `net` layer; a `data:` URL
-  is parsed once, as before.
-- An invalid URL's audit event depends on which parser refuses it: the `net` layer's refusal writes one, a URL only
-  the URL Standard refuses writes none.
+- A request that is not sent is never audited as allowed, and a URL `new URL()` refuses never reaches the client from
+  `fetch()`'s own URL.
+- A URL whose host the `net` capability refuses rejects with `PermissionDenied` even when the URL Standard would refuse
+  the URL too: where Node gives a `TypeError`, the capability's refusal comes first. A refused request parses nothing.
+- A request that is sent parses its URL with the URL Standard once, besides the `net` layer's own parse, and calls
+  `fetchCheck` twice; the second call takes the URL the first normalized. A `data:` URL is parsed once, as before.
+- An error the engine raises while parsing, such as a `RangeError` at the stack's limit, goes to the caller; only the
+  parser's `TypeError` counts as a URL that does not parse.

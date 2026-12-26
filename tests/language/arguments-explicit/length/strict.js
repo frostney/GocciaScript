@@ -4,7 +4,8 @@ features: [compat-function, compat-arguments-object, compat-traditional-for-loop
 ---*/
 
 // Every function here is strict, so each one whose only use of arguments is arguments.length takes the compiler's
-// fast path and makes no object; the others make it and read its length. Each case runs often enough for the
+// fast path and makes no object, except a generator or an async function, which keeps it; the others make it and
+// read its length. Each case runs often enough for the
 // compiled tiers to take the function too.
 const ROUNDS = 3000;
 const each = (f) => {

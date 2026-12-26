@@ -1013,9 +1013,31 @@
         return s;
       };
     };
+    // (an error's prototype read directly: instanceof would call a Symbol.hasInstance a script defined)
+    const TypeErrorProto = TypeError.prototype, RangeErrorProto = RangeError.prototype;
+    const isTypeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === TypeErrorProto;
+    const isRangeError = (e) => isObject(e) && ObjectGetPrototypeOf(e) === RangeErrorProto;
+    // whether u parses as a URL (the URL parser's TypeError; any other error, such as the stack's or memory's limit,
+    // goes on to the caller)
+    const parsesAsURL = (u) => {
+      try { new URLCtor(u); return true; } catch (e) { if (isTypeError(e)) return false; throw e; }
+    };
     // the URL parses and has no credentials, as new Request(input, init) requires
     const requestURLParses = (u) => {
-      try { return !urlCredentials(new URLCtor(u)); } catch { return false; }
+      let parsed;
+      try { parsed = new URLCtor(u); } catch (e) { if (isTypeError(e)) return false; throw e; }
+      return !urlCredentials(parsed);
+    };
+    const invalidRequestURL = (u) => new TypeError(`Invalid fetch URL: '${u}' is not a valid URL without credentials`);
+    // the error of a request URL that does not parse or has credentials, or null for one that is right. The net layer
+    // is asked about it without a method, which writes no audit line for a host it allows: it refuses most such URLs
+    // itself, with its TypeError and a line that refuses "<invalid URL>" or the host, and an error of the engine's
+    // own, such as a RangeError for the stack's limit, goes on. A URL it reads (it reads more loosely than the URL
+    // Standard), or whose host it refuses first, gives fetch's own TypeError; a refused host still writes its line
+    const requestURLError = (u) => {
+      if (requestURLParses(u)) return null;
+      try { n.fetchCheck(u); } catch (e) { if (isTypeError(e) || isRangeError(e)) return e; }
+      return invalidRequestURL(u);
     };
     // Web IDL RequestInit, every member in lexicographic order. Those that change nothing else here (cache, credentials,
     // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of
@@ -1052,7 +1074,7 @@
     // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
     // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
     const fetch = { fetch(input, init = undefined) {
-      let url, dataURL = null;
+      let url, dataURL = null, converted = false, checked = false;
       let method = 'GET';
       let redirect = 0;
       let signal = null;
@@ -1064,26 +1086,16 @@
         // Request), then init a RequestInit. The steps below are new Request(input, init)'s on what they give
         url = toUSVString(input);
         const o = requestInit(init, "execute 'fetch'");
+        converted = true;
         // a data: URL is answered here, without the network, so the net capability does not judge it
         dataURL = dataURLOf(url);
-        // new Request(input, init) parses the URL, and refuses one with credentials, before its other checks. The net
-        // layer refuses most such URLs itself, with its error and an audit line that refuses "<invalid URL>" or the
-        // host; it is asked without a method, which writes no line for a URL it would allow. A URL only the URL
-        // standard refuses (the net layer reads more loosely), or whose host the net layer refuses first, gives this
-        // TypeError. A host the net layer refuses still writes that refusal's line
-        if (dataURL === null && !requestURLParses(url)) {
-          try { n.fetchCheck(url); } catch (urlError) { if (urlError instanceof TypeError) throw urlError; }
-          throw new TypeError(`Invalid fetch URL: '${url}' is not a valid URL without credentials`);
-        }
         // new Request(input, init)'s checks on the members that change nothing else here, in its order: a non-null
         // window, a referrer that does not parse (there is no base URL), the mode "navigate", and "only-if-cached"
         // outside the mode "same-origin" (a string input's mode is "cors" by default)
         if (o.window !== undefined && o.window !== null)
           throw new TypeError("Failed to execute 'fetch': RequestInit's window member must be null.");
         if (o.referrer !== undefined && o.referrer !== '') {
-          let parsed = true;
-          try { new URLCtor(o.referrer); } catch { parsed = false; }
-          if (!parsed) throw new TypeError(`Failed to execute 'fetch': The referrer '${o.referrer}' is not a valid URL.`);
+          if (!parsesAsURL(o.referrer)) throw new TypeError(`Failed to execute 'fetch': The referrer '${o.referrer}' is not a valid URL.`);
         }
         const mode = o.mode === undefined ? 'cors' : o.mode;
         if (mode === 'navigate')
@@ -1115,8 +1127,19 @@
         if (bodyInit !== null && (method === 'GET' || method === 'HEAD'))
           throw new TypeError(`fetch request with ${method} method cannot have a body`);
         // the net capability judges the request only now, every argument converted and checked: a call that fails a
-        // conversion or a check sends nothing and leaves no audit line
-        if (dataURL === null) n.fetchCheck(url, method);
+        // conversion or a check sends nothing and leaves no audit line. new Request(input, init) parses the URL before
+        // its checks, and refuses one with credentials; that matters only when the URL is wrong, so the URL is parsed
+        // here, after the checks passed, or in the catch below when one failed, and a refused request builds no URL
+        // record (#2737). The host is judged first, without a method, which audits only a refusal: a URL the net layer
+        // cannot read is its TypeError, a host it refuses its PermissionDenied. A request it lets through is parsed
+        // with the URL Standard, which refuses some URLs the net layer reads, and only then judged with its method,
+        // which audits the allow, so a request that is not sent is never audited as allowed
+        checked = true;
+        if (dataURL === null) {
+          n.fetchCheck(url);
+          if (!requestURLParses(url)) throw invalidRequestURL(url);
+          n.fetchCheck(url, method);
+        }
         if (bodyInit !== null) {
           const extracted = extractBody(bodyInit, true);
           bodyBytes = extracted.bytes;
@@ -1127,7 +1150,12 @@
         }
         if (headerObj !== null) headers = combinedList(headersList(headerObj));
       } catch (error) {
-        return apply(promiseReject, Promise, [error]);
+        // a check failed: the URL, which the standard parses first, gives its error instead when it is wrong
+        let reason = error;
+        if (converted && !checked && dataURL === null) {
+          try { const urlError = requestURLError(url); if (urlError !== null) reason = urlError; } catch (e) { reason = e; }
+        }
+        return apply(promiseReject, Promise, [reason]);
       }
       if (dataURL !== null) {
         return new Promise((resolve, reject) => {
