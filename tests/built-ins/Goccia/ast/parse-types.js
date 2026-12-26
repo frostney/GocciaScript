@@ -586,16 +586,24 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
-  test("a `<<` with no generic function type's head after it opens no list", () => {
-    // A type alias is erased unchecked, so these run. The `<<` is no type
-    // syntax there, and the type reads as far as the name before it. A
-    // guard: this passes without the rule for a head too.
-    const result = parseTypes("type Opened = Array<<T>>;\ntype Shifted = A << B;\n");
-    const [opened, shifted] = result.root.children;
+  test("a `<<` with no generic function type's head after it is a SyntaxError in a type alias", () => {
+    // A type alias's type is read by the type grammar (ADR 0356), and
+    // TypeScript refuses both aliases.
+    const errorOf = (source) => {
+      try {
+        parseTypes(source);
+      } catch (error) {
+        return error;
+      }
+      return null;
+    };
+    const opened = errorOf("type Opened = Array<<T>>;\n");
+    const shifted = errorOf("type Shifted = A << B;\n");
 
-    expect(treeOf(result, opened.children[0])).toEqual(["TSTypeReference(Array)"]);
-    expect(treeOf(result, shifted.children[0])).toEqual(["TSTypeReference(A)"]);
-    expect(findAll(result.root, "TSFunctionType")).toEqual([]);
+    expect(opened instanceof SyntaxError).toBe(true);
+    expect(opened.message).toContain('Unexpected ">>" after the type "T"');
+    expect(shifted instanceof SyntaxError).toBe(true);
+    expect(shifted.message).toContain('Unexpected ";" after the type "B"');
   });
 
   test("array and indexed access chains apply left to right", () => {

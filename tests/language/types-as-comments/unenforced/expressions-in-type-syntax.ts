@@ -1099,28 +1099,10 @@ describe("computed keys and defaults inside function and object types", () => {
       expect(ran).toBe("after");
     });
 
-    test("declare class extends class expression holding comparison keeps following statement", () => {
-      const X = class {};
-      const Y = class {};
-      let ran = "before";
-      declare class C extends class extends (a > b ? X : Y) { m() { return a > b; } } implements I {}
-      ran = "after";
-
-      expect(ran).toBe("after");
-    });
-
     test("declare class extends generic call holding shifts keeps following statement", () => {
       const make = <T>(_x: T, _y: number) => class {};
       let ran = "before";
       declare class C extends make<number>(a << b, c >>> d) {}
-      ran = "after";
-
-      expect(ran).toBe("after");
-    });
-
-    test("declare const initializer holding division keeps following statement", () => {
-      let ran = "before";
-      declare const ratio = a / b;
       ran = "after";
 
       expect(ran).toBe("after");
