@@ -2422,8 +2422,13 @@ begin
         FBraces[FBraceCount - 1].ReadsValue := True;
     end
     // Not one in a type the value holds, `a as Map<K, V>` or `f<K, V>(x)`.
+    // A conditional's branch holds no `,` of its own, so no `?` before one
+    // waits for a `:` after it: `const r = a ? (b) : y => y, g: <T>() => T`,
+    // where the first branch read as an arrow function with a return type.
     else if C = ',' then
     begin
+      if FLastSignificant >= FTypeEnd then
+        FNest[FNestCount - 1].Questions := 0;
       if InMembers and (FLastSignificant >= FTypeEnd) then
         FBraces[FBraceCount - 1].ReadsValue := False;
     end

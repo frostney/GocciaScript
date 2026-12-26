@@ -76,11 +76,12 @@ reports change at once.
 - A `?` is a conditional's unless it starts an optional chain (`?.` then no digit), follows a member's name (an optional
   member, `m?<T>()`), or is followed by `:`, `)`, `,`, `;` or `]`.
 - A `:` that follows a `)` that closed no call's arguments, and that an arrow function's return type and its `=>`
-  follow, is the return type's; so is one after a function expression's parameters. A `default`'s `:`, and a label's at
-  the start of a line, pair with no `?`. Any other `:` pairs with the nearest waiting `?` on its level, or ends a
-  `case`, `default` or a label, or starts an annotation: in parentheses or square brackets, after a `)`, right in a
-  class's body, and after a name or a pattern that `let`, `const`, `var` or `using` declares, the names after the
-  declaration's commas included. Any other `:` is an object literal property's, and an element may follow it.
+  follow, is the return type's; so is one after a function expression's parameters. A `default`'s `:`, and a label's
+  at the start of a line, pair with no `?`, and no `?` waits past a `,` on its level, since a conditional's branch
+  holds no `,` of its own. Any other `:` pairs with the nearest waiting `?` on its level, or ends a `case`, `default`
+  or a label, or starts an annotation: in parentheses or square brackets, after a `)`, right in a class's body, and
+  after a name or a pattern that `let`, `const`, `var` or `using` declares, the names after the declaration's commas
+  included. Any other `:` is an object literal property's, and an element may follow it.
 - A type is marked to its end: an annotation's, a type alias's after its `=`, an interface's body, the type after `as`
   or `satisfies` (after an object literal too), a type parameter list after a declaration's head, a member's name, a
   generator's `*` and name, an optional member's `?` or a generic arrow's `<`, and the type arguments after the operand
@@ -137,11 +138,11 @@ this ADR records the measurements above for when it is taken up.
   `optional-method-type-parameters.tsx`, `object-type-after-function-type.tsx`, `generic-function-type-annotations.tsx`,
   `type-arguments-holding-a-function-type.tsx`, `generator-method-type-parameters.tsx`,
   `keyword-named-generic-methods.jsx` and `.tsx`, `element-after-statement-end.jsx`, `element-after-namespace-body.tsx`,
-  `element-after-a-typed-catch.tsx`, `tag-names.jsx`, and the files in `asi/`, `function/`, `label/` and `switch/`
-  that this change adds; the guards that an element stays one, `conditional-in-a-member-container.tsx`,
-  `object-literal-in-a-container.jsx`, `conditional-after-a-typed-arrow.tsx`, `lookup-before-a-conditional.jsx`,
-  `generic-arrow-after-a-block.tsx` and `for-of-a-binding-named-type.jsx`; and the tag-name, stall and linear-time
-  checks in `scripts/test-cli-parser.ts`.
+  `element-after-a-typed-catch.tsx`, `typed-declarator-after-a-conditional.tsx`, `tag-names.jsx`, and the files in
+  `asi/`, `function/`, `label/` and `switch/` that this change adds; the guards that an element stays one,
+  `conditional-in-a-member-container.tsx`, `object-literal-in-a-container.jsx`, `conditional-after-a-typed-arrow.tsx`,
+  `lookup-before-a-conditional.jsx`, `generic-arrow-after-a-block.tsx` and `for-of-a-binding-named-type.jsx`; and the
+  tag-name, stall and linear-time checks in `scripts/test-cli-parser.ts`.
 - Time, best of eleven, alternating production builds of `main` at c21d3a985 and of this change's sources as committed
   with this table, on a Linux sandbox with four cores, each input at two sizes four times apart:
 
