@@ -406,6 +406,7 @@ type
     function IsSpreadAt(const AIndex: Integer): Boolean;
     function FollowsOperand: Boolean;
     function RegexMayStart: Boolean;
+    function NameStartsAt(const AIndex: Integer): Boolean;
     function IdentifierEndAt(const AIndex: Integer): Integer;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -1248,7 +1249,7 @@ begin
     if not IsJSXContext then
       Exit;
     NameStart := SkipTriviaAt(FPos + 1);
-    if not IsIdentifierStart(CharAt(NameStart)) or
+    if not NameStartsAt(NameStart) or
        not StartsAssignmentExpression or
        not OpensTypeParameterList(NameStart) then
       Exit;
@@ -2555,8 +2556,7 @@ begin
   // the tag name it reads refuses the escape (ReadJSXTagName).
   if (FSource[NameStart] = '\') and (FLastTokenKind <> ltkLineBreak) then
     Exit(True);
-  if not (IsIdentifierStart(FSource[NameStart]) or
-          IsNonASCIINamePart(FSource[NameStart])) then
+  if not NameStartsAt(NameStart) then
     Exit(False);
 
   if StartsAssignmentExpression and OpensTypeParameterList(NameStart) then
@@ -2571,7 +2571,7 @@ begin
     while (Index <= Length(FSource)) and (FSource[Index] = '.') do
     begin
       Inc(Index);
-      if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
+      if not NameStartsAt(Index) then
         Exit(False);
       Index := IdentifierEndAt(Index);
     end;
@@ -2587,8 +2587,7 @@ begin
       // refuses.
       if CharAt(Next) = '\' then
         Exit(True);
-      if not (IsIdentifierStart(CharAt(Next)) or
-              IsNonASCIINamePart(CharAt(Next))) then
+      if not NameStartsAt(Next) then
         Exit(False);
       Index := JSXNameEndAt(Next);
       // Nothing else starts `<a:b.` where an operand may start, and the tag
@@ -2602,8 +2601,7 @@ begin
         Next := SkipTriviaAt(Next + 1);
         if CharAt(Next) = '\' then
           Exit(True);
-        if not (IsIdentifierStart(CharAt(Next)) or
-                IsNonASCIINamePart(CharAt(Next))) then
+        if not NameStartsAt(Next) then
           Exit(False);
         Index := JSXNameEndAt(Next);
         Next := SkipTriviaAt(Index);
@@ -2633,7 +2631,7 @@ begin
     if Index > Length(FSource) then
       Exit(False);
     Tail := FSource[Index];
-    Exit(IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']));
+    Exit(NameStartsAt(Index) or CharInSet(Tail, ['{', '/', '>']));
   end;
 
   if Index > Length(FSource) then
@@ -2656,7 +2654,7 @@ begin
   if Index > Length(FSource) then
     Exit(False);
   Tail := FSource[Index];
-  Result := IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']);
+  Result := NameStartsAt(Index) or CharInSet(Tail, ['{', '/', '>']);
 end;
 
 // The character at AIndex, or #0 after the end of the input.
@@ -2695,12 +2693,12 @@ begin
       Next := Start;
       Break;
     end;
-    if not IsIdentifierStart(CharAt(Start)) then
+    if not NameStartsAt(Start) then
       Exit;
     NameEnd := IdentifierEndAt(Start);
     Next := SkipTriviaAt(NameEnd);
     if (Copy(FSource, Start, NameEnd - Start) = KEYWORD_CONST) and
-       IsIdentifierStart(CharAt(Next)) then
+       NameStartsAt(Next) then
       Next := SkipTriviaAt(IdentifierEndAt(Next));
 
     NameEnd := IdentifierEndAt(Next);
@@ -2750,7 +2748,7 @@ begin
   Next := SkipTriviaAt(NameEnd);
   if Name = KEYWORD_CONST then
   begin
-    if not IsIdentifierStart(CharAt(Next)) then
+    if not NameStartsAt(Next) then
       Exit(False);
     NameEnd := IdentifierEndAt(Next);
     Next := SkipTriviaAt(NameEnd);
@@ -2845,14 +2843,27 @@ begin
   end;
 end;
 
-// The index after the identifier characters that start at AIndex.
+// Whether a name starts at AIndex, with an ASCII letter, `$` or `_` or with a
+// non-ASCII letter: `<é />` opens an element and `<É extends B>(x: É) => x` a
+// type parameter list as their ASCII spellings do.
+function TGocciaJSXTransformer.NameStartsAt(const AIndex: Integer): Boolean;
+var
+  C: Char;
+begin
+  C := CharAt(AIndex);
+  Result := IsIdentifierStart(C) or IsNonASCIINamePart(C);
+end;
+
+// The index after the characters of a name that start at AIndex.
 function TGocciaJSXTransformer.IdentifierEndAt(const AIndex: Integer): Integer;
 var
   Steps: Integer;
 begin
   Result := AIndex;
   Steps := COMPILE_LIMIT_STEPS;
-  while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+  while (Result <= Length(FSource)) and
+        (IsIdentifierPart(FSource[Result]) or
+         IsNonASCIINamePart(FSource[Result])) do
   begin
     CountStep(Steps);
     Inc(Result);
@@ -3457,7 +3468,7 @@ begin
             (Word = KEYWORD_ABSTRACT) or
             // A predicate, `asserts x` or `asserts x is T`.
             ((Word = KEYWORD_ASSERTS) and
-             IsIdentifierStart(CharAt(SkipTriviaAt(WordEnd))) and
+             NameStartsAt(SkipTriviaAt(WordEnd)) and
              not HasLineBreakBetween(WordEnd, SkipTriviaAt(WordEnd))));
           AfterDot := False;
         end;

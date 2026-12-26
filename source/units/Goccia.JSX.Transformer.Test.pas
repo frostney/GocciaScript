@@ -826,7 +826,7 @@ end;
   names both. *)
 procedure TJSXTransformerTests.TestTagNameErrors;
 const
-  CASES: array[0..8, 0..1] of string = (
+  CASES: array[0..9, 0..1] of string = (
     ('const e = <\u0061 />;',
      'JSX: A tag name cannot hold an escape sequence'),
     ('const e = <a\u0062 />;',
@@ -842,11 +842,14 @@ const
     ('const e = <a></b>;',
      'JSX: Expected closing tag </a> but found </b>'),
     ('const e = <a.b></a.c>;',
-     'JSX: Expected closing tag </a.b> but found </a.c>')
+     'JSX: Expected closing tag </a.b> but found </a.c>'),
+    ('const e = <a ' + #$E9 + '="1" />;',
+     'JSX: Unsupported attribute syntax at "\xe9"')
   );
   (* The column of each error: at the escape, the `-` or the `.` that the
-    name cannot hold, and after a closing tag that names another element. *)
-  COLUMNS: array[0..8] of Integer = (12, 13, 15, 14, 15, 15, 15, 18, 22);
+    name cannot hold, after a closing tag that names another element, and at
+    the attribute name that a non-ASCII letter starts. *)
+  COLUMNS: array[0..9] of Integer = (12, 13, 15, 14, 15, 15, 15, 18, 22, 14);
 var
   I, Line, Column: Integer;
 begin
