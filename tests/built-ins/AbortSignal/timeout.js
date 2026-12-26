@@ -101,6 +101,21 @@ describe("AbortSignal.timeout", () => {
     expect(() => AbortSignal.timeout(Infinity)).toThrow(TypeError);
     expect(() => AbortSignal.timeout(1e20)).toThrow(TypeError);
   });
+
+  test("converts its argument as Web IDL's [EnforceRange] unsigned long long", () => {
+    // ToNumber: a BigInt and a Symbol are a TypeError, never a number
+    expect(() => AbortSignal.timeout(1n)).toThrow(TypeError);
+    expect(() => AbortSignal.timeout(Symbol())).toThrow(TypeError);
+    // the value is truncated before the range check, so -0.5 is 0 and 1.9 is 1
+    expect(AbortSignal.timeout(-0.5).aborted).toBe(false);
+    expect(AbortSignal.timeout(1.9).aborted).toBe(false);
+    expect(() => AbortSignal.timeout(-1)).toThrow(TypeError);
+    expect(() => AbortSignal.timeout(2 ** 53)).toThrow(TypeError);
+    // converted once
+    let reads = 0;
+    AbortSignal.timeout({ valueOf() { reads++; return 5; } });
+    expect(reads).toBe(1);
+  });
 });
 
 // AbortSignal.timeout is not one of the timers fake timers replace, as in

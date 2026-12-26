@@ -13249,6 +13249,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
+      opArgCount: R[A] := MkInt(Fr^.Argc);
       opSuperCallUp:
         begin
           Fr^.PC := PC;

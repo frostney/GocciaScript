@@ -408,8 +408,10 @@ const
     '          }'#10 +
     '          static timeout(milliseconds) {'#10 +
     '            if (arguments.length < 1) throw new TypeError("Failed to execute ''timeout'' on ''AbortSignal'': 1 argument required, but only 0 present.");'#10 +
-    '            const ms = Number(milliseconds);'#10 +
-    '            if (!NumberIsFinite(ms) || ms < 0 || ms > MAX_SAFE_INTEGER)'#10 +
+    '            // Web IDL [EnforceRange] unsigned long long: ToNumber, which unary plus is (a BigInt or a Symbol is a'#10 +
+    '            // TypeError), NaN and the infinities a TypeError, then truncated before the range is checked (so -0.5 is 0)'#10 +
+    '            let ms = +milliseconds;'#10 +
+    '            if (!NumberIsFinite(ms) || (ms = MathTrunc(ms) + 0) < 0 || ms > MAX_SAFE_INTEGER)'#10 +
     '              throw new TypeError("Failed to execute ''timeout'' on ''AbortSignal'': Value is outside the ''unsigned long long'' value range.");'#10 +
     '            // DOM '#$00A7' 3.2 AbortSignal.timeout: the signal aborts on a timer task after ms ("run steps after a timeout"),'#10 +
     '            // never before the code that created it yields. The timer is the host''s, so fake timers do not move it'#10 +

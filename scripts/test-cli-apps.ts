@@ -21661,6 +21661,68 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
   }
 });
 
+await section("Loader: a fetch whose arguments fail to convert sends nothing and writes no net.fetch event...", async () => {
+  // fetch converts its input and every RequestInit member, and runs the Request constructor's checks, before it asks the
+  // net capability (#3628): a call that fails there rejects with its own error, reaches no server and is not audited.
+  // The last call converts, so the server sees one request and the log holds the same events as a run of that call alone.
+  const tmp = makeTmp();
+  const seen: string[] = [];
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        seen.push(new URL(request.url).pathname);
+        return new Response("ok");
+      },
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    const failing = [
+      `await attempt("${base}/getter", { get method() { throw new RangeError("method"); } });`,
+      `await attempt("${base}/enum", { cache: "bogus" });`,
+      `await attempt("${base}/body", { method: "GET", body: "x" });`,
+      `await attempt("${base}/verb", { method: "OPTIONS" });`,
+      `await attempt("${base}/header", { headers: [["bad name", "v"]] });`,
+      `await attempt({ toString() { throw new EvalError("input"); } });`,
+    ];
+    const runCalls = (calls: string[], audit: string) => runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name); });",
+        ...calls,
+        `await attempt("${base}/sent");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    // what the log holds for the one call that converts, without its source position (its line differs between runs)
+    const logOf = (audit: string) =>
+      JSON.stringify(readCapabilityEvents(audit).events.map(({ source, ...event }) => event));
+    const alone = await runCalls([], join(tmp, "alone.jsonl"));
+    if (alone.exitCode !== 0 || alone.json.files?.[0]?.result !== "sent 200")
+      throw new Error(`The call that converts should be sent, got ${alone.exitCode} ${alone.json.files?.[0]?.result}: ${alone.stderr}`);
+    seen.length = 0;
+    const { exitCode, json, stderr } = await runCalls(failing, join(tmp, "conversion.jsonl"));
+    if (exitCode !== 0) throw new Error(`Conversion run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcome = json.files?.[0]?.result;
+    if (outcome !== "RangeError,TypeError,TypeError,TypeError,TypeError,EvalError,sent 200")
+      throw new Error(`Each failed conversion should reject with its own error, got ${outcome}`);
+    if (seen.join(",") !== "/sent")
+      throw new Error(`Only the call that converted should reach the server, got ${JSON.stringify(seen)}`);
+    const log = logOf(join(tmp, "conversion.jsonl"));
+    if (log !== logOf(join(tmp, "alone.jsonl")))
+      throw new Error(`Only the call that converted should be audited: ${log}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
 await section("Loader: a redirect to a non-ASCII host is checked in its ToASCII form against Unicode net scopes...", async () => {
   // The Location names b\u00fccher.invalid percent-encoded (a header value is bytes). The hop is checked as
   // xn--bcher-kva.invalid (ADR 0221): a Unicode deny refuses it, and a Unicode allow lets it reach name resolution,

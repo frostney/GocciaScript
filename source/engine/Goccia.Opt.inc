@@ -686,7 +686,7 @@ begin
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
     opNeg, opBitNot, opNot, opToNum, opToNumeric, opTypeof,
     opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opGetElem, opGetProp, opGetLength, opGetGlobal,
-    opCall, opGetMethod, opGetUpv, opNewObj: Result := OA(I);   { (GetMethod: A + 1 too, its this) }
+    opCall, opGetMethod, opGetUpv, opNewObj, opArgCount: Result := OA(I);   { (GetMethod: A + 1 too, its this) }
   else Result := -1;
   end;
 end;
