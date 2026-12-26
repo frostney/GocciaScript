@@ -12,5 +12,6 @@ ThreadStateAdd(FetchTasks, SizeOf(FetchTasks), 'Goccia.Fetch.FetchTasks');
 ThreadStateAdd(FetchTasksGone, SizeOf(FetchTasksGone), 'Goccia.Fetch.FetchTasksGone');
 ThreadStateAdd(RootedGen, SizeOf(RootedGen), 'Goccia.Fetch.RootedGen');
 ThreadStateAdd(Charge, SizeOf(Charge), 'Goccia.Fetch.Charge');
+ThreadStateAdd(OutlivesCall, SizeOf(OutlivesCall), 'Goccia.Fetch.OutlivesCall');
 ThreadStateAdd(CheckedURL, SizeOf(CheckedURL), 'Goccia.Fetch.CheckedURL');
 ThreadStateAdd(CheckedNormalizedURL, SizeOf(CheckedNormalizedURL), 'Goccia.Fetch.CheckedNormalizedURL');
