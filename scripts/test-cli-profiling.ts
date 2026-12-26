@@ -336,11 +336,11 @@ export function verifyCompileCounterGrowth(): void {
  * and returns the counters of its compile profile. `what` names the source in
  * the error for a run that fails. */
 function compileCounters(tmp: string, base: string, extension: string, text: string,
-  what: string): Record<string, number> {
+  what: string, flags: string[] = []): Record<string, number> {
   const source = join(tmp, `${base}.${extension}`);
   const output = join(tmp, `${base}.json`);
   writeFileSync(source, text);
-  const proc = spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
+  const proc = spawnSync([resolve(RUNNER), source, ...flags, "--profile=compile", `--profile-output=${output}`],
     { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
   if (proc.exitCode !== 0)
     throw new Error(`${what} exited ${proc.exitCode}: ${proc.stderr.toString()}`);
@@ -786,7 +786,9 @@ export function verifyArrowProbeBound(): void {
     // parse reads a body's `<` from the record it leaves (#3553).
     const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
     const tick = "`";
-    const bodies: [string, string, (n: number) => string, number][] = [
+    // The file extension, the source at size n, the smaller size, and the
+    // runner's flags.
+    const bodies: [string, string, (n: number) => string, number, string[]?][] = [
       ["a chain of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
       ["a chain of bodies asserting a type with two arguments", "ts", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
       ["a chain of bodies constructing with two type arguments", "ts", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
@@ -806,11 +808,14 @@ export function verifyArrowProbeBound(): void {
       ["a nest through JSX elements", "tsx", (n) => `${"c ? (p): T => <i>{".repeat(n)}x${"}</i> : 1".repeat(n)}`, 75],
       ["a nest through superclasses in parentheses", "ts", (n) => `${"c ? (p): T => class extends (".repeat(n)}x${") {} : 1".repeat(n)}`, 75],
       ["a nest through generic classes whose superclasses divide an asserted value", "ts", (n) => `${"c ? (p): T => class<A, B> extends (x as Array<number> / ".repeat(n)}2${") {} : 1".repeat(n)}`, 75],
+      ["a nest through superclasses that are class expressions", "ts", (n) => `${"c ? (p): T => class extends class { m() { return ".repeat(n)}x${"; } } {} : 1".repeat(n)}`, 75],
+      ["a nest through function expressions' parameter defaults", "ts", (n) => `${"c ? (p): T => function (a = ".repeat(n)}x${") {} : 1".repeat(n)}`, 75, ["--compat-function"]],
+      ["a nest through superclasses that are function expressions", "ts", (n) => `${"c ? (p): T => class extends function (a = ".repeat(n)}x${") {} {} : 1".repeat(n)}`, 75, ["--compat-function"]],
       ["a line of comparisons in a nest of consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}${"a < ".repeat(n)}b${" : 1".repeat(n)}`, 75],
     ];
-    for (const [what, extension, text, size] of bodies) {
+    for (const [what, extension, text, size, flags] of bodies) {
       const [short, long] = [size, size * 2].map((n) =>
-        compileCounters(tmp, `body-${n}`, extension, `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.${extension})`));
+        compileCounters(tmp, `body-${n}`, extension, `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.${extension})`, flags));
       for (const counter of ["arrowProbeTokens", "typeArgumentProbeTokens"]) {
         if (long[counter] > Math.max(short[counter], 1) * 2.5)
           throw new Error(`${what} (.${extension}) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);

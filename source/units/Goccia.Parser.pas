@@ -685,7 +685,7 @@ type
     function ReturnTypedArrowClosesConsequents(
       const ATypeStart, ATypeEnd: Integer): Boolean;
     function KnownColonRun(const AKey: Integer; out AComplete: Boolean): Integer;
-    procedure SkipAssignmentExpressionForProbe;
+    procedure SkipAssignmentExpressionForProbe(const AGroup: Boolean = False);
     function ExtractSourceRange(const AStartLine, AStartColumn: Integer): string;
     function ExtractSourceRangeLazy(const AStartLine, AStartColumn: Integer): TGocciaLazySourceText;
     function ConvertNumberLiteral(const ALexeme: string): Double;
@@ -15091,7 +15091,11 @@ end;
 // own '?' (#3553). A scan that reads a '/' or a template lexed before it
 // keeps nothing for the scans that would read that token, since a scan of
 // its own could lex it apart.
-procedure TGocciaParser.SkipAssignmentExpressionForProbe;
+//
+// With AGroup the cursor is on a '(', '[' or '{', and the scan reads that
+// group, up to and past its closer, keeping the ends of the scans inside it:
+// a function head's parameters, or what a superclass holds in brackets.
+procedure TGocciaParser.SkipAssignmentExpressionForProbe(const AGroup: Boolean);
 type
   // What the scan knows at one depth of brackets.
   TLevel = record
@@ -15280,11 +15284,11 @@ var
           Exit;
         if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
           Exit;
-        Advance;
-        SkipToGroupClose(gttLeftParen, gttRightParen, False, False);
-        if not CheckWithLexicalGoal(gttRightParen, glgInputElementDiv) then
+        // The parameters are scanned as a group, so the ends of the scans in
+        // their defaults are kept for the probes there.
+        SkipAssignmentExpressionForProbe(True);
+        if Previous.TokenType <> gttRightParen then
           Exit;
-        Advance;
         if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
         begin
           Advance;
@@ -15316,8 +15320,9 @@ var
   // `implements`, with the type arguments the parse reads after it: a call's
   // as Call reads them, then the clause's own (ParseClassBodyImpl). What a
   // parenthesis or a square bracket holds, a call's arguments or an
-  // expression, is scanned as any expression is, so its type syntax is read
-  // as the parse reads it and its ends are kept for the probes inside it.
+  // expression, and the body of a class or function expression in it, are
+  // scanned as a group, so the type syntax in them is read as the parse reads
+  // it and the ends of the scans inside them are kept for the probes there.
   function SkipHeritage: Boolean;
   var
     BracketDepth: Integer;
@@ -15360,15 +15365,26 @@ var
           end;
           Exit(CollectGenericParameters(False) <> '');
         end;
-        if NeedsOperand and (HeritageType = gttClass) then
+        // A class or function expression is one operand, its body
+        // included, on any line after its head.
+        if ((NeedsOperand and (HeritageType = gttClass)) or
+            ((HeritageType = gttFunction) and
+             (NeedsOperand or
+              ((Previous.TokenType = gttIdentifier) and
+               not Previous.ContainsEscape and
+               (Previous.Lexeme = KEYWORD_ASYNC) and
+               not HasLineTerminatorBetween(Previous, HeritageToken))))) then
         begin
-          if not SkipClassHead then
+          if HeritageType = gttClass then
+          begin
+            if not SkipClassHead then
+              Exit(False);
+          end
+          else if not SkipFunctionHead then
             Exit(False);
-          Advance; // the '{' of its body
-          SkipToGroupClose(gttLeftBrace, gttRightBrace, True, False);
-          if not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) then
+          SkipAssignmentExpressionForProbe(True); // its body
+          if Previous.TokenType <> gttRightBrace then
             Exit(False);
-          Advance;
           NeedsOperand := False;
           Continue;
         end;
@@ -15389,28 +15405,9 @@ var
           Closer := gttRightParen
         else
           Closer := gttRightBracket;
-        Advance;
-        while True do
-        begin
-          if CheckWithLexicalGoal(Closer, glgInputElementRegExp) then
-            Break;
-          if CheckWithLexicalGoal(gttComma, glgInputElementRegExp) then
-          begin
-            Advance; // an elision
-            Continue;
-          end;
-          if CheckWithLexicalGoal(gttSpread, glgInputElementRegExp) then
-            Advance;
-          SkipAssignmentExpressionForProbe;
-          // A ':' the scan stops at is a conditional's whose '?' it could not
-          // pair, `(c ? (p): T => x : y)`: the scan after it reads on.
-          if not MatchWithLexicalGoal(gttComma, glgInputElementDiv) and
-             not MatchWithLexicalGoal(gttColon, glgInputElementDiv) then
-            Break;
-        end;
-        if not CheckWithLexicalGoal(Closer, glgInputElementDiv) then
+        SkipAssignmentExpressionForProbe(True);
+        if Previous.TokenType <> Closer then
           Exit(False);
-        Advance;
         NeedsOperand := False;
         Continue;
       end;
@@ -15541,7 +15538,7 @@ begin
   ScanState.RecordsGroups := True;
   try
     // This scan itself starts after the '=>' or ':' before the cursor.
-    if FCurrent > 0 then
+    if (FCurrent > 0) and not AGroup then
       AddPending;
     while True do
     begin
@@ -15739,6 +15736,8 @@ begin
       end;
       AdvanceScanLexicalState(ScanState, CurrentType);
       Advance;
+      if AGroup and (Depth = 0) then
+        Exit;
       if CurrentType in [gttArrow, gttColon] then
         AddPending;
       // Every test that ends the skip is made at depth 0, and a group whose
@@ -18490,9 +18489,12 @@ begin
           // `readonly` are type operators, as TypeScript reads them
           // (parseTypeOperatorOrHigher), and wait for their operand: the '{'
           // after `function (): keyof` opens an object type, and the next
-          // one the function's body (#3542).
+          // one the function's body (#3542). After `typeof`, or written with
+          // an escape, each is a name: `typeof readonly` is a query.
           if WasInReturnType and InReturnType and WasNeedsOperand and
              not PreviousWasDot and (TokenType = gttIdentifier) and
+             not Token.ContainsEscape and Assigned(PreviousToken) and
+             (PreviousToken.TokenType <> gttTypeof) and
              ((Token.Lexeme = KEYWORD_KEYOF) or
               (Token.Lexeme = KEYWORD_UNIQUE) or
               (Token.Lexeme = KEYWORD_READONLY)) then

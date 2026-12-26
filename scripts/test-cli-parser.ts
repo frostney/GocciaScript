@@ -8211,7 +8211,8 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
 
     // A function expression's return type ends where a complete type does:
     // `void` there is the type, not the operator waiting for its operand, and
-    // `keyof` waits for its own (#3542). The forms run with --compat-function
+    // `keyof` waits for its own (#3542), but after `typeof` or written with an
+    // escape it is a name. The forms run with --compat-function
     // (tests/language/types-as-comments/function-keyword/).
     const completeReturnTypes = [
       "let f: (x = function (): void {}) => void;",
@@ -8220,6 +8221,11 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       "let f: new (x = function (): void {}) => void;",
       "let f: (x = function (): void {} ? 1 : 2) => void;",
       "let f: (x = function (): keyof { k: 1 } {}) => void;",
+      "let f: (x = function (): typeof readonly {}) => void;",
+      "let f: (x = function (): typeof unique {}) => void;",
+      "let f: (x = function (): typeof keyof {}) => void;",
+      "let f: (x = function (): r\\u0065adonly {}) => void;",
+      "let f: { [function (): typeof keyof {}.name]: number } = {} as any;",
       "let f: (x = void 0) => void;",
     ];
     for (const line of completeReturnTypes) {
@@ -15877,8 +15883,9 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
 {
   console.log("A return-typed arrow in a consequent finds the end of a function or class head in its body...");
   // An async function expression's '{' on a line of its own after its return
-  // type opens its body, and a class's superclass in parentheses is read as
-  // any expression is, an asserted value divided in it too. Each runs with
+  // type opens its body, a class's superclass in parentheses is read as any
+  // expression is, an asserted value divided in it too, and a function or
+  // class expression as a superclass is one operand, its body included. Each runs with
   // automatic semicolon insertion off and on, as outside a conditional.
   const cases: ReadonlyArray<readonly [string, string, string, string[]]> = [
     ["an async function expression with its body on the next line", "ts",
@@ -15889,6 +15896,10 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
       "const c = true, x = 2;\nconst f = c ? (p) =>\n  class extends (x / 2) {} : 1;\nconsole.log(typeof f);\n", []],
     ["a class whose superclass holds such a conditional", "ts",
       "const c = true;\nconst f = c ? (p): T => class extends (c ? (q): T => class {} : 1) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass is a function expression, its body on the next line", "ts",
+      "const f = true ? (p): T => class extends function(): void {}\n{} : 1;\nconsole.log(typeof f(0));\n", ["--compat-function"]],
+    ["a class whose superclass is a class expression, its body on the next line", "ts",
+      "const f = true ? (p): T => class extends class { m() { return 1; } }\n{} : 1;\nconsole.log(typeof f(0));\n", []],
   ];
   const tmp = mkdtemp("goccia-consequent-heads-");
   try {

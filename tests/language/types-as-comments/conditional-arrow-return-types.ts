@@ -347,6 +347,13 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
     expect(typeof r).toBe("function");
   });
 
+  test("a class expression whose superclass is a class expression", () => {
+    const p = a ? (y): unknown => class extends class { k = 1; }
+    {} : 0;
+
+    expect(new ((p as () => new () => { k: number })())().k).toBe(1);
+  });
+
   test("a chain of comparisons", () => {
     const n = 1;
     const v = a ? (x): boolean => n < n < n < n < b : 0;
