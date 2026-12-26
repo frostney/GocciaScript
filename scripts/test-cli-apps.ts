@@ -22684,6 +22684,52 @@ await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF
   }
 });
 
+await section("goccia:ast returns the text it was given and ranges that read it, under every locale (#2758)...", async () => {
+  // The suite runs under one locale; the report was once built in the process
+  // code page, so under C or Latin-1 an accented letter became "?" and an
+  // astral character was dropped, shifting every range after it. The probe
+  // prints only ASCII, so the console's own conversion does not matter.
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "probe.mjs"), [
+      'import { parse } from "goccia:ast";',
+      "const texts = [",
+      '  \'x = "\\u{1F600}"; y;\', \'x = "\\uD800"; y;\', \'x = "\\u00E9\\u4E2D\\uFFFE\\uFFFF"; y;\',',
+      '  \'"\\u{1F600}"; abc; // c\\u00E9\\n/* \\uDC00 */ d;\',',
+      "];",
+      "let bad = 0;",
+      "for (const text of texts) {",
+      "  const r = parse(text, { expressions: true, tokens: true });",
+      "  if (r.source !== text) bad++;",
+      "  const walk = (n) => {",
+      "    if (!n || typeof n !== \"object\") return;",
+      "    if (Array.isArray(n)) { n.forEach(walk); return; }",
+      "    if (typeof n.start === \"number\" && typeof n.end === \"number\" &&",
+      "        r.source.slice(n.start, n.end) !== text.slice(n.start, n.end)) bad++;",
+      "    for (const k of Object.keys(n)) if (k !== \"loc\") walk(n[k]);",
+      "  };",
+      "  walk(r.root); walk(r.tokens); walk(r.comments);",
+      "}",
+      'console.log("AST-BAD " + bad);',
+      "",
+    ].join("\n"));
+    const locales = process.platform === "win32" ? [undefined] : [ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL, UTF8_LOCALE.LC_ALL];
+    for (const locale of locales) {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.LANG;
+      delete env.LC_CTYPE;
+      delete env.LC_ALL;
+      if (locale) env.LC_ALL = locale;
+      const proc = spawnSync([resolve(RUNNER), "probe.mjs", "--experimental-ast"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      if (proc.exitCode !== 0 || !containsLine(proc.stdout.toString(), "AST-BAD 0"))
+        throw new Error(`goccia:ast under ${locale ?? "the default locale"} should return its text whole: ` +
+          `${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: virtual definitions validate eagerly but JavaScript parses lazily...", async () => {
   const unused = spawnSync(
     [RUNNER, "-", "--module", "host:unused=!!! not valid JavaScript !!!"],
