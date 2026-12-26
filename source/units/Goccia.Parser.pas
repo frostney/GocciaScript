@@ -1135,6 +1135,16 @@ type
       parse: it asks a parser of its own, on a lexer over its input, which
       moves to AOffset. }
     function NewTypeArgumentsEnd(const AOffset: Integer): Integer;
+    { Reads the Expression that the bytes AStartOffset ..< AEndOffset (0-based)
+      of the lexer's input start with, for a preprocessor that copies them
+      into source it writes and has to know first that they hold one
+      expression, the JSX transformer's expression container: True when it
+      holds nothing after the expression. ANextStart and ANextEnd are where
+      the token after it starts and ends, AEndOffset at the end;
+      AIsSequence, whether the expression is a comma expression. Raises the
+      TGocciaSyntaxError of bytes that do not start with an expression. }
+    function ReadsOneExpression(const AStartOffset, AEndOffset: Integer;
+      out ANextStart, ANextEnd: Integer; out AIsSequence: Boolean): Boolean;
     function Expression: TGocciaExpression;
     function AtEnd: Boolean;
     function GetWarning(const AIndex: Integer): TGocciaParserWarning; {$IFDEF FPC}inline;{$ENDIF}
@@ -20769,6 +20779,34 @@ begin
     Result := Previous.Span.EndOffset
   else
     Result := -1;
+end;
+
+// The tree is read only for its kind, so it is built in an arena of its own
+// and freed with it, whatever else is parsing on this thread.
+function TGocciaParser.ReadsOneExpression(const AStartOffset,
+  AEndOffset: Integer; out ANextStart, ANextEnd: Integer;
+  out AIsSequence: Boolean): Boolean;
+var
+  Arena, PreviousArena: TGocciaASTArena;
+  Next: TGocciaToken;
+begin
+  FLexer.Restart(AStartOffset, AEndOffset);
+  FCurrent := 0;
+  Arena := TGocciaASTArena.Create;
+  try
+    PreviousArena := ActivateASTArena(Arena);
+    try
+      AIsSequence := ParseExpressionUnchecked is TGocciaSequenceExpression;
+      Next := PeekWithLexicalGoal(glgInputElementDiv);
+      Result := Next.TokenType = gttEOF;
+      ANextStart := Next.Span.StartOffset;
+      ANextEnd := Next.Span.EndOffset;
+    finally
+      RestoreASTArena(PreviousArena);
+    end;
+  finally
+    Arena.Free;
+  end;
 end;
 
 // Call-site type arguments (`fn<T>(x)`, `obj.fn<T>(x)`, `tag<T>`...``), and

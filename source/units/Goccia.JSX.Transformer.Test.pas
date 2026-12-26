@@ -24,6 +24,10 @@ type
     procedure TestDivisionAfterConstructorTypeArguments;
     procedure TestExportedCallNamedAs;
     procedure TestSerializedSourceMapTranslatesAfterAnElement;
+    procedure TestContainerTextCannotLeaveItsPlace;
+    procedure TestContainerErrorStandsWhereTheTextGoesWrong;
+    procedure TestCommaExpressionStaysOneValue;
+    procedure TestPragmaThatIsNotANameIsIgnored;
   public
     procedure SetupTests; override;
   end;
@@ -84,6 +88,47 @@ begin
     TestExportedCallNamedAs);
   Test('a serialized source map gives the line of the code after an element',
     TestSerializedSourceMapTranslatesAfterAnElement);
+  Test('the text of an expression container cannot leave its place',
+    TestContainerTextCannotLeaveItsPlace);
+  Test('a container error stands where its text goes wrong',
+    TestContainerErrorStandsWhereTheTextGoesWrong);
+  Test('a comma expression in a container stays one value',
+    TestCommaExpressionStaysOneValue);
+  Test('a factory pragma that is not a name or dotted names is ignored',
+    TestPragmaThatIsNotANameIsIgnored);
+end;
+
+{ The message of the syntax error that transforming ASource raises, and its
+  line and column; an empty message when it raises none. }
+function TransformError(const ASource: string; out ALine, AColumn: Integer): string;
+var
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  Result := '';
+  ALine := 0;
+  AColumn := 0;
+  try
+    TransformResult := TGocciaJSXTransformer.Transform(ASource, 'input.jsx');
+    TransformResult.SourceMap.Free;
+    TransformResult.OriginMap.Free;
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      Result := E.Message;
+      ALine := E.Line;
+      AColumn := E.Column;
+    end;
+  end;
+end;
+
+function TransformedSource(const ASource, AFileName: string): string;
+var
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  TransformResult := TGocciaJSXTransformer.Transform(ASource, AFileName);
+  Result := TransformResult.Source;
+  TransformResult.SourceMap.Free;
+  TransformResult.OriginMap.Free;
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -289,6 +334,114 @@ begin
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;
   end;
+end;
+
+{ Text that closes the generated call early and opens a new one would run code
+  outside the element, so each place the pass copies program text into the
+  call refuses it. }
+procedure TJSXTransformerTests.TestContainerTextCannotLeaveItsPlace;
+const
+  CASES: array[0..5, 0..1] of string = (
+    ('const e = <p>{1), (globalThis.hit = 1), (2}</p>;',
+     'JSX: Expected "}" to end the expression container, found ")"'),
+    ('const e = <p a={1, b: (globalThis.hit = 1)} />;',
+     'JSX: Expected "}" to end the value of attribute a, found ":"'),
+    ('const e = <p {...x), (globalThis.hit = 1), (y} />;',
+     'JSX: Expected "}" to end the spread attribute, found ")"'),
+    ('const e = <p>{...x), (globalThis.hit = 1), (y}</p>;',
+     'JSX: Expected "}" to end the spread child, found ")"'),
+    ('const e = <>{a), (globalThis.hit = 1), (b}</>;',
+     'JSX: Expected "}" to end the expression container, found ")"'),
+    ('const e = <p a={} />;',
+     'JSX: Expected an expression in the value of attribute a')
+  );
+var
+  I, Line, Column: Integer;
+begin
+  for I := Low(CASES) to High(CASES) do
+    Expect<string>(TransformError(CASES[I, 0], Line, Column)).ToBe(CASES[I, 1]);
+end;
+
+{ The error stands at the first token that does not belong to the one
+  expression, at its place in the original file, also after elements nested
+  in the container and across lines. }
+procedure TJSXTransformerTests.TestContainerErrorStandsWhereTheTextGoesWrong;
+var
+  Line, Column: Integer;
+begin
+  Expect<string>(TransformError(
+    'const e = [<i>{a}</i>, <b q={c} />, <u>{d, e), (f}</u>];',
+    Line, Column)).ToBe(
+    'JSX: Expected "}" to end the expression container, found ")"');
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(45);
+
+  Expect<string>(TransformError(
+    'const e = (' + #10 +
+    '  <p>' + #10 +
+    '    <u>{<b>' + #10 +
+    '      {c}' + #10 +
+    '    </b>), (f}</u>' + #10 +
+    '  </p>' + #10 +
+    ');', Line, Column)).ToBe(
+    'JSX: Expected "}" to end the expression container, found ")"');
+  Expect<Integer>(Line).ToBe(5);
+  Expect<Integer>(Column).ToBe(9);
+
+  Expect<string>(TransformError(
+    'const e = <p q={<i>{a}</i>} r={' + #10 +
+    '  <b>{c}</b>' + #10 +
+    '  , f), (a' + #10 +
+    '} />;', Line, Column)).ToBe(
+    'JSX: Expected "}" to end the value of attribute r, found ")"');
+  Expect<Integer>(Line).ToBe(3);
+  Expect<Integer>(Column).ToBe(6);
+
+  Expect<string>(TransformError(
+    'const e = <p>{<i />}{<b />}<u {...x), (a} /></p>;',
+    Line, Column)).ToBe(
+    'JSX: Expected "}" to end the spread attribute, found ")"');
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(36);
+
+  Expect<string>(TransformError(
+    'const e = <p>{<i>' + #10 + '</i> ? a}</p>;', Line, Column)).ToBe(
+    'JSX: Expected ":" in conditional expression in the expression container');
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(9);
+
+  Expect<string>(TransformError(
+    'const e = <p>{a // ), (' + #10 + '  ]}</p>;', Line, Column)).ToBe(
+    'JSX: Expected "}" to end the expression container, found "]"');
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(3);
+end;
+
+{ A comma expression is one value, as TypeScript reads it, so the call takes
+  it in parentheses instead of as two arguments or two properties. The `(`
+  takes the place of the space before it, so the columns after it stay. }
+procedure TJSXTransformerTests.TestCommaExpressionStaysOneValue;
+begin
+  Expect<string>(TransformedSource('const e = <p q={a, b}>{c, d}</p>;',
+    'input.jsx')).ToBe(
+    'const e = createElement("p", { q:(a, b) },(c, d));');
+  Expect<string>(TransformedSource('const e = <p {...a, b}>{...c, d}</p>;',
+    'input.jsx')).ToBe(
+    'const e = createElement("p", Object.assign({}, (a, b)),...(c, d));');
+end;
+
+{ A pragma's value is copied into each call, so one that is not a name or
+  names joined by dots is ignored, as TypeScript and esbuild ignore it. }
+procedure TJSXTransformerTests.TestPragmaThatIsNotANameIsIgnored;
+begin
+  Expect<string>(TransformedSource('/* @jsxFactory h),(f()),(h */' + #10 +
+    '/* @jsxFragment F;g();F */' + #10 + 'const e = <p><></></p>;',
+    'input.jsx')).ToBe('/* @jsxFactory h),(f()),(h */' + #10 +
+    '/* @jsxFragment F;g();F */' + #10 +
+    'const e = createElement("p", null, createElement(Fragment, null));');
+  Expect<string>(TransformedSource('/* @jsxFactory a.b */' + #10 +
+    'const e = <p />;', 'input.jsx')).ToBe('/* @jsxFactory a.b */' + #10 +
+    'const e = a.b("p", null);');
 end;
 
 begin

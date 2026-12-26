@@ -71,6 +71,21 @@ type
         Depth: Integer;
         SawOf: Boolean;
       end;
+      // The places an expression container stands in, which its diagnostics
+      // name: a child, an attribute's value, a spread attribute and a spread
+      // child.
+      TContainerKind = (ckChild, ckAttribute, ckSpreadAttribute,
+        ckSpreadChild);
+      // An element read inside an expression container: its input positions,
+      // Finish exclusive, the line and column after it, and whether it spans
+      // lines.
+      TElementSpan = record
+        Start: Integer;
+        Finish: Integer;
+        EndLine: Integer;
+        EndColumn: Integer;
+        HasLineBreak: Boolean;
+      end;
   private
     FSource: string;
     FPos: Integer;
@@ -98,11 +113,24 @@ type
     // How deep expression containers and template substitutions nest, each
     // read by a TransformSource of its own.
     FExpressionDepth: Integer;
-    // Whether the container or substitution read last holds a `<` outside its
-    // own parentheses and braces. A container that does goes in parentheses:
-    // written next to each other in the factory's call, `f < a` and `b > (c)`
-    // would read as one call with type arguments.
-    FContainerHasLessThan: Boolean;
+    // Whether the container read last goes in parentheses: one that holds a
+    // `<` outside its own parentheses and braces, since written next to each
+    // other in the factory's call, `f < a` and `b > (c)` would read as one
+    // call with type arguments, and one that holds a comma expression, which
+    // is one value (CheckContainer).
+    FContainerNeedsParentheses: Boolean;
+    // How many expression containers are being read; inside one the elements
+    // read are noted in FElementSpans, innermost element's first, and those an
+    // element holds are dropped when it ends, so a container finds there the
+    // elements of its own text (CheckContainer).
+    FContainerDepth: Integer;
+    FElementSpans: array of TElementSpan;
+    FElementSpanCount: Integer;
+    // The parser that reads a container's text when no element stands in it
+    // (CheckContainer), and its lexer, over this source; nil before the first
+    // is asked for. A container's transformer uses the same two.
+    FCheckParser: TGocciaParser;
+    FCheckLexer: TGocciaLexer;
     FHasJSX: Boolean;
     FFileName: string;
     FJSXDepth: Integer;
@@ -251,9 +279,18 @@ type
     function CollectJSXText: string;
     function IsCommentOnlyJSXExpression(out AClosingBrace: Integer;
       var AComments: TGocciaCommentSpanArray): Boolean;
-    procedure CopyJSXExpression;
-    function TransformContainerAt(
+    procedure CopyJSXExpression(const AKind: TContainerKind;
+      const AAttributeName: string);
+    function TransformContainerAt(const AKind: TContainerKind;
+      const AAttributeName: string;
       out AResult: TGocciaJSXTransformResult): Integer;
+    procedure CheckContainer(const AKind: TContainerKind;
+      const AAttributeName: string; const AStart, AStartLine, AStartColumn,
+      AFirstElement: Integer);
+    function ContainerName(const AKind: TContainerKind;
+      const AAttributeName: string): string;
+    procedure PositionAt(const AIndex, AFromIndex, AFromLine,
+      AFromColumn: Integer; out ALine, AColumn: Integer);
     procedure ExpectJSXClosingTag(const ATagName: string);
     function TrimJSXWhitespace(const AText: string): string;
     function EscapeJSXString(const AText: string): string;
@@ -402,6 +439,8 @@ begin
     finally
       Transformer.FListParser.Free;
       Transformer.FListLexer.Free;
+      Transformer.FCheckParser.Free;
+      Transformer.FCheckLexer.Free;
       Transformer.FSourceMap.Free;
     end;
   finally
@@ -2781,7 +2820,7 @@ begin
       AdvanceInput;
       AdvanceInput;
 
-      ValueEnd := TransformContainerAt(SubResult);
+      ValueEnd := TransformContainerAt(ckSpreadAttribute, '', SubResult);
       try
         while not IsAtEnd and (FPos < ValueEnd) do
           AdvanceInput;
@@ -2790,7 +2829,7 @@ begin
         Segments[SegmentCount - 1].Kind := askSpread;
         ValuePrefix := StringOfChar(#10, SpreadLineBreaks);
         SpreadBaseColumn := 0;
-        if FContainerHasLessThan then
+        if FContainerNeedsParentheses then
         begin
           ValuePrefix := ValuePrefix + '(';
           SubResult.Source := SubResult.Source + ')';
@@ -2919,12 +2958,12 @@ begin
       begin
         NoteToken(jtkPunctuator, FPos, FPos + 1);
         AdvanceInput;
-        ValueEnd := TransformContainerAt(SubResult);
+        ValueEnd := TransformContainerAt(ckAttribute, AttrName, SubResult);
         try
           while not IsAtEnd and (FPos < ValueEnd) do
             AdvanceInput;
           // The `(` takes the place of the space, so the value's columns stay.
-          if FContainerHasLessThan then
+          if FContainerNeedsParentheses then
           begin
             ValuePrefix := ' ' + FormatPropertyKey(AttrName) + ':(';
             SubResult.Source := SubResult.Source + ')';
@@ -3004,6 +3043,7 @@ var
   TextStart: Integer;
   ContainerComments: TGocciaCommentSpanArray;
   Message: string;
+  Kind: TContainerKind;
 
   // Copies a spread child's `...` and the trivia before it.
   procedure CopySpreadDots;
@@ -3066,12 +3106,16 @@ begin
       Emit(',');
       FSourceMap.AddMapping(FOutputLine, FOutputColumn - 1, 0,
         ChildStartLine - 1, ChildStartColumn - 1);
+      Kind := ckChild;
       if IsSpreadAt(FPos) then
+      begin
         CopySpreadDots;
+        Kind := ckSpreadChild;
+      end;
       Emit(' ');
       SpaceIndex := FOutput.Length;
-      CopyJSXExpression;
-      if FContainerHasLessThan then
+      CopyJSXExpression(Kind, '');
+      if FContainerNeedsParentheses then
       begin
         FOutput.ReplaceChar(SpaceIndex, '(');
         Emit(')');
@@ -3203,6 +3247,7 @@ end;
   measured in this source and its errors are positioned in it. Returns where
   it stopped: the container's closing brace, or the end of the input. }
 function TGocciaJSXTransformer.TransformContainerAt(
+  const AKind: TContainerKind; const AAttributeName: string;
   out AResult: TGocciaJSXTransformResult): Integer;
 var
   Inner: TGocciaJSXTransformer;
@@ -3220,8 +3265,10 @@ begin
     Inner.FTypeScannedTo := FTypeScannedTo;
     Inner.FListParser := FListParser;
     Inner.FListLexer := FListLexer;
+    Inner.FCheckParser := FCheckParser;
+    Inner.FCheckLexer := FCheckLexer;
     try
-      Inner.CopyJSXExpression;
+      Inner.CopyJSXExpression(AKind, AAttributeName);
       Inner.AnchorOrigin;
       AResult.Source := Inner.FOutput.ToString;
       AResult.SourceMap := Inner.FSourceMap;
@@ -3234,10 +3281,12 @@ begin
       AResult.Comments := Inner.FComments;
       Result := Inner.FPos;
       FTypeScannedTo := Inner.FTypeScannedTo;
-      FContainerHasLessThan := Inner.FContainerHasLessThan;
+      FContainerNeedsParentheses := Inner.FContainerNeedsParentheses;
     finally
       FListParser := Inner.FListParser;
       FListLexer := Inner.FListLexer;
+      FCheckParser := Inner.FCheckParser;
+      FCheckLexer := Inner.FCheckLexer;
       Inner.FSourceMap.Free;
     end;
   finally
@@ -3245,16 +3294,280 @@ begin
   end;
 end;
 
-procedure TGocciaJSXTransformer.CopyJSXExpression;
+function TGocciaJSXTransformer.ContainerName(const AKind: TContainerKind;
+  const AAttributeName: string): string;
+begin
+  case AKind of
+    ckAttribute:
+      Result := Format('the value of attribute %s', [AAttributeName]);
+    ckSpreadAttribute:
+      Result := 'the spread attribute';
+    ckSpreadChild:
+      Result := 'the spread child';
+  else
+    Result := 'the expression container';
+  end;
+end;
+
+// The line and column of the input position AIndex, read on from AFromIndex,
+// which is at AFromLine and AFromColumn, as AdvanceInput counts them.
+procedure TGocciaJSXTransformer.PositionAt(const AIndex, AFromIndex,
+  AFromLine, AFromColumn: Integer; out ALine, AColumn: Integer);
+var
+  Index: Integer;
+begin
+  ALine := AFromLine;
+  AColumn := AFromColumn;
+  for Index := AFromIndex to AIndex - 1 do
+    if EndsLineAt(FSource, Index) then
+    begin
+      Inc(ALine);
+      AColumn := 1;
+    end
+    else
+      Inc(AColumn);
+end;
+
+{ The parsers that read a container's text take whatever an expression may
+  hold in any file: every compatibility option, and the `await` and `yield`
+  of an async generator's body. What the program's own options refuse in
+  the text, its parse refuses after this pass. }
+procedure ConfigureContainerParser(const AParser: TGocciaParser);
+var
+  Options: TGocciaParserOptions;
+begin
+  FillChar(Options, SizeOf(Options), 0);
+  Options.VarDeclarationsEnabled := True;
+  Options.FunctionDeclarationsEnabled := True;
+  Options.TraditionalForLoopsEnabled := True;
+  Options.WhileLoopsEnabled := True;
+  Options.LooseEqualityEnabled := True;
+  Options.NonStrictModeEnabled := True;
+  Options.ImportMetaAllowed := True;
+  Options.LabelStatementsEnabled := True;
+  Options.ForInLoopsEnabled := True;
+  AParser.ApplyOptions(Options);
+  AParser.SetFunctionContext(True, True);
+end;
+
+(* Checks that the text of the container that starts at AStart, at AStartLine
+  and AStartColumn, and ends at FPos, its `}`, is one expression: the JSX
+  grammar's AssignmentExpression, after a `...` in a spread; a comma
+  expression is one too, as TypeScript reads it, and goes in parentheses in
+  the factory's call. The text is copied into source this pass writes, where
+  a `)` or a `,` in it would end its argument or property and the rest would
+  run outside it (`<a>{1), (f()), (2}</a>`). Its elements, from
+  FElementSpans[AFirstElement] on, were checked when they were read, and each
+  stands in for itself as a call: the parser reads the rest of the text, so
+  the text it reads costs no more than the container's own, however deep
+  elements and containers nest. A diagnostic stands where the parser stopped,
+  in this input. *)
+procedure TGocciaJSXTransformer.CheckContainer(const AKind: TContainerKind;
+  const AAttributeName: string; const AStart, AStartLine, AStartColumn,
+  AFirstElement: Integer);
+const
+  ELEMENT_STAND_IN = ' _() ';
+  ELEMENT_LINES_STAND_IN = ' _()' + #10;
+  MAX_FOUND_LENGTH = 20;
+type
+  TPiece = record
+    TextStart: Integer;
+    Start: Integer;
+    Finish: Integer;
+    Line: Integer;
+    Column: Integer;
+  end;
+var
+  Finish, NextStart, NextEnd, From, Line, Column, Index, PieceIndex: Integer;
+  IsWhole, IsSequence: Boolean;
+  Pieces: array of TPiece;
+  Text: TStringBuffer;
+  TextRead, Found: string;
+  Lexer: TGocciaLexer;
+  Parser: TGocciaParser;
+
+  procedure AddPiece(const APieceStart, APieceFinish, APieceLine,
+    APieceColumn: Integer);
+  begin
+    SetLength(Pieces, Length(Pieces) + 1);
+    Pieces[High(Pieces)].TextStart := Text.Length;
+    Pieces[High(Pieces)].Start := APieceStart;
+    Pieces[High(Pieces)].Finish := APieceFinish;
+    Pieces[High(Pieces)].Line := APieceLine;
+    Pieces[High(Pieces)].Column := APieceColumn;
+    Text.Append(Copy(FSource, APieceStart, APieceFinish - APieceStart));
+  end;
+
+  // The piece the 0-based offset AOffset into the text read is in, or after.
+  function PieceAt(const AOffset: Integer): Integer;
+  begin
+    Result := High(Pieces);
+    while (Result > 0) and (Pieces[Result].TextStart > AOffset) do
+      Dec(Result);
+  end;
+
+  // Where the text read at AOffset is in this input: an element's stand-in
+  // is at the element's `<`.
+  procedure LocateOffset(const AOffset: Integer; out AIndex, ALine,
+    AColumn: Integer);
+  var
+    Piece: Integer;
+  begin
+    if Length(Pieces) = 0 then
+    begin
+      AIndex := AOffset + 1;
+      PositionAt(AIndex, AStart, AStartLine, AStartColumn, ALine, AColumn);
+      Exit;
+    end;
+    Piece := PieceAt(AOffset);
+    AIndex := Pieces[Piece].Start + AOffset - Pieces[Piece].TextStart;
+    if AIndex > Pieces[Piece].Finish then
+      AIndex := Pieces[Piece].Finish;
+    PositionAt(AIndex, Pieces[Piece].Start, Pieces[Piece].Line,
+      Pieces[Piece].Column, ALine, AColumn);
+  end;
+
+  // The 0-based offset into the text read of a line and column of it.
+  function OffsetOf(const ALine, AColumn: Integer): Integer;
+  var
+    CurrentLine, Steps: Integer;
+  begin
+    Result := 0;
+    CurrentLine := 1;
+    Steps := COMPILE_LIMIT_STEPS;
+    while (CurrentLine < ALine) and (Result < Length(TextRead)) do
+    begin
+      CountStep(Steps);
+      Inc(Result);
+      if EndsLineAt(TextRead, Result) then
+        Inc(CurrentLine);
+    end;
+    Inc(Result, AColumn - 1);
+  end;
+
+  procedure RaiseParseError(const E: TGocciaSyntaxError);
+  begin
+    if Length(Pieces) = 0 then
+      RaiseJSXError(Format('JSX: %s in %s', [E.Message,
+        ContainerName(AKind, AAttributeName)]), E.Line, E.Column);
+    LocateOffset(OffsetOf(E.Line, E.Column), Index, Line, Column);
+    RaiseJSXError(Format('JSX: %s in %s', [E.Message,
+      ContainerName(AKind, AAttributeName)]), Line, Column);
+  end;
+
+begin
+  Finish := FPos;
+  if SkipTriviaAt(AStart) >= Finish then
+    RaiseJSXError(Format('JSX: Expected an expression in %s',
+      [ContainerName(AKind, AAttributeName)]));
+
+  Pieces := nil;
+  if AFirstElement = FElementSpanCount then
+  begin
+    if not Assigned(FCheckParser) then
+    begin
+      FCheckLexer := TGocciaLexer.Create(FSource, FFileName);
+      FCheckLexer.OmitErrorSource := True;
+      FCheckParser := TGocciaParser.CreateFromLexer(FCheckLexer, FFileName,
+        nil);
+      ConfigureContainerParser(FCheckParser);
+    end;
+    try
+      IsWhole := FCheckParser.ReadsOneExpression(AStart - 1, Finish - 1,
+        NextStart, NextEnd, IsSequence);
+    except
+      on E: TGocciaSyntaxError do
+        RaiseParseError(E);
+    end;
+  end
+  else
+  begin
+    Text := TStringBuffer.Create(Finish - AStart);
+    From := AStart;
+    Line := AStartLine;
+    Column := AStartColumn;
+    for Index := AFirstElement to FElementSpanCount - 1 do
+    begin
+      AddPiece(From, FElementSpans[Index].Start, Line, Column);
+      if FElementSpans[Index].HasLineBreak then
+        Text.Append(ELEMENT_LINES_STAND_IN)
+      else
+        Text.Append(ELEMENT_STAND_IN);
+      From := FElementSpans[Index].Finish;
+      Line := FElementSpans[Index].EndLine;
+      Column := FElementSpans[Index].EndColumn;
+    end;
+    AddPiece(From, Finish, Line, Column);
+    TextRead := Text.ToString;
+    Lexer := TGocciaLexer.Create(TextRead, FFileName);
+    try
+      Lexer.OmitErrorSource := True;
+      Parser := TGocciaParser.CreateFromLexer(Lexer, FFileName, nil);
+      try
+        ConfigureContainerParser(Parser);
+        try
+          IsWhole := Parser.ReadsOneExpression(0, Length(TextRead), NextStart,
+            NextEnd, IsSequence);
+        except
+          on E: TGocciaSyntaxError do
+            RaiseParseError(E);
+        end;
+      finally
+        Parser.Free;
+      end;
+    finally
+      Lexer.Free;
+    end;
+  end;
+
+  if not IsWhole then
+  begin
+    LocateOffset(NextStart, Index, Line, Column);
+    PieceIndex := -1;
+    if Length(Pieces) > 0 then
+      PieceIndex := PieceAt(NextStart);
+    if (PieceIndex >= 0) and (Index >= Pieces[PieceIndex].Finish) then
+      Found := '<'
+    else
+      Found := Copy(FSource, Index, NextEnd - NextStart);
+    if Length(Found) > MAX_FOUND_LENGTH then
+      Found := Copy(Found, 1, MAX_FOUND_LENGTH) + '...';
+    RaiseJSXError(Format('JSX: Expected "}" to end %s, found "%s"',
+      [ContainerName(AKind, AAttributeName), Found]), Line, Column);
+  end;
+  if IsSequence then
+    FContainerNeedsParentheses := True;
+end;
+
+(* The text of an expression container, from FPos, up to the `}` that closes
+  it, which is left for the caller, with its elements transformed; and a
+  check that the text holds one expression (CheckContainer). *)
+procedure TGocciaJSXTransformer.CopyJSXExpression(const AKind: TContainerKind;
+  const AAttributeName: string);
 var
   SavedTokenKind: TLastTokenKind;
+  Start, StartLine, StartColumn, FirstElement: Integer;
 begin
   SavedTokenKind := FLastTokenKind;
   FLastTokenKind := ltkOperator;
   // The container's `{`, consumed with the element: what follows it starts
   // an AssignmentExpression.
   FLastSignificant := FPos - 1;
-  TransformSource(True);
+  Start := FPos;
+  StartLine := FLine;
+  StartColumn := FColumn;
+  FirstElement := FElementSpanCount;
+  Inc(FContainerDepth);
+  try
+    TransformSource(True);
+  finally
+    Dec(FContainerDepth);
+  end;
+  // A container the input ends in is reported with the element it is in.
+  if not IsAtEnd then
+    CheckContainer(AKind, AAttributeName, Start, StartLine, StartColumn,
+      FirstElement);
+  FElementSpanCount := FirstElement;
   FLastTokenKind := SavedTokenKind;
 end;
 
@@ -3319,13 +3632,45 @@ var
       Result := I;
   end;
 
+  // Whether AValue is a name or names joined by dots (`h`, `React.createElement`),
+  // as the lexer reads names. The value is copied into each call the pass
+  // writes, so anything else could run outside it (`h),(f()),(h`); such a
+  // pragma is ignored, as TypeScript and esbuild ignore it.
+  function IsQualifiedName(const AValue: string): Boolean;
+  var
+    I: Integer;
+    AtPartStart: Boolean;
+  begin
+    AtPartStart := True;
+    for I := 1 to Length(AValue) do
+    begin
+      if AValue[I] = '.' then
+      begin
+        if AtPartStart then
+          Exit(False);
+        AtPartStart := True;
+      end
+      else if AtPartStart then
+      begin
+        if not (IsIdentifierStart(AValue[I]) or
+                IsNonASCIINamePart(AValue[I])) then
+          Exit(False);
+        AtPartStart := False;
+      end
+      else if not (IsIdentifierPart(AValue[I]) or
+                   IsNonASCIINamePart(AValue[I])) then
+        Exit(False);
+    end;
+    Result := not AtPartStart;
+  end;
+
   procedure CheckPragma(const AComment: string);
   begin
     PragmaPos := IsPragmaDirective(AComment, '@jsxFactory ');
     if PragmaPos > 0 then
     begin
       PragmaValue := ExtractFirstWord(AComment, PragmaPos + 12);
-      if PragmaValue <> '' then
+      if IsQualifiedName(PragmaValue) then
         FFactoryName := PragmaValue;
     end;
 
@@ -3333,7 +3678,7 @@ var
     if PragmaPos > 0 then
     begin
       PragmaValue := ExtractFirstWord(AComment, PragmaPos + 13);
-      if PragmaValue <> '' then
+      if IsQualifiedName(PragmaValue) then
         FFragmentName := PragmaValue;
     end;
   end;
@@ -3403,6 +3748,7 @@ procedure TGocciaJSXTransformer.TransformSource(const AContainer: Boolean);
 var
   C: Char;
   Before, GuardPosition, BraceDepth, ParenDepth: Integer;
+  FirstElement, ElementStart, ElementLine: Integer;
   HasLessThan, IsCallee, ContinuesCallee: Boolean;
   Context: TScanContext;
 begin
@@ -3508,7 +3854,22 @@ begin
         // `return<b />`: the factory's name would go on with the keyword.
         else if (FPos > 1) and IsIdentifierPart(FSource[FPos - 1]) then
           Emit(' ');
+        FirstElement := FElementSpanCount;
+        ElementStart := FPos;
+        ElementLine := FLine;
         TransformJSXElement;
+        if FContainerDepth > 0 then
+        begin
+          FElementSpanCount := FirstElement;
+          if FElementSpanCount = Length(FElementSpans) then
+            SetLength(FElementSpans, 2 * FElementSpanCount + 4);
+          FElementSpans[FElementSpanCount].Start := ElementStart;
+          FElementSpans[FElementSpanCount].Finish := FPos;
+          FElementSpans[FElementSpanCount].EndLine := FLine;
+          FElementSpans[FElementSpanCount].EndColumn := FColumn;
+          FElementSpans[FElementSpanCount].HasLineBreak := FLine <> ElementLine;
+          Inc(FElementSpanCount);
+        end;
         if IsCallee then
         begin
           Emit(')');
@@ -3562,7 +3923,7 @@ begin
     if AContainer then
     begin
       Dec(FExpressionDepth);
-      FContainerHasLessThan := HasLessThan;
+      FContainerNeedsParentheses := HasLessThan;
     end;
   end;
 end;
