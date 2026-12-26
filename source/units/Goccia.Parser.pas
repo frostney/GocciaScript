@@ -425,6 +425,9 @@ type
     FScriptAwaitFallback: Boolean;
     FAmbiguousTopLevelAwait: Boolean;
     FDeferredAwaitIdentifier: TGocciaToken;
+    // A label `await` that warning recovery stripped while the goal is not
+    // known yet, which a Module refuses (ES2026 §13.1.1)
+    FDeferredAwaitLabel: TGocciaToken;
     FStaticBlockFunctionDepth: Integer;
     // FFunctionDepth inside the namespace body being parsed, -1 outside one:
     // return is refused at its top level, as in a class static block
@@ -979,8 +982,7 @@ type
       const AIsConst: Boolean): Boolean;
     procedure RejectDefiniteAssignmentWithoutAnnotation;
     procedure SkipUntilSemicolon(const AMode: TSkipSemicolonMode);
-    procedure SkipToGroupClose(const AOpenType, ACloseType: TGocciaTokenType;
-      const ABlock, AKindFollowsAsync: Boolean);
+    procedure SkipToGroupClose(const ABlock: Boolean);
     procedure SkipBlock;
     procedure SkipTemplateLiteral;
     function TrySkipTemplateLiteral(const AStopAtSlash: Boolean): Boolean;
@@ -1106,8 +1108,8 @@ type
       const AAfterOperand, AStopAtSlash: Boolean;
       const AFromDivides: Boolean = False): TForHeadKind;
     procedure RefuseForHead(const AToken: TGocciaToken);
-    function SkipUnsupportedLoop(const AMessage, ASuggestion: string;
-      const ALine, AColumn, AHeadStart: Integer): TGocciaStatement;
+    procedure RaiseUnsupportedLoop(const AMessage, ASuggestion: string;
+      const ALine, AColumn: Integer);
     function ReadsTraditionalForHeads: Boolean; inline;
     function ReadsForInHeads: Boolean; inline;
     function ReadsVarForHeads: Boolean; inline;
@@ -8864,6 +8866,10 @@ begin
        (FInGeneratorFunction > 0))) then
     raise TGocciaSyntaxError.Create('Unexpected reserved word ''' + Name +
       '''', ALabel.StartLine, ALabel.Column, FFileName, FSourceLines);
+  // A detected Module refuses `await` as a label once its goal is settled.
+  if (Name = KEYWORD_AWAIT) and FDetectModuleGoal and
+     not Assigned(FDeferredAwaitLabel) then
+    FDeferredAwaitLabel := ALabel;
   if FStrictModeActive and (Name <> KEYWORD_YIELD) and
      IsStrictModeReservedKeyword(Name) then
     raise TGocciaSyntaxError.Create('Unexpected strict mode reserved word ''' +
@@ -9324,7 +9330,7 @@ begin
   Consequent := StatementWithoutDirectLabels;
   RejectLabelledFunctionStatementBody(Consequent, Line, Column);
   if FStrictModeActive and
-     (Consequent is TGocciaFunctionDeclaration) then
+     IsFunctionDeclarationStatement(Consequent) then
     raise TGocciaSyntaxError.Create(
       'Function declarations cannot be used as unbraced if-statement bodies in strict mode',
       Line, Column, FFileName, FSourceLines);
@@ -9334,7 +9340,7 @@ begin
     Alternate := StatementWithoutDirectLabels;
     RejectLabelledFunctionStatementBody(Alternate, Line, Column);
     if FStrictModeActive and
-       (Alternate is TGocciaFunctionDeclaration) then
+       IsFunctionDeclarationStatement(Alternate) then
       raise TGocciaSyntaxError.Create(
         'Function declarations cannot be used as unbraced if-statement bodies in strict mode',
         Line, Column, FFileName, FSourceLines);
@@ -9464,10 +9470,11 @@ begin
   end;
 end;
 
-// Steps over the tokens after the opening bracket of a group, up to the
-// closing bracket of ACloseType that pairs with it, and leaves the cursor on
-// that bracket, or at the end of the source when nothing closes the group.
-// Only brackets of the group's own kind (AOpenType) are counted. Each token is
+// Steps over the tokens after the `{` of a group, up to the `}` that pairs
+// with it, and leaves the cursor on that `}`, or at the end of the source when
+// nothing closes the group. Only braces are counted. Its one use is the body
+// of a function in a TypeScript ambient class's `extends` clause (SkipBlock,
+// SkipUnsupportedFunctionSignature). Each token is
 // scanned with the goal the parse would give it: a `/` where an operand is
 // expected, or after a token that ends none (the `}` of a block, the `)` of a
 // statement's head, a keyword such as `typeof`), starts a regular expression,
@@ -9486,13 +9493,9 @@ end;
 // `*`) in its body, which may begin a method or arrow of that kind. A method or
 // arrow has no kind of its own here: one of either kind has an `async` or a
 // `*` before its body, and in one of neither kind inside an async function or
-// a generator `await` and `yield` still read as operators. AKindFollowsAsync
-// says an `async` or a `*` makes them operators outside a `function`'s body
-// too, as in a block, which was read as regular expressions throughout; in a
-// statement's head, which was read by the kind of the place it stands in, it
-// does not.
-procedure TGocciaParser.SkipToGroupClose(const AOpenType,
-  ACloseType: TGocciaTokenType; const ABlock, AKindFollowsAsync: Boolean);
+// a generator `await` and `yield` still read as operators. An `async` or a
+// `*` makes them operators outside a `function`'s body too.
+procedure TGocciaParser.SkipToGroupClose(const ABlock: Boolean);
 type
   // The body of a function declared with `function`: the bracket depth while
   // it is open (FScanBracketTop), whether the function is an expression, whose
@@ -9975,8 +9978,7 @@ var
       repeat
         EnterNesting;
         try
-          SkipToGroupClose(gttLeftBrace, gttRightBrace, False,
-            AKindFollowsAsync or (FrameCount > 0));
+          SkipToGroupClose(False);
         finally
           LeaveNesting;
         end;
@@ -10042,10 +10044,10 @@ var
     end;
     // An `async` or a `*` may begin a method or arrow of that kind, whose
     // `await` or `yield` is an operator
-    if (AKindFollowsAsync or (FrameCount > 0)) and ((AType = gttStar) or
+    if (AType = gttStar) or
        ((AType = gttIdentifier) and IsWordAt(FCurrent, KEYWORD_ASYNC) and
         not (TypeAt(FCurrent - 1) in [gttDot, gttOptionalChaining,
-          gttHash]))) then
+          gttHash])) then
       if AType = gttStar then
         FInGeneratorFunction := 1
       else
@@ -10087,9 +10089,9 @@ begin
       end;
       if CurrentType = gttEOF then
         Break;
-      if CurrentType = AOpenType then
+      if CurrentType = gttLeftBrace then
         Inc(Depth)
-      else if CurrentType = ACloseType then
+      else if CurrentType = gttRightBrace then
       begin
         Dec(Depth);
         if Depth = 0 then
@@ -10138,7 +10140,7 @@ procedure TGocciaParser.SkipBlock;
 begin
   Consume(gttLeftBrace, 'Expected "{"',
     SSuggestOpenBraceBlock);
-  SkipToGroupClose(gttLeftBrace, gttRightBrace, True, True);
+  SkipToGroupClose(True);
   Consume(gttRightBrace, 'Expected "}"',
     SSuggestCloseBlock);
 end;
@@ -10702,8 +10704,8 @@ begin
         RewindTo(SavedCurrent);
         if ReadsTraditionalForHeads then
           Exit(ParseTraditionalForBody(Line, Column, WarningsBefore));
-        Exit(SkipUnsupportedLoop(STraditionalForLoopsDisabled,
-          SSuggestTraditionalForLoops, Line, Column, SavedCurrent));
+        RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
+          SSuggestTraditionalForLoops, Line, Column);
       end;
 
       if CheckEscapedIdentifierKeyword(KEYWORD_IS) then
@@ -10744,8 +10746,8 @@ begin
             'Use ''for await...of'' for async iteration or ''for...in'' for property enumeration');
 
         if not ReadsForInHeads then
-          Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-            Line, Column, SavedCurrent));
+          RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
+            Line, Column);
 
         Advance; // consume 'in'
         IterableExpr := Expression;
@@ -10817,8 +10819,8 @@ begin
         begin
           RewindTo(SavedCurrent);
           if not ReadsForInHeads and LooksLikeForInInitializerHead(True) then
-            Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-              Line, Column, SavedCurrent));
+            RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
+              Line, Column);
           Exit(ParseTraditionalForBody(Line, Column, WarningsBefore, True));
         end;
         RefuseForHead(Peek);
@@ -10886,8 +10888,8 @@ begin
             'Use ''for await...of'' for async iteration or ''for...in'' for property enumeration');
 
         if not ReadsForInHeads then
-          Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-            Line, Column, SavedCurrent));
+          RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
+            Line, Column);
 
         AssignmentTarget := ForHeadTargetPattern(TargetExpr);
         Advance; // consume 'in'
@@ -11013,10 +11015,8 @@ begin
     Exit;
   end;
 
-  // The head was rewound above. One with no '(' was not, so that the skip
-  // reports the token where the '(' is missing.
-  Result := SkipUnsupportedLoop(STraditionalForLoopsDisabled,
-    SSuggestTraditionalForLoops, Line, Column, FCurrent);
+  RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
+    SSuggestTraditionalForLoops, Line, Column);
 end;
 
 // The reading of a for-in or for-of head stopped at AToken, which is neither
@@ -11032,14 +11032,13 @@ begin
     AToken.Column, FFileName, FSourceLines, SSuggestForOfHead);
 end;
 
-// A for loop of a kind that is turned off, whose head from the '(' at
-// AHeadStart is not read on: its SyntaxError at `for`. Warning recovery reads
-// every head (ReadsTraditionalForHeads) and skips the loop once it is read
+// Raises the SyntaxError at `for` of a loop of a kind that is turned off,
+// whose head is not read on. Warning recovery reads every head
+// (ReadsTraditionalForHeads) and skips the loop once it is read
 // (SkipLoopReadWhole), so it never comes here.
-function TGocciaParser.SkipUnsupportedLoop(const AMessage, ASuggestion: string;
-  const ALine, AColumn, AHeadStart: Integer): TGocciaStatement;
+procedure TGocciaParser.RaiseUnsupportedLoop(const AMessage,
+  ASuggestion: string; const ALine, AColumn: Integer);
 begin
-  Result := nil;
   raise TGocciaSyntaxError.Create(AMessage, ALine, AColumn, FFileName,
     FSourceLines, ASuggestion);
 end;
@@ -11592,7 +11591,6 @@ var
   DeclLine, DeclColumn: Integer;
   I, J: Integer;
   BindingNames, VariableBindingNames: TUnicodeStringList;
-  HeadStart: Integer;
   // The token after the first declared name.
   AfterFirstName: Integer;
   // Where the head's `var` is, if it declares with one.
@@ -11604,7 +11602,6 @@ begin
   VarLine := 0;
   VarColumn := 0;
 
-  HeadStart := FCurrent;
   AfterFirstName := FCurrent;
   Consume(gttLeftParen, 'Expected ''('' after ''for''',
     SSuggestOpenParenExpression);
@@ -11725,10 +11722,10 @@ begin
     begin
       if not ReadsForInHeads then
       begin
-        // The skip reads the head again and uses nothing parsed so far.
+        // Nothing parsed so far is used.
         Variables[0].Initializer.Free;
-        Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-          ALine, AColumn, HeadStart));
+        RaiseUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
+          ALine, AColumn);
       end;
 
       Advance; // consume 'in'
@@ -11775,8 +11772,8 @@ begin
         Variables[I].Pattern.Free;
         Variables[I].Initializer.Free;
       end;
-      Exit(SkipUnsupportedLoop(STraditionalForLoopsDisabled,
-        SSuggestTraditionalForLoops, ALine, AColumn, HeadStart));
+      RaiseUnsupportedLoop(STraditionalForLoopsDisabled,
+        SSuggestTraditionalForLoops, ALine, AColumn);
     end;
 
     Consume(gttSemicolon, 'Expected '';'' after for-init declaration',
@@ -11968,7 +11965,23 @@ begin
     // the goal of the source is not known yet, whose Script refuses it later.
     BeginSkippedRead(SkippedRead, True);
     try
-      WithStatement().Free;
+      try
+        WithStatement().Free;
+      except
+        on E: TGocciaSyntaxError do
+        begin
+          // Outside warning recovery the source is refused for its `with`
+          // whatever its body holds, so that error is the one reported.
+          if not FWarningUnsupportedFeatures then
+          begin
+            if FModuleSyntaxDetected then
+              RaiseModuleWithStatementError(Line, Column);
+            AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
+              SSuggestWithStatementNonStrictMode, Line, Column);
+          end;
+          raise;
+        end;
+      end;
     finally
       EndSkippedRead(SkippedRead);
     end;
@@ -15114,6 +15127,10 @@ begin
       raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
         FDeferredAwaitIdentifier.StartLine, FDeferredAwaitIdentifier.Column,
         FFileName, FSourceLines);
+    if Assigned(FDeferredAwaitLabel) then
+      raise TGocciaSyntaxError.Create('Unexpected reserved word ''' +
+        KEYWORD_AWAIT + '''', FDeferredAwaitLabel.StartLine,
+        FDeferredAwaitLabel.Column, FFileName, FSourceLines);
     if FDeferredWithLine > 0 then
       RaiseModuleWithStatementError(FDeferredWithLine, FDeferredWithColumn);
     // A held `let` name is the strict reading's to report, as the reserved word.
@@ -15224,6 +15241,7 @@ begin
   FModuleDeclarationStart := Default(TGocciaModuleDeclarationStart);
   FAmbiguousTopLevelAwait := False;
   FDeferredAwaitIdentifier := nil;
+  FDeferredAwaitLabel := nil;
   FDeferredImportMetaLine := 0;
   FDeferredImportMetaColumn := 0;
   FDeferredWithLine := 0;
@@ -21832,16 +21850,14 @@ var
     end;
   end;
 
-  // Token-level line-break continuation for skipped statements and a skipped
-  // `var` outside real type positions: continues after an operator expecting
-  // an operand (via ScanState, excluding restricted-production keywords and
-  // adding optional chaining), across a member '.', or (inside an
-  // initializer/expression) before a binary/assignment/conditional operator,
-  // '.', '?.', '(', '[' or a template literal. TypeScript operator words
-  // (`keyof`, `readonly`, `infer`, `unique`, `abstract`, `asserts`, `is`) are
-  // treated as ordinary identifiers.
-  function StatementContinuesAcrossLineBreak(
-    const AInExpression: Boolean): Boolean;
+  // Token-level line-break continuation for an ambient declaration's
+  // initializer: continues after an operator expecting an operand (via
+  // ScanState, excluding restricted-production keywords and adding optional
+  // chaining), across a member '.', or before a binary/assignment/conditional
+  // operator, '.', '?.', '(', '[' or a template literal. TypeScript operator
+  // words (`keyof`, `readonly`, `infer`, `unique`, `abstract`, `asserts`,
+  // `is`) are treated as ordinary identifiers.
+  function InitializerContinuesAcrossLineBreak: Boolean;
   var
     PreviousToken: TGocciaToken;
   begin
@@ -21850,9 +21866,6 @@ var
     PreviousToken := FTokens[FCurrent - 1];
     if PreviousToken.TokenType = gttDot then
       Exit(DotContinuesAcrossLineBreak(DefaultLexicalGoal));
-    if not AInExpression then
-      Exit((PreviousToken.TokenType = gttVar) or
-        (Peek.TokenType in [gttAssign, gttColon]));
     if (PreviousToken.TokenType = gttOptionalChaining) or
        ((FCurrent > StartIndex) and ScanState.NeedsOperand and
         not (PreviousToken.TokenType in [gttReturn, gttThrow, gttBreak,
@@ -21966,7 +21979,7 @@ var
         // An initializer is an expression, which a line break ends where it
         // ends one: `= -` and then `1` is one initializer, as TypeScript
         // reads it, and the type grammar then reads what it holds.
-        Result := not StatementContinuesAcrossLineBreak(True)
+        Result := not InitializerContinuesAcrossLineBreak
       else
         // The name of an ambient declaration may follow the keyword, or a
         // generator's `*`, on a later line (RequireAmbientDeclarationName).
@@ -21977,16 +21990,7 @@ var
           (Peek.TokenType in [gttAssign, gttColon]));
       Exit;
     end;
-    if TypeKind <> stkNone then
-    begin
-      if (TypeKind = stkAnnotation) and (Peek.TokenType = gttAssign) then
-        Exit(False);
-      if TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
-           OpenerFollowsImport, glgInputElementDiv) then
-        Exit(False);
-      Exit(True);
-    end;
-    Result := not StatementContinuesAcrossLineBreak(InInitializer);
+    Result := True;
   end;
 
 begin

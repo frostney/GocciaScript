@@ -40,25 +40,34 @@ defect of its own, and each fix taught the walk one more of the parser's rules, 
 
 - **A skipped statement is read by the parser, with the option that would run it on**, and then dropped with what it
   declared: `var` with `--compat-var`, a function with `--compat-function`, a `while` or `do...while` loop with
-  `--compat-while-loops`, a `for` loop's body with the loop's option and the others above on, as its head already is
-  (ADR 0358), and a `with` statement with `--compat-non-strict-mode`. Inside it `var`, `function`, the loops, labels
+  `--compat-while-loops`, a `for` loop's body with the loop's option and the others above on (its head is read as
+  ADR 0358 reads it), and a `with` statement with `--compat-non-strict-mode`. Inside it `var`, `function`, the loops, labels
   and `==` are on as well, so what it holds is read as code that runs with those options. A source that reading
   accepts is skipped up to where it ends; one it refuses is the `SyntaxError` it gives, at the place it gives it.
-- **One warning per skipped statement**, at the same place as before, in source order. The warnings of what the
-  statement holds, a nested function or loop, are dropped with it: the statement's warning stands for them.
+- **One warning per skipped statement**, at the same place as before, in source order, but for a loop whose kind is
+  off and whose head declares with `var`, which keeps its two (ADR 0358). The warnings of what the statement holds, a
+  nested function or loop, are dropped with it: the statement's warning stands for them.
 - **A jump whose label was stripped is read without the label where that sends it to the same statement**: where the
   label is one of those the innermost loop around it carries, or, for `break`, the innermost loop or `switch`. Any
-  other such jump is a `SyntaxError` at its keyword, naming labeled statements and `--compat-label`, since without the
+  other such jump is a `SyntaxError` at its label, naming labeled statements and `--compat-label`, since without the
   label it would go somewhere else or nowhere. A program never runs with another meaning than under `--compat-label`.
   The checks the compiler gives a label are given for a stripped one, as it is no longer in the tree the compiler
-  reads: a reserved word as a label, and a labelled async or generator function.
+  reads: a reserved word as a label, `await` included in a source detected as a module, and a labelled async or
+  generator function.
 - **Without the switch nothing changes.**
 
 The stated exceptions, where a skipped statement still differs from the same code run with its option on:
 
-- An early error that only the compiler finds is not given, since a skipped statement is not compiled: `new.target`
-  outside a function, `super` outside a method, `arguments` in a class field, a reserved word used as a name in a
+- An early error that only the compiler finds is not given, since a skipped statement is not compiled, such as
+  `new.target` outside a function, `super` outside a method, `arguments` in a class field, `break` outside a loop, two
+  constructors in a class, a regular expression that does not compile and a reserved word used as a name in a
   function's code. ADR 0358 left the same to a skipped loop's head.
+- A skipped `for` loop's head is read as ADR 0358 reads it, before the loop is known to be skipped, so what it holds
+  is read as warning mode reads code that runs: a label in a function in the head is stripped and a `var` there is a
+  skipped statement of its own. `for (const k in (() => { a: { break a; } return {}; })()) {}` is refused at the
+  `break`, and `for (let i = (() => { let a; var a; })(); false;) {}` is skipped, where the loop options accept the
+  first and refuse the second. Reading the head again once the loop is known to be skipped would read each skipped
+  head twice.
 - A skipped statement declares nothing, so a name it declares that clashes with a `let`, `const` or class of the
   statement list around it is not refused.
 - A `with` statement inside a skipped statement is read as non-strict code, as its own option reads it.
@@ -87,7 +96,8 @@ which the walk avoided, and the label checks, and removes the walk.
 - `a: for (const x of xs) { break a; }` runs as `for (const x of xs) { break; }`; `a: { break a; }` and
   `a: for (const x of xs) { for (const y of ys) { break a; } }` are refused.
 - Code in a skipped statement needs its semicolons as code outside one does: without `--compat-asi`, a
-  `do { … } while (…)` with no `;` after it inside a skipped function is refused, where the walk stepped over it.
+  `do { … } while (…)` inside a skipped function with another statement after it and no `;` between them is refused,
+  where the walk stepped over it.
 - The parser's walk for a skipped statement, about 550 lines, is removed; a skipped statement's tokens are the ones
   the parser read. The steps for TypeScript's ambient declarations stay.
 - Reading time grows with the size of what is skipped as the parse does, and statements skipped inside each other are

@@ -981,16 +981,63 @@ console.log("A skipped statement is read as the parser reads it...");
       throw new Error(`break at the end of a line (${args.join(" ") || "no ASI"}) should read as --compat-label reads it, got ${JSON.stringify(warned.json)} and ${JSON.stringify(labelled.json)}`);
   }
 
+  // A stripped label keeps the checks --compat-label gives it, and a
+  // function in an unbraced `if` keeps the parser's own check: warning
+  // recovery gives the same result as the options, error and place included.
+  for (const [desc, source, warned, compatible] of [
+    ["yield as a label in strict code", "yield: for (const x of [1]) { break yield; }\n", [], ["--compat-label"]],
+    ["a label on an async function", "L: async function f() {}\n", [], ["--compat-label", "--compat-function"]],
+    ["a label on a generator in non-strict code", "L: function* g() {}\n", ["--compat-non-strict-mode"],
+      ["--compat-label", "--compat-function", "--compat-non-strict-mode"]],
+    ["a break across a function boundary", "L: for (const x of [1]) { (() => { break L; })(); }\n", [],
+      ["--compat-label"]],
+    ["a continue to a labelled block", "L: { continue L; }\n", [], ["--compat-label"]],
+    ["a continue to a labelled switch", "L: switch (1) { case 1: for (const x of [1]) { continue L; } }\n", [],
+      ["--compat-label"]],
+    ["await as a label in a source detected as a module", 'export {};\nawait: for (const x of [1]) { break await; }\n',
+      [], ["--compat-label"]],
+    ["a function as an unbraced if body in strict code", "if (true) function f() {}\n", [], ["--compat-function"]],
+    ["a function as an unbraced else body in strict code", "if (false) {} else function f() {}\n", [],
+      ["--compat-function"]],
+  ] as const) {
+    const a = runLoaderJson(source, ["--warning-unsupported-features", ...warned]);
+    const b = runLoaderJson(source, [...compatible]);
+    const shown = (r: typeof a) =>
+      JSON.stringify([r.exitCode, r.json.output, r.json.error?.message, r.json.error?.line, r.json.error?.column]);
+    if (b.exitCode !== 1 || shown(a) !== shown(b))
+      throw new Error(`${desc}: warning recovery should give the SyntaxError the options give, got ${shown(a)} and ${shown(b)}`);
+  }
+  // A skipped statement is not compiled and declares nothing, so these
+  // exceptions to the options' result are skipped (ADR 0373).
+  for (const [desc, source] of [
+    ["new.target in a skipped loop", 'while (0) { new.target; }\nconsole.log("after");\n'],
+    ["super in a skipped var initializer", 'var f = () => super.x;\nconsole.log("after");\n'],
+    ["a var that a let around it declares too", 'let x; var x = 1;\nconsole.log("after");\n'],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(`${desc} should be skipped, got exit=${exitCode} json=${JSON.stringify(json)}`);
+  }
+  // Without warning recovery a source with a `with` statement is refused for
+  // it, whatever its body holds, while the goal is detected.
+  for (const source of ["with ({}) ]\n", "with ({}) { return; }\n", "with ({}) { let a = ; }\n"]) {
+    const { exitCode, json } = runLoaderJson(source, []);
+    if (exitCode !== 1 || json.error?.message !== "'with' statements require --compat-non-strict-mode" ||
+        json.error?.line !== 1 || json.error?.column !== 1)
+      throw new Error(`${JSON.stringify(source)} without flags should be refused for its with statement at 1:1, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
+  }
+
   // One warning stands for each skipped statement, at its first token, in
   // source order: what is inside a skipped statement adds none.
   const warned = runLoaderText(
-    'function f() { var a = 1; while (0) {} }\nvar b = 1;\nL: for (const x of [1]) { break L; }\nconsole.log("after");\n',
+    'function f() { var a = 1; while (0) {} }\nvar b = 1;\nL: for (const x of [1]) { break L; }\n' +
+      'while (0) { var c; for (;;) {} 1 == 1; }\ndo { var d; } while (0);\nconsole.log("after");\n',
     ["--warning-unsupported-features"]);
   const places = normalizeLineEndings(warned.text).split("\n")
     .filter((l) => l.trim().startsWith("-->")).map((l) => l.trim().replace(/^--> .*:(\d+:\d+)$/, "$1"));
-  if (warned.exitCode !== 0 || JSON.stringify(places) !== JSON.stringify(["1:1", "2:1", "3:1"]) ||
+  if (warned.exitCode !== 0 || JSON.stringify(places) !== JSON.stringify(["1:1", "2:1", "3:1", "4:1", "5:1"]) ||
       !containsLine(warned.text, "after"))
-    throw new Error(`a skipped function, var and label should give one warning each, at 1:1, 2:1 and 3:1, got exit=${warned.exitCode} places=${JSON.stringify(places)} text=${warned.text}`);
+    throw new Error(`a skipped function, var, label, while and do should give one warning each, at 1:1 to 5:1, got exit=${warned.exitCode} places=${JSON.stringify(places)} text=${warned.text}`);
 }
 
 // -- Strict-mode legacy octal literal rejection ---------------------------------
@@ -1713,11 +1760,13 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   const nonNullVarNoAsiRes = runLoaderJson(nonNullVarSource, [
     "--warning-unsupported-features",
   ]);
-  if (nonNullVarNoAsiRes.exitCode !== 0)
-    throw new Error(`warning recovery without ASI after var non-null division should skip to the next semicolon`);
-  if (normalizeLineEndings(nonNullVarNoAsiRes.json.output) !== "false\n")
+  // Without ASI the skipped `var` is read as --compat-var reads it, which
+  // needs a `;` before the next line (#3585).
+  if (nonNullVarNoAsiRes.exitCode !== 1 || nonNullVarNoAsiRes.json.output?.length ||
+      nonNullVarNoAsiRes.json.error?.message !== 'Expected ";" after variable declaration' ||
+      nonNullVarNoAsiRes.json.error?.line !== 4 || nonNullVarNoAsiRes.json.error?.column !== 1)
     throw new Error(
-      `Expected warning recovery without ASI output "false" after non-null division, got: ${nonNullVarNoAsiRes.json.output}`,
+      `warning recovery without ASI after var non-null division should be the --compat-var SyntaxError at 4:1, got exit=${nonNullVarNoAsiRes.exitCode} json=${JSON.stringify(nonNullVarNoAsiRes.json)}`,
     );
 
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
@@ -9197,15 +9246,17 @@ console.log("A generic function type as the first type argument...");
       assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
     for (const { desc, source, message, column } of leftAsAShiftAtTheLimit)
       assertSyntaxError("", `33 nested heads in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+    // A function that warning recovery skips is read as --compat-function
+    // reads it (#3585), so its signature meets the same limit.
     assertSyntaxError("", "33 nested heads in a function signature skipped under warnings",
       ["--warning-unsupported-features", ...typeScript(`function g(a: ${nested(33)}): void;\n`)],
-      { messageIncludes: 'Unexpected ">" in type syntax', line: 1, column: 25 });
+      { messageIncludes: nestingLimit, line: 1, column: 20 });
     assertSyntaxError("", "33 nested heads in a function declaration's type parameters",
       ["--compat-function", ...typeScript(`function g<F extends ${nested(33)}>(x: F) { return x; }\n`)],
       { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
     assertSyntaxError("", "33 nested heads in the type parameters of a function signature skipped under warnings",
       ["--warning-unsupported-features", ...typeScript(`function g<F extends ${nested(33)}>(x: F): void;\n`)],
-      { messageIncludes: "Expected expression", line: 1, column: 788 });
+      { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
     // Every bracket of this parameter's type has its partner, so the source is
     // read as an arrow function and the '<<' is reported (a guard).
     assertSyntaxError("", "'<<' between two names in an arrow function's parameter type",
@@ -9322,16 +9373,14 @@ console.log("A generic function type as the first type argument...");
     // A function's signature skipped under --warning-unsupported-features
     // reads the same lists; the signatures that hold a head are in
     // tests/language/types-as-comments/unsupported-function-annotations/
-    // generic-function-type-first-type-argument.ts. Such a signature is skipped unchecked, so a '<<' without a head stays in
-    // it, and the skip reads what the look for a head read as if nothing had:
-    // a '>=' the look split to close the type parameters is whole again, a
-    // '/' it read as the start of a regular expression divides again, and a
-    // string that never ends is reported where the skip meets it.
+    // generic-function-type-first-type-argument.ts. Such a signature is read
+    // as --compat-function reads it (#3585), so a '<<' without a head in it is
+    // the error that option gives.
     for (const parameters of ["a: A<<U>= 1", 'a: A<<T = /x>/.test("x>") ? 1 : 2', "a: A<<T = b / (c / 2)"])
-      expectOutput(`a skipped function signature with a '<<' that opens no head (${parameters})`, "",
-        ["--warning-unsupported-features",
-          ...typeScript(`function f(${parameters}) { return 1; }\nconsole.log("after");\n`)],
-        "after\n");
+      for (const option of ["--warning-unsupported-features", "--compat-function"])
+        assertSyntaxError("", `a function signature with a '<<' that opens no head (${parameters}, ${option})`,
+          [option, ...typeScript(`function f(${parameters}) { return 1; }\nconsole.log("after");\n`)],
+          { messageIncludes: notTypeSyntax, line: 1, column: 16 });
     assertSyntaxError("", "a string that never ends in a skipped function signature, after a '<<'",
       ["--warning-unsupported-features",
         ...typeScript('function f<X = A<<T>(x: "abc) { return 1; }\nconsole.log("after");\n')],
@@ -10962,8 +11011,15 @@ console.log("A for head with no ';' of its own...");
       `a skipped body whose conditional goes on after an arrow function's block body${asi}`, flags,
       [traditionalWarning, "after"]);
     // A type assertion's type ends where a type does, and at a conditional's `:`.
-    assertPrints('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
-      `a skipped body that ends after a type assertion${asi}`, flags, [traditionalWarning, "after"]);
+    // Without ASI the next line needs a `;` before it, as with the loop's own
+    // option (#3585).
+    if (asi)
+      assertPrints('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
+        `a skipped body that ends after a type assertion${asi}`, flags, [traditionalWarning, "after"]);
+    else
+      assertSyntaxError('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
+        "a skipped body that ends after a type assertion, without ASI", flags,
+        { messageIncludes: 'Unexpected "console" after a type', line: 3, column: 1 });
     assertPrints('let x, a, b, c;\nfor (; false; ) x = c ? a as number : b\n(console.log("ran", 1));\nconsole.log("after");\n',
       `a skipped body with an assertion in a conditional's first branch${asi}`, flags, [traditionalWarning, "after"]);
     // The block body of an async arrow at the statement's own level reads
@@ -11739,11 +11795,6 @@ console.log("A for head with no ';' of its own...");
       runs.push({ flags: [traditionalLoops], semicolonAfter: true });
     return runs;
   };
-  // One run is left out, of a loop that was misread before #3067 as well:
-  // warning recovery skips a for-in loop reading the `/` after the `>` of a
-  // cast as the start of a regular expression, which does not end (#3083).
-  const leftOut = (context: SlashContext | SlashIterable, { kind }: SlashLoop, flags: string[]) =>
-    kind === "in" && context.after === "the > of a cast" && !flags.includes(forInLoops);
   const drive = "const drive = (it, v) => { const s = it.next(v); if (!s.done) drive(it, s.value); };";
 
   const slashRows = [
@@ -11753,7 +11804,6 @@ console.log("A for head with no ';' of its own...");
   ];
   for (const { context, loop } of slashRows)
     for (const { flags, semicolonAfter } of slashRuns(context, loop)) {
-      if (leftOut(context, loop, flags)) continue;
       const declares = [context.declares, loop.declares].filter((text) => text !== undefined).join(" ");
       const end = semicolonAfter ? ";" : "";
       // In a generator the loop is the last statement, and only the brackets
