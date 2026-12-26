@@ -20573,11 +20573,22 @@ begin
 end;
 
 // Whether the tokens from AStart up to the ']' at the cursor are an expression
-// that can stand between a key's brackets, and how they were lexed.
+// that can stand between a key's brackets, and how they were lexed. The scan
+// that found the ']' steps over a template by its braces alone, so the brackets
+// in the key are paired here.
 function TGocciaParser.DescribePatternKey(const AStart: Integer;
   out AKey: TGocciaPatternKey): Boolean;
 var
-  I, StatementDepth: Integer;
+  I, StatementDepth, Depth: Integer;
+  Closers: array of TGocciaTokenType;
+
+  procedure Open(const ACloser: TGocciaTokenType);
+  begin
+    if Depth = Length(Closers) then
+      SetLength(Closers, Depth * 2 + 8);
+    Closers[Depth] := ACloser;
+    Inc(Depth);
+  end;
 
   procedure Append(var AOffsets: TArray<Integer>);
   begin
@@ -20594,14 +20605,36 @@ begin
     (FindStatementEnd(FTokens, AStart, FCurrent, StatementDepth) < 0);
   if not Result then
     Exit;
-  AKey.CloseOffset := Peek.Span.StartOffset;
+  Depth := 0;
+  Closers := nil;
   for I := AStart to FCurrent - 1 do
     case FTokens[I].TokenType of
+      gttLeftParen:
+        Open(gttRightParen);
+      gttLeftBracket:
+        Open(gttRightBracket);
+      gttLeftBrace, gttTemplateHead:
+        Open(gttRightBrace);
+      gttRightParen, gttRightBracket, gttRightBrace:
+        begin
+          if (Depth = 0) or (Closers[Depth - 1] <> FTokens[I].TokenType) then
+            Exit(False);
+          Dec(Depth);
+        end;
       gttRegex:
         Append(AKey.RegExpAfter);
-      gttTemplateMiddle, gttTemplateTail:
+      // Each follows the '}' that closed a substitution.
+      gttTemplateMiddle:
+        begin
+          Append(AKey.TemplateAfter);
+          Open(gttRightBrace);
+        end;
+      gttTemplateTail:
         Append(AKey.TemplateAfter);
     end;
+  Result := Depth = 0;
+  if Result then
+    AKey.CloseOffset := Peek.Span.StartOffset;
 end;
 
 // Steps over a key that was read before, from its '[' past its ']', and lexes

@@ -393,18 +393,22 @@ end;
 // '{' after `=>`, `class`, a closing bracket, a name or the end of a return
 // type (a literal, `this`, or `void` after its ':') opens one, as no object
 // literal follows those, and a ';' anywhere inside it is its own. A '{' after
-// `as`, or after a '<' that its '}' shows to open type arguments, opens an
-// object type, where a ';' ends a member. Any other '{' is taken for an object
-// literal.
+// `as` or `satisfies`, or after a '<' that its '}' shows to open type
+// arguments, opens an object type, where a ';' ends a member. Any other '{' is
+// taken for an object literal.
 function FindStatementEnd(const ATokens: TGocciaTokenList;
   const AFrom, ATo: Integer; out ADepth: Integer): Integer;
 var
   BodyDepth, I, TypeEnd: Integer;
 
-  // Whether the `as` at AIndex asserts a type and is no name, `class as {}`.
+  // Whether the token at AIndex is an `as` or `satisfies` that asserts a type
+  // and is no name, `class as {}`.
   function Asserts(const AIndex: Integer): Boolean;
   begin
-    Result := (ATokens.At(AIndex).TokenType = gttAs) and (AIndex > AFrom) and
+    Result := ((ATokens.At(AIndex).TokenType = gttAs) or
+      ((ATokens.At(AIndex).TokenType = gttIdentifier) and
+       (ATokens.At(AIndex).Lexeme = KEYWORD_SATISFIES))) and
+      (AIndex > AFrom) and
       not (ATokens.At(AIndex - 1).TokenType in [gttClass, gttExtends, gttComma,
         gttColon, gttDot, gttBitwiseOr, gttBitwiseAnd]);
   end;
@@ -441,7 +445,7 @@ var
     if (Depth > 0) or ((ATokens.At(AOpen - 1).TokenType = gttLess) and
        ((Result >= ATo) or not (ATokens.At(Result).TokenType in [gttGreater,
          gttRightShift, gttUnsignedRightShift, gttComma, gttBitwiseOr,
-         gttBitwiseAnd, gttLeftBracket]))) then
+         gttBitwiseAnd, gttLeftBracket, gttExtends]))) then
       Exit(-1);
     Dec(Result);
   end;
