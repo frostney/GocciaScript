@@ -3253,16 +3253,21 @@ const
     '        ran = work.notify();'#10 +
     '      }'#10 +
     '    }'#10 +
-    '    // a unit (a hook list, a test): its error, else a rejection it left unhandled, else a queued job of it that threw'#10 +
-    '    async function runUnit(run) {'#10 +
+    '    // a hook list: its error, else a rejection it left unhandled, else a queued job of it that threw, else a timer'#10 +
+    '    // callback of it that threw. drains: unless it threw, the timers it left run before it ends, as a test''s do, for'#10 +
+    '    // tests follow it (ADR 0353)'#10 +
+    '    async function runUnit(run, drains) {'#10 +
     '      const mark = work ? work.mark() : 0;'#10 +
+    '      if (shared && shared.timers) shared.timers.begin();'#10 +
     '      let error = NONE;'#10 +
     '      try { await run(); } catch (e) { error = e; }'#10 +
-    '      if (!work) return { error, rejection: NONE, jobError: NONE };'#10 +
+    '      const threw = shared && shared.timers ? (drains && error === NONE ? await shared.timers.drainTest() : shared.timers.takeError()) : null;'#10 +
+    '      const timerError = threw !== null ? threw.error : NONE;'#10 +
+    '      if (!work) return { error, rejection: NONE, jobError: NONE, timerError };'#10 +
     '      if (work.rejectionsPending()) await notifyRejections();'#10 +
     '      const left = work.unhandled(work.take(mark));'#10 +
     '      const jobErrors = work.jobErrors();'#10 +
-    '      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE };'#10 +
+    '      return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE, timerError };'#10 +
     '    }'#10 +
     '    function chainHooks(suite, kind) {'#10 +
     '      const out = [];'#10 +
@@ -3277,8 +3282,15 @@ const
     '        totalTests: 0, passed: 0, failed: 0, skipped: 0, totalRunTests: 0, assertions: 0, suiteErrors: 0,'#10 +
     '        failedTests: [],'#10 +
     '      };'#10 +
+    '      const outsideATest = (e) => {'#10 +
+    '        result.suiteErrors++;'#10 +
+    '        append(result.failedTests, { name: ''Uncaught exception outside a test: '' + describeThrown(e), error: '''' });'#10 +
+    '      };'#10 +
+    '      // a timer that threw while the file loaded is no test''s'#10 +
+    '      const loading = shared && shared.timers ? shared.timers.takeError() : null;'#10 +
+    '      if (loading !== null) outsideATest(loading.error);'#10 +
     '      if (collectionError !== null) {'#10 +
-    '        result.suiteErrors = 1;'#10 +
+    '        result.suiteErrors++;'#10 +
     '        append(result.failedTests, { name: collectionError, error: '''' });'#10 +
     '        return result;'#10 +
     '      }'#10 +
@@ -3287,22 +3299,20 @@ const
     '        let message;'#10 +
     '        if (u.error !== NONE) message = ''Callback threw an exception: '' + describeThrown(u.error);'#10 +
     '        else if (u.rejection !== NONE) message = ''Unhandled promise rejection: '' + describeThrown(u.rejection);'#10 +
-    '        else message = ''Callback threw an exception: '' + describeThrown(u.jobError);'#10 +
+    '        else if (u.jobError !== NONE) message = ''Callback threw an exception: '' + describeThrown(u.jobError);'#10 +
+    '        else message = ''Uncaught exception in a timer callback: '' + describeThrown(u.timerError);'#10 +
     '        result.suiteErrors++;'#10 +
     '        append(result.failedTests, { name: `Hook "${kind}" in suite "${fullName(suite)}" failed: ${message}`, error: '''' });'#10 +
     '        discardPendingWork();'#10 +
     '      };'#10 +
-    '      const unitFailed = (u) => u.error !== NONE || u.rejection !== NONE || u.jobError !== NONE;'#10 +
+    '      const unitFailed = (u) => u.error !== NONE || u.rejection !== NONE || u.jobError !== NONE || u.timerError !== NONE;'#10 +
     '      // what the describe bodies and the file''s top level left: suite errors, and the tests still run'#10 +
     '      if (work) {'#10 +
     '        work.collected();'#10 +
     '        // what the describe bodies and the top level left rejected is notified about before any of it is decided'#10 +
     '        if (work.rejectionsPending()) await notifyRejections();'#10 +
     '        const outside = work.jobErrors();'#10 +
-    '        for (let i = 0; i < outside.length; i++) {'#10 +
-    '          result.suiteErrors++;'#10 +
-    '          append(result.failedTests, { name: ''Uncaught exception outside a test: '' + describeThrown(outside[i]), error: '''' });'#10 +
-    '        }'#10 +
+    '        for (let i = 0; i < outside.length; i++) outsideATest(outside[i]);'#10 +
     '        const left = work.unhandled(describeRejections);'#10 +
     '        if (left[0]) {'#10 +
     '          result.suiteErrors++;'#10 +
@@ -3316,7 +3326,7 @@ const
     '        const items = suite.children;'#10 +
     '        // a failed beforeAll skips the suite''s tests and its descendants'' tests'#10 +
     '        if (!skipAll) {'#10 +
-    '          const u = await runUnit(() => runHooks(suite.beforeAll));'#10 +
+    '          const u = await runUnit(() => runHooks(suite.beforeAll), false);'#10 +
     '          if (unitFailed(u)) { hookFailure(''beforeAll'', suite, u); skipAll = true; }'#10 +
     '        }'#10 +
     '        for (let ii = 0; ii < items.length; ii++) {'#10 +
@@ -3341,7 +3351,7 @@ const
     '          finishedHooks = [];'#10 +
     '          const testMark = work ? work.mark() : 0;'#10 +
     '          // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)'#10 +
-    '          if (shared && shared.timers) shared.timers.refill();'#10 +
+    '          if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }'#10 +
     '          const label = suiteName !== '''' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;'#10 +
     '          // the test''s first failure (its failedTests detail) and a console line for each, as the old reporter'#10 +
     '          // prints them'#10 +
@@ -3358,6 +3368,12 @@ const
     '          const thrownFailure = (e) => {'#10 +
     '            if (isAssertionError(e)) fail(e.message, undefined, true);'#10 +
     '            else fail(throwValueDetail(e));'#10 +
+    '          };'#10 +
+    '          const drainTimers = async () => {'#10 +
+    '            const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;'#10 +
+    '            if (timerError === null) return;'#10 +
+    '            const reason = describeRejection(timerError.error);'#10 +
+    '            fail(''Uncaught exception in a timer callback: '' + reason, ''uncaught exception in a timer callback: '' + reason);'#10 +
     '          };'#10 +
     '          const body = async () => {'#10 +
     '            // a failed beforeEach skips the body; the timers still pending run all the same'#10 +
@@ -3380,11 +3396,7 @@ const
     '              }'#10 +
     '            }'#10 +
     '            // the timers the test scheduled run before it ends; one a callback threw fails it'#10 +
-    '            const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;'#10 +
-    '            if (timerError !== null) {'#10 +
-    '              const reason = describeRejection(timerError.error);'#10 +
-    '              fail(''Uncaught exception in a timer callback: '' + reason, ''uncaught exception in a timer callback: '' + reason);'#10 +
-    '            }'#10 +
+    '            await drainTimers();'#10 +
     '            if (detail === null && expectedAssertions !== null && assertionCount !== expectedAssertions)'#10 +
     '              fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);'#10 +
     '            if (detail === null && needAssertions && assertionCount === 0) fail(''Expected at least one assertion'');'#10 +
@@ -3414,13 +3426,19 @@ const
     '              else if (timedOut && shared.timers) shared.timers.abandon();'#10 +
     '            } else await body();'#10 +
     '          } catch (e) { thrownFailure(e); }'#10 +
-    '          const afterError = await runEachHooks(chainHooks(suite, ''afterEach''));'#10 +
+    '          const afterHooks = chainHooks(suite, ''afterEach'');'#10 +
+    '          const afterError = await runEachHooks(afterHooks);'#10 +
     '          if (afterError !== NONE) fail(''Callback threw an exception: '' + describeThrown(afterError));'#10 +
     '          const fins = finishedHooks; finishedHooks = null;'#10 +
     '          for (let fi = 0; fi < fins.length; fi++) {'#10 +
     '            const fn = fins[fi];'#10 +
-    '            try { await fn(); } catch (e) { fail(''Callback threw an exception: '' + describeThrown(e)); }'#10 +
+    '            try { await fn(); } catch (e) {'#10 +
+    '              discardPendingWork();'#10 +
+    '              fail(''Callback threw an exception: '' + describeThrown(e));'#10 +
+    '            }'#10 +
     '          }'#10 +
+    '          // the timers those hooks scheduled are the test''s too'#10 +
+    '          if (afterHooks.length > 0 || fins.length > 0) await drainTimers();'#10 +
     '          // what the test left: a rejection with no handler, or a queued job that threw, fails it'#10 +
     '          if (work) {'#10 +
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
@@ -3443,12 +3461,17 @@ const
     '          } else result.passed++;'#10 +
     '        }'#10 +
     '        if (!skipAll) {'#10 +
-    '          const u = await runUnit(() => runHooks(suite.afterAll));'#10 +
+    '          // what the file''s own afterAll leaves runs once the report is done'#10 +
+    '          const u = await runUnit(() => runHooks(suite.afterAll), suite !== root && suite.afterAll.length > 0);'#10 +
     '          if (unitFailed(u)) hookFailure(''afterAll'', suite, u);'#10 +
     '        }'#10 +
     '        return runnable;'#10 +
     '      }'#10 +
     '      await runSuite(root, false);'#10 +
+    '      // what a timer that beforeAll or the file''s own code left threw later is no test''s either'#10 +
+    '      const strays = shared && shared.timers ? shared.timers.strays : [];'#10 +
+    '      for (let i = 0; i < strays.length; i++) outsideATest(strays[i].error);'#10 +
+    '      strays.length = 0;'#10 +
     '      // the file''s snapshots written, the obsolete ones pruned or reported: each problem fails the file'#10 +
     '      if (snapshotNatives && snapshotNatives.available()) {'#10 +
     '        const errors = snapshotNatives.finish(true);'#10 +
