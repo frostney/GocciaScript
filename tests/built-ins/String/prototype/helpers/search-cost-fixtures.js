@@ -259,7 +259,7 @@ export const manyNearMatches = (n) => {
 //
 // The timed stretches are short, about 0.1 ms, and the rounds many: a short stretch fits between two waits for the CPU,
 // where a long one never does. The first calls on WebAssembly take several times as long as later ones, as the host has
-// not optimized the code yet (#3594), so the rounds go on for MEASURE_MS. A quadratic search is past that in MIN_ROUNDS.
+// not optimized the code yet (#3594), so the rounds go on for MEASURE_MS. A quadratic search needs only MIN_ROUNDS.
 const MEASURE_MS = 200;
 const MIN_ROUNDS = 9;
 const MAX_ROUNDS = 5000;
