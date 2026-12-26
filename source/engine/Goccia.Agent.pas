@@ -210,7 +210,7 @@ begin
           DefineOwn(RootAt(TempTop - 1), AtomOf('agent'), AgentObj, pfDefault);
           DefineOwn(GlobalObj, AtomOf('$262'), RootAt(TempTop - 1), pfHidden);
           PopRoots(1);
-          if EngineRunScript(Source, '<agent>', Err) and IsCallable(BroadcastCallback) then
+          if EngineRunScript(Source, '<agent>', Err, True) and IsCallable(BroadcastCallback) then
           begin
             { wait for the broadcast }
             repeat
@@ -231,7 +231,7 @@ begin
             CbArgs[1] := MkNumber(Id);
             { an async callback may wait (Atomics.waitAsync): the host loop settles its waiters }
             if CallValue(BroadcastCallback, VUndefined, @CbArgs[0], 2, R) then
-              if RunMicrotasks then RunHostLoop;
+              if RunMicrotasks then RunHostLoop(True);
             PopRoots(1);
           end;
         finally

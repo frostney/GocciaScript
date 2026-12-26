@@ -46,9 +46,10 @@ procedure EngineAttachClone;
   (Goccia.HostEnvironment) }
 procedure UseDeterministicClocks;
 function EngineAttachedVars: TArray<Pointer>;
-{ parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
-  message }
-function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
+{ parses, compiles and runs Source as a script, then the microtasks and async waits it left; Err gets an uncaught
+  error's message. AAwaitsNotify as in RunHostLoop: another thread may notify the waits (test262's agents). }
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString;
+  AAwaitsNotify: Boolean = False): Boolean;
 
 implementation
 
@@ -192,12 +193,13 @@ begin
   FreeLunisolarCaches;
 end;
 
-function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString;
+  AAwaitsNotify: Boolean): Boolean;
 var T: PFuncTemplate; S: TValue;
 begin
   AErr := '';
   if not ParseAndCompile(ASource, AFileName, False, T, AErr, 1) then Exit(False);
-  Result := RunScript(T) and RunMicrotasks and RunHostLoop;
+  Result := RunScript(T) and RunMicrotasks and RunHostLoop(AAwaitsNotify);
   if not Result then
   begin
     if ToStringV(Pending, S) and IsString(S) then AErr := StrToUnicode(StrOf(S)) else AErr := 'uncaught exception';
