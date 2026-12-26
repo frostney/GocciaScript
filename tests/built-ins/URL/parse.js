@@ -66,3 +66,28 @@ describe("URL.parse", () => {
     );
   });
 });
+
+describe("URL.parse's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol in either position is a TypeError", () => {
+    expect(() => URL.parse(Symbol("x"), "https://example.com/")).toThrow(TypeError);
+    expect(() => URL.parse("https://example.com/", Symbol("b"))).toThrow(TypeError);
+    expect(() => URL.parse(Object(Symbol("x")))).toThrow(TypeError);
+  });
+
+  test("an error from an argument's toString reaches the caller instead of null", () => {
+    expect(() => URL.parse({ toString() { throw new RangeError("bad"); } }, "https://example.com/")).toThrow(RangeError);
+    expect(() => URL.parse("a", { toString() { throw new RangeError("bad"); } })).toThrow(RangeError);
+  });
+
+  test("url converts before base, once each", () => {
+    const log = [];
+    const arg = (name, s) => ({ toString() { log.push(name); return s; } });
+    expect(URL.parse(arg("url", "p"), arg("base", "https://example.com/")).href).toBe("https://example.com/p");
+    expect(log).toEqual(["url", "base"]);
+  });
+
+  test("text that does not parse still gives null, after converting", () => {
+    expect(URL.parse({ toString() { return "nope"; } })).toBe(null);
+    expect(URL.parse("a", { toString() { return "nope"; } })).toBe(null);
+  });
+});

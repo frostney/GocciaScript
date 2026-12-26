@@ -69,3 +69,20 @@ describe("URLSearchParams.prototype.delete", () => {
     expect(params.toString()).toBe("");
   });
 });
+
+describe("URLSearchParams.prototype.delete's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol name or value is a TypeError, and nothing is matched", () => {
+    const p = new URLSearchParams("Symbol(k)=Symbol(v)");
+    expect(() => p.delete(Symbol("k"))).toThrow(TypeError);
+    expect(() => p.delete("Symbol(k)", Symbol("v"))).toThrow(TypeError);
+    expect(() => p.delete(Object(Symbol("k")))).toThrow(TypeError);
+    expect(p.toString()).toBe("Symbol%28k%29=Symbol%28v%29");
+  });
+
+  test("name converts before value, once each", () => {
+    const log = [];
+    const arg = (s) => ({ toString() { log.push(s); return s; } });
+    new URLSearchParams("k=v").delete(arg("k"), arg("v"));
+    expect(log).toEqual(["k", "v"]);
+  });
+});

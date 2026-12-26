@@ -73,3 +73,20 @@ describe("URL.canParse", () => {
     expect(URL.canParse("foo://:80/")).toBe(false);
   });
 });
+
+describe("URL.canParse's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol in either position is a TypeError", () => {
+    expect(() => URL.canParse(Symbol("x"), "https://example.com/")).toThrow(TypeError);
+    expect(() => URL.canParse("https://example.com/", Symbol("b"))).toThrow(TypeError);
+    expect(() => URL.canParse(Object(Symbol("x")))).toThrow(TypeError);
+  });
+
+  test("an error from an argument's toString reaches the caller", () => {
+    expect(() => URL.canParse({ toString() { throw new RangeError("bad"); } })).toThrow(RangeError);
+    expect(() => URL.canParse("a", { toString() { throw new RangeError("bad"); } })).toThrow(RangeError);
+  });
+
+  test("text that does not parse still gives false", () => {
+    expect(URL.canParse({ toString() { return "nope"; } })).toBe(false);
+  });
+});

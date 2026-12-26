@@ -121,8 +121,10 @@ describe("TextDecoder constructor", () => {
     expect(log).toEqual(["label"]);
   });
 
-  test("throws TypeError for a Symbol label", () => {
+  test("throws TypeError for a Symbol label, a wrapped Symbol too", () => {
     expect(() => new TextDecoder(Symbol("latin1"))).toThrow(TypeError);
+    expect(() => new TextDecoder(Symbol("latin1"))).toThrow("Failed to construct 'TextDecoder': Cannot convert a Symbol value to a string.");
+    expect(() => new TextDecoder(Object(Symbol("latin1")))).toThrow(TypeError);
   });
 
   test("throws TypeError for non-object options before it rejects the label", () => {
