@@ -22,8 +22,8 @@ implementation
 uses
   SysUtils,
 
-  StringBuffer,
-  TextSemantics;
+  Goccia.StringBuffer,
+  Goccia.TextSemantics;
 
 const
   C0_CONTROL_LIMIT = $20;

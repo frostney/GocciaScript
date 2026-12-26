@@ -80,10 +80,10 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPClient, NetworkAddress, ThreadLaunch, Goccia.URL.Parser,
+  SysUtils, Classes, Math, HTTPClient, NetworkAddress, Goccia.ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding,
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
   Goccia.ThreadState;
 
 const
@@ -967,7 +967,7 @@ begin
   { the worker has its own copies now }
   P.Headers := nil;
   P.Body := nil;
-  { on a host without threads the request runs now, to its end (ThreadLaunch) }
+  { on a host without threads the request runs now, to its end (Goccia.ThreadLaunch) }
   LaunchThread(W);
 end;
 

@@ -1,7 +1,7 @@
 (function (G, intlOp, markIntrinsic, temporal, lazy, regexpExec) {
   "use strict";
   // Intl (ECMA-402): the objects, their option processing and resolution follow the spec; locale data and the
-  // formatting itself come from intlOp (Goccia.Intl: BCP47, IntlLocaleResolver, IntlICU and the embedded CLDR data).
+  // formatting itself come from intlOp (Goccia.Intl: Goccia.BCP47, Goccia.IntlLocaleResolver, Goccia.IntlICU and the embedded CLDR data).
   // Each object keeps its internal slots in one private field, stamped on by Slots (a constructor whose return
   // override lets a plain function's object get the field).
 

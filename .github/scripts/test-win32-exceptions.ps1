@@ -1,8 +1,8 @@
-# Run after the normal CI build has finalized Win32Exceptions.Test.exe.
+# Run after the normal CI build has finalized Goccia.Win32Exceptions.Test.exe.
 # The control is the same executable with ONLY its load-config directory
 # reference cleared. Keep it in RUNNER_TEMP and always delete it.
 param(
-    [string]$Executable = 'build/Win32Exceptions.Test.exe',
+    [string]$Executable = 'build/Goccia.Win32Exceptions.Test.exe',
     [ValidateRange(1, 60)][int]$TimeoutSeconds = 15
 )
 

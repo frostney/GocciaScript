@@ -8,7 +8,7 @@ unit HTTPTypes;
 // sockets (the Lakon WASM lane). HTTPClient re-exports these under
 // their original names, so existing native consumers are untouched.
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -80,7 +80,7 @@ type
 
   { One hop of a request: what was sent, what came back and how long each
     step took. StartedNanoseconds and FinishedNanoseconds are GetNanoseconds
-    readings (TimingUtils). }
+    readings (Goccia.TimingUtils). }
   THTTPExchange = record
     Method: string;
     { The hop's URL, without its fragment. }
@@ -281,7 +281,7 @@ procedure ValidateHTTPRequestHeaders(const AHeaders: THTTPHeaders);
 implementation
 
 uses
-  StringIndex;
+  Goccia.StringIndex;
 
 function DefaultHTTPPolicy: THTTPRequestPolicy;
 begin

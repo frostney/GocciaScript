@@ -72,8 +72,7 @@ implementation
   with the full implementation. }
 
 uses
-  CriticalSections,
-
+  Goccia.CriticalSections,
   Goccia.Temporal.Utils,
   Goccia.ThreadState;
 
@@ -161,10 +160,10 @@ end;
 {$ELSE}
 
 uses
-  CriticalSections,
-  FileUtils,
-  ProcessEncoding,
-  TextEncoding,
+  Goccia.CriticalSections,
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.TextEncoding,
 
   Goccia.EngineFault,
   Goccia.Temporal.Utils,
@@ -172,13 +171,13 @@ uses
   Goccia.Temporal.TimeZoneData,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState,
-  TimeZoneInformationFile,
+  Goccia.TimeZoneInformationFile,
   {$IFDEF UNIX}
   BaseUnix,
   {$ENDIF}
   {$IFDEF MSWINDOWS}
-  DynamicLibraries,
-  ICU,
+  Goccia.DynamicLibraries,
+  Goccia.ICU,
   {$ENDIF}
   Classes;
 

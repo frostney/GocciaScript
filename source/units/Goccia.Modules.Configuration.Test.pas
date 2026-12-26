@@ -6,13 +6,13 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
   TestingPascalLibrary,
-  TextSemantics,
 
+  Goccia.FileUtils,
   Goccia.Modules.Configuration,
   Goccia.Modules.Resolver,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TextSemantics;
 
 type
   TModuleConfigurationTests = class(TTestSuite)
@@ -77,14 +77,14 @@ end;
 procedure TModuleConfigurationTests.WriteTextFile(const APath, AText: string);
 begin
   ForceDirectories(ExtractFileDir(APath));
-  FileUtils.WriteUTF8FileText(APath, AText);
+  Goccia.FileUtils.WriteUTF8FileText(APath, AText);
 end;
 
 procedure TModuleConfigurationTests.WriteFixtureFile(const APath,
   AText: string);
 begin
   ForceDirectories(ExtractFileDir(APath));
-  FileUtils.WriteUTF8FileText(APath, AText);
+  Goccia.FileUtils.WriteUTF8FileText(APath, AText);
 end;
 
 procedure TModuleConfigurationTests.TestConfigureModuleResolverLoadsExplicitImportMap;

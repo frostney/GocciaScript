@@ -88,10 +88,9 @@ implementation
 uses
   SysUtils,
 
-  StringBuffer,
-  TextEncoding,
-  TextSemantics,
-
+  Goccia.StringBuffer,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
   Goccia.URL.IDNA;
 
 // ---------------------------------------------------------------------------

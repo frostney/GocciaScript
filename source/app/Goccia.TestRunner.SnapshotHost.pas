@@ -7,9 +7,8 @@ interface
 uses
   Generics.Collections,
 
-  CriticalSections,
-
-  Goccia.Builtins.Testing.Snapshots;
+  Goccia.Builtins.Testing.Snapshots,
+  Goccia.CriticalSections;
 
 type
   TGocciaTestRunnerSnapshotHost = class(TInterfacedObject,
@@ -57,13 +56,12 @@ uses
   Math,
   SysUtils,
 
-  FileUtils,
-  TextEncoding,
-  TextSemantics,
-
   Goccia.DiagnosticPaths,
+  Goccia.FileUtils,
   Goccia.ScriptLoader.Input,
-  Goccia.TextFiles;
+  Goccia.TextEncoding,
+  Goccia.TextFiles,
+  Goccia.TextSemantics;
 
 type
   TSourceRange = record

@@ -8,11 +8,10 @@ uses
   Classes,
   Generics.Collections,
 
-  OrderedStringMap,
-
   Goccia.AST.Expressions,
   Goccia.AST.Node,
   Goccia.Modules.Phases,
+  Goccia.OrderedStringMap,
   Goccia.SourceSpan;
 
 const

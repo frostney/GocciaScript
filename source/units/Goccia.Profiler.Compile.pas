@@ -23,11 +23,10 @@ unit Goccia.Profiler.Compile;
 interface
 
 uses
-  HashMap,
-  OrderedStringMap,
-  StringBuffer,
-
-  Goccia.SourceMap;
+  Goccia.HashMap,
+  Goccia.OrderedStringMap,
+  Goccia.SourceMap,
+  Goccia.StringBuffer;
 
 type
   { Each counter counts work whose amount a linear compile keeps
@@ -325,10 +324,9 @@ implementation
 uses
   SysUtils,
 
-  NumericText,
-  TimingUtils,
-
-  Goccia.JSON.Utils;
+  Goccia.JSON.Utils,
+  Goccia.NumericText,
+  Goccia.TimingUtils;
 
 const
   MAX_COMPILE_FUNCTIONS_DISPLAYED = 20;

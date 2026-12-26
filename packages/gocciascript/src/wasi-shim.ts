@@ -67,7 +67,7 @@ const EVENTTYPE_CLOCK = 0;
 const SUBCLOCKFLAGS_ABSTIME = 1;
 const ALL_RIGHTS = BigInt("0x1fffffff");
 /** Where a module that links ICU reads ICU's data from
- *  (`ICU_WASI_DATA_DIRECTORY` in `source/shared/ICU.pas`). */
+ *  (`ICU_WASI_DATA_DIRECTORY` in `source/shared/Goccia.ICU.pas`). */
 export const ICU_DATA_DIRECTORY = "/.goccia/icu";
 
 /** `proc_exit` ends the run with this, carrying the exit code. */

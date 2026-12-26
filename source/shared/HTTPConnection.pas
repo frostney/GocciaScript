@@ -2,7 +2,7 @@ unit HTTPConnection;
 
 { One connection the HTTP client opened: its socket and its TLS session. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -58,7 +58,7 @@ implementation
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
 uses
-  TimingUtils;
+  Goccia.TimingUtils;
 
 const
   { How long the close of an idle TLS connection may wait to tell the

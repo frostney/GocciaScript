@@ -43,11 +43,10 @@ function InferLocalType(const AExpr: TGocciaExpression): TGocciaLocalType;
 implementation
 
 uses
-  TextSemantics,
-
   Goccia.Constants.TypeNames,
   Goccia.Keywords.Contextual,
-  Goccia.Keywords.Reserved;
+  Goccia.Keywords.Reserved,
+  Goccia.TextSemantics;
 
 type
   TTypeAnnotationTokens = array of string;

@@ -6,10 +6,10 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  TimingUtils,
 
   Goccia.Bytecode.Debug,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TimingUtils;
 
 type
   TDebugInfoTests = class(TTestSuite)

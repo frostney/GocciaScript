@@ -13,19 +13,19 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
   CLI.Options,
-  SandboxVirtualFileSystem,
-  StringBuffer,
 
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.FileSettings,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
   Goccia.Embed,
   Goccia.Modules.Resolver,
-  Goccia.Packages.Address;
+  Goccia.Packages.Address,
+  Goccia.SandboxVirtualFileSystem,
+  Goccia.StringBuffer;
 
 type
   { The console of a JSON run, as GocciaRunner's TScriptLoaderConsoleCapture: every line in output, and each
@@ -167,22 +167,21 @@ implementation
 uses
   Math,
 
-  ConsoleStreams,
-  FileUtils,
-  TextEncoding,
-  TextSemantics,
-
   Goccia.CLI.FetchDevice,
+  Goccia.ConsoleStreams,
   Goccia.Core,
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions,
+  Goccia.FileUtils,
   Goccia.HostAPI,
   Goccia.Packages.Store,
   Goccia.ScriptLoader.Globals,
-  Goccia.SourcePipeline;
+  Goccia.SourcePipeline,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
 
 function HostConfigJson(const AEngineOptions: TGocciaEngineOptions; const AFileConfig: TConfigEntryArray): UnicodeString;
 begin

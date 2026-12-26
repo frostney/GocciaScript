@@ -47,7 +47,7 @@ function GenerateFuzzProgram(const AData: TBytes): string;
 implementation
 
 uses
-  StringBuffer;
+  Goccia.StringBuffer;
 
 const
   MAX_EXPR_DEPTH = 4;

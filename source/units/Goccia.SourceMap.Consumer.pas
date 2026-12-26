@@ -59,12 +59,11 @@ type
 implementation
 
 uses
-  TextSemantics,
-
   Goccia.DataTree,
   Goccia.DataTree.JSON,
   Goccia.SourceMap.VLQ,
-  Goccia.TextFiles;
+  Goccia.TextFiles,
+  Goccia.TextSemantics;
 
 const
   INITIAL_CAPACITY = 64;
