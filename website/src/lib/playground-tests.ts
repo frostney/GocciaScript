@@ -161,9 +161,7 @@ function skipToArgument(commentFree: string, cursor: number): number {
 }
 
 function countExpectCalls(source: string): number {
-  return (
-    blankSource(source, true).match(/\bexpect\s*\(/g)?.length ?? 0
-  );
+  return blankSource(source, true).match(/\bexpect\s*\(/g)?.length ?? 0;
 }
 
 function findBlockEnd(source: string, bodyStart: number): number {

@@ -56,7 +56,10 @@ import {
   WASM_EXNREF_MIN_BROWSERS,
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
-import { extractSourceTests, type SourceTestCase } from "@/lib/playground-tests";
+import {
+  extractSourceTests,
+  type SourceTestCase,
+} from "@/lib/playground-tests";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
 import {
   runnerBinaryKind,
