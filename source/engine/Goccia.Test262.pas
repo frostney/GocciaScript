@@ -382,7 +382,7 @@ begin
       Thrown(Pending, 'throw');
     end;
     { a module that threw after it had waited at a top-level await ends the case, whatever still waits }
-    if not (RunMicrotasks and (EntryFailed or RunHostLoop(@EntryFailed))) then Thrown(Pending, 'throw');
+    if not (RunMicrotasks and (EntryFailed or RunHostLoop(True, @EntryFailed))) then Thrown(Pending, 'throw');
     if EntryEvaluationFailed(H) then Thrown(H, 'throw');
     Done('ok', '', '', '');
   end;
@@ -393,7 +393,7 @@ begin
     if CompileFailKind = 1 then Done('parse', ParseErrorName, Err, '');
     Done('compile', '', Err, '');
   end;
-  if not (RunScript(T) and RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+  if not (RunScript(T) and RunMicrotasks and RunHostLoop(True)) then Thrown(Pending, 'throw');
   Done('ok', '', '', '');
 end;
 

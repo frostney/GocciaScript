@@ -127,6 +127,16 @@ check atomics-wait-async-exit --timeout=2000 'timed-out' \
   'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10).value.then(r => console.log(r));' 5
 check atomics-wait-async-pending-exit --timeout=200 "$T" \
   'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000).value.then(r => console.log(r));'
+check atomics-wait-async-max-timeout --timeout=200 "$T" \
+  'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number.MAX_VALUE);'
+# one without a timeout, which nothing notifies, does not hold the process
+check atomics-wait-async-endless-exit --timeout=60000 'end' \
+  'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0); console.log("end");' 5
+# unless a cleanup callback, which runs once the waits are done with, notifies it
+GOCCIA_HOST=1 check atomics-wait-async-cleanup-notifies --timeout=60000 $'1\nok' \
+  'const a = new Int32Array(new SharedArrayBuffer(4)); Atomics.waitAsync(a, 0, 0).value.then((v) => console.log(v));
+   const r = new FinalizationRegistry(() => console.log(Atomics.notify(a, 0))); (() => { r.register({}, 0); })();
+   GocciaHost.gc();' 5
 check do-while --timeout=200 "$T" 'let n = 0; do { n++; } while (true);'
 check catch-finally --timeout=200 "$T" \
   'while (true) { try { for (;;) {} } catch (e) { console.log("caught"); } finally { console.log("finally"); } }'

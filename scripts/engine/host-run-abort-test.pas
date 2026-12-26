@@ -341,7 +341,7 @@ end;
   run ends at the limit before any request, the entry did not fit; the first one that waits is the entry's cost. }
 procedure CheckCancelAtSpentBudget;
 const
-  Source = 'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0); console.log("ready");';
+  Source = 'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); console.log("ready");';
 var
   Engine: TGocciaEngine;
   Requester: TAbortRequester;
@@ -1302,7 +1302,7 @@ begin
     CheckActiveAbort(Engine,
       'console.log("ready"); try { while (true) {} } catch { console.log("caught"); } finally { console.log("finally"); }');
     CheckActiveAbort(Engine,
-      'console.log("ready"); Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0).value.then(() => console.log("settled"));');
+      'console.log("ready"); Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000).value.then(() => console.log("settled"));');
     CheckActiveAbort(Engine,
       'console.log("ready"); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);');
     { a regular expression search and a lookbehind, each about a minute in a production build: the abort ends them

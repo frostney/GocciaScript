@@ -179,7 +179,7 @@ GocciaScript implements ECMAScript Promises with a synchronous job queue that dr
 
 1. the microtasks;
 2. one fetch task, the response of a request answered without the network (a `data:` URL's), then the microtasks it queued, before the loop waits on any host work ([ADR 0284](adr/0284-a-data-urls-fetch-response-comes-in-a-fetch-task.md));
-3. the async waits of `Atomics.waitAsync` that other threads notified or whose timeouts passed (`RunHostLoop`, `PumpAsyncWaits` in `Goccia.Atomics`);
+3. the async waits of `Atomics.waitAsync` that were notified or whose timeouts passed (`RunHostLoop`, `PumpAsyncWaits` in `Goccia.Atomics`). The loop waits for a timeout in real time; a wait with no timeout that nothing has notified holds up neither the timers nor the end of the run ([ADR 0142](adr/0142-the-run-waits-until-no-extension-has-pending-work.md));
 4. one FinalizationRegistry cleanup job, then the microtasks it queued (ES2026 §9.9.4.1 HostEnqueueFinalizationRegistryCleanupJob);
 5. the `fetch` requests that finished, waiting for those still in flight before any timer fires (`Goccia.Fetch`);
 6. the next timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) (`prelude/timers.js`, `shared.timers.fireNext`). Nothing there waits on wall time: the clock jumps to the next due timer when the engine has nothing else to do, or moves only when a test moves it under fake timers. Each timer is followed by the microtasks it queued, which is the macrotask-then-microtask order of an event loop without real elapsed time. Timers that keep starting timers end the run at [the timer limit](errors.md#the-timer-limit). A callback that throws ends the run as an uncaught exception, except while a test runner attributes it to the test, hook or file that scheduled it ([ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)).
@@ -212,7 +212,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 | `TGocciaEngine.Run` | After a Script's imports evaluated, and after the entry Script or module (`RunEventLoop`) |
 | `TGocciaEngine.RunTests` | After the test file's suites ran, including the work the tests left |
 | `TGocciaEngine.RunBenchmarks` | After the benchmarks were measured |
-| `EngineRunScript` (`Goccia.Engine`) | After the script: microtasks and `Atomics.waitAsync` only, no host timers |
+| `EngineRunScript` (`Goccia.Engine`) | After the script: microtasks and `Atomics.waitAsync` only, no host timers. An agent of test262 also waits for the waits without a timeout, which another agent notifies |
 
 ### Shared Semantic Helpers
 

@@ -23913,6 +23913,11 @@ await section("Runner sandbox mode: a parent's fetch that completes during a nes
   }
 });
 
+// A program's own output lines, without the runner's timing report.
+function programLines(stdout: string): string[] {
+  return stdout.split("\n").filter((line) => line !== "" && !line.startsWith("Running script") && !line.startsWith("  "));
+}
+
 await section("Runner: a fetch awaited after a top-level await that settles at once still completes (#1559)...", async () => {
   // The entry's first await settles at once, so the rest of its body runs as
   // a job inside the run's final idle wait. A fetch started there used to be
@@ -23992,9 +23997,6 @@ await section("Runner: a fetch awaited after a top-level await that settles at o
       clean(tmp);
     }
   };
-  // The program's own output, without the host runner's timing report.
-  const programLines = (stdout: string) =>
-    stdout.split("\n").filter((line) => line !== "" && !line.startsWith("Running script") && !line.startsWith("  "));
   // Every case runs, so one run names every path that drops the fetch.
   const failures: string[] = [];
   try {
@@ -24052,6 +24054,55 @@ await section("Runner: a fetch awaited after a top-level await that settles at o
   }
   if (failures.length > 0)
     throw new Error(`${failures.length} case(s) failed:\n${failures.join("\n")}`);
+});
+
+await section("Runner: an Atomics.waitAsync wait without a timeout does not keep the run going...", async () => {
+  const wait = "const view = new Int32Array(new SharedArrayBuffer(4));";
+  const cases = [
+    { name: "nothing notifies it", source: [wait, "Atomics.waitAsync(view, 0, 0);", "console.log('end');"], printed: "end", exitCode: 0 },
+    {
+      name: "a wait with a timeout beside it",
+      source: [
+        wait,
+        "Atomics.waitAsync(view, 0, 0).value.then(() => console.log('unreachable'));",
+        "Atomics.waitAsync(view, 0, 0, 10).value.then((outcome) => console.log(outcome));",
+        "console.log('end');",
+      ],
+      printed: "end timed-out",
+      exitCode: 0,
+    },
+    {
+      name: "a wait whose timeout notifies it",
+      source: [
+        wait,
+        "Atomics.waitAsync(view, 0, 0).value.then((outcome) => console.log(outcome));",
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10).value.then(() => Atomics.notify(view, 0));",
+        "console.log('end');",
+      ],
+      printed: "end ok",
+      exitCode: 0,
+    },
+    {
+      name: "a module that awaits it",
+      source: [wait, "console.log('end');", "await Atomics.waitAsync(view, 0, 0).value;", "console.log('unreachable');", "export {};"],
+      printed: "end TypeError: await: Promise did not settle",
+      exitCode: 1,
+    },
+  ];
+  const tmp = makeTmp();
+  try {
+    for (const { name, source, printed, exitCode } of cases) {
+      const file = join(tmp, "wait.js");
+      writeFileSync(file, source.join("\n"));
+      const proc = spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+      const output = normalizeLineEndings(proc.stdout.toString());
+      const errors = normalizeLineEndings(proc.stderr.toString());
+      if (proc.exitCode !== exitCode || programLines(output).join(" ") !== printed)
+        throw new Error(`${name}: expected exit ${exitCode} and "${printed}", got ${proc.exitCode}: ${JSON.stringify(output)}, ${JSON.stringify(errors)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
 });
 
 await section("Runner: the idle wait for an Atomics.waitAsync timeout neither delays nor is delayed by a fetch, and does not hold a nested run...", async () => {

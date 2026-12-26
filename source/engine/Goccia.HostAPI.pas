@@ -5298,7 +5298,7 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if not RunHostLoop(False, @HostWorkOrFetchTaskPending) then Exit(False);
       if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the

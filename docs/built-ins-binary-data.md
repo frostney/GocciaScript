@@ -41,6 +41,8 @@ Atomic operations accept an integer TypedArray over an `ArrayBuffer` or a `Share
 
 Guest wait outcomes agree with the waiters that `notify` claims. Inside the waiter list's critical section `notify` claims and counts the waiters it wakes: it removes a `wait` waiter from the list at once, and marks a `waitAsync` waiter of another thread ready for its owner thread to remove. A `wait` decides its result in the same critical section once its suspension ends: a waiter that `notify` already removed returns `"ok"`, even when its timeout passed before the wait got back into the critical section; a waiter still in the list timed out, removes itself and returns `"timed-out"`, and no later `notify` counts it. `waitAsync` decides its timeout under the same lock.
 
+[The event loop](architecture.md#synchronous-microtask-queue) says which `waitAsync` waits a run waits for before it ends.
+
 An engine deadline can end a run before `wait` returns to JavaScript. If `notify` has already claimed that waiter,
 its return count still includes the claim.
 
