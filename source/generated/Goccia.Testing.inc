@@ -700,24 +700,27 @@ const
     '      if (last < template.length) output += formatAttribute(StringPrototypeSlice(template, last));'#10 +
     '      return output;'#10 +
     '    }'#10 +
+    '    // the rows of a test.each or test.for table: the array itself, or a tagged template''s header row of names and then'#10 +
+    '    // its values, one object for each row'#10 +
+    '    function tableRows(eachArgs, name) {'#10 +
+    '      const table = arg(eachArgs, 0), interp = [];'#10 +
+    '      for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);'#10 +
+    '      const tagged = isArray(table) && isArray(table.raw);'#10 +
+    '      if (!tagged) requireExactly(eachArgs, 1, name);'#10 +
+    '      if (!isArray(table)) throw new TypeError(`${name} expects a table array`);'#10 +
+    '      if (!tagged) return table;'#10 +
+    '      const header = filterList(mapList(StringPrototypeSplit(ArrayPrototypeJoin(table, ''''), ''|''), (s) => StringPrototypeTrim(s)), (s) => s !== '''');'#10 +
+    '      const rows = [];'#10 +
+    '      for (let k = 0; k < interp.length; k += header.length) {'#10 +
+    '        const row = {};'#10 +
+    '        for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);'#10 +
+    '        append(rows, row);'#10 +
+    '      }'#10 +
+    '      return rows;'#10 +
+    '    }'#10 +
     '    function makeEach(name, register) {'#10 +
     '      return (...eachArgs) => {'#10 +
-    '        const table = arg(eachArgs, 0), interp = [];'#10 +
-    '        for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);'#10 +
-    '        const tagged = isArray(table) && isArray(table.raw);'#10 +
-    '        if (!tagged) requireExactly(eachArgs, 1, name);'#10 +
-    '        if (!isArray(table)) throw new TypeError(`${name} expects a table array`);'#10 +
-    '        let rows = table;'#10 +
-    '        if (tagged) {'#10 +
-    '          // tagged template: a header row of names, then the values'#10 +
-    '          const header = filterList(mapList(StringPrototypeSplit(ArrayPrototypeJoin(table, ''''), ''|''), (s) => StringPrototypeTrim(s)), (s) => s !== '''');'#10 +
-    '          rows = [];'#10 +
-    '          for (let k = 0; k < interp.length; k += header.length) {'#10 +
-    '            const row = {};'#10 +
-    '            for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);'#10 +
-    '            append(rows, row);'#10 +
-    '          }'#10 +
-    '        }'#10 +
+    '        const rows = tableRows(eachArgs, name);'#10 +
     '        return (...regArgs) => {'#10 +
     '          requireRegistration(regArgs, name);'#10 +
     '          const title = arg(regArgs, 0), fn = arg(regArgs, 1);'#10 +
@@ -729,6 +732,31 @@ const
     '        };'#10 +
     '      };'#10 +
     '    }'#10 +
+    '    // test.for and describe.for, as Vitest 4.1.10''s: each case is passed whole as the one argument, an array row'#10 +
+    '    // included, and its title is filled from the case''s items as test.each''s is (an array''s elements, any other value'#10 +
+    '    // as the only item, null and undefined as none). kind: ''test'', whose function gets the test''s context as its second'#10 +
+    '    // argument (testContext), ''suite'', or ''todo'' (test.todo.for and describe.todo.for), whose function is optional and'#10 +
+    '    // never called. register(title, fn) adds the test or suite'#10 +
+    '    function makeFor(name, register, kind) {'#10 +
+    '      return (...forArgs) => {'#10 +
+    '        const rows = tableRows(forArgs, name);'#10 +
+    '        return (...regArgs) => {'#10 +
+    '          if (kind === ''todo'') {'#10 +
+    '            if (regArgs.length < 1 || regArgs.length > 2) requireExactly(regArgs, 2, name);'#10 +
+    '            if (typeof arg(regArgs, 0) !== ''string'') throw new TypeError(`${name} expects first argument to be a string`);'#10 +
+    '          } else requireRegistration(regArgs, name);'#10 +
+    '          const title = arg(regArgs, 0), fn = arg(regArgs, 1);'#10 +
+    '          for (let index = 0; index < rows.length; index++) {'#10 +
+    '            const item = rows[index];'#10 +
+    '            const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];'#10 +
+    '            register(formatTitle(title, items, index),'#10 +
+    '              kind === ''test'' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));'#10 +
+    '          }'#10 +
+    '        };'#10 +
+    '      };'#10 +
+    '    }'#10 +
+    '    // a test.for test''s context: what of Vitest''s test context this library has (docs/testing-api.md, test.for)'#10 +
+    '    function testContext() { return { expect, onTestFinished }; }'#10 +
     ''#10 +
     '    function describe(...args) { addSuite(args, ''describe'', ''run''); }'#10 +
     '    put(describe, ''skip'', (...args) => addSuite(args, ''describe.skip'', ''skip''));'#10 +
@@ -745,6 +773,10 @@ const
     '      return arg(args, 0) ? describe : describe.skip;'#10 +
     '    });'#10 +
     '    put(describe, ''each'', makeEach(''describe.each'', (title, fn) => describe(title, fn)));'#10 +
+    '    put(describe, ''for'', makeFor(''describe.for'', (title, fn) => describe(title, fn), ''suite''));'#10 +
+    '    put(describe.skip, ''for'', makeFor(''describe.for'', (title, fn) => describe.skip(title, fn), ''suite''));'#10 +
+    '    put(describe.only, ''for'', makeFor(''describe.for'', (title, fn) => describe.only(title, fn), ''suite''));'#10 +
+    '    put(describe.todo, ''for'', makeFor(''describe.for'', (title) => describe.todo(title), ''todo''));'#10 +
     ''#10 +
     '    function test(...args) { addTest(args, ''test'', ''run''); }'#10 +
     '    put(test, ''skip'', (...args) => addTest(args, ''test.skip'', ''skip''));'#10 +
@@ -759,6 +791,10 @@ const
     '    put(test, ''each'', makeEach(''test.each'', (title, fn) => test(title, fn)));'#10 +
     '    put(test.skip, ''each'', makeEach(''test.each'', (title, fn) => test.skip(title, fn)));'#10 +
     '    put(test.only, ''each'', makeEach(''test.each'', (title, fn) => test.only(title, fn)));'#10 +
+    '    put(test, ''for'', makeFor(''test.for'', (title, fn) => test(title, fn), ''test''));'#10 +
+    '    put(test.skip, ''for'', makeFor(''test.for'', (title, fn) => test.skip(title, fn), ''test''));'#10 +
+    '    put(test.only, ''for'', makeFor(''test.for'', (title, fn) => test.only(title, fn), ''test''));'#10 +
+    '    put(test.todo, ''for'', makeFor(''test.for'', (title) => test.todo(title), ''todo''));'#10 +
     ''#10 +
     '    // a hook is any callable, a callable Proxy included'#10 +
     '    function hook(kind) {'#10 +
@@ -2590,6 +2626,9 @@ const
     '    const isAssertionError = (e) => hasPrototype(e, AssertionErrorPrototype);'#10 +
     '    let assertionCount = 0;'#10 +
     '    let expectedAssertions = null, needAssertions = false;'#10 +
+    '    // what records a soft assertion''s failure for the running test, while it, its beforeEach and afterEach hooks and'#10 +
+    '    // its onTestFinished callbacks run (expect.soft); null outside a test'#10 +
+    '    let softFailure = null;'#10 +
     ''#10 +
     '    function thrownMessage(e) {'#10 +
     '      if (typeof e === ''string'') return e;'#10 +
@@ -3747,6 +3786,14 @@ const
     '        }'#10 +
     '        this.#check(found, (n) => `Expected ${show(a)}${n} to contain ${show(e)}`, vitest);'#10 +
     '      }'#10 +
+    '      // Vitest''s message prints the received value and the type it expects, and its error carries the type and the'#10 +
+    '      // received value''s typeof'#10 +
+    '      toBeTypeOf(...args) {'#10 +
+    '        requireExactly(args, 1, ''toBeTypeOf'');'#10 +
+    '        const a = this.#actual, e = arg(args, 0), type = typeof a;'#10 +
+    '        this.#check(type === e, (n) => `Expected ${show(a)}${n} to be type of ${show(e)}`,'#10 +
+    '          () => chaiFailure(''#{this} #{exp}'', a, [e, type]));'#10 +
+    '      }'#10 +
     '      toBeInstanceOf(...args) {'#10 +
     '        requireExactly(args, 1, ''toBeInstanceOf'');'#10 +
     '        const a = this.#actual, C = arg(args, 0);'#10 +
@@ -3893,6 +3940,16 @@ const
     '        callsReads(calls, args);'#10 +
     '        failed(this.#not ? ''Expected mock not to have been called with the specified arguments'''#10 +
     '          : `Expected mock to have been called with the specified arguments (${calls.length} call(s) recorded)`);'#10 +
+    '      }'#10 +
+    '      // as toHaveBeenCalledWith, which Vitest''s compares every call as, and the mock called exactly once'#10 +
+    '      toHaveBeenCalledExactlyOnceWith(...args) {'#10 +
+    '        const calls = this.#mock().calls;'#10 +
+    '        const found = someList(calls, (c) => isArray(c) && argsEqual(c, args)) && calls.length === 1;'#10 +
+    '        if (!quietReads(args)) objDisplay(args);'#10 +
+    '        if (found !== this.#not) return;'#10 +
+    '        callsReads(calls, args);'#10 +
+    '        failed(this.#not ? ''Expected mock not to have been called exactly once with the specified arguments'''#10 +
+    '          : `Expected mock to have been called exactly once with the specified arguments (${calls.length} call(s) recorded)`);'#10 +
     '      }'#10 +
     '      toHaveBeenLastCalledWith(...args) {'#10 +
     '        const calls = this.#mock().calls;'#10 +
@@ -4090,8 +4147,39 @@ const
     '          }]);'#10 +
     '      }; }'#10 +
     '    }'#10 +
+    '    // expect.soft(value): expect(value)''s matchers, each of which records what it throws as a failure of the test the'#10 +
+    '    // expectation was made in and returns, as Vitest''s soft assertion does (record, the test''s softFailure); a'#10 +
+    '    // Promise one returns records its rejection and fulfils with undefined. One made outside a test throws from each'#10 +
+    '    // matcher before the matcher runs, as Vitest''s does. Made in the static block, as Expectation''s custom matchers are'#10 +
+    '    let addSoftMatcher;'#10 +
+    '    const ignore = () => undefined;'#10 +
+    '    class SoftExpectation {'#10 +
+    '      #inner; #record;'#10 +
+    '      constructor(inner, record) { this.#inner = inner; this.#record = record; }'#10 +
+    '      get not() { return new SoftExpectation(this.#inner.not, this.#record); }'#10 +
+    '      get resolves() { return new SoftExpectation(this.#inner.resolves, this.#record); }'#10 +
+    '      get rejects() { return new SoftExpectation(this.#inner.rejects, this.#record); }'#10 +
+    '      static { addSoftMatcher = (name) => {'#10 +
+    '        put(SoftExpectation.prototype, name, function (...args) {'#10 +
+    '          const inner = this.#inner, record = this.#record;'#10 +
+    '          if (record === null) throw new Error(''expect.soft() can only be used inside a test'');'#10 +
+    '          let r;'#10 +
+    '          try {'#10 +
+    '            r = apply(inner[name], inner, args);'#10 +
+    '          } catch (e) {'#10 +
+    '            record(e);'#10 +
+    '            return undefined;'#10 +
+    '          }'#10 +
+    '          if (isPromise(r)) return apply(promiseThen, r, [ignore, record]);'#10 +
+    '          // (an expect.extend matcher''s thenable, settled through its own then, as Vitest settles it)'#10 +
+    '          if (r !== null && typeof r === ''object'' && typeof r.then === ''function'') return r.then(ignore, record);'#10 +
+    '          return r;'#10 +
+    '        });'#10 +
+    '      }; }'#10 +
+    '    }'#10 +
     '    forwardPromiseMatcher = (name) => {'#10 +
     '      put(PromiseExpectation.prototype, name, function (...args) { return runPromiseMatcher(this, name, args); });'#10 +
+    '      addSoftMatcher(name);'#10 +
     '    };'#10 +
     '    const matcherNames = ObjectGetOwnPropertyNames(Expectation.prototype);'#10 +
     '    for (let i = 0; i < matcherNames.length; i++) {'#10 +
@@ -4108,6 +4196,7 @@ const
     '      if (observeHeap !== undefined) apply(observeHeap, snapshotNatives, [arg(args, 0)]);'#10 +
     '      return new Expectation(arg(args, 0), false, false);'#10 +
     '    }'#10 +
+    '    put(expect, ''soft'', (...args) => new SoftExpectation(apply(expect, undefined, args), softFailure));'#10 +
     '    put(expect, ''anything'', () => anything());'#10 +
     '    put(expect, ''addSnapshotSerializer'', (...args) => {'#10 +
     '      requireExactly(args, 1, ''expect.addSnapshotSerializer'');'#10 +
@@ -4472,25 +4561,29 @@ const
     '          // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)'#10 +
     '          if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }'#10 +
     '          const label = suiteName !== '''' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;'#10 +
-    '          // the test''s first failure (its failedTests detail) and a console line for each, as the old reporter'#10 +
-    '          // prints them'#10 +
-    '          let detail = null;'#10 +
+    '          // the test''s failures for failedTests: each soft one, and the first other one (hard), as Vitest lists a'#10 +
+    '          // test''s errors; a console line for each failure, as the old reporter prints them'#10 +
+    '          const details = [];'#10 +
+    '          let hard = false;'#10 +
     '          // every failure adds one to the report''s assertion total, as the old library''s AssertionFailed counts it,'#10 +
     '          // except an assertion''s, whose expect call has counted. It comes after the check of expect.assertions, which'#10 +
     '          // a failure skips'#10 +
-    '          const fail = (consoleText, detailText, counted) => {'#10 +
+    '          const fail = (consoleText, detailText, counted, soft) => {'#10 +
     '            if (!counted) assertionCount++;'#10 +
     '            reportLine(`    \u274C ${item.name}${suiteName !== '''' ? '' in '' + suiteName : ''''}: ${consoleText}`);'#10 +
-    '            if (detail === null) detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;'#10 +
+    '            if (soft || !hard) append(details, detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`);'#10 +
+    '            if (!soft) hard = true;'#10 +
     '            endMessage();'#10 +
     '          };'#10 +
-    '          // what a test or hook threw: an assertion keeps its message, anything else its stack'#10 +
-    '          const thrownFailure = (e) => {'#10 +
+    '          // what a test or hook threw, or a soft assertion recorded: an assertion keeps its message, anything else its'#10 +
+    '          // stack'#10 +
+    '          const thrownFailure = (e, soft) => {'#10 +
     '            const replaced = isAssertionError(e) ? assertionReads(e) : undefined;'#10 +
-    '            if (replaced !== undefined) fail(throwValueDetail(replaced.error));'#10 +
-    '            else if (isAssertionError(e)) fail(e.message, undefined, true);'#10 +
-    '            else fail(throwValueDetail(e));'#10 +
+    '            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft);'#10 +
+    '            else if (isAssertionError(e)) fail(e.message, undefined, true, soft);'#10 +
+    '            else fail(throwValueDetail(e), undefined, false, soft);'#10 +
     '          };'#10 +
+    '          softFailure = (e) => thrownFailure(e, true);'#10 +
     '          const drainTimers = async () => {'#10 +
     '            const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;'#10 +
     '            if (timerError === null) return;'#10 +
@@ -4521,9 +4614,10 @@ const
     '            }'#10 +
     '            // the timers the test scheduled run before it ends; one a callback threw fails it'#10 +
     '            await drainTimers();'#10 +
-    '            if (detail === null && expectedAssertions !== null && assertionCount !== expectedAssertions)'#10 +
+    '            // (a soft failure leaves the count to be checked, as in Vitest)'#10 +
+    '            if (!hard && expectedAssertions !== null && assertionCount !== expectedAssertions)'#10 +
     '              fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);'#10 +
-    '            if (detail === null && needAssertions && assertionCount === 0) fail(''Expected at least one assertion'');'#10 +
+    '            if (!hard && needAssertions && assertionCount === 0) fail(''Expected at least one assertion'');'#10 +
     '          };'#10 +
     '          let timedOut = false;'#10 +
     '          try {'#10 +
@@ -4568,7 +4662,7 @@ const
     '            if (work.rejectionsPending()) await notifyRejections();'#10 +
     '            const left = work.unhandled(work.take(testMark));'#10 +
     '            const jobErrors = work.jobErrors();'#10 +
-    '            const hadFailure = detail !== null;'#10 +
+    '            const hadFailure = details.length > 0;'#10 +
     '            // a test that timed out already failed: its body''s promise, rejected by the expired deadline, is not'#10 +
     '            // a second failure'#10 +
     '            if (left[0] && !timedOut) {'#10 +
@@ -4576,12 +4670,13 @@ const
     '              fail(''Unhandled promise rejection: '' + reason, ''unhandled promise rejection: '' + reason);'#10 +
     '            } else if (jobErrors.length > 0)'#10 +
     '              fail(''Uncaught exception in a queued job: '' + describeThrown(jobErrors[0]));'#10 +
-    '            if (detail !== null && !hadFailure && !timedOut) discardPendingWork();'#10 +
+    '            if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();'#10 +
     '          }'#10 +
+    '          softFailure = null;'#10 +
     '          result.assertions += assertionCount;'#10 +
-    '          if (detail !== null) {'#10 +
+    '          if (details.length > 0) {'#10 +
     '            result.failed++;'#10 +
-    '            append(result.failedTests, { name: detail, error: '''' });'#10 +
+    '            for (let di = 0; di < details.length; di++) append(result.failedTests, { name: details[di], error: '''' });'#10 +
     '          } else result.passed++;'#10 +
     '        }'#10 +
     '        if (!skipAll) {'#10 +

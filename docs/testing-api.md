@@ -1,6 +1,6 @@
 # Test Framework API
 
-<!-- doc-length-limit: 861 -->
+<!-- doc-length-limit: 884 -->
 
 *Assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility.*
 
@@ -50,7 +50,7 @@ Nested `describe` blocks compose their suite names with ` > ` separators. In the
 import { describe, expect, mock, spyOn, test } from "goccia:test";
 ```
 
-The module exports everything the globals do — `describe`, `test`, `it`, `expect`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`, `mock`, `spyOn`, and `runTests` — and the imported `test` and `describe` carry their modifiers (`.each`, `.skip`, `.only`, `.skipIf`, `.runIf`; only `test` has `.todo` — there is no `describe.todo` yet, [#1278](https://github.com/frostney/GocciaScript/issues/1278)). Both spellings drive the same registry, so a mock created through the import is assertable through the global `expect` and the other way round.
+The module exports everything the globals do — `describe`, `test`, `it`, `expect`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`, `mock`, `spyOn`, and `runTests` — and the imported `test` and `describe` carry their modifiers (`.each`, `.for`, `.skip`, `.only`, `.todo`, `.skipIf`, `.runIf`). Both spellings drive the same registry, so a mock created through the import is assertable through the global `expect` and the other way round.
 
 #### Availability per binary
 
@@ -128,6 +128,7 @@ expect(value).toHaveProperty(["a", "b", 0, "c"], value);
 
 // Type
 expect(value).toBeInstanceOf(ClassName);
+expect(value).toBeTypeOf("string");  // typeof value === "string"
 
 // Errors
 expect(() => throwingFn()).toThrow();                       // Anything thrown
@@ -147,9 +148,20 @@ When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does
 
 #### Counting assertions
 
-`expect.assertions(n)` fails a test that does not call `expect` exactly `n` times, and `expect.hasAssertions()` one that never calls it, as in Vitest 4.1.10. Each call of `expect` counts once, before any matcher runs, whatever the matcher then does: it passes, fails, throws while it compares, or is never called. So `const e = expect(1); e.toBe(1); e.not.toBe(2);` counts once, `.not`, `.resolves`, `.rejects` and an `expect.extend` matcher count with their `expect` call, and an asymmetric matcher such as `expect.any(Number)` is no call of `expect`. Calls in a `beforeEach` hook count for the test. The count is checked when the test's body has finished, before its `afterEach` hooks and `onTestFinished` callbacks run, and not at all when the test has already failed.
+`expect.assertions(n)` fails a test that does not call `expect` exactly `n` times, and `expect.hasAssertions()` one that never calls it, as in Vitest 4.1.10. Each call of `expect` counts once, before any matcher runs, whatever the matcher then does: it passes, fails, throws while it compares, or is never called. So `const e = expect(1); e.toBe(1); e.not.toBe(2);` counts once, `.not`, `.resolves`, `.rejects` and an `expect.extend` matcher count with their `expect` call, and an asymmetric matcher such as `expect.any(Number)` is no call of `expect`. Calls in a `beforeEach` hook count for the test. `expect.soft(value)` counts once too. The count is checked when the test's body has finished, before its `afterEach` hooks and `onTestFinished` callbacks run, and not at all when the test has already failed, though a soft assertion's failure leaves it to be checked, as in Vitest.
 
 The `assertions` total of a test run (`Total Assertions` in the results block, `Test Results Assertions` from `GocciaTestRunner`, and `assertions` in the JSON report and in the `runTests` result) adds up, for each test that runs, the calls of `expect` made while the test, its `beforeEach` and `afterEach` hooks and its `onTestFinished` callbacks run, and one for each of its failures that no assertion made, such as an error the test throws, a failed hook or an unhandled rejection. Vitest has no such total. A test that calls one matcher on each `expect` adds as many as it has matchers.
+
+#### Soft assertions
+
+`expect.soft(value)` has every matcher `expect(value)` has, `.not`, `.resolves`, `.rejects` and `expect.extend` matchers included, as in Vitest 4.1.10. A soft matcher that fails records its failure on the test and returns, so the test goes on and fails when it ends; one under `.resolves` or `.rejects` records its rejection and fulfils. Each soft failure prints its own line and is its own entry in the JSON report's `failedTests`, after which a failure that ends the test is listed too. A soft matcher works while a test, its `beforeEach` and `afterEach` hooks and its `onTestFinished` callbacks run; anywhere else, such as a suite's body or a `beforeAll` hook, it throws `expect.soft() can only be used inside a test` before it compares.
+
+```javascript
+test("checks every field", () => {
+  expect.soft(user.name).toBe("Ada");
+  expect.soft(user.age).toBe(36); // still runs when the line above fails
+});
+```
 
 #### Deep equality
 
@@ -350,6 +362,7 @@ expect(fn).toHaveBeenCalled();
 expect(fn).toHaveBeenCalledOnce();
 expect(fn).toHaveBeenCalledTimes(3);
 expect(fn).toHaveBeenCalledWith(1, 2);        // Any call matched
+expect(fn).toHaveBeenCalledExactlyOnceWith(1, 2); // One call in all, and it matched
 expect(fn).toHaveBeenLastCalledWith("last");   // Last call matched
 expect(fn).toHaveBeenNthCalledWith(2, "second"); // Nth call (1-based)
 
@@ -465,7 +478,16 @@ describe.each([
     expect(value > 0).toBe(true);
   });
 });
+
+test.for([
+  [1, 2],
+  [2, 3],
+])("adds %i + %i", ([a, b], { expect }) => {
+  expect(a + b).toBeGreaterThan(a);
+});
 ```
+
+`test.for` and `describe.for` take a table as `test.each` and `describe.each` do, and fill the title the same way, but pass each case whole as the one argument, an array included, as in Vitest 4.1.10. A `test.for` test gets the test's context as its second argument. The context has `expect` and `onTestFinished`; Vitest's `task`, `skip`, `onTestFailed`, `signal`, `annotate` and fixtures are not there. Both take `.skip`, `.only` and `.todo` (`test.skip.for(…)`, `describe.only.for(…)`), as `.each` does. Vitest 4.1.10 honors those on `test.for` and ignores them on `describe.for`, which registers its suites as a plain `describe.for` would; this library honors them on both.
 
 A `test.each` or `describe.each` title is filled as Vitest 4.1.10's is, under which an external snapshot is stored ([Snapshot Testing](testing.md#snapshot-testing)): `%s` calls a value's own `toString` and prints `-0` and `12n`, an array `1,2,3`, a `Map` `Map{ 1 => 2 }`; `%o` and `%O` print with loupe, a string quoted, and `$name`, `$a.b` and a tagged template's names as chai's message does, cut near 40 characters as `{ a: 1, b: 2, c: 3, d: 4, e: 5, …(3) }`; `%c` takes a value and prints nothing; a placeholder past the last value prints `undefined`; and `%%` prints `%` followed by the next value, which it uses up. Each reads getters and traps as Vitest's does, and an error one of them throws ends the `test.each` call, as in Vitest. A `Date` under `%s` prints without its time zone's name, as the engine's `Date.prototype.toString` writes it. When any `.only` test or suite is registered, all non-focused tests are treated as skipped for that run. `test.todo(...)` placeholders are also reported as skipped.
 
@@ -841,6 +863,7 @@ expect(set).toEqual(new Set([2, 1]));
 | Global `parseInt`, `isNaN`, etc. | Available as shims; prefer `Number.*` | Available as global functions |
 | `mock()` / `spyOn()` | Standalone globals | `vi.fn()` / `vi.spyOn()` (Vitest) or `jest.fn()` / `jest.spyOn()` (Jest) |
 | `new` on a mock | `TypeError`; `mock.instances` is always empty | Constructs, and `mock.instances` records the instance |
+| `describe.skip.for`, `describe.only.for`, `describe.todo.for` | Skip, focus or mark the suites todo, as `test.skip.for` and the others do | Vitest 4.1.10 ignores the modifier and registers the suites as `describe.for` does |
 | `vi.mock` factories | Must directly return an object literal; no automock, no spread-based partial mock | Any factory shape; automock and `importOriginal` partial mocks supported |
 | Missing export on a mock | Reported eagerly at link time as a `SyntaxError`, before any module evaluates | Reported lazily, at property access |
 | `process` | Not provided; inject one with `--global` / `--globals` when a suite needs it | The real process environment and the rest of the Node `process` API |

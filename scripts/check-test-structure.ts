@@ -494,10 +494,10 @@ const codeOnly = (text: string): string => {
   return out.join("");
 };
 
-// The testing API's modifiers (source/engine/prelude/testing.js). each, runIf
-// and skipIf return a registrar, so only a second call registers anything.
-const TEST_MODIFIERS = new Set(["only", "skip", "todo", "each", "runIf", "skipIf"]);
-const REGISTRAR_FACTORIES = new Set(["each", "runIf", "skipIf"]);
+// The testing API's modifiers (source/engine/prelude/testing.js). each, for,
+// runIf and skipIf return a registrar, so only a second call registers anything.
+const TEST_MODIFIERS = new Set(["only", "skip", "todo", "each", "for", "runIf", "skipIf"]);
+const REGISTRAR_FACTORIES = new Set(["each", "for", "runIf", "skipIf"]);
 
 // The index just past the parenthesis or template that closes the one at
 // `open` in code-only text (a template's substitutions may hold parentheses and
@@ -648,6 +648,8 @@ const selfTest = (): number => {
     ["a table", true, 'test.each([[1], [2]])("x %d", (n) => {});\n'],
     ["a tagged table", true, "test.each`\n  a | b\n  ${1} | ${2}\n`(\"$a\", () => {});\n"],
     ["a focused table", true, 'test.only.each([[1]])("x", () => {});\n'],
+    ["a for table", true, 'describe.skip.for([[1]])("x %d", ([n]) => {});\n'],
+    ["a tagged for table", true, "test.for`\n  a\n  ${1}\n`(\"$a\", () => {});\n"],
     ["through globalThis", true, 'globalThis.test("x", () => {});\n'],
     ["a namespace import", true, 'import * as testing from "goccia:test";\ntesting.test("x", () => {});\n'],
     ["an aliased import", true, 'import { test as check } from "goccia:test";\ncheck("x", () => {});\n'],
