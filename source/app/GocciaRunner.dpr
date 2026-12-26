@@ -372,6 +372,12 @@ begin
   FFrozen.CommandLineOnly := True;
   FCheckRefs.CommandLineOnly := True;
   FAcceptMovedTags.CommandLineOnly := True;
+  { an import-map key, as --alias's, which a path key spells as a file name
+    does: read as UTF-8 in every locale (ADR 0340), so the same bytes name
+    the same entry for --alias, --add, --remove and --update }
+  FAddPackages.NamesHostPath := True;
+  FRemovePackages.NamesHostPath := True;
+  FUpdatePackages.NamesHostPath := True;
 end;
 
 { Host mode grants everything the command line and trusted config ask for. Sandbox mode loads no host files and has

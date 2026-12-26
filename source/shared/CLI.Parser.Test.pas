@@ -62,6 +62,7 @@ type
     procedure TestUnitOptionsParse;
     procedure TestHostPathArgumentsAreReadAsUTF8;
     procedure TestHostPathArgumentThatIsNotUTF8Raises;
+    procedure TestModuleNameIsReadAsUTF8;
   public
     procedure SetupTests; override;
   end;
@@ -119,6 +120,8 @@ begin
     'as their text', TestHostPathArgumentsAreReadAsUTF8);
   Test('A host path argument whose bytes are not UTF-8 is a usage error',
     TestHostPathArgumentThatIsNotUTF8Raises);
+  Test('A module name is read from its bytes as UTF-8, its source as text',
+    TestModuleNameIsReadAsUTF8);
 end;
 
 { AASCII's characters, then ATail, as the bytes of one argument }
@@ -1177,6 +1180,91 @@ begin
   finally
     Help.Free;
     HostPath.Free;
+  end;
+end;
+
+{ Under ISO-8859-1 the argument `--module=./dé.js=dé`, its é each the UTF-8
+  bytes C3 A9, is decoded as `./dÃ©.js=dÃ©`. A module name is read as UTF-8,
+  as a path is, since the import that names it is UTF-8 text; the source after
+  the first '=' keeps the decoded text, as any text argument does (ADR 0280).
+  A name whose bytes are not UTF-8 is refused with a path's message, naming
+  only the name's bytes, and a source in the locale's bytes is not. }
+procedure TCLIOptionsTests.TestModuleNameIsReadAsUTF8;
+const
+  { `./dé.js=dé` after `--module=` or alone, é as UTF-8 }
+  UTF8_TAIL: array[0..11] of Byte = (Ord('.'), Ord('/'), Ord('d'), $C3, $A9,
+    Ord('.'), Ord('j'), Ord('s'), Ord('='), Ord('d'), $C3, $A9);
+  { `./dé.js`, é as ISO-8859-1's E9 }
+  LATIN1_NAME: array[0..6] of Byte = (Ord('.'), Ord('/'), Ord('d'), $E9,
+    Ord('.'), Ord('j'), Ord('s'));
+  { `x=dé=`, é as ISO-8859-1's E9 }
+  LATIN1_SOURCE: array[0..4] of Byte = (Ord('x'), Ord('='), Ord('d'), $E9,
+    Ord('='));
+var
+  Module: TRepeatableOption;
+  Options: TOptionArray;
+  Positionals: TStringList;
+  Decoded, Message: string;
+  IsUsageError: Boolean;
+begin
+  Decoded := './d' + Char($00C3) + Char($00A9) + '.js=d' + Char($00C3) +
+    Char($00A9);
+  Module := TRepeatableOption.Create('module', 'A virtual module');
+  try
+    Module.ModuleNameBeforeEquals := True;
+    Expect<Boolean>(Module.NamesHostPath).ToBe(False);
+    SetLength(Options, 1);
+    Options[0] := Module;
+    Positionals := ParseArguments(
+      ['--module=' + Decoded, '--module', Decoded, '--module=./d' + Char($00C3) + Char($00A9) +
+       '.js'],
+      [ArgumentBytes('--module=', UTF8_TAIL),
+       ArgumentBytes('--module', []),
+       ArgumentBytes('', UTF8_TAIL),
+       ArgumentBytes('--module=', [Ord('.'), Ord('/'), Ord('d'), $C3, $A9,
+         Ord('.'), Ord('j'), Ord('s')])],
+      Options, False);
+    try
+      Expect<Integer>(Module.Values.Count).ToBe(3);
+      Expect<string>(Module.Values[0]).ToBe('./d' + Char($00E9) + '.js=d' +
+        Char($00C3) + Char($00A9));
+      Expect<string>(Module.Values[1]).ToBe(Module.Values[0]);
+      { a value with no '=' is all name }
+      Expect<string>(Module.Values[2]).ToBe('./d' + Char($00E9) + '.js');
+    finally
+      Positionals.Free;
+    end;
+
+    { a source in the locale's bytes stays its decoded text }
+    Module.Values.Clear;
+    Positionals := ParseArguments(['--module=x=d' + Char($00E9) + '='],
+      [ArgumentBytes('--module=', LATIN1_SOURCE)], Options, False);
+    try
+      Expect<string>(Module.Values[0]).ToBe('x=d' + Char($00E9) + '=');
+    finally
+      Positionals.Free;
+    end;
+
+    Message := '';
+    IsUsageError := False;
+    try
+      Positionals := ParseArguments(
+        ['--module=./d' + Char($00E9) + '.js=d' + Char($00E9)],
+        [ArgumentBytes('--module=', LATIN1_NAME) +
+         ArgumentBytes('=d', [$E9])], Options, False);
+      Positionals.Free;
+    except
+      on E: TCLIUsageError do
+      begin
+        IsUsageError := True;
+        Message := E.Message;
+      end;
+    end;
+    Expect<Boolean>(IsUsageError).ToBe(True);
+    Expect<string>(Message).ToBe('--module ./d\xE9.js: the path''s bytes ' +
+      'are not UTF-8, and a file name is UTF-8 in every locale');
+  finally
+    Module.Free;
   end;
 end;
 
