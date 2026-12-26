@@ -110,6 +110,9 @@ begin
   { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
     without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
   if E = '' then E := Late;
+  { suites that did not finish and left no error to name (GocciaTestRunner's text for them): a suite error always says
+    why }
+  if E = '' then E := 'the test suites did not finish';
   WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
   Halt(0);
 end;
@@ -548,11 +551,12 @@ var
   I, OptIdx: Integer;
   Strict, IsModule, EndOfOptions, HasFile, HasEq: Boolean;
   Harness: array of string;
-  TestFile, Arg, OptName, OptVal: string;
+  TestFile, Arg, OptName, OptVal, WorkingDirectoryRefusal, PathRefusal: string;
   OptId: TTest262OptionId;
   O: TGocciaT262Outcome;
 begin
   Strict := False; IsModule := False; EndOfOptions := False; HasFile := False; TestFile := '';
+  PathRefusal := '';
   I := 2;
   while I <= ParamCount do
   begin
@@ -588,7 +592,8 @@ begin
           t262Harness:
           begin
             SetLength(Harness, Length(Harness) + 1);
-            Harness[High(Harness)] := LocaleParamStr(I);
+            if (not ParamHostPath(I, Harness[High(Harness)])) and (PathRefusal = '') then
+              PathRefusal := HostPathNotUTF8Message('--harness', ParamBytes(I));
           end;
         else
           UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
@@ -602,13 +607,24 @@ begin
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + TestFile + ')', TEST262_USAGE_LINE);
       HasFile := True;
-      TestFile := Arg;
+      { a path that is not UTF-8 is refused once the options are read, so --help after it still answers }
+      if (not ParamHostPath(I, TestFile)) and (PathRefusal = '') then
+        PathRefusal := HostPathNotUTF8Message('', ParamBytes(I));
     end;
     Inc(I);
   end;
   if not HasFile then
   begin
     WriteLn(ErrOutput, TEST262_USAGE_LINE);
+    Halt(EXIT_CODE_USAGE);
+  end;
+  if PathRefusal <> '' then
+    UsageError(PathRefusal, TEST262_USAGE_LINE);
+  { as the main path below: a working directory whose name is not UTF-8 has no text (ADR 0340) }
+  WorkingDirectoryRefusal := HostWorkingDirectoryRefusal;
+  if WorkingDirectoryRefusal <> '' then
+  begin
+    WriteLn(ErrOutput, 'Error: ', WorkingDirectoryRefusal);
     Halt(EXIT_CODE_USAGE);
   end;
   InitTest262Engine(GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '');
@@ -642,11 +658,12 @@ end;
 
 var
   RawBytes: TBytes; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
-  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
+  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal, WorkingDirectoryProblem, PathRefusal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
   FileName := '';
+  PathRefusal := '';
   HasFile := False;
   EndOfOptions := False;
   TestMode := False;
@@ -731,12 +748,25 @@ begin
       if HasFile then
         UsageError('Unexpected file argument: ' + Arg + ' (already have ' + FileName + ')', USAGE_LINE);
       HasFile := True;
-      FileName := Arg;
+      { a file name is UTF-8 in every locale (ADR 0340): the path is read from the argument's bytes; one that is not
+        UTF-8 is refused once the options are read, so --help after it still answers }
+      if not ParamHostPath(I, FileName) then
+        PathRefusal := HostPathNotUTF8Message('', ParamBytes(I));
     end;
   end;
   if not HasFile then
   begin
     WriteLn(ErrOutput, USAGE_LINE);
+    Halt(EXIT_CODE_USAGE);
+  end;
+  if PathRefusal <> '' then
+    UsageError(PathRefusal, USAGE_LINE);
+  { as the CLI programs (Goccia.CLI.Application), after --help: a working directory whose name is not UTF-8 has no
+    text, so no path relative to it names the right file (ADR 0340) }
+  WorkingDirectoryProblem := HostWorkingDirectoryRefusal;
+  if WorkingDirectoryProblem <> '' then
+  begin
+    WriteLn(ErrOutput, 'Error: ', WorkingDirectoryProblem);
     Halt(EXIT_CODE_USAGE);
   end;
   { as GocciaRunner reports it, not as an unhandled EFOpenError }

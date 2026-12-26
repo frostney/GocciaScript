@@ -224,28 +224,13 @@ begin
       APath);
 end;
 
-{ A sandbox path the command line gave (`=<sandbox>`, --entry), as the
-  UTF-8 reading of the argument's bytes (HostPathFromCodePageText): the
-  spelling of the names copy-in reads from the host and of the script's own
-  source, under every locale. }
-function CommandLineSandboxPath(const APath, AWhere: string): string;
-begin
-  if not HostPathFromCodePageText(APath, Result) then
-    raise TCLIUsageError.CreateFmt('%s: the sandbox path is not UTF-8, ' +
-      'which sandbox mode reads a path as under every locale', [AWhere]);
-end;
-
 procedure AddSandboxAliases(const AAliases: TRepeatableOption;
   const ATarget: TUnicodeStringList);
 var
   I: Integer;
 begin
   for I := 0 to AAliases.Values.Count - 1 do
-    if AAliases.FromCommandLine then
-      ATarget.Add(CommandLineSandboxPath(AAliases.Values[I],
-        '--alias ' + AAliases.Values[I]))
-    else
-      ATarget.Add(AAliases.Values[I]);
+    ATarget.Add(AAliases.Values[I]);
 end;
 
 function DefaultSandboxPathFor(const AHostPath, ASpec, AOrigin: string): string;
@@ -283,16 +268,14 @@ begin
 
   Result.Spec := ASpec;
   Result.Origin := AOrigin;
-  { The argument's bytes read as UTF-8, as copy-in reads every host name and
-    write-back writes it, so the file written back is the one copied. }
-  if not HostPathFromCodePageText(HostAbsolutePath(HostPart, ABaseDirectory),
-     Result.HostPath) then
-    raise Exception.CreateFmt('%s %s: copy path is not UTF-8, which sandbox ' +
-      'mode reads a host name as under every locale', [AOrigin, ASpec]);
-  Result.HostPath := ExcludeTrailingHostPathDelimiter(Result.HostPath);
+  { The parser read the argument's bytes as UTF-8, as copy-in reads every
+    host name and write-back writes it, so the file written back is the one
+    copied. }
+  Result.HostPath := ExcludeTrailingHostPathDelimiter(
+    HostAbsolutePath(HostPart, ABaseDirectory));
   if Separator > 0 then
-    Result.SandboxPath := CheckedSandboxPath(CommandLineSandboxPath(
-      SandboxPart, AOrigin + ' ' + ASpec), AOrigin + ' ' + ASpec)
+    Result.SandboxPath := CheckedSandboxPath(SandboxPart,
+      AOrigin + ' ' + ASpec)
   else
     Result.SandboxPath := DefaultSandboxPathFor(Result.HostPath, ASpec,
       AOrigin);
@@ -336,35 +319,41 @@ begin
 end;
 
 { Sandbox paths compare after collapsing `.` and `..` and trailing
-  separators, so `/out/` and `/out` name one target. }
+  separators, so `/out/` and `/out` name one target. The key is built from
+  the path's own UTF-16 text, never through a TStringList, whose items are
+  8-bit strings: there an unpaired surrogate became U+FFFD (or `?`) and two
+  different targets took one key (#2888). }
 function SandboxTargetKey(const APath: string): string;
 var
-  Parts, Kept: TStringList;
-  I: Integer;
+  Kept: array of string;
+  Count, Start, I: Integer;
+  Part: string;
 begin
-  Parts := TStringList.Create;
-  Kept := TStringList.Create;
-  try
-    Parts.StrictDelimiter := True;
-    Parts.Delimiter := '/';
-    Parts.DelimitedText := APath;
-    for I := 0 to Parts.Count - 1 do
-      if Parts[I] = '..' then
+  Kept := nil;
+  SetLength(Kept, Length(APath) + 1);
+  Count := 0;
+  Start := 1;
+  for I := 1 to Length(APath) + 1 do
+    if (I > Length(APath)) or (APath[I] = '/') then
+    begin
+      Part := Copy(APath, Start, I - Start);
+      Start := I + 1;
+      if Part = '..' then
       begin
-        if Kept.Count > 0 then
-          Kept.Delete(Kept.Count - 1);
+        if Count > 0 then
+          Dec(Count);
       end
-      else if (Parts[I] <> '') and (Parts[I] <> '.') then
-        Kept.Add(Parts[I]);
-    Result := '';
-    for I := 0 to Kept.Count - 1 do
-      Result := Result + SANDBOX_ROOT + Kept[I];
-    if Result = '' then
-      Result := SANDBOX_ROOT;
-  finally
-    Kept.Free;
-    Parts.Free;
-  end;
+      else if (Part <> '') and (Part <> '.') then
+      begin
+        Kept[Count] := Part;
+        Inc(Count);
+      end;
+    end;
+  Result := '';
+  for I := 0 to Count - 1 do
+    Result := Result + SANDBOX_ROOT + Kept[I];
+  if Result = '' then
+    Result := SANDBOX_ROOT;
 end;
 
 function MergeSandboxInputs(const AConfigInputs,
@@ -420,14 +409,9 @@ function PinInsideConfigDirectory(const APath, APinTarget, AConfigPath, AKey,
 var
   ConfigPath, Problem: string;
 begin
-  { The config's path as the UTF-8 reading of its bytes, the reading
-    APath and APinTarget have (SandboxConfigHostPath, which has already
-    refused a config whose directory has no such reading). }
-  if not HostPathFromCodePageText(ExpandHostFileName(AConfigPath),
-     ConfigPath) then
-    RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag,
-      'cannot be shown to be inside the config''s directory, whose name ' +
-      'is not UTF-8');
+  { The config was found by a path with text (config discovery refuses a
+    directory whose name is not UTF-8), as APath and APinTarget were. }
+  ConfigPath := ExpandHostFileName(AConfigPath);
   if not TryPinBeneath(ExtractFileDir(ConfigPath), APinTarget, Result,
      Problem) then
     RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag, Problem);
@@ -450,11 +434,6 @@ begin
       Key := SANDBOX_CONFIG_KEY + '.copy-rw'
     else
       Key := SANDBOX_CONFIG_KEY + '.copy';
-    { An entry the config's reader could not resolve is refused here, where
-      it is about to be used. }
-    if AConfig.Inputs[I].HostPathProblem <> '' then
-      raise EGocciaConfigPermissionError.Create(
-        AConfig.Inputs[I].HostPathProblem);
     if not HostPathIsWellFormed(AConfig.Inputs[I].RawHostPath) or
        not HostPathIsWellFormed(AConfig.Inputs[I].HostPath) then
     begin
@@ -605,8 +584,6 @@ begin
   end
   else if AUseConfig and (AConfig.DiffFile <> '') then
   begin
-    if AConfig.DiffFileProblem <> '' then
-      raise EGocciaConfigPermissionError.Create(AConfig.DiffFileProblem);
     PathRefusal := HostPathCodePageRefusal(AConfig.RawDiffFile,
       AConfig.DiffFile);
     if PathRefusal <> '' then
@@ -703,8 +680,8 @@ begin
       raise TCLIUsageError.CreateFmt(
         '--entry names the sandbox entry, so a host file cannot be given ' +
         'too; drop %s or --entry', [ACommandLine.Paths[0]]);
-    Result.EntrySandbox := CheckedSandboxPath(CommandLineSandboxPath(
-      AOptions.Entry.Value, '--entry'), '--entry');
+    Result.EntrySandbox := CheckedSandboxPath(AOptions.Entry.Value,
+      '--entry');
     { The command line beats config. }
     if ConfigEntry <> '' then
     begin
@@ -754,8 +731,7 @@ begin
 
   Result.Cwd := SANDBOX_ROOT;
   if AOptions.Cwd.FromCommandLine then
-    Result.Cwd := CheckedSandboxPath(CommandLineSandboxPath(
-      AOptions.Cwd.Value, '--cwd'), '--cwd');
+    Result.Cwd := CheckedSandboxPath(AOptions.Cwd.Value, '--cwd');
 
   { The inputs. }
   if UseConfig then
