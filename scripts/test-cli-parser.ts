@@ -10186,6 +10186,18 @@ console.log("A for head with no ';' of its own...");
     [warningRecovery], "Expected expression", 1, 21);
   assertRejected('for (var i = 0; i < ; i++) {}\nconsole.log("after");\n', "a for(;;) head with a var binding and a test missing",
     [warningRecovery], "Expected expression", 1, 21);
+  // A skipped body that is an expression statement ends at a line break it
+  // cannot go on across, with or without ASI, as ExpressionStatement ends it,
+  // and goes on across one before a `.` (#3584).
+  for (const flags of [[warningRecovery], [warningRecovery, "--compat-asi"]]) {
+    const asi = flags.length > 1 ? ", with ASI" : "";
+    assertPrints('for (; false; ) console.log("ran")\nconsole.log("after");\n',
+      `a skipped body that ends at its line break${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('for (; false; ) if (globalThis) console.log("ran")\nconsole.log("after");\n',
+      `a skipped if statement that ends at its line break${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('for (; false; ) console.log("ran")\n  .toString(); console.log("ran after the body");\nconsole.log("after");\n',
+      `a skipped body that goes on across a line break${asi}`, flags, [traditionalWarning, "ran after the body", "after"]);
+  }
 
   // `await` begins no for-in or for-of head before a name, or before `using`
   // on another line than its binding (ES2027 §14.7.5). Module code refuses

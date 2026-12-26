@@ -227,13 +227,17 @@ type
       // rule only to real type positions inside skipped declarations and `var`.
       // ssmTypeAlias is a type alias's type, from the token after its '='
       // (SkipTypeAliasDeclaration), ssmTypeDeclaration the rest of an
-      // `import type`.
+      // `import type`. ssmStatement is a statement that a skipped body holds,
+      // and ssmExpressionStatement one that starts as an expression statement,
+      // which ends at a line break it cannot go on across with or without ASI,
+      // as ExpressionStatement ends it.
       TSkipSemicolonMode = (
         ssmTypeAlias,
         ssmTypeDeclaration,
         ssmAmbientDeclaration,
         ssmVarDeclaration,
-        ssmStatement
+        ssmStatement,
+        ssmExpressionStatement
       );
       // Bracket classification tracked by speculative token scans so a
       // TypeScript non-null '!' after a call or expression closer is told apart
@@ -928,7 +932,7 @@ type
     procedure SkipToGroupClose(const AOpenType, ACloseType: TGocciaTokenType;
       const ABlock, AKindFollowsAsync: Boolean);
     procedure SkipBlock;
-    procedure SkipBalancedParens;
+    procedure SkipBalancedParens(const AKindFollowsAsync: Boolean = False);
     procedure SkipStatementOrBlock;
     procedure SkipTemplateLiteral;
     procedure SkipTemplateAsGroups;
@@ -9092,8 +9096,9 @@ end;
 // substitution is a group stepped over as SkipToGroupClose steps over the
 // groups of a skipped block, up to the `}` that closes it, so a `/` there gets
 // the goal it needs after the `}` of a block in a function, as in a template
-// inside a skipped block (SkipToGroupClose's own SkipTemplate). The part after
-// that `}` is read again as the template's continuation.
+// inside a skipped block (SkipToGroupClose's own SkipTemplate), and an `async`
+// or a `*` there makes `await` or `yield` an operator, as in a block. The part
+// after that `}` is read again as the template's continuation.
 procedure TGocciaParser.SkipTemplateAsGroups;
 var
   SavedStackTop: Integer;
@@ -9112,7 +9117,7 @@ begin
     repeat
       EnterNesting;
       try
-        SkipToGroupClose(gttLeftBrace, gttRightBrace, False, False);
+        SkipToGroupClose(gttLeftBrace, gttRightBrace, False, True);
       finally
         LeaveNesting;
       end;
@@ -9579,22 +9584,36 @@ var
   // `function`), or the class at AStart, is an expression: it comes after a
   // token that only an operand follows, so `x = function () {} / 2` and
   // `x = class {} / 2` divide after their `}`. A type's `>` or `void` may end a
-  // statement before a declaration under ASI, and so do a `return` or a `!`
-  // that ends its line, and a property named by a keyword. A `:` is one such
-  // token only where the scan took it for a conditional's or a property's
-  // (ColonWasExpression), and not a label's or a `case`'s.
+  // statement before a declaration on the next line under ASI, and so do a
+  // `return` or a `!` that ends its line, and a property named by a keyword:
+  // a `>`, `>>`, `>>>` or `void` is one such token only on the line of the
+  // `function` or `class`, as in `a > class {}` and `void class {}`. So is an
+  // `await` or a `yield` that the scan took for an operator, which leaves the
+  // operand to come (`await class {} / 2`), except a `yield` that ends its
+  // line, which ends the statement. A `:` is one such token only where the
+  // scan took it for a conditional's or a property's (ColonWasExpression), and
+  // not a label's or a `case`'s.
   function FunctionIsOperand(const AStart: Integer): Boolean;
   var
     Before: Integer;
+    SameLine: Boolean;
   begin
     Before := AStart - 1;
     if TypeAt(Before - 1) in [gttDot, gttOptionalChaining] then
       Exit(False);
-    if (TypeAt(Before) in [gttReturn, gttNot]) and
-       HasLineTerminatorBetween(FTokens[Before], FTokens[AStart]) then
+    SameLine := (Before >= 0) and
+      not HasLineTerminatorBetween(FTokens[Before], FTokens[AStart]);
+    if (TypeAt(Before) in [gttReturn, gttNot]) and not SameLine then
       Exit(False);
     if TypeAt(Before) = gttColon then
       Exit(ScanState.ColonWasExpression);
+    if TypeAt(Before) in [gttGreater, gttRightShift, gttUnsignedRightShift,
+       gttVoid] then
+      Exit(SameLine);
+    if (TypeAt(Before) = gttIdentifier) and
+       (IsWordAt(Before, KEYWORD_AWAIT) or IsWordAt(Before, KEYWORD_YIELD)) then
+      Exit(not ScanState.PreviousWasCompleteOperand and
+        (SameLine or not IsWordAt(Before, KEYWORD_YIELD)));
     Result := TypeAt(Before) in [
       gttAssign, gttPlusAssign, gttMinusAssign, gttStarAssign, gttSlashAssign,
       gttPercentAssign, gttPowerAssign, gttNullishCoalescingAssign,
@@ -9603,7 +9622,7 @@ var
       gttRightShiftAssign, gttUnsignedRightShiftAssign, gttLeftParen,
       gttLeftBracket, gttComma, gttQuestion, gttArrow, gttReturn, gttThrow,
       gttNot, gttAnd, gttOr, gttNullishCoalescing, gttPlus, gttMinus, gttStar,
-      gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
+      gttSlash, gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
       gttLooseNotEqual, gttLess, gttLessEqual, gttGreaterEqual, gttBitwiseAnd,
       gttBitwiseOr, gttBitwiseXor, gttBitwiseNot, gttLeftShift, gttTypeof,
       gttIn, gttInstanceof, gttNew, gttExtends, gttSpread, gttTemplateHead,
@@ -9886,11 +9905,14 @@ begin
     SSuggestCloseBlock);
 end;
 
-procedure TGocciaParser.SkipBalancedParens;
+// AKindFollowsAsync is SkipToGroupClose's: a loop or `with` head that is
+// skipped where it stands is read by the kind of the function around it, and
+// the head of a statement inside a skipped body as a block's groups are read.
+procedure TGocciaParser.SkipBalancedParens(const AKindFollowsAsync: Boolean);
 begin
   Consume(gttLeftParen, 'Expected "("',
     SSuggestOpenParenExpression);
-  SkipToGroupClose(gttLeftParen, gttRightParen, False, False);
+  SkipToGroupClose(gttLeftParen, gttRightParen, False, AKindFollowsAsync);
   Consume(gttRightParen, 'Expected ")"',
     SSuggestCloseParenExpression);
 end;
@@ -9902,7 +9924,10 @@ end;
 // last block and a labelled statement after the statement it labels. A walk
 // to the first `;` instead stopped inside them: `if (a) b(); else c();` left
 // the `else` to be parsed, and `try {} finally {}` or a nested loop took the
-// statement after it up to that statement's `;`.
+// statement after it up to that statement's `;`. A statement that starts as an
+// expression statement ends at a line break it cannot go on across, with or
+// without ASI, as ExpressionStatement ends it; any other ends at its `;`, or
+// where ASI ends it.
 procedure TGocciaParser.SkipStatementOrBlock;
 begin
   EnterNesting;
@@ -9911,7 +9936,7 @@ begin
       SkipBlock
     else if Match(gttIf) then
     begin
-      SkipBalancedParens;
+      SkipBalancedParens(True);
       SkipStatementOrBlock;
       if Match(gttElse) then
         SkipStatementOrBlock;
@@ -9921,7 +9946,7 @@ begin
       SkipStatementOrBlock;
       Consume(gttWhile, 'Expected "while" after do body',
         SSuggestAddWhileAfterDo);
-      SkipBalancedParens;
+      SkipBalancedParens(True);
       ConsumeDoWhileSemicolonOrASI('Expected ";" after do-while statement',
         SSuggestAddSemicolon);
     end
@@ -9929,17 +9954,17 @@ begin
     begin
       if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
         Advance;
-      SkipBalancedParens;
+      SkipBalancedParens(True);
       SkipStatementOrBlock;
     end
     else if Match(gttWhile) or Match(gttWith) then
     begin
-      SkipBalancedParens;
+      SkipBalancedParens(True);
       SkipStatementOrBlock;
     end
     else if Match(gttSwitch) then
     begin
-      SkipBalancedParens;
+      SkipBalancedParens(True);
       SkipBlock;
     end
     else if Match(gttTry) then
@@ -9948,7 +9973,7 @@ begin
       if Match(gttCatch) then
       begin
         if Check(gttLeftParen) then
-          SkipBalancedParens;
+          SkipBalancedParens(True);
         SkipBlock;
       end;
       if Match(gttFinally) then
@@ -9961,8 +9986,13 @@ begin
       Advance;
       SkipStatementOrBlock;
     end
+    else if (Peek.TokenType in [gttVar, gttLet, gttConst, gttClass,
+              gttFunction, gttReturn, gttThrow, gttBreak, gttContinue,
+              gttSemicolon]) or
+            CheckUnescapedIdentifierKeyword(KEYWORD_DEBUGGER) then
+      SkipUntilSemicolon(ssmStatement)
     else
-      SkipUntilSemicolon(ssmStatement);
+      SkipUntilSemicolon(ssmExpressionStatement);
   finally
     LeaveNesting;
   end;
@@ -10824,7 +10854,10 @@ end;
 // Warning recovery reads every for head as the loop options and --compat-var
 // would read it, so that the head's own grammar decides which loop it is and
 // whether it is well formed, the same for a loop that is skipped and one that
-// runs. Without it a head of a kind that is off is that kind's error at `for`.
+// runs, but for the search past a `/` that ForStatement leaves out (#3085).
+// Without it a head of a kind that is off is that kind's error at `for` once it
+// is read as that kind; a head that starts with no declaration is read as a
+// target first, so `for (++i; ;)` is that reading's error at the `++`.
 function TGocciaParser.ReadsTraditionalForHeads: Boolean;
 begin
   Result := FTraditionalForLoopsEnabled or FWarningUnsupportedFeatures;
@@ -20964,8 +20997,9 @@ var
   var
     PreviousToken: TGocciaToken;
   begin
-    if not FAutomaticSemicolonInsertion or not HasLineTerminatorBeforePeek or
-       (FCurrent < 1) then
+    if not (FAutomaticSemicolonInsertion or
+            (AMode = ssmExpressionStatement)) or
+       not HasLineTerminatorBeforePeek or (FCurrent < 1) then
       Exit(False);
     PreviousToken := FTokens[FCurrent - 1];
     if (PreviousToken.TokenType in [gttLess, gttComma, gttAssign]) or
@@ -21029,7 +21063,7 @@ var
       Exit(True);
     end;
     Result := not StatementContinuesAcrossLineBreak(
-      (AMode = ssmStatement) or InInitializer);
+      (AMode in [ssmStatement, ssmExpressionStatement]) or InInitializer);
   end;
 
 begin
@@ -21054,7 +21088,7 @@ begin
       // regex on the next statement into division.
       if ScanState.NeedsOperand or
          ((FScanBracketTop = ScanState.StackBase) and
-          not (((AMode = ssmStatement) or
+          not (((AMode in [ssmStatement, ssmExpressionStatement]) or
                 ((AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) and
                  InInitializer)) and
                (TypeKind in [stkNone, stkAssertion]))) then
@@ -21077,15 +21111,16 @@ begin
 
       // A bracket of a skipped statement, or of a skipped `var` declaration's
       // initializer outside a type, is stepped over as the brackets of a
-      // skipped block are (SkipToGroupClose, as SkipBlock and
-      // SkipBalancedParens call it), with the goal each token there needs:
-      // this scan's own goal takes a `/` inside a bracket after the `}` of a
-      // block for a division, as in `() => { if (a) {} /re/.test(s); }`. The
+      // skipped block are (SkipToGroupClose, as SkipBlock calls it), with the
+      // goal each token there needs, and an `async` or a `*` there makes
+      // `await` or `yield` an operator, as in a block: this scan's own goal
+      // takes a `/` inside a bracket after the `}` of a block for a
+      // division, as in `() => { if (a) {} /re/.test(s); }`. The
       // bracket and its closer are this scan's, so after the group, which
       // ends an operand at the statement's own level, a `/` divides. A
       // template there is stepped over the same way (SkipTemplateAsGroups).
       StepsGroups := (FScanBracketTop = ScanState.StackBase) and
-        ((AMode = ssmStatement) or
+        ((AMode in [ssmStatement, ssmExpressionStatement]) or
          ((AMode = ssmVarDeclaration) and InInitializer and
           (TypeKind = stkNone)));
       if StepsGroups and (CurrentType in [gttTemplateHead, gttTemplate]) then
@@ -21101,9 +21136,9 @@ begin
         Advance;
         case CurrentType of
           gttLeftParen:
-            SkipToGroupClose(gttLeftParen, gttRightParen, False, False);
+            SkipToGroupClose(gttLeftParen, gttRightParen, False, True);
           gttLeftBracket:
-            SkipToGroupClose(gttLeftBracket, gttRightBracket, False, False);
+            SkipToGroupClose(gttLeftBracket, gttRightBracket, False, True);
         else
           SkipToGroupClose(gttLeftBrace, gttRightBrace,
             FScanBracketStack[FScanBracketTop - 1].Kind = sbkBlockBrace, True);

@@ -3,8 +3,9 @@ description: >
   In a body that warning mode skips, the `}` of a class expression ends an
   operand, so a `/` after it divides, whatever its `extends` clause holds:
   a name, a member, a call, an object literal, a template, a function or
-  another class. After a class declaration's `}` a `/` begins a regular
-  expression. The code after the body runs.
+  another class, and whatever operator comes before it, `void`, `/`, a shift,
+  `await` and `yield` among them. After a class declaration's `}` a `/` begins
+  a regular expression. The code after the body runs.
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -28,6 +29,21 @@ describe.runIf(hasGoccia)("a skipped body reads a class expression as an operand
     }
     const after = 4 / 2;
     expect(after).toBe(2);
+  });
+
+  test("a division after a class expression after void, a division, a comparison, a shift, await and yield", () => {
+    function f(a) {
+      const b = void class {} / 2;
+      const c = a / class {} / 2;
+      const d = a > class {} / 2;
+      const e = a >> class {} / 2;
+      const g = a >>> class {} / 2;
+      return b + c + d + e + g;
+    }
+    async function h() { return await class {} / 2; }
+    function* k() { yield class {} / 2; }
+    const after = 12 / 2;
+    expect(after).toBe(6);
   });
 
   test("a division after a class expression with each kind of extends clause", () => {
@@ -54,6 +70,10 @@ describe.runIf(hasGoccia)("a skipped body reads a class expression as an operand
       class B extends A { m() {} }
       /}/.test(s);
       return 8 / 2;
+    }
+    function* g(s) {
+      yield
+      class D {} /}/.test(s);
     }
     const after = 8 / 2;
     expect(after).toBe(4);

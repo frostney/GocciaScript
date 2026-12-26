@@ -4,8 +4,9 @@ description: >
   not a block, ends where its statement's parse ends it: an `if` after its
   `else` branch, a `do` after its `while (...)`, a loop or `with` after its
   body, a `try` after its last block, a labelled statement after the
-  statement it labels. Inside it, a `/` after the `}` of a block begins a
-  regular expression (#3584).
+  statement it labels, an expression statement at a line break it cannot go
+  on across. Inside it, a `/` after the `}` of a block begins a regular
+  expression, and an `async` arrow's `await` is an operator (#3584).
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -34,7 +35,7 @@ describe.runIf(hasGoccia)("a skipped body that is not a block", () => {
     expect(after).toBe(3);
   });
 
-  test("a nested loop and a labelled statement", () => {
+  test("a nested loop, a while, a do and a switch", () => {
     let ran = 0;
     let after = 0;
     for (let i = 0; i < 2; i++) for (const x of [1]) { ran++; }
@@ -49,6 +50,49 @@ describe.runIf(hasGoccia)("a skipped body that is not a block", () => {
     after++;
     expect(ran).toBe(0);
     expect(after).toBe(5);
+  });
+
+  test("a labelled statement", () => {
+    let a = 0;
+    let after = 0;
+    for (let i = 0; i < 2; i++) outer: inner: if (a) a++; else a--;
+    after++;
+    for (let i = 0; i < 2; i++) outer: for (const x of [1]) { a++; }
+    after++;
+    expect(a).toBe(0);
+    expect(after).toBe(2);
+  });
+
+  test("an expression statement that ends at its line break", () => {
+    let a = 0;
+    let after = 0;
+    for (let i = 0; i < 2; i++) a++
+    after++;
+    for (let i = 0; i < 2; i++) if (a) a++
+    after++;
+    for (let i = 0; i < 2; i++) a = [1]
+      .length; after++;
+    expect(a).toBe(0);
+    expect(after).toBe(3);
+  });
+
+  test("an await after an async arrow in a group of the body", () => {
+    let a = 0;
+    let after = 0;
+    for (let i = 0; i < 2; i++) a = (async () => { await /}/; });
+    after++;
+    for (let i = 0; i < 2; i++) a = [async () => { await /}/; }];
+    after++;
+    for (let i = 0; i < 2; i++) a = `${async () => { await /}/; }}`;
+    after++;
+    for (let i = 0; i < 2; i++) if ((async () => { await /}/; })()) a++;
+    after++;
+    for (let i = 0; i < 2; i++) while ((async () => { await /}/; })()) a++;
+    after++;
+    var v = [async () => { await /}/; }];
+    after++;
+    expect(a).toBe(0);
+    expect(after).toBe(6);
   });
 
   test("a regular expression after a block in a function in the body", () => {

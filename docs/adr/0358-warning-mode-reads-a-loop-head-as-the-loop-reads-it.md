@@ -43,8 +43,9 @@ it refuses.
   warnings are given, the loop's first. The body is stepped over unread, as before, and the code after the loop runs.
 - **Warnings from inside a skipped head are dropped.** A function, a nested loop or a `==` in a head adds no warning
   of its own: the loop's warning stands for it, as for anything in its body.
-- **Without the switch nothing changes.** A loop of a kind that is off is that kind's `SyntaxError` at `for`, and a
-  `var` head while `--compat-var` is off is `Expected expression` at the `var`.
+- **Without the switch nothing changes.** A loop whose kind is off gives that kind's `SyntaxError` at `for` when its
+  head is read as that kind. Since the reading tries a target first in a head with no declaration, `for (++i; i < n;
+  i++)` stays `Expected expression` at the `++`, as `var` heads stay at the `var` while `--compat-var` is off.
 
 The alternative was to keep the partial reading and teach it each head it missed: `var` as one more first token, and
 prefix operators as more. Each kind of head would still be told one way while its loop is off and another while it is
@@ -62,10 +63,11 @@ on, and the next head the partial reading misses would be another such defect.
   `Expected ';' after for-init expression` at `b`. Before, these were skipped with a warning.
 - Early errors inside a head are reported: `for (var x = class { #a; #a; } in {}) {}` is a `SyntaxError` at the second
   `#a`, as with the loop options.
-- A head is read once, so a nest of loops in heads is read in time linear in its size.
-- One step of the loop options' reading is left out: the search for a head's `;` that reads past a `/`, which
-  `--compat-traditional-for-loop` runs on a head that starts with no declaration, and which can leave the head
-  (#3085). Warning mode reads such a head as with traditional loops off, as a target first and then as a `for(;;)`
-  head, which the same `;` decides; a head that starts with a prefix operator or an `await` operator begins no target,
-  so it is the `for(;;)` loop's unless the search that stops at a `/` finds where a `for...in` or `for...of` head
-  ends.
+- A nest of loops in heads is read as the loop options read it, so each head is scanned again by every loop around it
+  and the time grows with the square of the nest's size, as with `--compat-traditional-for-loop` (#3595).
+- While `--compat-traditional-for-loop` is off, one step of the loop options' reading is left out: the search for a
+  head's `;` that reads past a `/`, which `--compat-traditional-for-loop` runs on a head that starts with no
+  declaration, and which can leave the head (#3085). Warning mode reads such a head as with traditional loops off, as a
+  target first and then as a `for(;;)` head, which the same `;` decides; a head that starts with a prefix operator or an
+  `await` operator begins no target, so it is the `for(;;)` loop's unless the search that stops at a `/` finds where a
+  `for...in` or `for...of` head ends.
