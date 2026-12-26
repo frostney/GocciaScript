@@ -6,10 +6,12 @@ interface
 
 uses
   Classes,
-  Generics.Collections;
+  Generics.Collections,
+
+  Goccia.DiagnosticPaths;
 
 const
-  STDIN_FILE_NAME = '<stdin>';
+  STDIN_FILE_NAME = STDIN_SOURCE_NAME;
   STDIN_PATH_MARKER = '-';
 
   { A multifile separator is a line whose trimmed content equals exactly
@@ -79,8 +81,8 @@ uses
   Goccia.TextSemantics;
 
 const
-  PART_INFIX_OPEN  = '[part';
-  PART_INFIX_CLOSE = ']';
+  PART_INFIX_OPEN  = SECTION_PART_OPEN;
+  PART_INFIX_CLOSE = SECTION_PART_CLOSE;
 
 function IsStdinPath(const APath: string): Boolean;
 begin

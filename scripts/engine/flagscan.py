@@ -21,6 +21,11 @@ it is not reported; a logical `and` in such a condition, or a masked test on the
 in a statement of its own line). A jump whose condition cannot be read, such as an RTL generic's, one behind a comment
 left open or one on a line where no condition starts, is reported too, as it cannot be checked.
 
+A loop whose counter has no register, as on i386 at -O4, can end in `subl $1,N` and a `jne` back to its body on a line
+where no condition starts: a for loop that the compiler counts down, or a while loop, whose condition it repeats behind
+the body. The label the jump goes to names the loop's first line, so the pair is not reported when a for or a condition
+without `and` starts there.
+
 `./build.pas listingscan` compiles every engine program for the build's target with listings and runs this on them.
 
 Usage: flagscan.py <listing directory> ...   prints one line per finding and exits 1 when there is one
@@ -28,7 +33,9 @@ Usage: flagscan.py <listing directory> ...   prints one line per finding and exi
 import os, re, sys
 
 ARITH = re.compile(r'^\t(add|sub|inc|dec)[bwlq]?\t(.*)$')
-JUMP = re.compile(r'^\t(je|jne|jz|jnz)\t')
+JUMP = re.compile(r'^\t(je|jne|jz|jnz)\t(\S*)')
+LABEL = re.compile(r'^(\.L\w+):')
+COUNTDOWN = re.compile(r'^sub[bwlq]?\t\$1,|^dec[bwlq]?\t')
 SOURCE = re.compile(r'^# \[(\d+)\] (.*)$')
 SOURCE_FILE = re.compile(r'^# \[([^\]]*[A-Za-z][^\]]*)\]$')
 REGISTER = re.compile(r'^\s*%[a-z0-9]+\s*$')
@@ -54,8 +61,8 @@ def source_index(root=ROOT):
 
 def conditions(read, file, line):
     """the words of every if, while or until condition that starts on the line (lower case, comments and strings left
-    out), however far each runs; None when the file is not one of ours (an RTL generic's code), when no condition starts
-    on the line, or when one cannot be read whole. The listing names the jump's line, not which condition on it the
+    out), however far each runs; empty when no condition starts on the line, None when the file is not one of ours (an RTL
+    generic's code) or when one cannot be read whole. The listing names the jump's line, not which condition on it the
     jump tests, so all of them count"""
     lines = read(file)
     if lines is None or not 1 <= line <= len(lines):
@@ -83,9 +90,16 @@ def conditions(read, file, line):
             return None
         else:
             words.append(t)
-    if keyword is not None or not found:
-        return None
-    return found
+    return None if keyword is not None else found
+
+
+def counts_down(read, file, line):
+    """whether a loop that starts on the line may end in a subtract and a jump on the subtract's flags: a for loop, or
+    one whose condition has no `and`"""
+    tested = conditions(read, file, line)
+    if tested is None or any('and' in words for words in tested):
+        return False
+    return bool(tested) or 'for' in (t.lower() for t in TOKEN.findall(read(file)[line - 1]))
 
 
 def scan(name, lines, read):
@@ -94,6 +108,7 @@ def scan(name, lines, read):
     found = []
     pending = None   # the arithmetic on memory just read, and where its jump's condition is
     file, line = None, None
+    labels = {}   # those above, with the source line each is on: a jump to one goes back
     for raw in lines:
         text = raw.rstrip('\n')
         m = SOURCE_FILE.match(text)
@@ -105,6 +120,11 @@ def scan(name, lines, read):
             line = int(m.group(1))
             if pending:
                 pending['at'] = (file, line)
+                pending['one line'] = False
+            continue
+        m = LABEL.match(text)
+        if m:
+            labels[m.group(1)] = (file, line)
             continue
         stripped = text.strip()
         # labels and directives (.Ll line labels, .stabn, .p2align) do not change the flags
@@ -113,16 +133,20 @@ def scan(name, lines, read):
         a = ARITH.match(text)
         if a:
             destination = a.group(2).split(',')[-1]
-            pending = None if REGISTER.match(destination) else {'ins': stripped, 'at': (file, line)}
+            pending = None if REGISTER.match(destination) else {'ins': stripped, 'at': (file, line), 'one line': True}
             continue
-        if pending and JUMP.match(text):
+        j = JUMP.match(text)
+        if pending and j:
             at_file, at_line = pending['at']
             tested = conditions(read, at_file, at_line) if at_file and at_line else None
-            if tested is None:
+            loop_end = (tested == [] and pending['one line'] and COUNTDOWN.match(pending['ins'])
+                        and j.group(1) in ('jne', 'jnz') and j.group(2) in labels
+                        and counts_down(read, *labels[j.group(2)]))
+            if not tested and not loop_end:
                 found.append((name, at_file, at_line, pending['ins'], stripped,
                               'its condition could not be read (no source in this repository, or no whole condition '
                               'starting on its line)'))
-            elif any('and' in words for words in tested):
+            elif any('and' in words for words in tested or ()):
                 found.append((name, at_file, at_line, pending['ins'], stripped,
                               ' | '.join(' '.join(words) for words in tested)))
         pending = None
@@ -189,6 +213,21 @@ begin
       and 255) = 0 then Poll;
   Inc(Q);
   if (Q { never closed
+end;"""
+LOOP = """procedure L;
+begin
+  for I := 1 to N do
+    A[I] := B[I] and 255;
+  repeat Dec(U) until (U and 255) = 0;
+  repeat Dec(V); until V = 0;
+  while (W and 255) <> 0 do
+    Dec(W);
+  while X > 0 do
+    Dec(X);
+  repeat
+    Dec(Y);
+    case Y and 255 of 0: Poll; end;
+  until Ready;
 end;"""
 SELF_TEST = [
     # i386-win32 at -O1, StringToBigIntV before the fix: stabs line records between the add and the jump
@@ -285,6 +324,76 @@ SELF_TEST = [
 # [26] if PollLeft = 0 then WriteLn('and');
 \tjne\t.Lj7
 """),
+    # i386 at -O4: the end of a loop that counts down on the stack; the label names the loop's first line
+    ('a for loop counted down', False, """# [L.pas]
+# [3] for I := 1 to N do
+.Lj20:
+# [4] A[I] := B[I] and 255;
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj20
+"""),
+    ('a while loop without a mask', False, """# [L.pas]
+# [9] while X > 0 do
+.Lj21:
+# [10] Dec(X);
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj21
+"""),
+    ('a masked while loop', True, """# [L.pas]
+# [7] while (W and 255) <> 0 do
+.Lj22:
+# [8] Dec(W);
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj22
+"""),
+    ('a masked case in a repeat loop', True, """# [L.pas]
+# [11] repeat
+.Lj23:
+# [12] Dec(Y);
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj23
+"""),
+    ('a loop in a source that is not ours', True, """# [generics.collections.pas]
+# [3] for I := 1 to N do
+.Lj24:
+# [4] A[I] := B[I] and 255;
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj24
+"""),
+    ('a loop that counts up', True, """# [L.pas]
+# [3] for I := 1 to N do
+.Lj25:
+# [4] A[I] := B[I] and 255;
+\taddl\t$1,-16(%ebp)
+\tjne\t.Lj25
+"""),
+    ('a loop with its jump on another line', True, """# [L.pas]
+# [3] for I := 1 to N do
+.Lj26:
+# [4] A[I] := B[I] and 255;
+\tsubl\t$1,-16(%ebp)
+# [5] repeat
+\tjne\t.Lj26
+"""),
+    ('a jump forward from a loop', True, """# [L.pas]
+# [3] for I := 1 to N do
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj27
+.Lj27:
+"""),
+    # a loop's own masked test jumps back too: its condition starts on the line
+    ('a masked until', True, """# [L.pas]
+.Lj28:
+# [5] repeat Dec(U) until (U and 255) = 0;
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj28
+"""),
+    ('an until without a mask', False, """# [L.pas]
+.Lj29:
+# [6] repeat Dec(V); until V = 0;
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj29
+"""),
     # the test kept: not reported
     ('test kept', False, """# [T.pas]
 # [3] Inc(I);
@@ -314,8 +423,8 @@ SELF_TEST = [
 
 
 def self_test():
-    source = POLL.split('\n')
-    read = lambda file: source if file == 'T.pas' else None
+    sources = {'T.pas': POLL.split('\n'), 'L.pas': LOOP.split('\n')}
+    read = sources.get
     failures = 0
     for label, expected, text in SELF_TEST:
         got = bool(scan(label, text.splitlines(True), read))

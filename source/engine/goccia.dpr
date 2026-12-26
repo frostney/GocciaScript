@@ -674,6 +674,12 @@ begin
   Flush(Output);
 end;
 
+{ GOCCIA_AGENT: the run has the agents of the test262 host, threads that can notify a wait of the main one }
+function AgentsWanted: Boolean;
+begin
+  Result := GetEnvironmentVariable('GOCCIA_AGENT') <> '';
+end;
+
 { a spent limit, as GocciaRunner reports it: the fatal line and exit 1; nothing when no limit is spent }
 procedure ExitOnSpentLimit(const Limits: TRunLimits);
 const SPENT: array[1..3] of TGocciaAbort = (gaTimeout, gaInstructionLimit, gaMemoryLimit);
@@ -840,7 +846,7 @@ begin
   { GOCCIA_HOST: the hidden GocciaHost object (GocciaHost.gc() collects now) for scripts/engine/regress, as test262 runs have it }
   if GetEnvironmentVariable('GOCCIA_HOST') <> '' then InstallHostHooks;
   { test262 hosts: $262agent (Goccia.Agent), and a main agent that may not block (flag CanBlockIsFalse) }
-  if GetEnvironmentVariable('GOCCIA_AGENT') <> '' then InitAgentHost;
+  if AgentsWanted then InitAgentHost;
   AgentCannotSuspend := GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '';
   { the limits count from the moment the file is handed to the pre-parse: the pre-parse, the parse and the compile
     look at the deadline as they go (Goccia.NativeLimits CheckCompileLimits), as GocciaRunner's run does. The engine
@@ -965,13 +971,13 @@ begin
   end;
   SetMaxFrames(Limits.MaxStack);
   Ok := RunScript(T);
-  if Ok then Ok := RunMicrotasks;
-  if Ok then Ok := RunHostLoop;   { Atomics.waitAsync }
-  { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued }
+  { Atomics.waitAsync: only with the agents does another thread notify }
+  if Ok then Ok := RunMicrotasks and RunHostLoop(AgentsWanted);
+  { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued and the async waits it notified }
   while Ok and WeakCleanupPending do
   begin
     ClearKeptObjects;
-    Ok := RunWeakCleanup and RunMicrotasks;
+    Ok := RunWeakCleanup and RunMicrotasks and RunHostLoop(AgentsWanted);
   end;
   if GetEnvironmentVariable('GOCCIA_OPSTATS') <> '' then
   begin
