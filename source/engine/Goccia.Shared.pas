@@ -23,7 +23,8 @@ uses
 type
   PSharedBlock = ^TSharedBlock;
   TSharedBlock = record
-    RefCount: Integer;      { atomic }
+    RefCount: Integer;      { atomic: the buffers and messages that use its bytes }
+    Holds: Integer;         { atomic: 1 for those, and 1 for each async waiter, which holds this record alone }
     ByteLength: Int64;      { atomic: a growable buffer's length only grows }
     MaxByteLength: Int64;   { -1: fixed length }
     Data: PByte;            { MaxByteLength (or ByteLength) bytes, zeroed, 16-byte aligned }
@@ -32,8 +33,8 @@ type
   end;
 
 { the tick count a wait of TimeoutMs milliseconds ends at, shared by Atomics.wait and Atomics.waitAsync: High(QWord)
-  for an infinite timeout and for one past 1e15 ms (some 31,000 years, the cutoff Atomics.waitAsync used), which no
-  run outlives and which keeps Ceil64 and the sum far from overflowing }
+  for an infinite timeout alone, and the tick before it for one past 1e15 ms (some 31,000 years), which no run
+  outlives and which would make Ceil64 and the sum overflow }
 function WaitDeadline(TimeoutMs: Double): QWord;
 function NewSharedBlock(Len, MaxLen: Int64): PSharedBlock;   { nil when the memory cannot be had }
 procedure RetainBlock(B: PSharedBlock);
@@ -79,6 +80,11 @@ function SharedAsyncCancel(Token: Integer): Boolean;
 
 { waits up to TimeoutMs for this thread's async waiters to be notified; returns their tokens }
 function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArray;
+{ whether an async waiter of this thread was notified and not yet polled for }
+function SharedAsyncNotified: Boolean;
+{ the tokens of this thread's async waiters on blocks that no buffer and no message uses any more: nothing can notify
+  them }
+function SharedAsyncUnreachable: TBoundArray;
 { drops this thread's async waiters and notifications without settling their promises }
 procedure SharedAsyncDiscard;
 { Atomics.notify: wakes up to Count (negative: all) waiters on (Block, ByteIndex), oldest first, sync and
@@ -94,7 +100,8 @@ uses
 function WaitDeadline(TimeoutMs: Double): QWord;
 const LongestWaitMs = 1e15;
 begin
-  if IsInfinite(TimeoutMs) or (TimeoutMs > LongestWaitMs) then Exit(High(QWord));
+  if IsInfinite(TimeoutMs) then Exit(High(QWord));
+  if TimeoutMs > LongestWaitMs then Exit(High(QWord) - 1);
   if TimeoutMs <= 0 then Exit(GetTickCount64);
   { Ceil64: Ceil is 32-bit and would wrap a wait of 2^32 ms or more }
   Result := GetTickCount64 + QWord(Ceil64(TimeoutMs));
@@ -116,6 +123,7 @@ begin
   if Raw = nil then Exit;
   New(Result);
   Result^.RefCount := 1;
+  Result^.Holds := 1;
   Result^.GrowLock := 0;
   Result^.ByteLength := Len;
   Result^.MaxByteLength := MaxLen;
@@ -129,6 +137,11 @@ begin
   InterLockedIncrement(B^.RefCount);
 end;
 
+procedure ReleaseHold(B: PSharedBlock);
+begin
+  if AtomicDecrementInt32(B^.Holds) = 0 then Dispose(B);
+end;
+
 procedure ReleaseBlock(B: PSharedBlock);
 begin
   { fenced: another agent's last access to the block happens before this free }
@@ -136,7 +149,8 @@ begin
   begin
     HeapExternalAdd(-B^.Reserved);
     FreeMem(B^.Data);
-    Dispose(B);
+    B^.Data := nil;
+    ReleaseHold(B);
   end;
 end;
 
@@ -351,6 +365,14 @@ begin
   if WaitTail = W then WaitTail := Prev;
 end;
 
+{ an async waiter taken off the list, under WaitLock }
+procedure FreeAsyncWaiter(W: PWaiter);
+begin
+  Unlink(W);
+  ReleaseHold(W^.Block);
+  Dispose(W);
+end;
+
 function SharedWait(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
   TimeoutMs: Double; InterruptWord: PLongInt; AWait: TAsyncEventWait): TWaitResult;
 const InterruptCheckMs = 10;
@@ -413,6 +435,9 @@ begin
   New(W);
   W^.Block := Block; W^.ByteIndex := ByteIndex; W^.Event := nil; W^.Notified := False; W^.Next := nil;
   W^.Mailbox := M; W^.Token := Token;
+  { the script may drop the buffer while the wait goes on: its bytes go, and no other block takes this one's address,
+    by which a notify finds its waiters }
+  InterLockedIncrement(Block^.Holds);
   if WaitTail = nil then WaitHead := W else WaitTail^.Next := W;
   WaitTail := W;
   LeaveCriticalSection(WaitLock);
@@ -430,8 +455,7 @@ begin
   begin
     if (P^.Mailbox = M) and (P^.Token = Token) then
     begin
-      Unlink(P);
-      Dispose(P);
+      FreeAsyncWaiter(P);
       Result := True;
       Break;
     end;
@@ -444,15 +468,42 @@ function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArr
 var M: PMailbox; I: Integer;
 begin
   M := Mailbox;
-  EnterCriticalSection(WaitLock);
-  I := M^.DoneCount;
-  LeaveCriticalSection(WaitLock);
-  if (I = 0) and (TimeoutMs > 0) then AWait(M^.Event, TimeoutMs);
+  if (TimeoutMs > 0) and not SharedAsyncNotified then AWait(M^.Event, TimeoutMs);
   EnterCriticalSection(WaitLock);
   SetLength(Result, M^.DoneCount);
   for I := 0 to M^.DoneCount - 1 do Result[I] := M^.Done[I];
   M^.DoneCount := 0;
   LeaveCriticalSection(WaitLock);
+end;
+
+function SharedAsyncNotified: Boolean;
+begin
+  if MyMailbox = nil then Exit(False);
+  EnterCriticalSection(WaitLock);
+  Result := MyMailbox^.DoneCount > 0;
+  LeaveCriticalSection(WaitLock);
+end;
+
+function SharedAsyncUnreachable: TBoundArray;
+var P: PWaiter; N: Integer;
+begin
+  Result := nil;
+  if MyMailbox = nil then Exit;
+  N := 0;
+  EnterCriticalSection(WaitLock);
+  P := WaitHead;
+  while P <> nil do
+  begin
+    if (P^.Mailbox = MyMailbox) and (InterlockedCompareExchange(P^.Block^.RefCount, 0, 0) = 0) then
+    begin
+      if N = Length(Result) then SetLength(Result, N * 2 + 8);
+      Result[N] := P^.Token;
+      Inc(N);
+    end;
+    P := P^.Next;
+  end;
+  LeaveCriticalSection(WaitLock);
+  SetLength(Result, N);
 end;
 
 function SharedNotify(Block: PSharedBlock; ByteIndex: Int64; Count: Int64): Int64;
@@ -466,7 +517,6 @@ begin
     Nx := P^.Next;
     if (P^.Block = Block) and (P^.ByteIndex = ByteIndex) then
     begin
-      Unlink(P);
       if P^.Mailbox <> nil then
       begin
         { an async waiter: hand its token to the owning thread }
@@ -475,10 +525,11 @@ begin
         M^.Done[M^.DoneCount] := P^.Token;
         Inc(M^.DoneCount);
         RTLEventSetEvent(M^.Event);
-        Dispose(P);
+        FreeAsyncWaiter(P);
       end
       else
       begin
+        Unlink(P);
         P^.Notified := True;
         RTLEventSetEvent(P^.Event);
       end;
@@ -500,11 +551,7 @@ begin
   while P <> nil do
   begin
     Nx := P^.Next;
-    if P^.Mailbox = M then
-    begin
-      Unlink(P);
-      Dispose(P);
-    end;
+    if P^.Mailbox = M then FreeAsyncWaiter(P);
     P := Nx;
   end;
   LeaveCriticalSection(WaitLock);

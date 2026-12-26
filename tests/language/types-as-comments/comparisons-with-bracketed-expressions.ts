@@ -1,5 +1,5 @@
 /*---
-description: In TypeScript files a list between '<' and '> (...)' that holds an expression is a comparison, whatever brackets it is in
+description: In TypeScript files a list between '<' and '> (...)' that holds an expression is a comparison, whatever brackets it is in, unless it is a destructured parameter's computed key
 features: [types-as-comments]
 ---*/
 
@@ -85,6 +85,18 @@ describe("a '<' after a name that stays relational", () => {
   test("with an arrow function that has a default, which no function type has", () => {
     // prettier-ignore
     expect(a < ((x = 1) => b) > (v)).toBe(false);
+  });
+
+  test("with an object that has a computed key, in parentheses that no '=>' follows", () => {
+    // prettier-ignore
+    const results = [a < ({ [b + 1]: u }) > (v), a < ({ [b + 1]: [u] }) > (v), a < ({ [b + 1]: u } ? 1 : 2) > (v), a < ({ [b + 1]: u }, b) > (v), a < ({ ["b" in {}]: u }, b) > (v)];
+
+    expect(results).toEqual([false, false, false, false, false]);
+  });
+
+  test("with an arrow function that has a default for what it destructures by a computed key", () => {
+    // prettier-ignore
+    expect(a < (({ [b + 1]: x } = {}) => b) > (v)).toBe(false);
   });
 
   test("with a class expression in a conditional", () => {
