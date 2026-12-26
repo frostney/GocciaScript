@@ -28,15 +28,16 @@ the Web Tooling Benchmark.
 
 ## Build
 
-The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 (release `3.3.1-b5`) or
-later; CI uses the build [`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS
-once it is installed ([Build System — Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop the `@tpoff`
-relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole optimizer folds
-into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
-recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at
--O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7);
-up to 3.3.1+16, code at -O2 and above on aarch64-darwin can reuse the register that holds a threadvar's or global's
-address while a loop can still read through it (patches 0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)):
+The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
+[`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS once it is installed ([Build
+System — Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and
+drop the `@tpoff` relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole
+optimizer folds into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used
+unit was recompiled, which `build.pas` retries clean (0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists a load of an array
+or record field out of a loop into a copy it then indexes (0129 in 3.3.1+7); up to 3.3.1+16, code at -O2 and above on
+aarch64-darwin can reuse the register that holds a threadvar's or global's address while a loop can still read through
+it (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20, code at -O3 and above on i386 and
+x86-64 can test a field through an address it no longer loads, so i386-win32 was built at -O1 (0233 in 3.3.1+21):
 
 ```sh
 ./build.pas --prod engine             # build/engine/goccia
