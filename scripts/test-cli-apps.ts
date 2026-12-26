@@ -9669,6 +9669,40 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
   }
 });
 
+await section("TestRunner: expect.assertions counts expect calls, a thrown error still fails, and the report adds up the calls (#3611)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "assertion-count.js");
+    writeFileSync(
+      file,
+      [
+        // the count is met, and the error the test throws is still its failure
+        'test("throws after its one expect", () => { expect.assertions(1); expect(1).toBe(1); throw new Error("boom"); });',
+        // an expect call without a matcher counts
+        'test("two calls without a matcher", () => { expect.hasAssertions(); expect(1); expect(2); });',
+        'test("one call too few", () => { expect.assertions(2); expect(1); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    const expected = [
+      'Test "throws after its one expect": Error: boom',
+      'Test "one call too few": Expected 2 assertions, got 1',
+    ];
+    // each test's calls of expect, and one more for each failure no assertion made: 1 + 1, 2, 1 + 1
+    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || json.assertions !== 6 ||
+        failed.length !== 2 || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`assertion count mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test file's engine...", async () => {
   const tmp = makeTmp();
   try {

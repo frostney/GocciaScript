@@ -57,7 +57,7 @@ test("waits for the answer", async () => {
 
 The assertion returns a Promise. It resolves when the matcher's answer passes, and rejects with the matcher's `message` when it fails, so the `await` fails the test. `.not`, `.resolves` and `.rejects` work too: `await expect(Promise.resolve(4)).resolves.toBeEvenLater()`. If the async matcher throws, the assertion rejects with that error.
 
-Always `await` it. The assertion counts for `expect.assertions()` and `expect.hasAssertions()` when you make it, so one you forget to await still counts for its own test, and never for a later one. If it then fails, the failure is an unhandled rejection: it fails that test, or the file when the test has already ended.
+Always `await` it. Its `expect` call counts for `expect.assertions()` and `expect.hasAssertions()` when you make it ([Counting assertions](testing-api.md#counting-assertions)), so one you forget to await still counts for its own test, and never for a later one. If it then fails, the failure is an unhandled rejection: it fails that test, or the file when the test has already ended.
 
 This works for any object with a `then` method, not only a Promise. The assertion calls `then` with a function that checks the answer, and returns what `then` returned; for a Promise whose `then` is the built-in one, it returns a Promise of its own that settles the same way. A function with a `then` is not settled this way, in Vitest either.
 

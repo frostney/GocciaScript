@@ -1,6 +1,6 @@
 # Test Framework API
 
-<!-- doc-length-limit: 853 -->
+<!-- doc-length-limit: 859 -->
 
 *Assertions, mocks, lifecycle hooks, async patterns, and cross-runtime compatibility.*
 
@@ -144,6 +144,12 @@ expect(value).not.toContain(item);
 ```
 
 When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does not mutate or depend on the regex object's current `lastIndex`.
+
+#### Counting assertions
+
+`expect.assertions(n)` fails a test that does not call `expect` exactly `n` times, and `expect.hasAssertions()` one that never calls it, as in Vitest 4.1.10. Each call of `expect` counts once, before any matcher runs, whatever the matcher then does: it passes, fails, throws while it compares, or is never called. So `const e = expect(1); e.toBe(1); e.not.toBe(2);` counts once, `.not`, `.resolves`, `.rejects` and an `expect.extend` matcher count with their `expect` call, and an asymmetric matcher such as `expect.any(Number)` is no call of `expect`. Calls in a `beforeEach` hook count for the test. The count is checked when the test's body has finished, before its `afterEach` hooks and `onTestFinished` callbacks run, and not at all when the test has already failed.
+
+The `assertions` total of a test run (`Total Assertions` in the results block, `Test Results Assertions` from `GocciaTestRunner`, and `assertions` in the JSON report and in the `runTests` result) adds up, for each test that runs, the calls of `expect` made while the test, its `beforeEach` and `afterEach` hooks and its `onTestFinished` callbacks run, and one for each of its failures that no assertion made, such as an error the test throws, a failed hook or an unhandled rejection. Vitest has no such total. A test that calls one matcher on each `expect` adds as many as it has matchers.
 
 #### Deep equality
 
