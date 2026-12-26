@@ -7,9 +7,9 @@
 - **Types as comments by default** — Supported annotations follow the [TC39 Type Annotations](https://tc39.es/proposal-type-annotations/) proposal's types-as-comments model and have no runtime effect
 - **Optional enforcement** — `--strict-types` checks supported annotations at runtime; it is a runtime contract, not a static structural checker such as `tsc`
 - **Extension decides `<`** — A leading `<` is read as JSX or as a type parameter list by file extension, modeled on TypeScript with GocciaScript-specific extension rules (JSX is also recognized in `.js` and `.mjs`, and never in `.ts` or `.mts`)
-- **Restricted `!` productions** — Definite assignment and non-null assertions must sit on the same line as their operand, so ASI code keeps its usual meaning
 - **Namespaces run as tsc emits them** — `namespace N { ... }` is not a type: it runs as the code TypeScript compiles it to, with a lexical binding ([Namespaces](#namespaces))
-- **Bounded surface** — Parameter properties, angle-bracket assertions, and class-field definite assignment are deliberately unsupported
+- **Class members and `!` as TypeScript reads them** — Modifiers in any order, `declare` fields and a field's `!` are read where TypeScript's parser reads them ([Class Members](#class-members)); definite assignment and non-null assertions sit on the same line as their operand, so ASI code keeps its usual meaning
+- **Bounded surface** — Parameter properties and angle-bracket assertions are deliberately unsupported
 
 The annotation surface is part of GocciaScript's language profile; see
 [Language](language.md) for the ECMAScript baseline it sits on and
@@ -70,9 +70,11 @@ const also = "id-42" as `id-${number}`;
 const user = load<`user-${string}`>(key);
 const handlers = listen<{ [K in keyof Events as `on${Capitalize<K>}`]?: Events[K] }>(target);
 
-// Definite assignment assertions (require an annotation, forbid an initializer)
+// Definite assignment assertions (require an annotation, forbid an initializer),
+// on a variable and on an instance field (see Class Members)
 let pending!: number;
 pending = 5;
+class Session { token!: string; }
 
 // Non-null assertions (postfix !, erased — the chain continues unchanged)
 const nonNull = { v: "x" };
@@ -161,6 +163,8 @@ declare const process: { env: Record<string, string | undefined> };
 declare module "virtual:assets" { const url: string; export default url; }
 declare global { interface Window { app: unknown } }
 export declare function helper(name: string): void;
+// A `declare` class field defines nothing either (see Class Members below).
+class Model { declare id: string; }
 
 // Runtime-erased as, satisfies, and generic constructor syntax
 const asserted = 42 as number;
@@ -199,6 +203,8 @@ class Box<T> implements Container {
   public value: T;
   private label?: string;
   readonly id: number = 1;
+  private static readonly KIND = "box";  // modifiers in any order
+  declare tag: string;                   // a declare field defines nothing
   constructor(value: T) { this.value = value; }
   get(): T { return this.value; }
 }
@@ -206,7 +212,8 @@ class Box<T> implements Container {
 // Abstract classes: `abstract` before `class` (on the same line) is erased,
 // so `new Shape()` is not refused at run time; that check is TypeScript's.
 // An abstract member without a body or initializer (method, field, accessor)
-// is erased whole, like an interface member; one with a body keeps it.
+// is erased whole, like an interface member; one with a body or an
+// initializer keeps it.
 export abstract class Shape {
   abstract area(): number;
   abstract name: string;
@@ -242,13 +249,15 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
   const idOf = <T extends { id: number }>(v: T): number => v.id;
   ```
 
-  A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list holds nothing but types, and it closes before `(` or a template. So `a < b > (c)` is a generic call here, and so is `a < -1 > (c)`, since `-1` is a literal type. A list that holds an expression, at its top level or in any brackets, keeps the comparison: `a < b + 1 > (c)`, `a < (b - 1) > (c)`, `a < [f()] > (c)`, `a < { x: b + 1 } > (c)`, `a < new Foo() > (c)`, `a < b as T > (c)`, `a < void 0 > (c)`, ``a < `x${b + 1}` > (c)``.
+  A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list holds nothing but types, and it closes before `(` or a template, or where a value's type arguments close (below). So `a < b > (c)` is a generic call here, and so is `a < -1 > (c)`, since `-1` is a literal type. A list that holds an expression, at its top level or in any brackets, keeps the comparison: `a < b + 1 > (c)`, `a < (b - 1) > (c)`, `a < [f()] > (c)`, `a < { x: b + 1 } > (c)`, `a < new Foo() > (c)`, `a < b as T > (c)`, `a < void 0 > (c)`, ``a < `x${b + 1}` > (c)``.
 
   The same holds after `new`, in JavaScript files too: `new Foo < (b - 1) > (c)` compares and `new Box<-1>()` passes a type argument. A list that reads as an expression and as types, such as `new Foo < (b) > (c)`, is type arguments there; to compare in such a case, write `(new Foo < (b)) > (c)`. A template literal type that has substitutions is read as a type only in TypeScript files.
 
   Some type forms are not read in a list. It is then read as an expression, and most of them are a `SyntaxError` there. They are the forms that TypeScript's parser reads and its checker then reports, such as a parameter with a default (`(a = 1) => void`) or a member name computed by a call; and two forms that TypeScript accepts: a destructured parameter with a key computed by more than a name or a literal (`({ [a + b]: [c] }: T) => void`), and a generic function type written straight after the list's `<`, which lexes as a shift ([how to write it](#a-generic-function-type-as-the-first-type-argument)).
 
   A `new` expression can do without its argument list, so its type arguments also close before the end of the expression: `const box = new Box<number>;`. In TypeScript files they close wherever TypeScript lets them: before a line break, before a binary operator, `new Box<number> / 2` and `new Box<number> as Box<string>`, and before a token that cannot start an expression, `new Box<number> ? a : b`. As in TypeScript, `<`, `+`, `-` or a token that starts with `>` keeps the comparison, also on the next line, and so does an operand on the same line: `new Foo < b > -1`. Unlike in TypeScript, so does `.` or `?.` anywhere, and `[` on the next line.
+
+  A value can take type arguments without a call, as in TypeScript's instantiation expressions: `const makeBox = create<string>;` runs as `const makeBox = create;`. The list closes where a `new` expression's does in TypeScript files: before a line break, before a binary operator, `tag<string> || 1` and `tag<string> as Tag`, and before a token that cannot start an expression, `tag<string>;`, `tag<string> ? a : b`, `[tag<string>]`, `` `${tag<string>}` ``. `<`, `+`, `-`, a token that starts with `>` and an operand on the same line keep the comparison: `tag < string > -1`, `1 < 2 > 3`. Unlike after `new`, so does a `/` on the same line, which starts a regular expression there: `a < b > /x/.test(s)` compares, where TypeScript reads a division and refuses the rest. As in TypeScript, a `[` on the next line indexes the value, and `?.` takes the list when a call or an index follows it, `tag<string>?.(x)`. A `.`, and a `?.` before a name, keep the comparison, where TypeScript reports that an instantiation expression cannot be followed by a property access. Such an expression is no assignment target: `tag<string> = f`, `++tag<string>` and `[tag<string>] = xs` are a `SyntaxError`. In JavaScript files each of these stays a comparison. A list at the end of a line ends the expression when the next line starts with an operand (a `(`, a template, a `[`, a `/` or another binary operator there goes on with it): under `--compat-asi`, `const t = tag<string>` and then `console.log(t)` are two statements, as in TypeScript, not one comparison, and without it they are a `SyntaxError`. A `.tsx` file keeps every comparison that runs: there the list closes only before a token that no operand starts with, so `tag<string>;` and `tag<string> || 1` drop the list, while `tag < string > x` and `tag < string >` with an operand on the next line compare ([ADR 0351](adr/0351-type-arguments-are-read-wherever-typescript-reads-them.md)).
 
   In TypeScript files a template after a `new` expression's type arguments tags the callee before `new` applies to it, across a line break too, as without type arguments (``new tag<T>`text` ``); in JavaScript files ``new tag < T > `text` `` stays a comparison. A list after a template follows the same rules as one after a name, in JavaScript files too: ``new tag`text` < b > (c)`` passes `b` as a type argument.
 
@@ -328,6 +337,8 @@ Inside a conditional's consequent, `(x) : y => z` reads two ways: an arrow with 
 const pick = c ? (x: number): number => x : (y: number) => -y; // return-typed arrow
 const make = c ? (l) => ({ a: 1 }) : (l) => 2;                 // `({ a: 1 })` is the body
 ```
+
+To find where the arrow's body ends, the type syntax in it is read as the parse reads it, so its `,`, `?` and `:` end nothing: a call's, a value's or a `new` expression's type arguments, the type of an `as` or `satisfies` assertion, and a generic arrow's type parameters. `c ? (x): number => f<string, number>(x) : b` and `c ? (x): unknown => x as Map<string, number> : 0` are return-typed arrows, in an arrow function's parameter default too. After an asserted type or a postfix `++` or `--` a `<` stays a comparison there, as before, so `x as any < b, c > (d)` ends at the comma. So in a `case` label, `case c ? (x): T => f<a, b>(x) : stmt` is that arrow, and the `case` lacks its `:`, as in TypeScript and as with one type argument, in `.ts` and `.tsx` files; with `new A<a, b>(x)` in JavaScript files too ([ADR 0351](adr/0351-type-arguments-are-read-wherever-typescript-reads-them.md)).
 
 ## Operators After `as` and `satisfies`
 
@@ -410,15 +421,27 @@ A type query keeps its operand across a line break the same way an operator does
 
 The `.` of a qualified name continues it from either side of a line break, in an annotation, an asserted type and a type declaration alike: `let value: typeof shapes` followed by `.unit = 2` on the next line is one annotation, as in TypeScript. A `.` that leads a line continues a name, a keyword or the `)` of an import type (`import("shapes")`). After any other closing bracket or the `>` of a type argument list, after any other literal type (a string, a number, a bigint or a template literal), and after `true`, `false`, `null`, `void` or `this` standing as a type, it continues nothing and the line is a `SyntaxError`; after `typeof` or another `.` those five words are names, so `typeof this` followed by `.unit` is one type. A `.` that ends a line names the next line's first word, unless that line starts with something other than a word or a second word follows the first on it: after `let value: typeof shapes.`, a line `let unit = 2` is a declaration of its own. TypeScript ends the type there too and reports the missing name; GocciaScript erases the unfinished name without an error. What follows a continued name is checked exactly as it is on one line: in an annotation or an asserted type, a call after it is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type), and a skipped declaration is not checked, so `type Unit = shapes` followed by `.unit(start())` is erased whole and `start` never runs.
 
-A line break ends a complete type before `extends` too, as TypeScript starts no conditional type after a line break, so a class member named `extends` on the line after `p: number` is a member of its own. Without ASI such an `extends` in an annotation or an asserted type is a `SyntaxError`, as in TypeScript. An `extends` on the next line still takes the constraint of a type parameter, `type Pick<T` followed by `extends string> = T`, or of an `infer` name. A type that is not complete takes its next line: `let v: <T>` followed by `(x: T) => T`, and `let w: -` followed by `1`.
+A line break ends a complete type before `extends` too, as TypeScript starts no conditional type after a line break, so under ASI a class member named `extends` on the line after `p: number` is a member of its own. Without ASI such an `extends` in an annotation or an asserted type is a `SyntaxError`, as in TypeScript. A line break ends a complete type before `as`, `in`, `instanceof`, `satisfies` or `is` as well, none of which continues a type in TypeScript on the next line, except `is` after `asserts x`: `x: number` followed by `as() {}` is a field and a method named `as` under ASI, and a `SyntaxError` at `as` without it. An `extends` on the next line still takes the constraint of a type parameter, `type Pick<T` followed by `extends string> = T`, or of an `infer` name. A type that is not complete takes its next line: `let v: <T>` followed by `(x: T) => T`, and `let w: -` followed by `1`. A conditional type left without its `?` or its `:` where an annotation ends (`x: number extends {} }`) is a `SyntaxError`.
 
 A line break ends a complete type before a `(`, so a parenthesized statement on the line after an annotation or an asserted type is a statement of its own: `let count: number` followed by `(() => start())();` declares `count` and calls the function. Without ASI that source is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type).
+
+A line break ends a complete type before a `[` too, as in TypeScript, which reads `T[]` and `T[K]` only on one line: in a class body `x: string` followed by `[key] = 1` on the next line is two fields. Without ASI, and with it inside an annotation's brackets (`let x: Array<string` followed by `[]>`), the `[` is `Unexpected "[" after the type "string"`.
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
 `as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
 
-Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
+Both `!` forms are restricted productions: the `!` must appear on the same line as the binding or field name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
+
+## Class Members
+
+A class member's modifiers are read as TypeScript 5.9.3's parser reads them (`parseModifiers` and `nextTokenCanFollowModifier`). TypeScript's erased modifiers (`public`, `protected`, `private`, `readonly`, `override`, `abstract` and `declare`) and `static` come in any order, followed by at most one of `accessor` and `async`, then `*`, or by `get` or `set`, then the member's name. TypeScript's checker reports an order other than its own (an accessibility modifier, `static`, `override`, `readonly`) and a modifier written twice, but its output is the same for each, so they are taken: `private static readonly x = 1` and `readonly static private x = 1` both define a static `x`. `async`, `accessor`, `*`, `get` and `set` stay next to the name, as in JavaScript: `async static m() {}` is a `SyntaxError`, as TypeScript's output for it is. In a TypeScript file, `static` after `accessor`, on its line or the next, and `get` or `set` after it are a `SyntaxError` too, as TypeScript's checker refuses them (TS1029, TS1275); TypeScript's parser reads them as a modifier and an accessor's keyword, where a JavaScript file reads the word as the field's name.
+
+A word that can be a modifier is the member's own name where what follows can only follow a name: `(`, `<`, `=`, `;`, `:`, `?`, `!` or `}` (`readonly = 1`, `declare() {}`, `static<T>() {}`, `async<T>(x: T) {}`). A second `static` is a name too (`public static static = 1`). `async`, `accessor` and TypeScript's modifiers are also the name before a line break, as TypeScript reads them only on the line of what follows: under ASI the member ends there (`public` on its own line is a field named `public`), and without ASI that is a missing `;`. `static`, `get` and `set` reach across a line break, except before a decorator under ASI, which starts the next member: `get` alone on a line before `@dec x = 1` is a field named `get`. A `<` on the line after a member's name continues it as a generic method, with or without ASI. In a TypeScript file a field's type ends at the `}` that closes the class body, as at `;` and `=`; a `}` that closes something in the type belongs to it (`class Point { x: number; y: { z: number } }`). In a JavaScript file, eval code included, a type right before that `}` is a `SyntaxError` (`Unexpected "}" in type syntax`), as test262 requires of a script (`class X { x: 1 }`), so a typed field there ends with its `;`. `static` or a decorator right after a complete type, on its line or, without ASI, on the next, is a `SyntaxError` for the missing `;` before the next member, and so is a `(` or a `<` on the line after a field's type under ASI: `x: number` followed by `<T>(a: T) {}` is no method, as in TypeScript.
+
+A `declare` field (`declare x: number;`, `declare static y?: string`) defines nothing, on an instance or on the class, as TypeScript emits nothing for it; it can narrow an inherited property's type without replacing its value. What TypeScript's output would drop is a `SyntaxError` instead: an initializer (TS1039, and on a `declare readonly` field too, which TypeScript's checker allows a literal one and its output drops), a decorator (TS1206), and a computed name other than a literal, a template with no substitution, a negated literal or a dotted name such as `[Symbol.iterator]`, since the name is never evaluated (TS1166). `declare` on an `accessor` field or a private name is a `SyntaxError`, as in TypeScript's checker (TS1243, TS18019), and so is `declare` on a method or an accessor (TS1031, TS1183), though TypeScript's output keeps the member: the `declare` says it has no run-time presence and its body says it has one. Its name keeps a field's early errors: `declare constructor: Function` is a `SyntaxError`, as `constructor = 1` is.
+
+A field's definite assignment assertion (`x!: number`) is erased with its type, and the field is defined as without it. The rules are TypeScript's (`checkGrammarProperty`), as for a variable: the `!` is on the name's line, after no `?`, and needs a type (TS1264); a field with it takes no initializer (TS1263) and is not static, abstract or `declare` (TS1255). Each of these is a `SyntaxError`, as for a variable, though TypeScript's output would have the field without the `!`, or no field for an abstract or `declare` one. The same holds for `async` before one of TypeScript's modifiers (TS1029, `async public m() {}`): `async` stays next to the name. The other way round, an abstract field with an initializer keeps it (TS1267), though TypeScript's output drops the field, as an abstract member with a body or an initializer always has here. [ADR 0354](adr/0354-class-member-modifiers-are-read-where-typescripts-parser-reads-them.md) records which checker errors are taken.
 
 ## Namespaces
 
@@ -451,4 +474,3 @@ The name is a lexical binding of the block the namespace is in, as `let`'s is, s
 
 - Parameter properties in constructors (`constructor(public x: number)`).
 - Angle-bracket type assertions (`<string>value`) — use `value as string` instead.
-- Definite assignment assertions on class fields (`class C { x!: number }`) — only variable declarations accept `!`.

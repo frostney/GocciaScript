@@ -1372,6 +1372,9 @@ begin
         WriteLn(Format('Test Results Engine Timing: Lex: (in Compile) | Parse: (in Compile) | Compile: %s | ' +
           'Execute: %s | Total: %s', [FormatDuration(ATiming.CompileTimeNanoseconds),
           FormatDuration(ATiming.ExecuteTimeNanoseconds), FormatDuration(ATiming.TotalTimeNanoseconds)]));
+    end;
+    { also when no test ran, such as when a describe threw }
+    if (RunTests > 0) or (Failed > 0) or (SuiteErrors > 0) then
       if FinalizationUnattributed then
         if JoinFailedTests(FResults) = '' then
           WriteLn('Test Results Failed Tests: ', FFinalizationError)
@@ -1379,11 +1382,6 @@ begin
           WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults), ',', FFinalizationError)
       else
         WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
-    end
-    { no test ran, and a file failed outside one (a describe that threw or timed out): the reasons, as the JSON
-      report's failedTests names them }
-    else if JoinFailedTests(FResults) <> '' then
-      WriteLn('Test Results Failed Tests: ', JoinFailedTests(FResults));
   end;
   if IsJsonOutput then
     WriteResultsJSON('', IsCompactJsonOutput, ATiming, AMemory)

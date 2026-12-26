@@ -1317,14 +1317,14 @@ const
     '  // ---------------- decorators (TC39 proposal-decorators, as GocciaScript has them) ----------------'#10 +
     '  // the compiler calls these through opIntrinsic (INTRINSIC_DEC_*): a decorated class definition''s session holds its'#10 +
     '  // class (a class decorator can replace it), its metadata object and the initializers its decorators added'#10 +
-    '  var SymMetadata = Symbol("Symbol.metadata"), symDescription = Object.getOwnPropertyDescriptor(Symbol.prototype, "description").get;'#10 +
+    '  var SymMetadata = Symbol("Symbol.metadata");'#10 +
     '  defineProperty(Symbol, "metadata", { __proto__: null, value: SymMetadata, writable: false, enumerable: false, configurable: false });'#10 +
+    '  // the name of a decorator''s context is a property key, a string or a symbol (CreateDecoratorContextObject). The key of a'#10 +
+    '  // computed name is a number when it is an int32 (opToPropKey), which the element''s own definition keeps'#10 +
+    '  function contextName(key) { return typeof key === "number" ? "" + key : key; }'#10 +
     '  function decBegin(cls, parent, name) {'#10 +
     '    var pm = null;'#10 +
     '    if (isObject(parent)) { var m = parent[SymMetadata]; if (isObject(m)) pm = m; }'#10 +
-    '    // a name from a computed key (a symbol''s description in brackets)'#10 +
-    '    // the symbol''s [[Description]] through the captured getter (SetFunctionName, 10.2.9)'#10 +
-    '    if (typeof name === "symbol") { var desc = apply(symDescription, name, []); name = desc === undefined ? "" : "[" + desc + "]"; }'#10 +
     '    // fieldInits and fieldExtra are read and filled by an element''s index (listAt, decField): made without a'#10 +
     '    // prototype when a field or auto-accessor is first decorated (null until then), so that an index accessor a'#10 +
     '    // script put on Array.prototype or Object.prototype is not reached. The others are appended to with'#10 +
@@ -1366,8 +1366,8 @@ const
     '    var state = { done: false };'#10 +
     '    if (fieldLike && sess.fieldInits === null) { sess.fieldInits = newList(); sess.fieldExtra = newList(); }'#10 +
     '    var list = fieldLike ? listAt(sess.fieldExtra, idx) : isStatic ? sess.staticInits : sess.instInits;'#10 +
-    '    var ctx = { kind: kind, name: key, static: isStatic, private: isPrivate, access: access, metadata: sess.meta,'#10 +
-    '      addInitializer: makeAddInitializer(state, list) };'#10 +
+    '    var ctx = { kind: kind, name: contextName(key), static: isStatic, private: isPrivate, access: access,'#10 +
+    '      metadata: sess.meta, addInitializer: makeAddInitializer(state, list) };'#10 +
     '    if (kind === "accessor") {'#10 +
     '      if (isPrivate) value = { get() { return privGet(this, pn); }, set(v) { privSet(this, pn, v); } };'#10 +
     '      else { var d = getOwnPropertyDescriptor(target, key); value = { get: accessorHalf(d, "get"), set: accessorHalf(d, "set") }; }'#10 +
@@ -1409,7 +1409,7 @@ const
     '  function decClass(sess, dec) {'#10 +
     '    if (!isCallable(dec)) throw new TypeErr("Decorator must be a function");'#10 +
     '    var state = { done: false };'#10 +
-    '    var ctx = { kind: "class", name: sess.name, addInitializer: makeAddInitializer(state, sess.classInits), metadata: sess.meta };'#10 +
+    '    var ctx = { kind: "class", name: contextName(sess.name), addInitializer: makeAddInitializer(state, sess.classInits), metadata: sess.meta };'#10 +
     '    var r;'#10 +
     '    r = apply(dec, undefined, [sess.cls, ctx]);'#10 +
     '    state.done = true;'#10 +

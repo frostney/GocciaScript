@@ -139,6 +139,9 @@ const
   SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
   SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
   SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
+  SSuggestMemberAfterType = 'The type ends here: add a '';'' before the member, declaration or statement that follows it';
+  SSuggestStaticBeforeAccessor = 'Write ''static'' before ''accessor'': static accessor x = 1';
+  SSuggestAccessorOnlyOnField = 'Remove ''accessor'': a getter or setter is an accessor already';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
   SSuggestNotTypeSyntax = 'A type holds no expression or statement, so this would be erased with it and never run: end the type before it, or write the code outside the type';
   SSuggestCodeAfterType = 'The type ends here, and what follows would be erased with it: end the statement after the type, or write the code outside it';
@@ -153,6 +156,11 @@ const
   SSuggestGenericFunctionTypeNesting = 'Name an inner type with a type alias, so that fewer ''<<'' nest at the start of one type argument list';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';
+  SSuggestDefiniteAssignmentInstanceField = 'Remove the ''!'' — only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)';
+  SSuggestDeclareFieldOnly = 'Use ''declare'' only on a field (e.g., declare x: number;); remove it from methods, accessors and private names';
+  SSuggestDeclareFieldNoInitializer = 'Remove the initializer, or the ''declare'': a declare field defines nothing, so its value would never be set';
+  SSuggestDeclareFieldNoDecorators = 'Remove the decorators, or the ''declare'': a declare field defines nothing for them to decorate';
+  SSuggestDeclareFieldComputedName = 'Name a declare field with a literal or a dotted name (e.g., declare [Symbol.iterator]: () => Iterator<T>): its name is never evaluated';
 
   // Imports and exports
   SSuggestImportMetaSyntax = 'Use import.meta to access module metadata (e.g., import.meta.url)';
