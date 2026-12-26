@@ -55,11 +55,12 @@ Not chosen:
 
 - A test that hands a comparison a matcher object of its own passes here as in Vitest, and one whose matcher refuses
   a value fails.
-- `.toEqual()` and `.toStrictEqual()` cost no more for an object that is no matcher: they already read its
+- An object that is no matcher costs no more. `.toEqual()` and `.toStrictEqual()` already read its
   `asymmetricMatch` property for Vitest's reads. `.toMatchObject()` now reads it on each side of every pair it
-  compares, as Vitest's does, which made five calls on two arrays of 20,000 nested objects about 3% slower (7.9 s
-  before, 8.2 s after, four alternating rounds); `.toEqual()` and `.toStrictEqual()` on the same arrays stayed within
-  1%.
+  compares, as Vitest's does, which alone made it about 3% slower on two arrays of 20,000 nested objects; two
+  primitives now go straight to the comparison its walk ends in, and with that five calls take 7.4 s where they
+  took 7.7 s before (alternating rounds), while `.toEqual()` and `.toStrictEqual()` on the same arrays stay within
+  2%.
 - An object whose `asymmetricMatch` method runs no faster than its comparison would: the method runs once for each
   comparison that meets it, twice under `.toMatchObject()`, whose message walk compares again on every call, as in
   Vitest.

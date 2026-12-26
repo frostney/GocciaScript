@@ -1598,7 +1598,11 @@
     // Vitest's full comparison there still hands the members of a Set or Map, and a String object's entries, to
     // subsetEquality, so those go back to partialEqual
     function deepEqual(a, b, strict, path, run) {
-      const as = isAsymmetric(a), bs = isAsymmetric(b);
+      // (isAsymmetric written out, so the pairs of a large structure, primitives most of them, make no call for it)
+      const as = a !== null && typeof a === 'object' && 'asymmetricMatch' in a &&
+        ObjectPrototypeToString(a.asymmetricMatch) === '[object Function]';
+      const bs = b !== null && typeof b === 'object' && 'asymmetricMatch' in b &&
+        ObjectPrototypeToString(b.asymmetricMatch) === '[object Function]';
       const am = isAsym(a), bm = isAsym(b);
       // a script's matcher on one side answers for the other; with a matcher on each side, two of the library's
       // compare below, and any other two compare as objects, as Vitest's asymmetricMatch answers nothing for them
@@ -2040,10 +2044,18 @@
     // has a root: below its keys a Set's, Map's or String object's members start shape walks of their own, and its
     // full comparison once a cycle closes still matches those members as shapes, as Vitest's does
     function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {
+      // two primitives (null and undefined among them) meet no matcher, iterable, error or shape below and reach
+      // partialWalk's last step, .toEqual()'s comparison: they go there at once, most pairs of a large structure being
+      // such pairs
+      if ((a === null || (typeof a !== 'object' && typeof a !== 'function')) &&
+          (b === null || (typeof b !== 'object' && typeof b !== 'function'))) return looseEquals(a, b);
       // a script's matcher on one side answers first, with toMatchObject's testers, as in Vitest's eq. With a matcher
       // on each side, two of the library's compare in full below, and any other two as other objects do, as Vitest's
-      // testers then go on
-      const as = isAsymmetric(a), bs = isAsymmetric(b);
+      // testers then go on. (isAsymmetric written out, as in deepEqual)
+      const as = a !== null && typeof a === 'object' && 'asymmetricMatch' in a &&
+        ObjectPrototypeToString(a.asymmetricMatch) === '[object Function]';
+      const bs = b !== null && typeof b === 'object' && 'asymmetricMatch' in b &&
+        ObjectPrototypeToString(b.asymmetricMatch) === '[object Function]';
       const am = isAsym(a), bm = isAsym(b);
       if (!am && !bm && as !== bs) {
         shapeHits++;

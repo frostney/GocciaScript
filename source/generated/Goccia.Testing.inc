@@ -1601,7 +1601,11 @@ const
     '    // Vitest''s full comparison there still hands the members of a Set or Map, and a String object''s entries, to'#10 +
     '    // subsetEquality, so those go back to partialEqual'#10 +
     '    function deepEqual(a, b, strict, path, run) {'#10 +
-    '      const as = isAsymmetric(a), bs = isAsymmetric(b);'#10 +
+    '      // (isAsymmetric written out, so the pairs of a large structure, primitives most of them, make no call for it)'#10 +
+    '      const as = a !== null && typeof a === ''object'' && ''asymmetricMatch'' in a &&'#10 +
+    '        ObjectPrototypeToString(a.asymmetricMatch) === ''[object Function]'';'#10 +
+    '      const bs = b !== null && typeof b === ''object'' && ''asymmetricMatch'' in b &&'#10 +
+    '        ObjectPrototypeToString(b.asymmetricMatch) === ''[object Function]'';'#10 +
     '      const am = isAsym(a), bm = isAsym(b);'#10 +
     '      // a script''s matcher on one side answers for the other; with a matcher on each side, two of the library''s'#10 +
     '      // compare below, and any other two compare as objects, as Vitest''s asymmetricMatch answers nothing for them'#10 +
@@ -2043,10 +2047,18 @@ const
     '    // has a root: below its keys a Set''s, Map''s or String object''s members start shape walks of their own, and its'#10 +
     '    // full comparison once a cycle closes still matches those members as shapes, as Vitest''s does'#10 +
     '    function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {'#10 +
+    '      // two primitives (null and undefined among them) meet no matcher, iterable, error or shape below and reach'#10 +
+    '      // partialWalk''s last step, .toEqual()''s comparison: they go there at once, most pairs of a large structure being'#10 +
+    '      // such pairs'#10 +
+    '      if ((a === null || (typeof a !== ''object'' && typeof a !== ''function'')) &&'#10 +
+    '          (b === null || (typeof b !== ''object'' && typeof b !== ''function''))) return looseEquals(a, b);'#10 +
     '      // a script''s matcher on one side answers first, with toMatchObject''s testers, as in Vitest''s eq. With a matcher'#10 +
     '      // on each side, two of the library''s compare in full below, and any other two as other objects do, as Vitest''s'#10 +
-    '      // testers then go on'#10 +
-    '      const as = isAsymmetric(a), bs = isAsymmetric(b);'#10 +
+    '      // testers then go on. (isAsymmetric written out, as in deepEqual)'#10 +
+    '      const as = a !== null && typeof a === ''object'' && ''asymmetricMatch'' in a &&'#10 +
+    '        ObjectPrototypeToString(a.asymmetricMatch) === ''[object Function]'';'#10 +
+    '      const bs = b !== null && typeof b === ''object'' && ''asymmetricMatch'' in b &&'#10 +
+    '        ObjectPrototypeToString(b.asymmetricMatch) === ''[object Function]'';'#10 +
     '      const am = isAsym(a), bm = isAsym(b);'#10 +
     '      if (!am && !bm && as !== bs) {'#10 +
     '        shapeHits++;'#10 +
