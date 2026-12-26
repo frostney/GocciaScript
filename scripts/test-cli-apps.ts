@@ -472,6 +472,90 @@ await section("Loader: compact-json omits build, memory, stdout, stderr...", asy
   if (typeof file.timing?.total_ns !== "number") throw new Error("compact-json per-file timing should be present");
 });
 
+await section("Runners: a module read from stdin is named <stdin> in every report, its run-time errors included...", async () => {
+  // #2741: the entry keeps the name it was run under. A module from stdin resolves its imports and import.meta.url
+  // from the working directory, but no report names it there.
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "dep.js"), "export const dep = 'dep';\n");
+    const run = (bin: string, source: string, args: string[]) => {
+      const proc = spawnSync([resolve(bin), ...args], {
+        cwd: tmp,
+        stdin: new TextEncoder().encode(source),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    };
+    const throwing = "export const a = 1;\nnull.x;\n";
+    const expectedError = {
+      type: "TypeError",
+      message: "Cannot read properties of null (reading 'x')",
+      line: 2,
+      column: 6,
+      fileName: "<stdin>",
+    };
+    for (const sourceType of [[], ["--source-type=module"]]) {
+      const text = run(RUNNER, throwing, ["-", ...sourceType]);
+      const output = normalizeLineEndings(text.stdout + text.stderr);
+      if (!output.includes("  --> <stdin>:2:6\n   1 | export const a = 1;\n   2 | null.x;"))
+        throw new Error(`text output should frame <stdin>:2:6 (${sourceType.join(" ")}): ${output}`);
+      if (output.includes(tmp)) throw new Error(`text output should not name the working directory: ${output}`);
+      for (const form of ["json", "compact-json"]) {
+        const json = JSON.parse(run(RUNNER, throwing, ["-", `--output=${form}`, ...sourceType]).stdout);
+        if (!isDeepStrictEqual(json.files?.[0]?.error, expectedError))
+          throw new Error(`--output=${form} error should name <stdin>: ${JSON.stringify(json.files?.[0]?.error)}`);
+      }
+    }
+    const hiddenRun = run(RUNNER, throwing, ["-", "--hide-paths"]);
+    const hidden = normalizeLineEndings(hiddenRun.stdout + hiddenRun.stderr);
+    if (!hidden.includes("  --> <stdin>:2:6")) throw new Error(`--hide-paths should frame <stdin>:2:6: ${hidden}`);
+
+    // error.stack names <stdin>; import.meta.url and a relative import still resolve from the working directory
+    const stack = run(RUNNER, [
+      'import { dep } from "./dep.js";',
+      'console.log(new Error("x").stack.split("\\n")[1]);',
+      "console.log(import.meta.url.endsWith('/%3Cstdin%3E'), dep);",
+      "",
+    ].join("\n"), ["-", "--allow-read=."]);
+    const stackLines = normalizeLineEndings(stack.stdout).split("\n");
+    if (stackLines[0] !== "    at <module> (<stdin>:2:13)" || stackLines[1] !== "true dep")
+      throw new Error(`error.stack, import.meta.url or the relative import changed: ${stack.stdout}${stack.stderr}`);
+
+    // coverage and the function profile have one entry for it, named <stdin>
+    const lcov = join(tmp, "cov.lcov");
+    run(RUNNER, "export const a = 1;\nconst f = (x) => x ? 1 : 2;\nf(1);\n",
+      ["-", "--coverage", "--coverage-format=lcov", `--coverage-output=${lcov}`]);
+    const files = readFileSync(lcov, "utf-8").split(/\r?\n/).filter((line) => line.startsWith("SF:"));
+    if (!isDeepStrictEqual(files, ["SF:<stdin>"])) throw new Error(`coverage should list <stdin> once: ${files}`);
+    const profile = join(tmp, "profile.json");
+    run(RUNNER, "export const a = 1;\nconst f = (x) => x + 1;\nf(1);\n",
+      ["-", "--profile=functions", `--profile-output=${profile}`]);
+    const profileText = readFileSync(profile, "utf-8");
+    if (!profileText.includes('"<stdin>"') || profileText.includes(tmp))
+      throw new Error(`the profile should name <stdin>, not the working directory: ${profileText}`);
+
+    // GocciaTestRunner gives the error object GocciaRunner gives, and names <stdin> in a failed test's frames
+    const testJson = JSON.parse(run(TESTRUNNER, throwing, ["-", "--output=compact-json", "--no-progress"]).stdout);
+    if (!isDeepStrictEqual(testJson.files?.[0]?.error, expectedError))
+      throw new Error(`GocciaTestRunner's error should match GocciaRunner's: ${JSON.stringify(testJson.files?.[0]?.error)}`);
+    const failedTest = run(TESTRUNNER, 'export const a = 1;\ntest("t", () => { null.x; });\n', ["-", "--no-progress"]);
+    const failedOutput = failedTest.stdout + failedTest.stderr;
+    if (!failedOutput.includes("(<stdin>:2:24)") || failedOutput.includes(tmp))
+      throw new Error(`a failed test's frame should name <stdin>: ${failedOutput}`);
+
+    // GocciaBenchmarkRunner too
+    const bench = run(BENCHRUNNER,
+      'import { bench, group } from "goccia:microbench";\ngroup("g", () => { bench("b", () => { null.x; }); });\n',
+      ["-", "--source-type=module"]);
+    const benchOutput = bench.stdout + bench.stderr;
+    if (!benchOutput.includes("<stdin>:2:44") || benchOutput.includes(tmp))
+      throw new Error(`a benchmark's error should name <stdin>: ${benchOutput}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
   // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
   // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and

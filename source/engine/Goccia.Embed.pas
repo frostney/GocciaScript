@@ -2099,7 +2099,7 @@ begin
     begin
       Phase := 0;
       { the entry's source as given (stdin has no file to read), compiled to keep its last value when reported }
-      if not FArtifactEntry then SetProvidedSource(EntryKey, Source)
+      if not FArtifactEntry then SetProvidedSource(EntryKey, Source, UnicodeString(FileName))
       else SetProvidedSource(EntryKey, '');
       SetEntryCompletionWanted((FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil));
       ModuleWarningEntry := EntryKey;

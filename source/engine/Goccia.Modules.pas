@@ -152,8 +152,10 @@ function SpecifierHasUnpairedSurrogate(const Spec: UnicodeString): Boolean;
 { Existing host file's canonical path, or empty for a host key or a custom file system. }
 function HostRealFilePath(const Path: UnicodeString): UnicodeString;
 { the source of the module at Path, as the host has it (a module entry read from stdin, or a section of a file):
-  loading Path takes it instead of reading the file. An empty Path clears it. }
-procedure SetProvidedSource(const Path, Source: UnicodeString);
+  loading Path takes it instead of reading the file. An empty Path clears it. RunName is the name the entry was run
+  under: one that names no host file, in angle brackets as <stdin> is, is the name the module's code reports in stack
+  frames and diagnostics, as a Script's does, while Path stays the address its import.meta and relative imports use }
+procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString = '');
 { GocciaScript's experimental JavaScript module source objects (--experimental-js-module-source): a source text
   module's source phase import gives one }
 procedure SetJSModuleSources(On: Boolean);
@@ -925,6 +927,8 @@ end;
 
 threadvar
   ProvidedPath, ProvidedSrc: UnicodeString;
+  { SetProvidedSource's RunName when it names no host file, else '' }
+  ProvidedName: UnicodeString;
   { ImportSiteNow }
   SitePath: UnicodeString;
   SiteLine, SiteColumn: Integer;
@@ -1040,10 +1044,11 @@ begin
   Result := CompletionWanted and (P <> '') and (M.Address.Path = P);
 end;
 
-procedure SetProvidedSource(const Path, Source: UnicodeString);
+procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString);
 begin
   ProvidedPath := Path;
   ProvidedSrc := Source;
+  if (Path <> '') and (RunName <> '') and (RunName[1] = '<') then ProvidedName := RunName else ProvidedName := '';
 end;
 
 function ReadSource(const Address: TModuleAddress; var Src: UnicodeString): Boolean;
@@ -1664,10 +1669,13 @@ function LoadModule(const Address: TModuleAddress; var M: TModRec;
   its import.meta and relative imports already use, so a module reached through a symlink names its target; the
   entry the host provided (its source or its bytecode) keeps the name it was run under, and a virtual module or a
   Script's imports their address. A real path a virtual module's address claims is not taken: the file keeps its own
-  spelling, so a frame never names two modules }
+  spelling, so a frame never names two modules. An entry run under a name that is no host file (<stdin>) reports that
+  name, not the address the host made of it }
 function DiagnosticPathOf(const Address: TModuleAddress): UnicodeString;
 var IsHostKey: THostModuleKeyHook;
 begin
+  if (ProvidedName <> '') and (Address.Path = ProvidedPath) and (Address.ScriptOrigin = '') and
+     (Address.ModuleType = '') then Exit(ProvidedName);
   Result := Address.Path;
   if (Address.RealPath = '') or (Address.RealPath = Address.Path) or Address.VirtualKey or
      (Address.ScriptOrigin <> '') or (Address.Path = ProvidedPath) or (Address.Path = ProvidedArtifactPath) then Exit;
@@ -4461,6 +4469,7 @@ begin
   ModulesDone;
   ProvidedPath := '';
   ProvidedSrc := '';
+  ProvidedName := '';
   SitePath := '';
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';

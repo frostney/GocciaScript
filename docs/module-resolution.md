@@ -71,6 +71,10 @@ records use the canonical path too, and so do an imported module's stack frames
 and diagnostics, whichever spelling loaded it first: its error location, code
 frame, parse and link errors. The entry keeps the name it was run under
 ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
+A module read from standard input is named `<stdin>` in every report: its
+run-time and parse errors, its code frame, `--output=json`'s `fileName`, its
+stack frames, coverage and profiles. Its `import.meta.url` and its relative
+imports resolve from the working directory, as `<cwd>/<stdin>`.
 The loader can reload an on-disk source
 module when it detects a newer version.
 

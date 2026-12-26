@@ -44,6 +44,7 @@ ThreadStateAdd(HostModuleArtifactRefusal, SizeOf(HostModuleArtifactRefusal), 'Go
 ThreadStateAdd(TypedImportRequest, SizeOf(TypedImportRequest), 'Goccia.Modules.TypedImportRequest');
 ThreadStateAdd(ProvidedPath, SizeOf(ProvidedPath), 'Goccia.Modules.ProvidedPath');
 ThreadStateAdd(ProvidedSrc, SizeOf(ProvidedSrc), 'Goccia.Modules.ProvidedSrc');
+ThreadStateAdd(ProvidedName, SizeOf(ProvidedName), 'Goccia.Modules.ProvidedName');
 ThreadStateAdd(SitePath, SizeOf(SitePath), 'Goccia.Modules.SitePath');
 ThreadStateAdd(SiteLine, SizeOf(SiteLine), 'Goccia.Modules.SiteLine');
 ThreadStateAdd(SiteColumn, SizeOf(SiteColumn), 'Goccia.Modules.SiteColumn');
