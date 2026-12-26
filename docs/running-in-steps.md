@@ -49,10 +49,10 @@ Three fields say what an entry left. `Run` does not set them.
 | Field | Meaning |
 |-------|---------|
 | `HasPending` | Work is left for `RunPending` |
-| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch`, a notified `Atomics.waitAsync` wait and [the host's own work](embedding.md#asynchronous-host-work) come without one |
+| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch` and [the host's own work](embedding.md#asynchronous-host-work) come without one |
 | `Waiting` | A module, or a Script's imports, waits at a top-level `await` |
 
-A module may still wait when `Start` returns. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. `RunPending` then returns at once, and does not fail as `Run` does.
+A module may still wait when `Start` returns. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
 
 ## Waiting for Work
 
@@ -66,7 +66,7 @@ FWake := Engine.WakeHandle;      // on the engine's thread, once
 FWake.Wake;                      // on any thread
 ```
 
-A wake ends the wait that is under way, or the next one when none is, so it is never lost. The handle may be kept and used after the engine was freed. Besides waking, another thread may only [stop an entry](embedding.md#aborting-a-run-from-another-thread): `CaptureAbortHandle` works for `Start`, `Call` and `RunPending` as for `Run`, and the request ends a wait too.
+A wake ends the wait that is under way, or the next one when none is, so it is never lost. A `RunPending` that has something to run at once does not wait and leaves the wake for the next one. The handle may be kept and used after the engine was freed. Besides waking, another thread may only [stop an entry](embedding.md#aborting-a-run-from-another-thread): `CaptureAbortHandle` works for `Start`, `Call` and `RunPending` as for `Run`, and the request ends a wait too.
 
 ## Timers
 
@@ -77,9 +77,9 @@ While a host runs an engine in steps, its timers follow the system's monotonic c
 - [The timer limit](errors.md#the-timer-limit) is `Run`'s alone, since time passes between turns.
 - What the script reads from `Date` and `performance.now()` is unchanged. A [host environment](host-environment.md) that supplies its own clock does not move the timers.
 
-`Run` on the same engine runs what the steps left to its end, on the virtual clock, and steps after it are in real time again.
+`Run` on the same engine runs what the steps left to its end, on the virtual clock, waiting modules and Scripts included, and an error among it fails that run. Steps after it are in real time again.
 
-**A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine.
+**A deterministic engine** (`Deterministic`) has no real time. Its virtual clock stands still between entries, and `RunPending(TimeoutMs)` moves it by `TimeoutMs` instead of waiting, at most to the next timer. A host that passes `NextDueMs` fires one time after another, the same on every machine. While a `fetch`, the host's own work or an `Atomics.waitAsync` wait with a timeout is under way the clock stands still, as in `Run`, and `RunPending` waits for it in real time.
 
 ## Errors
 
@@ -91,7 +91,7 @@ With `FailOnUnhandledRejection`, a promise rejected with no handler is returned 
 
 ## Limits
 
-[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted.
+[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions.
 
 When a limit or a stop request ends an entry, `Aborted` says which, and the engine drops all the work that is left, that of earlier steps included, as [after a run](embedding.md#execution-limits). The engine itself stays usable. An entry that was stopped before it began made nothing, so it leaves the work as it was.
 

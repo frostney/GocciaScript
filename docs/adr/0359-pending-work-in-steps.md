@@ -39,26 +39,34 @@ stays; and `Run` keeps what it does.
   engine, because a host's own natives may calculate outside an entry.
 - **Two clocks, one queue.** The timers keep one queue and one time in it. During a run that time jumps to the next
   timer, as before. From the first step on, it is the monotonic clock plus an offset, so it goes on from where a run
-  left it, and it stands still again for the next run. It is the system's clock even when a host environment supplies the
-  script's: the host environment says what a script reads, not when its timers fire. A deterministic engine has no real
-  time, so a step moves its virtual clock by the timeout it was given, at most to the next timer.
-- **A turn is finite.** It fires the timers that were due and waiting when it began, each followed by its promise
-  callbacks, and takes the finished fetches, async waits, host work and at most 100 finalization callbacks. What they
-  start waits for the next turn. A timer that always starts another one therefore ends no turn late, and the budget of
-  10,000 timers, which bounds a run in which no time passes, is not needed and does not apply.
+  left it, and it stands still again for the next run. It is the system's clock even when a host environment supplies
+  the script's: the host environment says what a script reads, not when its timers fire. A deterministic engine has no
+  real time, so a step moves its virtual clock by the timeout it was given, at most to the next timer. As in a run,
+  that clock stands still while a fetch, the embedder's work or an `Atomics.waitAsync` wait with a timeout is under
+  way, so the order of what fires does not depend on how long they take. A wait without a timeout does not hold it,
+  because what notifies it may be one of the timers.
+- **A turn is finite.** It fires the timers that were due and waiting when it began, before anything else of the turn
+  took time or started one, each followed by its promise callbacks, and takes the finished fetches, async waits, host
+  work and at most 100 finalization callbacks. What they start waits for the next turn. A timer that always starts
+  another one therefore ends no turn late, and the budget of 10,000 timers, which bounds a run in which no time
+  passes, is not needed and does not apply.
 - **After a stall** the due timers fire in the order of their times. An interval that missed one or more of its times
   fires once and is next due a period later, so a stall is not followed by a burst.
 - **One event wakes the wait.** A finished fetch, a notified `Atomics.waitAsync` wait, a stop request and the host's
-  `IGocciaWakeHandle` all set it. A wake outside a wait is kept for the next one. Work of the embedder's that only its
-  own `Pump` can wait for is pumped 10 ms at a time, as in a run.
+  `IGocciaWakeHandle` all set it. Only an entry that would wait takes a wake, so one that comes at any other time is
+  kept for the next wait. Work of the embedder's that only its own `Pump` can wait for is pumped 10 ms at a time, as
+  in a run.
 - **Errors.** A callback that throws ends itself alone. `RunPending` returns its error, one for each call, also when
   `Start` or `Call` ran the callback: their own result is that of the code the host asked for. With
   `FailOnUnhandledRejection` a rejection without a handler is returned the same way. A `Start` or `Call` that throws
-  leaves all other work too. A limit or a stop request drops everything that is left, as after a run, because an
-  aborted script must not run again.
+  leaves all other work too, as does a globals module that fails to load between two steps. A limit or a stop request
+  drops everything that is left, as after a run, because an aborted script must not run again. Without
+  `FailOnUnhandledRejection` each entry ends by forgetting the rejections it left, `Run` included, so that an engine
+  that is kept does not collect them.
 - **Limits.** They hold for each entry anew. The time limit stands still while a step waits, because it bounds the
-  script and not the host's idle time. A request that a step started has no deadline from it, so a `fetch` can outlive
-  the call that made it.
+  script and not the host's idle time, and looking at the timers is not charged to the instruction limit. A native
+  function that a step calls last is measured too, because nothing of the script runs after it to notice the time. A
+  request that a step started has no deadline from it, so a `fetch` can outlive the call that made it.
 
 ## Alternatives
 

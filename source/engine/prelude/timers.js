@@ -295,25 +295,31 @@
   // one turn fires what was due and waiting when it started, each timer in a call of its own; what its callbacks start
   // waits for the next turn, so a turn ends whatever they do, and needs no budget
   let turnAt = 0, turnOrder = 0, turnTasks = 0;
-  function fireDue(starts) {
-    if (starts) {
-      // (a step that a limit stopped in a callback left these)
-      active.length = 0;
-      taskNesting = 0;
-      settle();
-      if (paced) pace();
-      turnAt = fake ? realNow : now;
-      turnOrder = nextOrder;
-      turnTasks = hostTasks.length;
-    }
-    if (turnTasks > 0 && hostTasks.length > 0) { turnTasks--; ArrayPrototypeShift(hostTasks)(); return true; }
-    if (MapPrototypeGetSize(queue) === 0) return false;
+  function nextOfTurn() {
+    if (MapPrototypeGetSize(queue) === 0) return undefined;
     const t = earliest(turnAt, true, fake);
-    if (t === undefined || t.order >= turnOrder) return false;
+    return t !== undefined && t.order < turnOrder ? t : undefined;
+  }
+  // before anything else of the turn runs; whether fireDue has something to run in it
+  function startTurn() {
+    // (a step that a limit stopped in a callback left these)
+    active.length = 0;
+    taskNesting = 0;
+    settle();
+    if (paced) pace();
+    turnAt = fake ? realNow : now;
+    turnOrder = nextOrder;
+    turnTasks = hostTasks.length;
+    return turnTasks > 0 || nextOfTurn() !== undefined;
+  }
+  function fireDue() {
+    if (turnTasks > 0 && hostTasks.length > 0) { turnTasks--; ArrayPrototypeShift(hostTasks)(); return true; }
+    const t = nextOfTurn();
+    if (t === undefined) return false;
     run(t);
     return true;
   }
-  // the milliseconds until fireDue has something to run: 0 when it has now, -1 when no timer waits
+  // the milliseconds until a turn has something to run: 0 when it has now, -1 when no timer waits
   function untilDue() {
     if (hostTasks.length > 0) return 0;
     if (MapPrototypeGetSize(queue) === 0) return -1;
@@ -560,7 +566,7 @@
     MapPrototypeForEach(queue, (t) => { t.armed = true; });
     for (let i = 0; i < active.length; i++) active[i].armed = false;
   }
-  shared.timers = { fireNext, setPaced, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, startTurn, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

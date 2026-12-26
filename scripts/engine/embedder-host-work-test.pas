@@ -449,8 +449,9 @@ var
   RunResult: TGocciaRunResult;
   PromiseSlots: TPromiseSlots;
   Handle: IGocciaAbortHandle;
-  WithHandle: Boolean;
+  WithHandle, InSteps: Boolean;
 begin
+  for InSteps := False to True do
   for WithHandle := False to True do
   begin
     PromiseSlots[0] := VUndefined;
@@ -462,9 +463,11 @@ begin
       Engine.SetHostWork(Work);
       Work.ForcePending := True;
       if WithHandle then Handle := Engine.CaptureAbortHandle;
-      RunResult := Engine.Run('external-unprepared.mjs', '42;');
+      if InSteps then RunResult := Engine.RunPending(0)
+      else RunResult := Engine.Run('external-unprepared.mjs', '42;');
       Check(not RunResult.Ok and (RunResult.Aborted = gaNone) and (Work.Discards = 1) and not Work.HasPending,
-        'a host that failed to prepare kept host work (handle ' + BoolToStr(WithHandle, True) + '): ' +
+        'a host that failed to prepare kept host work (handle ' + BoolToStr(WithHandle, True) + ', in steps ' +
+        BoolToStr(InSteps, True) + '): ' +
         RunResult.ErrorMessage);
     finally
       Handle := nil;

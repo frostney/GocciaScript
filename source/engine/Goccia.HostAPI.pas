@@ -159,23 +159,24 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure Wake;
-    { on the engine's thread }
-    function Requested: Boolean;
-    procedure Clear;
+    { whether it was asked for since the last Take, on the engine's thread }
+    function Take: Boolean;
     property Event: PRTLEvent read FEvent;
   end;
   { the work an engine has left, for a host that runs it in steps (ADR 0359) }
   TPendingWork = record
     { whether something is left that a turn will run once its time or its answer comes }
     Any: Boolean;
-    { whether some of it comes from outside the engine: a fetch, an Atomics.waitAsync wait, the embedder's host work,
-      an import waiting for its module }
-    Outside: Boolean;
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time, as in a run: a
+      fetch, the embedder's host work or an Atomics.waitAsync wait with a timeout. A wait without one may be a timer's
+      to notify, and an import's module is the host's to supply }
+    HoldsClock: Boolean;
     { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
       timers', on their own clock, OutsideMs the rest's }
     TimerMs, OutsideMs: Double;
   end;
-{ what is left; False when the run's limits ended the look at the timers }
+{ what is left; False when the look at the timers failed, as an entry that is being stopped does, which counts them as
+  due }
 function ReadPendingWork(out Work: TPendingWork): Boolean;
 { the timers follow the monotonic clock from here on (a host runs pending work in steps), or wait for a run, which moves
   their clock from one to the next }
@@ -184,8 +185,8 @@ function SetTimersPaced(On: Boolean): Boolean;
 function RunReadyJobs: Boolean;
 { waits until a turn has something to run, Signal is set, TimeoutMs passed (negative: no bound) or the run's abort handle
   asks to stop; it does not wait when nothing is left. The run's time limit stands still meanwhile. ClockStands: the
-  timers' clock is not paced (a deterministic engine), so while nothing from outside is left no time passes, and the
-  clock moves by the wait instead. False with an error pending: a limit, a stop request or the embedder's Pump }
+  timers' clock is not paced (a deterministic engine), so no time passes unless Work.HoldsClock, and the clock moves by
+  the wait instead. Signal is taken only by a wait, so a wake that came while there was none ends the next. False with an error pending: a limit, a stop request or the embedder's Pump }
 function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
 { one turn: the promise callbacks, fetch tasks, embedder work, async waits, finished fetches, FinalizationRegistry
   cleanups and timers that are ready when it starts, with the promise callbacks each brings. It waits for nothing, and
@@ -4987,17 +4988,22 @@ begin
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
-var Work: TEmbedderWork; Queued: Integer; Waiting: TValue; Stops: Boolean;
+var Work: TEmbedderWork; Queued, Base: Integer; Waiting: TValue; Stops: Boolean;
 begin
   Work := EmbedderWork;
   { the deadline is read here too, not only from the timer thread's flag, which it sets once it is scheduled }
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
   Queued := PendingJobCount;
   Waiting := WaitingImportList;
+  Base := TempTop;
   PushRoot(Waiting);
-  Result := Work.Pump(TimeoutMs);
-  Waiting := RootAt(TempTop - 1);
-  PopRoots(1);
+  { the pump is the embedder's, and may raise }
+  try
+    Result := Work.Pump(TimeoutMs);
+  finally
+    Waiting := RootAt(Base);
+    PopRoots(TempTop - Base);
+  end;
   { a pump that failed, or during which the deadline passed, delivered nothing the run goes on with: the reactions
     its results queued do not run, as a job taken after an abort does not (a timed-out test's continuation stays
     stopped, and the next run on the engine does not see them) }
@@ -5220,15 +5226,11 @@ begin
   RTLEventSetEvent(FEvent);
 end;
 
-function TWakeSignal.Requested: Boolean;
+function TWakeSignal.Take: Boolean;
 begin
-  Result := InterlockedCompareExchange(FRequested, 0, 0) <> 0;
+  Result := InterlockedExchange(FRequested, 0) <> 0;
 end;
 
-procedure TWakeSignal.Clear;
-begin
-  InterlockedExchange(FRequested, 0);
-end;
 
 { shared.timers[Name](Arg), in Res; True with Res undefined in a host without timers }
 function CallTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
@@ -5240,6 +5242,17 @@ begin
   Timers := AtomOf('timers');
   Key := AtomOf(Name);
   Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and CallValue(F, VUndefined, @Arg, 1, Res);
+end;
+
+{ shared.timers[Name](), a look at the timers that runs nothing of the script's: outside the entry's limits, so that it
+  is not charged and a low frame limit does not refuse it }
+function AskTimers(const Name: UnicodeString; out Res: TValue): Boolean;
+var T, F: TValue; Timers, Key: PStr; Ran: Boolean;
+begin
+  Res := VUndefined;
+  Timers := AtomOf('timers');
+  Key := AtomOf(Name);
+  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and RunSetup(F, Res, Ran);
 end;
 
 function TimersWaiting: Boolean;
@@ -5260,12 +5273,14 @@ begin
 end;
 
 function ReadPendingWork(out Work: TPendingWork): Boolean;
-var R: TValue; Fetches, Waits, Now_: QWord; FetchesReady, WaitsReady: Boolean;
+var R: TValue; Fetches, Waits, Now_: QWord; FetchesReady, WaitsReady, Outside: Boolean;
 begin
   Result := True;
   FetchesReady := FetchReady(Fetches);
   WaitsReady := AsyncWaitsReady(Waits);
-  Work.Outside := FetchPending or AsyncWaitsPending or EmbedderWorkPending or ImportsWaiting;
+  { a wait without a timeout is work once it is notified (WaitsReady): nothing says that it will be }
+  Outside := FetchPending or (Waits <> High(QWord)) or EmbedderWorkPending or ImportsWaiting;
+  Work.HoldsClock := FetchPending or EmbedderWorkPending or (Waits <> High(QWord));
   Work.OutsideMs := -1;
   if FetchesReady or WaitsReady or (PendingJobCount > 0) or JobErrorHeld or RejectionsPending or FetchTaskPending or
     WeakCleanupPending then
@@ -5282,10 +5297,12 @@ begin
   Work.TimerMs := -1;
   if TimersWaiting then
   begin
-    Result := CallTimers('untilDue', VUndefined, R);
-    if Result and IsNumber(R) then Work.TimerMs := NumOf(R);
+    Result := AskTimers('untilDue', R);
+    { timers are there whatever kept the look from them }
+    if not Result then Work.TimerMs := 0
+    else if IsNumber(R) then Work.TimerMs := NumOf(R);
   end;
-  Work.Any := Work.Outside or (Work.OutsideMs >= 0) or (Work.TimerMs >= 0);
+  Work.Any := Outside or (Work.OutsideMs >= 0) or (Work.TimerMs >= 0);
 end;
 
 { the run's time limit stands still for the wait of at most Ms that follows, which TimeStarts ends with what this
@@ -5314,24 +5331,26 @@ begin
   Until_ := 0;
   if TimeoutMs > LONGEST_TIMEOUT_MS then TimeoutMs := LONGEST_TIMEOUT_MS;
   if TimeoutMs > 0 then Until_ := GetNanoseconds + TimeoutMs * 1000000;
-  FetchAlsoWakes(Signal.Event);
-  SharedAsyncAlsoWakes(Signal.Event);
   try
     while True do
     begin
       { before the looks below: what comes after them sets it again }
       RTLEventResetEvent(Signal.Event);
+      { each time: a pump below may have started the first fetch or wait there is }
+      FetchAlsoWakes(Signal.Event);
+      SharedAsyncAlsoWakes(Signal.Event);
       if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
       if not ReadPendingWork(Work) then Exit(False);
-      if not Work.Any or (Work.OutsideMs = 0) or (Work.TimerMs = 0) or (TimeoutMs = 0) or Signal.Requested then
-        Exit(True);
-      Ms := LONGEST_WAIT_MS;
-      if ClockStands and not Work.Outside then
+      if not Work.Any or (Work.OutsideMs = 0) or (Work.TimerMs = 0) or (TimeoutMs = 0) then Exit(True);
+      if ClockStands and not Work.HoldsClock and (Work.TimerMs > 0) then
       begin
-        { only timers are left, at a time that comes when it is asked for }
+        { nothing but a timer comes by itself, at a time that comes when it is asked for }
         if (TimeoutMs < 0) or (Work.TimerMs < TimeoutMs) then Ms := Work.TimerMs else Ms := TimeoutMs;
         Exit(CallTimers('pass', MkNumber(Ms), R));
       end;
+      { from here on it waits, which a wake that came before ends }
+      if Signal.Take then Exit(True);
+      Ms := LONGEST_WAIT_MS;
       if TimeoutMs > 0 then
       begin
         Left := Until_ - GetNanoseconds;
@@ -5373,9 +5392,16 @@ function RunTurn: Boolean;
 const
   { a cleanup may leave the next cell dead: a turn takes a finite number of them }
   MAX_CLEANUPS = 100;
-var R: TValue; Tasks: Int64; I: Integer; Starts: Boolean;
+var R: TValue; Tasks: Int64; Due: QWord; I: Integer; Fires: Boolean;
 begin
   Result := False;
+  { which timers it fires, before anything of it can start another or take time }
+  Fires := TimersWaiting;
+  if Fires then
+  begin
+    if not AskTimers('startTurn', R) then Exit;
+    Fires := R = VTrue;
+  end;
   ClearKeptObjects;
   if not Checkpoint then Exit;
   Tasks := FetchTaskMark;
@@ -5387,20 +5413,19 @@ begin
     PumpAsyncWaits;
     if not Checkpoint then Exit;
   end;
-  if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit;
+  { ready without one pending: a cancelled request that has ended, to be let go of }
+  if (FetchPending or FetchReady(Due)) and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit;
   for I := 1 to MAX_CLEANUPS do
   begin
     if not WeakCleanupPending then Break;
     ClearKeptObjects;
     if not RunWeakCleanup or not Checkpoint then Exit;
   end;
-  Starts := True;
-  while TimersWaiting do
+  while Fires do
   begin
     ClearKeptObjects;
-    if not CallTimers('fireDue', MkBool(Starts), R) then Exit;
+    if not CallTimers('fireDue', VUndefined, R) then Exit;
     if R <> VTrue then Break;
-    Starts := False;
     if not Checkpoint then Exit;
     { an interval counts as started again once the microtasks of its callback have run }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and

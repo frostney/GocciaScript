@@ -298,25 +298,31 @@ const
     '  // one turn fires what was due and waiting when it started, each timer in a call of its own; what its callbacks start'#10 +
     '  // waits for the next turn, so a turn ends whatever they do, and needs no budget'#10 +
     '  let turnAt = 0, turnOrder = 0, turnTasks = 0;'#10 +
-    '  function fireDue(starts) {'#10 +
-    '    if (starts) {'#10 +
-    '      // (a step that a limit stopped in a callback left these)'#10 +
-    '      active.length = 0;'#10 +
-    '      taskNesting = 0;'#10 +
-    '      settle();'#10 +
-    '      if (paced) pace();'#10 +
-    '      turnAt = fake ? realNow : now;'#10 +
-    '      turnOrder = nextOrder;'#10 +
-    '      turnTasks = hostTasks.length;'#10 +
-    '    }'#10 +
-    '    if (turnTasks > 0 && hostTasks.length > 0) { turnTasks--; ArrayPrototypeShift(hostTasks)(); return true; }'#10 +
-    '    if (MapPrototypeGetSize(queue) === 0) return false;'#10 +
+    '  function nextOfTurn() {'#10 +
+    '    if (MapPrototypeGetSize(queue) === 0) return undefined;'#10 +
     '    const t = earliest(turnAt, true, fake);'#10 +
-    '    if (t === undefined || t.order >= turnOrder) return false;'#10 +
+    '    return t !== undefined && t.order < turnOrder ? t : undefined;'#10 +
+    '  }'#10 +
+    '  // before anything else of the turn runs; whether fireDue has something to run in it'#10 +
+    '  function startTurn() {'#10 +
+    '    // (a step that a limit stopped in a callback left these)'#10 +
+    '    active.length = 0;'#10 +
+    '    taskNesting = 0;'#10 +
+    '    settle();'#10 +
+    '    if (paced) pace();'#10 +
+    '    turnAt = fake ? realNow : now;'#10 +
+    '    turnOrder = nextOrder;'#10 +
+    '    turnTasks = hostTasks.length;'#10 +
+    '    return turnTasks > 0 || nextOfTurn() !== undefined;'#10 +
+    '  }'#10 +
+    '  function fireDue() {'#10 +
+    '    if (turnTasks > 0 && hostTasks.length > 0) { turnTasks--; ArrayPrototypeShift(hostTasks)(); return true; }'#10 +
+    '    const t = nextOfTurn();'#10 +
+    '    if (t === undefined) return false;'#10 +
     '    run(t);'#10 +
     '    return true;'#10 +
     '  }'#10 +
-    '  // the milliseconds until fireDue has something to run: 0 when it has now, -1 when no timer waits'#10 +
+    '  // the milliseconds until a turn has something to run: 0 when it has now, -1 when no timer waits'#10 +
     '  function untilDue() {'#10 +
     '    if (hostTasks.length > 0) return 0;'#10 +
     '    if (MapPrototypeGetSize(queue) === 0) return -1;'#10 +
@@ -563,7 +569,7 @@ const
     '    MapPrototypeForEach(queue, (t) => { t.armed = true; });'#10 +
     '    for (let i = 0; i < active.length; i++) active[i].armed = false;'#10 +
     '  }'#10 +
-    '  shared.timers = { fireNext, setPaced, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, setPaced, startTurn, fireDue, untilDue, pass, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;
