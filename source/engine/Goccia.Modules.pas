@@ -2650,26 +2650,35 @@ begin
 end;
 
 { GetModuleNamespace(module, defer): the deferred namespace, a namespace object (OFlags 16, its module's Id in
-  Aux2) whose exports leave out "then", with @@toStringTag "Deferred Module" }
+  Aux2) whose exports leave out "then", with @@toStringTag "Deferred Module". A module has one (ModuleNamespaceCreate
+  stores it in [[DeferredNamespace]] once): it is stored before its module's namespace is made, because making that
+  namespace resolves each export's cell, and an export of M's own deferred namespace (M's, or a module's in its cycle)
+  comes back here for the stored object. Its exports are copied from that namespace, and again by GetNamespace once a
+  namespace whose making was under way has them all }
 function GetDeferredNamespace(M: TModRec): TValue;
 var Base: Integer; O: PObj;
 begin
   Result := GetRoot(M, rDNS);
   if IsObject(Result) then Exit;
   Base := TempTop;
-  PushRoot(GetNamespace(M));
   O := NewObject(RootShapeFor(VNull), 0, okModuleNS);
   PushRoot(MkPtr(O));
   PushRoot(StrFromUnicode('Deferred Module'));
-  DefineOwn(RootAt(Base + 1), SymKey(SymToStringTagW), RootAt(Base + 2), 0);
+  DefineOwn(RootAt(Base), SymKey(SymToStringTagW), RootAt(Base + 1), 0);
   PopRoots(1);
-  SetDeferredExports(RootAt(Base), RootAt(Base + 1));
-  O := ObjOf(RootAt(Base + 1));
+  { no exports until the namespace's are copied below }
+  PushRoot(MkPtr(NewArray(0, 0)));
+  O := ObjOf(RootAt(Base));
+  O^.Aux1 := RootAt(Base + 1);
+  WriteBarrier(@O^.Hdr, O^.Aux1);
+  PopRoots(1);
   O^.Aux2 := MkInt(M.Id);
   O^.OFlags := O^.OFlags or 8 or 16;
   O^.Shape := ShapeFork(O^.Shape);
-  SetRoot(M, rDNS, RootAt(Base + 1));
-  Result := RootAt(Base + 1);
+  SetRoot(M, rDNS, RootAt(Base));
+  PushRoot(GetNamespace(M));
+  SetDeferredExports(RootAt(Base + 1), RootAt(Base));
+  Result := RootAt(Base);
   PopRoots(2);
 end;
 
