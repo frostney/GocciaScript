@@ -266,8 +266,7 @@ begin
     on E: EGocciaSemverTypeError do Exit(ThrowTypeError(UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: EGocciaSemverError do Exit(ThrowError('Error', UTF8DecodeKeepingNoncharacters(E.Message)));
   end;
-  Res := StrFromUnicode(Out_);
-  Result := True;
+  Result := StrFromUnicodeChecked(Out_, Res);
 end;
 
 end.
