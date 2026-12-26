@@ -1069,6 +1069,18 @@ begin
   Result := True;
 end;
 
+function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
+var Buf: TValue;
+begin
+  V := VUndefined;
+  if Length(Bytes) > MAX_BUFFER_BYTES then Exit(ThrowError('RangeError', 'Array buffer allocation failed'));
+  if not ReserveHeap(BufferBytes(Length(Bytes))) then Exit(False);
+  Buf := MkPtr(NewArrayBuffer(Length(Bytes), ArrayBufferProtoV));
+  if Length(Bytes) > 0 then Move(Bytes[0], BufferData(ObjOf(Buf))^, Length(Bytes));
+  V := MkPtr(NewTypedArray(taUint8, Buf, 0, Length(Bytes), TAProtosV[taUint8]));
+  Result := True;
+end;
+
 { ---------------- initialization ---------------- }
 
 { BytesHook: the import bytes proposal's module value, a Uint8Array over an immutable ArrayBuffer of the bytes }

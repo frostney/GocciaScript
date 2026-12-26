@@ -13,12 +13,17 @@ unit Goccia.JSON;
 
 interface
 
+uses
+  Goccia.Core;
+
 procedure InitJSON;
+{ 25.5.2 JSON.stringify(V), whatever a script has put in its place: a string, or undefined for what JSON leaves out }
+function JSONStringify(V: TValue; var Res: TValue): Boolean;
 
 implementation
 
 uses
-  SysUtils, Math, Goccia.NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
+  SysUtils, Math, Goccia.NumericText, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 
 const
@@ -54,21 +59,6 @@ type
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
 begin
   if I <= Argc then Result := Args[I] else Result := VUndefined;
-end;
-
-{ 7.2.2 IsArray }
-function IsArrayV(V: TValue; var R: Boolean): Boolean;
-begin
-  R := False;
-  while IsObject(V) do
-  begin
-    if ObjOf(V)^.OKind = okArray then begin R := True; Break; end;
-    if ObjOf(V)^.OKind <> okProxy then Break;
-    if not IsObject(ObjOf(V)^.Aux2) then
-      Exit(ThrowTypeError('Cannot perform ''IsArray'' on a proxy that has been revoked'));
-    V := ObjOf(V)^.Aux1;
-  end;
-  Result := True;
 end;
 
 { 7.3.23 EnumerableOwnProperties(O, key): the string keys, through a proxy's traps }
@@ -1424,6 +1414,17 @@ begin
   V := Arg(Args, Argc, 1);
   Res := MkBool(IsObject(V) and (ObjOf(V)^.OKind = okRawJSON));
   Result := True;
+end;
+
+function JSONStringify(V: TValue; var Res: TValue): Boolean;
+var Base: Integer;
+begin
+  { this and the argument, as a call would leave them on the value stack }
+  Base := TempTop;
+  PushRoot(VUndefined);
+  PushRoot(V);
+  Result := JSON_Stringify(@TempRoots[Base], 1, Res);
+  PopRoots(2);
 end;
 
 { JSONTextHook: ParseJSONModule's JSON.parse of the source text }
