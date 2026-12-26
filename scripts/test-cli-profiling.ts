@@ -804,6 +804,8 @@ export function verifyArrowProbeBound(): void {
       ["a nest through regular expressions", "ts", (n) => `${"c ? (p): T => /a:b/.test(".repeat(n)}x${") : 1".repeat(n)}`, 75],
       ["a nest through generic calls", "ts", (n) => `${"c ? (p): T => f<number>(a < b, ".repeat(n)}x${") : 1".repeat(n)}`, 75],
       ["a nest through JSX elements", "tsx", (n) => `${"c ? (p): T => <i>{".repeat(n)}x${"}</i> : 1".repeat(n)}`, 75],
+      ["a nest through superclasses in parentheses", "ts", (n) => `${"c ? (p): T => class extends (".repeat(n)}x${") {} : 1".repeat(n)}`, 75],
+      ["a nest through generic classes whose superclasses divide an asserted value", "ts", (n) => `${"c ? (p): T => class<A, B> extends (x as Array<number> / ".repeat(n)}2${") {} : 1".repeat(n)}`, 75],
       ["a line of comparisons in a nest of consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}${"a < ".repeat(n)}b${" : 1".repeat(n)}`, 75],
     ];
     for (const [what, extension, text, size] of bodies) {

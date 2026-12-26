@@ -335,6 +335,18 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
     expect(typeof (s as () => unknown)()).toBe("function");
   });
 
+  test("a class expression whose superclass is in parentheses", () => {
+    const x = 2;
+    const p = a ? (y): unknown => class<A, B> extends (x as Array<number> / 2) {} : 0;
+    const q = a ? (y): unknown =>
+      class<A, B> extends (x as Array<number> / 2) {} : 0;
+    const r = a ? (y): unknown => class extends (a ? (z): unknown => class {} : 1) {} : 0;
+
+    expect(typeof p).toBe("function");
+    expect(typeof q).toBe("function");
+    expect(typeof r).toBe("function");
+  });
+
   test("a chain of comparisons", () => {
     const n = 1;
     const v = a ? (x): boolean => n < n < n < n < b : 0;

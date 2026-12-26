@@ -45,8 +45,12 @@ The scan reads each form a body holds, and keeps where every scan it would start
 - **What the scan reads.** At every depth of brackets it steps over type syntax as the parse reads it: type
   arguments after an operand, a generic arrow's type parameters, an asserted type after `as` or `satisfies`, a
   function expression's head up to its body's `{` on any line, and a class expression's type parameters, superclass
-  with its type arguments, and `implements` list up to its body. Inside brackets, an asserted type that the
-  collector refuses is read token by token, as the scan read it before. The candidate's return type must be accepted
+  with its type arguments, and `implements` list up to its body. What a superclass holds in parentheses or square
+  brackets is scanned as any expression is, by a scan of its own whose ends are kept too; a `:` it stops at belongs to
+  a conditional whose `?` it could not pair, and the scan after it reads on. A class head that cannot be read up to a
+  body is kept as such (`FClassHeadFailures`, by the offset of its `class`), so the token-by-token stepping that
+  follows does not try it again at every depth of a nest. Inside brackets, an asserted type that the collector refuses
+  is read token by token, as the scan read it before. The candidate's return type must be accepted
   by the type grammar (`TypeGrammarAccepts`), as the parse requires once it commits to the arrow: in
   `c ? ({ a: 1 }) : async () => 1` the "type" `async ()` is the alternate's arrow, not a type.
 - **What is kept.** A scan registers each `=>` and `:` it passes, and its own start, with the depth and the count of
@@ -68,10 +72,12 @@ The scan reads each form a body holds, and keeps where every scan it would start
 
 - The forms in #3549 and #3565 are return-typed arrows in a consequent, as outside one and as in TypeScript.
 - Both counters stay in proportion to the source for #3553's shapes and for nests that mix comparisons, nested
-  conditionals, class expressions, templates, regular expressions, generic calls and JSX: a line of 1,000 comparisons
+  conditionals, class expressions, superclasses in parentheses, templates, regular expressions, generic calls and JSX: a line of 1,000 comparisons
   in one body costs 4,000 type-argument probe tokens where it cost 1,003,000, and a nest of 150 consequents 1,796
   arrow probe tokens where it cost 101,326. `verifyArrowProbeBound` measures each shape at two sizes.
 - The parse lexes a return-typed arrow's body twice, once in the scan and once after it, as it already lexed tokens a
   goal-sensitive scan dropped (ADR 0264). Parse time of ordinary files is unchanged.
 - An entry is keyed by source offset and lives as long as the parser; offsets are unique within one source, and the
-  map is freed with the parser.
+  maps are freed with the parser.
+- A program whose class head cannot be read, which the parse then refuses, scans that head's superclass twice: once
+  in the head and once token by token. A nest of such heads stays within the parser's nesting limit.

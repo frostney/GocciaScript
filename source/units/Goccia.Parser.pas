@@ -123,6 +123,8 @@ type
   end;
   // The same by the source offset of the '=>' or ':' the scan starts after.
   TGocciaProbeEnds = THashMap<Integer, TGocciaProbeEnd>;
+  // Source offsets of tokens, each with no value of its own.
+  TGocciaOffsetSet = THashMap<Integer, Boolean>;
 
   { A host that compiles function bodies on demand (lazy compilation): given
     the 0-based source offset of a function body's opening brace, whether the
@@ -350,6 +352,9 @@ type
     // What each scan for the end of an AssignmentExpression found, for the
     // probes after it (SkipAssignmentExpressionForProbe, KnownColonRun).
     FProbeEnds: TGocciaProbeEnds;
+    // By its source offset, each `class` whose head a scan could not read
+    // up to a body (SkipAssignmentExpressionForProbe).
+    FClassHeadFailures: TGocciaOffsetSet;
     // The token index just past the last `new X` parsed with no argument
     // list, or -1: a call's type arguments read there could be X's tag's.
     FBareNewEnd: Integer;
@@ -1614,6 +1619,7 @@ destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
   FProbeEnds.Free;
+  FClassHeadFailures.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
   FPrivateClassContexts.Free;
@@ -15308,11 +15314,15 @@ var
   // The superclass of a class expression, a LeftHandSideExpression, from the
   // token after `extends` up to the '{' of the class's body or its
   // `implements`, with the type arguments the parse reads after it: a call's
-  // as Call reads them, then the clause's own (ParseClassBodyImpl).
+  // as Call reads them, then the clause's own (ParseClassBodyImpl). What a
+  // parenthesis or a square bracket holds, a call's arguments or an
+  // expression, is scanned as any expression is, so its type syntax is read
+  // as the parse reads it and its ends are kept for the probes inside it.
   function SkipHeritage: Boolean;
   var
     BracketDepth: Integer;
     NeedsOperand: Boolean;
+    Closer: TGocciaTokenType;
     HeritageToken: TGocciaToken;
     HeritageType: TGocciaTokenType;
     TypeArguments: TGocciaTypeRangeArray;
@@ -15373,6 +15383,37 @@ var
         NeedsOperand := False;
         Continue;
       end;
+      if HeritageType in [gttLeftParen, gttLeftBracket] then
+      begin
+        if HeritageType = gttLeftParen then
+          Closer := gttRightParen
+        else
+          Closer := gttRightBracket;
+        Advance;
+        while True do
+        begin
+          if CheckWithLexicalGoal(Closer, glgInputElementRegExp) then
+            Break;
+          if CheckWithLexicalGoal(gttComma, glgInputElementRegExp) then
+          begin
+            Advance; // an elision
+            Continue;
+          end;
+          if CheckWithLexicalGoal(gttSpread, glgInputElementRegExp) then
+            Advance;
+          SkipAssignmentExpressionForProbe;
+          // A ':' the scan stops at is a conditional's whose '?' it could not
+          // pair, `(c ? (p): T => x : y)`: the scan after it reads on.
+          if not MatchWithLexicalGoal(gttComma, glgInputElementDiv) and
+             not MatchWithLexicalGoal(gttColon, glgInputElementDiv) then
+            Break;
+        end;
+        if not CheckWithLexicalGoal(Closer, glgInputElementDiv) then
+          Exit(False);
+        Advance;
+        NeedsOperand := False;
+        Continue;
+      end;
       case HeritageType of
         gttLeftParen, gttLeftBracket, gttLeftBrace:
           Inc(BracketDepth);
@@ -15421,14 +15462,22 @@ var
   // its body, as ParseClassBodyImpl reads it: its name, its type parameters,
   // its superclass with the type arguments after it, and its `implements`
   // list. False with the cursor and the lexer back where they were when it
-  // reads otherwise.
+  // reads otherwise. A head it could not read is kept as such: the scan then
+  // steps over its tokens one by one, and a class in its superclass would
+  // otherwise be tried once by this head and again by that stepping, at each
+  // depth of a nest.
   function SkipClassHead: Boolean;
   var
-    StartIndex: Integer;
+    StartIndex, StartOffset: Integer;
     StartLexer: TGocciaLexerCheckpoint;
     NameToken: TGocciaToken;
   begin
     StartIndex := FCurrent;
+    StartOffset := Peek.StartOffset;
+    if not Assigned(FClassHeadFailures) then
+      FClassHeadFailures := TGocciaOffsetSet.Create;
+    if FClassHeadFailures.ContainsKey(StartOffset) then
+      Exit(False);
     if Assigned(FLexer) then
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
@@ -15467,6 +15516,7 @@ var
     finally
       if not Result then
       begin
+        FClassHeadFailures.AddOrSetValue(StartOffset, True);
         RewindTo(StartIndex);
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(StartLexer);
@@ -15563,12 +15613,18 @@ begin
            not HasLineTerminatorBetween(Previous, Token))) and
          SkipFunctionHead then
       begin
+        // The '{' that follows opens the body, on any line: after `async`
+        // the state still says an operand ended there.
+        ScanState.NeedsOperand := True;
+        ScanState.PreviousWasCompleteOperand := False;
         Levels[Depth].InNewCallee := False;
         Continue;
       end;
       if ScanState.NeedsOperand and (CurrentType = gttClass) and
          SkipClassHead then
       begin
+        ScanState.NeedsOperand := True;
+        ScanState.PreviousWasCompleteOperand := False;
         Levels[Depth].InNewCallee := False;
         Continue;
       end;
@@ -18472,9 +18528,23 @@ begin
   if InReturnType and (ACheckMode in [tecmValidate, tecmProbeKey]) then
   begin
     if ACheckMode = tecmValidate then
+    begin
+      // A function expression's return type is followed by its body, which
+      // is missing where the scan stopped: `function (): keyof {}` with
+      // nothing after the object type.
+      if InFunctionHeader then
+      begin
+        if (AIndex < FTokens.Count) and
+           (AUseLexer or (AIndex <= ALastIndex)) then
+          PreviousToken := FTokens[AIndex];
+        raise TGocciaSyntaxError.Create('Expected "{" before function body',
+          PreviousToken.StartLine, PreviousToken.Column, FFileName,
+          FSourceLines, SSuggestOpenBraceMethodBody);
+      end;
       raise TGocciaSyntaxError.Create('Expected "=>" after return type',
         PreviousToken.StartLine, PreviousToken.Column, FFileName, FSourceLines,
         SSuggestArrowFunctionSyntax);
+    end;
     Exit(False);
   end;
 end;

@@ -8233,9 +8233,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     const keyofPath = join(tmp, "keyof-without-body.ts");
     writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
     assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
-      message: 'Expected "=>" after return type',
+      message: 'Expected "{" before function body',
       line: 1,
-      column: 33,
+      column: 34,
     });
   } finally {
     clean(tmp);
@@ -15866,6 +15866,39 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
             column,
           });
         }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Function and class heads in a return-typed arrow's body in a consequent ---
+{
+  console.log("A return-typed arrow in a consequent finds the end of a function or class head in its body...");
+  // An async function expression's '{' on a line of its own after its return
+  // type opens its body, and a class's superclass in parentheses is read as
+  // any expression is, an asserted value divided in it too. Each runs with
+  // automatic semicolon insertion off and on, as outside a conditional.
+  const cases: ReadonlyArray<readonly [string, string, string, string[]]> = [
+    ["an async function expression with its body on the next line", "ts",
+      "const f = true ? (p): T => async function(): void\n{} : 1;\nconsole.log(typeof f);\n", ["--compat-function"]],
+    ["a generic class dividing an asserted value in its superclass", "ts",
+      "const c = true, x = 2;\nconst f = c ? (p): T =>\n  class<A, B> extends (x as Array<number> / 2) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class dividing a value in its superclass", "js",
+      "const c = true, x = 2;\nconst f = c ? (p) =>\n  class extends (x / 2) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass holds such a conditional", "ts",
+      "const c = true;\nconst f = c ? (p): T => class extends (c ? (q): T => class {} : 1) {} : 1;\nconsole.log(typeof f);\n", []],
+  ];
+  const tmp = mkdtemp("goccia-consequent-heads-");
+  try {
+    for (const [desc, extension, source, flags] of cases) {
+      for (const asi of [[], ["--compat-asi"]]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, source);
+        const res = runLoaderJson("", [...flags, ...asi, path]);
+        if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "function\n")
+          throw new Error(`${desc} (${asi.join(" ")}) should print function, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
       }
     }
   } finally {
