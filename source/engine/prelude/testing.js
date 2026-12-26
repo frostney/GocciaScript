@@ -4190,7 +4190,7 @@
             record(e);
             return undefined;
           }
-          if (isPromise(r)) return apply(promiseThen, r, [ignore, record]);
+          if (isPromise(r)) return settledByState(r, [ignore, record]);
           // (an expect.extend matcher's thenable, settled through its own then, as Vitest settles it)
           if (r !== null && typeof r === 'object' && typeof r.then === 'function') return r.then(ignore, record);
           return r;
@@ -4510,6 +4510,8 @@
         totalTests: 0, passed: 0, failed: 0, skipped: 0, totalRunTests: 0, assertions: 0, suiteErrors: 0,
         failedTests: [],
       };
+      // the result returned: a soft failure that comes later throws, as a plain matcher's assertion does
+      let reported = false;
       const outsideATest = (e) => {
         result.suiteErrors++;
         append(result.failedTests, { name: 'Uncaught exception outside a test: ' + describeThrown(e), error: '' });
@@ -4591,7 +4593,7 @@
           let otherFailures = 0;
           // ended: the test's result is written; passedAtEnd: as a pass. A soft matcher's failure can still come after
           // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles
-          // later): it fails the test in the file's result, as Vitest records it on the test
+          // later): until the file's result is returned it fails the test there, as Vitest records it on the test
           let ended = false, passedAtEnd = false;
           const fail = (consoleText, detailText, counted, soft) => {
             const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
@@ -4615,7 +4617,10 @@
             else if (isAssertionError(e)) fail(e.message, undefined, true, soft);
             else fail(throwValueDetail(e), undefined, false, soft);
           };
-          softFailure = (e) => thrownFailure(e, true);
+          softFailure = (e) => {
+            if (reported) throw e;
+            thrownFailure(e, true);
+          };
           const drainTimers = async () => {
             const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;
             if (timerError === null) return;
@@ -4736,6 +4741,7 @@
           for (let ei = 0; ei < errors.length; ei++) append(result.failedTests, { name: errors[ei], error: '' });
         }
       }
+      reported = true;
       return result;
     }
 

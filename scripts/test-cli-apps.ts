@@ -9798,7 +9798,7 @@ await section("TestRunner: expect.assertions counts expect calls, a thrown error
   }
 });
 
-await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, one after its test ended too, and .for titles its cases, as in Vitest (#3486)...", async () => {
+await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, one after its test ended too, one after the file's result throws, and .for titles its cases, as in Vitest (#3486)...", async () => {
   const tmp = makeTmp();
   try {
     const file = join(tmp, "soft.js");
@@ -9881,6 +9881,24 @@ await section("TestRunner: each expect.soft failure is its own console line and 
     const lines = normalizeLineEndings(text.stdout.toString()).split("\n").filter((l) => l.includes("\u274C"));
     if (lines.length !== expected.length)
       throw new Error(`soft failures print ${lines.length} lines, not ${expected.length}: ${text.stdout.toString()}`);
+    // once the file's result is returned, a soft failure throws as a plain matcher's does and fails the file
+    const late = join(tmp, "late.js");
+    writeFileSync(
+      late,
+      [
+        "let k;",
+        'test("passes", () => { k = expect.soft(1); });',
+        "afterAll(() => { setTimeout(() => k.toBe(2), 0); });",
+        "",
+      ].join("\n"),
+    );
+    const lateProc = spawnSync(
+      [resolve(TESTRUNNER), late, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const lateFailed: string[] = JSON.parse(lateProc.stdout.toString()).files[0].failedTests;
+    if (lateProc.exitCode !== 1 || !lateFailed.some((f) => f.endsWith("AssertionError: Expected 1 to be 2")))
+      throw new Error(`a late soft failure passed (exit ${lateProc.exitCode}): ${lateProc.stdout.toString()}`);
   } finally {
     clean(tmp);
   }

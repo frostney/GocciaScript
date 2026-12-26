@@ -4193,7 +4193,7 @@ const
     '            record(e);'#10 +
     '            return undefined;'#10 +
     '          }'#10 +
-    '          if (isPromise(r)) return apply(promiseThen, r, [ignore, record]);'#10 +
+    '          if (isPromise(r)) return settledByState(r, [ignore, record]);'#10 +
     '          // (an expect.extend matcher''s thenable, settled through its own then, as Vitest settles it)'#10 +
     '          if (r !== null && typeof r === ''object'' && typeof r.then === ''function'') return r.then(ignore, record);'#10 +
     '          return r;'#10 +
@@ -4513,6 +4513,8 @@ const
     '        totalTests: 0, passed: 0, failed: 0, skipped: 0, totalRunTests: 0, assertions: 0, suiteErrors: 0,'#10 +
     '        failedTests: [],'#10 +
     '      };'#10 +
+    '      // the result returned: a soft failure that comes later throws, as a plain matcher''s assertion does'#10 +
+    '      let reported = false;'#10 +
     '      const outsideATest = (e) => {'#10 +
     '        result.suiteErrors++;'#10 +
     '        append(result.failedTests, { name: ''Uncaught exception outside a test: '' + describeThrown(e), error: '''' });'#10 +
@@ -4594,7 +4596,7 @@ const
     '          let otherFailures = 0;'#10 +
     '          // ended: the test''s result is written; passedAtEnd: as a pass. A soft matcher''s failure can still come after'#10 +
     '          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles'#10 +
-    '          // later): it fails the test in the file''s result, as Vitest records it on the test'#10 +
+    '          // later): until the file''s result is returned it fails the test there, as Vitest records it on the test'#10 +
     '          let ended = false, passedAtEnd = false;'#10 +
     '          const fail = (consoleText, detailText, counted, soft) => {'#10 +
     '            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;'#10 +
@@ -4618,7 +4620,10 @@ const
     '            else if (isAssertionError(e)) fail(e.message, undefined, true, soft);'#10 +
     '            else fail(throwValueDetail(e), undefined, false, soft);'#10 +
     '          };'#10 +
-    '          softFailure = (e) => thrownFailure(e, true);'#10 +
+    '          softFailure = (e) => {'#10 +
+    '            if (reported) throw e;'#10 +
+    '            thrownFailure(e, true);'#10 +
+    '          };'#10 +
     '          const drainTimers = async () => {'#10 +
     '            const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;'#10 +
     '            if (timerError === null) return;'#10 +
@@ -4739,6 +4744,7 @@ const
     '          for (let ei = 0; ei < errors.length; ei++) append(result.failedTests, { name: errors[ei], error: '''' });'#10 +
     '        }'#10 +
     '      }'#10 +
+    '      reported = true;'#10 +
     '      return result;'#10 +
     '    }'#10 +
     ''#10 +

@@ -68,5 +68,8 @@ Not chosen:
   `.toMatchObject()`, whose message walk compares again on every call, as in Vitest. Under `.toMatchObject()` a
   received matcher that answers `undefined` for a value that is no object is asked again by the comparison the walk
   ends in, where Vitest asks it once.
-- Its answer counts by whether it is truthy, among a `Set`'s members and a `Map`'s keys too, where Vitest's search
-  for a partner takes only `true`: a matcher that answers with a match array passes there and fails in Vitest.
+- Its answer counts by whether it is truthy, also where a `Set` is searched for a member or a `Map` for a key and
+  that entry's value, where Vitest's search for a partner takes only `true`: a matcher that answers with a match
+  array passes there and fails in Vitest.
+- `.not.toThrow()` given an error that is such a matcher passes when nothing is thrown, without asking it, as before
+  this change; Vitest compares the error with `null`, so a matcher that answers truthy for `null` fails there.

@@ -3,11 +3,12 @@ description: toHaveBeenCalledExactlyOnceWith passes for a mock called once, with
 features: [toHaveBeenCalledExactlyOnceWith]
 ---*/
 
+// the matcher's own assertion error, not a TypeError from a matcher that is missing
 const fails = (fn) => {
   try {
     fn();
   } catch (e) {
-    return true;
+    return e.name === "AssertionError";
   }
   return false;
 };
@@ -68,6 +69,13 @@ describe("toHaveBeenCalledExactlyOnceWith", () => {
   });
 
   test("a value that is no mock fails", () => {
-    expect(fails(() => expect(() => {}).toHaveBeenCalledExactlyOnceWith())).toBe(true);
+    let error = null;
+    try {
+      expect(() => {}).toHaveBeenCalledExactlyOnceWith();
+    } catch (e) {
+      error = e;
+    }
+    // its own error names a spy, where a missing matcher's TypeError does not
+    expect(error === null ? "" : error.message).toMatch(/spy/);
   });
 });

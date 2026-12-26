@@ -105,10 +105,10 @@ describe("each comparison calls the method with the value and its testers", () =
     expect(calls[0].testers).toEqual(["iterableEquality"]);
   });
 
-  test("toBe fails and asks the matcher for the deep equality its message names", () => {
+  test("toBe fails and still asks the matcher once for deep equality", () => {
     calls.length = 0;
     const message = fails(() => expect(5).toBe(matcher(() => true)));
-    expect([message !== null, calls.length > 0 ? calls[0].other : "not called"]).toEqual([true, 5]);
+    expect([message !== null, calls.length, calls.length > 0 ? calls[0].other : "not called"]).toEqual([true, 1, 5]);
   });
 
   test("toStrictEqual passes iterableEquality first", () => {
@@ -214,9 +214,10 @@ describe("a failure prints the matcher as the object it is and calls none of its
       },
     };
     const message = fails(() => expect(5).toEqual(m));
-    expect(message).not.toBe(null);
-    expect(message).not.toContain("TAM");
-    expect(message).not.toContain("TS");
+    // this library's text: Vitest 4.1.10 prints the object as { …(3) }
+    expect(message).toBe(
+      "Expected 5 to equal { asymmetricMatch: [Function asymmetricMatch], toString: [Function toString], toAsymmetricMatcher: [Function toAsymmetricMatcher] }",
+    );
     expect(called).toBe(0);
   });
 });
