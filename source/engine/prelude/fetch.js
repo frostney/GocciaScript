@@ -332,7 +332,7 @@
     const encoder = new encoding.TextEncoder();
     const utf8 = (s) => encoding.encode(encoder, s);
     const url = force(urlGroup);
-    const URLCtor = url.URL, urlHref = url.href, urlProtocol = url.protocol, urlCredentials = url.credentials;
+    const URLCtor = url.URL, urlHref = url.href, urlProtocol = url.protocol;
     const isURLSearchParams = url.isURLSearchParams, searchParamsToString = url.searchParamsToString;
 
     // ---------------- Headers ----------------
@@ -1022,12 +1022,9 @@
     const parsesAsURL = (u) => {
       try { new URLCtor(u); return true; } catch (e) { if (isTypeError(e)) return false; throw e; }
     };
-    // the URL parses and has no credentials, as new Request(input, init) requires
-    const requestURLParses = (u) => {
-      let parsed;
-      try { parsed = new URLCtor(u); } catch (e) { if (isTypeError(e)) return false; throw e; }
-      return !urlCredentials(parsed);
-    };
+    // the URL parses and has no credentials, as new Request(input, init) requires; the host parses it without building
+    // a URL object, which a request that is sent would otherwise allocate besides the copy it keeps
+    const requestURLParses = (u) => n.urlRequestParses(u);
     const invalidRequestURL = (u) => new TypeError(`Invalid fetch URL: '${u}' is not a valid URL without credentials`);
     // the error of a request URL that does not parse or has credentials, or null for one that is right. The net layer
     // is asked about it without a method, which writes no audit line for a host it allows: it refuses most such URLs

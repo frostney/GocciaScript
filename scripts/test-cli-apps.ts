@@ -15005,6 +15005,40 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
   }
 });
 
+await section("Runner: a script that catches every refused fetch still ends at --max-memory (ADR 0210)...", async () => {
+  // Each call is let through by net, its URL checked, then charged as it waits; past the limit every call is refused
+  // and the script catches the rejection and goes on. The refusals must count as a row and end the run while the loop
+  // is still calling: when fetch() built a URL object to check the URL, that copy was refused first, what each
+  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const tmp = makeNativeTmp();
+  try {
+    const url = `http://127.0.0.1:${silent.port}/`;
+    const { out, exitCode } = await runFetchScript(
+      tmp,
+      "caught.js",
+      [
+        `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
+        "let refused = 0;",
+        "for (const _ of Array.from({ length: 400 })) {",
+        "  fetch(url).catch(() => { refused++; });",
+        "  await null;",
+        "}",
+        'console.log("loop-done", refused);',
+      ],
+      ["--max-memory=32MiB", "--timeout=20s"],
+    );
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+      throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+    // a line of its own: an error's source excerpt can show the line that prints the word
+    if (/^loop-done \d+$/m.test(out))
+      throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+  } finally {
+    silent.stop(true);
+    clean(tmp);
+  }
+});
+
 /** Runs `script` with --output=json and returns the bytes the whole run allocated (-1 when the JSON has none);
  *  throws with `what` when the run does not exit 0. */
 function allocatedDuringRun(script: string, what: string): number {

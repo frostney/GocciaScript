@@ -434,8 +434,6 @@
     // Reflect.apply (binding them, as uncurryThis does, would read the live Function.prototype.call's length and name)
     const hrefGet = getOwnPropertyDescriptor(URL.prototype, 'href').get;
     const protocolGet = getOwnPropertyDescriptor(URL.prototype, 'protocol').get;
-    const usernameGet = getOwnPropertyDescriptor(URL.prototype, 'username').get;
-    const passwordGet = getOwnPropertyDescriptor(URL.prototype, 'password').get;
     const paramsToString = URLSearchParams.prototype.toString;
     // (the two toString methods, which console.js's %s calls for a URL or URLSearchParams, as Node's String does)
     shared.urlStrings = [URL.prototype.toString, paramsToString];
@@ -458,8 +456,6 @@
       __proto__: null, URL, isURLSearchParams: isParams,
       href: (u) => ReflectApply(hrefGet, u, []),
       protocol: (u) => ReflectApply(protocolGet, u, []),
-      // WHATWG URL, includes credentials: a username or a password
-      credentials: (u) => ReflectApply(usernameGet, u, []) !== '' || ReflectApply(passwordGet, u, []) !== '',
       searchParamsToString: (p) => ReflectApply(paramsToString, p, []),
     };
   });

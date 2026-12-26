@@ -41,5 +41,11 @@ record: for a long URL the record is most of what such a call allocates.
   the URL too: where Node gives a `TypeError`, the capability's refusal comes first. A refused request parses nothing.
 - A request that is sent parses its URL with the URL Standard once, besides the `net` layer's own parse, and calls
   `fetchCheck` twice; the second call takes the URL the first normalized. A `data:` URL is parsed once, as before.
-- An error the engine raises while parsing, such as a `RangeError` at the stack's limit, goes to the caller; only the
-  parser's `TypeError` counts as a URL that does not parse.
+- That parse is the host's (`urlRequestParses`), which answers only whether the URL parses without credentials and
+  builds no `URL` object. Built in the script's heap, the object would double what a sent request with a long URL
+  allocates, and under `--max-memory` its refusals would come before the waiting request's own reservation: what
+  each one's collection leaves depends on how far the parse got, so they would not count as a row toward the run's
+  end ([ADR 0210](0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)), and a script that catches
+  them would run on.
+- An error the engine raises while parsing, such as a `RangeError` at the stack's limit, goes to the caller and is
+  not taken for a URL that does not parse.

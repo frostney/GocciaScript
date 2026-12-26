@@ -8,8 +8,22 @@ features: [compat-function, compat-arguments-object, compat-traditional-for-loop
 // read its length. Each case runs often enough for the
 // compiled tiers to take the function too.
 const ROUNDS = 3000;
+const same = (a, b) =>
+  Array.isArray(a) && Array.isArray(b)
+    ? a.length === b.length && a.every((v, k) => same(v, b[k]))
+    : Object.is(a, b);
+// f(i) gives [actual, expected] pairs; the first pair of any round that differs is the one expectation, so a run
+// that checks every value it observes makes one check per case, not one per round
+const firstWrong = (rounds, f) => {
+  for (let i = 0; i < rounds; i++) {
+    const pairs = f(i);
+    for (let k = 0; k < pairs.length; k++)
+      if (!same(pairs[k][0], pairs[k][1])) return { round: i, pair: k, got: pairs[k][0], want: pairs[k][1] };
+  }
+  return null;
+};
 const each = (f) => {
-  for (let i = 0; i < ROUNDS; i++) f(i);
+  expect(firstWrong(ROUNDS, f)).toBe(null);
 };
 
 describe("arguments.length in strict code", () => {
@@ -17,12 +31,12 @@ describe("arguments.length in strict code", () => {
     function count(a, b) {
       return arguments.length;
     }
-    each((i) => {
-      expect(count()).toBe(0);
-      expect(count(i)).toBe(1);
-      expect(count(i, i, i, i, i)).toBe(5);
-      expect(count(undefined, undefined)).toBe(2);
-    });
+    each((i) => [
+      [count(), 0],
+      [count(i), 1],
+      [count(i, i, i, i, i), 5],
+      [count(undefined, undefined), 2],
+    ]);
   });
 
   test("counts the arguments of a spread call", () => {
@@ -30,11 +44,11 @@ describe("arguments.length in strict code", () => {
       return arguments.length;
     }
     const none = [], three = [1, 2, 3];
-    each((i) => {
-      expect(count(...none)).toBe(0);
-      expect(count(...three)).toBe(3);
-      expect(count(i, ...three, i)).toBe(5);
-    });
+    each((i) => [
+      [count(...none), 0],
+      [count(...three), 3],
+      [count(i, ...three, i), 5],
+    ]);
   });
 
   test("counts the arguments Function.prototype.call, apply and bind pass", () => {
@@ -42,25 +56,25 @@ describe("arguments.length in strict code", () => {
       return arguments.length;
     }
     const bound = count.bind(null, 1, 2);
-    each((i) => {
-      expect(count.call(null)).toBe(0);
-      expect(count.call(null, i, i)).toBe(2);
-      expect(count.apply(null, [i, i, i])).toBe(3);
-      expect(count.apply(null)).toBe(0);
-      expect(bound()).toBe(2);
-      expect(bound(i)).toBe(3);
-      expect(Reflect.apply(count, null, [i])).toBe(1);
-    });
+    each((i) => [
+      [count.call(null), 0],
+      [count.call(null, i, i), 2],
+      [count.apply(null, [i, i, i]), 3],
+      [count.apply(null), 0],
+      [bound(), 2],
+      [bound(i), 3],
+      [Reflect.apply(count, null, [i]), 1],
+    ]);
   });
 
   test("counts the arguments of a construction", () => {
     function Counted() {
       this.n = arguments.length;
     }
-    each((i) => {
-      expect(new Counted(i, i).n).toBe(2);
-      expect(Reflect.construct(Counted, [i]).n).toBe(1);
-    });
+    each((i) => [
+      [new Counted(i, i).n, 2],
+      [Reflect.construct(Counted, [i]).n, 1],
+    ]);
   });
 
   test("counts the arguments of a method, a getter and a setter", () => {
@@ -71,10 +85,9 @@ describe("arguments.length in strict code", () => {
       set s(v) { seen = arguments.length; },
     };
     each((i) => {
-      expect(o.m(i, i)).toBe(2);
-      expect(o.g).toBe(0);
+      const method = o.m(i, i), getter = o.g;
       o.s = i;
-      expect(seen).toBe(1);
+      return [[method, 2], [getter, 0], [seen, 1]];
     });
   });
 
@@ -89,24 +102,23 @@ describe("arguments.length in strict code", () => {
       await null;
       return [before, arguments.length];
     }
-    each((i) => {
-      expect([...gen(i, i, i)]).toEqual([3, 3]);
-    });
-    for (let i = 0; i < 200; i++) {
-      expect(await count(i, i)).toEqual([2, 2]);
-      expect(await count()).toEqual([0, 0]);
-    }
+    each((i) => [
+      [[...gen(i, i, i)], [3, 3]],
+    ]);
+    const resumed = [];
+    for (let i = 0; i < 200; i++) resumed.push([await count(i, i), await count()]);
+    expect(firstWrong(200, (i) => [[resumed[i][0], [2, 2]], [resumed[i][1], [0, 0]]])).toBe(null);
   });
 
   test("counts the arguments in a default parameter's initializer", () => {
     function count(a = arguments.length, b = arguments.length) {
       return [a, b, arguments.length];
     }
-    each((i) => {
-      expect(count()).toEqual([0, 0, 0]);
-      expect(count(i)).toEqual([i, 1, 1]);
-      expect(count(undefined, undefined, i)).toEqual([3, 3, 3]);
-    });
+    each((i) => [
+      [count(), [0, 0, 0]],
+      [count(i), [i, 1, 1]],
+      [count(undefined, undefined, i), [3, 3, 3]],
+    ]);
   });
 
   test("counts the arguments with an indexed read or an arrow that reads them", () => {
@@ -117,11 +129,11 @@ describe("arguments.length in strict code", () => {
       const inner = () => arguments.length;
       return [arguments.length, inner(9, 9, 9)];
     }
-    each((i) => {
-      expect(both(i, 2)).toEqual([2, i]);
-      expect(both()).toEqual([0, undefined]);
-      expect(outer(i, i)).toEqual([2, 2]);
-    });
+    each((i) => [
+      [both(i, 2), [2, i]],
+      [both(), [0, undefined]],
+      [outer(i, i), [2, 2]],
+    ]);
   });
 
   test("reads the object once the function writes, deletes or increments its length", () => {
@@ -143,12 +155,12 @@ describe("arguments.length in strict code", () => {
       arguments.length++;
       return arguments.length;
     }
-    each((i) => {
-      expect(lengthWritten(i)).toEqual([1, 9]);
-      expect(lengthWrittenFirst()).toBe(4);
-      expect(lengthDeleted(i, i, i)).toEqual([3, undefined]);
-      expect(incremented(i, i)).toBe(3);
-    });
+    each((i) => [
+      [lengthWritten(i), [1, 9]],
+      [lengthWrittenFirst(), 4],
+      [lengthDeleted(i, i, i), [3, undefined]],
+      [incremented(i, i), 3],
+    ]);
   });
 
   test("reads the object when it escapes", () => {
@@ -166,19 +178,19 @@ describe("arguments.length in strict code", () => {
     function passedOn() {
       return [arguments.length, Array.prototype.slice.call(arguments).length];
     }
-    each((i) => {
-      expect(escapes(i, i)).toEqual([2, 0]);
-      expect(definedLength(i)).toBe(11);
-      expect(passedOn(i, i, i)).toEqual([3, 3]);
-    });
+    each((i) => [
+      [escapes(i, i), [2, 0]],
+      [definedLength(i), 11],
+      [passedOn(i, i, i), [3, 3]],
+    ]);
   });
 
   test("arguments.length in an optional chain and a computed key", () => {
     function chained() {
       return [arguments?.length, arguments["length"], `${arguments.length}`];
     }
-    each((i) => {
-      expect(chained(i, i)).toEqual([2, 2, "2"]);
-    });
+    each((i) => [
+      [chained(i, i), [2, 2, "2"]],
+    ]);
   });
 });

@@ -335,7 +335,7 @@ const
     '    const encoder = new encoding.TextEncoder();'#10 +
     '    const utf8 = (s) => encoding.encode(encoder, s);'#10 +
     '    const url = force(urlGroup);'#10 +
-    '    const URLCtor = url.URL, urlHref = url.href, urlProtocol = url.protocol, urlCredentials = url.credentials;'#10 +
+    '    const URLCtor = url.URL, urlHref = url.href, urlProtocol = url.protocol;'#10 +
     '    const isURLSearchParams = url.isURLSearchParams, searchParamsToString = url.searchParamsToString;'#10 +
     ''#10 +
     '    // ---------------- Headers ----------------'#10 +
@@ -1025,12 +1025,9 @@ const
     '    const parsesAsURL = (u) => {'#10 +
     '      try { new URLCtor(u); return true; } catch (e) { if (isTypeError(e)) return false; throw e; }'#10 +
     '    };'#10 +
-    '    // the URL parses and has no credentials, as new Request(input, init) requires'#10 +
-    '    const requestURLParses = (u) => {'#10 +
-    '      let parsed;'#10 +
-    '      try { parsed = new URLCtor(u); } catch (e) { if (isTypeError(e)) return false; throw e; }'#10 +
-    '      return !urlCredentials(parsed);'#10 +
-    '    };'#10 +
+    '    // the URL parses and has no credentials, as new Request(input, init) requires; the host parses it without building'#10 +
+    '    // a URL object, which a request that is sent would otherwise allocate besides the copy it keeps'#10 +
+    '    const requestURLParses = (u) => n.urlRequestParses(u);'#10 +
     '    const invalidRequestURL = (u) => new TypeError(`Invalid fetch URL: ''${u}'' is not a valid URL without credentials`);'#10 +
     '    // the error of a request URL that does not parse or has credentials, or null for one that is right. The net layer'#10 +
     '    // is asked about it without a method, which writes no audit line for a host it allows: it refuses most such URLs'#10 +
