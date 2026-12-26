@@ -416,7 +416,7 @@
     };
     const KEYS = 0, VALUES = 1, ENTRIES = 2;
     let newHeadersIterator;
-    let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, guardedHeaders, makeImmutable;
+    let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, guardedHeaders, makeImmutable, isHeadersObject;
     class Headers {
       #list = [];   // [lower-cased name, value], in insertion order
       #guard = 'none';   // WHATWG Fetch: "none", "response" or "immutable"
@@ -551,6 +551,7 @@
       values() { Headers.#check(this, 'values'); return newHeadersIterator(this, VALUES); }
       static {
         headersList = (h) => h.#list;
+        isHeadersObject = (v) => isObject(v) && #list in v;
         headersAppend = (h, name, value) => h.#append(name, value, 'append');
         headersSet = (h, name, value) => h.#set(name, value);
         headersGet = (h, name) => h.#get(name);
@@ -600,6 +601,9 @@
     newHeadersIterator = (target, kind) => new HeadersIterator(target, kind);
     defineProperty(Headers.prototype, SymToStringTag, { __proto__: null, value: 'Headers', configurable: true });
     webIDL(Headers, ['append', 'delete', 'get', 'getSetCookie', 'has', 'set', 'forEach', 'entries', 'keys', 'values']);
+    // what console.js prints for a Headers: each name once, in the order it first came, with its values joined with
+    // ', ', as Node's util.inspect.custom of Headers prints them (console.js's VIEW_HEADERS)
+    if (shared.consoleView !== undefined) shared.consoleView(isHeadersObject, (h) => [2, combinedList(headersList(h))]);
 
     // ---------------- Response ----------------
     // a body: its bytes and the content type it implies. A response's bytes are a copy of its own. A request's (sent)
