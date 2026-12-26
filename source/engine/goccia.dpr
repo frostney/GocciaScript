@@ -97,8 +97,9 @@ end;
 
 type
   { the limits the command line gives a file's run, each 0 for none: --timeout in milliseconds, --max-instructions and
-    --max-stack (--max-memory is HeapCeiling). Every mode that runs a file takes them from here: the plain run arms them
-    itself, and --test gives them to its engine (TGocciaEngine), which arms them as GocciaTestRunner's engine does }
+    --max-stack (--max-memory is HeapCeiling). Both modes that run a file take them from here: the plain run arms them
+    itself, and --test gives them to its engine (TGocciaEngine), which arms them as GocciaTestRunner's engine does. The
+    test262 host takes none (its own options refuse them) }
   TRunLimits = record
     TimeoutMs, MaxInstructions: Int64;
     MaxStack: Integer;
@@ -115,7 +116,7 @@ begin
   end;
 end;
 
-{ --test: the suite error line, which says why the file has no report }
+{ --test: the suite error line, which says why the file has no report, and exit 0 }
 procedure ReportSuiteError(const E: UnicodeString);
 begin
   WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
@@ -127,7 +128,7 @@ end;
   compile to the end of the report, is the suite error: a spent limit by its own text (SpentLimitText), as
   GocciaTestRunner reports the file }
 procedure ReportTests(Engine: TGocciaEngine; const R: TGocciaRunResult; const Limits: TRunLimits);
-var Json, E, Late: UnicodeString; Aborted: TGocciaAbort;
+var Json, E: UnicodeString; Aborted: TGocciaAbort;
 begin
   if R.Aborted <> gaNone then ReportSuiteError(SpentLimitText(R.Aborted, Limits, R.ErrorText));
   if not R.Ok then ReportSuiteError(R.ErrorMessage);
@@ -139,13 +140,11 @@ begin
     Halt(0);
   end;
   if Aborted <> gaNone then ReportSuiteError(SpentLimitText(Aborted, Limits, E));
-  { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
-    without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
-  { RunTests names suites that did not finish and left no error of their own with GocciaTestRunner's text for them,
-    which a late error replaces: a suite error always says why }
-  Late := Engine.LateError;
-  if (Late <> '') and ((E = '') or (E = 'the test suites did not finish')) then E := Late;
-  if E = '' then E := 'the test suites did not finish';
+  { RunTests names suites that did not finish with an error of their own, else GocciaTestRunner's text for them; suites
+    that finished leave only an exception the work they left threw after their report, which this dev entry reports
+    as the suite error, without the report, where GocciaTestRunner keeps the report and adds the error as one more
+    failure }
+  if E = '' then E := Engine.LateError;
   ReportSuiteError(E);
 end;
 

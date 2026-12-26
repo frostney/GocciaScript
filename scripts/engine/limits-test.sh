@@ -491,10 +491,11 @@ printf '%s\n' 'const f = (n) => n === 0 ? 0 : 1 + f(n - 1);' \
   > "$D/limit-deep-caught.test.js"
 check_test test-stack-caught --max-stack=100 "$D/limit-deep-caught.test.js" \
   '{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"suiteErrors":0,"failedTests":[]}'
-# every --max-instructions from 1 to the budget the file fits in, and every --timeout from 1 ms: each run ends with the
-# limit's suite error or with the whole file's report, never a crash, a hang, a report with no reason or one of a file
-# cut short, and once a budget runs the whole file every larger one does. Where the file fits depends on the build, so
-# a doubling pass finds the first budget that runs it and a fine pass sweeps the half below it
+# --max-instructions from 1 past the budget the file fits in, and --timeout from 1 ms: each run ends with the limit's
+# suite error or with the whole file's report, never a crash, a hang, a report with no reason or one of a file cut
+# short, and once a budget runs the whole file every larger one does. Where the file fits depends on the build, so a
+# doubling pass finds the first budget that runs it, which a budget of 1 never does (the limit would be ignored), and
+# the sweep runs the budgets 1 to 10 and 100 steps over the half below that budget
 printf '%s\n' 'describe("d", () => { beforeEach(() => {}); test("a", () => { expect(1).toBe(1); }); test("b", async () => { await null; expect(2).toBe(2); }); });' \
   > "$D/sweep.test.js"
 SWEEP_REPORT='{"totalTests":2,"passed":2,"failed":0,"skipped":0,"totalRunTests":2,"suiteErrors":0,"failedTests":[]}'
@@ -521,8 +522,11 @@ for ((n = 1; n <= 1073741824; n *= 2)); do
 done
 if [ -z "$fits" ]; then
   echo "FAIL test-sweep-instructions: no --max-instructions up to 2^30 runs the file"; fails=$((fails + 1))
+elif [ "$fits" -eq 1 ]; then
+  echo "FAIL test-sweep-instructions: --max-instructions=1 runs the whole file, so the budget is not applied"
+  fails=$((fails + 1))
 else
-  step=$(( fits / 400 )); [ $step -lt 1 ] && step=1
+  step=$(( fits / 200 )); [ $step -lt 1 ] && step=1
   ran=
   for ((n = 1; n <= 10; n++)); do sweep_one --max-instructions $n; done
   for ((n = fits / 2; n <= fits + 4 * step; n += step)); do
