@@ -3469,6 +3469,224 @@ console.log("Definite assignment assertion rules...");
     throw new Error(`${label}: expected "ran\\nundefined", got ${JSON.stringify(res.json.output)}`);
 }
 
+// -- Class member modifiers, declare fields and a field's `!` -------------------
+
+console.log("Class member modifiers, declare fields and a field's definite assignment...");
+{
+  // What stays a SyntaxError among the class members TypeScript reads
+  // (docs/type-annotations.md, Class Members): TypeScript's checker refuses
+  // each, and accepting it would drop code or misread the source. The forms
+  // that run are in tests/language/types-as-comments/ and tests/language/asi/.
+  const ASI = ["--compat-asi"];
+  const MEMBER = 'Expected "(" for method, "=" for property assignment, or ";" for property declaration';
+  const DECLARE_KIND = '"declare" can only be used on a field without a private name';
+  const cases: [string, string, string[], string, number, number][] = [
+    // A field's `!` (#2768): TypeScript's TS1263, TS1264 and TS1255.
+    ["definite assignment on a field with an initializer", "class C { x! = 1; }\n", [],
+      "Declarations with initializers cannot also have definite assignment assertions", 1, 14],
+    ["definite assignment on a typed field with an initializer", "class C { x!: number = 1; }\n", [],
+      "Declarations with initializers cannot also have definite assignment assertions", 1, 22],
+    ["definite assignment on a field without a type", "class C { x!; }\n", [],
+      "Declarations with definite assignment assertions must also have type annotations", 1, 12],
+    ["definite assignment on a field without a type before the closing brace", "class C { x! }\n", [],
+      "Declarations with definite assignment assertions must also have type annotations", 1, 12],
+    ["definite assignment on a static field", "class C { static x!: number; }\n", [],
+      "A definite assignment assertion is not permitted on a static, abstract or \"declare\" field", 1, 19],
+    ["definite assignment on an abstract field", "abstract class C { abstract x!: number; }\n", [],
+      "A definite assignment assertion is not permitted on a static, abstract or \"declare\" field", 1, 30],
+    ["definite assignment on a declare field", "class C { declare x!: number; }\n", [],
+      "A definite assignment assertion is not permitted on a static, abstract or \"declare\" field", 1, 20],
+    ["a `!` after a method's name", "class C { m!() {} }\n", [], MEMBER, 1, 12],
+    ["a `!` after a generic method's name", "class C { m!<T>() {} }\n", [], MEMBER, 1, 12],
+    ["a `!` after an optional field's `?`", "class C { x?!: number; }\n", [], MEMBER, 1, 13],
+    ["a `!` after a getter's name", "class C { get x!() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `!` on the line after a field's name", "class C {\nx\n!: number;\n}\n", [], MEMBER, 3, 1],
+    ["a `!` on the line after a field's name under ASI", "class C {\nx\n!: number;\n}\n", ASI,
+      "Expected method or property name", 3, 1],
+
+    // A typed field's end (#2732): the message points at the field.
+    ["two typed fields with no semicolon between them", "class C { x: number y: string }\n", [],
+      'Unexpected "y" after the type "number"', 1, 21],
+    ["two typed fields on two lines without ASI", "class C { x: number\ny: string }\n", [],
+      'Unexpected "y" after the type "number"', 2, 1],
+    // Under ASI a line break after a field's type ends the field, before a
+    // `(` too: the next line is no method of the field's name, and a field's
+    // type takes no call (ADR 0344). The `<` forms are with the `.ts` cases
+    // below, as a `<` that starts a line is JSX here.
+    ["parameters on the line after a typed field under ASI", "class C { x: number\n(a) { return a; } }\n", ASI,
+      'Unexpected "(" after the type "number"', 2, 1],
+    // TypeScript reads a conditional type's `extends` only on the line of the
+    // type before it, and refuses a conditional type without `?` or `:`.
+    ["a method named extends on the line after a typed field without ASI", "class C {\nx: string\nextends(a) { return a; }\n}\n", [],
+      'Unexpected "extends" after the type "string"', 3, 1],
+    // Nor does it continue a type with `as`, `in`, `instanceof`, `satisfies`
+    // or `is` on the next line: each starts the next member, which a missing
+    // ';' would erase with the type.
+    ["a method named as on the line after a typed field without ASI", "class C { x: number\nas() { return 1; } }\n", [],
+      'Unexpected "as" after the type "number"', 2, 1],
+    ["a field named in on the line after a typed field without ASI", "class C { x: number\nin = 5 }\n", [],
+      'Unexpected "in" after the type "number"', 2, 1],
+    ["a method named instanceof as the last member after a typed field without ASI", "class C { x: number\ninstanceof(a) { return a; } }\n", [],
+      'Unexpected "instanceof" after the type "number"', 2, 1],
+    ["a method named satisfies on the line after a typed field without ASI", "class C { x: number\nsatisfies() { return 1; } }\n", [],
+      'Unexpected "satisfies" after the type "number"', 2, 1],
+    ["a field named is as the last member after a typed field without ASI", "class C { x: number\nis }\n", [],
+      'Unexpected "is" after the type "number"', 2, 1],
+    // In a JavaScript file the class body's `}` does not end a field's type,
+    // as test262 requires of a script (staging/sm/syntax/class-error.js);
+    // a TypeScript file's cases are below.
+    ["a typed field before the closing brace in a JavaScript file", "class X { x: 1 }\n", [],
+      'Unexpected "}" in type syntax', 1, 16],
+    ["a field typed with a name before the closing brace in a JavaScript file", "class C { x: number }\n", [],
+      'Unexpected "}" in type syntax', 1, 21],
+    ["a conditional type without its ? at a class field's end in a JavaScript file", "class C { x: number extends {} }\n", [],
+      'Unexpected "}" in type syntax', 1, 32],
+    ["a conditional type without its ? at a variable's end", "let v: number extends string;\n", [],
+      'Expected "?" after a conditional type\'s extends clause, found ";"', 1, 29],
+    // `static` or a decorator after a typed field starts the next member,
+    // which a missing ';' would erase with the type.
+    ["a static block on the line after a typed field without ASI", "const log = [];\nclass C { x: number\nstatic { log.push(1); }\n}\n", [],
+      'Unexpected "static" after the type "number"', 3, 1],
+    ["a static field on the line after a typed field without ASI", "class C { x: number\nstatic y = 1\n}\n", [],
+      'Unexpected "static" after the type "number"', 2, 1],
+    ["static after a typed field on its line", "class C { x: number static y = 1 }\n", [],
+      'Unexpected "static" after the type "number"', 1, 21],
+    ["static after a variable's type", "let x: number static = 1;\n", [],
+      'Unexpected "static" after the type "number"', 1, 15],
+    ["a decorator after a typed field under ASI", "const dec = (v) => v;\nclass C { x: number @dec\nm() {} }\n", ASI,
+      'Unexpected "@" after the type "number"', 2, 21],
+    ["a decorator after a variable's type under ASI", "const dec = (v) => v;\nlet y: number @dec\nclass D {}\n", ASI,
+      'Unexpected "@" after the type "number"', 2, 15],
+    // A line break ends a type before a '[', as in TypeScript, which reads
+    // `T[]` and `T[K]` only on one line; the missing ';' would erase the next
+    // member as an indexed access type.
+    ["a computed field on the line after a typed field without ASI", "class C { x: string\n[Symbol.iterator] = 1;\n}\n", [],
+      'Unexpected "[" after the type "string"', 2, 1],
+    ["a computed field on the line after an object type without ASI", "const k = \"q\";\nclass C { x: { q: number }\n[k]: number = 3; }\n", [],
+      'Unexpected "[" after a type', 3, 1],
+    ["an array type's [] on the line after its element type under ASI", "let x: Array<string\n[]> = [];\n", ASI,
+      'Unexpected "[" after the type "string"', 2, 1],
+
+    // `declare` (#2727): what TypeScript's output for it would drop, and the
+    // members TypeScript's checker refuses it on (TS1031, TS1243, TS18019).
+    ["a declare field with an initializer", "class C { declare x = 1; }\n", [],
+      'A "declare" field cannot have an initializer', 1, 21],
+    ["a declare typed field with an initializer", "class C { declare x: number = 1; }\n", [],
+      'A "declare" field cannot have an initializer', 1, 29],
+    ["a decorated declare field", "const dec = (v) => v;\nclass C { @dec declare x: number; }\n", [],
+      'Decorators cannot be applied to a "declare" field', 2, 11],
+    ["a declare field with a called computed name", 'const f = () => "k";\nclass C { declare [f()]: number; }\n', [],
+      'The computed name of a "declare" field must be a literal or a dotted name', 2, 19],
+    ["a declare field with a computed element access name", 'const o = { k: "k" };\nclass C { declare [o["k"]]: number; }\n', [],
+      'The computed name of a "declare" field must be a literal or a dotted name', 2, 19],
+    ["a declare private field", "class C { declare #x: number; }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare method signature", "class C { declare m(): void; }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare method", "class C { declare m() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare generic method", "class C { declare m<T>() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare getter", "class C { declare get g() { return 1; } }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare setter", "class C { declare set s(v) {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare accessor field", "class C { declare accessor a: number; }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare async method", "class C { declare async m() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a declare generator method", "class C { declare *g() {} }\n", [], DECLARE_KIND, 1, 11],
+    ["a static declare method", "class C { static declare m() {} }\n", [], DECLARE_KIND, 1, 18],
+    ["two declare fields with no semicolon between them", "class C { declare x: number y: string }\n", [],
+      'Unexpected "y" after the type "number"', 1, 29],
+    ["two untyped declare fields with no semicolon between them", "class C { declare x y = 1 }\n", [],
+      'Expected ";" after a "declare" field', 1, 21],
+    // A declare field defines nothing, but its name keeps a field's early errors.
+    ["a declare field named constructor", "class C { declare constructor: Function; }\n", [],
+      "Classes may not have a field named 'constructor'", 1, 19],
+    ["a static declare field named prototype", "class C { static declare prototype: any; }\n", [],
+      "Classes may not have a static property named 'prototype'", 1, 26],
+
+    // Modifier orders (#2770): `async` and `accessor` stay next to the name,
+    // and a second `static` is a name.
+    ["async before static", "class C { async static m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
+    ["async before a TypeScript modifier", "class C { async public m() {} }\n", [], 'Expected "(" after a method name', 1, 24],
+    ["static twice before a name", "class C { static static x = 1; }\n", [], MEMBER, 1, 25],
+    ["static twice around a TypeScript modifier", "class C { static public static x = 1; }\n", [], MEMBER, 1, 32],
+    ["declare on a line of its own without ASI", "class C {\ndeclare\nx: number;\n}\n", [], MEMBER, 3, 1],
+    ["a TypeScript modifier on a line of its own without ASI", "class C {\npublic\nx = 1;\n}\n", [], MEMBER, 3, 1],
+    ["readonly on a line of its own before static without ASI", "class C {\nreadonly\nstatic x = 1;\n}\n", [], MEMBER, 3, 1],
+
+    // A line break before a decorator after `get` (#2728) ends nothing without ASI.
+    ["get on a line of its own before a decorated member without ASI",
+      "const dec = (v) => v;\nclass C {\nget\n@dec\nx = 1;\n}\n", [], 'Expected property name after "get"', 4, 1],
+
+    // `#get` and `#set` are names (#2744): no second name follows them.
+    // `#get x() {}` and `#set #x(v) {}` are in the private names section.
+    ["a static private name #get followed by a second name", "class C { static #get x() { return 7; } }\n", [], MEMBER, 1, 23],
+    ["a private name #set followed by a second name", "class C { #set x(v) {} }\n", [], MEMBER, 1, 16],
+    ["a static private name #set followed by a second name", "class C { static #set x(v) {} }\n", [], MEMBER, 1, 23],
+  ];
+  for (const [desc, source, flags, messageIncludes, line, column] of cases)
+    assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
+
+  // In a TypeScript file `static` after `accessor`, across a line break too,
+  // and `get` or `set` after it are read as TypeScript reads them, and
+  // refused as its checker refuses them (TS1029, TS1275). A JavaScript file
+  // reads each as the field's name.
+  const STATIC_FIRST = '"static" must come before "accessor"';
+  const FIELD_ONLY = '"accessor" can only be used on a field';
+  const tsCases: ReadonlyArray<readonly [string, string, readonly string[], string, number, number]> = [
+    ["accessor before static", "class C { accessor static x = 1; }\n", [], STATIC_FIRST, 1, 20],
+    ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
+    ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
+    ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+    // The class body's `}` ends a field's type in a TypeScript file, so a
+    // conditional type without its `?` or `:` is refused there (#2732).
+    ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
+      'Expected "?" after a conditional type\'s extends clause, found "}"', 1, 32],
+    ["a conditional type without its : at a class field's end", "class C { x: number extends {} ? 1 }\n", [],
+      'Expected ":" after a conditional type\'s true branch, found "}"', 1, 36],
+    // Guards: `main` refuses these too. Under ASI a line break after a
+    // field's type ends the field before a `<`: the next line is no generic
+    // method of the field's name.
+    ["type parameters on the line after a typed field under ASI", "class C { x: number\n<T>(a: T) { return a; } }\n", ASI,
+      "Expected method or property name", 2, 1],
+    ["type parameters on the line after an abstract typed field under ASI", "abstract class C { abstract x: number\n<T>() {} }\n", ASI,
+      "Expected method or property name", 2, 1],
+  ];
+  const tmp = mkdtemp("goccia-accessor-order-");
+  try {
+    for (const [desc, source, flags, messageIncludes, line, column] of tsCases) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [...flags, path], { messageIncludes, line, column });
+    }
+
+    // Each suggestion these refusals give, once, from the runner's text output.
+    const suggestions: ReadonlyArray<readonly [string, string, readonly string[], string]> = [
+      ["two typed fields on two lines", "class C { x: number\ny: string }\n", [],
+        "The type ends here: add a ';' before the member, declaration or statement that follows it"],
+      ["definite assignment on a static field", "class C { static x!: number; }\n", [],
+        "Remove the '!' \u2014 only an instance field that is neither abstract nor declare can carry it (e.g., x!: number)"],
+      ["a declare method", "class C { declare m() {} }\n", [],
+        "Use 'declare' only on a field (e.g., declare x: number;); remove it from methods, accessors and private names"],
+      ["a declare field with an initializer", "class C { declare x = 1; }\n", [],
+        "Remove the initializer, or the 'declare': a declare field defines nothing, so its value would never be set"],
+      ["a decorated declare field", "const dec = (v) => v;\nclass C { @dec declare x: number; }\n", [],
+        "Remove the decorators, or the 'declare': a declare field defines nothing for them to decorate"],
+      ["a declare field with a called computed name", 'const f = () => "k";\nclass C { declare [f()]: number; }\n', [],
+        "Name a declare field with a literal or a dotted name (e.g., declare [Symbol.iterator]: () => Iterator<T>): its name is never evaluated"],
+      ["accessor before static", "class C { accessor static x = 1; }\n", [],
+        "Write 'static' before 'accessor': static accessor x = 1"],
+      ["accessor before get", "class C { accessor get x() { return 1; } }\n", [],
+        "Remove 'accessor': a getter or setter is an accessor already"],
+    ];
+    for (const [desc, source, flags, hint] of suggestions) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      const run = spawnSync([RUNNER, ...flags, path], { stdout: "pipe", stderr: "pipe" });
+      const out = normalizeLineEndings(run.stdout.toString() + run.stderr.toString());
+      if (run.exitCode === 0 || !out.includes(`Suggestion: ${hint}`))
+        throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Type alias skipping across line breaks under ASI ---------------------------
 
 console.log("Type alias skipping under ASI...");
