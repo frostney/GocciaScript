@@ -22,6 +22,15 @@ test("the annotation of a declaration's later names", () => {
   expect([q, r, f(3), a(4)]).toEqual([1, 2, 3, 4]);
 });
 
+test("a using declaration's annotation", () => {
+  let out: unknown;
+  {
+    using r: { f: <T>(t: T) => T; [Symbol.dispose](): void } = { f: id, [Symbol.dispose]() {} };
+    out = r.f(1);
+  }
+  expect(out).toBe(1);
+});
+
 test("a parameter's and a return type's annotation", () => {
   const g = (h: <T>(t: T) => T, i?: <T>(t: T) => T) => h(i ? 1 : 2);
   const r = (): <T>(t: T) => T => id;

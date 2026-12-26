@@ -33,10 +33,10 @@ test("an element after a decorated class's declaration", () => {
 // prettier-ignore
 test("a regular expression after a block", () => {
   const v = 1;
-  let found = false;
-  if (v) {} /<q>/.test("<q>") && (found = true);
-  try {} catch {} /<q>/.test("x") || (found = !found);
-  expect(found).toBe(false);
+  const results = [];
+  if (v) {} results.push(/<q>/.test("<q>"));
+  try {} catch {} results.push(/<q>/.test("x"));
+  expect(results).toEqual([true, false]);
 });
 
 // prettier-ignore

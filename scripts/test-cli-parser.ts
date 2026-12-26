@@ -2318,7 +2318,7 @@ console.log("JSX preprocessor termination...");
 
   // A tag name is read as the JSX grammar spells it, with no `-` in a member
   // name and no member of a namespaced name, and holds no escape sequence.
-  for (const { desc, source, message, column } of [
+  for (const { desc, source, message, line = 1, column } of [
     {
       desc: "JSX tag name with an escape sequence",
       source: "const e = <\\u0061 />;\n",
@@ -2349,11 +2349,24 @@ console.log("JSX preprocessor termination...");
       message: "JSX: The namespaced tag name <a:b> cannot have a member",
       column: 15,
     },
+    {
+      desc: "JSX member tag name with nothing after its dot",
+      source: "const e = <p><a. /></p>;\n",
+      message: 'JSX: Expected a name after "." in the tag <a.>',
+      column: 18,
+    },
+    {
+      desc: "JSX member tag name with a dash after a line break in it",
+      source: "const e = <a.\n  b-c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a.b->',
+      line: 2,
+      column: 4,
+    },
   ])
     assertSyntaxError(source, desc, [], {
       timeout: JSX_SCAN_TIMEOUT_MS,
       message,
-      line: 1,
+      line,
       column,
     });
 
@@ -2527,6 +2540,34 @@ console.log("JSX preprocessor termination...");
       ...parseWork({ before: "", open: "new a < (<i>it's</i>);\n", inner: "", close: "", after: "" }, { jsx: true, fileName: "t.tsx" }),
       unit: "comparisons",
     }, 1000, { bound: 2.5, timeout: 180_000 });
+
+    // A `<` or `:` before where a scan of the transformer stopped is not
+    // scanned again, so the pass stays linear on these: comparisons in
+    // square brackets in an object literal, which a member's computed name
+    // could start, and, left open, a type alias's type parameter list and a
+    // `case` whose `:` follows a `)`.
+    expectGrowsLinearly("comparisons in square brackets in an object literal", tmp, {
+      ...parseWork({ before: "const o = { k: [", open: "a < b, ", inner: "0", close: "", after: "] };\n" }, { jsx: true, fileName: "t.tsx" }),
+      unit: "comparisons",
+    }, 1000, { bound: 2.5, timeout: 180_000 });
+    for (const { label, before, open, size } of [
+      { label: "type aliases with an open type parameter list", before: "", open: "type A<", size: 1000 },
+      { label: "case clauses whose blocks stay open", before: "switch (x) {", open: "case (a):{", size: 1000 },
+    ])
+      // Each source is refused, so the work catches the error.
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => ${JSON.stringify(before)} + ${JSON.stringify(open)}.repeat(size);
+const work = (text) => {
+  try {
+    parse(text, { jsx: true, fileName: "t.tsx" });
+  } catch {}
+};`,
+        unit: "repeats",
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

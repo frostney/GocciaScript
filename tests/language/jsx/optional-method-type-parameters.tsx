@@ -19,10 +19,12 @@ test("an optional method's type parameters in a class, whatever its name, modifi
     @((f) => f) d?<T>(t: T): T { return t; }
     n?
     <T>(t: T): T { return t; }
+    o(): void {}
+    [k + "o"]?<T>(t: T): T { return t; }
     callPrivate<T>(t: T): T { return this.#p(t); }
   }
   const m = new M();
-  expect([m.m(1), M.s(2), m.q(3), m[1](4), m[k](5), m.n(6), m.callPrivate(7), m.d(8)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  expect([m.m(1), M.s(2), m.q(3), m[1](4), m[k](5), m.n(6), m.callPrivate(7), m.d(8), m[k + "o"](9)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });
 
 // prettier-ignore

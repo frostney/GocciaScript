@@ -55,6 +55,16 @@ describe("tag names", () => {
     expect(els).toEqual(["member", "a:b", "a"]);
   });
 
+  test("a name with a dash on the line after an expression compares", () => {
+    const a = 0;
+    const b = 2;
+    const c = 1;
+    // prettier-ignore
+    const r = a
+    <b-c;
+    expect(r).toBe(true);
+  });
+
   test("a plain lowercase name stays a string", () => {
     expect([<div />, <span></span>]).toEqual(["div", "span"]);
   });

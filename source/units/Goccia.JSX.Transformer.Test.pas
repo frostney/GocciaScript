@@ -718,10 +718,8 @@ begin
   begin
     Expect<string>(TransformedSource(CASES[I, 0], 'input.tsx')).ToBe(
       CASES[I, 1]);
-    // An element after `?.5 :` or an annotation is TypeScript's only.
-    if (I <> 4) and (I <> 5) then
-      Expect<string>(TransformedSource(CASES[I, 0], 'input.jsx')).ToBe(
-        CASES[I, 1]);
+    Expect<string>(TransformedSource(CASES[I, 0], 'input.jsx')).ToBe(
+      CASES[I, 1]);
   end;
 end;
 
