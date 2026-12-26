@@ -618,6 +618,56 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
   }
 });
 
+await section("Runners: a Script's failed static import is located at the name it was run under...", async () => {
+  // #3614: a missing module or export in a Script's static import is reported at the name the Script was run
+  // under, in the text, its code frame and the JSON, as its other errors are; the module behind it keeps its
+  // absolute identity, so two Scripts of one name in two directories stay two Scripts.
+  const tmp = makeNativeTmp();
+  try {
+    mkdirSync(join(tmp, "sub"), { recursive: true });
+    writeFileSync(join(tmp, "dep.js"), "export const a = 1;\n");
+    writeFileSync(join(tmp, "sub", "dep.js"), "export const zz = 'sub';\n");
+    const missingModule = 'const q = 1;\nimport "./nope.js";\n';
+    const missingExport = 'const q = 1;\nimport { zz } from "./dep.js";\nconsole.log(zz);\n';
+    const run = (args: string[], source?: string) => {
+      const proc = spawnSync([resolve(RUNNER), ...args, "--source-type=script", "--allow-read=."], {
+        cwd: tmp,
+        stdin: source === undefined ? "ignore" : new TextEncoder().encode(source),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
+    };
+    for (const [what, source, type] of [["a missing module", missingModule, "RuntimeError"],
+      ["a missing export", missingExport, "SyntaxError"]] as const) {
+      writeFileSync(join(tmp, "s.js"), source);
+      for (const [from, args, stdin, name] of [["a file", ["s.js"], undefined, "s.js"],
+        ["stdin", ["-"], source, "<stdin>"]] as const) {
+        const text = run([...args], stdin);
+        if (text.exitCode !== 1 || !text.out.includes(`${type}: `) || !text.out.includes(`  --> ${name}:2:1\n`))
+          throw new Error(`${what} from ${from} should be located at ${name}:2:1: ${text.out}`);
+        if (type === "SyntaxError" && !text.out.includes(`  --> ${name}:2:1\n   1 | const q = 1;\n   2 | import { zz }`))
+          throw new Error(`${what} from ${from} should frame the declaration: ${text.out}`);
+        if (text.out.includes(`--> ${tmp}`)) throw new Error(`${what} from ${from} should not be located at its absolute path: ${text.out}`);
+        const json = JSON.parse(run([...args, "--output=compact-json"], stdin).stdout);
+        const error = json.files?.[0]?.error;
+        if (error?.type !== type || error?.fileName !== name || error?.line !== 2 || error?.column !== 1)
+          throw new Error(`${what} from ${from} should name ${name} in the JSON: ${JSON.stringify(error)}`);
+      }
+    }
+    // the same name in another directory is another Script, resolving from its own directory
+    writeFileSync(join(tmp, "s.js"), missingExport);
+    writeFileSync(join(tmp, "sub", "s.js"), missingExport);
+    const both = JSON.parse(run(["s.js", "sub/s.js", "--output=compact-json"]).stdout);
+    const files = (both.files ?? []).map((file: { fileName: string; ok: boolean; output: string[]; error?: { fileName: string } }) =>
+      [file.fileName, file.ok, file.output.join(""), file.error?.fileName ?? null]);
+    if (!isDeepStrictEqual(files, [["s.js", false, "", "s.js"], ["sub/s.js", true, "sub", null]]))
+      throw new Error(`two Scripts named s.js should stay two Scripts: ${JSON.stringify(both.files)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
   // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
   // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and

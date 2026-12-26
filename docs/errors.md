@@ -315,8 +315,9 @@ RuntimeError: Module not found: "./missing.js"
   Resolved to: /home/user/project/missing.js
 ```
 
-The `-->` line names the importing file, as its path was passed on the command
-line, at the import declaration that asked for the module.
+The `-->` line names the importing file at the import declaration that asked
+for the module: a Script by the name it was run under, as its other errors do,
+and a module by its real path ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
 
 A failed `import()` that nothing catches is located at the `import()` call, with
 a code frame:

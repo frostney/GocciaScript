@@ -2067,7 +2067,7 @@ begin
       { an explicit Script's imports: their graph linked and evaluated first, then bound as its globals }
       if ScriptImportSource <> '' then
       begin
-        Result.Ok := StartScriptImports(EntryKey, ScriptId, ScriptImportSource, Imports);
+        Result.Ok := StartScriptImports(EntryKey, UnicodeString(FileName), ScriptId, ScriptImportSource, Imports);
         if Result.Ok then
         begin
           PushRoot(Imports);

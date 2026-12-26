@@ -55,6 +55,13 @@ a compiled function can have, and refuse the second (#3000).
 A case rewrites a module's requests, written as the type's length in decimal digits, U+0001, the type and the
 specifier since bytecode version 211 (#3116), into text in no such form: the verifier must refuse each.
 
+Another case edits a module's record so that its parts disagree, one kind of entry at a time (#3605): an import, an
+indirect export, a star export and the evaluation order each naming a request the module does not have, a request
+named twice, a request twice in one phase of the evaluation order, left out of it or deferred with no deferred import,
+an import in another's cell, a local export in an import's cell, an export name declared twice, a cell no
+declaration has, and top-level await the module's function does not have: the verifier must refuse each, which the
+linker would otherwise trust.
+
 One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
 the verifier must refuse it.
 
@@ -721,6 +728,133 @@ def run_request_key_case(tmp):
     return None
 
 
+def module_part(data):
+    """the module record of a .gbc file: (bytes before it, its parts, bytes after it), as Goccia.Artifact writes it"""
+    p = [4]
+
+    def take(fmt):
+        v = struct.unpack_from(fmt, data, p[0])[0]
+        p[0] += struct.calcsize(fmt)
+        return v
+
+    def text():
+        n = take('<i')
+        if n <= 0:
+            return ''
+        s = data[p[0]:p[0] + 2 * n].decode('utf-16-le', 'surrogatepass')
+        p[0] += 2 * n
+        return s
+    take('<H'); text(); take('<Q'); text()
+    take('<i'); take('<i'); take('<B'); take('<B'); take('<B'); take('<B')
+    for _ in range(take('<i')):
+        text()
+    take('<i')
+    if take('<B') != 1:
+        raise ValueError('not a module file')
+    start = p[0]
+    mi = {'Requests': [[text(), take('<i'), take('<i')] for _ in range(take('<i'))]}
+    for t in ('Imports', 'LocalExports', 'IndirectExports'):
+        mi[t] = [[text(), text(), text(), text(), take('<i'), take('<i'), take('<i')] for _ in range(take('<i'))]
+    mi['StarExports'] = [text() for _ in range(take('<i'))]
+    mi['EvalOrder'] = [[text(), take('<B')] for _ in range(take('<i'))]
+    mi['HasTLA'] = take('<B')
+    mi['SlotCount'] = take('<i')
+    return data[:start], mi, data[p[0]:]
+
+
+def write_module_part(mi):
+    def text(s):
+        e = s.encode('utf-16-le', 'surrogatepass')
+        return struct.pack('<i', len(e) // 2) + e
+    out = struct.pack('<i', len(mi['Requests']))
+    for k, line, column in mi['Requests']:
+        out += text(k) + struct.pack('<ii', line, column)
+    for t in ('Imports', 'LocalExports', 'IndirectExports'):
+        out += struct.pack('<i', len(mi[t]))
+        for e in mi[t]:
+            out += text(e[0]) + text(e[1]) + text(e[2]) + text(e[3]) + struct.pack('<iii', e[4], e[5], e[6])
+    out += struct.pack('<i', len(mi['StarExports']))
+    for k in mi['StarExports']:
+        out += text(k)
+    out += struct.pack('<i', len(mi['EvalOrder']))
+    for k, eager in mi['EvalOrder']:
+        out += text(k) + struct.pack('<B', eager)
+    return out + struct.pack('<B', mi['HasTLA']) + struct.pack('<i', mi['SlotCount'])
+
+
+# (what is changed, the change, the refusal): each a module record the compiler never writes (#3605)
+def _swap_request(mi, table, field):
+    other = '0\x01./entries-other.js'
+    if table == 'StarExports':
+        mi[table][0] = other
+    elif table == 'EvalOrder':
+        mi[table][0][0] = other
+    else:
+        mi[table][0][field] = other
+
+ENTRY_CASES = [
+    ('an import names a request the module does not have', lambda mi: _swap_request(mi, 'Imports', 2),
+     'module entry names a request the module does not have'),
+    ('an indirect export names a request the module does not have', lambda mi: _swap_request(mi, 'IndirectExports', 2),
+     'module entry names a request the module does not have'),
+    ('a star export names a request the module does not have', lambda mi: _swap_request(mi, 'StarExports', 0),
+     'module entry names a request the module does not have'),
+    ('the evaluation order names a request the module does not have', lambda mi: _swap_request(mi, 'EvalOrder', 0),
+     'module entry names a request the module does not have'),
+    ('a request named twice', lambda mi: mi['Requests'].append(list(mi['Requests'][0])), 'module request named twice'),
+    ('the evaluation order names a request twice', lambda mi: mi['EvalOrder'].append(list(mi['EvalOrder'][0])),
+     'module evaluation order names a request twice in one phase'),
+    ('a request left out of the evaluation order', lambda mi: mi['EvalOrder'].pop(0),
+     'module request'),
+    ('a request evaluated as deferred that no deferred import names',
+     lambda mi: mi['EvalOrder'].__setitem__(0, [mi['EvalOrder'][0][0], 0]), 'module request'),
+    ('an import in another import\'s cell', lambda mi: mi['Imports'][0].__setitem__(4, 1), 'module import 0 in cell 1'),
+    ('a local export in an import\'s cell', lambda mi: mi['LocalExports'][0].__setitem__(4, 0),
+     'local module export in cell 0'),
+    ('an export name declared twice', lambda mi: mi['IndirectExports'][0].__setitem__(0, mi['LocalExports'][0][0]),
+     'module export name declared twice'),
+    ('a cell no declaration has', lambda mi: mi.__setitem__('SlotCount', mi['SlotCount'] + 1), 'module cell count'),
+    ('top-level await the module\'s function does not have', lambda mi: mi.__setitem__('HasTLA', 1),
+     'module function does not match'),
+]
+
+
+def run_entries_case(tmp):
+    """a module record whose parts disagree with one another (#3605): the file runs as compiled, and each edit of the
+    record that the compiler never writes is refused by the verifier, not left to crash the linker"""
+    js = os.path.join(tmp, 'entries.js')
+    gbc = os.path.join(tmp, 'entries.gbc')
+    open(os.path.join(tmp, 'entries-dep.js'), 'w').write('export const v = "dep ran";\n')
+    open(os.path.join(tmp, 'entries-star.js'), 'w').write('export const s = "star ran";\n')
+    open(os.path.join(tmp, 'entries-other.js'), 'w').write('export const v = "other ran";\n')
+    open(js, 'w').write('import { v } from "./entries-dep.js";\n'
+                        'export { v as w } from "./entries-dep.js";\n'
+                        'export * from "./entries-star.js";\n'
+                        'export const own = 1;\n'
+                        'console.log(v);\n')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    head, mi, tail = module_part(data)
+    if head + write_module_part(mi) + tail != data:
+        return 'the module record did not read back as written (has the layout changed?)'
+    p = subprocess.run([RUNNER, gbc, '--allow-read=' + tmp], capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+    if p.returncode != 0 or 'dep ran' not in out:
+        return 'rc %d, expected the file to run as compiled, got %r' % (p.returncode, out[-300:])
+    for what, edit, refusal in ENTRY_CASES:
+        m = module_part(data)[1]
+        edit(m)
+        open(gbc, 'wb').write(head + write_module_part(m) + tail)
+        p = subprocess.run([RUNNER, gbc, '--allow-read=' + tmp], capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if p.returncode != 1 or 'invalid bytecode' not in out or refusal not in out:
+            return '%s: rc %d, expected the verifier to refuse it with %r, got %r' % (what, p.returncode, refusal,
+                                                                                    out[-300:])
+    return None
+
+
 def run_flag_bits_case(tmp):
     """invalid flag bits on opRegExp (out of 0..255 or both u and v), opDefGetterC and opAddPriv must be refused
     by the bytecode verifier"""
@@ -937,6 +1071,12 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD a module request in no form the compiler writes: %s' % why)
     else:
         print('OK a module request in no form the compiler writes')
+    why = run_entries_case(tmp)
+    if why:
+        bad += 1
+        print('BAD a module record whose parts disagree: %s' % why)
+    else:
+        print('OK a module record whose parts disagree')
     why = run_throw_kind_case(tmp)
     if why:
         bad += 1

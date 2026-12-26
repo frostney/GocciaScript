@@ -84,7 +84,7 @@ implementation
 
 uses
   TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.OrderedStringMap, Goccia.TextSemantics;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -821,38 +821,171 @@ begin
   for I := 0 to High(T^.Children) do VerifyTree(T^.Children[I], T, False);
 end;
 
+{ A module's record as CollectModule writes it, its parts checked against one another, since the linker, the evaluator
+  and the namespace builder look one part up by another and trust what they find (#3605):
+  - Requests: each in ModuleRequestKey's form, none twice, each at the place of a declaration;
+  - EvalOrder: each entry a request of Requests, no request twice in one phase;
+  - Imports: entry I in cell I, under a local name no other import has, from a request of Requests, at the place of
+    its declaration; a namespace or named import needs its request evaluated eagerly, a deferred namespace's
+    deferred, a source phase import's neither;
+  - LocalExports: a local name no import has and no request; the cells after the imports, one for each local name in
+    the order the names first come, so two exports of one binding share its cell; no place;
+  - IndirectExports: no local name and no cell, a request of Requests in the phase its import name needs, as an
+    import's, at the place of its declaration;
+  - no export name twice among the local and indirect exports, and every name of the record well-formed UTF-16, as
+    the compiler refuses a string export name that is not; each star export a request evaluated eagerly;
+  - every request used: evaluated in some phase or imported as source. A deferred phase only for a request a
+    deferred namespace import names, so that EvalOrder's phases are exactly the ones the entries need, apart from the
+    eager phase of an import without bindings;
+  - the cell count the imports and the local names make, and the module's function a generator, async exactly when
+    the record says the module has top-level await.
+  One pass over each part, each request and name found through a table: a check that is linear in the entries. }
 procedure VerifyModuleInfo(const A: TGocciaArtifact);
-  { a module request as the compiler writes it (ModuleRequestKey): its specifier and its type apart }
-  procedure Request(const Key: UnicodeString);
-  var Spec, AType: UnicodeString;
+const
+  { what a request's entries are, as bits }
+  U_EAGER = 1;          { an eager entry in EvalOrder }
+  U_DEFERRED = 2;       { a deferred entry in EvalOrder }
+  U_SOURCE = 4;         { a source phase import }
+  U_NEED_EAGER = 8;     { a namespace or named import, an indirect export or a star export of it }
+  U_NEED_DEFERRED = 16; { a deferred namespace import of it }
+var
+  Info: TModuleInfo;
+  Requests, ImportNames, LocalCells, ExportNames: TOrderedStringMap<Integer>;
+  Uses_: array of Integer;
+  I, N, NextCell: Integer;
+
+  procedure Bad(const Msg: string);
   begin
-    if not ModuleRequestParts(Key, Spec, AType) then Reject(A.Top, -1, 'invalid module request');
+    Reject(A.Top, -1, Msg);
   end;
-  { an import and an indirect export name the request they come from; a local export names none }
-  procedure Entries(const AEntries: array of TModEntry; RequireLocation, RequireRequest: Boolean);
-  var Entry: TModEntry;
+
+  procedure Location(Line, Column: Integer; Required: Boolean);
   begin
-    for Entry in AEntries do
-    begin
-      if RequireRequest or (Entry.Request <> '') then Request(Entry.Request);
-      if (Entry.Slot < -1) or (Entry.Slot >= A.Info.SlotCount) then
-        Reject(A.Top, -1, Format('module cell %d outside 0..%d', [Entry.Slot, A.Info.SlotCount - 1]));
-      if (Entry.SourceLine < 0) or (Entry.SourceColumn < 0) or
-         (Entry.SourceLine > GOCCIA_GBC_MAX_FILE_BYTES) or (Entry.SourceColumn > GOCCIA_GBC_MAX_FILE_BYTES) or
-         ((Entry.SourceLine = 0) <> (Entry.SourceColumn = 0)) or (RequireLocation and (Entry.SourceLine = 0)) then
-        Reject(A.Top, -1, 'invalid module declaration location');
-    end;
+    if (Line < 0) or (Column < 0) or (Line > GOCCIA_GBC_MAX_FILE_BYTES) or (Column > GOCCIA_GBC_MAX_FILE_BYTES) or
+       ((Line = 0) <> (Column = 0)) or (Required <> (Line > 0)) then
+      Bad('invalid module declaration location');
   end;
-var I: Integer;
+
+  { an entry's request: one of the record's requests; a key in no form the compiler writes is reported as such }
+  function RequestOf(const Key: UnicodeString): Integer;
+  var
+    KeySpec, KeyType: UnicodeString;
+  begin
+    if Requests.TryGetValue(Key, Result) then Exit;
+    if not ModuleRequestParts(Key, KeySpec, KeyType) then Bad('invalid module request');
+    Bad('module entry names a request the module does not have');
+  end;
+
+  { what an import or an indirect export of ImportName from request R needs of R }
+  procedure Needs(R: Integer; const ImportName: UnicodeString);
+  begin
+    if ImportName = ModSource then Uses_[R] := Uses_[R] or U_SOURCE
+    else if ImportName = ModDeferNamespace then Uses_[R] := Uses_[R] or U_NEED_DEFERRED
+    else Uses_[R] := Uses_[R] or U_NEED_EAGER;
+  end;
+
+  { a name of the record as a source can spell it: the compiler refuses a string export name that is not well-formed
+    UTF-16, and a binding's name holds no lone surrogate either }
+  procedure Name(const AName: UnicodeString);
+  begin
+    if not IsWellFormedUTF16(AName) then Bad('module name that is not well-formed UTF-16');
+  end;
+
+  procedure AddExportName(const Name_: UnicodeString);
+  begin
+    Name(Name_);
+    if ExportNames.ContainsKey(Name_) then Bad('module export name declared twice');
+    ExportNames.Add(Name_, 0);
+  end;
+
+var Spec, AType: UnicodeString; Cell, Bit: Integer;
 begin
   if A.Info = nil then Exit;
-  if (A.Info.SlotCount < 0) or (A.Info.SlotCount > MAX_REGS) then Reject(A.Top, -1, 'module cell count');
-  for I := 0 to High(A.Info.Requests) do Request(A.Info.Requests[I]);
-  for I := 0 to High(A.Info.StarExports) do Request(A.Info.StarExports[I]);
-  for I := 0 to High(A.Info.EvalOrder) do Request(A.Info.EvalOrder[I].Req);
-  Entries(A.Info.Imports, True, True);
-  Entries(A.Info.LocalExports, False, False);
-  Entries(A.Info.IndirectExports, True, True);
+  Info := A.Info;
+  if (Info.SlotCount < 0) or (Info.SlotCount > MAX_REGS) then Bad('module cell count');
+  if (Length(Info.RequestLines) <> Length(Info.Requests)) or (Length(Info.RequestColumns) <> Length(Info.Requests)) then
+    Bad('module request locations');
+  Requests := TOrderedStringMap<Integer>.Create;
+  ImportNames := TOrderedStringMap<Integer>.Create;
+  LocalCells := TOrderedStringMap<Integer>.Create;
+  ExportNames := TOrderedStringMap<Integer>.Create;
+  try
+    SetLength(Uses_, Length(Info.Requests));
+    for I := 0 to High(Info.Requests) do
+    begin
+      if not ModuleRequestParts(Info.Requests[I], Spec, AType) then Bad('invalid module request');
+      if Requests.ContainsKey(Info.Requests[I]) then Bad('module request named twice');
+      Requests.Add(Info.Requests[I], I);
+      Location(Info.RequestLines[I], Info.RequestColumns[I], True);
+      Uses_[I] := 0;
+    end;
+    for I := 0 to High(Info.EvalOrder) do
+    begin
+      N := RequestOf(Info.EvalOrder[I].Req);
+      if Info.EvalOrder[I].Eager then Bit := U_EAGER else Bit := U_DEFERRED;
+      if Uses_[N] and Bit <> 0 then Bad('module evaluation order names a request twice in one phase');
+      Uses_[N] := Uses_[N] or Bit;
+    end;
+    for I := 0 to High(Info.Imports) do
+      with Info.Imports[I] do
+      begin
+        if Slot <> I then Bad(Format('module import %d in cell %d', [I, Slot]));
+        if (ExportName <> '') or (LocalName = '') then Bad('invalid module import');
+        Name(LocalName);
+        Name(ImportName);
+        if ImportNames.ContainsKey(LocalName) then Bad('module binding imported twice');
+        ImportNames.Add(LocalName, I);
+        Needs(RequestOf(Request), ImportName);
+        Location(SourceLine, SourceColumn, True);
+      end;
+    NextCell := Length(Info.Imports);
+    for I := 0 to High(Info.LocalExports) do
+      with Info.LocalExports[I] do
+      begin
+        if (Request <> '') or (ImportName <> '') or (LocalName = '') or ImportNames.ContainsKey(LocalName) then
+          Bad('invalid local module export');
+        Name(LocalName);
+        AddExportName(Info.LocalExports[I].ExportName);
+        if not LocalCells.TryGetValue(LocalName, Cell) then
+        begin
+          Cell := NextCell;
+          LocalCells.Add(LocalName, Cell);
+          Inc(NextCell);
+        end;
+        if Slot <> Cell then Bad(Format('local module export in cell %d, expected %d', [Slot, Cell]));
+        Location(SourceLine, SourceColumn, False);
+      end;
+    for I := 0 to High(Info.IndirectExports) do
+      with Info.IndirectExports[I] do
+      begin
+        if (LocalName <> '') or (Slot <> -1) then Bad('invalid indirect module export');
+        Name(ImportName);
+        AddExportName(Info.IndirectExports[I].ExportName);
+        Needs(RequestOf(Request), ImportName);
+        Location(SourceLine, SourceColumn, True);
+      end;
+    for I := 0 to High(Info.StarExports) do
+    begin
+      N := RequestOf(Info.StarExports[I]);
+      Uses_[N] := Uses_[N] or U_NEED_EAGER;
+    end;
+    if Info.SlotCount <> NextCell then Bad(Format('module cell count %d, expected %d', [Info.SlotCount, NextCell]));
+    for I := 0 to High(Uses_) do
+    begin
+      if Uses_[I] and (U_EAGER or U_DEFERRED or U_SOURCE) = 0 then Bad('module request no entry uses');
+      if (Uses_[I] and U_NEED_EAGER <> 0) and (Uses_[I] and U_EAGER = 0) then
+        Bad('module request missing from the eager evaluation order');
+      if (Uses_[I] and U_DEFERRED <> 0) <> (Uses_[I] and U_NEED_DEFERRED <> 0) then
+        Bad('module request deferred without a deferred namespace import, or the reverse');
+    end;
+    if not A.Top^.IsGenerator or (A.Top^.IsAsync <> Info.HasTLA) then
+      Bad('module function does not match the module''s top-level await');
+  finally
+    Requests.Free;
+    ImportNames.Free;
+    LocalCells.Free;
+    ExportNames.Free;
+  end;
 end;
 
 var

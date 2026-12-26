@@ -67,14 +67,16 @@ procedure SetResolveError(V: TValue);
 function ModuleRecordExists(const Key: UnicodeString): Boolean;
 { an explicit Script entry's import declarations and re-exports (GocciaScript accepts them, docs/language.md, Entry
   source type), Source a module of only them (Goccia.Eval ScriptImportSource), keyed EntryPath + ScriptImportsSuffix,
-  whose requests resolve as the entry's own would: from the base of ScriptId (NewScriptReferrer). Start loads and
+  whose requests resolve as the entry's own would: from the base of ScriptId (NewScriptReferrer). Its load and link
+  failures are located at ScriptName, the name the Script was run under, as the Script's other errors are; EntryPath
+  stays what identifies the module and the site a capability audit is given (#3614). Start loads and
   links it as one graph (a link error evaluates no module), then evaluates it, its microtasks run: Evaluation its
   promise, which the host settles through its event loop when a top-level await waits on more. Finish, once it
   fulfilled, binds each name it imports as a const global lexical binding on the binding it imports, for the Script
   to run against; False with the error pending. }
 const ScriptImportsSuffix = '#script-imports';
 
-function StartScriptImports(const EntryPath: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
+function StartScriptImports(const EntryPath, ScriptName: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
   var Evaluation: TValue): Boolean;
 function FinishScriptImports(const EntryPath: UnicodeString; Evaluation: TValue): Boolean;
 
@@ -297,6 +299,9 @@ type
     ModuleType: UnicodeString;
     { A Script's privately compiled imports are never a normal file or host module. }
     ScriptOrigin: UnicodeString;
+    { a Script's imports: the name the Script was run under, where their failures are shown (DiagnosticSource); not
+      part of what identifies them, which ScriptOrigin is }
+    ScriptName: UnicodeString;
     VirtualKey: Boolean;
     { the base its requests resolve from when it is not FilePath (a Script entry's imports: the entry's), '' none }
     ImportBase: UnicodeString;
@@ -1695,11 +1700,22 @@ begin
   Result := Address.RealPath;
 end;
 
+{ where M's diagnostics are located: a Script's imports at the name the Script was run under (#3614), any other
+  module at its diagnostic path }
 function DiagnosticSource(M: TModRec): UnicodeString;
 begin
-  Result := M.Address.ScriptOrigin;
+  Result := M.Address.ScriptName;
+  if Result = '' then Result := M.Address.ScriptOrigin;
   if Result = '' then Result := M.DiagPath;
   if Result = '' then Result := M.Address.Path;
+end;
+
+{ the file a host's resolution decision for one of M's requests is made in (ImportSiteNow), which a capability audit
+  records: a Script's imports their entry's address, not the name DiagnosticSource shows }
+function SiteSource(M: TModRec): UnicodeString;
+begin
+  Result := M.Address.ScriptOrigin;
+  if Result = '' then Result := DiagnosticSource(M);
 end;
 
 function NativeModuleHasNoSource(const Address: TModuleAddress): Boolean;
@@ -1721,7 +1737,7 @@ end;
   still loaded, so that the host is asked for the whole graph it can reach, and the result is False with LoadWaits and no
   error pending; an error of any of them is the result instead. }
 function LinkRequests(M: TModRec): Boolean;
-var Resolved: TModuleAddress; Path: UnicodeString; I: Integer; D: TModRec; SourceOnly, Waits: Boolean;
+var Resolved: TModuleAddress; Path, Site: UnicodeString; I: Integer; D: TModRec; SourceOnly, Waits: Boolean;
 begin
   { two modules of the graph that is loading import M: its requests were walked for the first }
   if (LoadPass <> 0) and (M.WaitPass = LoadPass) then
@@ -1730,6 +1746,7 @@ begin
     Exit(False);
   end;
   Path := DiagnosticSource(M);
+  Site := SiteSource(M);
   M.RequestsState := 1;
   Result := False;
   Waits := False;
@@ -1749,7 +1766,7 @@ begin
     if (D <> nil) and not RequestsUnloaded(D) then Continue;
     LoadWaits := False;
     { the declaration is where a host's resolution decision is made (ImportSiteNow) }
-    SitePath := Path;
+    SitePath := Site;
     SiteLine := 0;
     SiteColumn := 0;
     if I <= High(M.Info.RequestLines) then
@@ -3409,7 +3426,7 @@ begin
     end;
 end;
 
-function StartScriptImports(const EntryPath: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
+function StartScriptImports(const EntryPath, ScriptName: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
   var Evaluation: TValue): Boolean;
 var M: TModRec; R: TValue; Address: TModuleAddress;
 begin
@@ -3420,6 +3437,7 @@ begin
   Address.Path := EntryPath + ScriptImportsSuffix;
   if ScriptImportRuns > 1 then Address.Path := Address.Path + UnicodeString(IntToStr(ScriptImportRuns));
   Address.ScriptOrigin := EntryPath;
+  Address.ScriptName := ScriptName;
   { its requests resolve from the entry's real file (NewScriptReferrer) }
   Address.ImportBase := ScriptBaseOf(ScriptId);
   if not LoadAndLink(Address, M, Source) then Exit(False);
