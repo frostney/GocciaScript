@@ -102,3 +102,15 @@ describe("btoa", () => {
     expect(atob(btoa(input))).toBe(input);
   });
 });
+
+describe("btoa's argument conversion (Web IDL DOMString)", () => {
+  test("a Symbol is a TypeError", () => {
+    expect(() => btoa(Symbol("a"))).toThrow(TypeError);
+    expect(() => btoa(Object(Symbol("a")))).toThrow(TypeError);
+  });
+
+  test("other values convert as ToString does", () => {
+    expect(btoa(12n)).toBe("MTI=");
+    expect(btoa({ toString() { return "a"; } })).toBe("YQ==");
+  });
+});

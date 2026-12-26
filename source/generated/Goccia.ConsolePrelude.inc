@@ -1680,7 +1680,10 @@ const
     '    if (d === undefined) return undefined;'#10 +
     '    return d === BLOCKED || !isData(d) ? NO_PRIMITIVE : d.value;'#10 +
     '  }'#10 +
-    '  const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? StringCtor(args[0]) : ''default'');'#10 +
+    '  // the Console Standard''s optional DOMString label = "default", converted by modules.js''s helper (a Symbol is a'#10 +
+    '  // TypeError, and nothing is counted, timed or printed)'#10 +
+    '  const toDOMString = shared.toDOMString;'#10 +
+    '  const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? toDOMString(args[0]) : ''default'');'#10 +
     '  const elapsed = (start) => {'#10 +
     '    const ms = n.performanceNow() - start;'#10 +
     '    return StringCtor(MathRound(ms * 1000) / 1000);'#10 +

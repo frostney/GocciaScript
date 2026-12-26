@@ -61,3 +61,10 @@ describe("URL.prototype.hash", () => {
     expect(url.hash).toBe("#abc");
   });
 });
+
+test("the hash setter's value converts as a USVString: a Symbol is a TypeError and the URL stays", () => {
+  const u = new URL("https://user:pw@example.com:8080/a?q#h");
+  expect(() => { u.hash = Symbol("v"); }).toThrow(TypeError);
+  expect(() => { u.hash = Object(Symbol("v")); }).toThrow(TypeError);
+  expect(u.href).toBe("https://user:pw@example.com:8080/a?q#h");
+});

@@ -67,3 +67,10 @@ describe("URL.prototype.search", () => {
     expect(url.href).toBe("http://h/?a%23c#f");
   });
 });
+
+test("the search setter's value converts as a USVString: a Symbol is a TypeError and the URL stays", () => {
+  const u = new URL("https://user:pw@example.com:8080/a?q#h");
+  expect(() => { u.search = Symbol("v"); }).toThrow(TypeError);
+  expect(() => { u.search = Object(Symbol("v")); }).toThrow(TypeError);
+  expect(u.href).toBe("https://user:pw@example.com:8080/a?q#h");
+});

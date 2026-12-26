@@ -248,3 +248,33 @@ describe("URL's operations, as Web IDL defines them", () => {
     expect(URL.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });
+
+describe("URL constructor's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol url or base is a TypeError, a wrapped Symbol too", () => {
+    expect(() => new URL(Symbol("x"), "https://example.com/")).toThrow(TypeError);
+    expect(() => new URL(Object(Symbol("x")), "https://example.com/")).toThrow(TypeError);
+    expect(() => new URL("a", Symbol("b"))).toThrow(TypeError);
+    expect(() => new URL("a", Symbol("b"))).toThrow("Cannot convert a Symbol value to a string");
+    expect(() => new URL(Symbol("x"), "https://example.com/")).toThrow("Cannot convert a Symbol value to a string");
+    expect(() => new URL("https://example.com/", Object(Symbol("b")))).toThrow(TypeError);
+  });
+
+  test("url converts before base, once each, through toString", () => {
+    const log = [];
+    const arg = (name, s) => ({ toString() { log.push(name); return s; }, valueOf() { log.push(name + ".valueOf"); return "x"; } });
+    expect(new URL(arg("url", "p"), arg("base", "https://example.com/a/")).href).toBe("https://example.com/a/p");
+    expect(log).toEqual(["url", "base"]);
+  });
+
+  test("an error from url's conversion wins over base's, and base is not converted", () => {
+    const log = [];
+    expect(() => new URL({ toString() { throw new RangeError("url"); } }, { toString() { log.push("base"); return "x"; } })).toThrow(RangeError);
+    expect(log).toEqual([]);
+  });
+
+  test("other values convert as ToString does", () => {
+    expect(new URL(null, "https://example.com/").href).toBe("https://example.com/null");
+    expect(new URL(12n, "https://example.com/").href).toBe("https://example.com/12");
+    expect(new URL("\uD800", "https://example.com/").href).toBe("https://example.com/%EF%BF%BD");
+  });
+});

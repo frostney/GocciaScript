@@ -198,3 +198,16 @@ describe("atob", () => {
     expect(seen).toEqual(["keep", "keep", "xkeepx", "abc", 1]);
   });
 });
+
+describe("atob's argument conversion (Web IDL DOMString)", () => {
+  test("a Symbol is a TypeError, not an InvalidCharacterError", () => {
+    expect(() => atob(Symbol("YQ=="))).toThrow(TypeError);
+    expect(() => atob(Object(Symbol("YQ==")))).toThrow(TypeError);
+  });
+
+  test("an object converts through its toString, once", () => {
+    let calls = 0;
+    expect(atob({ toString() { calls++; return "YQ=="; } })).toBe("a");
+    expect(calls).toBe(1);
+  });
+});

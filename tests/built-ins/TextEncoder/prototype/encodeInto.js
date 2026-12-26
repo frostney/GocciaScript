@@ -198,3 +198,29 @@ describe("TextEncoder.prototype.encodeInto", () => {
     }
   });
 });
+
+describe("TextEncoder.prototype.encodeInto's argument conversion (Web IDL)", () => {
+  test("a Symbol source is a TypeError, and nothing is written", () => {
+    const d = new Uint8Array(4);
+    expect(() => new TextEncoder().encodeInto(Symbol("a"), d)).toThrow(TypeError);
+    expect(() => new TextEncoder().encodeInto(Object(Symbol("a")), d)).toThrow(TypeError);
+    expect(Array.from(d)).toEqual([0, 0, 0, 0]);
+  });
+
+  test("the source converts before the destination is checked", () => {
+    expect(() => new TextEncoder().encodeInto({ toString() { throw new RangeError("source"); } }, 5)).toThrow(RangeError);
+    const log = [];
+    expect(() => new TextEncoder().encodeInto({ toString() { log.push("source"); return "a"; } }, [])).toThrow(TypeError);
+    expect(log).toEqual(["source"]);
+  });
+
+  // Web IDL first checks that both arguments are given; GocciaScript leaves that check out (#3629), and this test
+  // changes when it is added
+  test("a missing or undefined destination converts the source, then fails the destination check", () => {
+    const log = [];
+    const source = { toString() { log.push("source"); return "a"; } };
+    expect(() => new TextEncoder().encodeInto(source)).toThrow("parameter 2 is not of type 'Uint8Array'");
+    expect(() => new TextEncoder().encodeInto(source, undefined)).toThrow("parameter 2 is not of type 'Uint8Array'");
+    expect(log).toEqual(["source", "source"]);
+  });
+});

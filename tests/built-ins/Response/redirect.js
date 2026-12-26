@@ -21,3 +21,17 @@ describe("Response.redirect", () => {
     expect(r.headers.get("location")).toBe("https://example.com/");
   });
 });
+
+describe("Response.redirect's url conversion (Web IDL USVString)", () => {
+  test("a Symbol url is a TypeError naming the conversion, not an invalid URL", () => {
+    expect(() => Response.redirect(Symbol("u"))).toThrow(TypeError);
+    expect(() => Response.redirect(Symbol("u"))).toThrow("Cannot convert a Symbol value to a string");
+  });
+
+  test("an object url converts through its toString, once", () => {
+    let calls = 0;
+    const r = Response.redirect({ toString() { calls++; return "https://example.com/a"; } });
+    expect(calls).toBe(1);
+    expect(r.headers.get("location")).toBe("https://example.com/a");
+  });
+});

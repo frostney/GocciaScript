@@ -152,3 +152,8 @@ describe("Response's operations, as Web IDL defines them", () => {
     expect(Response.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });
+
+test("a Symbol body is a TypeError, a wrapped Symbol too", () => {
+  expect(() => new Response(Symbol("b"))).toThrow(TypeError);
+  expect(() => new Response(Object(Symbol("b")))).toThrow(TypeError);
+});
