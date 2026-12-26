@@ -20,8 +20,12 @@ describe.runIf(hasGoccia)("a skipped body that is not a block", () => {
     after++;
     for (let i = 0; i < 2; i++) if (a) { a++; } else if (a) a--; else { a = 9; }
     after++;
+    for (const k in { p: 1 }) if (a) a++; else a--;
+    after++;
+    with ({ b: 1 }) if (a) a++; else a--;
+    after++;
     expect(a).toBe(0);
-    expect(after).toBe(2);
+    expect(after).toBe(4);
   });
 
   test("a try statement", () => {
@@ -79,17 +83,17 @@ describe.runIf(hasGoccia)("a skipped body that is not a block", () => {
   test("an await after an async arrow in a group of the body", () => {
     let a = 0;
     let after = 0;
-    for (let i = 0; i < 2; i++) a = (async () => { await /}/; });
+    for (let i = 0; i < 2; i++) a = (async () => { await /{/; });
     after++;
-    for (let i = 0; i < 2; i++) a = [async () => { await /}/; }];
+    for (let i = 0; i < 2; i++) a = [async () => { await /{/; }];
     after++;
-    for (let i = 0; i < 2; i++) a = `${async () => { await /}/; }}`;
+    for (let i = 0; i < 2; i++) a = `${async () => { await /{/; }}`;
     after++;
-    for (let i = 0; i < 2; i++) if ((async () => { await /}/; })()) a++;
+    for (let i = 0; i < 2; i++) if ((async () => { await /{/; })()) a++;
     after++;
-    for (let i = 0; i < 2; i++) while ((async () => { await /}/; })()) a++;
+    for (let i = 0; i < 2; i++) while ((async () => { await /{/; })()) a++;
     after++;
-    var v = [async () => { await /}/; }];
+    var v = [async () => { await /{/; }];
     after++;
     expect(a).toBe(0);
     expect(after).toBe(6);

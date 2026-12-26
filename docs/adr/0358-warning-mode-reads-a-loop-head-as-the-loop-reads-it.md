@@ -15,8 +15,9 @@ loop. The rest of ADR 0086 stands.
 
 `--warning-unsupported-features` is for reading code written for full JavaScript, to see what of it GocciaScript does
 not support. A `for` loop has four kinds of head in the language (ES2026 §14.7.4, §14.7.5): a `for(;;)` head, whose
-first part is an expression, a `var` declaration or a lexical declaration (`let`, `const`, `using`, `await using`),
-and `for...in`, `for...of` and `for await...of` heads, which start with one of those declarations or a target.
+first part is an expression, a `var` declaration or a lexical declaration (`let` or `const`, and in the ES2027 draft
+`using` or `await using`), and `for...in`, `for...of` and `for await...of` heads, which start with one of those
+declarations or a target. A `for...in` head declares with no `using`.
 
 With the switch on and a loop kind off, the parser read only as much of a head as it needed to tell that kind, and
 then stepped over the rest token by token. Which kind a head was depended on which kinds were on, so the same head
@@ -37,7 +38,9 @@ it refuses.
 
 - **With the switch on, a `for` loop's head is read as with `--compat-traditional-for-loop`, `--compat-for-in-loop`
   and `--compat-var` on**, whichever of them is set. That reading decides which loop the head is, once, the same for a
-  loop that will be skipped and for one that runs, and a head it refuses is the `SyntaxError` it gives there.
+  loop that will be skipped and for one that runs, and a head it refuses is the `SyntaxError` it gives there. A name
+  that a `var` declaration refuses is checked only while `--compat-var` is on: in strict code `for (var yield of [])`
+  is skipped with the `var` warning, and with `--compat-var` it is `Unexpected reserved word 'yield'`.
 - **A loop is skipped once its head is read** when its kind is off, with that kind's warning at `for`, or when its
   head declares with `var` while `--compat-var` is off, with the `var` warning at the `var`. When both are off, both
   warnings are given, the loop's first. The body is stepped over unread, as before, and the code after the loop runs.
@@ -61,10 +64,13 @@ on, and the next head the partial reading misses would be another such defect.
   0; i < ; i++)` at the second `;`, `for (const k in obj extra)` at `extra`, `for (var x = a b in obj)` at its `=` in
   non-strict code, and the heads of #3091 where the `for(;;)` loop's reading refuses them: `for (a b in c / d)` is
   `Expected ';' after for-init expression` at `b`. Before, these were skipped with a warning.
-- Early errors inside a head are reported: `for (var x = class { #a; #a; } in {}) {}` is a `SyntaxError` at the second
-  `#a`, as with the loop options.
-- A nest of loops in heads is read as the loop options read it, so each head is scanned again by every loop around it
-  and the time grows with the square of the nest's size, as with `--compat-traditional-for-loop` (#3595).
+- Early errors inside a head are reported: in non-strict code `for (var x = class { #a; #a; } in {}) {}` is a
+  `SyntaxError` at the second `#a`, as with the loop options.
+- A nest of loops in heads is read as the loop options read it. The for-in and for-of readings read a head once: a
+  head they declined is read as a `for(;;)` head straight away when a loop around it is parsed again, where before a
+  head that holds a function with loops in it took time that doubled with each level, with the loop options on too.
+  Each head is still scanned again by every loop around it, so the time grows with the square of the nest's size, as
+  with `--compat-traditional-for-loop` (#3595).
 - While `--compat-traditional-for-loop` is off, one step of the loop options' reading is left out: the search for a
   head's `;` that reads past a `/`, which `--compat-traditional-for-loop` runs on a head that starts with no
   declaration, and which can leave the head (#3085). Warning mode reads such a head as with traditional loops off, as a

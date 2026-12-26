@@ -10159,6 +10159,17 @@ console.log("A for head with no ';' of its own...");
         assertPrints(source, `${desc}, skipped`, flags, [...warnings, "after"]);
     }
   }
+  // The other module contexts of #2782: code that is a module by the option,
+  // an await of a name, and an async arrow in a module.
+  assertPrints('for (await 1; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+    "a for(;;) head that starts with await, in code that is a module by the option, skipped",
+    [moduleCode, warningRecovery], [traditionalWarning, "after"]);
+  assertPrints('export {};\nconst p = Promise.resolve(1);\nfor (await p; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+    "a for(;;) head that starts with await of a name, in module code, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+  assertPrints('export {};\nconst f = async () => { for (await 1; false; ) console.log("ran", 1); console.log("after"); };\nf();\n',
+    "a for(;;) head that starts with await, in an async arrow in module code, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
   // Where the warnings point, and what the var warning suggests.
   assertShows('for (var i = 0; i < 2; i++) {}\nconsole.log("after");\n', "a for(;;) loop with a var head, skipped, as shown",
     [warningRecovery], 0, [
@@ -10309,13 +10320,20 @@ console.log("A for head with no ';' of its own...");
         [forInWarning, "--> <stdin>:1:1", "after"], true);
       assertRejected(source, name, [...nonStrictVar, ...loops], forInDisabled, 1, 1);
     }
-  // An early error in the initializer is reported there, as with for-in loops
-  // on, and not skipped with the loop.
+  // An early error in the initializer is reported there under warning
+  // recovery, as with for-in loops on, and not skipped with the loop. Without
+  // either the loop is refused at `for`, as before (#3530).
   {
     const source = 'for (var x = class { #a; #a; } in {}) {}\nconsole.log("after");\n';
     const desc = "a class with a duplicate private field in the initializer while for-in loops are off";
-    for (const flags of [[...nonStrictVar, warningRecovery], [...nonStrictVar, forInLoops]])
-      assertRejected(source, `${desc} (${flags.join(" ")})`, flags, "Duplicate private field '#a'", 1, 27);
+    for (const loops of [[], [traditionalLoops]]) {
+      const name = `${desc}${loops.length ? " (traditional loops)" : ""}`;
+      assertRejected(source, name, [...nonStrictVar, ...loops], forInDisabled, 1, 1);
+      assertRejected(source, `${name}, under warning recovery`, [...nonStrictVar, ...loops, warningRecovery],
+        "Duplicate private field '#a'", 1, 27);
+    }
+    assertRejected(source, `${desc} (for-in loops on)`, [...nonStrictVar, forInLoops],
+      "Duplicate private field '#a'", 1, 27);
   }
   // With them on it runs, whichever other options are set. Guards: it ran
   // before #3067 too, and these hold in place that a head with no `;` which
@@ -10984,8 +11002,7 @@ console.log("A for head with no ';' of its own...");
   // warning recovery, before #3067. The first two are the loops of the report
   // that found a scan refusing them: nothing but a call follows the first, and
   // the `/` of the second's update ends what the scan takes for a regular
-  // expression. In module code no head here starts with `await`: warning
-  // recovery refuses that `await` as an identifier (#2782).
+  // expression.
   const alsoRun = [
     {
       desc: "a let initializer that awaits a regular expression",

@@ -108,6 +108,9 @@ type
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
+  // The `for` loops, by the source offset of their `for`, whose head the
+  // for-in and for-of readings have once declined (ForStatement).
+  TGocciaForHeadsReadAsLoop = THashMap<Integer, Boolean>;
 
   { A host that compiles function bodies on demand (lazy compilation): given
     the 0-based source offset of a function body's opening brace, whether the
@@ -333,6 +336,10 @@ type
     // By its source offset, what a '<' that a type argument probe has read
     // from can open (SkipTypeArgumentList).
     FTypeArgumentStarts: TGocciaTypeArgumentStarts;
+    // By the source offset of its `for`, a loop whose head the for-in and
+    // for-of readings have declined once, so that a later parse of the same
+    // loop reads its head as a for(init; test; update) head straight away.
+    FForHeadsReadAsLoop: TGocciaForHeadsReadAsLoop;
     // The token index just past the last `new X` parsed with no argument
     // list, or -1: a call's type arguments read there could be X's tag's.
     FBareNewEnd: Integer;
@@ -1577,6 +1584,7 @@ end;
 destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
+  FForHeadsReadAsLoop.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
   FPrivateClassContexts.Free;
@@ -9986,8 +9994,21 @@ begin
       Advance;
       SkipStatementOrBlock;
     end
+    // A function declaration as an if statement's body (ES2026 B.3.3, in
+    // non-strict code) or as a labelled statement ends at its body's `}`, as
+    // the declaration does.
+    else if Match(gttFunction) then
+      SkipUnsupportedFunctionSignature(False)
+    else if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
+            CheckNextWithLexicalGoal(gttFunction, glgInputElementDiv) and
+            not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
+    begin
+      Advance;
+      Advance;
+      SkipUnsupportedFunctionSignature(True);
+    end
     else if (Peek.TokenType in [gttVar, gttLet, gttConst, gttClass,
-              gttFunction, gttReturn, gttThrow, gttBreak, gttContinue,
+              gttReturn, gttThrow, gttBreak, gttContinue,
               gttSemicolon]) or
             CheckUnescapedIdentifierKeyword(KEYWORD_DEBUGGER) then
       SkipUntilSemicolon(ssmStatement)
@@ -10272,12 +10293,27 @@ var
   // A head that starts with no declaration, read as a for(;;) head first.
   ReadAsLoop: Boolean;
   HeadKind: TForHeadKind;
+  // The source offset of the `for`, and whether the for-in and for-of
+  // readings have declined this loop's head before (FForHeadsReadAsLoop).
+  ForOffset: Integer;
+  DeclinedBefore: Boolean;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
   WarningsBefore := FWarningCount;
   VarLine := 0;
   VarColumn := 0;
+  // A head the for-in and for-of readings declined once is not read by them
+  // again. Each of them can read the whole head, a function's body and the
+  // loops in it included, before it declines and the head is read again as
+  // a for(init; test; update) head; a loop in a head that is read twice was
+  // read four times, and a nest of them took time that doubled with each
+  // level. A head is read the same way each time the same loop is parsed, so
+  // what the readings found the first time stands.
+  ForOffset := Previous.Span.StartOffset;
+  DeclinedBefore := Assigned(FForHeadsReadAsLoop) and
+    FForHeadsReadAsLoop.ContainsKey(ForOffset);
+  DroppedGoalSensitiveAfterAwait := False;
 
   // Try to parse for...of / for-await-of
   SavedCurrent := FCurrent;
@@ -10320,7 +10356,8 @@ begin
     // before a token that cannot be the binding: the declaration it would be
     // with a name, whose token the Consume call below reports as the name it
     // cannot be.
-    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait, True) then
+    if not DeclinedBefore and
+       IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait, True) then
     begin
       CheckAwaitStatement('for (await using ...)');
       RefuseAwaitUsingInSyncFunction;
@@ -10385,7 +10422,7 @@ begin
     // binding, `using` is read as a target first, since `using.x` and
     // `using[0]` are targets; where that reading takes `using` alone, the
     // token is reported as the name it cannot be (below, after the target).
-    if CheckUnescapedIdentifierKeyword(KEYWORD_USING) and
+    if not DeclinedBefore and CheckUnescapedIdentifierKeyword(KEYWORD_USING) and
        ((CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
          (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF)) or
         (CheckNextWithLexicalGoal(gttLet, glgInputElementDiv) and
@@ -10443,8 +10480,8 @@ begin
 
     // Check for const/let/var binding. Warning recovery reads a `var` head
     // while `var` is off as well, and skips its loop (SkipLoopReadWhole).
-    if IsForHeadLexicalDeclarationStart or
-       (ReadsVarForHeads and Check(gttVar)) then
+    if not DeclinedBefore and (IsForHeadLexicalDeclarationStart or
+       (ReadsVarForHeads and Check(gttVar))) then
     begin
       IsConst := Check(gttConst);
       IsVar := ReadsVarForHeads and Check(gttVar);
@@ -10638,7 +10675,8 @@ begin
     // back after `await`, `await / ...` cannot be a for-in or for-of target:
     // skip the target attempt so `Call` neither validates `await` as an
     // identifier nor leaves a division token ahead of the fallback.
-    else if not Check(gttSemicolon) and not DroppedGoalSensitiveAfterAwait then
+    else if not DeclinedBefore and not Check(gttSemicolon) and
+            not DroppedGoalSensitiveAfterAwait then
     begin
       // `for await` takes a for-of head only (ES2026 §14.7.5). A head that
       // cannot be read is tried as a for-in or for-of head first, whose target
@@ -10795,6 +10833,12 @@ begin
     // for the `;` is not sure of, which every head that starts with `await /`
     // is: a for(init; test; update) loop (gated by flag)
     RewindTo(SavedCurrent);
+    if not DeclinedBefore then
+    begin
+      if not Assigned(FForHeadsReadAsLoop) then
+        FForHeadsReadAsLoop := TGocciaForHeadsReadAsLoop.Create;
+      FForHeadsReadAsLoop.Add(ForOffset, True);
+    end;
   end;
 
   if ReadsTraditionalForHeads then
@@ -20829,9 +20873,17 @@ type
 var
   StartIndex, TypeAngleDepth, TypeStartIndex, TernaryDepth: Integer;
   AssertionExtends, ClosingAngles, LastTopParenStart: Integer;
+  // The `}` of the last arrow function's block body at the statement's own
+  // depth, or -1: no call, index or operator goes on from it.
+  ArrowBodyClose: Integer;
+  // The `(` and `)` of the last parenthesised group stepped over at the
+  // statement's own depth, or -1, and where an arrow's `async` stands.
+  GroupOpen, GroupClose, AsyncIndex: Integer;
+  ArrowIsAsync: Boolean;
+  SavedInAsyncFunction: Integer;
   TypeKind: TSkipTypeKind;
   OpenerFollowsImport, InInitializer, IsAssertionKeyword: Boolean;
-  ClosedTypeArguments, StepsGroups: Boolean;
+  ClosedTypeArguments, StepsGroups, OpensArrowBody: Boolean;
   ScanState: TScanLexicalState;
   CurrentType: TGocciaTokenType;
   // The angle brackets of a skipped alias's type, walked as far as a line
@@ -21062,6 +21114,11 @@ var
       end;
       Exit(True);
     end;
+    // An arrow function is an AssignmentExpression (ES2026 §15.3), no operand
+    // of a call, an index or an operator, so after its block body only a `,`
+    // goes on (`x = () => {}` and then a line that starts with `[` or `(`).
+    if (ArrowBodyClose >= 0) and (FCurrent - 1 = ArrowBodyClose) then
+      Exit(Peek.TokenType <> gttComma);
     Result := not StatementContinuesAcrossLineBreak(
       (AMode in [ssmStatement, ssmExpressionStatement]) or InInitializer);
   end;
@@ -21074,6 +21131,9 @@ begin
   TernaryDepth := 0;
   AssertionExtends := 0;
   LastTopParenStart := -1;
+  ArrowBodyClose := -1;
+  GroupOpen := -1;
+  GroupClose := -1;
   TypeKind := stkNone;
   OpenerFollowsImport := False;
   InInitializer := False;
@@ -21120,9 +21180,9 @@ begin
       // ends an operand at the statement's own level, a `/` divides. A
       // template there is stepped over the same way (SkipTemplateAsGroups).
       StepsGroups := (FScanBracketTop = ScanState.StackBase) and
+        (TypeKind = stkNone) and
         ((AMode in [ssmStatement, ssmExpressionStatement]) or
-         ((AMode = ssmVarDeclaration) and InInitializer and
-          (TypeKind = stkNone)));
+         ((AMode = ssmVarDeclaration) and InInitializer));
       if StepsGroups and (CurrentType in [gttTemplateHead, gttTemplate]) then
       begin
         SkipTemplateAsGroups;
@@ -21132,17 +21192,51 @@ begin
       if StepsGroups and
          (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
       begin
+        OpensArrowBody := (CurrentType = gttLeftBrace) and (FCurrent > 0) and
+          (FTokens[FCurrent - 1].TokenType = gttArrow);
+        // The body of an `async` arrow, `async (a) => {` or `async a => {`,
+        // is skipped as an async function's: `await` there is the operator.
+        AsyncIndex := -1;
+        if OpensArrowBody and (FCurrent >= 3) then
+          if (FTokens[FCurrent - 2].TokenType = gttRightParen) and
+             (FCurrent - 2 = GroupClose) then
+            AsyncIndex := GroupOpen - 1
+          else if FTokens[FCurrent - 2].TokenType = gttIdentifier then
+            AsyncIndex := FCurrent - 3;
+        ArrowIsAsync := (AsyncIndex >= 0) and
+          (FTokens[AsyncIndex].TokenType = gttIdentifier) and
+          (FTokens[AsyncIndex].Lexeme = KEYWORD_ASYNC) and
+          not FTokens[AsyncIndex].ContainsEscape and
+          not HasLineTerminatorBetween(FTokens[AsyncIndex],
+            FTokens[AsyncIndex + 1]) and
+          ((AsyncIndex = 0) or
+           not (FTokens[AsyncIndex - 1].TokenType in [gttDot,
+             gttOptionalChaining, gttHash]));
+        if CurrentType = gttLeftParen then
+          GroupOpen := FCurrent;
         AdvanceScanLexicalState(ScanState, CurrentType);
         Advance;
-        case CurrentType of
-          gttLeftParen:
-            SkipToGroupClose(gttLeftParen, gttRightParen, False, True);
-          gttLeftBracket:
-            SkipToGroupClose(gttLeftBracket, gttRightBracket, False, True);
-        else
-          SkipToGroupClose(gttLeftBrace, gttRightBrace,
-            FScanBracketStack[FScanBracketTop - 1].Kind = sbkBlockBrace, True);
+        SavedInAsyncFunction := FInAsyncFunction;
+        if ArrowIsAsync then
+          FInAsyncFunction := 1;
+        try
+          case CurrentType of
+            gttLeftParen:
+              SkipToGroupClose(gttLeftParen, gttRightParen, False, True);
+            gttLeftBracket:
+              SkipToGroupClose(gttLeftBracket, gttRightBracket, False, True);
+          else
+            SkipToGroupClose(gttLeftBrace, gttRightBrace,
+              FScanBracketStack[FScanBracketTop - 1].Kind = sbkBlockBrace,
+              True);
+          end;
+        finally
+          FInAsyncFunction := SavedInAsyncFunction;
         end;
+        if CurrentType = gttLeftParen then
+          GroupClose := FCurrent;
+        if OpensArrowBody and Check(gttRightBrace) then
+          ArrowBodyClose := FCurrent;
         Continue;
       end;
 
@@ -21162,7 +21256,8 @@ begin
       // return types still do.
       ClosedTypeArguments := False;
       if (FScanBracketTop = ScanState.StackBase) and
-         (AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) then
+         (AMode in [ssmAmbientDeclaration, ssmVarDeclaration, ssmStatement,
+           ssmExpressionStatement]) then
       begin
         if TypeKind <> stkNone then
         begin
@@ -21258,6 +21353,20 @@ begin
                 TypeKind := stkNone;
             end;
           end;
+        end
+        else if AMode in [ssmStatement, ssmExpressionStatement] then
+        begin
+          // A statement's own `as` or `satisfies` assertion: its type ends
+          // where a type does, at a line break too, and not at the `>` of a
+          // type argument list (`x = y as Array<string>`).
+          if ((CurrentType = gttAs) or
+              CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES)) and
+             (FCurrent > 0) and
+             not (FTokens[FCurrent - 1].TokenType in [gttDot,
+               gttOptionalChaining]) and
+             not HasLineTerminatorBeforePeek and
+             not ScanState.NeedsOperand then
+            EnterTypePosition(stkAssertion);
         end
         else if AMode = ssmAmbientDeclaration then
         begin
