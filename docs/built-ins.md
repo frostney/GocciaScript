@@ -33,6 +33,12 @@ FFI is not part of the default runtime. It needs the engine's `ffi` capability: 
 
 The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CLIRealmInit` in `Goccia.HostAPI` for later realms); only the conformance runner's own host leaves it in place. It removes the Annex B globals `escape` and `unescape` the same way unless `--compat-annex-b` is passed or `"compat-annex-b": true` is set in config ([Annex B](language.md#annex-b-web-browser-legacy-features)).
 
+### Web API string arguments
+
+A web API's string argument converts as Web IDL converts a `DOMString` or `USVString`: through ECMAScript's `ToString`, so `null` is `"null"`, a number or BigInt its digits and an object what its `toString` or `Symbol.toPrimitive` gives, while a Symbol, and an object that gives one (`Object(Symbol())`), is a `TypeError`, and the call adds, deletes, encodes or prints nothing. A `USVString` then has each lone surrogate replaced by U+FFFD. This holds for `URL`, its setters, `URL.parse` and `URL.canParse`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`'s label, `Blob`, `File`, `Headers`, `Response`, `fetch`, `Event`, `EventTarget`'s listener methods, `DOMException` and the console's labels. The host preludes share one conversion (`shared.toDOMString` and `toUSVString`, from `modules.js`), captured before any script runs, so a script that replaces `String`, `String.prototype.toWellFormed` or `Symbol.prototype.toString` does not change it. A `ByteString` (a header's name and value, `Response`'s `statusText` and `fetch`'s method) converts through `fetch.js`'s own `byteString`, which then refuses a code unit above U+00FF.
+
+A call's arguments convert in order, once each, so the first that fails to convert gives the error. `Response` and `fetch` do not yet follow it ([#3628](https://github.com/frostney/GocciaScript/issues/3628)): `new Response` reads `status` and `statusText` twice and converts its init before its body, `Response.redirect` parses its URL before it converts its status, and `fetch` checks its URL against the `net` capability before it reads its init, whose members it reads in another order.
+
 ### Where the built-ins live
 
 | Built-ins | Implementation |
@@ -1021,9 +1027,9 @@ Implements the [ECMAScript Reflect](https://developer.mozilla.org/en-US/docs/Web
 
 Implements the [Encoding Standard TextEncoder](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder). See [MDN TextEncoder reference](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder) for the full API.
 
-**GocciaScript differences:** None -- full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
+**GocciaScript differences:** `encodeInto` does not check that it was given two arguments (below); otherwise full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
 
-`encodeInto`'s destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
+`encodeInto` converts its source before it checks its destination. It does not check its argument count first, as Web IDL does, so a missing destination fails the destination check after the source converts ([#3629](https://github.com/frostney/GocciaScript/issues/3629)). The destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
 
 ### TextDecoder
 
@@ -1053,6 +1059,8 @@ Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/We
 
 A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
 
+`URL.parse` and `URL.canParse` convert both arguments before they parse, so an argument whose `toString` throws throws from them too; only text that does not parse gives `null` or `false`.
+
 The `protocol`, `host`, `hostname`, `port`, `pathname`, `search` and `hash` setters run the standard's parser on the value with the URL given and the setter's state override, as its API section says: tabs and newlines are removed, leading and trailing spaces are kept, and the parse stops where that state ends. So `url.port = "8080stuff"` sets port 8080, `url.pathname = "/a?b"` gives the path `/a%3Fb`, and `url.hostname = "h:1"` leaves the URL as it was. What the parse changed before it failed stays, as in the standard: `url.host = "h:99999"` sets the host and keeps the port.
 
 web-platform-tests' URL parsing, origin, setter and IDNA data run as generated suites in `tests/built-ins/URL/wpt-*.js`, at the WPT revision in `tests/compliance/wpt-url.pin`; [Testing](testing.md) lists what each one checks.
@@ -1062,6 +1070,8 @@ web-platform-tests' URL parsing, origin, setter and IDNA data run as generated s
 Implements the [WHATWG URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams). See [MDN URLSearchParams reference](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) for the full API.
 
 **GocciaScript differences:** None -- full standard compliance.
+
+The constructor's `init` converts as Web IDL's `(sequence<sequence<USVString>> or record<USVString, USVString> or USVString)`. An object with a `Symbol.iterator` method, read once, is a sequence: every pair is converted before any pair's length is checked, so a `toString` that throws in a later pair wins over an earlier pair of three items, and a `URLSearchParams` is read through its iterator like any other sequence. Any other object is a record of its own enumerable keys, in property order, where a Symbol key is a `TypeError`. Anything else converts as a string, without one leading `?`.
 
 ### Fetch runtime APIs
 

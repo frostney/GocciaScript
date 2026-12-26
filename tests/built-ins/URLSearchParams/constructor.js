@@ -168,3 +168,186 @@ describe("URLSearchParams's operations, as Web IDL defines them", () => {
     expect(URLSearchParams.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });
+
+describe("URLSearchParams constructor's argument conversion (Web IDL)", () => {
+  test("a Symbol init is a TypeError; a wrapped Symbol is an object, so a record of no keys", () => {
+    expect(() => new URLSearchParams(Symbol("a=1"))).toThrow(TypeError);
+    expect(new URLSearchParams(Object(Symbol("a=1"))).toString()).toBe("");
+  });
+
+  test("a Symbol in a pair of a sequence is a TypeError", () => {
+    expect(() => new URLSearchParams([[Symbol("k"), "v"]])).toThrow(TypeError);
+    expect(() => new URLSearchParams([["k", Symbol("v")]])).toThrow(TypeError);
+  });
+
+  test("a Symbol key or value of a record is a TypeError", () => {
+    expect(() => new URLSearchParams({ a: "1", [Symbol("k")]: "2" })).toThrow(TypeError);
+    expect(() => new URLSearchParams({ a: Symbol("v") })).toThrow(TypeError);
+  });
+
+  test("a record's Symbol key that is not enumerable is skipped", () => {
+    const o = { a: "1" };
+    Object.defineProperty(o, Symbol("k"), { value: "2", enumerable: false });
+    expect(new URLSearchParams(o).toString()).toBe("a=1");
+  });
+
+  test("a sequence converts whole before any pair's length is checked", () => {
+    const log = [];
+    const item = (s) => ({ toString() { log.push(s); return s; } });
+    expect(() => new URLSearchParams([["a", "b", item("c")], [{ toString() { throw new RangeError("bad"); } }, "x"]])).toThrow(RangeError);
+    expect(log).toEqual(["c"]);
+    log.length = 0;
+    expect(() => new URLSearchParams([["a", "b", item("c")], [item("d"), item("e")]])).toThrow(TypeError);
+    expect(log).toEqual(["c", "d", "e"]);
+  });
+
+  test("the sequence's iterator method is read once", () => {
+    let reads = 0;
+    const init = { get [Symbol.iterator]() { reads++; return { *pairs() { yield ["a", "1"]; } }.pairs; } };
+    expect(new URLSearchParams(init).toString()).toBe("a=1");
+    expect(reads).toBe(1);
+  });
+
+  test("a URLSearchParams init is read through its iterator, as any sequence is", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const own = URLSearchParams.prototype[Symbol.iterator];
+    let calls = 0;
+    try {
+      URLSearchParams.prototype[Symbol.iterator] = { entries() { calls++; return own.call(this); } }.entries;
+      expect(new URLSearchParams(p).toString()).toBe("a=1&b=2");
+    } finally {
+      URLSearchParams.prototype[Symbol.iterator] = own;
+    }
+    expect(calls).toBe(1);
+  });
+
+  test("a pair that fails to convert ends the sequence without closing its iterator", () => {
+    const log = [];
+    const init = {
+      [Symbol.iterator]() {
+        let i = 0;
+        return {
+          next() { i++; return i === 1 ? { value: [Symbol("k"), "v"], done: false } : { value: undefined, done: true }; },
+          return() { log.push("return"); return {}; },
+        };
+      },
+    };
+    expect(() => new URLSearchParams(init)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
+  test("an array init is read as its iterator reads it: a pair added while converting is read too", () => {
+    const init = [["a", { toString() { init.push(["c", "d"]); return "b"; } }]];
+    expect(new URLSearchParams(init).toString()).toBe("a=b&c=d");
+  });
+
+  test("an array init goes through the array iterator's next when a script replaces it", () => {
+    const proto = Object.getPrototypeOf([][Symbol.iterator]());
+    const own = proto.next;
+    let calls = 0;
+    let p;
+    try {
+      proto.next = { next() { calls++; return own.call(this); } }.next;
+      p = new URLSearchParams([["a", "1"], ["b", "2"]]);
+    } finally {
+      proto.next = own;
+    }
+    expect(p.toString()).toBe("a=1&b=2");
+    // the outer array's three steps and each pair's three
+    expect(calls).toBe(9);
+  });
+
+  test("a URLSearchParams init goes through its iterator's next, and its pairs' array iteration, when a script replaces them", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const iterProto = Object.getPrototypeOf(p.entries());
+    const ownNext = iterProto.next;
+    let calls = 0;
+    let q;
+    try {
+      iterProto.next = { next() { calls++; return ownNext.call(this); } }.next;
+      q = new URLSearchParams(p);
+    } finally {
+      iterProto.next = ownNext;
+    }
+    expect(q.toString()).toBe("a=1&b=2");
+    expect(calls).toBe(3);
+    const arrayProto = Object.getPrototypeOf([][Symbol.iterator]());
+    const ownArrayNext = arrayProto.next;
+    calls = 0;
+    try {
+      arrayProto.next = { next() { calls++; return ownArrayNext.call(this); } }.next;
+      q = new URLSearchParams(p);
+    } finally {
+      arrayProto.next = ownArrayNext;
+    }
+    expect(q.toString()).toBe("a=1&b=2");
+    expect(calls).toBe(6);
+  });
+
+  test("a URLSearchParams init goes through Array.prototype's @@iterator for its pairs when a script replaces it", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const own = Array.prototype[Symbol.iterator];
+    let calls = 0;
+    let q;
+    try {
+      Array.prototype[Symbol.iterator] = { values() { calls++; return own.call(this); } }.values;
+      q = new URLSearchParams(p);
+    } finally {
+      Array.prototype[Symbol.iterator] = own;
+    }
+    expect(q.toString()).toBe("a=1&b=2");
+    expect(calls).toBe(2);
+  });
+
+  test("an array init with an @@iterator of its own goes through it", () => {
+    const init = [["a", "1"]];
+    init[Symbol.iterator] = { *pairs() { yield ["x", "y"]; } }.pairs;
+    expect(new URLSearchParams(init).toString()).toBe("x=y");
+  });
+
+  test("an array iterator next made a getter is called, not a value Object.prototype gives", () => {
+    const proto = Object.getPrototypeOf([][Symbol.iterator]());
+    const own = Object.getOwnPropertyDescriptor(proto, "next");
+    let p;
+    try {
+      Object.defineProperty(proto, "next", { get() { return () => ({ done: true }); }, configurable: true });
+      Object.prototype.value = own.value;
+      p = new URLSearchParams([["a", "1"]]);
+    } finally {
+      delete Object.prototype.value;
+      Object.defineProperty(proto, "next", own);
+    }
+    expect(p.toString()).toBe("");
+  });
+
+  test("a URLSearchParams init's iterator next made a getter is called, not a value Object.prototype gives", () => {
+    const p = new URLSearchParams("a=1");
+    const proto = Object.getPrototypeOf(p.entries());
+    const own = Object.getOwnPropertyDescriptor(proto, "next");
+    let q;
+    try {
+      Object.defineProperty(proto, "next", { get() { return () => ({ done: true }); }, configurable: true });
+      Object.prototype.value = own.value;
+      q = new URLSearchParams(p);
+    } finally {
+      delete Object.prototype.value;
+      Object.defineProperty(proto, "next", own);
+    }
+    expect(q.toString()).toBe("");
+  });
+
+  test("a URLSearchParams made from another has pairs of its own", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const q = new URLSearchParams(p);
+    q.set("a", "3");
+    q.append("c", "4");
+    expect(p.toString()).toBe("a=1&b=2");
+    expect(q.toString()).toBe("a=3&b=2&c=4");
+  });
+
+  test("other values convert as ToString does", () => {
+    expect(new URLSearchParams(null).toString()).toBe("null=");
+    expect(new URLSearchParams(1n).toString()).toBe("1=");
+    expect(new URLSearchParams([["\uD800", 2n]]).toString()).toBe("%EF%BF%BD=2");
+  });
+});
