@@ -1,5 +1,5 @@
 /*---
-description: In JavaScript files a list after new between '<' and '> (...)' that holds an expression is a comparison, whatever brackets it is in
+description: In JavaScript files a list after new between '<' and '> (...)' that holds an expression is a comparison, whatever brackets it is in, unless it is a destructured parameter's computed key
 features: [types-as-comments]
 ---*/
 
