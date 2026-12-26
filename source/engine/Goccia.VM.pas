@@ -4414,7 +4414,7 @@ begin
     T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
     { the preludes' sources are named <...>; a host's <stdin> is the user's code }
-    UserSrc := (T^.SourceName <> '') and ((T^.SourceName[1] <> '<') or (T^.SourceName = '<stdin>'));
+    UserSrc := (T^.SourceName <> '') and ((T^.SourceName[1] <> '<') or IsStdinSourceName(T^.SourceName));
     { a user frame calling a built-in: the built-in's frame first (the innermost one only when it raised) }
     if ((I < FrameTop - 1) or Raising) and UserSrc then
       if N >= STACK_TRACE_FRAME_LIMIT then
@@ -4654,7 +4654,7 @@ begin
     if T = nil then Continue;
     Src := T^.SourceName;
     { the preludes' sources are named <...>: a host's <stdin> and the code a script makes from strings are not }
-    if (Src = '') or ((Src[1] = '<') and (Src <> '<stdin>') and (Src <> '<eval>') and (Src <> '<Function>') and
+    if (Src = '') or ((Src[1] = '<') and not IsStdinSourceName(Src) and (Src <> '<eval>') and (Src <> '<Function>') and
        (Src <> '<shadow-realm-eval>')) then Continue;
     PC := FrameAt(I)^.PC - 1;
     Source := Src;
@@ -9881,7 +9881,8 @@ end;
   finalized, under an exception frame, on every entry to Execute) ---- }
 
 { opImport: the import call's referrer is the active script or module, the caller's for eval code and dynamic
-  functions (19.2.1.1 step 23: an eval context's ScriptOrModule is its caller's), marked #1 first: it names where the
+  functions, whose sources are named <...> as a host's stdin source is not (19.2.1.1 step 23: an eval context's
+  ScriptOrModule is its caller's), marked #1 first: it names where the
   specifier resolves from, not whose code asks (Goccia.Modules TLoadRules) }
 function XImport(Tpl: PFuncTemplate; Spec, Opts: TValue; var V: TValue): Boolean; noinline;
 var J: Integer; T: PFuncTemplate;
@@ -9889,12 +9890,12 @@ begin
   if not Assigned(ImportHook) then Exit(ThrowError('SyntaxError', 'import() is not supported by this host'));
   T := Tpl;
   J := FrameTop - 2;
-  while (T^.SourceName <> '') and (T^.SourceName[1] = '<') and (J >= 0) do
+  while (T^.SourceName <> '') and (T^.SourceName[1] = '<') and not IsStdinSourceName(T^.SourceName) and (J >= 0) do
   begin
     if FrameAt(J)^.Tpl <> nil then T := FrameAt(J)^.Tpl;
     Dec(J);
   end;
-  if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
+  if (T^.SourceName <> '') and (T^.SourceName[1] = '<') and not IsStdinSourceName(T^.SourceName) then T := Tpl;
   if T = Tpl then Result := ImportHook(T^.SourceName, T^.ModuleId, Spec, Opts, V)
   else Result := ImportHook(#1 + T^.SourceName, T^.ModuleId, Spec, Opts, V);
 end;

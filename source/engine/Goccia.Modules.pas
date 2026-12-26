@@ -145,19 +145,16 @@ var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
 function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeString;
-{ whether Spec holds an unpaired surrogate. Such a name has no UTF-8 bytes, so it names no host file (ADR 0296): a
-  resolver gives `Module not found` for it, naming it as written, before it converts it to look for a file, which
-  would leave the surrogate out and reach the file named by the rest }
-function SpecifierHasUnpairedSurrogate(const Spec: UnicodeString): Boolean;
 { Existing host file's canonical path, or empty for a host key or a custom file system. }
 function HostRealFilePath(const Path: UnicodeString): UnicodeString;
 { the source of the module at Path, as the host has it (a module entry read from stdin, or a section of a file):
   loading Path takes it instead of reading the file. An empty Path clears it. RunName is the name the entry was run
-  under: one that names no host file, in angle brackets as <stdin> is, is the name the module's code reports in stack
-  frames and diagnostics, as a Script's does, while Path stays the address its import.meta and relative imports use }
+  under: a host's stdin name (<stdin>, or <stdin>[partN] for a --multifile section; IsStdinSourceName) is the name the
+  module's code reports in stack frames and diagnostics, as a Script's does, while Path stays the address its
+  import.meta and relative imports use }
 procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString = '');
 { the path the code of an entry provided at Path under RunName reports, as SetProvidedSource gives it: RunName when it
-  names no host file (<stdin>), else Path }
+  is a host's stdin name (IsStdinSourceName), else Path }
 function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
 { GocciaScript's experimental JavaScript module source objects (--experimental-js-module-source): a source text
   module's source phase import gives one }
@@ -282,7 +279,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
-  Goccia.ThreadState, UnicodeStringList, BaseMap, OrderedStringMap, HashMap;
+  Goccia.ThreadState, UnicodeStringList, BaseMap, OrderedStringMap, HashMap, TextSemantics;
 
 
 const
@@ -889,7 +886,9 @@ begin
     Result.VirtualKey := True;
     Exit;
   end;
-  if SpecifierHasUnpairedSurrogate(Spec) then
+  { a specifier with an unpaired surrogate names no host file, and converting it to look for one would drop the
+    surrogate and reach the file named by the rest: a missing module, named as written (ADR 0360) }
+  if not IsWellFormedUTF16(Spec) then
   begin
     Result.Path := #0 + 'Module not found: "' + Spec + '"';
     Exit;
@@ -914,23 +913,9 @@ begin
   Result := ResolvePath(Spec, Referrer).Path;
 end;
 
-function SpecifierHasUnpairedSurrogate(const Spec: UnicodeString): Boolean;
-var I: Integer;
-begin
-  I := 1;
-  while I <= Length(Spec) do
-  begin
-    if (Spec[I] >= #$D800) and (Spec[I] <= #$DBFF) and (I < Length(Spec)) and (Spec[I + 1] >= #$DC00) and
-       (Spec[I + 1] <= #$DFFF) then Inc(I, 2)
-    else if (Spec[I] >= #$D800) and (Spec[I] <= #$DFFF) then Exit(True)
-    else Inc(I);
-  end;
-  Result := False;
-end;
-
 threadvar
   ProvidedPath, ProvidedSrc: UnicodeString;
-  { SetProvidedSource's RunName when it names no host file, else '' }
+  { SetProvidedSource's RunName when it is a host's stdin name, else '' }
   ProvidedName: UnicodeString;
   { ImportSiteNow }
   SitePath: UnicodeString;
@@ -1049,7 +1034,7 @@ end;
 
 function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
 begin
-  if (Path <> '') and (RunName <> '') and (RunName[1] = '<') then Result := RunName else Result := Path;
+  if (Path <> '') and IsStdinSourceName(RunName) then Result := RunName else Result := Path;
 end;
 
 procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString);
@@ -1080,7 +1065,8 @@ end;
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
 var Spec, AType: UnicodeString;
 begin
-  { a key no compile made (one a bytecode file's verifier let through) is a specifier with no type }
+  { a key ModuleRequestParts cannot read, which neither a compile nor a verified bytecode file gives, is taken as a
+    specifier with no type }
   if not ModuleRequestParts(Req, Spec, AType) then
   begin
     Spec := Req;
@@ -1677,7 +1663,7 @@ function LoadModule(const Address: TModuleAddress; var M: TModRec;
   its import.meta and relative imports already use, so a module reached through a symlink names its target; the
   entry the host provided (its source or its bytecode) keeps the name it was run under, and a virtual module or a
   Script's imports their address. A real path a virtual module's address claims is not taken: the file keeps its own
-  spelling, so a frame never names two modules. An entry run under a name that is no host file (<stdin>) reports that
+  spelling, so a frame never names two modules. An entry run under a host's stdin name (<stdin>) reports that
   name, not the address the host made of it }
 function DiagnosticPathOf(const Address: TModuleAddress): UnicodeString;
 var IsHostKey: THostModuleKeyHook;

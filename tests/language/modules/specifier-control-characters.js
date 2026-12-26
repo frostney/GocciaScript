@@ -83,6 +83,9 @@ describe("a specifier with a control character", () => {
       ["./helpers/control-static-untyped.js", "./note.txt\x01text"],
       ["./helpers/control-static-text.js", "./note.txt\x01json"],
       ["./helpers/control-static-defer.js", "./math-utils.js\x01json"],
+      ["./helpers/control-static-json.js", "./config.json\x01json"],
+      ["./helpers/control-static-bytes.js", "./asset.bin\x01bytes"],
+      ["./helpers/control-static-surrogate.js", "./math-utils.js\ud800"],
     ]) {
       const caught = await caughtBy(() => import(helper));
       expect(`${helper}: ${caught instanceof Error ? caught.message : String(caught)}`).toBe(
@@ -104,7 +107,7 @@ describe("a specifier with a control character", () => {
 
   test("the same file still loads with each type when the specifier holds none of them", async () => {
     expect((await import("./helpers/note.txt", { with: { type: "text" } })).default).toBe(
-      (await import("./helpers/note.txt", { with: { type: "text" } })).default,
+      "Caf\u00e9 asset\nSecond line\n",
     );
     expect(typeof (await import("./helpers/config.json", { with: { type: "json" } })).default).toBe("object");
     expect((await import("./helpers/asset.bin", { with: { type: "bytes" } })).default).toBeInstanceOf(Uint8Array);

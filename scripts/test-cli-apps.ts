@@ -529,6 +529,61 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
     if (stackLines[0] !== "    at <module> (<stdin>:2:13)" || stackLines[1] !== "true dep")
       throw new Error(`error.stack, import.meta.url or the relative import changed: ${stack.stdout}${stack.stderr}`);
 
+    // an import() in a callback that a module in another directory calls still resolves from the working
+    // directory, in a module and in a Script read from stdin, and in GocciaTestRunner
+    mkdirSync(join(tmp, "lib"), { recursive: true });
+    writeFileSync(join(tmp, "x.js"), 'export const where = "cwd";\n');
+    writeFileSync(join(tmp, "lib", "x.js"), 'export const where = "lib";\n');
+    writeFileSync(join(tmp, "lib", "call.js"), "export const call = (f) => f();\n");
+    const viaCallback = [
+      ["a module", 'import { call } from "./lib/call.js";\nconsole.log((await call(() => import("./x.js"))).where);\n', []],
+      ["a Script", 'import("./lib/call.js").then(({ call }) => call(() => import("./x.js"))).then((m) => console.log(m.where));\n',
+        ["--source-type=script"]],
+    ] as const;
+    for (const [what, source, args] of viaCallback) {
+      const res = run(RUNNER, source, ["-", "--allow-read=.", ...args]);
+      if (normalizeLineEndings(res.stdout).split("\n")[0] !== "cwd")
+        throw new Error(`${what} from stdin should import ./x.js from the working directory: ${res.stdout}${res.stderr}`);
+    }
+    const callbackTest = run(TESTRUNNER,
+      'import { call } from "./lib/call.js";\ntest("t", async () => { expect((await call(() => import("./x.js"))).where).toBe("cwd"); });\n',
+      ["-", "--allow-read=.", "--no-progress"]);
+    if (callbackTest.exitCode !== 0)
+      throw new Error(`GocciaTestRunner should import ./x.js from the working directory: ${callbackTest.stdout}${callbackTest.stderr}`);
+
+    // a link error names <stdin>
+    const link = run(RUNNER, 'import { nope } from "./x.js";\nconsole.log(nope);\n', ["-", "--allow-read=."]);
+    if (!normalizeLineEndings(link.stdout + link.stderr).includes("  --> <stdin>:1:1\n"))
+      throw new Error(`a link error should frame <stdin>:1:1: ${link.stdout}${link.stderr}`);
+
+    // --multifile sections are <stdin>[partN], a Script's and a module's alike, with their places and coverage
+    const sections = "null.y;\n---\nexport const b = 1;\nnull.x;\n";
+    const sectionJson = JSON.parse(run(RUNNER, sections, ["-", "--multifile", "--output=compact-json"]).stdout);
+    const sectionErrors = sectionJson.files?.map((file: { error?: { fileName: string; line: number; column: number } }) =>
+      file.error && `${file.error.fileName}:${file.error.line}:${file.error.column}`);
+    if (!isDeepStrictEqual(sectionErrors, ["<stdin>[part1]:1:6", "<stdin>[part2]:2:6"]))
+      throw new Error(`--multifile sections should be located: ${JSON.stringify(sectionJson.files)}`);
+    const sectionText = run(RUNNER, sections, ["-", "--multifile"]);
+    const sectionOutput = normalizeLineEndings(sectionText.stdout + sectionText.stderr);
+    if (!sectionOutput.includes("  --> <stdin>[part1]:1:6\n") || !sectionOutput.includes("  --> <stdin>[part2]:2:6\n"))
+      throw new Error(`--multifile sections should be framed: ${sectionOutput}`);
+    const sectionLcov = join(tmp, "sections.lcov");
+    run(RUNNER, "const f = (x) => x ? 1 : 2;\nf(1);\n---\nexport const b = 1;\nconst g = (x) => x ? 1 : 2;\ng(1);\n",
+      ["-", "--multifile", "--coverage", "--coverage-format=lcov", `--coverage-output=${sectionLcov}`]);
+    const sectionCoverage = readFileSync(sectionLcov, "utf-8").split(/\r?\n/)
+      .filter((line) => line.startsWith("SF:") || line.startsWith("LH:"));
+    if (!isDeepStrictEqual(sectionCoverage, ["SF:<stdin>[part1]", "LH:2", "SF:<stdin>[part2]", "LH:3"]))
+      throw new Error(`--multifile sections should each have their coverage: ${sectionCoverage}`);
+
+    // a file whose own name is in angle brackets is a host file, named by its path
+    if (process.platform !== "win32") {
+      writeFileSync(join(tmp, "<x>.js"), throwing);
+      const bracketed = spawnSync([resolve(RUNNER), "<x>.js"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const bracketedOutput = normalizeLineEndings(bracketed.stdout.toString() + bracketed.stderr.toString());
+      if (!bracketedOutput.includes(`  --> ${join(tmp, "<x>.js")}:2:6\n   1 | export const a = 1;`))
+        throw new Error(`a file named <x>.js should be framed by its path: ${bracketedOutput}`);
+    }
+
     // coverage and the function profile have one entry for it, named <stdin>
     const lcov = join(tmp, "cov.lcov");
     run(RUNNER, "export const a = 1;\nconst f = (x) => x ? 1 : 2;\nf(1);\n",

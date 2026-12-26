@@ -193,7 +193,8 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages, NativeStackBounds;
+  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages, NativeStackBounds,
+  Goccia.DiagnosticPaths;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -1743,7 +1744,7 @@ end;
 
 function CoverageCoversSource(const SourceName: UnicodeString): Boolean;
 begin
-  Result := (SourceName <> '') and ((SourceName[1] <> '<') or (SourceName = '<stdin>'));
+  Result := (SourceName <> '') and ((SourceName[1] <> '<') or IsStdinSourceName(SourceName));
 end;
 
 function TCompiler.CovOn: Boolean;

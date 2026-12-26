@@ -51,6 +51,12 @@ function MessageNamingFileAs(const AText, APath, AShown: string): string;
 function StackTextForDisplay(const AText: UnicodeString;
   const AFirstFrameLine: Integer): UnicodeString;
 
+{ whether AName is the name a host gives source it read from standard input:
+  <stdin>, or <stdin>[partN] for a --multifile section. Such source is the
+  user's code, though its name is in angle brackets as a prelude's is, so it
+  keeps its frames, call sites, coverage and relative imports }
+function IsStdinSourceName(const AName: UnicodeString): Boolean;
+
 implementation
 
 uses
@@ -351,6 +357,26 @@ begin
   CurrentStackPathRoot := '';
   CurrentStackRealRoot := '';
   ClearShownNames;
+end;
+
+function IsStdinSourceName(const AName: UnicodeString): Boolean;
+const
+  STDIN_NAME = '<stdin>';
+  PART_PREFIX = '<stdin>[part';
+var
+  I: Integer;
+begin
+  if AName = STDIN_NAME then
+    Exit(True);
+  Result := False;
+  if (Length(AName) < Length(PART_PREFIX) + 2) or
+     (Copy(AName, 1, Length(PART_PREFIX)) <> PART_PREFIX) or
+     (AName[Length(AName)] <> ']') then
+    Exit;
+  for I := Length(PART_PREFIX) + 1 to Length(AName) - 1 do
+    if (AName[I] < '0') or (AName[I] > '9') then
+      Exit;
+  Result := True;
 end;
 
 initialization

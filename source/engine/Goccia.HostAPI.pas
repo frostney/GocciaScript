@@ -3196,10 +3196,10 @@ begin
       -1: Exit(ResolveLookupFailed);
     end;
   end;
-  { a specifier with an unpaired surrogate names no host file (ADR 0296), and the conversions below would drop the
-    surrogate and reach the file named by the rest: a missing module, named as written. Only a registered key with
-    the same code units, looked up above, names a module }
-  if SpecifierHasUnpairedSurrogate(Spec) then
+  { a specifier with an unpaired surrogate names no host file, and the conversions below would drop the surrogate and
+    reach the file named by the rest: a missing module, named as written (ADR 0360). Only a registered key with the
+    same code units, looked up above, names a module }
+  if not IsWellFormedUTF16(Spec) then
   begin
     Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
     Exit(-1);
@@ -4927,7 +4927,8 @@ begin
   end;
   if Length(Mocks) = 0 then Exit;
   if not Assigned(MockModules) then MockModules := TDictionary<UnicodeString, UnicodeString>.Create;
-  { the first mock of an address is the one its module gets }
+  { keyed by the address's whole text, U+0001 and case included; an address the list holds twice keeps its first
+    entry, as the list's lookup did }
   for I := 0 to High(Mocks) do
     if not MockModules.ContainsKey(UnicodeString(Mocks[I].Address)) then
       MockModules.Add(UnicodeString(Mocks[I].Address), UnicodeString(Mocks[I].Source));
