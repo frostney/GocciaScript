@@ -38,9 +38,10 @@ it refuses.
 
 - **With the switch on, a `for` loop's head is read as with `--compat-traditional-for-loop`, `--compat-for-in-loop`
   and `--compat-var` on**, whichever of them is set. That reading decides which loop the head is, once, the same for a
-  loop that will be skipped and for one that runs, and a head it refuses is the `SyntaxError` it gives there. A name
-  that a `var` declaration refuses is checked only while `--compat-var` is on: in strict code `for (var yield of [])`
-  is skipped with the `var` warning, and with `--compat-var` it is `Unexpected reserved word 'yield'`.
+  loop that will be skipped and for one that runs, and a head it refuses is the `SyntaxError` it gives there. An early
+  error that the compiler finds in the parsed loop, such as `yield` used as a name in strict code, is not given for a
+  loop that is skipped: `for (yield; false;) {}` and `for (var yield of [])` are skipped with their warnings, and with
+  the loop's own options they are `Unexpected reserved word 'yield'`.
 - **A loop is skipped once its head is read** when its kind is off, with that kind's warning at `for`, or when its
   head declares with `var` while `--compat-var` is off, with the `var` warning at the `var`. When both are off, both
   warnings are given, the loop's first. The body is stepped over unread, as before, and the code after the loop runs.
@@ -63,7 +64,8 @@ on, and the next head the partial reading misses would be another such defect.
 - A malformed head is a `SyntaxError` at the token the loop's reading refuses, as with the loop options: `for (let i =
   0; i < ; i++)` at the second `;`, `for (const k in obj extra)` at `extra`, `for (var x = a b in obj)` at its `=` in
   non-strict code, and the heads of #3091 where the `for(;;)` loop's reading refuses them: `for (a b in c / d)` is
-  `Expected ';' after for-init expression` at `b`. Before, these were skipped with a warning.
+  `Expected ';' after for-init expression` at `b`. Before, these were skipped with a warning, the `var` head only
+  while `--compat-var` was on.
 - Early errors inside a head are reported: in non-strict code `for (var x = class { #a; #a; } in {}) {}` is a
   `SyntaxError` at the second `#a`, as with the loop options.
 - A nest of loops in heads is read as the loop options read it. The for-in and for-of readings read a head once: a

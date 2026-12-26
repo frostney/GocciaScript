@@ -9679,7 +9679,10 @@ var
     SameLine: Boolean;
   begin
     Before := AStart - 1;
-    if TypeAt(Before - 1) in [gttDot, gttOptionalChaining] then
+    // A property named by a keyword (`a.class`), but not the bracket of an
+    // optional call or index (`f?.(class {} / 2)`).
+    if (TypeAt(Before - 1) in [gttDot, gttOptionalChaining]) and
+       not (TypeAt(Before) in [gttLeftParen, gttLeftBracket]) then
       Exit(False);
     SameLine := (Before >= 0) and
       not HasLineTerminatorBetween(FTokens[Before], FTokens[AStart]);
@@ -10758,9 +10761,10 @@ begin
       // Under warning recovery while traditional loops are off, the scan that
       // stops at a `/` asks instead: a head in which it finds a `;` of the
       // head's own is this loop's, as `for (using of = null; ; )` is, and so
-      // is a head that starts with a prefix operator or an `await` operator,
-      // which begins no target, unless it finds where a for-in or for-of head
-      // ends. Each is read as this loop reads it (#3532, #2782). Any other
+      // is a head that starts with a prefix operator, an `await` operator or,
+      // in a generator, `yield`, which begins no target, unless it finds
+      // where a for-in or for-of head ends. Each is read as this loop reads
+      // it (#3532, #2782). Any other
       // head goes on to the target, as it does with traditional loops off.
       // The search that reads past a `/`, which can leave the head (#3085),
       // runs only for traditional loops.
@@ -10776,7 +10780,9 @@ begin
            ((Peek.TokenType in [gttNot, gttBitwiseNot, gttPlus, gttMinus,
               gttIncrement, gttDecrement, gttTypeof, gttVoid, gttDelete]) or
             (CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
-             IsAwaitOperatorContext)));
+             IsAwaitOperatorContext) or
+            (CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) and
+             (FInGeneratorFunction > 0))));
       end
       else
         ReadAsLoop := False;
@@ -21362,6 +21368,11 @@ var
             (AMode = ssmExpressionStatement)) or
        not HasLineTerminatorBeforePeek or (FCurrent < 1) then
       Exit(False);
+    // A statement starts at its first token: a line break before it, as
+    // after the `)` of a loop's head, ends nothing.
+    if (AMode in [ssmStatement, ssmExpressionStatement]) and
+       (FCurrent = StartIndex) then
+      Exit(False);
     PreviousToken := FTokens[FCurrent - 1];
     if (PreviousToken.TokenType in [gttLess, gttComma, gttAssign]) or
        (Peek.TokenType in [gttGreater, gttRightShift,
@@ -21425,9 +21436,10 @@ var
     end;
     // An arrow function is an AssignmentExpression (ES2026 §15.3), no operand
     // of a call, an index or an operator, so after its block body only a `,`
-    // goes on (`x = () => {}` and then a line that starts with `[` or `(`).
+    // or a conditional's `:` goes on (`x = () => {}` and then a line that
+    // starts with `[` or `(`).
     if (ArrowBodyClose >= 0) and (FCurrent - 1 = ArrowBodyClose) then
-      Exit(Peek.TokenType <> gttComma);
+      Exit(not (Peek.TokenType in [gttComma, gttColon]));
     Result := not StatementContinuesAcrossLineBreak(
       (AMode in [ssmStatement, ssmExpressionStatement]) or InInitializer);
   end;
@@ -21675,7 +21687,13 @@ begin
                gttOptionalChaining]) and
              not HasLineTerminatorBeforePeek and
              not ScanState.NeedsOperand then
-            EnterTypePosition(stkAssertion);
+            EnterTypePosition(stkAssertion)
+          // A conditional's `?` and `:`, so that the `:` ends an assertion
+          // in its first branch (`c ? a as number : b`).
+          else if CurrentType = gttQuestion then
+            Inc(TernaryDepth)
+          else if (CurrentType = gttColon) and (TernaryDepth > 0) then
+            Dec(TernaryDepth);
         end
         else if AMode = ssmAmbientDeclaration then
         begin

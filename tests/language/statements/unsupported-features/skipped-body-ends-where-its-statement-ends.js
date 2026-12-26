@@ -5,8 +5,9 @@ description: >
   `else` branch, a `do` after its `while (...)`, a loop or `with` after its
   body, a `try` after its last block, a labelled statement after the
   statement it labels, an expression statement at a line break it cannot go
-  on across. Inside it, a `/` after the `}` of a block begins a regular
-  expression, and an `async` arrow's `await` is an operator (#3584).
+  on across, as after an arrow function's block body. Inside it, a `/` after
+  the `}` of a block begins a regular expression, and an `async` arrow's
+  `await` is an operator (#3584).
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -67,6 +68,48 @@ describe.runIf(hasGoccia)("a skipped body that is not a block", () => {
     expect(after).toBe(2);
   });
 
+  test("a body on the line after its head", () => {
+    let a = 0;
+    let after = 0;
+    for (let i = 0; i < 2; i++)
+      a++;
+    after++;
+    for (const k in { p: 1 })
+      a++;
+    after++;
+    with ({ b: 1 })
+      a++;
+    after++;
+    for (let i = 0; i < 2; i++)
+      if (a)
+        a++;
+      else
+        a--;
+    after++;
+    for (let i = 0; i < 2; i++)
+      outer:
+        for (const x of [1])
+          a++;
+    after++;
+    expect(a).toBe(0);
+    expect(after).toBe(5);
+  });
+
+  test("an arrow function's block body and an async arrow's at the statement's level", () => {
+    let a = 0;
+    let after = 0;
+    for (let i = 0; i < 2; i++) a = () => {}
+    [1].forEach(() => after++);
+    for (let i = 0; i < 2; i++) a = 1
+      ? () => {}
+      : null;
+    after++;
+    for (let i = 0; i < 2; i++) a = async (s) => { await /{/; };
+    after++;
+    expect(a).toBe(0);
+    expect(after).toBe(3);
+  });
+
   test("an expression statement that ends at its line break", () => {
     let a = 0;
     let after = 0;
@@ -123,6 +166,18 @@ describe.runIf(hasGoccia)("a skipped body that is not a block", () => {
     after++;
     expect(a).toBe(0);
     expect(after).toBe(3);
+  });
+
+  test("a class expression in an optional call in the body", () => {
+    let a = 0;
+    let after = 0;
+    const f = undefined;
+    for (let i = 0; i < 2; i++) a = f?.(class {} / 2);
+    after++;
+    for (let i = 0; i < 2; i++) a = f?.[function () {} / 2];
+    after++;
+    expect(a).toBe(0);
+    expect(after).toBe(2);
   });
 
   test("a division after an operand in the body", () => {

@@ -10208,7 +10208,42 @@ console.log("A for head with no ';' of its own...");
       `a skipped if statement that ends at its line break${asi}`, flags, [traditionalWarning, "after"]);
     assertPrints('for (; false; ) console.log("ran")\n  .toString(); console.log("ran after the body");\nconsole.log("after");\n',
       `a skipped body that goes on across a line break${asi}`, flags, [traditionalWarning, "ran after the body", "after"]);
+    // A body on the line after the head starts there: the line break after
+    // the head's `)` ends nothing.
+    assertPrints('for (; false; )\n  console.log("ran");\nconsole.log("after");\n',
+      `a skipped body on the line after its head${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('for (; false; )\n  if (globalThis)\n    console.log("ran");\n  else\n    console.log("ran");\nconsole.log("after");\n',
+      `a skipped if statement over several lines${asi}`, flags, [traditionalWarning, "after"]);
+    // After an arrow function's block body only a `,` or a `:` goes on.
+    assertPrints('let x;\nfor (; false; ) x = () => {}\n[1].forEach(() => console.log("ran", 1));\nconsole.log("after");\n',
+      `a skipped body that ends after an arrow function's block body${asi}`, flags,
+      [traditionalWarning, "ran 1", "after"]);
+    assertPrints('let x;\nfor (; false; ) x = 1\n  ? () => { }\n  : null;\nconsole.log("after");\n',
+      `a skipped body whose conditional goes on after an arrow function's block body${asi}`, flags,
+      [traditionalWarning, "after"]);
+    // A type assertion's type ends where a type does, and at a conditional's `:`.
+    assertPrints('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
+      `a skipped body that ends after a type assertion${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('let x, a, b, c;\nfor (; false; ) x = c ? a as number : b\n(console.log("ran", 1));\nconsole.log("after");\n',
+      `a skipped body with an assertion in a conditional's first branch${asi}`, flags, [traditionalWarning, "after"]);
+    // The block body of an async arrow at the statement's own level reads
+    // `await` as the operator.
+    assertPrints('let x;\nconst f = () => { for (; false; ) x = async (s) => { await /{/; }; };\nconsole.log("after");\n',
+      `a skipped body with an async arrow's block body${asi}`, flags, [traditionalWarning, "after"]);
+    // A function declaration as an if statement's body ends at its `}`.
+    assertPrints('for (; false; ) if (globalThis) function g() {}\nconsole.log("after");\n',
+      `a skipped if statement whose body declares a function${asi}`, [...flags, nonStrictMode], [traditionalWarning, "after"]);
   }
+  // With ASI, a skipped var initializer goes on across a line break before a
+  // conditional's `:` after an arrow function's block body.
+  assertPrints('var h = 1\n  ? () => { }\n  : null;\nconsole.log("after");\n',
+    "a skipped var initializer whose conditional goes on after an arrow function's block body, with ASI",
+    [warningRecovery, "--compat-asi"], [varWarning, "after"]);
+  // A head that starts with `yield` in a generator begins no target, so it
+  // is a for(;;) head, as with traditional loops on.
+  assertPrints('const g = { *m() { for (yield /re/.exec("s"); false; ) {} } };\nconsole.log("after");\n',
+    "a for(;;) head that starts with yield and a regular expression, in a generator method, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
 
   // `await` begins no for-in or for-of head before a name, or before `using`
   // on another line than its binding (ES2027 §14.7.5). Module code refuses
