@@ -252,62 +252,47 @@ export const manyNearMatches = (n) => {
   return { h: unit.repeat(6), p };
 };
 
-// How many times longer one call takes on the large input than on the small one: the median of 11 rounds, each of
-// which times both sizes, alternating which goes first, as tests/built-ins/RegExp/compile-cost.js does for a pattern's
-// compile and explains there. For a tenfold input a linear search gives about 10 and a quadratic one about 100; the
-// tests hold it below 30.
+// How many times longer one call takes on the large input than on the small one. Each round times one large call and as
+// many small ones as the large input is longer, so that both take about as long on a linear search, and rounds
+// alternate which goes first. The fastest of each are compared: a busy machine only adds time (docs/testing.md). For a
+// tenfold input a linear search gives about 10 and a quadratic one about 100; the tests hold it below 30.
 //
-// A round has to outlast a wait for the CPU, or a few waits decide the median. One trial call cannot tell how many
-// calls that takes: the first call on WebAssembly runs before the host has optimized the code and takes several times
-// as long as a later one (#3594). So the count doubles until a batch really takes MIN_BATCH_MS. A machine can still be
-// busy for most of a measurement, so one that ends over the bound but well below a quadratic search's is taken again.
-const MIN_BATCH_MS = 20;
-const MAX_DOUBLINGS = 12;
-const ROUNDS = 11;
-const BOUND = 30;
-const CLEARLY_QUADRATIC = 60;
-const ATTEMPTS = 3;
+// The timed stretches are short, about 0.1 ms, and the rounds many: a short stretch fits between two waits for the CPU,
+// where a long one never does. The first calls on WebAssembly take several times as long as later ones, as the host has
+// not optimized the code yet (#3594), so the rounds go on for MEASURE_MS. A quadratic search is past that in MIN_ROUNDS.
+const MEASURE_MS = 200;
+const MIN_ROUNDS = 9;
+const MAX_ROUNDS = 5000;
 
-const timeBatch = (fn, h, p, count) => {
-  const loop = range(count);
+const timeCalls = (fn, { h, p }, calls) => {
   const start = performance.now();
-  for (const _ of loop) fn(h, p);
+  for (const _ of calls) fn(h, p);
   return performance.now() - start;
-};
-
-const callsPerBatch = (fn, h, p) => {
-  let calls = 1;
-  for (const _ of range(MAX_DOUBLINGS)) {
-    if (timeBatch(fn, h, p, calls) >= MIN_BATCH_MS) break;
-    calls *= 2;
-  }
-  return calls;
-};
-
-const medianGrowth = (smallPair, largePair, scale, run) => {
-  const largeCalls = callsPerBatch(run, largePair.h, largePair.p);
-  const timeSmall = () => timeBatch(run, smallPair.h, smallPair.p, largeCalls * scale) / scale;
-  const timeLarge = () => timeBatch(run, largePair.h, largePair.p, largeCalls);
-  const ratios = range(ROUNDS).map((round) => {
-    if (round % 2 === 0) {
-      const largeTime = timeLarge();
-      return largeTime / timeSmall();
-    }
-    const smallTime = timeSmall();
-    return timeLarge() / smallTime;
-  });
-  ratios.sort((a, b) => a - b);
-  return ratios[Math.floor(ratios.length / 2)];
 };
 
 export const searchGrowth = (make, small, large, run) => {
   const smallPair = make(small);
   const largePair = make(large);
-  const scale = Math.max(1, Math.round(large / small));
-  let growth;
-  for (const _ of range(ATTEMPTS)) {
-    growth = medianGrowth(smallPair, largePair, scale, run);
-    if (growth < BOUND || growth >= CLEARLY_QUADRATIC) break;
+  const smallCalls = range(Math.max(1, Math.round(large / small)));
+  const largeCalls = range(1);
+  let fastestSmall = Infinity;
+  let fastestLarge = Infinity;
+  const timeSmall = () => {
+    fastestSmall = Math.min(fastestSmall, timeCalls(run, smallPair, smallCalls));
+  };
+  const timeLarge = () => {
+    fastestLarge = Math.min(fastestLarge, timeCalls(run, largePair, largeCalls));
+  };
+  const start = performance.now();
+  for (const round of range(MAX_ROUNDS)) {
+    if (round >= MIN_ROUNDS && performance.now() - start >= MEASURE_MS) break;
+    if (round % 2 === 0) {
+      timeLarge();
+      timeSmall();
+    } else {
+      timeSmall();
+      timeLarge();
+    }
   }
-  return growth;
+  return (fastestLarge / fastestSmall) * smallCalls.length;
 };
