@@ -299,3 +299,69 @@ describe("type syntax with a comma in the body of a return-typed arrow in a cond
     expect(seen).toEqual(["default"]);
   });
 });
+
+// Whatever a return-typed arrow's body holds, the scan over it finds where
+// the body ends, so the arrow is taken in a conditional's consequent as
+// outside one: type arguments before a division (#3549), a class
+// expression's type parameters and heritage (#3565), and nested
+// conditionals or long comparison chains (#3553).
+describe("return-typed arrow bodies the scan reads to their end", () => {
+  const a = true, b = 2;
+  class Box<T> { valueOf() { return 8; } }
+  class Base<T, U> {}
+  const f = <T,>(x: T) => x;
+
+  test("an asserted type before a division", () => {
+    const v = a ? (x): number => (x as Array<number> / 2) : b;
+
+    expect((v as (x: number) => number)(4)).toBe(2);
+  });
+
+  test("a new expression with type arguments before a division", () => {
+    const v = a ? (x): number => (new Box<number> / 2) : b;
+
+    expect((v as (x: number) => number)(4)).toBe(4);
+  });
+
+  test("a class expression with type parameters or a generic heritage", () => {
+    const p = a ? (x): unknown => class<A, B> {} : 0;
+    const q = a ? (x): unknown => class extends Base<number, string> {} : 0;
+    const r = a ? (x): unknown => new class<A, B> { k = 1; } : 0;
+    const s = a ? (x): unknown => class C<A> extends Base<A, A> implements I<A>, J {} : 0;
+
+    expect(typeof (p as () => unknown)()).toBe("function");
+    expect(typeof (q as () => unknown)()).toBe("function");
+    expect(((r as () => { k: number })()).k).toBe(1);
+    expect(typeof (s as () => unknown)()).toBe("function");
+  });
+
+  test("a chain of comparisons", () => {
+    const n = 1;
+    const v = a ? (x): boolean => n < n < n < n < b : 0;
+
+    expect((v as () => boolean)()).toBe(true);
+  });
+
+  test("return-typed arrows nested in each other's consequents", () => {
+    const c = true;
+    const v = c ? (p): unknown => c ? (q): unknown => c ? (r): number => 7 : 1 : 2 : 3;
+    const inner = ((v as () => unknown)() as () => unknown)() as () => number;
+
+    expect(inner()).toBe(7);
+  });
+
+  test("a parenthesized consequent before an alternate that no return type starts", () => {
+    const c = 1, d = 1, x = 5;
+    const v = c ? d ? ({ a: 1 }) : async () => x : (q: number): number => q;
+    const w = c ? 0 : d ? ({ a: 1 }) : async () => x;
+
+    expect(v).toEqual({ a: 1 });
+    expect(w).toBe(0);
+  });
+
+  test("templates, regular expressions and generic calls in the body", () => {
+    const v = a ? (x): unknown => [`${f<number>(1)}`, /a:b/.test("a:b"), f<string>("c")] : 0;
+
+    expect((v as () => unknown)()).toEqual(["1", true, "c"]);
+  });
+});

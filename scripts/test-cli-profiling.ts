@@ -778,29 +778,43 @@ export function verifyArrowProbeBound(): void {
     // parse does (#3475, ADR 0351): its type argument lists count as
     // type-argument probe tokens, an asserted type and a generic arrow's type
     // parameters are not counted, as a type annotation is not, and the rest
-    // counts as arrow probe tokens. Each counter
-    // stays in proportion to the size of a chain of such conditionals and of a
-    // nest of them, in arguments and in parameter defaults. (A nest in each
-    // other's consequents, and a line of comparisons in one body, cost the
-    // square of their size before this reading too: #3553.)
+    // counts as arrow probe tokens. Each counter stays in proportion to the
+    // size of a chain of such conditionals and of a nest of them, in
+    // arguments and in parameter defaults. A line of comparisons in one body
+    // and a nest in each other's consequents, alone and mixed with what else
+    // a body holds, stay in proportion too: each scan's end is kept, and the
+    // parse reads a body's `<` from the record it leaves (#3553).
     const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
-    const bodies: [string, (n: number) => string, number][] = [
-      ["a chain of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
-      ["a chain of bodies asserting a type with two arguments", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
-      ["a chain of bodies constructing with two type arguments", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
-      ["a chain of bodies that are generic arrows", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
-      ["a nest of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
-      ["a nest of parameter defaults whose bodies assert a type with two arguments", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
+    const tick = "`";
+    const bodies: [string, string, (n: number) => string, number][] = [
+      ["a chain of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies asserting a type with two arguments", "ts", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
+      ["a chain of bodies constructing with two type arguments", "ts", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies that are generic arrows", "ts", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
+      ["a nest of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
+      ["a nest of parameter defaults whose bodies assert a type with two arguments", "ts", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
+      // #3553's two shapes.
+      ["a line of comparisons in one body", "ts", (n) => `c ? (p): T => ${"a < ".repeat(n)}b : 1`, 500],
+      ["a nest in each other's consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}x${" : 1".repeat(n)}`, 75],
+      // Mixtures: each level of the nest holds something else as well.
+      ["a nest whose levels test comparisons", "ts", (n) => `${"c ? (p): T => a < b < ".repeat(n)}x${" : 1".repeat(n)}`, 75],
+      ["a nest whose levels compare inside nested conditionals", "ts", (n) => `${"c ? (p): T => (a < b ? a < x : b) ? ".repeat(n)}x${" : 1 : 1".repeat(n)}`, 75],
+      ["a nest through class expressions with type parameters", "ts", (n) => `${"c ? (p): T => class<A, B> extends Box { m() { return ".repeat(n)}x${"; } } : 1".repeat(n)}`, 75],
+      ["a nest through templates", "ts", (n) => `${`c ? (p): T => ${tick}\${`.repeat(n)}x${`}${tick} : 1`.repeat(n)}`, 75],
+      ["a nest through regular expressions", "ts", (n) => `${"c ? (p): T => /a:b/.test(".repeat(n)}x${") : 1".repeat(n)}`, 75],
+      ["a nest through generic calls", "ts", (n) => `${"c ? (p): T => f<number>(a < b, ".repeat(n)}x${") : 1".repeat(n)}`, 75],
+      ["a nest through JSX elements", "tsx", (n) => `${"c ? (p): T => <i>{".repeat(n)}x${"}</i> : 1".repeat(n)}`, 75],
+      ["a line of comparisons in a nest of consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}${"a < ".repeat(n)}b${" : 1".repeat(n)}`, 75],
     ];
-    for (const [what, text, size] of bodies) {
+    for (const [what, extension, text, size] of bodies) {
       const [short, long] = [size, size * 2].map((n) =>
-        compileCounters(tmp, `body-${n}`, "ts", `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.ts)`));
+        compileCounters(tmp, `body-${n}`, extension, `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.${extension})`));
       for (const counter of ["arrowProbeTokens", "typeArgumentProbeTokens"]) {
         if (long[counter] > Math.max(short[counter], 1) * 2.5)
-          throw new Error(`${what} (.ts) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
+          throw new Error(`${what} (.${extension}) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
       }
       if (!(short.arrowProbeTokens > 0))
-        throw new Error(`${what} (.ts) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
+        throw new Error(`${what} (.${extension}) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
     }
   } finally {
     clean(tmp);
