@@ -24077,12 +24077,18 @@ await section("Memory budget: a string result is reserved before it is made (#28
 // 4-character appends took 48 s, 5 s of it on the CPU, where main takes
 // 0.06 s. The work is counted, not timed: the collections, and the bytes
 // allocated during the run, which count every copy. One copy per append gives
-// tens of thousands of collections and gigabytes of copies; these runs make at
-// most 41 collections and allocate under 9 times the limit. The string reaches
-// at least 40% of the limit (45% to 48% here), so a rule that refuses early
-// fails too, and the peak stays within the limit. 9 MiB and 24 MiB took that
-// path for the appends, 9 MiB and 16 MiB for btoa, which builds its result by
-// appending.
+// tens of thousands of collections and gigabytes of copies; these runs allocate
+// under 9 times the limit. How many minor collections they take depends on the
+// room the last buffer leaves, which a few bytes of the heap decide: the
+// nursery takes no more than that room, but never less than 64 KiB
+// (NURSERY_MIN_ROOM). The
+// same btoa run makes 34 collections at 15,104 KiB and over 300 at 15,040 KiB,
+// at most one of them major, for about the same bytes. So a collection for each
+// 64 KiB allocated is expected work, and 200 more are allowed. The string
+// reaches at least 40% of the limit (45% to 48% here), so a rule that refuses
+// early fails too, and the peak stays within the limit. 9 MiB and 24 MiB took
+// that path for the appends, 9 MiB and 16 MiB for btoa, which builds its result
+// by appending.
 await section("Memory budget: appends near the limit regrow a few times, not at every append (#2890)...", async () => {
   const tmp = makeTmp();
   try {
@@ -24131,8 +24137,9 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
       }
       if (gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
-      if (gc.collections > 200)
-        failures.push(`${label}: ${gc.collections} collections, more than 200: the buffer regrows at every append`);
+      const most = 200 + Math.ceil(gc.allocatedDuringRunBytes / (64 * 1024));
+      if (gc.collections > most)
+        failures.push(`${label}: ${gc.collections} collections for ${gc.allocatedDuringRunBytes} bytes allocated, more than ${most}: the buffer regrows at every append`);
       if (gc.allocatedDuringRunBytes > 16 * gc.limitBytes)
         failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 16 times the limit: the string is copied at every append`);
       if (grows && Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
