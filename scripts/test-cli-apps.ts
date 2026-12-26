@@ -8925,6 +8925,54 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
   }
 });
 
+await section("TestRunner: an external snapshot whose property shape does not match runs no serializer and keeps its entry (#3045)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "shape.test.js");
+    const snapshot = join(tmp, "__snapshots__", "shape.test.js.snap");
+    // a serializer that counts its calls, and a test after the snapshot's that checks the count
+    const source = (shape: string, calls: string) => [
+      "let calls = 0;",
+      'expect.addSnapshotSerializer({ test: (v) => { calls++; return v !== null && typeof v === "object" && "id" in v; }, serialize: () => "Record" });',
+      `test("record", () => { expect({ id: 1, name: "Ada" }).toMatchSnapshot(${shape}); });`,
+      `test("serializer calls", () => { expect(calls ${calls}).toBe(true); });`,
+      "",
+    ].join("\n");
+    const run = (extra: string[], env = localEnv) => {
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra],
+        { stdout: "pipe", stderr: "pipe", env },
+      );
+      return { proc, json: JSON.parse(proc.stdout.toString()) };
+    };
+
+    writeFileSync(file, source("{ id: expect.any(Number) }", "> 0"));
+    const first = run([]);
+    if (first.proc.exitCode !== 0 || !existsSync(snapshot))
+      throw new Error(`matching shape did not write its snapshot (exit ${first.proc.exitCode}): ${first.proc.stdout.toString()}${first.proc.stderr.toString()}`);
+    const written = readFileSync(snapshot, "utf8");
+
+    writeFileSync(file, source("{ id: expect.any(String) }", "=== 0"));
+    for (const [label, extra, env] of [
+      ["local", [], localEnv],
+      ["CI", [], { ...localEnv, CI: "1" }],
+      ["update", ["-u"], localEnv],
+    ] as const) {
+      const { proc, json } = run([...extra], env);
+      const failed: string[] = json.files[0].failedTests;
+      // only the snapshot fails, with the mismatch; its entry is neither rewritten, nor obsolete, nor pruned
+      if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 1 || failed.length !== 1 ||
+          !failed[0].startsWith('Test "record": Snapshot properties mismatched') ||
+          readFileSync(snapshot, "utf8") !== written)
+        throw new Error(`${label}: property mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };

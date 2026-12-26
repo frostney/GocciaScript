@@ -3607,8 +3607,9 @@ const
     '        if (hasProperties && !isPropertyShape(actual))'#10 +
     '          throw new Error(''Received value must be an object when the matcher has properties'');'#10 +
     '        const matched = !hasProperties || partialMatch(actual, properties);'#10 +
-    '        const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?'#10 +
-    '          mergePropertyShape(actual, properties) : actual));'#10 +
+    '        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest'#10 +
+    '        const received = matched ?'#10 +
+    '          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '''';'#10 +
     '        const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received, matched), ok = outcome[0], message = outcome[1];'#10 +
     '        if (!ok) failed(message);'#10 +
     '      }'#10 +
@@ -3633,8 +3634,9 @@ const
     '        if (hasProperties && !isPropertyShape(actual))'#10 +
     '          throw new Error(''Received value must be an object when the matcher has properties'');'#10 +
     '        const matched = !hasProperties || partialMatch(actual, properties);'#10 +
-    '        const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?'#10 +
-    '          mergePropertyShape(actual, properties) : actual));'#10 +
+    '        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest'#10 +
+    '        const received = matched ?'#10 +
+    '          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '''';'#10 +
     '        const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, matched,'#10 +
     '          argumentIndex);'#10 +
     '        const ok = outcome[0], message = outcome[1];'#10 +
