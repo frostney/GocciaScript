@@ -138,6 +138,9 @@ type
     FInstructionBudget: IGocciaInstructionBudget;
     FSetupAborted: TGocciaAbort;
     FSetupAbortFile: UnicodeString;
+    { the set-up steps running now (BeginSetUpStep): one a callback of a step's code starts runs under that step's
+      limits }
+    FSetUpDepth: Integer;
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
@@ -238,7 +241,8 @@ type
     function BeginSetUpLoads: TLoadRules;
     { a set-up step: what the host reads or evaluates for the engine before an entry (a globals module or data file, a
       --global value, a manifest, a config's virtual modules, a --module definition) runs under the run's four limits
-      as an entry does: the memory limit, a timeout and an instruction budget of its own, and the frame bound.
+      as an entry does: the memory limit, a timeout and an instruction budget of its own (a shared
+      InstructionBudget, when one is attached, is charged instead, as for the entry), and the frame bound.
       EndSetUpStep sets SetupAborted, and SetupAbortFile from Path, when a limit stopped it }
     procedure BeginSetUpStep(var Step: TGocciaSetUpStep; Loads, DiscardOnError: Boolean);
     procedure EndSetUpStep(var Step: TGocciaSetUpStep; const Path: UnicodeString; var Ok: Boolean;
@@ -1110,15 +1114,15 @@ begin
   Step := Default(TGocciaSetUpStep);
   Step.Loads := Loads;
   Step.DiscardOnError := DiscardOnError;
-  FSetupAborted := gaNone;
-  FSetupAbortFile := '';
-  TakeAbortedSetUpFile;
-  TakeDataRefused;
-  { a step from a callback of an entry (a module provider that defines a module) runs under that entry's limits,
-    which are in force }
-  Step.Armed := FEntryDepth = 0;
+  { a step from a callback of an entry or of another step (a module provider that defines a module) runs under the
+    limits in force, and leaves the outer step's record of a spent limit alone }
+  Step.Armed := (FEntryDepth = 0) and (FSetUpDepth = 0);
   if Step.Armed then
   begin
+    FSetupAborted := gaNone;
+    FSetupAbortFile := '';
+    TakeAbortedSetUpFile;
+    TakeDataRefused;
     Step.WeakMark := WeakCleanupMark;
     Step.ModuleMark := ModuleEvaluationMark;
     Step.RecordMark := ModuleCount;
@@ -1137,22 +1141,25 @@ begin
     Step.Sources := JSModuleSourcesEnabled;
     SetJSModuleSources(FJSModuleSources);
   end;
+  Inc(FSetUpDepth);
 end;
 
 procedure TGocciaEngine.EndSetUpStep(var Step: TGocciaSetUpStep; const Path: UnicodeString; var Ok: Boolean;
   var Err: UnicodeString);
 var Spent: UnicodeString;
 begin
+  Dec(FSetUpDepth);
   if Step.Loads then
   begin
     SetHostLoadRules(Step.Rules);
     SetJSModuleSources(Step.Sources);
   end;
   if not Step.Armed then Exit;
-  { the host's own parse of a data file that the memory limit refused, or a refusal still waiting for a back edge or
-    call when the step's code is done: no script can catch either any more, and disarming would drop the second, so
-    the step ends as the spent limit does }
-  if (TakeDataRefused and not Ok) or MemoryRefusalOutstanding then EndOnMemoryRefusal;
+  { the host's own parse of a data file that the memory limit refused (a --global value then falls back to its text,
+    which the step does not let stand), or a refusal still waiting for a back edge or call when the step's code is
+    done: no script can catch either any more, and disarming would drop the second, so the step ends as the spent
+    limit does }
+  if TakeDataRefused or MemoryRefusalOutstanding then EndOnMemoryRefusal;
   case LimitAbortKind of
     1: FSetupAborted := gaTimeout;
     2: FSetupAborted := gaInstructionLimit;

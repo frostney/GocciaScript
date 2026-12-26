@@ -2230,6 +2230,15 @@ end;
 procedure EndOnMemoryRefusal;
 begin
   if AbortKind <> 0 then Exit;
+  { the message names what was refused: a pending refusal's collection left LimitHeapBytes over the limit; else a
+    reservation's size, which may exceed the limit itself (a data file's one long string) }
+  if MemRefusePending then LimitRefusedBytes := 0
+  else if HeapRefusedBytes > 0 then LimitRefusedBytes := HeapRefusedBytes
+  else
+  begin
+    LimitRefusedBytes := 0;
+    LimitHeapBytes := GCOldBytes + HeapChargedExternalBytes;
+  end;
   MemRefusePending := False;
   AbortKind := 3;
   JitBlocked := True;
@@ -2586,6 +2595,8 @@ begin
   MemStrikes := 0;
   MemStrikeBytes := 0;
   LimitRefusedBytes := 0;
+  LimitHeapBytes := 0;
+  HeapRefusedBytes := 0;
   ReserveRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := JitBlockedNow;

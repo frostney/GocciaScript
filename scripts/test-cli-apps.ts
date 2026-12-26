@@ -27875,16 +27875,18 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         stderr: normalizeLineEndings(proc.stderr.toString()) };
     };
     const jsonError = (stdout: string) => JSON.parse(stdout).files[0].error;
-    // the steps: a --modules manifest, a config's modules, a --globals module, a config's globals
-    const steps: { name: string; file: string; args: string[]; config?: unknown; apps: (keyof typeof apps)[] }[] = [
+    // the steps: a --modules manifest, a config's modules, a --globals module, a config's globals (which reaches the
+    // engine through the same set-up call as --globals: one limit is enough to show the config's file is named)
+    const steps: { name: string; file: string; args: string[]; config?: unknown; apps: (keyof typeof apps)[]; once?: boolean }[] = [
       { name: "--modules manifest", file: "m.js", args: ["--modules=m.js"], apps: ["runner", "testrunner", "bench"] },
       { name: "a config's modules", file: "m.js", args: [], config: { modules: "./m.js" }, apps: ["runner", "testrunner", "bench"] },
       { name: "--globals module", file: "g.js", args: ["--globals=g.js"], apps: ["runner", "testrunner"] },
-      { name: "a config's globals", file: "g.js", args: [], config: { globals: ["./g.js"] }, apps: ["runner", "testrunner"] },
+      { name: "a config's globals", file: "g.js", args: [], config: { globals: ["./g.js"] }, apps: ["runner", "testrunner"], once: true },
     ];
     let n = 0;
     for (const limit of limits) {
       for (const step of steps) {
+        if (step.once && limit !== limits[0]) continue;
         const dir = join(tmp, `case-${n++}`);
         mkdirSync(dir);
         for (const [name, source] of Object.entries(common)) writeFileSync(join(dir, name), source);
@@ -27904,16 +27906,69 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
           const json = run([...args, app === "bench" ? "--format=json" : "--output=json"], dir);
           const error = jsonError(json.stdout);
           if (json.exitCode !== 1 || error?.type !== limit.type || error?.fileName !== join(dir, step.file) ||
-              error?.line !== null || !limit.text.endsWith(error?.message))
+              error?.line !== null || `Fatal error: ${error?.message}` !== limit.text)
             throw new Error(`${label} JSON: expected ${limit.type} at ${step.file}, got exit ${json.exitCode}: ${JSON.stringify(error)}`);
         }
       }
     }
 
     // the REPL defines the same manifests before its first input, and reports a spent limit as the runners do
-    const repl = run([REPL, "--timeout=300", "--modules=m.js"], join(tmp, "case-0"));
-    if (repl.exitCode !== 1 || !repl.stdout.includes(`Fatal error: file timed out after 300ms\n  --> ${join(tmp, "case-0", "m.js")}\n`))
+    const case0 = join(tmp, "case-0");
+    const repl = run([REPL, "--timeout=300", "--modules=m.js"], case0);
+    if (repl.exitCode !== 1 || !repl.stdout.includes(`Fatal error: file timed out after 300ms\n  --> ${join(case0, "m.js")}\n`))
       throw new Error(`REPL --timeout=300 in a --modules manifest: expected the limit and m.js, got exit ${repl.exitCode}:\n${repl.stdout}${repl.stderr}`);
+    // --hide-paths shows the file as it shows the entry: from the working directory
+    const hidden = run([RUNNER, "--hide-paths", "--timeout=300", "--modules=m.js", "main.js"], case0);
+    if (hidden.exitCode !== 1 || !hidden.stdout.includes("Fatal error: file timed out after 300ms\n  --> m.js\n"))
+      throw new Error(`Runner --hide-paths --timeout=300 in a --modules manifest: expected m.js as given, got exit ${hidden.exitCode}:\n${hidden.stdout}${hidden.stderr}`);
+    // the host environment module's limits: its time is its own window, and it is named as the other steps are
+    writeFileSync(join(case0, "env.js"), `${loop}\nexport {};\n`);
+    const env = run([RUNNER, "--timeout=300", "--host-environment=env.js", "main.js"], case0);
+    if (env.exitCode !== 1 || !env.stdout.includes(`Fatal error: file timed out after 300ms\n  --> ${join(case0, "env.js")}\n`) ||
+        env.stdout.includes("ENTRY RAN"))
+      throw new Error(`Runner --timeout=300 in a host environment module: expected the limit and env.js, got exit ${env.exitCode}:\n${env.stdout}${env.stderr}`);
+    const envJson = jsonError(run([RUNNER, "--timeout=300", "--host-environment=env.js", "main.js", "--output=json"], case0).stdout);
+    if (envJson?.type !== "TimeoutError" || envJson?.fileName !== join(case0, "env.js"))
+      throw new Error(`Runner --timeout=300 in a host environment module, JSON: expected a TimeoutError at env.js, got ${JSON.stringify(envJson)}`);
+    // a --global value has no file: a refusal of its parse ends the step with no file line, and JSON names the entry;
+    // its text is not let stand in place of the value the parse refused
+    const globalValue = `--global=q=[${Array(20000).fill("[]").join(",")},1]`;
+    const inline = run([RUNNER, "--max-memory=2000000", globalValue, "main.js"], case0);
+    if (inline.exitCode !== 1 || !/Fatal error: (Live heap of \d+ bytes exceeds|An allocation of \d+ bytes does not fit under) the memory limit of 2000000 bytes\n/.test(inline.stdout) ||
+        inline.stdout.includes("-->") || inline.stdout.includes("ENTRY RAN"))
+      throw new Error(`Runner --max-memory=2000000 with a --global value it refuses: expected the spent limit and no file, got exit ${inline.exitCode}:\n${inline.stdout}${inline.stderr}`);
+    const inlineJson = jsonError(run([RUNNER, "--max-memory=2000000", globalValue, "main.js", "--output=json"], case0).stdout);
+    if (inlineJson?.type !== "MemoryLimitError" || inlineJson?.fileName !== "main.js")
+      throw new Error(`Runner --max-memory=2000000 with a --global value it refuses, JSON: expected a MemoryLimitError at the entry, got ${JSON.stringify(inlineJson)}`);
+
+    // --sandbox: the root's spent set-up limit is its own timeout, with the file; a nested run whose set-up spends the
+    // time its parent left ends as a timeout, which its caller reads as one, with no host path
+    const sandboxDir = join(tmp, "sandbox");
+    mkdirSync(sandboxDir);
+    writeFileSync(join(sandboxDir, "main.js"), common["main.js"]);
+    writeFileSync(join(sandboxDir, "m.js"), `${loop}\nexport default {};\n`);
+    const sandboxRoot = run([RUNNER, "--sandbox", "--timeout=300", "--modules=m.js", "main.js"], sandboxDir);
+    const sandboxOut = sandboxRoot.stdout + sandboxRoot.stderr;
+    if (sandboxRoot.exitCode !== 1 || !sandboxOut.includes(`file timed out after 300ms\n  --> ${join(sandboxDir, "m.js")}\n`) ||
+        sandboxOut.includes("ENTRY RAN"))
+      throw new Error(`Runner --sandbox --timeout=300 in a --modules manifest: expected the limit and m.js, got exit ${sandboxRoot.exitCode}:\n${sandboxOut}`);
+    // a manifest that takes 600 ms by the clock: the root's own window has room for it, the child's 400 ms or less not
+    const until = (ms: number) => `const t0 = performance.now();\nfor (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: performance.now() - t0 > ${ms} }) }) }) {}\n`;
+    writeFileSync(join(sandboxDir, "wait.js"), `${until(600)}export default {};\n`);
+    writeFileSync(join(sandboxDir, "parent.js"), [
+      'import { writeFileSync } from "fs";',
+      'import { runScript } from "goccia";',
+      "writeFileSync(\"/child.js\", 'console.log(\"CHILD RAN\");');",
+      until(2600),
+      'const child = runScript("/child.js");',
+      "console.log(JSON.stringify({ kind: child.failureKind, error: child.error }));",
+      "",
+    ].join("\n"));
+    const nested = run([RUNNER, "--sandbox", "--timeout=3000", "--modules=wait.js", "parent.js"], sandboxDir);
+    const nestedLine = nested.stdout.split("\n").find(line => line.startsWith("{")) ?? "";
+    const nestedResult = nestedLine ? JSON.parse(nestedLine) : {};
+    if (nested.exitCode !== 0 || nestedResult.kind !== "timeout" || String(nestedResult.error).includes(sandboxDir))
+      throw new Error(`Runner --sandbox: a nested run whose set-up spends its parent's time should end as a timeout, got exit ${nested.exitCode}:\n${nested.stdout}${nested.stderr}`);
 
     // --max-stack: a recursion in a globals module, a manifest or the host environment module is refused there
     const stackDir = join(tmp, "stack");
@@ -27955,6 +28010,13 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
           !out.includes(`  --> ${join(dataDir, file)}\n`) || out.includes("ENTRY RAN"))
         throw new Error(`${label} --max-memory: expected the spent memory limit at ${file}, got exit ${exitCode}:\n${out}`);
     }
+    // one string longer than the limit: the refused allocation is named, not a figure of an earlier refusal
+    writeFileSync(join(dataDir, "bigstr.json"), JSON.stringify({ s: "x".repeat(9_000_000) }));
+    const bigString = run([RUNNER, "--max-memory=16777216", "--globals=bigstr.json", "main.js"], dataDir);
+    const refused = /Fatal error: An allocation of (\d+) bytes does not fit under the memory limit of 16777216 bytes\n/.exec(bigString.stdout);
+    if (bigString.exitCode !== 1 || !refused || Number(refused[1]) <= 16777216 ||
+        !bigString.stdout.includes(`  --> ${join(dataDir, "bigstr.json")}\n`))
+      throw new Error(`Runner --globals with one string over --max-memory: expected the refused allocation's size at bigstr.json, got exit ${bigString.exitCode}:\n${bigString.stdout}${bigString.stderr}`);
     // a config's data manifest is named, not the config
     const configDataDir = join(dataDir, "config");
     mkdirSync(configDataDir);
@@ -27965,6 +28027,16 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     if (configData.exitCode !== 1 || !configData.stdout.includes(`  --> ${join(configDataDir, "bigman.json")}\n`) ||
         !configData.stdout.includes("Fatal error: Live heap of "))
       throw new Error(`Runner, a config's data manifest under --max-memory: expected the spent limit at bigman.json, got exit ${configData.exitCode}:\n${configData.stdout}${configData.stderr}`);
+    // a config that a config extends, whose own parse spends the limit, is named, not the config that extends it
+    const extendsDir = join(dataDir, "extends");
+    mkdirSync(extendsDir);
+    writeFileSync(join(extendsDir, "main.js"), common["main.js"]);
+    writeFileSync(join(extendsDir, "base.json"), big);
+    writeFileSync(join(extendsDir, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
+    const extended = run([RUNNER, "--max-memory=16777216", "main.js"], extendsDir);
+    if (extended.exitCode !== 1 || !extended.stdout.includes(`  --> ${join(extendsDir, "base.json")}\n`) ||
+        !extended.stdout.includes("Fatal error: Live heap of "))
+      throw new Error(`Runner, an extended config under --max-memory: expected the spent limit at base.json, got exit ${extended.exitCode}:\n${extended.stdout}${extended.stderr}`);
 
     // a small set-up that fits under a small limit still runs: what it keeps stays counted, and leaves room
     const smallDir = join(tmp, "small");
@@ -28010,6 +28082,11 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     const memory = run([BENCHRUNNER, "--no-progress", "--max-memory=16777216", "memory.bench.js"], benchDir);
     if (memory.exitCode !== 1 || !memory.stdout.includes(`ERROR: ${memoryText}`) || !memory.stderr.includes(memoryText))
       throw new Error(`BenchmarkRunner --max-memory: expected ${JSON.stringify(memoryText)} in the report and on stderr, got exit ${memory.exitCode}:\n${memory.stdout}${memory.stderr}`);
+    writeFileSync(join(benchDir, "loop.bench.js"), benchFile(loop));
+    const timeoutJson = run([BENCHRUNNER, "--no-progress", "--timeout=300", "loop.bench.js", "--format=json"], benchDir);
+    const timeoutFile = JSON.parse(timeoutJson.stdout).files[0];
+    if (timeoutJson.exitCode !== 1 || timeoutFile.error?.type !== "TimeoutError" || timeoutFile.error?.message !== "file timed out after 300ms")
+      throw new Error(`BenchmarkRunner --timeout=300 --format=json: expected a TimeoutError, got exit ${timeoutJson.exitCode}: ${JSON.stringify(timeoutFile)}`);
     const memoryJson = run([BENCHRUNNER, "--no-progress", "--max-memory=16777216", "memory.bench.js", "--format=json"], benchDir);
     const memoryFile = JSON.parse(memoryJson.stdout).files[0];
     if (memoryFile.error?.type !== "MemoryLimitError" || `Fatal error: ${memoryFile.error?.message}` !== memoryText ||

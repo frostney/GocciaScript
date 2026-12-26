@@ -51,8 +51,9 @@ The same limits bound what a file's engine reads or evaluates before its entry:
 a manifest, a globals module or data file, a `--global` or `--module` value and
 the host environment module. A limit one of them spends ends the file with the
 same type and text, and names the file that spent it on the next line
-(an indented `--> m.js`) and as the JSON error's `fileName`
-([Virtual Modules § Limits](virtual-modules.md#limits)).
+(an indented `--> m.js`) and as the JSON error's `fileName`; a `--global` or
+`--module` value has no file of its own, so its report has no such line and the
+JSON names the entry ([Virtual Modules § Limits](virtual-modules.md#limits)).
 
 Another thread stops a run through the handle `TGocciaEngine.CaptureAbortHandle`
 returns ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)):

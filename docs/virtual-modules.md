@@ -131,7 +131,9 @@ definitions and the `host-environment` module
 
 - **`--timeout` and `--max-instructions`** count from the start of each step,
   with a deadline and a budget of their own of the run's values. The entry's
-  own start when it is handed to the engine.
+  own starts when it is handed to the engine. An embedder's shared instruction
+  budget is charged for every step, as for the entry
+  ([Embedding § Sharing an instruction budget](embedding.md#sharing-an-instruction-budget)).
 - **`--max-memory`** is one budget for the file's engine. A step's allocations
   count against it, and what a step keeps alive, such as a global's value or a
   virtual module's source, stays counted while the entry runs. A step meets the
@@ -147,6 +149,10 @@ status 1. The report gives the limit's own text, followed by the file that
 spent it: `Fatal error: file timed out after 300ms` and then an indented `--> m.js`. In
 a JSON report the error has the limit's own `type` (`TimeoutError`,
 `InstructionLimitError`, `MemoryLimitError`) and that file as its `fileName`.
+A `--global` or `--module` value has no file of its own: its report has no
+`-->` line, and its JSON error names the entry. Under `--sandbox` the run ends
+as the same limit in its code ends it, and a nested run's `failureKind` is
+`timeout` or `resource-limit`; only the root's report names the file.
 Each file of a run has an engine of its own, so its set-up runs again under
 fresh limits.
 

@@ -37,6 +37,7 @@ type
     function Transitive(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function InjectsGlobals(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function Slow(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+    function DefinesInStep(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
   end;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -124,6 +125,19 @@ begin
   if EvaluateModuleNamespace('host:loop', Namespace) then
     raise Exception.Create('a graph still loading its imports was linked');
   Result := False;
+end;
+
+{ defines a module while a set-up step imports this one (a set-up call inside a set-up step), then answers }
+function TProvider.DefinesInStep(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Err: UnicodeString;
+begin
+  Inc(Calls);
+  if not Engine.DefineInlineVirtualModule('host:in-step=export const inner = 2;', '', Err) then
+    SetupError := Err;
+  AAnswer.Kind := mpaSource;
+  AAnswer.Source := 'export const x = 1;';
+  Result := True;
 end;
 
 { tries InjectModuleGlobals inside the run, then answers }
@@ -490,6 +504,49 @@ begin
     Provider.Free;
     Lines.Free;
     DeleteFile(Manifest);
+  end;
+end;
+
+{ a provider that defines a module while a globals module imports its own (a set-up step inside a set-up step) leaves
+  the globals module under the run's limits: the loop after the import still ends at the timeout, which names the
+  globals module (ADR 0367) }
+procedure CheckSetUpStepInStep;
+var
+  Engine: TGocciaEngine;
+  Provider: TProvider;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+  Path: string;
+  Lines: TStringList;
+begin
+  Provider := TProvider.Create;
+  Path := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(ParamStr(0)))) + 'provider-step-globals.mjs';
+  Lines := TStringList.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Lines.Text := 'import { x } from "host:step"; export const fromStep = x;' + LineEnding +
+      'for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}';
+    Lines.SaveToFile(Path);
+    Provider.Engine := Engine;
+    Engine.ResultForm := grfString;
+    Engine.TimeoutMs := 300;
+    Check(Engine.DefineModuleProvider('host:step', Provider.DefinesInStep, ErrorText), ErrorText);
+    ErrorText := '';
+    Check(not Engine.InjectModuleGlobals(UnicodeString(Path), ErrorText) and (Engine.SetupAborted = gaTimeout),
+      'a set-up call inside a globals module''s import took its timeout away: ' + ErrorText);
+    Check((Provider.Calls = 1) and (Provider.SetupError = ''),
+      'the provider did not define its module during the step: ' + Provider.SetupError);
+    Check(Engine.SetupAbortFile = UnicodeString(ExpandFileName(Path)),
+      'the spent timeout named ' + Engine.SetupAbortFile + ', not the globals module');
+    // the step's limits are disarmed after it: a run gets its own
+    Engine.TimeoutMs := 0;
+    RunResult := Engine.Run('/after-step.js', '1 + 1;');
+    Check(RunResult.Ok and (RunResult.ResultText = '2'), 'a run after the step failed: ' + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+    Provider.Free;
+    Lines.Free;
+    DeleteFile(Path);
   end;
 end;
 
@@ -1216,6 +1273,7 @@ begin
   CheckSetupImport;
   CheckConfigSetupImport;
   CheckNestedSetup;
+  CheckSetUpStepInStep;
   CheckRecordHash;
   CheckTransitiveLoad;
   CheckGlobalsInsideRun;

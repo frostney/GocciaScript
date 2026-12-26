@@ -1703,6 +1703,7 @@ var
   Verdict: TGocciaConfigTrustVerdict;
   Effective: TGocciaCapabilityAuditEvent;
   Error: string;
+  Abort: EGocciaSandboxSetUpAbort;
 begin
   EmptyConfig := nil;
   Verdict := FileConfigVerdict('');
@@ -1747,7 +1748,20 @@ begin
   SandboxHostReads(True);
   try
     if not DefineCommandLineVirtualModules(ARun.Engine, Error) then
+    begin
+      { a spent limit ends the run as the same limit in its code does; the root's report names the host file that
+        spent it, which a nested run's caller does not see }
+      if ARun.Engine.SetupAborted <> gaNone then
+      begin
+        Abort := EGocciaSandboxSetUpAbort.Create(Error);
+        Abort.Aborted := ARun.Engine.SetupAborted;
+        if (ARun.Parent = nil) and (ARun.Engine.SetupAbortFile <> '') then
+          Abort.Location := '  --> ' + EngineOptions.ShownPathWhen(UTF8Encode(ARun.Engine.SetupAbortFile),
+            ResolveFlagOption(EngineOptions.HidePaths, EmptyConfig));
+        raise Abort;
+      end;
       raise Exception.Create(Error);
+    end;
   finally
     SandboxHostReads(False);
   end;

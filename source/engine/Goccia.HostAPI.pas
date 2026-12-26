@@ -103,8 +103,8 @@ function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; co
   var Err: UnicodeString): Boolean;
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
-{ the config's manifest a spent limit stopped since the last call, as the loader was asked for it, and '' for none: the
-  file a set-up step names as the one that spent it (TGocciaEngine.SetupAbortFile) }
+{ the config's manifest, or the config it extends, that a spent limit stopped since the last call, and '' for none:
+  the file a set-up step names as the one that spent it (TGocciaEngine.SetupAbortFile) }
 function TakeAbortedSetUpFile: UnicodeString;
 { whether a host data file's parse (a globals file, a manifest, a config, a --global value) failed since the last call
   while the memory limit refused it: a refusal no script could catch (TGocciaEngine.EndSetUpStep) }
@@ -2677,7 +2677,7 @@ end;
 threadvar
   { a config's manifest as the config wrote it, and the path it names: a refusal names it as written }
   ManifestWritten, ManifestPath: UnicodeString;
-  { the manifest a spent limit stopped (TakeAbortedSetUpFile) }
+  { the manifest or extended config a spent limit stopped (TakeAbortedSetUpFile) }
   AbortedManifestPath: UnicodeString;
   { the directory of the config whose loads are being judged: what it names inside its own tree needs no grant }
   GuestScopeDir: string;
@@ -2787,6 +2787,9 @@ begin
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
   begin
     Err := TakePendingText;
+    { a config this one extends, whose parse a limit stopped, is the file a report names, as a manifest is }
+    if ((LimitAbortKind <> 0) or DataRefused) and (AbortedManifestPath = '') then
+      AbortedManifestPath := UnicodeString(ExpandFileName(UTF8Encode(ConfigPath)));
     Exit;
   end;
   if not IsObject(Cfg) then Exit(True);

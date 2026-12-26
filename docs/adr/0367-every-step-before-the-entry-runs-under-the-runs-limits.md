@@ -27,12 +27,15 @@ deadline of their own, of the same length as the entry's, armed when they start.
 - **Every step is armed.** `TGocciaEngine`'s set-up methods (`InjectModuleGlobals`, `InjectDataGlobals`,
   `InjectInlineGlobal`, `DefineModuleManifestVirtualModules`, `DefineManifestVirtualModules`,
   `DefineConfigVirtualModules` and `DefineInlineVirtualModule`) run through one pair, `BeginSetUpStep` and
-  `EndSetUpStep`, as the host environment module already did. A step called from inside an entry (a host callback)
-  runs under that entry's limits, which are in force, and arms nothing of its own.
+  `EndSetUpStep`; `Run` arms the host environment module's load with the same limits itself. A step called from
+  inside an entry, or from a callback of another step (a module provider that defines a module), runs under the
+  limits in force, arms nothing of its own and leaves the outer step's record of a spent limit alone.
 - **Time and instructions: one window per step.** Each step gets a deadline and an instruction budget of its own, of
   the run's length, armed when it starts and disarmed when it ends, as ADR 0277 gave the host environment module and
-  a globals module. The entry's own start when it is handed to the engine. A run whose set-up has three steps may so
-  take up to four times its `--timeout` before it ends. One shared window was weighed and not taken: the entry's
+  a globals module. The entry's own window starts when it is handed to the engine. A run whose set-up has three steps
+  may so take up to four times its `--timeout` before it ends. An engine with a shared instruction budget
+  ([ADR 0197](0197-engines-share-an-instruction-budget-through-reserves.md)) charges every step to it, as it charges
+  the entry, so a job's set-up spends the job's one budget. One shared window was weighed and not taken: the entry's
   limit would then depend on how much its host's set-up spent, and the rule the two existing steps followed would
   change for every embedder.
 - **Memory: one budget for the whole engine.** The ceiling is `MaxMemory` (`--max-memory`) from the first step on, and
@@ -44,10 +47,14 @@ deadline of their own, of the same length as the entry's, armed when they start.
 - **The audit hook** is installed for each step when the engine has an `AuditSink`, so a step's decisions reach the
   sink located where its code made them.
 - **A spent limit names the file that spent it.** `SetupAborted` says which limit stopped the step, and
-  `SetupAbortFile` which file: the manifest a config named rather than the config, the globals module or data file,
-  or none for a `--global` value or a `--module` definition. The command-line runners report it by the limit's own
-  text and error type, followed by an indented `--> <file>` line in a text report, and with that file as the error's
-  `fileName` in a JSON report. A host environment module that spends a limit is named the same way.
+  `SetupAbortFile` which file: the manifest a config named rather than the config (or the config it extends, when
+  that config's parse spent it), the globals module or data file, or none for a `--global` value or a `--module`
+  definition. The command-line runners report it by the limit's own text and error type, followed by an indented
+  `--> <file>` line in a text report, and with that file as the error's `fileName` in a JSON report; a step with no
+  file has no such line, and its JSON error names the entry. A host environment module that spends a limit is named
+  the same way. In sandbox mode the run ends as the same limit spent by its code ends it (a nested run's
+  `failureKind` is `timeout` or `resource-limit`), and only the root's report names the file: it is a host path, which
+  a nested run's caller does not see.
 - **A second file starts fresh.** Each file a runner runs gets an engine of its own, which runs the set-up again under
   fresh limits; nothing the first file's set-up spent counts against the second.
 
