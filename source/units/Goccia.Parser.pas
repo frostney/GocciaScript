@@ -15887,18 +15887,6 @@ var
     end;
   end;
 
-  // Ends a head from AStartIndex that could not be read up to a body, with
-  // the cursor at the token it stopped at. Its tokens are read once, whatever
-  // nests in them: when they were kept and pair their brackets, the scan goes
-  // on from there as after an operand (HeadResumed). A head reads its type
-  // parameters and its return type as the parse reads them, and the scans of
-  // its groups keep the ends of the scans in them, so nothing in its tokens
-  // is left for the stepping. Else the cursor and, when the tokens were not
-  // kept, the lexer go back to where the head started, and the scan steps
-  // over its tokens one by one. Either way the head is kept in
-  // FHeadFailures, so no scan tries it again, with whether the probe met
-  // what the parse refuses while it read the head. A head that ran to the
-  // end of the source (ReachedEnd) leaves the cursor there.
   // A head's parameters and superclass, and a function's body in a
   // superclass, are scanned by calls into this scan, so a function or class
   // head is a level of the parse's nesting (FNestingDepth) while it is read;
@@ -15914,6 +15902,18 @@ var
       FProbeRefused := True;
   end;
 
+  // Ends a head from AStartIndex that could not be read up to a body, with
+  // the cursor at the token it stopped at. Its tokens are read once, whatever
+  // nests in them: when they were kept and pair their brackets, the scan goes
+  // on from there as after an operand (HeadResumed). A head reads its type
+  // parameters and its return type as the parse reads them, and the scans of
+  // its groups keep the ends of the scans in them, so nothing in its tokens
+  // is left for the stepping. Else the cursor and, when the tokens were not
+  // kept, the lexer go back to where the head started, and the scan steps
+  // over its tokens one by one. Either way the head is kept in
+  // FHeadFailures, so no scan tries it again, with whether the probe met
+  // what the parse refuses while it read the head. A head that ran to the
+  // end of the source (ReachedEnd) leaves the cursor there.
   procedure FailHead(const AStartIndex, AStartOffset: Integer;
     const AStartLexer: TGocciaLexerCheckpoint; const AKeepTokens: Boolean);
   var
