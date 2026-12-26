@@ -11688,7 +11688,7 @@ const work = (text) => Function(text);`,
   }
 }
 
-// -- A binding named let through an escape, in strict code (#3087) -------------
+// -- A binding named let through an escape, in strict code (#3087, #3086) -------
 
 console.log("A binding named let through an escape, in strict code...");
 {
@@ -11697,8 +11697,9 @@ console.log("A binding named let through an escape, in strict code...");
   // `l\u0065t` is refused wherever strict code binds a name. The compiler
   // reported it in the loops it compiled, so a loop of a kind that is off,
   // reported or skipped before its head reached the compiler, let it through
-  // (#3087).
+  // (#3087), and an import binding was never checked for it (#3086).
   const reservedLet = "Unexpected strict mode reserved word 'let'";
+  const importLet = "Strict mode code must not bind reserved word 'let'";
   const escaped = "l\\u0065t";
   const inAsync = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
   const place = (template: string, name: string) => {
@@ -11754,13 +11755,44 @@ console.log("A binding named let through an escape, in strict code...");
       flags, { message: reservedLet, line: 1, column: 12 });
   }
 
-  // The other strict mode reserved words written with an escape, at the same
-  // places: refused in every profile at a loop head (guards: each was refused
-  // before #3087 as well, except in a for(;;) head's second declarator, which
-  // was that loop's error while it was off, and is reported at the name as
-  // the first is). `yield` in the head of a loop of a kind that is off is the
-  // compiler's early error and so that loop's, as ADR 0358 decides.
-  {
+  // An import binding is a binding in module code, which is strict: each form
+  // of it is refused with the message the other strict mode reserved words
+  // get there. A type-only specifier binds no value, and TypeScript 5.9.3
+  // refuses it all the same (TS1214), so it is refused too. An export name is
+  // an IdentifierName and may be `let`.
+  const dir = mkdtemp("goccia-import-let-");
+  try {
+    writeFileSync(join(dir, "m.js"), "export const x = 1;\nexport default 2;\nexport { x as let, x as static, x as yield };\n");
+    const imports = [
+      { desc: "an import binding after as", template: "import { x as @ } from './m.js';\n", file: "entry.mjs" },
+      { desc: "a default import binding", template: "import @ from './m.js';\n", file: "entry.mjs" },
+      { desc: "a namespace import binding", template: "import * as @ from './m.js';\n", file: "entry.mjs" },
+      { desc: "a shorthand import binding", template: "import { @ } from './m.js';\n", file: "entry.mjs" },
+      { desc: "a type-only import binding after as", template: "import { type x as @ } from './m.js';\n", file: "entry.mts" },
+      { desc: "a shorthand type-only import binding", template: "import { type @ } from './m.js';\n", file: "entry.mts" },
+    ];
+    for (const { desc, template, file } of imports) {
+      const { source, line, column } = place(template, escaped);
+      const path = join(dir, file);
+      writeFileSync(path, `${source}console.log("after");\n`);
+      assertSyntaxError("", `${desc} written ${escaped}`, [path], { message: importLet, line, column });
+    }
+    // A guard: an export name is no binding.
+    {
+      const path = join(dir, "entry.mjs");
+      writeFileSync(path, `const a = 1;\nexport { a as ${escaped} };\nconsole.log("after");\n`);
+      const { exitCode, json } = runLoaderJson("", [path]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+        throw new Error(`an export name written ${escaped} should be valid, got exit=${exitCode} ${JSON.stringify(json.error)}`);
+    }
+
+    // The other strict mode reserved words written with an escape, at the same
+    // places: refused in every profile, at a loop head as at an import
+    // (guards: each was refused before #3087 and #3086 as well, except in a
+    // for(;;) head's second declarator, which was that loop's error while it
+    // was off, and is reported at the name as the first is). `yield` is
+    // refused at an import; in the head of a loop of a kind that is off it is
+    // the compiler's early error and so that loop's, as ADR 0358 decides.
     const otherWords = ["st\\u0061tic", "impl\\u0065ments", "interf\\u0061ce", "p\\u0061ckage", "priv\\u0061te",
       "prot\\u0065cted", "publ\\u0069c"];
     const unescape = (word: string) => word.replace(/\\u(\w{4})/, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
@@ -11772,7 +11804,20 @@ console.log("A binding named let through an escape, in strict code...");
         for (const { name, flags } of profiles)
           assertSyntaxError(source, `${JSON.stringify(source)} (${name})`, flags, { message, line, column });
       }
+      const { source, line, column } = place("import { x as @ } from './m.js';\n", word);
+      const path = join(dir, "entry.mjs");
+      writeFileSync(path, source);
+      assertSyntaxError("", `an import binding written ${word}`, [path], { message, line, column });
     }
+    {
+      const { source, line, column } = place("import { x as @ } from './m.js';\n", "yi\\u0065ld");
+      const path = join(dir, "entry.mjs");
+      writeFileSync(path, source);
+      assertSyntaxError("", "an import binding written yi\\u0065ld", [path],
+        { message: "Strict mode code must not bind reserved word 'yield'", line, column });
+    }
+  } finally {
+    clean(dir);
   }
 
   // Guards: the other places strict code binds a name refused `l\u0065t`

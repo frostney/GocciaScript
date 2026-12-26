@@ -4072,6 +4072,9 @@ begin
     Exit;
   if (not EffectiveNonStrictModeEnabled) and (AToken.Lexeme = KEYWORD_YIELD) then
     RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''', '''');
+  // No strictness test, as for eval and arguments below.
+  if AToken.Lexeme = KEYWORD_LET then
+    RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''', '''');
   // No strictness test: to ECMAScript an import declaration is module code, which
   // is always strict, so the name is checked even where this build accepts an
   // import in a non-strict script (docs/language.md)
