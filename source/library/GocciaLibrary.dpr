@@ -28,6 +28,7 @@ uses
   Goccia.Embed,
   Goccia.EngineFault,
   Goccia.FloatingPoint,
+  Goccia.NativeLimits,
   Goccia.ThreadCleanupRegistry,
   Goccia.VM;
 
@@ -87,6 +88,8 @@ begin
   if GetCurrentThreadId <> FThread then
     Exit(RUN_REFUSED);
   try
+    { a length that the UTF-16 copy cannot have is refused before anything is reserved for it }
+    CheckedNativeByteSize(Int64(ALength), SizeOf(WideChar));
     SetString(Bytes, ASource, ALength);
     Outcome := FEngine.Run(SOURCE_NAME, UTF8Decode(Bytes));
     if Outcome.Ok then
@@ -138,13 +141,30 @@ begin
     Exit;
   try
     Engine.Free;
-    RunThreadvarCleanups;
     Result := RUN_COMPLETED;
   except
     on E: Exception do
       if IsEngineFault(E) then
         AbortOnEngineFault(FAULT_SITE, E);
   end;
+end;
+
+{ Gives back all that the engine's units and Free Pascal's runtime keep for the
+  calling thread, which has no engine any more. Detaching does not finalize
+  thread variables, so the units let go of theirs first. }
+function ReleaseThread: Boolean;
+begin
+  Result := False;
+  try
+    RunThreadvarCleanups;
+    Result := True;
+  except
+    on E: Exception do
+      if IsEngineFault(E) then
+        AbortOnEngineFault(FAULT_SITE, E);
+  end;
+  if Result then
+    DetachThread;
 end;
 
 { An engine for the calling thread, or nil with the reason in AMessage, a
@@ -157,7 +177,7 @@ begin
   EnterGocciaFloatingPointScope(Host);
   Result := CreateEngine(AMessage, ASize);
   if not ThreadHasEngine then
-    DetachThread;
+    ReleaseThread;
   LeaveGocciaFloatingPointScope(Host);
 end;
 
@@ -175,10 +195,13 @@ begin
   LeaveGocciaFloatingPointScope(Host);
 end;
 
-{ The last run's result or error as UTF-8 text. It stays until the engine's
-  next run or its end. }
-function EngineText(const AEngine: Pointer): PAnsiChar; cdecl;
+{ The last run's result or error as UTF-8 text, with its length in ALength,
+  because a JavaScript string can hold U+0000. It stays until the engine's next
+  run or its end. }
+function EngineText(const AEngine: Pointer; out ALength: SizeUInt): PAnsiChar;
+  cdecl;
 begin
+  ALength := Length(TGocciaLibraryEngine(AEngine).FText);
   Result := PAnsiChar(TGocciaLibraryEngine(AEngine).FText);
 end;
 
@@ -190,15 +213,15 @@ begin
 end;
 
 { Frees the engine on its own thread, with everything the library keeps for
-  that thread: 0, or 2 when another thread asked. }
+  that thread: 0, or 2 when another thread asked or freeing it failed. }
 function EngineFree(const AEngine: Pointer): LongInt; cdecl;
 var
   Host: TGocciaFloatingPointState;
 begin
   EnterGocciaFloatingPointScope(Host);
   Result := FreeEngine(AEngine);
-  if Result = RUN_COMPLETED then
-    DetachThread;
+  if (Result = RUN_COMPLETED) and not ReleaseThread then
+    Result := RUN_REFUSED;
   LeaveGocciaFloatingPointScope(Host);
 end;
 

@@ -36,7 +36,7 @@ enum { COMPLETED = 0, THREW = 1, REFUSED = 2 };
 #define EXPORTS(X)                                                             \
   X(void *, goccia_engine_create, (char *message, size_t size))                \
   X(int, goccia_engine_run, (void *engine, const char *source, size_t length)) \
-  X(const char *, goccia_engine_text, (void *engine))                          \
+  X(const char *, goccia_engine_text, (void *engine, size_t *length))                          \
   X(int, goccia_engine_jit, (void *engine))                                    \
   X(int, goccia_engine_free, (void *engine))
 
@@ -128,11 +128,24 @@ static void destroy(void *engine) {
   if (status != COMPLETED) fail("freeing the engine gave %d", status);
 }
 
-static void expect(void *engine, int status, const char *source, const char *text) {
+/* a run's status and text, which can hold a NUL, against the expected ones; `where` says more about a failure */
+static void check_run(const char *where, const char *source, int status, const char *text, size_t length, int got,
+                      const char *got_text, size_t got_length) {
+  if (!got_text) fail("%s%s\n  expected status %d and: %s\n  got status %d and no text", where, source, status, text, got);
+  if (got != status || got_length != length || memcmp(got_text, text, length + 1) != 0)
+    fail("%s%s\n  expected status %d and %lu bytes: %s\n  got status %d and %lu bytes: %s", where, source, status,
+         (unsigned long)length, text, got, (unsigned long)got_length, got_text);
+}
+
+static void expect_bytes(void *engine, int status, const char *source, const char *text, size_t length) {
+  size_t got_length = 0;
   int got = lib.goccia_engine_run(engine, source, strlen(source));
-  const char *got_text = lib.goccia_engine_text(engine);
-  if (got != status || strcmp(got_text, text) != 0)
-    fail("%s\n  expected status %d and: %s\n  got status %d and: %s", source, status, text, got, got_text);
+  const char *got_text = lib.goccia_engine_text(engine, &got_length);
+  check_run("", source, status, text, length, got, got_text, got_length);
+}
+
+static void expect(void *engine, int status, const char *source, const char *text) {
+  expect_bytes(engine, status, source, text, strlen(text));
 }
 
 /* ---- threads ---- */
@@ -295,6 +308,10 @@ static void results_and_errors(void) {
   expect(engine, THREW, "1 +", "Expected expression");
   expect(engine, COMPLETED, "try { null.missing } catch (error) { error.name }", "TypeError");
   expect(engine, COMPLETED, "kept + ' after errors'", "state after errors");
+  expect_bytes(engine, COMPLETED, "'a\\u0000b'", "a\0b", 3);
+  expect_bytes(engine, THREW, "throw new Error('a\\u0000b')", "Error: a\0b", 10);
+  if (lib.goccia_engine_run(engine, "1", SIZE_MAX) != REFUSED) fail("a source of SIZE_MAX bytes was not refused");
+  expect(engine, COMPLETED, "kept + ' after a refusal'", "state after a refusal");
   destroy(engine);
 }
 
@@ -341,13 +358,16 @@ static void *use_foreign_engine(void *engine) {
 static void engine_stays_on_its_thread(void) {
   pthread_t thread;
   void *engine = create();
-  const char *text;
+  const char *text, *text_after;
+  size_t length = 0;
   expect(engine, COMPLETED, "'the owner\\'s result'", "the owner's result");
-  text = lib.goccia_engine_text(engine);
+  text = lib.goccia_engine_text(engine, &length);
   start(&thread, use_foreign_engine, engine);
   THREADS(pthread_join(thread, NULL));
-  if (lib.goccia_engine_text(engine) != text || strcmp(text, "the owner's result") != 0)
-    fail("calls from another thread changed the result to: %s", lib.goccia_engine_text(engine));
+  text_after = lib.goccia_engine_text(engine, &length);
+  check_run("after calls from another thread: ", "the owner's text", COMPLETED, "the owner's result",
+            strlen("the owner's result"), COMPLETED, text_after, length);
+  if (text_after != text) fail("calls from another thread moved the owner's text");
   expect(engine, COMPLETED, "2 + 2", "4");
   destroy(engine);
 }
@@ -379,17 +399,18 @@ static void threads_at_the_same_time(void) { run_threads(TOGETHER, work); }
 /* one run while the thread has the settings `host`, checked under the C program's own, which printing needs */
 static void run_under(struct settings host, struct settings original, void *engine, int status, const char *source,
                       const char *text) {
+  char where[80];
   const char *got_text;
+  size_t length = 0;
   int got;
+  snprintf(where, sizeof where, "under the host's settings %llx/%x: ", host.vector, host.x87);
   write_settings(host);
   got = lib.goccia_engine_run(engine, source, strlen(source));
   expect_settings("a run", host);
-  got_text = lib.goccia_engine_text(engine);
+  got_text = lib.goccia_engine_text(engine, &length);
   expect_settings("reading the result", host);
   write_settings(original);
-  if (got != status || strcmp(got_text, text) != 0)
-    fail("under the host's settings %llx/%x %s\n  expected status %d and: %s\n  got status %d and: %s", host.vector,
-         host.x87, source, status, text, got, got_text);
+  check_run(where, source, status, text, strlen(text), got, got_text, length);
 }
 
 static void *arithmetic_on_a_thread(void *unusual) {
