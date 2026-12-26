@@ -8969,6 +8969,57 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
   }
 });
 
+await section("TestRunner: a snapshot whose property shape does not match runs no serializer, and its external and inline entries stay (#3045)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "shape.test.js");
+    const snapshot = join(tmp, "__snapshots__", "shape.test.js.snap");
+    // a serializer that counts its calls, both matchers, and a test after theirs that checks the count
+    const source = (shape: string, calls: string) => [
+      "let calls = 0;",
+      'expect.addSnapshotSerializer({ test: (v) => { calls++; return v !== null && typeof v === "object" && "id" in v; }, serialize: () => "Record" });',
+      `test("record", () => { expect({ id: 1, name: "Ada" }).toMatchSnapshot(${shape}); });`,
+      `test("inline", () => { expect({ id: 1, name: "Ada" }).toMatchInlineSnapshot(${shape}, \`Record\`); });`,
+      `test("serializer calls", () => { expect(calls ${calls}).toBe(true); });`,
+      "",
+    ].join("\n");
+    const run = (extra: string[], env = localEnv) => {
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra],
+        { stdout: "pipe", stderr: "pipe", env },
+      );
+      return { proc, json: JSON.parse(proc.stdout.toString()) };
+    };
+
+    writeFileSync(file, source("{ id: expect.any(Number) }", "> 0"));
+    const first = run([]);
+    if (first.proc.exitCode !== 0 || !existsSync(snapshot))
+      throw new Error(`matching shape did not write its snapshot (exit ${first.proc.exitCode}): ${first.proc.stdout.toString()}${first.proc.stderr.toString()}`);
+    const written = readFileSync(snapshot, "utf8");
+
+    const mismatched = source("{ id: expect.any(String) }", "=== 0");
+    writeFileSync(file, mismatched);
+    for (const [label, extra, env] of [
+      ["local", [], localEnv],
+      ["CI", [], { ...localEnv, CI: "1" }],
+      ["update", ["-u"], localEnv],
+    ] as const) {
+      const { proc, json } = run([...extra], env);
+      const failed: string[] = json.files[0].failedTests;
+      // only the two snapshots fail, with the mismatch; neither entry is rewritten, obsolete or pruned
+      if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || failed.length !== 2 ||
+          !failed[0].startsWith('Test "record": Snapshot properties mismatched') ||
+          !failed[1].startsWith('Test "inline": Snapshot properties mismatched') ||
+          readFileSync(snapshot, "utf8") !== written || readFileSync(file, "utf8") !== mismatched)
+        throw new Error(`${label}: property mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };
@@ -9708,6 +9759,146 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
     if (json.passed !== 1 || json.failed !== 0)
       throw new Error(`TestRunner --output=json pass/fail mismatch: ${json.passed}/${json.failed}`);
     assertCommonJsonFile(json.files[0], "TestRunner --output=json file", file);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: expect.assertions counts expect calls, a thrown error still fails, and the report adds up the calls (#3611)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "assertion-count.js");
+    writeFileSync(
+      file,
+      [
+        // the count is met, and the error the test throws is still its failure
+        'test("throws after its one expect", () => { expect.assertions(1); expect(1).toBe(1); throw new Error("boom"); });',
+        // an expect call without a matcher counts
+        'test("two calls without a matcher", () => { expect.hasAssertions(); expect(1); expect(2); });',
+        'test("one call too few", () => { expect.assertions(2); expect(1); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    const expected = [
+      'Test "throws after its one expect": Error: boom',
+      'Test "one call too few": Expected 2 assertions, got 1',
+    ];
+    // each test's calls of expect, and one more for each failure no assertion made: 1 + 1, 2, 1 + 1
+    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || json.assertions !== 6 ||
+        failed.length !== 2 || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`assertion count mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, one after its test ended too, one after the file's result throws, and .for titles its cases, as in Vitest (#3486)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "soft.js");
+    writeFileSync(
+      file,
+      [
+        'expect.extend({ toBeEven: (r) => ({ pass: r % 2 === 0, message: () => `expected ${r} to be even` }) });',
+        'expect.extend({ toThrowOwn: () => { throw new TypeError("own"); } });',
+        'test("two soft failures, then one that ends the test", () => {',
+        '  expect.soft(1).toBe(2);',
+        '  expect.soft("a").not.toBe("a");',
+        '  expect(3).toBe(4);',
+        '  expect.soft(5).toBe(6);',
+        '});',
+        'test("a soft failure leaves the count to be checked", () => {',
+        '  expect.assertions(3);',
+        '  expect.soft(1).toBe(2);',
+        '  expect(1).toBe(1);',
+        '});',
+        'test("a soft rejection and an extend matcher", async () => {',
+        '  await expect.soft(Promise.resolve(1)).resolves.toBe(2);',
+        '  expect.soft(3).toBeEven();',
+        '});',
+        'describe("hooks", () => {',
+        '  beforeEach(() => { expect.soft("before").toBe("b"); });',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("each hook\'s soft failure", () => {',
+        '    onTestFinished(() => { expect.soft("finished").toBe("f"); });',
+        '  });',
+        '});',
+        'test("passes", () => { expect.soft(1).toBe(1); });',
+        'test("a soft matcher\'s own error does not count", () => { expect.assertions(1); expect.soft(1).toThrowOwn(); });',
+        'test("nor does it fill the count", () => { expect.assertions(2); expect.soft(1).toThrowOwn(); });',
+        'describe("after", () => {',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("a soft failure in afterEach after one that ends the test", () => { throw new Error("hard"); });',
+        '});',
+        'test.for([[1, 2]])("for %i and %i", () => { throw new Error("for"); });',
+        'describe.for([["x"]])("suite %s", () => { test("in a for suite", () => { throw new Error("suite"); }); });',
+        // an expectation kept for a later test fails its own test there, though that test already passed
+        'let kept;',
+        'test("kept for later", () => { kept = expect.soft(1); });',
+        'test("fails it later", () => { kept.toBe(2); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    // Vitest 4.1.10's JSON report lists 3, 2, 2, 3, 1, 2, 2, 1, 1 and 1 errors for the failed tests, in this order
+    const expected = [
+      'Test "two soft failures, then one that ends the test": Expected 1 to be 2',
+      'Test "two soft failures, then one that ends the test": Expected a not to be a',
+      'Test "two soft failures, then one that ends the test": Expected 3 to be 4',
+      'Test "a soft failure leaves the count to be checked": Expected 1 to be 2',
+      'Test "a soft failure leaves the count to be checked": Expected 3 assertions, got 2',
+      'Test "a soft rejection and an extend matcher": Expected 1 to be 2',
+      'Test "a soft rejection and an extend matcher": expected 3 to be even',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected before to be b',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected after to be a',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected finished to be f',
+      'Test "a soft matcher\'s own error does not count": TypeError: own',
+      'Test "nor does it fill the count": TypeError: own',
+      'Test "nor does it fill the count": Expected 2 assertions, got 1',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Error: hard',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Expected after to be a',
+      'Test "for 1 and 2": Error: for',
+      'Test "in a for suite" in suite "suite x": Error: suite',
+      'Test "kept for later": Expected 1 to be 2',
+    ];
+    // the calls of expect, soft ones included, and one for each failure no assertion made (a count's, a thrown
+    // error): 3, 2 + 1, 2, 3, 1, then 1 + 1, 1 + 2, 1 + 1, 1, 1, 1 and 0
+    if (proc.exitCode !== 1 || json.passed !== 2 || json.failed !== 10 || json.assertions !== 22 ||
+        failed.length !== expected.length || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`soft failures mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const text = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+    const lines = normalizeLineEndings(text.stdout.toString()).split("\n").filter((l) => l.includes("\u274C"));
+    if (lines.length !== expected.length)
+      throw new Error(`soft failures print ${lines.length} lines, not ${expected.length}: ${text.stdout.toString()}`);
+    // once the file's result is returned, a soft failure throws as a plain matcher's does and fails the file
+    const late = join(tmp, "late.js");
+    writeFileSync(
+      late,
+      [
+        "let k;",
+        'test("passes", () => { k = expect.soft(1); });',
+        "afterAll(() => { setTimeout(() => k.toBe(2), 0); });",
+        "",
+      ].join("\n"),
+    );
+    const lateProc = spawnSync(
+      [resolve(TESTRUNNER), late, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const lateFailed: string[] = JSON.parse(lateProc.stdout.toString()).files[0].failedTests;
+    if (lateProc.exitCode !== 1 || !lateFailed.some((f) => f.endsWith("AssertionError: Expected 1 to be 2")))
+      throw new Error(`a late soft failure passed (exit ${lateProc.exitCode}): ${lateProc.stdout.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -11565,7 +11756,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedMessage: "Execution exceeded instruction limit of 50000",
         expectedLine: null,
         expectedColumn: null,
-        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
       },
       {
         name: "top-level uncatchable --max-memory",
@@ -11581,7 +11772,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
         expectedLine: null,
         expectedColumn: null,
-        expectedErrorMessage: "RangeError: An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
+        expectedErrorMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
       },
     ];
 
@@ -11614,7 +11805,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
     }
 
     // Limits hit in a test, a hook or a describe body, which GocciaRunner cannot run, produce the same structured
-    // error object. A describe body runs while the file loads, so its errorMessage carries that phase's prefix.
+    // error object, and errorMessage names the limit by its own text there as at the top level (#3579).
     const suiteLimitCases: Array<{
       name: string;
       relPath: string;
@@ -11678,7 +11869,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
         expectedType: "InstructionLimitError",
         expectedMessage: "Execution exceeded instruction limit of 50000",
-        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
       },
       {
         name: "in-test uncatchable --max-memory",
@@ -18140,6 +18331,121 @@ await section("A path names the same file in every locale: imports, config outpu
   if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
 });
 
+await section("A module name and an import-map key on the command line name the same module in every locale (#3627)...", async () => {
+  // Each row is its own check; every failing row is reported, not only the first. `--module`'s name and the values of
+  // `--add`, `--remove` and `--update` are read from the argument's bytes as UTF-8 in every locale (ADR 0366), so each
+  // locale expects what a UTF-8 locale gives. Bun passes arguments as UTF-8, as a script or a UTF-8 terminal does.
+  // Windows takes no code page from a locale variable, so only the default runs there.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  const locales: [string, Record<string, string>][] = [["no locale variable", {}]];
+  if (process.platform !== "win32") {
+    locales.push(
+      ["LANG=en_US.UTF-8", { LANG: "en_US.UTF-8" }],
+      ["LANG=de_DE.ISO8859-1", { LANG: "de_DE.ISO8859-1" }],
+      ["LANG=de_DE.ISO8859-15", { LANG: "de_DE.ISO8859-15" }],
+      ["LC_ALL=C", ASCII_LOCALE],
+      ["LC_ALL=POSIX", { LC_ALL: "POSIX" }],
+    );
+  }
+  const run = (program: string, cwd: string, args: string[], env: Record<string, string>) => {
+    const proc = spawnSync([resolve(program), ...args], {
+      cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
+  };
+  const tmp = makeNativeTmp();
+  try {
+    const mods = join(tmp, "modules");
+    mkdirSync(mods);
+    writeFileSync(join(mods, "rel.js"), 'import { v } from "./é.js";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "bare.js"), 'import { v } from "host:é";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "rel.test.js"), 'import { v } from "./é.js";\ntest("v", () => { expect(v).toBe("found"); });\n');
+    const source = 'export const v = "found";';
+    const descriptor = JSON.stringify({ content: source });
+    // the guard: a config's module entry, UTF-8 text, which already worked in every locale
+    mkdirSync(join(mods, "cfg"));
+    writeFileSync(join(mods, "cfg", "rel.js"), 'import { v } from "./é.js";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "cfg", "goccia.json"), JSON.stringify({ module: `./é.js=${source}` }));
+    for (const [label, env] of locales) {
+      for (const [what, dir, args] of [
+        ["--module=./é.js=<source>", mods, ["rel.js", `--module=./é.js=${source}`]],
+        ["--module ./é.js=<descriptor>", mods, ["rel.js", "--module", `./é.js=${descriptor}`]],
+        ["--module=host:é=<source>", mods, ["bare.js", `--module=host:é=${source}`]],
+        ["config module ./é.js", join(mods, "cfg"), ["rel.js"]],
+      ] as const) {
+        const proc = run(RUNNER, dir, [...args], env);
+        check(`${what} with ${label}`, proc.exitCode === 0 && proc.stdout.split(/\r?\n/)[0] === "found",
+          `expected found and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+      }
+      const tested = run(TESTRUNNER, mods, ["rel.test.js", "-P", "--no-progress", `--module=./é.js=${source}`], env);
+      check(`GocciaTestRunner --module=./é.js with ${label}`, tested.exitCode === 0,
+        `expected the test to pass, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
+
+      // --remove and --update name the key goccia.json holds; neither reaches the network here
+      const packages = join(tmp, `packages-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+      mkdirSync(packages);
+      writeFileSync(join(packages, "goccia.json"), JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } }));
+      const removed = run(RUNNER, packages, ["--remove", "é"], env);
+      check(`--remove é with ${label}`,
+        removed.exitCode === 0 && JSON.stringify(JSON.parse(readFileSync(join(packages, "goccia.json"), "utf-8"))) ===
+          '{"imports":{}}',
+        `expected the entry removed and exit 0, got exit=${removed.exitCode} stdout=${removed.stdout} stderr=${removed.stderr}`);
+      writeFileSync(join(packages, "goccia.json"), JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } }));
+      // the key is found, so the update asks for the package's import grant before any fetch
+      const updated = run(RUNNER, packages, ["--update=é"], env);
+      check(`--update=é with ${label}`,
+        updated.exitCode === 1 && updated.stderr.includes("import: github:o/r@v1.0.0") &&
+          !updated.stderr.includes("to update"),
+        `expected the entry found and its grant asked for, exit 1, got exit=${updated.exitCode} stderr=${updated.stderr}`);
+    }
+
+    if (process.platform !== "win32") {
+      // a name or key whose bytes are not UTF-8 names no module: a usage error before any file is touched or fetched,
+      // showing only --module's name and the whole value of the other three; a source in ISO-8859-1's bytes is text
+      // and runs
+      const shell = (command: string, env: Record<string, string>, cwd = mods) => {
+        const proc = spawnSync(["/bin/sh", "-c", command, "sh", resolve(RUNNER)], {
+          cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+        });
+        return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
+      };
+      for (const [label, env] of locales) {
+        const refused = shell(`exec "$1" rel.js "--module=./$(printf 'd\\351').js=export const v = 1;"`, env);
+        check(`--module=./d<E9>.js with ${label}`,
+          refused.exitCode === 2 && refused.stderr.includes("--module ./d\\xE9.js: the path's bytes are not UTF-8") &&
+            !refused.stderr.includes("export const"),
+          `expected the name refused and exit 2, got exit=${refused.exitCode} stderr=${refused.stderr}`);
+        const text = shell(`exec "$1" rel.js "--module=./é.js=export const v = \\"found$(printf '\\351')\\";"`, env);
+        check(`--module=./é.js=<source with E9> with ${label}`, text.exitCode === 0 && text.stdout.startsWith("found"),
+          `expected the source run and exit 0, got exit=${text.exitCode} stdout=${text.stdout} stderr=${text.stderr}`);
+        const keys = join(tmp, `keys-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+        mkdirSync(keys);
+        const held = JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } });
+        writeFileSync(join(keys, "goccia.json"), held);
+        for (const [what, args, shown] of [
+          // the deny stops a build that reads the key wrongly before it fetches anything
+          ["--add d<E9>=github:o/r@v1.0.0", `--add "$(printf 'd\\351')=github:o/r@v1.0.0" --deny-import=github:o`,
+            "--add d\\xE9=github:o/r@v1.0.0:"],
+          ["--remove d<E9>", `--remove "$(printf 'd\\351')"`, "--remove d\\xE9:"],
+          ["--update=d<E9>", `"--update=$(printf 'd\\351')"`, "--update d\\xE9:"],
+        ] as const) {
+          const key = shell(`exec "$1" ${args}`, env, keys);
+          check(`${what} with ${label}`,
+            key.exitCode === 2 && key.stderr.includes(`${shown} the path's bytes are not UTF-8`) &&
+              readFileSync(join(keys, "goccia.json"), "utf-8") === held,
+            `expected the key refused, goccia.json untouched and exit 2, got exit=${key.exitCode} stderr=${key.stderr}`);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
+});
+
 await section("goccia:ast expression-style example: fixes quotes, trailing commas (specifier lists included) and long lines, keeping them only under --copy-rw...", async () => {
   const tmp = makeNativeTmp();
   try {
@@ -23346,6 +23652,199 @@ await section("Memory budget: a substring of a built string is reserved before i
           `${made === 1 ? "copy" : "copies"}, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
       if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A string result whose length the script chose is reserved before it is made,
+// as `repeat` is (ADR 0202): the buffer a concatenation grows into (#2890) and
+// the copy a built-in makes of the text it built outside the heap (#2891).
+// Before, the result that did not fit was made and kept, the live heap passed
+// the limit, and the refusal that followed came again inside the script's catch
+// block. Each program keeps results until one is refused: the handler's line
+// must be printed and the peak live heap must stay within the limit. The count
+// before the refusal is expected too, so that a reservation that refuses a
+// result that fits is caught as well. A plain input and each result take 4 MB
+// of the 15 MiB, so two results fit beside the input and a third does not. A
+// concatenation's buffer is twice its result while that fits, so the first
+// result takes 8 MB and the second, made at its own size, does not fit; an
+// input made by concatenation holds such a buffer, so one result fits beside it.
+// `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
+// `btoa` keeps no result at 15 MiB, so it runs at 18 MiB, where one result
+// fits beside its input, the bytes it encodes and the string it appends to;
+// main passes that limit before its first result. On a 64-bit build every
+// count holds from 14.5 to 16 MiB; a 32-bit build's smaller heap moves the
+// upper end down by 0.2 to 0.5 MiB, so 15 MiB keeps about half a MiB on each
+// side. An error message and its stack, a resolved specifier and a response's
+// URL are copied more than once on their way in: the TypeError runs at 32 MiB,
+// where main passes the limit, and its cases and the HEAD response check the
+// refusal and the peak only. `import.meta.resolve` keeps no result before its
+// refusal at 15 MiB, where main keeps one. `import()` with a type attribute
+// copies its request key, a 9 MB copy of the specifier that does not fit
+// beside it. A denied import's error quotes the path in its message, its scope
+// and the host's suggestion. A denied fetch's error quotes the host, and runs
+// at 32 MiB, where main passes the limit. Both check the refusal and the peak
+// only.
+await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const plain = '"a".repeat(2000000)';
+    // made: the results kept before the refusal, or null where only the refusal and the peak are checked; module:
+    // the program is a module (import.meta, top-level await); limit: --max-memory, 15MiB unless given; args: more
+    // runner options
+    type Options = { module?: boolean; limit?: string; args?: string[] };
+    const typeError =
+      "(() => { try { return null[s]; } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()";
+    const cases: Record<string, [input: string, expression: string, made: number | null, options?: Options]> = {
+      "+": [plain, 's + "y"', 1],
+      "+ with the string on the right": [plain, '"y" + s', 1],
+      "concat": [plain, 's.concat("y")', 1],
+      "a template literal": [plain, "`${s}y`", 1],
+      "toUpperCase": [plain, "s.toUpperCase()", 2],
+      "toLowerCase": ['"A".repeat(2000000)', "s.toLowerCase()", 2],
+      "toLocaleUpperCase": [plain, "s.toLocaleUpperCase()", 2],
+      "toWellFormed": ['"\\ud800" + "a".repeat(1999999)', "s.toWellFormed()", 1],
+      "normalize": ['"\\u00e9".repeat(1000000)', 's.normalize("NFD")', 3],
+      "encodeURIComponent": [plain, "encodeURIComponent(s)", 2],
+      "decodeURIComponent": ['"%41" + "a".repeat(1999999)', "decodeURIComponent(s)", 1],
+      "replace with a RegExp": [plain, 's.replace(/a/, "b")', 2],
+      "Error.prototype.toString": [plain, 'Error.prototype.toString.call({ name: "E", message: s })', 2],
+      "Object.prototype.toString": [plain, "Object.prototype.toString.call({ [Symbol.toStringTag]: s })", 2],
+      "btoa": [plain, "btoa(s)", 1, { limit: "18MiB" }],
+      "a TypeError that quotes a property key": [plain, typeError, null, { limit: "32MiB" }],
+      "a TypeError that quotes a property key, with --hide-paths": [plain, typeError, null,
+        { limit: "32MiB", args: ["--hide-paths"] }],
+      "import.meta.resolve": [plain, 'import.meta.resolve("./" + s)', 0, { module: true }],
+      "import() with a type attribute": ['"./x".repeat(1500000)', 'await import(s, { with: { type: "text" } })', 0,
+        { module: true }],
+      "a HEAD response's URL": ['"data:," + "a".repeat(2000000)', 'await fetch(s, { method: "HEAD" })', null,
+        { module: true }],
+      "a denied import's error, which quotes the path": [plain,
+        'await (async () => { try { return await import("/zz/" + s + ".js"); } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()',
+        null, { module: true }],
+      "a denied fetch's error, which quotes the host": [plain,
+        'await (async () => { try { return await fetch("http://" + s + ".example/"); } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()',
+        null, { module: true, limit: "32MiB" }],
+    };
+    const failures: string[] = [];
+    for (const [label, [input, expression, made, { module, limit = "15MiB", args = [] } = {}]] of Object.entries(cases)) {
+      const file = join(tmp, "string-result.js");
+      writeFileSync(
+        file,
+        [
+          ...(module ? ["export {};"] : []),
+          `const s = ${input};`,
+          "const kept = [];",
+          "let made = 0;",
+          "try {",
+          `  for (const _ of Array.from({ length: 12 })) { kept.push(${expression}); made++; }`,
+          '  console.log("made=" + made + ", no refusal");',
+          "} catch (e) {",
+          '  console.log("made=" + made + ", caught " + e.name);',
+          "}",
+          "",
+        ].join("\n"),
+      );
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, ...args, "--output=json", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const output = run.stdout.toString() + run.stderr.toString();
+      let json;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}:\n${output}`);
+        continue;
+      }
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const expected = made === null ? /^made=\d+, caught RangeError$/.test(said) : said === `made=${made}, caught RangeError`;
+      if (run.exitCode !== 0 || !expected)
+        failures.push(`${label}: the refusal should reach the script's catch block` +
+          (made === null ? "" : ` after ${made} kept ${made === 1 ? "result" : "results"}`) +
+          `, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A run of appends near the limit regrows the string's buffer a few times
+// before the limit refuses one, rather than copying the string, and
+// collecting, at every append. A buffer that grew by what one append needs
+// once twice the result no longer fitted made each later append reserve a new
+// buffer, run a major collection and copy the whole string: at 9 MiB the
+// 4-character appends took 48 s, 5 s of it on the CPU, where main takes
+// 0.06 s. The work is counted, not timed: the collections, and the bytes
+// allocated during the run, which count every copy. One copy per append gives
+// tens of thousands of collections and gigabytes of copies; these runs make at
+// most 41 collections and allocate under 9 times the limit. The string reaches
+// at least 40% of the limit (45% to 48% here), so a rule that refuses early
+// fails too, and the peak stays within the limit. 9 MiB and 24 MiB took that
+// path for the appends, 9 MiB and 16 MiB for btoa, which builds its result by
+// appending.
+await section("Memory budget: appends near the limit regrow a few times, not at every append (#2890)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const loop = (append: string) =>
+      [
+        'let s = "a".repeat(1000);',
+        "let n = 0;",
+        `try { while (true) { s += ${append}; n++; } } catch (e) { console.log(e.name + " len=" + s.length); }`,
+        "",
+      ].join("\n");
+    const btoa = 'try { console.log("ok len=" + btoa("a".repeat(2000000)).length); } catch (e) { console.log(e.name); }\n';
+    // source, limit, whether the string's length is checked
+    const cases: [label: string, source: string, limit: string, grows: boolean][] = [
+      ["1-character appends at 9 MiB", loop('"b"'), "9MiB", true],
+      ["1-character appends at 24 MiB", loop('"b"'), "24MiB", true],
+      ["4-character appends at 9 MiB", loop('"bcde"'), "9MiB", true],
+      ["4-character appends at 24 MiB", loop('"bcde"'), "24MiB", true],
+      ["btoa at 9 MiB", btoa, "9MiB", false],
+      ["btoa at 16 MiB", btoa, "16MiB", false],
+    ];
+    const failures: string[] = [];
+    for (const [label, source, limit, grows] of cases) {
+      const file = join(tmp, "appends.js");
+      writeFileSync(file, source);
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", "--output=json", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const output = run.stdout.toString() + run.stderr.toString();
+      let json;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${output}`);
+        continue;
+      }
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const len = Number(/^RangeError len=(\d+)$/.exec(said)?.[1] ?? NaN);
+      if (run.exitCode !== 0 || !(grows ? Number.isFinite(len) : /^(RangeError|ok len=2666668)$/.test(said)))
+        failures.push(`${label}: the refusal should reach the script's catch block, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.collections > 200)
+        failures.push(`${label}: ${gc.collections} collections, more than 200: the buffer regrows at every append`);
+      if (gc.allocatedDuringRunBytes > 16 * gc.limitBytes)
+        failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 16 times the limit: the string is copied at every append`);
+      if (grows && Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
+        failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {

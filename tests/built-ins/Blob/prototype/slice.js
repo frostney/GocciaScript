@@ -78,3 +78,17 @@ describe("Blob.prototype.slice", () => {
     expect(await b.slice(2, 8).slice(1, -1).text()).toBe("3456");
   });
 });
+
+describe("Blob.prototype.slice's argument conversion (Web IDL)", () => {
+  test("a Symbol contentType is a TypeError", () => {
+    const b = new Blob(["a"]);
+    expect(() => b.slice(0, 1, Symbol("t"))).toThrow(TypeError);
+    expect(() => b.slice(0, 1, Object(Symbol("t")))).toThrow(TypeError);
+  });
+
+  test("a BigInt position is a TypeError, as ToNumber makes it", () => {
+    const b = new Blob(["abc"]);
+    expect(() => b.slice(1n)).toThrow(TypeError);
+    expect(() => b.slice(0, 1n)).toThrow(TypeError);
+  });
+});

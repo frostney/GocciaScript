@@ -358,6 +358,18 @@ function HeapPeakBytes: Int64;
   allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes
   is the requested size recorded when refused (defaults to Bytes) }
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
+{ the reservation a heap cell of Size bytes needs before it is made (ADR 0202): none for one that starts in the
+  nursery (AllocCell: at most a sixteenth of the nursery's bound), which the nursery's bound holds (NurseryFitCeiling
+  and NurseryFitDown keep it within the room HeapCeiling leaves, at least NURSERY_MIN_ROOM). One that starts in old
+  space is HeapReserve of the bytes old space charges for it, which counts the nursery's used part as AllocCell's
+  limit test does. Collects only when that does not fit: the caller's values stay rooted }
+function HeapReserveCell(Size: Int64): Boolean;
+{ HeapReserveCell for a flat string of Len code units (NewString) }
+function HeapReserveString(Len: Int64): Boolean;
+{ NewString(Len) after HeapReserveString(Len), in one call: False when the string does not fit under HeapCeiling after
+  a full collection, with nothing made, S nil and the refusal recorded for the caller's RangeError (Goccia.VM's
+  NewStringChecked throws it). Collects }
+function NewStringReserved(Len: Integer; out S: PStr): Boolean;
 { Native storage owned by one engine. Charge growth before allocating and release it when the owner frees it.
   A match holding an unrooted heap pointer can ask for a check that never collects. }
 type
@@ -527,6 +539,13 @@ procedure AddPermanentCell(P: Pointer);
   compiler: 0 AddDisposableResource, 1 DisposeResources, 2 its async form }
 function UsingKey(I: Integer): PStr;
 function KeyPayload(K: PStr): PValue; inline;
+{ A followed by B. A result of 256 or more code units is a view of a growable buffer: appended in place when A is the
+  newest view of a buffer with room, else written into a new buffer: 1,024 code units for a result of 512 or fewer, made
+  at once as a short string is; a larger one is reserved first (ADR 0202, ConcatBufferCap): twice the result when that
+  fits, else the result and half the room left beside it. VUndefined, which no
+  concatenation is, when not even the result fits under HeapCeiling after a full collection, with nothing allocated
+  and the refusal recorded for the caller's RangeError (Goccia.VM's ConcatStringsValue throws it); a TValue rather
+  than a Boolean and an out parameter, so that the result of the common case comes back in a register. Collects }
 function ConcatStrings(A, B: PStr): TValue;
 { Prepends Prefix[0..PrefixLen-1] (static, non-GC memory) to string S, sharing a growable prepend backing
   buffer via cfSlice views so repeated prepends stay O(n) in memory and time. }
@@ -1451,6 +1470,13 @@ begin
   if Result then GCStress := False;
 end;
 
+{ whether a cell of Size bytes starts in the nursery: AllocCell's test, on the size it rounds to (the reservations below
+  ask it before a cell is made) }
+function StartsYoung(Size: Int64): Boolean; inline;
+begin
+  Result := (Size + 7) and not 7 <= (NurseryLimit - NurseryStart) div 16;
+end;
+
 { a cell of OldSize bytes born old would pass the major trigger, or take old space, the nursery's used part (the cell
   joins old space while those bytes are still held) and the charged bytes past the limit }
 function OldCellCollects(OldSize: SizeInt): Boolean; inline;
@@ -2078,6 +2104,20 @@ begin
   end;
 end;
 
+function HeapReserveCell(Size: Int64): Boolean;
+begin
+  if StartsYoung(Size) then Exit(True);
+  Result := HeapReserve(CellBytes(Size));
+end;
+
+function HeapReserveString(Len: Int64): Boolean;
+var Size: Int64;
+begin
+  { HeapReserveCell written out: a short string's check is one call (the case conversions, fromCharCode) }
+  Size := SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar);
+  Result := StartsYoung(Size) or HeapReserve(CellBytes(Size));
+end;
+
 function THeapExternalCharge.TryGrow(const ABytes: Int64; const ACanCollect: Boolean): Boolean;
 begin
   if ACanCollect then Result := HeapReserve(ABytes) else Result := HeapHasRoom(ABytes);
@@ -2226,6 +2266,20 @@ begin
   Result^.Len := Len;
   Result^.Hash := 0;
   Result^.Atom := nil;
+end;
+
+function NewStringReserved(Len: Integer; out S: PStr): Boolean;
+var Size: Int64;
+begin
+  Size := SizeOf(TStr) - SizeOf(WideChar) + Int64(Len) * SizeOf(WideChar);
+  { (HeapReserveString's test: a string that starts in the nursery is made at once) }
+  if not StartsYoung(Size) and not HeapReserve(CellBytes(Size)) then
+  begin
+    S := nil;
+    Exit(False);
+  end;
+  S := NewString(Len);
+  Result := True;
 end;
 
 function StrFromUnicode(const S: UnicodeString): TValue;
@@ -2714,6 +2768,46 @@ begin
   Result := MkPtr(S);
 end;
 
+{ the size of a concatenation buffer of Cap code units }
+function StrBufCellSize(Cap: Int64): Int64; inline;
+begin
+  Result := SizeOf(TStrBuf) - SizeOf(WideChar) + Cap * SizeOf(WideChar);
+end;
+
+{ whether a concatenation buffer of Cap code units fits without a collection: one that starts in the nursery always
+  (HeapReserveCell), one that starts in old space when its bytes fit under HeapCeiling now }
+function StrBufFits(Cap: Int64): Boolean; inline;
+var Size: Int64;
+begin
+  Size := StrBufCellSize(Cap);
+  Result := StartsYoung(Size) or HeapHasRoom(CellBytes(Size));
+end;
+
+{ the capacity of the new buffer a concatenation of Total code units, more than 512, grows into, reserved before it is
+  made (ADR 0202): twice the result when that fits, tested before any collection and again after the one the result's
+  own reservation runs when it is needed; else the result and half the room left beside it. Each regrowth copies the
+  string, and while the heap is nearly full the reservation that precedes it collects, so a growth by a share of the
+  room rather than by what one append needs keeps a run of appends to a few regrowths before the limit refuses one: the
+  old buffer and the new one are both alive while the string is copied, so no buffer past half the room can be
+  regrown, and half the room left reaches it at once. -1 when not even the result fits after a full collection, with
+  the refusal recorded. Collects: the caller's strings stay rooted. Out of ConcatStrings, so that the short
+  concatenations it makes keep a small frame }
+function ConcatBufferCap(Total: Integer): Integer; noinline;
+var Room: Int64;
+begin
+  Result := Total * 2;
+  if StrBufFits(Result) then Exit;
+  if not HeapReserveCell(StrBufCellSize(Total)) then Exit(-1);
+  if StrBufFits(Result) then Exit;
+  { the bytes under HeapCeiling beside the result's own buffer, half of them in code units of two bytes; less than
+    the doubled buffer, which did not fit }
+  Room := HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes - CellBytes(StrBufCellSize(Total));
+  if Room <= 0 then Exit(Total);
+  Result := Total + Integer(Min(Int64(Total), Room div 4));
+  { a size class can round a small cell past the room: then the result alone, which is reserved }
+  if not StrBufFits(Result) then Result := Total;
+end;
+
 { concatenation of 256+ chars builds a view on a growable buffer: appending to the newest view of a buffer
   writes in place, so repeated s += x is amortised linear. Older views keep their length and stay valid,
   because nothing below a buffer's used length is ever rewritten. }
@@ -2739,9 +2833,19 @@ begin
     Buf := StrBufOf(A)   { A is the newest view and the buffer has room: append in place }
   else
   begin
-    Cap := Total * 2;
-    if Cap < 1024 then Cap := 1024;
-    Buf := PStrBuf(AllocCell(SizeOf(TStrBuf) - SizeOf(WideChar) + Cap * SizeOf(WideChar), ckStrBuf));
+    { the buffer: one of the least capacity, 1,024 code units, is as bounded as a short string and is made at once;
+      a larger one is reserved before it is made (A and B stay rooted across the collection a reservation may run) }
+    if Total <= 512 then Cap := 1024
+    else
+    begin
+      Cap := ConcatBufferCap(Total);
+      if Cap < 0 then
+      begin
+        PopRoots(2);
+        Exit(VUndefined);
+      end;
+    end;
+    Buf := PStrBuf(AllocCell(StrBufCellSize(Cap), ckStrBuf));
     Buf^.Cap := Cap;
     Buf^.Used := 0;
     A := StrOf(RootAt(TempTop - 2));

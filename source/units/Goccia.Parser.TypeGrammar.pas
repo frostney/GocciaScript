@@ -6,6 +6,16 @@ unit Goccia.Parser.TypeGrammar;
 // of TypeScript's own parser, and says where the run stops being a type
 // (ADR 0344).
 //
+// It reads the runs of a declaration that is erased whole too (ADR 0356): a
+// type alias's type, a type parameter or type argument list, an interface's
+// body, and what an ambient variable, function or class declares, each from
+// the context that says what may start it. Nothing in those runs runs, so an
+// ambient initializer is a literal or an enum member, an ambient class's
+// members have no bodies, decorators or static blocks, and, since no
+// token-level check has read an expression there, a parameter's default is
+// refused and a computed property name is a literal or a name and its
+// members, as TypeScript's checker requires (TS1039, TS1183, TS2371, TS1169).
+//
 // The collectors take every token up to a stop token, so a run can hold what
 // no type holds: an expression inside a type's brackets, `(n = 5)` or
 // `Array<typeof n++>`, an operator between two types, `Foo + Bar`, a statement
@@ -73,7 +83,29 @@ type
     tgcType,
     // A name and its type arguments in an `implements` clause, where the
     // arguments may follow a line break (parseExpressionWithTypeArguments)
-    tgcHeritage
+    tgcHeritage,
+    // A type parameter list from its '<', `<const T extends U = V>`: a
+    // class's, a function's or a generic arrow's (parseTypeParameters)
+    tgcTypeParameters,
+    // An interface's or a type alias's type parameter list, which may be
+    // empty, `interface I<> {}`: TypeScript's checker refuses an empty list
+    // (TS1098) only on a class, a function or a signature
+    tgcDeclarationTypeParameters,
+    // A type argument list from its '<', `<A, B>`: after the expression of a
+    // class's `extends` or a name in an interface's `extends` list
+    tgcTypeArguments,
+    // An interface's body from its '{' (parseObjectTypeMembers)
+    tgcInterfaceBody,
+    // An ambient class's body from its '{': the members of parseClassElement,
+    // none of them with a body (ADR 0356)
+    tgcAmbientClassBody,
+    // What follows `declare let`, `declare const` or `declare var`: its
+    // declarations, `x: T = 1, { a }: U` (parseVariableDeclarationList in an
+    // ambient context)
+    tgcAmbientVariables,
+    // What follows an ambient function's name: its type parameters,
+    // parameters and return type, from the '<' or the '(', with no body
+    tgcAmbientFunction
   );
 
   // A parameter's or a binding element's default, an expression the parser's
@@ -102,7 +134,10 @@ type
 
 // Whether ATokens[AStartIndex] up to, not including, ATokens[AEndIndex] read
 // as one type. ADefaults holds the first ADefaultCount defaults in the run,
-// in order of their '='.
+// in order of their '='. A negative ADefaultCount marks a run of a
+// declaration that is erased whole, which no token-level check has read
+// (ADR 0356): it holds no default, and a computed property name in it is a
+// literal or a name and its members.
 function TypeGrammarAccepts(const ATokens: TGocciaTokenList;
   const AContext: TGocciaTypeGrammarContext;
   const AStartIndex, AEndIndex: Integer;
@@ -123,12 +158,19 @@ implementation
 uses
   SysUtils,
 
+  Goccia.Error.Messages,
   Goccia.Error.Suggestions,
   Goccia.Keywords.Contextual,
   Goccia.NestingLimit,
   Goccia.SourceSpan;
 
 const
+  // Tokens whose first character closes a type argument list. A '>=',
+  // '>>=' or '>>>=' leaves its '=' behind (FOwedAssign): only a declaration
+  // erased whole is read with them unsplit.
+  CLOSING_ANGLE_TOKENS = [gttGreater, gttRightShift, gttUnsignedRightShift,
+    gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign];
+
   // Tokens that read as a name in a type: an identifier, and every reserved
   // word, since TypeScript reads a type reference's name with
   // parseIdentifierName.
@@ -171,6 +213,7 @@ type
     Position: Integer;
     OwedGreater: Integer;
     OwedLess: Integer;
+    OwedAssign: Boolean;
   end;
 
   TGocciaTypeExpressionSpanArray = array[0..MaxInt div
@@ -194,6 +237,12 @@ type
     // one.
     FOwedGreater: Integer;
     FOwedLess: Integer;
+    // The '=' a '>=', '>>=' or '>>>=' still stands for once its '>'s closed
+    // their lists: a type parameter's default, `<T extends Array<number>=
+    // number[]>`, as TypeScript's scanner, which scans a '>' alone in a
+    // type, reads it. The collectors split these tokens before an
+    // annotation is read; a declaration erased whole is read unsplit.
+    FOwedAssign: Boolean;
     // TypeScript's DisallowConditionalTypes context: set while the type after
     // a conditional type's `extends` is read, where a further `extends` does
     // not start one.
@@ -201,6 +250,9 @@ type
     // A type argument list may start after a line break, as in a heritage
     // clause's `implements A` / `<T>`.
     FArgumentsAfterBreak: Boolean;
+    // Set while an ambient variable's binding pattern is read, where a
+    // default is a value read as an ambient initializer's is.
+    FAmbientBindings: Boolean;
     FDepth: Integer;
     // Its GroupEnds holds the index just past the group each opening
     // bracket opens, from FStart, or 0 before it is known; computed the
@@ -209,6 +261,9 @@ type
     FGroupEndsKnown: Boolean;
     FDefaults: PGocciaTypeExpressionSpanArray;
     FDefaultCount: Integer;
+    // The token-level check has read the run's expressions: a computed
+    // property name's is stepped over. Otherwise it is read here.
+    FExpressionsRead: Boolean;
     // The run's top took `x is` as a type predicate's start.
     FTookPredicate: Boolean;
 
@@ -229,6 +284,7 @@ type
     procedure SkipGroup;
 
     function Describe(const AIndex: Integer): string;
+    function DescribeUnexpected(const AIndex: Integer): string;
     procedure Fail(const AMessage, ASuggestion: string);
     procedure FailNotType(const ASuggestion: string = '');
     procedure FailAfterType;
@@ -281,8 +337,9 @@ type
     procedure ReadIndexSignature;
     procedure ReadPropertyName;
     procedure SkipComputedName;
+    procedure ReadComputedName;
     procedure ReadMemberEnd(const AName: Integer);
-    procedure ReadTypeParameters;
+    procedure ReadTypeParameters(const AAllowEmpty: Boolean = False);
     procedure ReadParameters(const ACloser: TGocciaTokenType);
     function ReadParameter: Boolean;
     procedure RefuseStatementEnd(const AFrom, ATo: Integer;
@@ -291,6 +348,14 @@ type
     procedure ReadBindingPattern;
     procedure RefuseInitializer;
     procedure ReadDefault;
+    procedure ReadClassMember;
+    procedure ReadClassMemberEnd(const AName: Integer);
+    procedure RefuseImplementation;
+    procedure ReadAmbientValue;
+    procedure ReadAmbientInitializer;
+    procedure RefuseAmbientInitializer;
+    procedure ReadAmbientVariables;
+    procedure ReadAmbientFunction;
   public
     procedure Init(const ATokens: TGocciaTokenList;
       const AStartIndex, AEndIndex: Integer);
@@ -321,6 +386,8 @@ begin
     FCurrentType := gttGreater
   else if FOwedLess > 0 then
     FCurrentType := gttLess
+  else if FOwedAssign then
+    FCurrentType := gttAssign
   else if FPosition >= FEnd then
     FCurrentType := gttEOF
   else
@@ -332,6 +399,7 @@ begin
   Result.Position := FPosition;
   Result.OwedGreater := FOwedGreater;
   Result.OwedLess := FOwedLess;
+  Result.OwedAssign := FOwedAssign;
 end;
 
 procedure TTypeGrammarReader.Reset(const AMark: TTypeGrammarMark);
@@ -339,6 +407,7 @@ begin
   FPosition := AMark.Position;
   FOwedGreater := AMark.OwedGreater;
   FOwedLess := AMark.OwedLess;
+  FOwedAssign := AMark.OwedAssign;
   Sync;
 end;
 
@@ -348,8 +417,10 @@ begin
   FTokens := ATokens;
   FOwedGreater := 0;
   FOwedLess := 0;
+  FOwedAssign := False;
   FDisallowConditional := False;
   FArgumentsAfterBreak := False;
+  FAmbientBindings := False;
   FDepth := 0;
   FGroupEndsKnown := False;
   FDefaultCount := 0;
@@ -373,7 +444,8 @@ end;
 // a '>' or '<' is owed.
 function TTypeGrammarReader.TypeAfter: TGocciaTokenType;
 begin
-  if (FOwedGreater > 0) or (FOwedLess > 0) or (FPosition + 1 >= FEnd) then
+  if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
+     (FPosition + 1 >= FEnd) then
     Exit(gttEOF);
   Result := FTokens.At(FPosition + 1).TokenType;
 end;
@@ -382,7 +454,7 @@ end;
 // the current one, or AEndIndex at the run's end.
 function TTypeGrammarReader.CurrentIndex: Integer;
 begin
-  if (FOwedGreater > 0) or (FOwedLess > 0) then
+  if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign then
     Result := FPosition - 1
   else
     Result := FPosition;
@@ -496,7 +568,8 @@ end;
 // owed '>' or '<', which is part of the token before it.
 function TTypeGrammarReader.BreakBefore: Boolean;
 begin
-  if (FOwedGreater > 0) or (FOwedLess > 0) or (FPosition <= 0) then
+  if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
+     (FPosition <= 0) then
     Exit(False);
   if FPosition >= FTokens.Count then
     Exit(True);
@@ -510,6 +583,8 @@ begin
     Dec(FOwedGreater)
   else if FOwedLess > 0 then
     Dec(FOwedLess)
+  else if FOwedAssign then
+    FOwedAssign := False
   else if FPosition < FEnd then
     Inc(FPosition);
   Sync;
@@ -579,6 +654,14 @@ begin
   else
     FPosition := GroupEnd;
   Sync;
+end;
+
+// The token as `Unexpected %s` names it: `Unexpected end of the input`.
+function TTypeGrammarReader.DescribeUnexpected(const AIndex: Integer): string;
+begin
+  Result := Describe(AIndex);
+  if Result = 'the end of the input' then
+    Result := 'end of the input';
 end;
 
 function TTypeGrammarReader.Describe(const AIndex: Integer): string;
@@ -651,15 +734,16 @@ procedure TTypeGrammarReader.FailAfterType;
 var
   Previous: TGocciaToken;
 begin
-  if (FOwedGreater = 0) and (FOwedLess = 0) and (FPosition > FStart) then
+  if (FOwedGreater = 0) and (FOwedLess = 0) and not FOwedAssign and
+     (FPosition > FStart) then
   begin
     Previous := FTokens[FPosition - 1];
     if Previous.TokenType in (WORD_TOKENS + [gttString, gttNumber,
         gttBigInt]) then
       Fail(Format('Unexpected %s after the type "%s"',
-        [Describe(CurrentIndex), Previous.Lexeme]), SSuggestCodeAfterType);
+        [DescribeUnexpected(CurrentIndex), Previous.Lexeme]), SSuggestCodeAfterType);
   end;
-  Fail(Format('Unexpected %s after a type', [Describe(CurrentIndex)]),
+  Fail(Format('Unexpected %s after a type', [DescribeUnexpected(CurrentIndex)]),
     SSuggestCodeAfterType);
 end;
 
@@ -707,6 +791,18 @@ begin
       begin
         Inc(FPosition);
         FOwedGreater := 2;
+        Sync;
+      end;
+    gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
+      begin
+        case TypeAt of
+          gttRightShiftAssign:
+            FOwedGreater := 1;
+          gttUnsignedRightShiftAssign:
+            FOwedGreater := 2;
+        end;
+        Inc(FPosition);
+        FOwedAssign := True;
         Sync;
       end;
   else
@@ -788,8 +884,8 @@ end;
 // canFollowModifier, for the current token.
 function TTypeGrammarReader.CanFollowModifier: Boolean;
 begin
-  Result := (TypeAt in [gttLeftBracket, gttLeftBrace, gttStar, gttSpread]) or
-    IsLiteralPropertyName(TypeAt);
+  Result := (TypeAt in [gttLeftBracket, gttLeftBrace, gttStar, gttSpread,
+    gttHash]) or IsLiteralPropertyName(TypeAt);
 end;
 
 // nextTokenCanFollowModifier, from a modifier at the current token. With
@@ -1309,8 +1405,8 @@ begin
       Break;
     Next;
     // A trailing comma, `Wrap<T,>`.
-  until TypeAt in [gttGreater, gttRightShift, gttUnsignedRightShift];
-  if not (TypeAt in [gttGreater, gttRightShift, gttUnsignedRightShift]) then
+  until TypeAt in CLOSING_ANGLE_TOKENS;
+  if not (TypeAt in CLOSING_ANGLE_TOKENS) then
     FailAfterType;
   ExpectGreater('to close a type argument list');
 end;
@@ -1613,10 +1709,73 @@ procedure TTypeGrammarReader.SkipComputedName;
 var
   Start: Integer;
 begin
+  if not FExpressionsRead then
+  begin
+    ReadComputedName;
+    Exit;
+  end;
   Start := FPosition;
   SkipGroup;
   RefuseStatementEnd(Start + 1, FPosition - 1, '"]"',
     'after a computed property name');
+end;
+
+// A computed property name in a declaration that is erased whole, where no
+// token-level check has read its expression: TypeScript's checker requires
+// one in an interface, an object type or an ambient class to have a literal
+// or a `unique symbol` type (TS1166, TS1169, TS1170), which a string, a
+// number, a template with no substitution or a name and its members read by
+// '.' or by '[' and a string or a number has, `[Symbol.iterator]`. Anything
+// else, `[f()]` among them, is code that would be erased with the
+// declaration, and is refused where it stands.
+procedure TTypeGrammarReader.ReadComputedName;
+
+  procedure Refuse;
+  begin
+    if AtEnd then
+      FailExpected('"]"', 'after a computed property name');
+    Fail(Format('Unexpected %s in a computed property name',
+      [DescribeUnexpected(CurrentIndex)]), SSuggestComputedNameInDeclaration);
+  end;
+
+begin
+  Next;
+  if TypeAt in [gttString, gttNumber, gttTemplate] then
+    Next
+  // A negative number, `[-1]`, which TypeScript takes as a literal name.
+  else if (TypeAt = gttMinus) and (TypeAfter = gttNumber) then
+  begin
+    Next;
+    Next;
+  end
+  // A name, `[from]` among them: every binding identifier, as TypeScript's
+  // parser takes it; a reserved word, `[enum]`, stays refused.
+  else if TypeAt in BINDING_TOKENS then
+  begin
+    Next;
+    while True do
+      if (TypeAt = gttDot) and (TypeAfter in WORD_TOKENS) then
+      begin
+        Next;
+        Next;
+      end
+      else if (TypeAt = gttLeftBracket) and
+        (TypeAfter in [gttString, gttNumber]) and
+        (CurrentIndex + 2 < FEnd) and
+        (FTokens.At(CurrentIndex + 2).TokenType = gttRightBracket) then
+      begin
+        Next;
+        Next;
+        Next;
+      end
+      else
+        Break;
+  end
+  else
+    Refuse;
+  if TypeAt <> gttRightBracket then
+    Refuse;
+  Next;
 end;
 
 procedure TTypeGrammarReader.ReadPropertyName;
@@ -1649,19 +1808,23 @@ begin
     Exit;
   if (AName >= 0) and (AName = FPosition - 1) then
     Fail(Format('Unexpected %s after the member "%s"',
-      [Describe(CurrentIndex), FTokens[AName].Lexeme]), SSuggestCodeAfterType);
+      [DescribeUnexpected(CurrentIndex), FTokens[AName].Lexeme]), SSuggestCodeAfterType);
   FailAfterType;
 end;
 
 // parseTypeParameters: `<const T extends U = V, in out W>`.
-procedure TTypeGrammarReader.ReadTypeParameters;
+procedure TTypeGrammarReader.ReadTypeParameters(const AAllowEmpty: Boolean);
 begin
   Next;
   repeat
     // TS1098; after a ',' a '>' ends the loop below.
     if TypeAt = gttGreater then
+    begin
+      if AAllowEmpty then
+        Break;
       Fail('A type parameter list cannot be empty',
         SSuggestEmptyTypeParameterList);
+    end;
     while IsModifierWord and NextCanFollowModifier(True) do
       Next;
     if not (TypeAt in BINDING_TOKENS) then
@@ -1779,8 +1942,8 @@ begin
       gttLeftBrace:
         begin
           if (BodyDepth < 0) and (I > AFrom) and
-             ((FTokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
-               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
+             ((FTokens.At(I - 1).TokenType in BINDING_TOKENS +
+               [gttArrow, gttRightParen, gttClass, gttRightBracket, gttRightBrace,
                gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
                gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
                gttTemplate, gttTemplateTail]) or
@@ -1829,6 +1992,22 @@ end;
 procedure TTypeGrammarReader.ReadBindingPattern;
 var
   Shorthand: Boolean;
+
+  // An ambient variable's default runs nothing, so it is a value an ambient
+  // initializer may be, `declare const { a = 1 }: T`. TypeScript's checker
+  // takes any expression there; code would never run, so it is refused, as
+  // in an ambient initializer. A parameter's default is ReadDefault's.
+  procedure ReadBindingDefault;
+  begin
+    if FAmbientBindings then
+    begin
+      Next;
+      ReadAmbientValue;
+    end
+    else
+      ReadDefault;
+  end;
+
 begin
   Enter;
   if TypeAt = gttLeftBrace then
@@ -1851,7 +2030,7 @@ begin
         ReadBindingName;
       end;
       if TypeAt = gttAssign then
-        ReadDefault;
+        ReadBindingDefault;
       if TypeAt = gttComma then
         Next
       else if TypeAt <> gttRightBrace then
@@ -1873,7 +2052,7 @@ begin
         Next;
       ReadBindingName;
       if TypeAt = gttAssign then
-        ReadDefault;
+        ReadBindingDefault;
       if TypeAt = gttComma then
         Next
       else if TypeAt <> gttRightBracket then
@@ -1905,7 +2084,7 @@ begin
     Middle := (Low + High) div 2;
     if FDefaults^[Middle].StartIndex = Index then
     begin
-      if (FOwedGreater > 0) or (FOwedLess > 0) or
+      if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
          (FDefaults^[Middle].EndIndex <= Index) or
          (FDefaults^[Middle].EndIndex > FEnd) then
         Break;
@@ -1920,7 +2099,264 @@ begin
     else
       High := Middle - 1;
   end;
+  // An ambient declaration's parameter, which the token-level check never
+  // read (a default count of -1).
+  if not FExpressionsRead then
+    Fail('A parameter of an ambient declaration takes no default',
+      SSuggestAmbientParameterDefault);
   RefuseInitializer;
+end;
+
+// parseClassElement in an ambient class, which runs no code: a property, a
+// method, an accessor, a constructor or an index signature, each with its
+// modifiers and none with a body, and an empty static block. A body
+// (TS1183) and a statement in a static block (TS1036) are code that would be
+// erased with the class, which TypeScript's checker reports, and are refused
+// where they stand. So is a decorator, which its checker takes on a property
+// and reports only on a method (TS1249): it is code that would never run.
+procedure TTypeGrammarReader.ReadClassMember;
+var
+  Start: TTypeGrammarMark;
+  Name: Integer;
+  Generator: Boolean;
+begin
+  if TypeAt = gttSemicolon then
+  begin
+    Next;
+    Exit;
+  end;
+  if TypeAt = gttAt then
+    Fail(Format('Unexpected %s in an ambient class',
+      [DescribeUnexpected(CurrentIndex)]), SSuggestAmbientClassMember);
+  SkipModifiers;
+  // A static block, `static { ... }`. An empty one runs nothing, and
+  // TypeScript takes it; a statement in one is code (TS1036).
+  if TypeAt = gttLeftBrace then
+  begin
+    if (CurrentIndex > FStart) and
+       (FTokens[CurrentIndex - 1].TokenType = gttStatic) and
+       (TypeAfter = gttRightBrace) then
+    begin
+      Next;
+      Next;
+      Exit;
+    end;
+    if (CurrentIndex > FStart) and
+       (FTokens[CurrentIndex - 1].TokenType = gttStatic) then
+      Next;
+    Fail(Format('Unexpected %s in an ambient class',
+      [DescribeUnexpected(CurrentIndex)]), SSuggestAmbientClassMember);
+  end;
+  if (TypeAt = gttLeftBracket) and IsUnambiguouslyIndexSignature then
+  begin
+    ReadIndexSignature;
+    ReadClassMemberEnd(-1);
+    Exit;
+  end;
+  // An accessor, when what follows `get` or `set` can name it.
+  if IsWord(KEYWORD_GET) or IsWord(KEYWORD_SET) then
+  begin
+    Start := Mark;
+    Next;
+    if (TypeAt in [gttLeftBracket, gttHash]) or
+       IsLiteralPropertyName(TypeAt) then
+    begin
+      Name := CurrentIndex;
+      ReadPropertyName;
+      ReadSignature(False);
+      RefuseImplementation;
+      ReadClassMemberEnd(Name);
+      Exit;
+    end;
+    Reset(Start);
+  end;
+  // A generator method, `*[Symbol.iterator](): Iterator<T>`.
+  Generator := TypeAt = gttStar;
+  if Generator then
+    Next;
+  if not ((TypeAt in [gttLeftBracket, gttHash]) or
+          IsLiteralPropertyName(TypeAt)) then
+  begin
+    if AtEnd then
+      FailExpected('"}"', 'to close an ambient class');
+    FailExpected('a member', 'in an ambient class');
+  end;
+  Name := CurrentIndex;
+  ReadPropertyName;
+  // `m?(): T`, `p?: T`, and a definite assignment's `p!: T`.
+  if (TypeAt = gttQuestion) or ((TypeAt = gttNot) and not Generator) then
+    Next;
+  if TypeAt in [gttLeftParen, gttLess] then
+  begin
+    ReadSignature(True);
+    RefuseImplementation;
+  end
+  // After a '*' only a method follows, as TypeScript's parser reads it
+  // (parsePropertyOrMethodDeclaration): `*m: T` and `*m;` are no property.
+  else if Generator then
+    FailExpected('"("', 'after a generator method''s name')
+  else
+  begin
+    if TypeAt = gttColon then
+    begin
+      Next;
+      ReadType;
+    end;
+    if TypeAt = gttAssign then
+      ReadAmbientInitializer;
+  end;
+  ReadClassMemberEnd(Name);
+end;
+
+// parseSemicolon after a class member: a ';', or a line break or the '}'
+// before the next one. AName is the member's name, or -1 for an index
+// signature.
+procedure TTypeGrammarReader.ReadClassMemberEnd(const AName: Integer);
+begin
+  if TypeAt = gttSemicolon then
+  begin
+    Next;
+    Exit;
+  end;
+  if (TypeAt = gttRightBrace) or AtEnd or BreakBefore then
+    Exit;
+  if (AName >= 0) and (AName = FPosition - 1) then
+    Fail(Format('Unexpected %s after the member "%s"',
+      [DescribeUnexpected(CurrentIndex), FTokens[AName].Lexeme]), SSuggestCodeAfterType);
+  FailAfterType;
+end;
+
+// A body where an ambient declaration's signature ends, `m(): void { ... }`.
+procedure TTypeGrammarReader.RefuseImplementation;
+begin
+  if TypeAt = gttLeftBrace then
+    Fail(Format(SErrorAmbientImplementation, [Describe(CurrentIndex)]),
+      SSuggestAmbientImplementation);
+end;
+
+procedure TTypeGrammarReader.RefuseAmbientInitializer;
+begin
+  if AtEnd then
+    Fail(Format('Expected a value after "=", found %s',
+      [Describe(CurrentIndex)]), SSuggestAmbientInitializer);
+  Fail(Format('Unexpected %s in an ambient initializer',
+    [DescribeUnexpected(CurrentIndex)]), SSuggestAmbientInitializer);
+end;
+
+// The initializer of an ambient variable or of an ambient class's property,
+// from its '='. Nothing in it runs, so it is what TypeScript's checker takes
+// there and nothing else (checkAmbientInitializer): a string, a template with
+// no substitution, a number or a bigint with or without a '-', `true`,
+// `false`, or an enum member, a name's member read by '.' or by '[' and a
+// string or a number, `E.A` or `E["A"]`. Its checker refuses any other
+// expression there (TS1039, TS1254), and erased, its code would never run.
+// It refuses none of these where a type annotation stands before it or the
+// declaration is no `const` or `readonly`, as its checker does, since the
+// value is erased all the same.
+procedure TTypeGrammarReader.ReadAmbientInitializer;
+begin
+  Next;
+  ReadAmbientValue;
+  // What goes on from the value is code too: `= 1 + f()`.
+  if not ((TypeAt in [gttSemicolon, gttComma, gttRightBrace]) or AtEnd or
+          BreakBefore) then
+    RefuseAmbientInitializer;
+end;
+
+// The value ReadAmbientInitializer describes, from its first token.
+procedure TTypeGrammarReader.ReadAmbientValue;
+begin
+  // An enum member, `E.A` or `E["A"]`, whose enum may have any binding
+  // identifier for its name, `from.A` among them.
+  if TypeAt in BINDING_TOKENS then
+  begin
+    // A name alone reads a variable.
+    if not (TypeAfter in [gttDot, gttLeftBracket]) then
+      RefuseAmbientInitializer;
+    Next;
+    while TypeAt = gttDot do
+    begin
+      Next;
+      if not (TypeAt in WORD_TOKENS) then
+        FailExpected('a name', 'after "."');
+      Next;
+    end;
+    if TypeAt = gttLeftBracket then
+    begin
+      Next;
+      if not (TypeAt in [gttString, gttNumber]) then
+        RefuseAmbientInitializer;
+      Next;
+      Expect(gttRightBracket, '"]"', 'after an enum member''s name');
+    end;
+    Exit;
+  end;
+  case TypeAt of
+    gttString, gttTemplate, gttNumber, gttBigInt, gttTrue, gttFalse:
+      Next;
+    gttMinus:
+      begin
+        if not (TypeAfter in [gttNumber, gttBigInt]) then
+          RefuseAmbientInitializer;
+        Next;
+        Next;
+      end;
+  else
+    RefuseAmbientInitializer;
+  end;
+end;
+
+// parseVariableDeclarationList after `declare let`, `declare const` or
+// `declare var`: each declaration's name or binding pattern, a definite
+// assignment's '!', its type and its initializer (ReadAmbientInitializer).
+// `declare let;` declares nothing: TypeScript's parser takes it, and only its
+// checker reports the empty list (TS1123), so it is erased as it was.
+procedure TTypeGrammarReader.ReadAmbientVariables;
+var
+  Initialized: Boolean;
+begin
+  if AtEnd then
+    Exit;
+  repeat
+    Initialized := False;
+    if TypeAt in [gttLeftBracket, gttLeftBrace] then
+    begin
+      FAmbientBindings := True;
+      ReadBindingPattern;
+      FAmbientBindings := False;
+    end
+    else if TypeAt in BINDING_TOKENS then
+      Next
+    else
+      FailExpected('a variable name', 'here');
+    if TypeAt = gttNot then
+      Next;
+    if TypeAt = gttColon then
+    begin
+      Next;
+      ReadType;
+    end;
+    if TypeAt = gttAssign then
+    begin
+      ReadAmbientInitializer;
+      Initialized := True;
+    end;
+    if TypeAt <> gttComma then
+      Break;
+    Next;
+  until False;
+  // The next line, with no ';' and no ASI to end the declaration before it,
+  // as after `const v = 1`.
+  if Initialized and not AtEnd then
+    Fail('Expected ";" after variable declaration', SSuggestAddSemicolon);
+end;
+
+// An ambient function's type parameters, parameters and return type, from
+// its '<' or '(': a signature with no body.
+procedure TTypeGrammarReader.ReadAmbientFunction;
+begin
+  ReadSignature(False);
+  RefuseImplementation;
 end;
 
 procedure TTypeGrammarReader.ReadRun(
@@ -1934,7 +2370,7 @@ begin
   // below, without the descent through every level of the grammar: a type
   // reference or a literal type. Of the words, only the type operators take
   // an operand, which a run of one token lacks.
-  if (FEnd - FStart = 1) and (AContext <> tgcHeritage) then
+  if (FEnd - FStart = 1) and (AContext in [tgcAnnotation, tgcType]) then
     case FCurrentType of
       gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttVoid,
       gttThis, gttTemplate:
@@ -2011,6 +2447,37 @@ begin
         FArgumentsAfterBreak := True;
         ReadTypeReference;
       end;
+    tgcTypeParameters, tgcDeclarationTypeParameters:
+      begin
+        if TypeAt <> gttLess then
+          FailExpected('"<"', 'to open a type parameter list');
+        ReadTypeParameters(AContext = tgcDeclarationTypeParameters);
+      end;
+    tgcTypeArguments:
+      ReadTypeArguments;
+    tgcInterfaceBody:
+      begin
+        if TypeAt <> gttLeftBrace then
+          FailExpected('"{"', 'before an interface''s body');
+        ReadObjectType;
+      end;
+    tgcAmbientClassBody:
+      begin
+        if TypeAt <> gttLeftBrace then
+          FailExpected('"{"', 'before a class''s body');
+        Next;
+        while TypeAt <> gttRightBrace do
+        begin
+          if AtEnd then
+            FailExpected('"}"', 'to close an ambient class');
+          ReadClassMember;
+        end;
+        Next;
+      end;
+    tgcAmbientVariables:
+      ReadAmbientVariables;
+    tgcAmbientFunction:
+      ReadAmbientFunction;
   else
     ReadType;
   end;
@@ -2026,7 +2493,10 @@ begin
   AReader.Init(ATokens, AStartIndex, AEndIndex);
   AReader.FScratch := @AScratch;
   AReader.FDefaults := PGocciaTypeExpressionSpanArray(Pointer(ADefaults));
+  AReader.FExpressionsRead := ADefaultCount >= 0;
   AReader.FDefaultCount := ADefaultCount;
+  if AReader.FDefaultCount < 0 then
+    AReader.FDefaultCount := 0;
   if AReader.FDefaultCount > Length(ADefaults) then
     AReader.FDefaultCount := Length(ADefaults);
 end;

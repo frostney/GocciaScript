@@ -54,6 +54,7 @@ type
     FConfigIgnored: Boolean;
     FAcceptsObject: Boolean;
     FNamesHostPath: Boolean;
+    FModuleNameBeforeEquals: Boolean;
     FConfigHint: string;
     function GetNamesHostPath: Boolean;
   public
@@ -122,6 +123,15 @@ type
       (docs/adr/0340-a-file-name-is-utf-8-in-every-locale.md). A config's
       value is UTF-8 text already. }
     property NamesHostPath: Boolean read GetNamesHostPath write FNamesHostPath;
+    { The value is `<name>=<text>`, its name a module name an import is
+      matched against (`--module`'s). On the command line the name is read
+      from the argument's own bytes as UTF-8, as a NamesHostPath value is: an
+      import spells it in UTF-8, a relative one names a file beside its base,
+      and a config's module entries are UTF-8 text. What follows the first
+      `=` stays text in the locale's code page (ADR 0280). A name whose bytes
+      are not UTF-8 is refused as a path's are. }
+    property ModuleNameBeforeEquals: Boolean read FModuleNameBeforeEquals
+      write FModuleNameBeforeEquals;
     { With WritesHostFile: the values json and compact-json name an output
       mode, not a file. }
     property AcceptsOutputModes: Boolean read FAcceptsOutputModes

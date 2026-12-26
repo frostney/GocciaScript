@@ -74,3 +74,10 @@ describe("URL.prototype.username", () => {
     expect(() => { url.username = value; }).toThrow(RangeError);
   });
 });
+
+test("the username setter's value converts as a USVString: a Symbol is a TypeError and the URL stays", () => {
+  const u = new URL("https://user:pw@example.com:8080/a?q#h");
+  expect(() => { u.username = Symbol("v"); }).toThrow(TypeError);
+  expect(() => { u.username = Object(Symbol("v")); }).toThrow(TypeError);
+  expect(u.href).toBe("https://user:pw@example.com:8080/a?q#h");
+});
