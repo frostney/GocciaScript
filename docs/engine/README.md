@@ -179,7 +179,7 @@ on an idle machine with sources that each repeat one construct, a run ended with
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
 thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
 code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
-`import()`), which stops by the clock too.
+`import()`), which stops by the clock too. What the host has the engine read or evaluate before the entry (a manifest, globals, the host environment module) runs under the same limits, each step with a window of its own ([Virtual Modules § Limits](../virtual-modules.md#limits)).
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
@@ -592,7 +592,7 @@ run's Script imports are a module of their own, and a rejection an input leaves 
 the old runner's options, file discovery (a `helpers/` folder is skipped), stdin and `--multifile`, `--jobs`, the
 console, text, CSV and JSON reports (`Goccia.Benchmark.Reporter`, shared with the old runner), exit codes and the
 profiles (`--profile`, `--profile-deterministic`). Each file runs on a thread of its own with an engine in benchmark
-mode (`BenchMode`): the file's limits stay armed while `TGocciaEngine.RunBenchmarks` measures what it registered.
+mode (`BenchMode`): the file's limits stay armed while `TGocciaEngine.RunBenchmarks` measures what it registered, and one it spends is the file's error by its own text, in the report, on stderr and as its JSON error's `type`.
 `goccia:microbench` (`bench`, `group`, `run`, `summary`, `boxplot`) is `prelude/microbench.js`, which measures with
 a warm-up, calibration, rounds, an interquartile outlier filter and percentiles, the `GOCCIA_BENCH_*` settings, a
 body's promise or thenable awaited, a generator function's code before its first `yield` as setup and after it as

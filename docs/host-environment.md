@@ -46,7 +46,7 @@ Engine.HostEnvironment := 'provider.js';   { evaluated before the entry, as --ho
 Result := Engine.Run('app.js', Source);
 ```
 
-`HostEnvironment` names the provider module above; its time zone is read once, before the first run's entry. `Deterministic := True` selects the [deterministic profile](#deterministic-profile) instead; the two are exclusive, and a run with both fails with a `TypeError`. `RandomRoot` gives a deterministic engine realm 0's `Math.random` stream, an `IGocciaHostRandom` such as another engine's `ForkRandom`, which is how a sandbox's nested run keeps a stream of its own. The engine takes no clock object: wall and monotonic time come from the system clocks, the provider module, or the profile.
+`HostEnvironment` names the provider module above; its time zone is read once, before the first run's entry. The module runs under the run's limits, with a deadline and an instruction budget of its own, the memory limit and the frame bound; a limit it spends ends the run before the entry and is reported at the module's file ([Virtual Modules § Limits](virtual-modules.md#limits)). `Deterministic := True` selects the [deterministic profile](#deterministic-profile) instead; the two are exclusive, and a run with both fails with a `TypeError`. `RandomRoot` gives a deterministic engine realm 0's `Math.random` stream, an `IGocciaHostRandom` such as another engine's `ForkRandom`, which is how a sandbox's nested run keeps a stream of its own. The engine takes no clock object: wall and monotonic time come from the system clocks, the provider module, or the profile.
 
 ## Deterministic Profile
 

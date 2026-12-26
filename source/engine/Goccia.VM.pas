@@ -490,6 +490,9 @@ function HostAbortMessage: UnicodeString;
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
   the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
 procedure HoldHostCancellation;
+{ a memory refusal no script could catch (the host's own parse of a data file before an entry) ends the armed work as
+  the memory limit's end does (AbortKind 3, past every handler), unless an abort is recorded }
+procedure EndOnMemoryRefusal;
 
 type
   { the capability decisions an engine reports to its host (Goccia.Embed OnAudit): a Function constructor's, a
@@ -2222,6 +2225,16 @@ end;
 function MemoryRefusalCount: Int64;
 begin
   Result := MemRefusals + HeapRefusals;
+end;
+
+procedure EndOnMemoryRefusal;
+begin
+  if AbortKind <> 0 then Exit;
+  MemRefusePending := False;
+  AbortKind := 3;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
 end;
 
 function MemoryRefusalOutstanding: Boolean;

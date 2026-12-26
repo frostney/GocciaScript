@@ -27154,15 +27154,16 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: an error in a globa
           throw new Error(`${args[0]} ${option} --output=json: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
       }
     }
-    // A spent limit is not an error of the line it stops at.
+    // A spent limit is not an error of the line it stops at: it names the file that spent it, without a line (#3624).
     for (const args of [[RUNNER, "main.js"], [TESTRUNNER, "main.test.js", "--no-progress"]]) {
       const limited = [...args, "--globals=endless.js", "--max-instructions=20000"];
       const { exitCode, all } = run(limited);
-      if (exitCode !== 1 || !all.includes("Execution exceeded instruction limit of 20000") || all.includes("endless.js"))
-        throw new Error(`${args[0]}: a limit spent in a globals module should name no place, got exit ${exitCode}:\n${all}`);
+      if (exitCode !== 1 || !all.includes("Execution exceeded instruction limit of 20000\n" + `  --> ${join(tmp, "endless.js")}\n`) ||
+          all.includes("endless.js:"))
+        throw new Error(`${args[0]}: a limit spent in a globals module should name its file and no line, got exit ${exitCode}:\n${all}`);
       const got = error([...limited, "--output=json"]);
-      if (got.line !== null || got.column !== null || got.type === "Error")
-        throw new Error(`${args[0]}: a limit spent in a globals module should have no line in JSON, got ${JSON.stringify(got)}`);
+      if (got.line !== null || got.column !== null || got.type !== "InstructionLimitError" || got.fileName !== join(tmp, "endless.js"))
+        throw new Error(`${args[0]}: a limit spent in a globals module should name its file and no line in JSON, got ${JSON.stringify(got)}`);
     }
     // A thrown value that is no error has no place: the entry's report says what it is.
     const value = error([RUNNER, "main.js", "--globals=thrown-value.js", "--output=json"]);
@@ -27237,6 +27238,191 @@ await section("Runner, TestRunner, BenchmarkRunner and REPL: a globals or manife
         if (!isDeepStrictEqual(got, expected))
           throw new Error(`${app} ${option} --output=json: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
       }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner, TestRunner and BenchmarkRunner: what a file loads before its entry runs under every limit and names the file that spent it (#3624, #3625, #3626)...", async () => {
+  const tmp = makeNativeTmp();   // a file is named by its real path, without 8.3 short names on Windows
+  try {
+    // A loop that never ends, so the time and instruction limits do not depend on the machine's speed; a script that
+    // catches each refusal until they end it; a recursion deeper than the frame bound.
+    const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+    const keep = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
+      "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+    const deep = "const f = (n) => n === 0 ? 0 : f(n - 1) + 1; f(5000);";
+    const limits = [
+      { flag: "--timeout=300", type: "TimeoutError", text: "Fatal error: file timed out after 300ms", body: loop },
+      { flag: "--max-instructions=100000", type: "InstructionLimitError",
+        text: "Fatal error: Execution exceeded instruction limit of 100000", body: loop },
+      { flag: "--max-memory=16777216", type: "MemoryLimitError",
+        text: "Fatal error: An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes", body: keep },
+    ];
+    const entries: Record<string, string> = {
+      runner: "main.js", testrunner: "main.test.js", bench: "main.bench.js",
+    };
+    const common: Record<string, string> = {
+      "main.js": "console.log('ENTRY RAN');\n",
+      "main.test.js": "test(\"t\", () => { console.log('ENTRY RAN'); });\n",
+      "main.bench.js": "import { bench } from \"goccia:microbench\";\nbench(\"b\", () => { console.log('ENTRY RAN'); });\n",
+    };
+    const apps = { runner: [RUNNER], testrunner: [TESTRUNNER, "--no-progress"], bench: [BENCHRUNNER, "--no-progress"] };
+    const run = (args: string[], cwd: string) => {
+      const proc = spawnSync([resolve(args[0]), "-P", ...args.slice(1)], {
+        cwd, stdin: Buffer.from(""), stdout: "pipe", stderr: "pipe", timeout: 60000,
+      });
+      return { exitCode: proc.exitCode, stdout: normalizeLineEndings(proc.stdout.toString()),
+        stderr: normalizeLineEndings(proc.stderr.toString()) };
+    };
+    const jsonError = (stdout: string) => JSON.parse(stdout).files[0].error;
+    // the steps: a --modules manifest, a config's modules, a --globals module, a config's globals
+    const steps: { name: string; file: string; args: string[]; config?: unknown; apps: (keyof typeof apps)[] }[] = [
+      { name: "--modules manifest", file: "m.js", args: ["--modules=m.js"], apps: ["runner", "testrunner", "bench"] },
+      { name: "a config's modules", file: "m.js", args: [], config: { modules: "./m.js" }, apps: ["runner", "testrunner", "bench"] },
+      { name: "--globals module", file: "g.js", args: ["--globals=g.js"], apps: ["runner", "testrunner"] },
+      { name: "a config's globals", file: "g.js", args: [], config: { globals: ["./g.js"] }, apps: ["runner", "testrunner"] },
+    ];
+    let n = 0;
+    for (const limit of limits) {
+      for (const step of steps) {
+        const dir = join(tmp, `case-${n++}`);
+        mkdirSync(dir);
+        for (const [name, source] of Object.entries(common)) writeFileSync(join(dir, name), source);
+        writeFileSync(join(dir, "m.js"), `${limit.body}\nexport default {};\n`);
+        writeFileSync(join(dir, "g.js"), `${limit.body}\nexport const x = 1;\n`);
+        if (step.config) writeFileSync(join(dir, "goccia.json"), JSON.stringify(step.config));
+        const spent = `  --> ${join(dir, step.file)}\n`;
+        for (const app of step.apps) {
+          const label = `${app} ${limit.flag} in ${step.name}`;
+          const args = [...apps[app], limit.flag, ...step.args, entries[app]];
+          const text = run(args, dir);
+          const out = text.stdout + text.stderr;
+          // the text report: on stdout from GocciaRunner, on stderr from the others, as each reports a spent limit
+          const where = app === "runner" ? text.stdout : text.stderr;
+          if (text.exitCode !== 1 || !where.includes(`${limit.text}\n${spent}`) || out.includes("ENTRY RAN"))
+            throw new Error(`${label}: expected exit 1 and ${JSON.stringify(limit.text + "\n" + spent)}, got exit ${text.exitCode}:\n${out}`);
+          const json = run([...args, app === "bench" ? "--format=json" : "--output=json"], dir);
+          const error = jsonError(json.stdout);
+          if (json.exitCode !== 1 || error?.type !== limit.type || error?.fileName !== join(dir, step.file) ||
+              error?.line !== null || !limit.text.endsWith(error?.message))
+            throw new Error(`${label} JSON: expected ${limit.type} at ${step.file}, got exit ${json.exitCode}: ${JSON.stringify(error)}`);
+        }
+      }
+    }
+
+    // the REPL defines the same manifests before its first input, and reports a spent limit as the runners do
+    const repl = run([REPL, "--timeout=300", "--modules=m.js"], join(tmp, "case-0"));
+    if (repl.exitCode !== 1 || !repl.stdout.includes(`Fatal error: file timed out after 300ms\n  --> ${join(tmp, "case-0", "m.js")}\n`))
+      throw new Error(`REPL --timeout=300 in a --modules manifest: expected the limit and m.js, got exit ${repl.exitCode}:\n${repl.stdout}${repl.stderr}`);
+
+    // --max-stack: a recursion in a globals module, a manifest or the host environment module is refused there
+    const stackDir = join(tmp, "stack");
+    mkdirSync(stackDir);
+    for (const [name, source] of Object.entries(common)) writeFileSync(join(stackDir, name), source);
+    writeFileSync(join(stackDir, "g.js"), `${deep}\nexport const x = 1;\n`);
+    writeFileSync(join(stackDir, "m.js"), `${deep}\nexport default {};\n`);
+    writeFileSync(join(stackDir, "env.js"), `${deep}\nexport {};\n`);
+    for (const [label, args, file] of [
+      ["Runner --globals", [RUNNER, "--max-stack=100", "--globals=g.js", "main.js"], "g.js"],
+      ["Runner --modules", [RUNNER, "--max-stack=100", "--modules=m.js", "main.js"], "m.js"],
+      ["Runner --host-environment", [RUNNER, "--max-stack=100", "--host-environment=env.js", "main.js"], "env.js"],
+      ["TestRunner --globals", [TESTRUNNER, "--no-progress", "--max-stack=100", "--globals=g.js", "main.test.js"], "g.js"],
+      ["BenchmarkRunner --modules", [BENCHRUNNER, "--no-progress", "--max-stack=100", "--modules=m.js", "main.bench.js"], "m.js"],
+    ] as const) {
+      const { exitCode, stdout, stderr } = run([...args], stackDir);
+      const out = stdout + stderr;
+      if (exitCode !== 1 || !out.includes("RangeError: Maximum call stack size exceeded") ||
+          !out.includes(`  --> ${join(stackDir, file)}:1:`) || out.includes("ENTRY RAN"))
+        throw new Error(`${label} --max-stack=100: expected the RangeError at ${file}, got exit ${exitCode}:\n${out}`);
+    }
+
+    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file
+    const dataDir = join(tmp, "data");
+    mkdirSync(dataDir);
+    for (const [name, source] of Object.entries(common)) writeFileSync(join(dataDir, name), source);
+    const big = `{"big": [${Array(3_000_000).fill("0").join(",")}]}`;
+    writeFileSync(join(dataDir, "big.json"), big);
+    writeFileSync(join(dataDir, "bigman.json"), `{"host:big": {"type": "json", "content": ${big}}}`);
+    for (const [label, args, file] of [
+      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json"],
+      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json"],
+      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json"],
+      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json"],
+    ] as const) {
+      const { exitCode, stdout, stderr } = run([...args], dataDir);
+      const out = stdout + stderr;
+      if (exitCode !== 1 || !/Fatal error: Live heap of \d+ bytes exceeds the memory limit of 16777216 bytes\n/.test(out) ||
+          !out.includes(`  --> ${join(dataDir, file)}\n`) || out.includes("ENTRY RAN"))
+        throw new Error(`${label} --max-memory: expected the spent memory limit at ${file}, got exit ${exitCode}:\n${out}`);
+    }
+    // a config's data manifest is named, not the config
+    const configDataDir = join(dataDir, "config");
+    mkdirSync(configDataDir);
+    writeFileSync(join(configDataDir, "main.js"), common["main.js"]);
+    writeFileSync(join(configDataDir, "bigman.json"), readFileSync(join(dataDir, "bigman.json")));
+    writeFileSync(join(configDataDir, "goccia.json"), JSON.stringify({ modules: "./bigman.json" }));
+    const configData = run([RUNNER, "--max-memory=16777216", "main.js"], configDataDir);
+    if (configData.exitCode !== 1 || !configData.stdout.includes(`  --> ${join(configDataDir, "bigman.json")}\n`) ||
+        !configData.stdout.includes("Fatal error: Live heap of "))
+      throw new Error(`Runner, a config's data manifest under --max-memory: expected the spent limit at bigman.json, got exit ${configData.exitCode}:\n${configData.stdout}${configData.stderr}`);
+
+    // a small set-up that fits under a small limit still runs: what it keeps stays counted, and leaves room
+    const smallDir = join(tmp, "small");
+    mkdirSync(smallDir);
+    for (const [name, source] of Object.entries(common)) writeFileSync(join(smallDir, name), source);
+    writeFileSync(join(smallDir, "g.js"), "export const settings = { retries: 3, names: [\"a\", \"b\"] };\n");
+    writeFileSync(join(smallDir, "data.json"), JSON.stringify({ region: "eu", limits: Array.from({ length: 100 }, (_, i) => i) }));
+    writeFileSync(join(smallDir, "m.js"), "export default { \"host:a\": { content: \"export const a = 1;\" }, \"host:b\": { type: \"json\", content: { b: 2 } } };\n");
+    writeFileSync(join(smallDir, "main.js"), "import { a } from \"host:a\";\nimport b from \"host:b\";\nconsole.log(a + b.b + settings.retries + region.length === 8 ? 'ENTRY RAN' : 'WRONG');\n");
+    const small = run([RUNNER, "--max-memory=8388608", "--globals=g.js", "--globals=data.json", "--modules=m.js", "main.js"], smallDir);
+    if (small.exitCode !== 0 || !small.stdout.includes("ENTRY RAN"))
+      throw new Error(`a small set-up under --max-memory=8388608 should still run, got exit ${small.exitCode}:\n${small.stdout}${small.stderr}`);
+
+    // the audit log gets the decisions a globals module's and a manifest's code make, located in their files
+    const auditDir = join(tmp, "audit");
+    mkdirSync(auditDir);
+    for (const [name, source] of Object.entries(common)) writeFileSync(join(auditDir, name), source);
+    writeFileSync(join(auditDir, "g.js"), "new Function(\"return 1\")();\nexport const x = 1;\n");
+    writeFileSync(join(auditDir, "m.js"), "new Function(\"return 2\")();\nexport default {};\n");
+    for (const [label, args, file] of [
+      ["Runner --globals", [RUNNER, "--globals=g.js", "main.js"], "g.js"],
+      ["Runner --modules", [RUNNER, "--modules=m.js", "main.js"], "m.js"],
+      ["TestRunner --globals", [TESTRUNNER, "--no-progress", "--globals=g.js", "main.test.js"], "g.js"],
+      ["BenchmarkRunner --modules", [BENCHRUNNER, "--no-progress", "--modules=m.js", "main.bench.js"], "m.js"],
+    ] as const) {
+      const log = join(auditDir, "audit.jsonl");
+      rmSync(log, { force: true });
+      const { exitCode, stdout, stderr } = run([args[0], "--unsafe-function-constructor", `--audit-log=${log}`, ...args.slice(1)], auditDir);
+      const events = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
+      const constructed = events.find(e => e.kind === "function.constructor");
+      if (exitCode !== 0 || constructed?.decision !== "allow" || !String(constructed?.source?.file).endsWith(file))
+        throw new Error(`${label}: expected a function.constructor event located in ${file}, got exit ${exitCode}: ` +
+          `${JSON.stringify(events)}\n${stdout}${stderr}`);
+    }
+
+    // a benchmark that a limit ends is named by the limit's text in its report, on stderr and in JSON (#3626)
+    const benchDir = join(tmp, "bench");
+    mkdirSync(benchDir);
+    const benchFile = (body: string) => `import { bench, group } from "goccia:microbench";\ngroup("g", () => {\n  bench("b", () => { ${body} });\n});\n`;
+    writeFileSync(join(benchDir, "memory.bench.js"), benchFile(keep));
+    writeFileSync(join(benchDir, "audit.bench.js"), benchFile("new Function(\"return 1\")();"));
+    const memoryText = "Fatal error: An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes";
+    const memory = run([BENCHRUNNER, "--no-progress", "--max-memory=16777216", "memory.bench.js"], benchDir);
+    if (memory.exitCode !== 1 || !memory.stdout.includes(`ERROR: ${memoryText}`) || !memory.stderr.includes(memoryText))
+      throw new Error(`BenchmarkRunner --max-memory: expected ${JSON.stringify(memoryText)} in the report and on stderr, got exit ${memory.exitCode}:\n${memory.stdout}${memory.stderr}`);
+    const memoryJson = run([BENCHRUNNER, "--no-progress", "--max-memory=16777216", "memory.bench.js", "--format=json"], benchDir);
+    const memoryFile = JSON.parse(memoryJson.stdout).files[0];
+    if (memoryFile.error?.type !== "MemoryLimitError" || `Fatal error: ${memoryFile.error?.message}` !== memoryText ||
+        memoryFile.benchmarks?.[0]?.error !== memoryText)
+      throw new Error(`BenchmarkRunner --max-memory --format=json: expected a MemoryLimitError, got ${JSON.stringify(memoryFile)}`);
+    // the host abort: an audit log that cannot be written
+    if (process.platform === "linux") {
+      const audit = run([BENCHRUNNER, "--no-progress", "--unsafe-function-constructor", "--audit-log=/dev/full", "audit.bench.js"], benchDir);
+      const reason = /Fatal error: \S.*/.exec(audit.stderr)?.[0] ?? "";
+      if (audit.exitCode !== 1 || reason === "" || !audit.stdout.includes(`ERROR: ${reason}`))
+        throw new Error(`BenchmarkRunner with an audit log it cannot write: expected its reason, got exit ${audit.exitCode}:\n${audit.stdout}${audit.stderr}`);
     }
   } finally {
     clean(tmp);

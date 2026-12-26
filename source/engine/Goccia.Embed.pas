@@ -44,6 +44,18 @@ type
       decision (ErrorText says which) }
     gaHostAbort);
 
+  { a set-up step (TGocciaEngine.BeginSetUpStep and EndSetUpStep): what it puts back when it ends, and the marks of
+    the work a step that a limit stopped leaves to discard }
+  TGocciaSetUpStep = record
+    WeakMark, ModuleMark, EvaluationMark: Int64;
+    RecordMark: Integer;
+    Rules: TLoadRules;
+    { Loads: the step loads modules (BeginSetUpLoads); Armed: it armed the run's limits, which a step asked for from
+      a callback of an entry does not, the entry's being in force; DiscardOnError: an error it ends with discards its
+      work as a spent limit does }
+    Sources, Loads, Armed, DiscardOnError: Boolean;
+  end;
+
   { the engine's heap now (Memory): what a CLI's JSON report shows under memory.gc }
   TGocciaMemoryStats = record
     { the heap's bytes, garbage included until a collection frees it; the most it has held }
@@ -125,6 +137,7 @@ type
     FMeasureInstructions: Boolean;
     FInstructionBudget: IGocciaInstructionBudget;
     FSetupAborted: TGocciaAbort;
+    FSetupAbortFile: UnicodeString;
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
@@ -223,6 +236,13 @@ type
     procedure InstallReadPolicy;
     procedure InstallImportSettings;
     function BeginSetUpLoads: TLoadRules;
+    { a set-up step: what the host reads or evaluates for the engine before an entry (a globals module or data file, a
+      --global value, a manifest, a config's virtual modules, a --module definition) runs under the run's four limits
+      as an entry does: the memory limit, a timeout and an instruction budget of its own, and the frame bound.
+      EndSetUpStep sets SetupAborted, and SetupAbortFile from Path, when a limit stopped it }
+    procedure BeginSetUpStep(var Step: TGocciaSetUpStep; Loads, DiscardOnError: Boolean);
+    procedure EndSetUpStep(var Step: TGocciaSetUpStep; const Path: UnicodeString; var Ok: Boolean;
+      var Err: UnicodeString);
     function ProviderRandom(Realm: Integer; out D: Double): Boolean;
     function ProviderClock(Kind: Integer; out Ns: Int64): Boolean;
     function LoadHostEnvironment: Boolean;
@@ -450,9 +470,13 @@ type
     property FailOnUnhandledRejection: Boolean read FFailOnUnhandledRejection write FFailOnUnhandledRejection;
     { 0 for none }
     property TimeoutMs: Int64 read FTimeoutMs write FTimeoutMs;
-    { the limit that stopped the last InjectModuleGlobals (gaNone: none), which the host reports as it reports a
-      run's }
+    { the limit that stopped the last set-up step (gaNone: none): InjectModuleGlobals, InjectDataGlobals,
+      InjectInlineGlobal, DefineModuleManifestVirtualModules, DefineManifestVirtualModules, DefineConfigVirtualModules
+      or DefineInlineVirtualModule, which the host reports as it reports a run's; SetupAbortFile is the file the step
+      read or evaluated then (a config's manifest rather than the config), '' for a --global value or a --module
+      definition }
     property SetupAborted: TGocciaAbort read FSetupAborted;
+    property SetupAbortFile: UnicodeString read FSetupAbortFile;
     property MaxInstructions: Int64 read FMaxInstructions write FMaxInstructions;
     { Count instructions when MaxInstructions is zero. Capped runs always report a count. }
     property MeasureInstructions: Boolean read FMeasureInstructions write FMeasureInstructions;
@@ -1081,6 +1105,87 @@ begin
   if FEntryDepth > 0 then SetHostLoadRules(Result);
 end;
 
+procedure TGocciaEngine.BeginSetUpStep(var Step: TGocciaSetUpStep; Loads, DiscardOnError: Boolean);
+begin
+  Step := Default(TGocciaSetUpStep);
+  Step.Loads := Loads;
+  Step.DiscardOnError := DiscardOnError;
+  FSetupAborted := gaNone;
+  FSetupAbortFile := '';
+  TakeAbortedSetUpFile;
+  TakeDataRefused;
+  { a step from a callback of an entry (a module provider that defines a module) runs under that entry's limits,
+    which are in force }
+  Step.Armed := FEntryDepth = 0;
+  if Step.Armed then
+  begin
+    Step.WeakMark := WeakCleanupMark;
+    Step.ModuleMark := ModuleEvaluationMark;
+    Step.RecordMark := ModuleCount;
+    Step.EvaluationMark := ModuleEvaluationStartMark;
+    { the memory limit from the first step on: what a step keeps alive stays counted while the entry runs }
+    if FMaxMemory > 0 then HeapCeiling := FMaxMemory else HeapCeiling := DefaultHeapCeiling;
+    NurseryFitCeiling;
+    LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+    SetMaxFrames(FMaxFrames);
+    { the decisions a step's code makes reach the audit log, located where it made them, as an entry's do }
+    if Assigned(FAuditSink) then AuditHook := AuditFromScript;
+  end;
+  if Loads then
+  begin
+    Step.Rules := BeginSetUpLoads;
+    Step.Sources := JSModuleSourcesEnabled;
+    SetJSModuleSources(FJSModuleSources);
+  end;
+end;
+
+procedure TGocciaEngine.EndSetUpStep(var Step: TGocciaSetUpStep; const Path: UnicodeString; var Ok: Boolean;
+  var Err: UnicodeString);
+var Spent: UnicodeString;
+begin
+  if Step.Loads then
+  begin
+    SetHostLoadRules(Step.Rules);
+    SetJSModuleSources(Step.Sources);
+  end;
+  if not Step.Armed then Exit;
+  { the host's own parse of a data file that the memory limit refused, or a refusal still waiting for a back edge or
+    call when the step's code is done: no script can catch either any more, and disarming would drop the second, so
+    the step ends as the spent limit does }
+  if (TakeDataRefused and not Ok) or MemoryRefusalOutstanding then EndOnMemoryRefusal;
+  case LimitAbortKind of
+    1: FSetupAborted := gaTimeout;
+    2: FSetupAborted := gaInstructionLimit;
+    3: FSetupAborted := gaMemoryLimit;
+    4: FSetupAborted := gaHostAbort;
+  end;
+  if FSetupAborted <> gaNone then
+  begin
+    Ok := False;
+    Err := AbortErrorMessage;
+    { the file that spent it: a config's manifest, else the file the step was given }
+    Spent := TakeAbortedSetUpFile;
+    if Spent = '' then Spent := Path;
+    { by its full path, as a module's error names it (a report shows it relative under --hide-paths) }
+    if Spent <> '' then FSetupAbortFile := UnicodeString(ExpandFileName(UTF8Encode(Spent)));
+  end;
+  { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may raise) }
+  try
+    { the work a step that a limit stopped left goes with it; one that loads leaves its jobs to the entry }
+    if Step.Loads and ((FSetupAborted <> gaNone) or (Step.DiscardOnError and not Ok)) then
+      DiscardFailedRunWork(Step.WeakMark, Step.ModuleMark, VUndefined, Err, False);
+  finally
+    try
+      { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
+      if FSetupAborted <> gaNone then SupersedeAbortedModules(Step.RecordMark, Step.EvaluationMark);
+    finally
+      AuditHook := nil;
+      SetMaxFrames(0);
+      LimitsDisarm;
+    end;
+  end;
+end;
+
 function TGocciaEngine.ModuleLoaded(const Path: UnicodeString): Boolean;
 begin
   Result := ModuleSourcePath(Path) <> '';
@@ -1415,15 +1520,31 @@ begin
 end;
 
 function TGocciaEngine.InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: UnicodeString): Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUpStep(Step, False, False);
+  try
+    Result := Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
+  finally
+    EndSetUpStep(Step, Path, Result, Err);
+  end;
 end;
 
 function TGocciaEngine.InjectInlineGlobal(const Name, ValueText: UnicodeString; var Err: UnicodeString): Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUpStep(Step, False, False);
+  try
+    Result := Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
+  finally
+    EndSetUpStep(Step, '', Result, Err);
+  end;
 end;
 
 function TGocciaEngine.DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
@@ -1439,34 +1560,48 @@ end;
 
 function TGocciaEngine.DefineConfigVirtualModulesFrom(const ConfigPath: UnicodeString; Held: Boolean;
   const Bytes: RawByteString; var Err: UnicodeString): Boolean;
-var Previous: TLoadRules; PreviousSources: Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
   if not HostReady(Err) then Exit(False);
-  Previous := BeginSetUpLoads;
-  PreviousSources := JSModuleSourcesEnabled;
-  SetJSModuleSources(FJSModuleSources);
+  Result := False;
+  BeginSetUpStep(Step, True, False);
   try
     if Held then
       Result := Goccia.HostAPI.DefineConfigVirtualModulesFromBytes(ConfigPath, Bytes, Err)
     else
       Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
   finally
-    SetHostLoadRules(Previous);
-    SetJSModuleSources(PreviousSources);
+    EndSetUpStep(Step, ConfigPath, Result, Err);
   end;
 end;
 
 function TGocciaEngine.DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUpStep(Step, False, False);
+  try
+    Result := Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
+  finally
+    EndSetUpStep(Step, ManifestPath, Result, Err);
+  end;
 end;
 
 function TGocciaEngine.DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUpStep(Step, False, False);
+  try
+    Result := Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
+  finally
+    EndSetUpStep(Step, '', Result, Err);
+  end;
 end;
 
 { an entry asked for while the engine runs one (from a host callback: a native function, a module provider): the
@@ -1484,7 +1619,7 @@ begin
 end;
 
 function TGocciaEngine.InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
-var WeakMark, ModuleMark, EvaluationMark: Int64; RecordMark: Integer; Previous: TLoadRules; PreviousSources: Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
   { setup arms the engine's limits for the globals module and disarms them after: inside an entry (a host callback,
@@ -1495,59 +1630,28 @@ begin
     Exit(False);
   end;
   if not HostReady(Err) then Exit(False);
-  { a globals module's code runs under the run's limits, as the entry's does }
-  FSetupAborted := gaNone;
-  WeakMark := WeakCleanupMark;
-  ModuleMark := ModuleEvaluationMark;
-  RecordMark := ModuleCount;
-  EvaluationMark := ModuleEvaluationStartMark;
   Result := False;
-  LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
-  Result := False;
-  Previous := BeginSetUpLoads;
-  PreviousSources := JSModuleSourcesEnabled;
-  SetJSModuleSources(FJSModuleSources);
+  { a globals module's code runs under the run's limits, as the entry's does; the work one that failed left goes
+    with it }
+  BeginSetUpStep(Step, True, True);
   try
     Result := Goccia.HostAPI.InjectModuleGlobals(Path, Err);
   finally
-    SetHostLoadRules(Previous);
-    SetJSModuleSources(PreviousSources);
-    case LimitAbortKind of
-      1: FSetupAborted := gaTimeout;
-      2: FSetupAborted := gaInstructionLimit;
-      3: FSetupAborted := gaMemoryLimit;
-      4: FSetupAborted := gaHostAbort;
-    end;
-    if FSetupAborted <> gaNone then Err := AbortErrorMessage;
-    { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may raise) }
-    try
-      { the work a globals module that failed left goes with it; a module that loads leaves its jobs to the entry }
-      if (FSetupAborted <> gaNone) or not Result then
-        DiscardFailedRunWork(WeakMark, ModuleMark, VUndefined, Err, False);
-    finally
-      try
-        { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
-        if FSetupAborted <> gaNone then SupersedeAbortedModules(RecordMark, EvaluationMark);
-      finally
-        LimitsDisarm;
-      end;
-    end;
+    EndSetUpStep(Step, Path, Result, Err);
   end;
 end;
 
 function TGocciaEngine.DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: UnicodeString): Boolean;
-var Previous: TLoadRules; PreviousSources: Boolean;
+var Step: TGocciaSetUpStep;
 begin
   TakeHostError;
   if not HostReady(Err) then Exit(False);
-  Previous := BeginSetUpLoads;
-  PreviousSources := JSModuleSourcesEnabled;
-  SetJSModuleSources(FJSModuleSources);
+  Result := False;
+  BeginSetUpStep(Step, True, False);
   try
     Result := Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
   finally
-    SetHostLoadRules(Previous);
-    SetJSModuleSources(PreviousSources);
+    EndSetUpStep(Step, Path, Result, Err);
   end;
 end;
 
@@ -1885,8 +1989,9 @@ begin
     EnvAbort := 0;
     if (FHostEnvironment <> '') and not FEnvLoaded then
     begin
-      { the provider module's code runs under the run's limits, as the entry's does }
+      { the provider module's code runs under the run's limits, as the entry's does, its frame bound included }
       LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+      SetMaxFrames(FMaxFrames);
       EnvMark := ModuleCount;
       EnvEvaluationMark := ModuleEvaluationStartMark;
       Compiled := False;
@@ -1895,6 +2000,8 @@ begin
         Compiled := LoadHostEnvironment;
       finally
         SetHostLoadRules(EnvRules);
+        { a refusal still waiting when the provider's code is done: disarming would drop it (EndSetUpStep) }
+        if MemoryRefusalOutstanding then EndOnMemoryRefusal;
         EnvAbort := AbortKind;
         { the abort's error, read while the limits are still in force }
         if EnvAbort <> 0 then
@@ -1913,6 +2020,7 @@ begin
               what the abort cut short loads again on the next run }
             if EnvAbort <> 0 then SupersedeAbortedModules(EnvMark, EnvEvaluationMark);
           finally
+            SetMaxFrames(0);
             LimitsDisarm;
           end;
         end;
@@ -1939,6 +2047,8 @@ begin
       Result.ErrorMessage := EnvAbortName + ': ' + EnvAbortMessage;
       Result.ErrorName := EnvAbortName;
       Result.ErrorText := EnvAbortMessage;
+      { the provider spent it, not the entry: a report names its file (Goccia.CLI.FileEngine SetupAbortOf) }
+      Result.ErrorFile := UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment)));
     end
     else
     begin

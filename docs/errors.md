@@ -47,6 +47,13 @@ asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
 a script can keep asking for one and go on.
 
+The same limits bound what a file's engine reads or evaluates before its entry:
+a manifest, a globals module or data file, a `--global` or `--module` value and
+the host environment module. A limit one of them spends ends the file with the
+same type and text, and names the file that spent it on the next line
+(an indented `--> m.js`) and as the JSON error's `fileName`
+([Virtual Modules § Limits](virtual-modules.md#limits)).
+
 Another thread stops a run through the handle `TGocciaEngine.CaptureAbortHandle`
 returns ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)):
 the run ends past every handler with `gaHostAbort`. A capability audit sink that

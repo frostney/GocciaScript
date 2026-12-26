@@ -664,16 +664,11 @@ begin
        RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
-    { a spent limit stopped a globals module: the file fails with the limit's own text and error object, and a text
-      run prints it as a set-up failure's fatal line, as GocciaRunner does }
-    if AEngine.SetupAborted <> gaNone then
-    begin
-      HostError := Default(TGocciaRunResult);
-      HostError.Aborted := AEngine.SetupAborted;
-      HostError.ErrorText := UnicodeString(SetupError);
+    { a spent limit stopped a set-up step: the file fails with the limit's own text and error object, naming the
+      file that spent it, and a text run prints it as a set-up failure's fatal line, as GocciaRunner does }
+    if SetupAbortOf(AEngine, SetupError, HostError) then
       raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, ErrorInfoOf(C.FileName, HostError, AEngine).Message,
         HostError);
-    end;
     if LocatedSetupFailure(AEngine, SetupError, HostError) then
       raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, SetupError, HostError);
     raise Exception.Create(SetupError);

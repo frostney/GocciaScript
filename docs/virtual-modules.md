@@ -113,6 +113,35 @@ The shared CLI hosts expose these options. In sandbox mode `GocciaRunner`
 applies them after installing its runtime modules, so attempts to shadow `fs` or `goccia`
 are configuration errors.
 
+## Limits
+
+What a file's engine reads or evaluates before its entry runs under the run's
+limits, in every runner that takes it: a `--modules` manifest and a config's
+`modules`, `--globals` modules and data files, `--global` values, `--module`
+definitions and the `host-environment` module
+([ADR 0367](adr/0367-every-step-before-the-entry-runs-under-the-runs-limits.md)).
+
+- **`--timeout` and `--max-instructions`** count from the start of each step,
+  with a deadline and a budget of their own of the run's values. The entry's
+  own start when it is handed to the engine.
+- **`--max-memory`** is one budget for the file's engine. A step's allocations
+  count against it, and what a step keeps alive, such as a global's value or a
+  virtual module's source, stays counted while the entry runs. A step meets the
+  limit as an entry does: a catchable `RangeError` first, the spent limit when
+  the refusals go on. A refusal while the host parses a data file ends the step
+  as the spent limit does, since no script can catch it.
+- **`--max-stack`** counts from the step's own first frame.
+- **The audit log** gets the capability decisions a step's code makes, as it
+  gets the entry's.
+
+A step that spends a limit ends the file before its entry runs, with exit
+status 1. The report gives the limit's own text, followed by the file that
+spent it: `Fatal error: file timed out after 300ms` and then an indented `--> m.js`. In
+a JSON report the error has the limit's own `type` (`TimeoutError`,
+`InstructionLimitError`, `MemoryLimitError`) and that file as its `fileName`.
+Each file of a run has an engine of its own, so its set-up runs again under
+fresh limits.
+
 ## Resolution and Collisions
 
 Configured names are canonical module addresses. Relative imports inside a

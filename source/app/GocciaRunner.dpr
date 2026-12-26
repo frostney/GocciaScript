@@ -1017,7 +1017,6 @@ var
   Capabilities: TGocciaCapabilities;
   Effective: TGocciaCapabilityAuditEvent;
   HostError, SetupAbort: TGocciaRunResult;
-  SetupInfo: TCLIJSONErrorInfo;
   Located: Boolean;
   { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
   ShownName: string;
@@ -1165,6 +1164,16 @@ begin
       { a module definition that cannot apply is a configuration error, as GocciaRunner's }
       if not DefineVirtualModules(Engine, FileConfigPath, GlobalsError) then
       begin
+        { a spent limit stopped a manifest: reported as the run's would be, naming the file that spent it }
+        if SetupAbortOf(Engine, GlobalsError, SetupAbort) then
+        begin
+          if IsJsonOutput then
+            ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
+          else
+            WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
+          ExitCode := 1;
+          Exit;
+        end;
         { an error a manifest threw is reported as the run's would be, located where it threw; one without a location
           (a refused read's PermissionDenied) by its name. In a JSON report the file's entry carries it, so nothing
           is printed ahead of the envelope }
@@ -1182,17 +1191,14 @@ begin
       end;
       if not InjectGlobals(Engine, GlobalsError) then
       begin
-        { a spent limit stopped a globals module: reported as the run's would be (a TimeoutError in JSON) }
-        if Engine.SetupAborted <> gaNone then
+        { a spent limit stopped a global: reported as the run's would be (a TimeoutError in JSON), naming the file
+          that spent it }
+        if SetupAbortOf(Engine, GlobalsError, SetupAbort) then
         begin
-          SetupAbort := Default(TGocciaRunResult);
-          SetupAbort.Aborted := Engine.SetupAborted;
-          SetupAbort.ErrorText := UnicodeString(GlobalsError);
-          SetupInfo := ErrorInfoOf(AFileName, SetupAbort, Engine);
           if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, SetupInfo, Start)
+            ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
           else
-            WriteLn('Fatal error: ', SetupInfo.Message);
+            WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
           ExitCode := 1;
           Exit;
         end;
