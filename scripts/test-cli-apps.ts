@@ -10732,6 +10732,154 @@ await section("TestRunner: a timer or queued callback that throws after the repo
   }
 });
 
+await section("TestRunner: a timer that throws in a hook or while the file loads fails that, not the next test...", async () => {
+  const tmp = makeTmp();
+  try {
+    const hooks = join(tmp, "hooks.test.js");
+    writeFileSync(
+      hooks,
+      `
+const later = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const throwing = (text) => setTimeout(() => { throw new Error(text); }, 1);
+const passes = async () => { await later(5); expect(1).toBe(1); };
+throwing("while loading");
+describe("waits", () => {
+  let first = true;
+  afterEach(async () => { if (first) { first = false; throwing("afterEach waits"); await later(5); } });
+  afterAll(async () => { throwing("afterAll waits"); await later(5); });
+  test("one", passes);
+  test("two", passes);
+});
+describe("leaves", () => {
+  let first = true;
+  afterEach(() => { if (first) { first = false; throwing("afterEach leaves"); } });
+  afterAll(() => { throwing("afterAll leaves"); });
+  test("three", passes);
+  test("four", () => { onTestFinished(() => { throwing("onTestFinished leaves"); }); });
+  test("five", passes);
+  test("eight", () => { onTestFinished(async () => { throwing("onTestFinished waits"); await later(5); }); });
+});
+describe("rejects", () => {
+  afterAll(async () => { throwing("not run"); await null; throw new Error("teardown"); });
+  test("nine", passes);
+  test("ten", () => { onTestFinished(() => { throwing("not run"); throw new Error("finished"); }); });
+});
+describe("starts one for the tests", () => {
+  beforeAll(() => { throwing("beforeAll leaves"); });
+  describe("inner", () => {
+    beforeAll(async () => { await later(5); });
+    test("eleven", passes);
+  });
+});
+describe("starts an interval for the tests", () => {
+  let id;
+  beforeAll(() => { id = setInterval(() => { throwing("from the interval"); }, 2); });
+  afterAll(() => { clearInterval(id); });
+  test("twelve", passes);
+});
+describe("before", () => {
+  beforeAll(async () => { throwing("beforeAll waits"); await later(5); });
+  test("six", passes);
+});
+describe("after", () => { test("seven", passes); });
+`,
+    );
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", hooks, "--no-progress", "--output=json"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const file = JSON.parse(proc.stdout.toString()).files[0];
+    const observed = { passed: file.passed, failed: file.failed, skipped: file.skipped, suiteErrors: file.suiteErrors, failures: file.failedTests };
+    const ofTest = (name: string, suite: string, text: string) =>
+      `Test "${name}" in suite "${suite}": uncaught exception in a timer callback: Error: ${text}`;
+    const ofHook = (kind: string, suite: string) =>
+      `Hook "${kind}" in suite "${suite}" failed: Uncaught exception in a timer callback: Error: ${kind} ${suite === "leaves" ? "leaves" : "waits"}`;
+    const expected = {
+      passed: 6,
+      failed: 5,
+      skipped: 1,
+      suiteErrors: 7,
+      failures: [
+        "Uncaught exception outside a test: Error: while loading",
+        ofTest("one", "waits", "afterEach waits"),
+        ofHook("afterAll", "waits"),
+        ofTest("three", "leaves", "afterEach leaves"),
+        ofTest("four", "leaves", "onTestFinished leaves"),
+        ofTest("eight", "leaves", "onTestFinished waits"),
+        ofHook("afterAll", "leaves"),
+        'Test "ten" in suite "rejects": Callback threw an exception: Error: finished',
+        'Hook "afterAll" in suite "rejects" failed: Callback threw an exception: Error: teardown',
+        ofHook("beforeAll", "before"),
+        "Uncaught exception outside a test: Error: beforeAll leaves",
+        "Uncaught exception outside a test: Error: from the interval",
+      ],
+    };
+    if (JSON.stringify(observed) !== JSON.stringify(expected))
+      throw new Error(`TestRunner should fail what scheduled each timer, got ${JSON.stringify(observed, null, 2)}`);
+
+    // the file's own afterAll, which no test follows
+    const last = join(tmp, "last.test.js");
+    writeFileSync(
+      last,
+      `
+afterAll(async () => { setTimeout(() => { throw new Error("last hook"); }, 1); await new Promise((resolve) => setTimeout(resolve, 5)); });
+test("passes", () => { expect(1).toBe(1); });
+`,
+    );
+    const lastProc = spawnSync([resolve(TESTRUNNER), "-P", last, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const lastOutput = lastProc.stdout.toString() + lastProc.stderr.toString();
+    if (lastProc.exitCode !== 1 || !lastOutput.includes('Hook "afterAll" in suite "" failed: Uncaught exception in a timer callback: Error: last hook'))
+      throw new Error(`TestRunner should fail the file for its last hook's timer, got exit ${lastProc.exitCode}:\n${lastOutput}`);
+
+    // the hooks of a test that --test-timeout ended are still its own
+    const late = join(tmp, "late.test.js");
+    writeFileSync(
+      late,
+      `
+let first = true;
+afterEach(() => { if (first) { first = false; setTimeout(() => { throw new Error("after the timeout"); }, 1); } });
+const endless = { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) };
+test("never ends", () => { for (const _ of endless); });
+test("passes", async () => { await new Promise((resolve) => setTimeout(resolve, 5)); expect(1).toBe(1); });
+`,
+    );
+    const lateProc = spawnSync([resolve(TESTRUNNER), "-P", late, "--no-progress", "--output=json", "--test-timeout=300"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const lateFile = JSON.parse(lateProc.stdout.toString()).files[0];
+    if (lateFile.passed !== 1 || lateFile.failed !== 1 || lateFile.suiteErrors !== 0 || !lateFile.failedTests[0].includes('"never ends"'))
+      throw new Error(`TestRunner should fail only the test that timed out, got ${JSON.stringify(lateFile, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a file in which no test ran is still told what failed it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "collected.test.js");
+    writeFileSync(file, 'describe("broken", () => { throw new Error("in the describe"); });\n');
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", file, "--no-progress"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 1 || !output.includes('Test Results Failed Tests: Describe "broken": Error: in the describe'))
+      throw new Error(`TestRunner should name the describe that threw, got exit ${proc.exitCode}:\n${output}`);
+
+    // a timer that threw while the file loaded is reported beside it
+    const both = join(tmp, "both.test.js");
+    writeFileSync(
+      both,
+      'setTimeout(() => { throw new Error("while loading"); }, 1);\nawait new Promise((resolve) => setTimeout(resolve, 5));\n' +
+        'describe("broken", () => { throw new Error("in the describe"); });\n',
+    );
+    const bothProc = spawnSync([resolve(TESTRUNNER), "-P", both, "--no-progress", "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const bothFile = JSON.parse(bothProc.stdout.toString()).files[0];
+    const bothExpected = ["Uncaught exception outside a test: Error: while loading", 'Describe "broken": Error: in the describe'];
+    if (bothFile.suiteErrors !== 2 || JSON.stringify(bothFile.failedTests) !== JSON.stringify(bothExpected))
+      throw new Error(`TestRunner should report both, got ${JSON.stringify(bothFile, null, 2)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a file that fails with work still queued does not reach the next file...", async () => {
   const tmp = makeTmp();
   try {
