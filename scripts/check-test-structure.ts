@@ -251,6 +251,27 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Headers/prototype/required-arguments.js",
+    {
+      reason:
+        "one Web IDL contract, the argument count checked before any argument converts, across append, delete, get, has, set and forEach",
+    },
+  ],
+  [
+    "tests/built-ins/Response/argument-conversion.js",
+    {
+      reason:
+        "one Web IDL contract, the arguments converted in order and once each, across the Response constructor, json() and redirect(), which share ResponseInit and the unsigned short status",
+    },
+  ],
+  [
+    "tests/built-ins/Timers/argument-conversion.js",
+    {
+      reason:
+        "one Web IDL contract, a TimerHandler then a long, across setTimeout, setInterval, clearTimeout and clearInterval",
+    },
+  ],
+  [
     "tests/built-ins/Response/headers-guard.js",
     {
       reason:

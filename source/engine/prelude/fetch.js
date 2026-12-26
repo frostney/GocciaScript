@@ -332,7 +332,7 @@
     const encoder = new encoding.TextEncoder();
     const utf8 = (s) => encoding.encode(encoder, s);
     const url = force(urlGroup);
-    const URLCtor = url.URL, urlHref = url.href, urlProtocol = url.protocol;
+    const URLCtor = url.URL, urlHref = url.href, urlProtocol = url.protocol, urlCredentials = url.credentials;
     const isURLSearchParams = url.isURLSearchParams, searchParamsToString = url.searchParamsToString;
 
     // ---------------- Headers ----------------
@@ -616,8 +616,13 @@
       const bb = blobBytes(body);
       if (bb !== undefined) return { bytes: sent ? bb : sliceBytes(bb, 0, taLength(bb)), type: blobType(body) === '' ? null : blobType(body) };
       const takeBytes = sent ? viewBytes : copyBytes;
-      if (isAB(body)) return { bytes: takeBytes(body, 0, apply(abByteLength, body, [])), type: null };
-      if (isView(body)) return { bytes: takeBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
+      // Web IDL, get a copy of the bytes held by the buffer source: none for a detached buffer, which a getter of a
+      // later member may have detached after the body converted
+      if (isAB(body)) return { bytes: apply(abDetached, body, []) ? new Uint8Array(0) : takeBytes(body, 0, apply(abByteLength, body, [])), type: null };
+      if (isView(body)) {
+        const buffer = viewBuffer(body);
+        return { bytes: isAB(buffer) && apply(abDetached, buffer, []) ? new Uint8Array(0) : takeBytes(buffer, viewOffset(body), viewLength(body)), type: null };
+      }
       const takeText = (s) => (sent ? s : utf8(s));
       if (isURLSearchParams(body)) return { bytes: takeText(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
       // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
@@ -634,9 +639,23 @@
     const toUnsignedShort = (v) => (typeof v === 'number' ? v : +v) & 65535;
     // Web IDL BodyInit, (Blob or BufferSource or FormData or URLSearchParams or USVString) as GocciaScript has no
     // FormData or ReadableStream: one of the objects as it is, anything else its string (a DOMString here, as encoding
-    // it in UTF-8 replaces each lone surrogate with U+FFFD as the USVString would)
-    const toBodyInit = (v) => (typeof v === 'string' || blobBytes(v) !== undefined || isAB(v) || isView(v) || isURLSearchParams(v)
-      ? v : toDOMString(v));
+    // it in UTF-8 replaces each lone surrogate with U+FFFD as the USVString would). A BufferSource has neither
+    // [AllowResizable] nor [AllowShared], so a resizable buffer and a view of one or of a SharedArrayBuffer are a
+    // TypeError, as Blob's parts are; a SharedArrayBuffer itself is no BufferSource, so it converts as a string
+    const toBodyInit = (v, what) => {
+      if (typeof v === 'string' || blobBytes(v) !== undefined || isURLSearchParams(v)) return v;
+      if (isObject(v) && isAB(v)) {
+        if (apply(abResizable, v, [])) throw new TypeError(`Failed to ${what}: The provided ArrayBuffer value must not be resizable.`);
+        return v;
+      }
+      if (isObject(v) && isView(v)) {
+        const buffer = viewBuffer(v);
+        if (isSAB(buffer)) throw new TypeError(`Failed to ${what}: The provided ArrayBufferView value must not be shared.`);
+        if (apply(abResizable, buffer, [])) throw new TypeError(`Failed to ${what}: The provided ArrayBufferView value must not be resizable.`);
+        return v;
+      }
+      return toDOMString(v);
+    };
     // Web IDL ResponseInit: headers (HeadersInit), status (unsigned short) and statusText (ByteString), in that order
     const responseInit = dictionary('ResponseInit', { headers: headersInit, status: toUnsignedShort, statusText: byteString });
     let makeResponse;
@@ -652,7 +671,7 @@
       constructor(body = null, init = undefined) {
         // Web IDL converts the arguments in order before the constructor's steps: the body (BodyInit?), then init
         // (ResponseInit)
-        if (body !== null) body = toBodyInit(body);
+        if (body !== null) body = toBodyInit(body, "construct 'Response'");
         Response.#initialize(this, responseInit(init, "construct 'Response'"), "construct 'Response'");
         if (body !== null) {
           const status = this.#status;
@@ -983,8 +1002,12 @@
     // Web IDL RequestInit, every member in lexicographic order. Those GocciaScript has no use for (cache, credentials,
     // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of
     // the wrong type or outside an enumeration is a TypeError, and then left alone
+    // the URL parses and has no credentials, as new Request(input, init) requires
+    const requestURLParses = (u) => {
+      try { return !urlCredentials(new URLCtor(u)); } catch { return false; }
+    };
     const requestInit = dictionary('RequestInit', {
-      body: (v) => (v === null ? null : toBodyInit(v)),
+      body: (v, what) => (v === null ? null : toBodyInit(v, what)),
       cache: enumeration('RequestCache', ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']),
       credentials: enumeration('RequestCredentials', ['omit', 'same-origin', 'include']),
       duplex: enumeration('RequestDuplex', ['half']),
@@ -1008,7 +1031,7 @@
     // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
     // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
     const fetch = { fetch(input, init = undefined) {
-      let url, dataURL = null;
+      let url, dataURL = null, converted = false, checked = false;
       let method = 'GET';
       let redirect = 0;
       let signal = null;
@@ -1020,6 +1043,7 @@
         // Request), then init a RequestInit. The steps below are new Request(input, init)'s on what they give
         url = toUSVString(input);
         const o = requestInit(init, "execute 'fetch'");
+        converted = true;
         // a data: URL is answered here, without the network, so the net capability does not judge it
         dataURL = dataURLOf(url);
         // new Request(input, init)'s checks on the members that change nothing else here, in its order: a non-null
@@ -1061,8 +1085,10 @@
         const bodyInit = o.body === undefined ? null : o.body;
         if (bodyInit !== null && (method === 'GET' || method === 'HEAD'))
           throw new TypeError(`fetch request with ${method} method cannot have a body`);
-        // the net capability judges the request only now, every argument converted and checked: a call that fails
-        // either sends nothing and leaves no audit line
+        // the net capability judges the request only now, every argument converted and checked: a call that fails a
+        // conversion or a check sends nothing and leaves no audit line. The net layer parses the URL and refuses one
+        // that does not parse or has credentials, audited as refused
+        checked = true;
         if (dataURL === null) n.fetchCheck(url, method);
         if (bodyInit !== null) {
           const extracted = extractBody(bodyInit, true);
@@ -1074,6 +1100,12 @@
         }
         if (headerObj !== null) headers = combinedList(headersList(headerObj));
       } catch (error) {
+        // new Request(input, init) parses its URL, and refuses one with credentials, before the checks above: when one
+        // of them failed, a URL the net layer refuses gives that layer's error and audit line instead, as it comes
+        // first. A call whose checks pass pays nothing for this; a conversion's error wins over the URL's
+        if (converted && !checked && dataURL === null && !requestURLParses(url)) {
+          try { n.fetchCheck(url, 'GET'); } catch (urlError) { return apply(promiseReject, Promise, [urlError]); }
+        }
         return apply(promiseReject, Promise, [error]);
       }
       if (dataURL !== null) {

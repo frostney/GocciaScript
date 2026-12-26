@@ -166,8 +166,8 @@ type
     ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
                                index instead of through an iterator (Goccia.VM ArrDestrOk) }
     ,opArgCount              { R[A] := the number of arguments the call passed (the frame's Argc): arguments.length in
-                               a function that has no arguments object, as the compiler emits it only where the object
-                               would still hold that count (TCompiler.CompileMember) }
+                               a strict function that has no arguments object, as the compiler emits it only where the
+                               object would still hold that count (TCompiler.CompileMember) }
   );
 
   PFuncTemplate = ^TFuncTemplate;

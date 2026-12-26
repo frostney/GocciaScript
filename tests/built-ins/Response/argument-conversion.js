@@ -153,3 +153,26 @@ describe("Response.redirect(url, status)", () => {
     expect(() => Response.redirect("http://example.com/", 200)).toThrow(RangeError);
   });
 });
+
+describe("Response's buffer body", () => {
+  test("converts as a BufferSource: a resizable buffer, or a view of one or of a SharedArrayBuffer, is a TypeError", () => {
+    const resizable = new ArrayBuffer(1, { maxByteLength: 2 });
+    expect(() => new Response(resizable)).toThrow("Failed to construct 'Response': The provided ArrayBuffer value must not be resizable.");
+    expect(() => new Response(new DataView(resizable))).toThrow("must not be resizable");
+    expect(() => new Response(new Uint8Array(new SharedArrayBuffer(1)))).toThrow("Failed to construct 'Response': The provided ArrayBufferView value must not be shared.");
+  });
+
+  test("a SharedArrayBuffer is no BufferSource, so it converts as a string", async () => {
+    expect(await new Response(new SharedArrayBuffer(1)).text()).toBe("[object SharedArrayBuffer]");
+  });
+
+  test("a buffer detached before the body is taken gives an empty body", async () => {
+    const before = new ArrayBuffer(4);
+    before.transfer();
+    expect(await new Response(before).text()).toBe("");
+    // the init converts after the body, and its getter detaches the buffer the body converted to
+    const later = new Uint8Array([65, 66]);
+    const response = new Response(later, { get status() { later.buffer.transfer(); return 200; } });
+    expect(await response.text()).toBe("");
+  });
+});

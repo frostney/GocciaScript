@@ -121,6 +121,28 @@ describe("fetch's argument conversion", () => {
     await expect(call("data:,x", { mode: "no-cors", method: "PUT", body: "x", headers: [["a"]] })).rejects.toThrow("no-cors");
   });
 
+  test("a URL that does not parse, or has credentials, is refused before the Request constructor's other checks", async () => {
+    // WHATWG Fetch, new Request(input, init): the URL is parsed, and one with credentials refused, first
+    await expect(call("http://[bad", { method: "OPTIONS" })).rejects.toThrow("Invalid fetch URL");
+    await expect(call("http://[bad", { headers: [["a"]] })).rejects.toThrow("Invalid fetch URL");
+    await expect(call("nope", { mode: "navigate" })).rejects.toThrow("Invalid fetch URL");
+    await expect(call("http://u:p@example.com/", { body: "x" })).rejects.toThrow("userinfo is not allowed");
+    // a member that fails to convert still comes first
+    const error = new RangeError("body");
+    await expect(call("http://[bad", { get body() { throw error; } })).rejects.toBe(error);
+  });
+
+  test("a buffer body converts as a BufferSource", async () => {
+    const resizable = new ArrayBuffer(1, { maxByteLength: 2 });
+    await expect(call("data:,x", { method: "POST", body: resizable })).rejects.toThrow("must not be resizable");
+    await expect(call("data:,x", { method: "POST", body: new Uint8Array(resizable) })).rejects.toThrow("must not be resizable");
+    await expect(call("data:,x", { method: "POST", body: new Uint8Array(new SharedArrayBuffer(1)) })).rejects.toThrow("must not be shared");
+    // a detached buffer holds no bytes
+    const detached = new ArrayBuffer(4);
+    detached.transfer();
+    expect((await call("data:,x", { method: "POST", body: detached })).status).toBe(200);
+  });
+
   test("a signal that is not an AbortSignal rejects with a TypeError; null is none", async () => {
     await expect(call("data:,x", { signal: 5 })).rejects.toThrow("member signal is not of type 'AbortSignal'.");
     await expect(call("data:,x", { signal: {} })).rejects.toThrow(TypeError);
@@ -134,7 +156,7 @@ describe("fetch's argument conversion", () => {
     expect(log).toEqual(["body", "body.toString", "method"]);
   });
 
-  test("a converted body is sent as its string", async () => {
+  test("a body converts to its string, which fetch takes", async () => {
     const log = [];
     const response = await call("data:,x", { method: "POST", body: { toString() { log.push("body"); return "text"; } } });
     expect(log).toEqual(["body"]);

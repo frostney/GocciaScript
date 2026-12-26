@@ -147,7 +147,7 @@
   function delayOf(ms) {
     let d = typeof ms === 'number' ? ms : +ms;
     if (!(d > 0)) d = 0;   // NaN, negative and -0 alike
-    if (d > 2147483647) d = 1;   // past the 32-bit range: as browsers and Node, almost at once
+    if (d > 2147483647) d = 1;   // past the 32-bit range: as Node, almost at once
     return MathTrunc(d);
   }
   // HTML "timer initialization steps": under real timers a timer started from a task nested more than 5 timers deep
@@ -161,7 +161,9 @@
   // is a TypeError), which GocciaScript does not compile as code, so it is a TypeError once both have converted
   function add(handler, ms, args, repeat, host = false) {
     if (!host && typeof handler !== 'function') toDOMString(handler);
-    const timeout = host ? ms : delayOf(ms);
+    // a host timer's delay is capped at the clock's range (about 292 years): past it the virtual clock would lose the
+    // precision to step by a millisecond, and the timers after it would never come due
+    const timeout = host ? (ms > MAX_CLOCK ? MAX_CLOCK : ms) : delayOf(ms);
     if (typeof handler !== 'function') throw new TypeError('The "callback" argument must be of type function');
     const id = nextId++;
     let delay = host ? timeout : clamped(timeout, taskNesting);

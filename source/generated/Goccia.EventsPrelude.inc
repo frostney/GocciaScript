@@ -48,8 +48,9 @@ const
     '      throw new TypeError(`Failed to construct ''${what}'': The provided value is not of type ''${what}Init''.`);'#10 +
     '    return dict === undefined || dict === null ? { __proto__: null } : dict;'#10 +
     '  };'#10 +
-    '  // modules.js''s Web IDL conversions: DOMString and USVString (a Symbol is a TypeError)'#10 +
-    '  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString;'#10 +
+    '  // modules.js''s Web IDL conversions: DOMString and USVString (a Symbol is a TypeError), and a sequence'#10 +
+    '  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString, sequenceOf = shared.sequenceOf;'#10 +
+    '  const SymIterator = Symbol.iterator;'#10 +
     '  // A WebIDL constructor converts its arguments, then creates its object from new.target''s "prototype", or from'#10 +
     '  // the interface''s own prototype when that is not an object; it never calls the constructor''s current parent. A'#10 +
     '  // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose'#10 +
@@ -423,9 +424,15 @@ const
     '            return s;'#10 +
     '          }'#10 +
     '          static any(signals) {'#10 +
-    '            // WebIDL sequence<AbortSignal>: the argument''s own iterator'#10 +
-    '            const list = [...signals];'#10 +
-    '            for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': member is not of type ''AbortSignal''.");'#10 +
+    '            if (arguments.length < 1) throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': 1 argument required, but only 0 present.");'#10 +
+    '            // Web IDL sequence<AbortSignal>: an object with a callable @@iterator (anything else is a TypeError), each'#10 +
+    '            // item checked as its iterator gives it, so a bad item stops the iteration there'#10 +
+    '            const method = isObject(signals) ? signals[SymIterator] : undefined;'#10 +
+    '            if (typeof method !== ''function'') throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': The provided value cannot be converted to a sequence.");'#10 +
+    '            const list = sequenceOf(signals, method, (x) => {'#10 +
+    '              if (!isObject(x) || !(#aborted in x)) throw new TypeError("Failed to execute ''any'' on ''AbortSignal'': member is not of type ''AbortSignal''.");'#10 +
+    '              return x;'#10 +
+    '            }, "execute ''any'' on ''AbortSignal''");'#10 +
     '            // DOM '#$00A7' 3.2.1 "create a dependent abort signal"'#10 +
     '            const s = AbortSignal.#create();'#10 +
     '            for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }'#10 +

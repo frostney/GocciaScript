@@ -3,8 +3,9 @@ description: arguments.length is the number of arguments the call passed, whethe
 features: [compat-function, compat-arguments-object, compat-non-strict-mode, compat-var, compat-traditional-for-loop]
 ---*/
 
-// A function whose only use of arguments is arguments.length reads the call's argument count and makes no arguments
-// object; any other use makes the object, and arguments.length then reads it. Each case runs often enough for the
+// A strict function whose only use of arguments is arguments.length reads the call's argument count and makes no
+// arguments object; any other use makes the object, and arguments.length then reads it. A non-strict function always
+// makes it, as f.arguments reads it from outside the function. Each case runs often enough for the
 // compiled tiers to take the function too.
 const ROUNDS = 3000;
 const each = (f) => {
@@ -242,6 +243,20 @@ describe("arguments.length", () => {
     each((i) => {
       expect(escapes(i, i)).toEqual([2, 0]);
       expect(definedLength(i)).toBe(11);
+    });
+  });
+
+  test("a non-strict function's arguments, read through f.arguments from its callee, hold every argument", () => {
+    function f(a) {
+      const n = arguments.length;
+      return `${n}:${g()}`;
+    }
+    function g() {
+      return `${f.arguments.length},${f.arguments[2]}`;
+    }
+    each((i) => {
+      expect(f(1, 2, i)).toBe(`3:3,${i}`);
+      expect(f()).toBe("0:0,undefined");
     });
   });
 

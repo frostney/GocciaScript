@@ -20,11 +20,16 @@ resumed generator or async function frame does not, as its continuation keeps it
 
 ## Decision
 
-**`arguments.length` compiles to `opArgCount` when nothing else in the function needs the object.** In a function
-that is not an arrow, a generator or an async function, a non-computed, non-optional `.length` read whose object
+**`arguments.length` compiles to `opArgCount` when nothing else needs the object.** In a strict function that is
+not an arrow, a generator or an async function, a non-computed, non-optional `.length` read whose object
 compiles to exactly the move from `ArgsReg` drops that move and emits `opArgCount A`, which sets `R[A]` to the
-frame's `Argc` as an integer. The interpreter, FastLoop and the x86-64 JIT each implement it in one instruction; the
+frame's `Argc` as an integer. The interpreter, FastLoop and the x86-64 JIT each implement it in one case; the
 optimizing tier inlines no function that contains it, as its inline list does not name it.
+
+**A non-strict function keeps the object.** Its arguments are also read from outside it: `f.arguments`, from a
+function `f` calls (`Goccia.ObjModel` `LegacyCallerRead`), builds a stand-in from the parameters alone when the
+frame has no arguments object, so it would lose the arguments past them. A strict function's `arguments` cannot be
+read that way, and every prelude is strict.
 
 **A later use turns the sites back.** The compiler is single pass, so a use of `arguments` after the `.length` read
 (passing it on, indexing it, writing `arguments.length`, a nested arrow or a direct eval that can see it) sets
@@ -48,10 +53,13 @@ file from another instruction set.
 
 ## Consequences
 
-- `encodeInto`, `Headers`' methods, `Response.json`, `Response.redirect`, `fetch` and `AbortSignal.timeout` check their
-  argument count first at no cost to the call.
-- Script code that reads only `arguments.length` (under `--compat-arguments-object`) builds no arguments object.
+- `encodeInto`, `Headers`' methods, `Response.json`, `Response.redirect`, `fetch`, `AbortSignal.timeout` and
+  `AbortSignal.any` check their argument count first without building an arguments object; measured on `encodeInto`,
+  the call is as fast as without the check.
+- Strict script code that reads only `arguments.length` (under `--compat-arguments-object`) builds no arguments
+  object.
 - `tests/language/arguments/length/` covers the cases that must keep the object or the count right: non-strict and
-  strict functions, an `arguments[0]` read, spread calls, `call`/`apply`/`bind`/`Reflect.apply`, construction,
-  generators and async functions across a suspension, default parameters, a parameter or variable named `arguments`,
-  writes and deletes, `with`, a direct eval call site and deep tail calls.
+  strict functions, `f.arguments` read from a callee, an `arguments[0]` read, spread calls,
+  `call`/`apply`/`bind`/`Reflect.apply`, construction, generators and async functions across a suspension, default
+  parameters, a parameter or variable named `arguments`, writes and deletes, `with`, a direct eval call site and deep
+  tail calls.

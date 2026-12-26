@@ -9525,11 +9525,13 @@ begin
   { arguments.x and arguments[k] read the object only: no escape for its mapping (10.4.4) }
   SafeArgsUse := (E.ObjectExpr is TGocciaIdentifierExpression) and
     (TGocciaIdentifierExpression(E.ObjectExpr).Name = 'arguments');
-  { arguments.length in a function nothing else has made use its arguments object yet: the count the call passed,
-    which the object's length holds until a script changes it, and only a use of the object can. A generator's or
-    an async function's frame resumes without its count, so theirs read the object }
+  { arguments.length in a strict function nothing else has made use its arguments object yet: the count the call
+    passed, which the object's length holds until a script changes it, and only a use of the object can. A non-strict
+    function's arguments are also read from outside it, through f.arguments (Goccia.ObjModel LegacyCallerRead), which
+    needs the object, so it keeps it. A generator's or an async function's frame resumes without its count, so theirs
+    read the object }
   ArgLen := SafeArgsUse and not E.Computed and not E.Optional and (E.PropertyName = 'length') and not FS.IsArrow and
-    (FS.ArgsReg >= 0) and not FS.ArgsUsed and not FS.Tpl^.IsGenerator and not FS.Tpl^.IsAsync;
+    FS.Tpl^.IsStrict and (FS.ArgsReg >= 0) and not FS.ArgsUsed and not FS.Tpl^.IsGenerator and not FS.Tpl^.IsAsync;
   Mark := FS.Tpl^.CodeLen;
   WasEscaped := FS.ArgsEscaped;
   O := ExprAny(E.ObjectExpr);

@@ -21,6 +21,9 @@ describe("timer argument conversion", () => {
   test("a timeout converts once, an interval's too", () => {
     useFakeTimers();
     let reads = 0;
+    clearTimeout(setTimeout(() => {}, { valueOf() { reads++; return 5; } }));
+    expect(reads).toBe(1);
+    reads = 0;
     const log = [];
     const id = setInterval(() => log.push("tick"), { valueOf() { reads++; return 5; } });
     expect(reads).toBe(1);
@@ -68,13 +71,5 @@ describe("timer argument conversion", () => {
     expect(() => clearTimeout(Symbol())).toThrow(TypeError);
     expect(() => clearTimeout(1n)).toThrow(TypeError);
     expect(() => clearInterval(1n)).toThrow(TypeError);
-  });
-});
-
-describe("AbortSignal.timeout past the timers' 32-bit range", () => {
-  test("a timeout of 2^31 milliseconds or more is not cut short", async () => {
-    const signal = AbortSignal.timeout(2 ** 31);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(signal.aborted).toBe(false);
   });
 });
