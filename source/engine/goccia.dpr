@@ -642,7 +642,7 @@ end;
 
 var
   RawBytes: TBytes; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
-  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
+  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq, Agents: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
@@ -780,7 +780,8 @@ begin
   { GOCCIA_HOST: the hidden GocciaHost object (GocciaHost.gc() collects now) for scripts/engine/regress, as test262 runs have it }
   if GetEnvironmentVariable('GOCCIA_HOST') <> '' then InstallHostHooks;
   { test262 hosts: $262agent (Goccia.Agent), and a main agent that may not block (flag CanBlockIsFalse) }
-  if GetEnvironmentVariable('GOCCIA_AGENT') <> '' then InitAgentHost;
+  Agents := GetEnvironmentVariable('GOCCIA_AGENT') <> '';
+  if Agents then InitAgentHost;
   AgentCannotSuspend := GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '';
   { the limits count from the moment the file is handed to the pre-parse: the pre-parse, the parse and the compile
     look at the deadline as they go (Goccia.NativeLimits CheckCompileLimits), as GocciaRunner's run does. The engine
@@ -905,14 +906,13 @@ begin
   end;
   SetMaxFrames(MaxStack);
   Ok := RunScript(T);
-  if Ok then Ok := RunMicrotasks;
   { Atomics.waitAsync: only with the agents does another thread notify }
-  if Ok then Ok := RunHostLoop(GetEnvironmentVariable('GOCCIA_AGENT') <> '');
-  { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued }
+  if Ok then Ok := RunMicrotasks and RunHostLoop(Agents);
+  { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued and the async waits it notified }
   while Ok and WeakCleanupPending do
   begin
     ClearKeptObjects;
-    Ok := RunWeakCleanup and RunMicrotasks;
+    Ok := RunWeakCleanup and RunMicrotasks and RunHostLoop(Agents);
   end;
   if GetEnvironmentVariable('GOCCIA_OPSTATS') <> '' then
   begin

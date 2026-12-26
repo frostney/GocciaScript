@@ -222,6 +222,7 @@ var
   PromiseSlots: TPromiseSlots;
   ProviderDir: string;
   Discards: Integer;
+  Charged: Int64;
 begin
   PromiseSlots[0] := VUndefined;
   PromiseSlots[1] := VUndefined;
@@ -291,11 +292,13 @@ begin
     Check(RunResult.Ok and (RunResult.ResultText = 'ok'), 'a wait of an earlier run did not end: ' + RunResult.ResultText +
       RunResult.ErrorMessage);
     { one whose buffer the script dropped is not another buffer's, which may be made at its address }
-    RunResult := Engine.Run('dropped-buffer.js', 'woken = "no"; Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), ' +
+    Charged := HeapExternalBytes;
+    RunResult := Engine.Run('dropped-buffer.js', 'woken = "no"; Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(1048576)), ' +
       '0, 0).value.then((state) => { woken = state; }); 1;');
     Check(RunResult.Ok, 'a wait on a buffer that is dropped: ' + RunResult.ErrorMessage);
     CollectMinor;
     CollectMajor;
+    Check(HeapExternalBytes < Charged + 1048576, 'a dropped buffer that a wait names keeps its bytes');
     RunResult := Engine.Run('other-buffers.js', 'Array.from({ length: 100 }, () => ' +
       'Atomics.notify(new Int32Array(new SharedArrayBuffer(4)), 0)).join("");');
     Check(RunResult.Ok and (RunResult.ResultText = UnicodeString(StringOfChar('0', 100))),
