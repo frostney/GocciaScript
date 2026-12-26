@@ -256,43 +256,58 @@ export const manyNearMatches = (n) => {
 // which times both sizes, alternating which goes first, as tests/built-ins/RegExp/compile-cost.js does for a pattern's
 // compile and explains there. For a tenfold input a linear search gives about 10 and a quadratic one about 100; the
 // tests hold it below 30.
-const MIN_ROUND_MS = 20;
-const MAX_LARGE_CALLS = 200;
+//
+// A round has to outlast a wait for the CPU, or a few waits decide the median. One trial call cannot tell how many
+// calls that takes: the first call on WebAssembly runs before the host has optimized the code and takes several times
+// as long as a later one (#3594). So the count doubles until a batch really takes MIN_BATCH_MS. A machine can still be
+// busy for most of a measurement, so one that ends over the bound but well below a quadratic search's is taken again.
+const MIN_BATCH_MS = 20;
+const MAX_DOUBLINGS = 12;
 const ROUNDS = 11;
+const BOUND = 30;
+const CLEARLY_QUADRATIC = 60;
+const ATTEMPTS = 3;
 
 const timeBatch = (fn, h, p, count) => {
   const loop = range(count);
   const start = performance.now();
   for (const _ of loop) fn(h, p);
-  return (performance.now() - start) / count;
+  return performance.now() - start;
+};
+
+const callsPerBatch = (fn, h, p) => {
+  let calls = 1;
+  for (const _ of range(MAX_DOUBLINGS)) {
+    if (timeBatch(fn, h, p, calls) >= MIN_BATCH_MS) break;
+    calls *= 2;
+  }
+  return calls;
+};
+
+const medianGrowth = (smallPair, largePair, scale, run) => {
+  const largeCalls = callsPerBatch(run, largePair.h, largePair.p);
+  const timeSmall = () => timeBatch(run, smallPair.h, smallPair.p, largeCalls * scale) / scale;
+  const timeLarge = () => timeBatch(run, largePair.h, largePair.p, largeCalls);
+  const ratios = range(ROUNDS).map((round) => {
+    if (round % 2 === 0) {
+      const largeTime = timeLarge();
+      return largeTime / timeSmall();
+    }
+    const smallTime = timeSmall();
+    return timeLarge() / smallTime;
+  });
+  ratios.sort((a, b) => a - b);
+  return ratios[Math.floor(ratios.length / 2)];
 };
 
 export const searchGrowth = (make, small, large, run) => {
   const smallPair = make(small);
   const largePair = make(large);
   const scale = Math.max(1, Math.round(large / small));
-  run(smallPair.h, smallPair.p);
-  const probeStart = performance.now();
-  run(largePair.h, largePair.p);
-  const probe = Math.max(performance.now() - probeStart, 0.01);
-  const largeCalls = Math.min(
-    MAX_LARGE_CALLS,
-    Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
-  );
-  const smallCalls = largeCalls * scale;
-  const ratios = [];
-  for (const round of range(ROUNDS)) {
-    let smallTime;
-    let largeTime;
-    if (round % 2 === 0) {
-      largeTime = timeBatch(run, largePair.h, largePair.p, largeCalls);
-      smallTime = timeBatch(run, smallPair.h, smallPair.p, smallCalls);
-    } else {
-      smallTime = timeBatch(run, smallPair.h, smallPair.p, smallCalls);
-      largeTime = timeBatch(run, largePair.h, largePair.p, largeCalls);
-    }
-    ratios.push(largeTime / smallTime);
+  let growth;
+  for (const _ of range(ATTEMPTS)) {
+    growth = medianGrowth(smallPair, largePair, scale, run);
+    if (growth < BOUND || growth >= CLEARLY_QUADRATIC) break;
   }
-  ratios.sort((a, b) => a - b);
-  return ratios[Math.floor(ratios.length / 2)];
+  return growth;
 };
