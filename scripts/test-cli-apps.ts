@@ -22992,9 +22992,9 @@ await section("Memory budget: a substring of a built string is reserved before i
 // result takes 8 MB and the second, made at its own size, does not fit; an
 // input made by concatenation holds such a buffer, so one result fits beside it.
 // `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
-// `btoa` is left out: its live heap stays within the limit, but its peak, with
-// the garbage of the concatenations it builds its result from, passes it by
-// what the nursery holds, as on main (#2892). The counts flip at a limit of
+// `btoa` keeps no result at 16 MiB, so it runs at 18 MiB, where one result
+// fits beside its input, the bytes it encodes and the string it appends to;
+// main passes that limit before its first result. The counts flip at a limit of
 // about 16,986,076 bytes, 1.2% above 16 MiB, the same margin as #2855's
 // section. An error message and its stack, a resolved specifier and a
 // response's URL are copied more than once on their way in: the TypeError runs
@@ -23032,6 +23032,7 @@ await section("Memory budget: a string result is reserved before it is made (#28
       "replace with a RegExp": [plain, 's.replace(/a/, "b")', 2],
       "Error.prototype.toString": [plain, 'Error.prototype.toString.call({ name: "E", message: s })', 2],
       "Object.prototype.toString": [plain, "Object.prototype.toString.call({ [Symbol.toStringTag]: s })", 2],
+      "btoa": [plain, "btoa(s)", 1, { limit: "18MiB" }],
       "a TypeError that quotes a property key": [plain, typeError, null, { limit: "32MiB" }],
       "a TypeError that quotes a property key, with --hide-paths": [plain, typeError, null,
         { limit: "32MiB", args: ["--hide-paths"] }],
