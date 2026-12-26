@@ -359,6 +359,8 @@ procedure JitReleaseThread;
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
   decides }
 procedure JitInterpretThread(AOn: Boolean);
+{ this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
+function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
   default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
   GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
@@ -11047,6 +11049,11 @@ procedure JitInterpretThread(AOn: Boolean);
 begin
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
+end;
+
+function JitRunsHere: Boolean;
+begin
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);

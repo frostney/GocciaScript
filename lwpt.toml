@@ -1,0 +1,17 @@
+# GocciaScript's package manifest for lwpt (https://github.com/frostney/lwpt).
+#
+# Only the shared library is built from here so far: build.pas builds everything else until the change to lwpt is
+# complete (#826). scripts/library/install-lwpt.sh makes the lwpt this needs (docs/build-system.md, Shared Library).
+
+[package]
+name = "gocciascript"
+# the directories the engine compiles from; the first one that has a unit wins, as in build.pas
+units = ["source/engine", "source/units", "source/shared", "source/generated"]
+
+# The flags are those build.pas gives the engine's programs (GocciaArgs) that `--mode release` does not already set,
+# so the library's code is the same as theirs.
+[build.goccia]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/goccia"
+kind = "library"
+flags = ["-dPRODUCTION", "-OoNOFASTMATH", "-vw-n-h-i-l-d-u-t-p-c-x-"]

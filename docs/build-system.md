@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 960 -->
+<!-- doc-length-limit: 1010 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -573,6 +573,27 @@ The `sandbox` config section, the removed `GocciaSandboxRunner` flags, and the
 rules for copy targets, entries, and write-back are in
 [Permissions — Sandbox mode](permissions.md#sandbox-mode).
 
+## Shared Library
+
+`build/lwpt` builds the engine as a shared library for programs in other languages. It is a test bed for
+[#823](https://github.com/frostney/GocciaScript/issues/823), not a product: its five exports are temporary,
+[#865](https://github.com/frostney/GocciaScript/issues/865) replaces them, and no release or nightly contains the
+library. To embed the engine today, use its [Pascal API](embedding.md).
+
+```bash
+scripts/library/install-lwpt.sh            # build/lwpt, once
+build/lwpt build goccia --mode release     # build/library/libgoccia.so, libgoccia.dylib or goccia.dll
+scripts/library/library-test.sh            # use it from C; needs cc, or the compiler CC names
+```
+
+- **lwpt.** [lwpt](https://github.com/frostney/lwpt) reads [`lwpt.toml`](../lwpt.toml). No release of it builds libraries yet, so `install-lwpt.sh` compiles the exact commit in `scripts/library/lwpt-commit.txt`. The script and `lwpt build` run the `fpc` on `PATH`, and the script stops when that is not the build `toolchain.lock` pins ([Prerequisites](#prerequisites)). After a change to `[package]` in `lwpt.toml`, run `build/lwpt install` and commit `lwpt.cfg` and `lwpt.lock`.
+- **Same options as the programs.** Use `--mode release`: with the entry's flags it gives the options `build.pas --prod` compiles the engine's programs with. One thing differs: the library compiles the preludes each time it makes an engine, because only `build.pas` embeds their snapshot so far.
+- **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for `build.pas`.
+- **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread.
+- **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
+- **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
+- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
+
 ## Build Output
 
 All compiled binaries go to the `build/` directory:
@@ -676,6 +697,7 @@ Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchai
 GocciaScript/
 ├── build.pas          # Build script (entry point)
 ├── config.cfg         # Shared FPC configuration
+├── lwpt.toml          # Package manifest for lwpt, which builds the shared library
 ├── source/
 │   ├── app/              # CLI applications
 │   │   ├── GocciaREPL.dpr              # REPL program source
@@ -687,6 +709,7 @@ GocciaScript/
 │   │   ├── GocciaBundler.dpr     # Bundler
 │   │   ├── Goccia.CLI.Application.pas  # CLI application base class
 │   │   ├── Goccia.CLI.Help.pas         # CLI help generation
+│   ├── library/          # The shared library and its exports
 │   ├── shared/           # Shared infrastructure
 │   │   ├── Goccia.inc    # Compiler settings and defines
 │   │   ├── TestingPascalLibrary.pas  # Pascal test framework (TTestSuite)

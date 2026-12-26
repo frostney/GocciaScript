@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Compiles library-test.c against the shared library in build/library, linked with it and loading it, and runs both.
+# With an engine program (build/engine/goccia) it also checks that the program computes what the library has to.
+# Usage: library-test.sh [<engine program>]
+# CC names the C compiler, cc by default.
+set -euo pipefail
+
+cd "$(dirname "$0")/../.."
+engine=${1:-}
+directory=$PWD/build/library
+compile=("${CC:-cc}" -std=gnu11 -O1 -Wall -Wextra -Werror)
+suffix=
+case "$(uname -s)" in
+  Darwin) library=libgoccia.dylib; link=(-L"$directory" -lgoccia -Wl,-rpath,"$directory"); system=() ;;
+  Linux) library=libgoccia.so; link=(-L"$directory" -lgoccia -Wl,-rpath,"$directory"); system=(-pthread -ldl) ;;
+  # the compiler's thread library goes into the program, which then needs nothing beside it but the library
+  *) library=goccia.dll; link=("$directory/goccia.dll"); system=(-static -pthread -lpsapi); suffix=.exe ;;
+esac
+
+if [[ ! -f "$directory/$library" ]]; then
+  echo "library-test.sh: no $directory/$library; build it with: build/lwpt build goccia --mode release" >&2
+  exit 1
+fi
+
+"${compile[@]}" -o "$directory/library-test-loaded$suffix" scripts/library/library-test.c "${system[@]}"
+"${compile[@]}" -DLINKED -o "$directory/library-test-linked$suffix" scripts/library/library-test.c "${link[@]}" "${system[@]}"
+
+if [[ -n "$engine" ]]; then
+  "$directory/library-test-loaded$suffix" --print-script > "$directory/arithmetic.js"
+  expected=$("$directory/library-test-loaded$suffix" --print-result)
+  computed=$("$engine" "$directory/arithmetic.js")
+  if [[ "$computed" != "$expected" ]]; then
+    printf 'library-test.sh: %s computes\n  %s\nand library-test.c expects\n  %s\n' "$engine" "$computed" "$expected" >&2
+    exit 1
+  fi
+  echo "$engine computes what the library has to"
+fi
+
+"$directory/library-test-linked$suffix"
+"$directory/library-test-loaded$suffix" "$directory/$library"
