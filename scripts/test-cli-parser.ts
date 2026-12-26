@@ -11884,6 +11884,7 @@ console.log("Nesting limit...");
     ["function parameter defaults", "function (a = ", "1", ") {}"],
     ["superclass groups", "class extends (", "Object", ") {}"],
     ["function heads in superclasses", "class extends (function (a = ", "1", ") {}) {}"],
+    ["superclasses in function parameter defaults", "function (p = class extends (", "Object", ") {}) {}"],
   ];
   const returnType = ": number";
   for (const [desc, open, inner, close] of headShapes) {
