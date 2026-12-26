@@ -632,8 +632,7 @@ begin
   { @@toStringTag, looked up on the value (primitives through their prototype) }
   if not GetElemV(V, SymToStringTag, T) then Exit(False);
   if IsString(T) then Tag := StrToUnicode(StrOf(T));
-  Res := StrFromUnicode('[object ' + Tag + ']');
-  Result := True;
+  Result := StrFromUnicodeChecked('[object ' + Tag + ']', Res);
 end;
 
 { ---------------- Reflect ---------------- }

@@ -821,7 +821,8 @@ begin
   if Kind = rkModule then
   begin
     { the entry module's source as the run had it (stdin has no file to read) }
-    if EntryKnown and (Path = UnicodeString(ExpandFileName(EntryFile))) then SetProvidedSource(Path, EntrySource);
+    if EntryKnown and (Path = UnicodeString(ExpandFileName(EntryFile))) then
+      SetProvidedSource(Path, EntrySource, UnicodeString(EntryFile));
     if not LoadModuleTemplate(Path, T, Have) then
     begin
       Pending := VUndefined;

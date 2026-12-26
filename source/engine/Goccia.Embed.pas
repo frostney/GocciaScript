@@ -335,7 +335,8 @@ type
     procedure EndStep(var R: TGocciaRunResult; const EntryKey: UnicodeString; const FileName: string);
     procedure LeaveStep;
     function RunReadyCallbacks(Ok: Boolean): Boolean;
-    procedure AddWaiting(const Key: UnicodeString; const FileName: string; Template: PFuncTemplate; Imports: TObject);
+    procedure AddWaiting(const Key: UnicodeString; const FileName: string; Template: PFuncTemplate; Imports: TObject;
+      Evaluation: TValue);
     function RunWaiting(var Key: UnicodeString; var FileName: string): Boolean;
     procedure RemoveWaiting(Index: Integer);
     procedure DropFinished;
@@ -703,7 +704,7 @@ begin
   begin
     D := SymbolDescription(V);
     if D = VUndefined then S := StrFromUnicode('Symbol()')
-    else S := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+    else Exit(StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(D)) + ')', S));
     Exit(True);
   end;
   Result := ToStringV(V, S);
@@ -785,61 +786,6 @@ begin
     4: Result := gaHostAbort;
   else Result := gaNone;
   end;
-end;
-
-{ the uncaught value as text without running script (the report is made after the run; its string properties come
-  from Goccia.ObjModel's StringDataProperty, as GocciaRunner's TryGetStringDataProperty reads them): a primitive's
-  string, a symbol's descriptive string, an object with a string name or message as Error.prototype.toString joins
-  them (20.5.3.4), any other object as "[object Tag]" (GocciaRunner's ThrownValueFallbackText) }
-function ThrownText(V: TValue): UnicodeString;
-const
-  okDate = 18; { Goccia.Date's }
-var S, D: TValue; Tag, N, M, HN, HM: UnicodeString; HasN, HasM: Boolean;
-begin
-  if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
-  begin
-    D := SymbolDescription(V);
-    if D = VUndefined then Exit('Symbol()');
-    Exit('Symbol(' + StrToUnicode(StrOf(D)) + ')');
-  end;
-  if IsObject(V) then
-  begin
-    if ObjOf(V)^.OKind = okProxy then Exit('[object Proxy]');
-    HasN := StringDataProperty(V, AtomOf('name'), N);
-    HasM := StringDataProperty(V, AtomOf('message'), M);
-    { a host prelude's error (a DOMException) reads them through getters: the name and message it was made with }
-    if not (HasN and HasM) and ErrorHeader(V, HN, HM) then
-    begin
-      if not HasN then N := HN;
-      if not HasM then M := HM;
-      HasN := True;
-      HasM := True;
-    end;
-    if HasN or HasM then
-    begin
-      if not HasN then N := 'Error';
-      if N = '' then Exit(M);
-      if M = '' then Exit(N);
-      Exit(N + ': ' + M);
-    end;
-    if not StringDataProperty(V, SymKey(SymToStringTagW), Tag) then
-      case ObjOf(V)^.OKind of
-        okArray: Tag := 'Array';
-        okArguments, okArgumentsOrd: Tag := 'Arguments';
-        okFunction, okNative, okBound: Tag := 'Function';
-        okError: Tag := 'Error';
-        okBoolean: Tag := 'Boolean';
-        okNumber: Tag := 'Number';
-        okStringObj: Tag := 'String';
-        okDate: Tag := 'Date';
-      else Tag := 'Object';
-      end;
-    Exit('[object ' + Tag + ']');
-  end;
-  Result := '';
-  if ToStringV(V, S) and IsString(S) then Result := StrToUnicode(StrOf(S))
-  else if (AbortKind <> 0) and IsObject(Pending) then Result := ThrownText(Pending);
-  Pending := VUndefined;
 end;
 
 { the uncaught value in parts (R.ErrorMessage already holds its text), from its string data properties only }
@@ -2359,7 +2305,7 @@ begin
     else
       Compiled := RunHoistedMocks(FileName) and HostCompileEntry(Source, UnicodeString(FileName), Kind, T,
         Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil),
-        EntryKey);
+        ProvidedEntryName(EntryKey, UnicodeString(FileName)));
     Result.CompileNanoseconds := GetNanoseconds - Start;
     if not Compiled then
     begin
@@ -2408,20 +2354,23 @@ begin
     begin
       Phase := 0;
       { the entry's source as given (stdin has no file to read), compiled to keep its last value when reported }
-      if not FArtifactEntry then SetProvidedSource(EntryKey, Source)
+      if not FArtifactEntry then SetProvidedSource(EntryKey, Source, UnicodeString(FileName))
       else SetProvidedSource(EntryKey, '');
       SetEntryCompletionWanted((FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil));
-      ModuleWarningEntry := EntryKey;
+      { the path the entry module compiles under, whose warnings HostCompileEntry already reported }
+      if not FArtifactEntry then ModuleWarningEntry := ProvidedEntryName(EntryKey, UnicodeString(FileName))
+      else ModuleWarningEntry := EntryKey;
       try
         Result.Ok := RunModuleFile(EntryKey, Phase);
         if not Steps then Result.Ok := Result.Ok and RunToEnd(FailedKey, FailedFile)
         else
         begin
           { reported from here, now or once it stops waiting }
-          MarkRejectionHandled(EntryEvaluation);
+          PushRoot(TakeEntryEvaluation);
+          MarkRejectionHandled(RootAt(TempTop - 1));
           Result.Ok := RunReadyCallbacks(Result.Ok);
           if Result.Ok then
-            case PromiseStatus(EntryEvaluation, Thrown) of
+            case PromiseStatus(RootAt(TempTop - 1), Thrown) of
               0: Waits := True;
               2:
                 begin
@@ -2429,7 +2378,8 @@ begin
                   Result.Ok := False;
                 end;
             end;
-          if Waits then AddWaiting(EntryKey, FileName, nil, nil);
+          if Waits then AddWaiting(EntryKey, FileName, nil, nil, RootAt(TempTop - 1));
+          PopRoots(1);
         end;
       finally
         ModuleWarningEntry := '';
@@ -2450,10 +2400,10 @@ begin
         PushRoot(Imports);
         if Steps then
         begin
-          MarkRejectionHandled(EntryEvaluation);
+          MarkRejectionHandled(TakeEntryEvaluation);
           Result.Ok := RunReadyCallbacks(Result.Ok);
           Waits := Result.Ok and (PromiseStatus(RootAt(TempTop - 1), Completion) = 0);
-          if Waits then AddWaiting(EntryKey, FileName, T, ImportsRecord);
+          if Waits then AddWaiting(EntryKey, FileName, T, ImportsRecord, RootAt(TempTop - 1));
         end
         else if Result.Ok and (PromiseStatus(Imports, Completion) = 0) then
           Result.Ok := RunToEnd(FailedKey, FailedFile);
@@ -2732,9 +2682,10 @@ end;
 
 { the entry just evaluated waits: RunPending goes on with it (RunWaiting) }
 procedure TGocciaEngine.AddWaiting(const Key: UnicodeString; const FileName: string; Template: PFuncTemplate;
-  Imports: TObject);
+  Imports: TObject; Evaluation: TValue);
 var N: Integer;
 begin
+  PushRoot(Evaluation);
   if not FWaitingRooted then
   begin
     FWaitingPromises := VUndefined;
@@ -2742,7 +2693,8 @@ begin
     FWaitingRooted := True;
   end;
   if not IsObject(FWaitingPromises) then FWaitingPromises := MkPtr(NewArray(0, 4));
-  ArrayPush(ObjOf(FWaitingPromises), EntryEvaluation);
+  ArrayPush(ObjOf(FWaitingPromises), RootAt(TempTop - 1));
+  PopRoots(1);
   N := Length(FWaiting);
   SetLength(FWaiting, N + 1);
   FWaiting[N].Key := Key;

@@ -546,6 +546,11 @@ begin
     Check((Pos('host.mjs', string(R.ErrorFile)) > 0) and not R.Waiting, 'its failure names its file: ' +
       string(R.ErrorFile));
     CheckDone(Host.Engine.RunPending(0), 'the module''s failure is returned once');
+    { one that fails before its first step ends fails that step, and leaves the timer it started }
+    CheckFailed(Host.Engine.Start('/early.mjs', 'setTimeout(() => console.log("kept"), 5); await null;' +
+      'throw new RangeError("early failure");'), 'RangeError: early failure', 'a module that fails in its first step');
+    CheckDone(Host.Engine.RunPending(LONG_MS), 'what a module that failed left');
+    Expect(Host.Printed, 'kept', 'what a module that failed left');
 
     { a Script's imports: it runs once they are there }
     Host.Engine.SourceKind := gskScript;

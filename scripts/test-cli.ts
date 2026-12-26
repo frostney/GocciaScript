@@ -2525,20 +2525,26 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     }
     // Retrying with fresh keys after each refusal: the keys live as long as
     // the engine, so a later refusal can come inside a catch handler, even the
-    // first, and end the run, but the process stays bounded instead of growing
-    // each round (8 rounds reached 1.65 GB at 16 MiB before #1173).
+    // first, and end the run; or each round is refused and caught, and the run
+    // ends. Either way the process stays bounded instead of growing each round
+    // (8 rounds reached 1.65 GB at 16 MiB before #1173).
     writeFileSync(path, [
       "let base = 1e8; let r = 0;",
       "while (r < 8) {",
-      "  try { const a = []; a.length = 4e9; let i = 0; while (i < 5e7) { a[base + i] = 0; i++; } } catch (e) { console.log('round', r, e.name); }",
+      "  try { const a = []; a.length = 4e9; let i = 0; while (i < 5e7) { a[base + i] = 0; i++; } } catch (e) { console.log('round', r, e.message); }",
       "  base += 5e7; r++;",
       "}",
       "console.log('done');",
       "",
     ].join("\n"));
     const retry = await runWithPeakRss([RUNNER, `--max-memory=${ceiling}`, "--compat-while-loops", "--timeout=60000", path]);
-    if (![0, 1].includes(retry.exitCode) ||
-        !retry.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
+    const everyRoundCaught = retry.exitCode === 0 && retry.output.includes("done") &&
+      [0, 1, 2, 3, 4, 5, 6, 7].every((r) =>
+        retry.output.includes(`round ${r} Allocation failed: GC heap size exceeds the configured memory limit`));
+    // (an uncaught refusal is reported with its name, which no caught round's line has)
+    const endedByRefusal = retry.exitCode === 1 &&
+      retry.output.includes("RangeError: Allocation failed: GC heap size exceeds the configured memory limit");
+    if (!everyRoundCaught && !endedByRefusal)
       throw new Error(`Retries with fresh sparse keys should each be refused: exit ${retry.exitCode}, ${retry.output}`);
     assertPeakRssBelow(retry, "retry with fresh sparse keys, above an idle run", bound);
     // Freezing a wide object changes each attribute in turn, a new shape each
@@ -4324,6 +4330,9 @@ console.log("Console observable behavior...");
     "let coercions = 0;",
     'console.count({ toString() { coercions++; return "coerced"; } });',
     'console.log("coercions", coercions);',
+    // a Symbol label is a TypeError (Web IDL DOMString), and nothing is counted or printed for it
+    'for (const f of [console.count, console.countReset, console.time, console.timeLog, console.timeEnd]) { try { f(Symbol("s")); } catch (e) { console.log(f.name, e.name); } }',
+    'console.count("Symbol(s)");',
     'console.group("outer");',
     'console.log("inside");',
     'console.group("inner");',
@@ -4349,6 +4358,12 @@ console.log("Console observable behavior...");
     "default: 1",
     "coerced: 1",
     "coercions 1",
+    "count TypeError",
+    "countReset TypeError",
+    "time TypeError",
+    "timeLog TypeError",
+    "timeEnd TypeError",
+    "Symbol(s): 1",
     "outer",
     "  inside",
     "  inner",
@@ -4367,6 +4382,12 @@ console.log("Console observable behavior...");
     "default: 1",
     "coerced: 1",
     "coercions 1",
+    "count TypeError",
+    "countReset TypeError",
+    "time TypeError",
+    "timeLog TypeError",
+    "timeEnd TypeError",
+    "Symbol(s): 1",
     "outer",
     "  inside",
     "  inner",
@@ -4720,10 +4741,12 @@ console.log("Assertion failure text...");
     // property stays in the heading alone, so the commonest custom error is not
     // named twice; only a failed toEqual or toStrictEqual whose two sides would
     // print alike lists it, and texts still alike end with "(the difference is
-    // not printed)". A property that cannot be read or printed while the
-    // message is built (a getter that throws, a revoked proxy) is left out, so
-    // the failure stays the assertion's. Each case is one failing test and the
-    // whole message it reports.
+    // not printed)". The text runs none of the value's code: a getter prints
+    // as [Getter] and a revoked proxy as <Revoked Proxy>. The reads are
+    // Vitest 4.1.10's: what its matcher and its runner read is read here, so a
+    // getter or proxy that throws on one of those reads ends the test with its
+    // own error, as it ends Vitest's. Each case is one failing test and the
+    // whole message it reports, without the stack of such an error.
     const errorPrelude = [
       "class MyError extends Error {}",
       "class Named extends Error { name = 'ValidationFailure'; }",
@@ -4823,24 +4846,25 @@ console.log("Assertion failure text...");
           "Expected { list: [ Error: boom { code: 1, name: 'Error' } ] } to equal { list: [ Error: boom { code: 1 } ] }",
         ],
         [
-          "an accessor prints as one, so the sides differ",
+          "an accessor the runner reads a second time ends the test with its error",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1 }));",
-          "Expected { x: [Getter] } to strictly equal { x: 1 }",
+          "Error: second read",
         ],
         [
-          "an accessor beside an error prints as one",
+          "an accessor beside an error that the runner reads a second time ends the test with its error",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(Object.assign(new A(), { e: ownName() }), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { e: ownName(), x: 1 }));",
-          "Expected { e: Error: boom, x: [Getter] } to strictly equal { e: Error: boom, x: 1 }",
+          "Error: second read",
         ],
         [
-          "an accessor inside a property of an error prints as one",
+          "a throwing accessor inside a property of an error ends the test with its error",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = Object.assign(boom(), { omitted: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: [Getter], e: Error: boom { omitted: { nested: Error: boom, bad: [Getter] } } } to strictly equal { x: 1, e: Error: boom }",
+          "Error: bad",
         ],
         [
-          "an accessor inside a cause prints as one",
+          // the runner's diff prints the error with pretty-format's ErrorPlugin, which reads its cause's getters
+          "an accessor inside a cause is read by the diff the runner prints",
           "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
-          "Expected { x: [Getter], e: Error: boom { [cause]: { nested: Error: boom, bad: [Getter] } } } to strictly equal { x: 1, e: Error: boom }",
+          "Error: bad",
         ],
         [
           "a getter that would print a pair of its own is not called",
@@ -4889,28 +4913,35 @@ console.log("Assertion failure text...");
         [
           "no name and no message",
           "expect(Object.setPrototypeOf(new Error(), null)).toBe(1);",
-          "Expected Error { name: undefined, message: undefined } to be 1",
+          "TypeError: Cannot read properties of undefined (reading 'length')",
         ],
-        ["name getter throws", "expect(throwing('name')).toBe(1);", "Expected Error: boom to be 1"],
-        ["message getter throws", "expect(throwing('message')).toBe(1);", "Expected Error to be 1"],
+        ["name getter throws", "expect(throwing('name')).toBe(1);", "RangeError: name getter"],
+        ["message getter throws", "expect(throwing('message')).toBe(1);", "RangeError: message getter"],
         [
           "getters throw, nested",
           "expect({ e: throwing('name'), list: [throwing('message')] }).toBe(1);",
-          "Expected { e: Error: boom, list: [ Error ] } to be 1",
+          "RangeError: name getter",
         ],
-        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "Expected Error: boom { [cause]: [Getter] } to be 1"],
-        ["errors getter throws", "expect(throwing('errors')).toBe(1);", "Expected Error: boom { [errors]: [Getter] } to be 1"],
+        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "RangeError: cause getter"],
+        ["errors getter throws", "expect(throwing('errors')).toBe(1);", "RangeError: errors getter"],
         [
           "enumerable getter throws",
           "expect(Object.defineProperty(withCode(1), 'broken', { enumerable: true, get() { throw new RangeError('broken getter'); } })).toBe(1);",
-          "Expected Error: boom { code: 1, broken: [Getter] } to be 1",
+          "RangeError: broken getter",
         ],
-        ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "Expected Error: boom { name: [Getter] } to be 1"],
-        ["revoked proxy as a cause", "expect(new Error('boom', { cause: revoked() })).toBe(1);", "Expected Error: boom { [cause]: <Revoked Proxy> } to be 1"],
+        ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "RangeError: name getter"],
+        [
+          "revoked proxy as a cause",
+          "expect(new Error('boom', { cause: revoked() })).toBe(1);",
+          // Vitest's first read of the cause is a pretty-format plugin's test of $$typeof, whose trap is get; this
+          // library makes no plugin test, and its first read is the prototype ErrorPlugin's instanceof walks
+          "TypeError: Cannot perform 'getPrototypeOf' on a proxy that has been revoked",
+        ],
         [
           "revoked proxy and getter as properties",
           "expect(Object.assign(withCode(1), { held: revoked(), inner: { get a() { throw new RangeError('a getter'); } } })).toBe(1);",
-          "Expected Error: boom { code: 1, held: <Revoked Proxy>, inner: { a: [Getter] } } to be 1",
+          // V8 names the step Object.prototype.toString, this engine the IsArray inside it
+          "TypeError: Cannot perform 'IsArray' on a proxy that has been revoked",
         ],
         ["enumerable stack", "expect(Object.defineProperty(boom(), 'stack', { value: 'S', enumerable: true })).toBe(1);", "Expected Error: boom to be 1"],
         ["message of two lines", "expect({ e: new Error('a\\nb') }).toBe(1);", "Expected { e: Error: a\nb } to be 1"],
@@ -4926,12 +4957,12 @@ console.log("Assertion failure text...");
         [
           "toThrow, name getter throws",
           "expect(() => { throw throwing('name'); }).toThrow(TypeError);",
-          "Expected the function to throw TypeError but it threw: Error: boom",
+          "RangeError: name getter",
         ],
         [
           "not.toThrow, message getter throws",
           "expect(() => { throw throwing('message'); }).not.toThrow();",
-          "Expected the function not to throw an exception but it threw: Error",
+          "RangeError: message getter",
         ],
         [
           "not.toThrow, own name",
@@ -4969,7 +5000,7 @@ console.log("Assertion failure text...");
           "Expected the rejected promise to throw Error: boom { code: 2 } but it threw: Error: boom { code: 1 }",
         ],
         ["toBeInstanceOf", "expect(withCode(42)).toBeInstanceOf(TypeError);", "Expected Error: boom { code: 42 } to be an instance of TypeError"],
-        ["toBeInstanceOf, name getter throws", "expect(throwing('name')).toBeInstanceOf(TypeError);", "Expected Error: boom to be an instance of TypeError"],
+        ["toBeInstanceOf, name getter throws", "expect(throwing('name')).toBeInstanceOf(TypeError);", "RangeError: name getter"],
         [
           "toBeInstanceOf, object whose name getter throws",
           "expect(new Thing()).toBeInstanceOf(TypeError);",
@@ -5023,12 +5054,10 @@ console.log("Assertion failure text...");
         "  test.each([[{ n: expect.any(Number) }]])('matcher %s', () => { expect(1).toBe(2); });",
         "  test.each([[new Set([expect.closeTo(1)])]])('matcher %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: { n: expect.anything() } }])('named matcher $m', () => { expect(1).toBe(2); });",
-        // a title prints a matcher with a sample by its name, as a snapshot does, so its snapshot key stays
+        // a title prints a matcher's sample, as Vitest's title does
         "  test.each([[{ s: expect.stringContaining('x') }]])('sample %s', () => { expect(1).toBe(2); });",
         "  test.each([[[expect.arrayContaining([1])]]])('sample %o', () => { expect(1).toBe(2); });",
         "  test.each([{ m: expect.toBeOneOf([1]) }])('named sample $m', () => { expect(1).toBe(2); });",
-        // an accessor in a row prints as [Getter], and is not called (#2834)
-        "  test.each([[{ get g() { throw new Error('getter'); } }]])('accessor %o', () => { expect(1).toBe(2); });",
         // a function, as Vitest's title prints it: its source text under %s, by its name under the others (#3414)
         "  const save = { save() {} }.save;",
         "  test.each([[save]])('fn %s', () => { expect(1).toBe(2); });",
@@ -5036,12 +5065,33 @@ console.log("Assertion failure text...");
         "  test.each([[{ a: save }]])('fn %O', () => { expect(1).toBe(2); });",
         "  test.each([[Object.assign({ wp() {} }.wp, { x: 1 })]])('fn %o', () => { expect(1).toBe(2); });",
         "  test.each([[save]])('fn %j', () => { expect(1).toBe(2); });",
-        // Function.prototype.toString answers for a revoked proxy, where Vitest's String() throws
-        "  const revocable = Proxy.revocable(save, {}); revocable.revoke();",
-        "  test.each([[revocable.proxy]])('revoked %s', () => { expect(1).toBe(2); });",
         "  test.each([{ v: [() => 1][0] }])('named fn $v', () => { expect(1).toBe(2); });",
         "  test.each([[mock()]])('mock %s', () => { expect(1).toBe(2); });",
         "  test.each([{ m: mock() }])('named mock $m', () => { expect(1).toBe(2); });",
+        // as Vitest's title: %s joins an array and prints -0 and 12n, a placeholder past the last value prints
+        // undefined, a value past the last placeholder is dropped, and %% takes a value, printed after the % (#3450)
+        "  test.each([[[1, [2, 3]]]])('array %s', () => { expect(1).toBe(2); });",
+        "  test.each([[new Map([[1, { a: 2 }]])]])('map %s', () => { expect(1).toBe(2); });",
+        "  test.each([[{ get g() { return 7; } }]])('getter %o', () => { expect(1).toBe(2); });",
+        "  test.each([[-0, 12n]])('zero %s %s', () => { expect(1).toBe(2); });",
+        "  test.each([[1]])('fewer %s %s', () => { expect(1).toBe(2); });",
+        "  test.each([[1, 2]])('more %s', () => { expect(1).toBe(2); });",
+        "  test.each([[1]])('pct %% %c%s', () => { expect(1).toBe(2); });",
+        // %d of a symbol, $0, and values loupe names by their kind; a string under %o, $name and a tagged template is
+        // quoted, and $name cuts an object as chai's message does
+        "  test.each([[Symbol('s')]])('sym %d', () => { expect(1).toBe(2); });",
+        "  test.each([[1, 2]])('dollar0 $0 $1', () => { expect(1).toBe(2); });",
+        "  test.each([[new Date(0)]])('dateo %o', () => { expect(1).toBe(2); });",
+        "  test.each([[/a+/g]])('re %s', () => { expect(1).toBe(2); });",
+        "  test.each([[Object(1), Object('x')]])('boxed %s %o', () => { expect(1).toBe(2); });",
+        "  test.each([[new Uint8Array([1, 2]), new Uint8Array([1, 2])]])('ta %s %o', () => { expect(1).toBe(2); });",
+        "  test.each([[Promise.resolve(1)]])('pr %o', () => { expect(1).toBe(2); });",
+        "  test.each([[new (class K { a = 1; })()]])('clss %o', () => { expect(1).toBe(2); });",
+        "  test.each([{ v: { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 } }])('manyname $v', () => { expect(1).toBe(2); });",
+        "  test.each([['a b']])('str %o', () => { expect(1).toBe(2); });",
+        "  test.each`v\n    ${'a b'}`('tagged $v', () => { expect(1).toBe(2); });",
+        "  test.each([[1], [2]])('idx %# %$', () => { expect(1).toBe(2); });",
+        "  test.each([[-0, -0]])('negzero %f %i', () => { expect(1).toBe(2); });",
         "});",
         "describe.each([[{ save() {} }.save]])('suite %o', () => { test('in it', () => { expect(1).toBe(2); }); });",
         "",
@@ -5054,9 +5104,11 @@ console.log("Assertion failure text...");
       );
       return JSON.parse(proc.stdout.toString()).files[0].failedTests;
     };
+    // an error other than an assertion's is reported with its stack, which names a temporary path
+    const withoutStack = (text: string | undefined) => text?.replace(/\n {4}at [^\n]*/g, "");
     const expectFailures = (got: string[], want: string[]) => {
       for (let i = 0; i < want.length; i++) {
-        if (got[i] !== want[i])
+        if (withoutStack(got[i]) !== want[i])
           throw new Error(`TestRunner should report ${JSON.stringify(want[i])}, got: ${JSON.stringify(got[i])}`);
       }
       if (got.length !== want.length)
@@ -5070,28 +5122,49 @@ console.log("Assertion failure text...");
       'Test "row Error: boom" in suite "each": Expected 1 to be 2',
       'Test "named TypeError: bad" in suite "each": Expected 1 to be 2',
       'Test "matcher { n: Any<Number> }" in suite "each": Expected 1 to be 2',
-      'Test "matcher Set(1) { NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
+      'Test "matcher Set{ NumberCloseTo 1 (2 digits) }" in suite "each": Expected 1 to be 2',
       'Test "named matcher { n: Anything }" in suite "each": Expected 1 to be 2',
-      'Test "sample { s: StringContaining }" in suite "each": Expected 1 to be 2',
-      'Test "sample [ ArrayContaining ]" in suite "each": Expected 1 to be 2',
-      'Test "named sample ToBeOneOf" in suite "each": Expected 1 to be 2',
-      'Test "accessor { g: [Getter] }" in suite "each": Expected 1 to be 2',
+      'Test "sample { s: StringContaining \"x\" }" in suite "each": Expected 1 to be 2',
+      'Test "sample [ ArrayContaining [1] ]" in suite "each": Expected 1 to be 2',
+      'Test "named sample toBeOneOf<Array [\n  1,\n]>" in suite "each": Expected 1 to be 2',
       'Test "fn save() {}" in suite "each": Expected 1 to be 2',
       'Test "fn [Function Foo]" in suite "each": Expected 1 to be 2',
       'Test "fn { a: [Function save] }" in suite "each": Expected 1 to be 2',
       'Test "fn [Function wp]" in suite "each": Expected 1 to be 2',
       'Test "fn undefined" in suite "each": Expected 1 to be 2',
-      'Test "revoked function () { [native code] }" in suite "each": Expected 1 to be 2',
       'Test "named fn [Function]" in suite "each": Expected 1 to be 2',
       'Test "mock function Mock() { [native code] }" in suite "each": Expected 1 to be 2',
       'Test "named mock [Function Mock]" in suite "each": Expected 1 to be 2',
+      'Test "array 1,2,3" in suite "each": Expected 1 to be 2',
+      'Test "map Map{ 1 => { a: 2 } }" in suite "each": Expected 1 to be 2',
+      'Test "getter { g: 7 }" in suite "each": Expected 1 to be 2',
+      'Test "zero -0 12n" in suite "each": Expected 1 to be 2',
+      'Test "fewer 1 undefined" in suite "each": Expected 1 to be 2',
+      'Test "more 1" in suite "each": Expected 1 to be 2',
+      'Test "pct % 1 undefined" in suite "each": Expected 1 to be 2',
+      'Test "sym NaN" in suite "each": Expected 1 to be 2',
+      'Test "dollar0 1 2" in suite "each": Expected 1 to be 2',
+      'Test "dateo 1970-01-01T00:00:00.000Z" in suite "each": Expected 1 to be 2',
+      'Test "re /a+/g" in suite "each": Expected 1 to be 2',
+      'Test "boxed 1 \'x\'" in suite "each": Expected 1 to be 2',
+      'Test "ta 1,2 Uint8Array[ 1, 2 ]" in suite "each": Expected 1 to be 2',
+      'Test "pr Promise{…}" in suite "each": Expected 1 to be 2',
+      'Test "clss K{ a: 1 }" in suite "each": Expected 1 to be 2',
+      'Test "manyname { a: 1, b: 2, c: 3, d: 4, e: 5, …(3) }" in suite "each": Expected 1 to be 2',
+      'Test "str \'a b\'" in suite "each": Expected 1 to be 2',
+      'Test "tagged \'a b\'" in suite "each": Expected 1 to be 2',
+      'Test "idx 0 1" in suite "each": Expected 1 to be 2',
+      'Test "idx 1 2" in suite "each": Expected 1 to be 2',
+      'Test "negzero -0 0" in suite "each": Expected 1 to be 2',
       'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
-    // console.log prints in util.inspect's shapes: an object by its own
-    // enumerable properties, of which an asymmetric matcher has none. Only the
+    // console.log prints in util.inspect's shapes: an object by its class's
+    // name (#3493) and its own enumerable properties, of which an asymmetric
+    // matcher has none. Only the
     // test library's display, which messages and titles use, names a matcher,
-    // also while a getter of a matcher's sample, which the library reads to
-    // name the matcher, calls console.log.
+    // also while a getter of a matcher's sample, which the matcher reads as
+    // Vitest's message reads it, calls console.log. The message prints the
+    // sample without calling the getter.
     const consoleMatcherSrc = join(tmp, "console-matcher.test.js");
     writeFileSync(
       consoleMatcherSrc,
@@ -5102,7 +5175,7 @@ console.log("Assertion failure text...");
         "  const logging = expect.objectContaining({ get g() { console.log([expect.any(Number)]); return 1; } });",
         "  let message;",
         "  try { expect(2).toEqual(logging); } catch (e) { message = e.message; }",
-        "  expect(message).toBe('Expected 2 to equal ObjectContaining {\"g\": 1}');",
+        "  expect(message).toBe('Expected 2 to equal ObjectContaining {\"g\": [Getter]}');",
         "});",
         "",
       ].join("\n"),
@@ -5112,9 +5185,10 @@ console.log("Assertion failure text...");
       stderr: "pipe",
     });
     const consoleMatcherOut = consoleMatcher.stdout.toString();
-    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]") ||
-        !containsLine(consoleMatcherOut, "{ s: {}, r: {}, a: {}, o: {}, b: {} }"))
-      throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: AsymmetricMatcher {} }") ||
+        !containsLine(consoleMatcherOut, "[ AsymmetricMatcher {} ]") ||
+        !containsLine(consoleMatcherOut, "{ s: AsymmetricMatcher {}, r: AsymmetricMatcher {}, a: AsymmetricMatcher {}, o: AsymmetricMatcher {}, b: AsymmetricMatcher {} }"))
+      throw new Error(`console.log should print a matcher as its class without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".
     const errorDepthSrc = join(tmp, "error-depth.test.js");
@@ -5140,8 +5214,9 @@ console.log("Assertion failure text...");
       'Test "top": Expected [ 1 ] to equal ArrayContaining [[Array]]',
       'Test "nested": Expected { s: 1 } to equal { s: [Object] }',
     ]);
-    // A getter in a matcher's sample runs once in a test's report, where the
-    // matcher is printed twice, and again in the next test's.
+    // A test's report prints a getter in a matcher's sample as [Getter]
+    // without calling it, as every message prints a sample (ADR 0334), in
+    // each place the matcher is printed and in every test's report.
     const matcherReportSrc = join(tmp, "matcher-report.test.js");
     writeFileSync(
       matcherReportSrc,
@@ -5156,8 +5231,8 @@ console.log("Assertion failure text...");
       ].join("\n"),
     );
     expectFailures(failedTestsOf(matcherReportSrc), [
-      'Test "first": [ ArrayContaining [1, 1], ArrayContaining [1, 1] ]',
-      'Test "second": [ ArrayContaining [1, 2], ArrayContaining [1, 2] ]',
+      'Test "first": [ ArrayContaining [1, [Getter]], ArrayContaining [1, [Getter]] ]',
+      'Test "second": [ ArrayContaining [1, [Getter]], ArrayContaining [1, [Getter]] ]',
     ]);
     // Each failure the runner reports is a message of its own: a hook's failure
     // after the test's prints the sample as it is then.
@@ -5241,13 +5316,18 @@ console.log("Assertion failure text...");
     // under, so a title that printed an error as "{}" stored its snapshot under
     // that text. The title now names the error: under CI, which writes no
     // snapshot, the stored entry is obsolete and the new key is missing, and
-    // --update-snapshots moves the file to the new key.
+    // --update-snapshots moves the file to the new key. A title that printed -0
+    // as 0 moves the same way (#3450).
     const titleSnapSrc = join(tmp, "error-title-snapshot.test.js");
     const titleSnap = join(tmp, "__snapshots__", "error-title-snapshot.test.js.snap");
     const snapHeader = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
-    writeFileSync(titleSnapSrc, "test.each([[new Error('boom')]])('row %s', (e) => { expect(e.message).toMatchSnapshot(); });\n");
+    writeFileSync(
+      titleSnapSrc,
+      "test.each([[new Error('boom')]])('row %s', (e) => { expect(e.message).toMatchSnapshot(); });\n" +
+        "test.each([[-0]])('zero %s', (z) => { expect(Object.is(z, -0)).toMatchSnapshot(); });\n",
+    );
     mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
-    writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n`);
+    writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n\nexports[\`zero 0 1\`] = \`true\`;\n`);
     const titleSnapRun = (...flags: string[]) =>
       spawnSync([resolve(TESTRUNNER), "-P", titleSnapSrc, "--no-progress", "--output=compact-json", ...flags], {
         stdout: "pipe",
@@ -5257,14 +5337,89 @@ console.log("Assertion failure text...");
     const titleSnapCi = titleSnapRun();
     if (titleSnapCi.exitCode !== 1)
       throw new Error(`a snapshot stored under the old title should fail under CI, got exit ${titleSnapCi.exitCode}: ${titleSnapCi.stdout}${titleSnapCi.stderr}`);
-    expectFailures(JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests, [
+    // the obsolete entries come in the order of the runner's key map, which
+    // differs between platforms, so they are compared sorted
+    const titleSnapFailed: string[] = JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests;
+    expectFailures([...titleSnapFailed.slice(0, 2), ...titleSnapFailed.slice(2).sort()], [
       'Test "row Error: boom": Snapshot `row Error: boom 1` is missing',
+      'Test "zero -0": Snapshot `zero -0 1` is missing',
       "Obsolete snapshot: row {} 1",
+      "Obsolete snapshot: zero 0 1",
     ]);
+    if (titleSnapFailed.length !== 4)
+      throw new Error(`TestRunner should report 4 failures, got: ${JSON.stringify(titleSnapFailed)}`);
     const titleSnapUpdate = titleSnapRun("--update-snapshots");
     const titleSnapUpdated = normalizeLineEndings(readFileSync(titleSnap, "utf-8"));
-    if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n`)
+    if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n\nexports[\`zero -0 1\`] = \`true\`;\n`)
       throw new Error(`--update-snapshots should move the snapshot to the new title, got exit ${titleSnapUpdate.exitCode} and: ${titleSnapUpdated}`);
+    // A title's %s prints a function with String(), which throws on a revoked
+    // proxy, so registering the test fails the file, as in Vitest (#3450).
+    const revokedTitleSrc = join(tmp, "revoked-title.test.js");
+    writeFileSync(
+      revokedTitleSrc,
+      [
+        "const revocable = Proxy.revocable({ save() {} }.save, {}); revocable.revoke();",
+        "test.each([[revocable.proxy]])('revoked %s', () => {});",
+        "test('after', () => {});",
+        "",
+      ].join("\n"),
+    );
+    const revokedTitle = failedTestsOf(revokedTitleSrc);
+    if (revokedTitle.length !== 1 || !revokedTitle[0].endsWith(": TypeError: Cannot perform 'get' on a proxy that has been revoked"))
+      throw new Error(`a title that cannot print a revoked proxy should fail the file, got: ${JSON.stringify(revokedTitle)}`);
+    // A toString that throws under %s, or a getter that throws under %o, fails the file the same way, from
+    // describe.each too.
+    for (const [each, row, title, thrown] of [
+      ["test.each", "{ toString() { throw new RangeError('ts boom'); } }", "ts %s", "RangeError: ts boom"],
+      ["test.each", "{ get g() { throw new RangeError('g boom'); } }", "g %o", "RangeError: g boom"],
+      ["describe.each", "{ get g() { throw new RangeError('dg boom'); } }", "dg %o", "RangeError: dg boom"],
+    ]) {
+      const throwingTitleSrc = join(tmp, "throwing-title.test.js");
+      const body = each === "describe.each" ? "() => { test('t', () => {}); }" : "() => {}";
+      writeFileSync(throwingTitleSrc, `${each}([[${row}]])('${title}', ${body});\ntest('after', () => {});\n`);
+      const throwingTitle = failedTestsOf(throwingTitleSrc).map(withoutStack);
+      if (throwingTitle.length !== 1 || !throwingTitle[0]?.endsWith(`: ${thrown}`))
+        throw new Error(`a title whose value throws ${thrown} should fail the file, got: ${JSON.stringify(throwingTitle)}`);
+    }
+    // The runner reads a failed assertion's values to report it, as Vitest's
+    // runner does to print its diff, so a getter that throws on one of those
+    // reads makes the test report that error, as in Vitest. A getter that
+    // throws inside the diff toHaveBeenCalledWith prints for each call is
+    // caught there, as Vitest's diff catches it, so that test reports the
+    // assertion (#3263); each report is compared by its first line. afterEach runs after
+    // each test; under Vitest the error a runner's read throws escapes its
+    // handler and skips afterEach for that test.
+    const replacedSrc = join(tmp, "replaced-failure.test.js");
+    writeFileSync(
+      replacedSrc,
+      [
+        "const counted = (at, label) => {",
+        "  let n = 0;",
+        "  return { get v() { n += 1; if (n === at) throw new Error(label); return 1; } };",
+        "};",
+        "let afterEachRan = 0;",
+        "afterEach(() => { afterEachRan += 1; });",
+        "test('fourth read', () => { expect(counted(4, 'fourth read')).toEqual({ v: 2 }); });",
+        "test('thrown getter', () => {",
+        "  expect(() => { throw { get message() { throw new Error('getter boom'); } }; }).toThrow(TypeError);",
+        "});",
+        "test('rejects', async () => { await expect(Promise.reject(counted(4, 'async boom'))).rejects.toEqual({ v: 2 }); });",
+        "test('second read', () => { expect(counted(2, 'second read')).toEqual({ v: 2 }); });",
+        "test('called with', () => { const fn = mock(); fn(counted(3, 'call boom')); expect(fn).toHaveBeenCalledWith({ v: 2 }); });",
+        "test('after each ran', () => { expect(afterEachRan).toBe(5); });",
+        "",
+      ].join("\n"),
+    );
+    expectFailures(
+      failedTestsOf(replacedSrc).map((failure) => failure.split("\n")[0]),
+      [
+        'Test "fourth read": Error: fourth read',
+        'Test "thrown getter": Error: getter boom',
+        'Test "rejects": Promise rejected: Error: async boom',
+        'Test "second read": Error: second read',
+        'Test "called with": Expected mock to have been called with the specified arguments (1 call(s) recorded)',
+      ],
+    );
 
     // The reason a returned Promise rejected with is the whole failure report,
     // and an Error keeps "name" on its prototype and "message" non-enumerable,
@@ -6303,9 +6458,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // An object's own enumerable symbol keys follow its string keys, as Node
     // 24 prints them (#3432), wherever its own properties are printed; an
     // array's other own keys follow its elements. The expected lines follow
-    // Node's, without the class name Node puts in front of an instance and of
-    // an object without a prototype, and on one line where Node breaks the long
-    // line of escaped descriptions over several. A proxy prints as its target,
+    // Node's, on one line where Node breaks the long line of escaped
+    // descriptions over several. A proxy prints as its target,
     // read without calling a trap, as Node prints it (#2834).
     const symbols = join(tmp, "symbol-keys.js");
     writeFileSync(
@@ -6344,12 +6498,12 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "[ 1, Symbol(s): 2 ]",
       "[ 1, 2, x: 3, Symbol(s): 4 ]",
       "[ Symbol(s): 1 ]",
-      "{ a: 2, Symbol(s): 1 }",
+      "P { a: 2, Symbol(s): 1 }",
       "[Function: f] { Symbol(s): 1 }",
       "Map(1) { { Symbol(s): 1 } => 2 } Map(1) { 1 => { Symbol(s): 1 } } Set(1) { { Symbol(s): 1 } }",
       "[Error: m] { Symbol(s): 1 }",
       "Uint8Array(2) [ 0, 0, Symbol(s): 1 ]",
-      "{ a: 2, Symbol(s): 1 }",
+      "[Object: null prototype] { a: 2, Symbol(s): 1 }",
       "{}",
       "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
       "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
@@ -6377,12 +6531,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // items>, a key that is not an identifier in quotes, and an object met
     // again inside itself as [Circular *N] with the outer one marked <ref *N>
     // (#3449); an accessor as [Getter], [Setter] or [Getter/Setter], and a
-    // proxy as its target, without calling a getter or a trap (#2834). The
-    // expected lines are Node's util.inspect output for the same script,
-    // without the class name Node puts in front of Object.create(Date.prototype)
-    // (Date {}), of Object.create(RegExp.prototype) (RegExp {}) and of a
-    // DOMException (DOMException [AbortError]), and each on
-    // one line where Node breaks a long one over several. The default depth
+    // proxy as its target, without calling a getter or a trap (#2834); an
+    // object by its class's name, as Date {} or DOMException [AbortError]
+    // (#3493). The expected lines are Node's util.inspect output for the same
+    // script, each on one line where Node breaks a long one over several. The default depth
     // here, 5, prints what Node prints at its depth 4.
     const forms = join(tmp, "node-forms.js");
     writeFileSync(
@@ -6419,7 +6571,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "1970-01-01T00:00:00.000Z Invalid Date /x/g [Number: 1] [Number: -0] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
       "{ d: 1970-01-01T00:00:00.000Z, r: /a/m, n: [Number: 1] }",
       "1970-01-01T00:00:00.000Z { x: 1 } /x/g { y: 1 } [String: 'ab'] { k: 1 }",
-      "{} {} {} {} {}",
+      "Date {} RegExp {} {} {} {}",
       "[ 1, <1 empty item>, 3 ]",
       "[ 1, <9 empty items>, 2 ]",
       "[ <1 empty item>, 1, <1 empty item>, k: 1 ] [ <1 empty item> ] { a: [ <1 empty item>, 1 ] }",
@@ -6436,7 +6588,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ a: 1 }",
       "<Revoked Proxy> { p: <Revoked Proxy> }",
       "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
-      "[AbortError: m] { dx: [AbortError: m] } [NotFoundError: n]",
+      "[DOMException [AbortError]: m] { dx: [DOMException [AbortError]: m] } [DOMException [NotFoundError]: n]",
       "[AggregateError: a] { [errors]: [Getter] }",
       "",
     ].join("\n");
@@ -6456,6 +6608,269 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedSlotDepth = "{ a: { b: 1970-01-01T00:00:00.000Z, c: [Date], e: /x/, f: /x/, g: [Number: 1], h: [Number] } }";
     if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
       throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
+    // Format specifiers (#3494) print what Node 24's util.format prints for the same script, run at
+    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. These differ
+    // from Node on purpose (ADR 0342): the arrays of 2, 65,536 and 65,537 elements whose second is a symbol, an
+    // object with its own toString or a null-prototype object print NaN, as no specifier runs the value's code or
+    // raises, where Node throws or calls that toString; so do the array whose hole reads a symbol from its prototype,
+    // the arrays that lead back to themselves beside a symbol, and the arrays holding an object that borrows
+    // RegExp.prototype.toString with a source getter, which Node calls, and the array whose hole is still open at a
+    // proxy on its chain, whose trap Node calls; the array of 70,000 references to one array
+    // and the array nested 40 deep in itself twice over (each converted once) print 1|1.5 where Node runs out of
+    // string length; and the last line, %d of an object with a valueOf of its own, prints NaN where Node prints 4.
+    const specifiers = join(tmp, "specifiers.js");
+    writeFileSync(
+      specifiers,
+      [
+        "console.log(\"%s is %d years\", \"Ada\", 36);",
+        "console.log(\"%s|%s|%s|%s|%s|%s\", -0, 5n, Symbol(\"s\"), null, undefined, \"x\");",
+        "console.log(\"%s\", { a: { b: { c: 1 } } }, [1, [2, [3]]]);",
+        "console.log(\"%s|%s\", [[]], new Uint8Array([1, 2]));",
+        "console.log(\"%s\", new Float64Array([1.5, -0]), new BigInt64Array([1n, -2n]));",
+        "console.log(\"%s|%s\", new URL(\"https://a.example/p?q=1\"), new URLSearchParams(\"a=1&b=2\"));",
+        "console.log(\"%s|%s\", { f() { return 1; } }.f, (x) => x + 1);",
+        "console.log(\"%s\", new Date(0), /x/g, new Map([[1, 2]]));",
+        "console.log(\"%s\", { toString: Object.prototype.toString });",
+        "console.log(\"%d|%d|%d|%d|%d|%d|%d\", 42.9, \"42.5px\", -0, 5n, Symbol(), null, undefined);",
+        "console.log(\"%d|%d|%d|%d|%d\", [7], [\"3\"], [1, [2]], new Number(3.5), Object(2n));",
+        "console.log(\"%d|%d|%d\", new Date(5), true, {});",
+        "console.log(\"%i|%i|%i|%i|%i|%i\", 42.9, \"0x1f\", \" 12px\", -0, 5n, [\" 42abc\"]);",
+        "console.log(\"%i|%i\", new Uint8Array([7, 8]), new Proxy([9, 1], {}));",
+        "console.log(\"%f|%f|%f|%f|%f|%f\", \"1.5e3x\", \".5\", 5n, Symbol(), \"-0\", [\"1.5\", 2]);",
+        "console.log(\"%f|%f\", new Float64Array([2.5]), new String(\"4.5px\"));",
+        "const long = [\"1.5\"]; long.length = 65537; console.log(\"%i|%f|%d\", long, long, long);",
+        "const holed = Object.setPrototypeOf([, 1], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", holed, holed, holed);",
+        "const hole = Object.setPrototypeOf([,], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", hole, hole, hole);",
+        "const later = (second, length) => { const a = [\"1.5\", second]; a.length = length; return a; };",
+        "for (const length of [2, 65536, 65537]) for (const second of [Symbol(), { toString() { return \"2\"; } }, Object.create(null)]) { const a = later(second, length); console.log(\"%i|%f|%d\", a, a, a); }",
+        "const tail = Object.setPrototypeOf([\"1.5\"], Object.create(Array.prototype, { 70000: { value: Symbol() } })); tail.length = 80000; console.log(\"%i|%f\", tail, tail);",
+        "const dense = Array.from({ length: 70000 }, (_, i) => i + 0.5); console.log(\"%i|%f|%d\", dense, dense, dense);",
+        "const refs = Array(70000).fill(dense); refs[0] = \"1.5\"; console.log(\"%i|%f\", refs, refs);",
+        "for (const length of [7, 70000]) { const loop = Array(length).fill(0); loop[0] = \"3.5\"; loop[5] = loop; loop[6] = [loop, Symbol()]; console.log(\"%i|%f\", loop, loop); }",
+        "for (const length of [7, 70000]) { const loopOk = Array(length).fill(0); loopOk[0] = \"3.5\"; const back = [loopOk]; loopOk[5] = back; loopOk[6] = back; console.log(\"%i|%f\", loopOk, loopOk); }",
+        "let nested = \"1.5\"; for (const _ of Array(40).fill(0)) nested = [nested, nested]; console.log(\"%i|%f|%d\", nested, nested, nested);",
+        "const borrowed = { toString: RegExp.prototype.toString, get source() { return \"x\"; }, flags: \"\" }; for (const length of [2, 65537]) { const a = [\"1.5\", borrowed]; a.length = length; console.log(\"%i|%f\", a, a); }",
+        "console.log(\"%i|%f\", [\"1.5\", /x/g, { toString: RegExp.prototype.toString, source: \"x\", flags: \"g\" }], [\"1.5\", /x/g]);",
+        "const blocker = new Proxy({}, {}); const holedOver = (parent) => { const a = Object.assign([\"1.5\"], { [Symbol.toPrimitive]: undefined, toString: Array.prototype.toString, join: Array.prototype.join }); a.length = 2; return Object.setPrototypeOf(a, Object.setPrototypeOf(parent, blocker)); }; for (const parent of [{ 1: 2 }, {}]) { const a = holedOver(parent); console.log(\"%i|%f\", a, a); }",
+        "console.log(\"%o\", { a: [1, 2] });",
+        "console.log(\"%o\", [1, [2, [3, [4, [5, [6]]]]]]);",
+        "console.log(\"%o\", Object.defineProperty({ a: 1 }, \"hidden\", { value: 2 }));",
+        "console.log(\"%o\", new Uint8Array(2));",
+        "console.log(\"%o\", new Proxy({ a: 1 }, {}));",
+        "console.log(\"%o|%o\", \"str\", 5);",
+        "console.log(\"%O\", { a: { b: { c: { d: 1 } } } });",
+        "console.log(\"%O\", [1, 2], \"after\");",
+        "console.log(\"%c styled %c\", \"color: red\", \"font-weight: bold\", \"rest\");",
+        "console.log(\"%% %s %%\", \"x\");",
+        "console.log(\"100%\", 1);",
+        "console.log(\"%%\");",
+        "console.log(\"%s %s\", \"only one\");",
+        "console.log(\"%s\", \"a\", \"b\", { c: 1 }, 2);",
+        "console.log(\"%x %y %5d %\", 1);",
+        "console.log(\"a%s\", 1, \"%s\");",
+        "console.log(5, \"%s\", 1);",
+        "console.log({ a: 1 }, \"%d\", 2);",
+        "console.log(\"%s\");",
+        "console.log(\"%%s\", 1);",
+        "console.log(\"%s%%\", 1);",
+        "console.log(\"%s %%\");",
+        "console.log(\"%s:%s\", \"a\");",
+        "console.log(\"%c\", \"x\", \"y\");",
+        "console.log(\"%d\", { valueOf() { return 4; } });",
+        "",
+      ].join("\n"),
+    );
+    const expectedSpecifiers = [
+      "Ada is 36 years",
+      "-0|5n|Symbol(s)|null|undefined|x",
+      "{ a: [Object] } [ 1, [ 2, [ 3 ] ] ]",
+      "[ [] ]|1,2",
+      "1.5,0 BigInt64Array(2) [ 1n, -2n ]",
+      "https://a.example/p?q=1|a=1&b=2",
+      "f() { return 1; }|(x) => x + 1",
+      "1970-01-01T00:00:00.000Z /x/g Map(1) { 1 => 2 }",
+      "[object Object]",
+      "42.9|NaN|-0|5n|NaN|0|NaN",
+      "7|3|NaN|3.5|2",
+      "5|1|NaN",
+      "42|31|12|0|5n|42",
+      "7|9",
+      "1500|0.5|5|NaN|-0|1.5",
+      "2.5|4.5",
+      "1|1.5|NaN",
+      "NaN|7|7",
+      "7|7|7",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN",
+      "0|0.5|NaN",
+      "1|1.5",
+      "NaN|NaN",
+      "NaN|NaN",
+      "3|3.5",
+      "3|3.5",
+      "1|1.5|NaN",
+      "NaN|NaN",
+      "NaN|NaN",
+      "1|1.5",
+      "1|1.5",
+      "NaN|NaN",
+      "{ a: [ 1, 2, [length]: 2 ] }",
+      "[ 1, [ 2, [ 3, [ 4, [ 5, [Array], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ]",
+      "{ a: 1, [hidden]: 2 }",
+      "Uint8Array(2) [ 0, 0, [BYTES_PER_ELEMENT]: 1, [length]: 2, [byteLength]: 2, [byteOffset]: 0, [buffer]: ArrayBuffer { [byteLength]: 2 } ]",
+      "Proxy [ { a: 1 }, {} ]",
+      "'str'|5",
+      "{ a: { b: { c: [Object] } } }",
+      "[ 1, 2 ] after",
+      " styled  rest",
+      "% x %",
+      "100% 1",
+      "%%",
+      "only one %s",
+      "a b { c: 1 } 2",
+      "%x %y %5d % 1",
+      "a1 %s",
+      "5 %s 1",
+      "{ a: 1 } %d 2",
+      "%s",
+      "%s 1",
+      "1%",
+      "%s %%",
+      "a:%s",
+      " y",
+      "NaN",
+      "",
+    ].join("\n");
+    const specifiersRun = await $`${RUNNER} --inspect-depth=3 ${specifiers}`.nothrow().quiet();
+    const specifiersOut = scriptStdout(specifiersRun.stdout.toString());
+    if (specifiersRun.exitCode !== 0 || specifiersOut !== expectedSpecifiers)
+      throw new Error(`Format specifiers should print:\n${expectedSpecifiers}\ngot (exit ${specifiersRun.exitCode}):\n${specifiersOut}${specifiersRun.stderr.toString()}`);
+    // a script that replaces the globals and the prototype methods the formatting would use changes nothing about
+    // how it formats, and a replaced method is the script's code, so it is not called: %d of an array whose join was
+    // replaced prints NaN and %s of a function whose toString was replaced prints it as the console does, where
+    // Node calls the replaced toString and prints replaced
+    const replaced = join(tmp, "specifiers-replaced.js");
+    writeFileSync(
+      replaced,
+      [
+        "for (const p of [Array.prototype, Object.prototype, Number.prototype, String.prototype, Function.prototype, Error.prototype])",
+        "  for (const k of ['join', 'toString', 'valueOf', 'slice', 'indexOf', 'charCodeAt']) if (Object.hasOwn(p, k)) p[k] = () => 'replaced';",
+        "Number.parseInt = Number.parseFloat = () => 'replaced';",
+        "String = Number = parseInt = parseFloat = () => 'replaced';",
+        "console.log('%s|%d|%i|%f|%s|%d|%s|%s', 'a', '42.9', ' 12px', '1.5', new Uint8Array([1, 2]), [7], { f() {} }.f, -0);",
+        "",
+      ].join("\n"),
+    );
+    const replacedRun = await $`${RUNNER} ${replaced}`.nothrow().quiet();
+    const replacedOut = scriptStdout(replacedRun.stdout.toString()).trim();
+    const expectedReplaced = "a|42.9|12|1.5|1,2|NaN|[Function: f]|-0";
+    if (replacedRun.exitCode !== 0 || replacedOut !== expectedReplaced)
+      throw new Error(`Replaced globals should not change what a specifier prints (${expectedReplaced}), got (exit ${replacedRun.exitCode}): ${replacedOut}${replacedRun.stderr.toString()}`);
+    // An object prints after its class's name, as Node 24 names it (#3493): a class and a subclass, a null
+    // prototype, a Symbol.toStringTag, a promise and its state, weak collections, iterators with what is left in
+    // them, a proxy as its target, boxed values, binary data, subclasses of built-ins, namespaces such as Math,
+    // built-in prototypes, URL, URLSearchParams, Headers and Intl, an array whose prototype has no Symbol.iterator,
+    // a class that extends a proxy, a class whose chain leads back to itself through a proxy, built-in kinds whose
+    // prototype was replaced, a URL subclass past the depth, and an unnamed prototype printed inside itself. The
+    // expected lines are Node's for the same script
+    // at --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. One part
+    // differs from Node: an instance whose prototype was set to null prints as [Object: null prototype], where V8
+    // still names it by the class that made it ([A: null prototype]), which nothing left on the object records.
+    // A constructor that is an accessor is not called.
+    const names = join(tmp, "class-names.js");
+    writeFileSync(
+      names,
+      [
+        "class A { constructor() { this.x = 1; } }",
+        "class B extends A {}",
+        "const Anon = (() => class {})();",
+        "console.log(new A(), new B(), new Anon(), [new A()], { b: new B() });",
+        "console.log(Object.create(null), Object.assign(Object.create(null), { a: 1 }), Object.create(Object.create(null)));",
+        "console.log(Object.defineProperty(Object.create(null), Symbol.toStringTag, { value: \"NP\" }));",
+        "class T {} Object.defineProperty(T.prototype, Symbol.toStringTag, { value: \"Tag\" });",
+        "console.log(new T(), { t: new T() }, Object.defineProperty({}, Symbol.toStringTag, { value: \"Own\", enumerable: false }));",
+        "console.log(Promise.resolve(1), Promise.reject(new Error(\"r\")).catch(() => {}) && Promise.resolve([1]), new Promise(() => {}));",
+        "const rej = Promise.reject(3); rej.catch(() => {}); console.log(rej);",
+        "console.log(new WeakMap(), new WeakSet(), new WeakRef({}));",
+        "const m = new Map([[1, \"a\"], [2, \"b\"]]); const st = new Set([1, 2]);",
+        "console.log(m.entries(), m.keys(), m.values(), st.values(), st.entries());",
+        "const it = m.keys(); it.next(); console.log(it);",
+        "console.log([1, 2][Symbol.iterator](), \"ab\"[Symbol.iterator](), ({ *g() { yield 1; } }).g());",
+        "console.log(new Proxy(new A(), {}), new Proxy([1, 2], {}), new Proxy(class K {}, {}));",
+        "console.log(Object(1), Object(\"ab\"), Object(true), Object(1n), Object(Symbol(\"s\")));",
+        "class MyNum extends Number {} console.log(new MyNum(3));",
+        "console.log(new ArrayBuffer(2), new DataView(new ArrayBuffer(2)), new Uint8Array(2), new Float64Array(1));",
+        "class MyArr extends Uint8Array {} class MyMap extends Map {} class MySet extends Set {}",
+        "console.log(new MyArr(1), new MyMap([[1, 2]]), new MySet([1]));",
+        "console.log(Math, JSON, Reflect, Atomics, globalThis.Intl === undefined ? \"\" : Intl);",
+        "console.log(Map.prototype, Object.getPrototypeOf([].values()), Object.getPrototypeOf(({ *g() {} }).g()));",
+        "console.log({ a: { b: { c: new A() } } }, { a: { b: { c: Object.create(null) } } }, { a: { b: { c: new T() } } });",
+        "const ctorGetter = Object.create(Object.defineProperty({}, \"constructor\", { get() { throw new Error(\"ran\"); } }));",
+        "console.log(ctorGetter);",
+        "console.log(Object.setPrototypeOf(new Map(), null), Object.setPrototypeOf([1], null), Object.setPrototypeOf(new A(), null));",
+        "console.log(new URL(\"https://a.example/p?q=1#h\"), new URLSearchParams(\"a=1&b=2\"), { u: { v: { w: new URL(\"https://b.example/\") } } });",
+        "console.log(new Headers([[\"a\", \"1\"], [\"b\", \"2\"]]));",
+        "console.log(new Intl.Locale(\"en-GB\"), { l: new Intl.Locale(\"en\") });",
+        "class K {} const ka = Object.setPrototypeOf([3, , 5], K.prototype); console.log(ka, Object.setPrototypeOf(new Float32Array([1]), K.prototype), { a: { b: { ka } } });",
+        "console.log(Object.defineProperty(new WeakMap(), \"x\", { get() { return 1; }, enumerable: true }));",
+        "const s5 = new String(\"ab\"); s5[5] = 1; console.log({ a: { b: { s5 } } }, s5);",
+        "class PB extends new Proxy(class Base {}, {}) {} class MyH extends Headers {} console.log(new PB(), new MyH([[\"a\", \"1\"]]));",
+        "class Looped { constructor() { this.x = 1; } } Object.setPrototypeOf(Looped, new Proxy(Looped, {})); console.log(new Looped());",
+        "console.log(Object.setPrototypeOf(new WeakSet(), Object.create(null)), Object.setPrototypeOf(new Map([[1, 2]]).keys(), Object.create(null)));",
+        "console.log({ a: { b: { c: Object.setPrototypeOf(new WeakMap(), null), d: Object.setPrototypeOf(new Set([1]).values(), null) } } });",
+        "class SubU extends URL {} console.log({ a: { b: { c: new SubU(\"https://c.example/\") } } }); console.log(\"%s\", [new SubU(\"https://d.example/\")]);",
+        "const cp = Object.create(null); cp.child = Object.create(cp); console.log(cp);",
+        "",
+      ].join("\n"),
+    );
+    const expectedNames = [
+      "A { x: 1 } B { x: 1 } {} [ A { x: 1 } ] { b: B { x: 1 } }",
+      "[Object: null prototype] {} [Object: null prototype] { a: 1 } Object <[Object: null prototype] {}> {}",
+      "[Object: null prototype] [NP] {}",
+      "T [Tag] {} { t: T [Tag] {} } Object [Own] {}",
+      "Promise { 1 } Promise { [ 1 ] } Promise { <pending> }",
+      "Promise { <rejected> 3 }",
+      "WeakMap { <items unknown> } WeakSet { <items unknown> } WeakRef {}",
+      "[Map Entries] { [ 1, 'a' ], [ 2, 'b' ] } [Map Iterator] { 1, 2 } [Map Iterator] { 'a', 'b' } [Set Iterator] { 1, 2 } [Set Entries] { [ 1, 1 ], [ 2, 2 ] }",
+      "[Map Iterator] { 2 }",
+      "Object [Array Iterator] {} Object [String Iterator] {} Object [Generator] {}",
+      "A { x: 1 } [ 1, 2 ] [class K]",
+      "[Number: 1] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
+      "[Number (MyNum): 3]",
+      "ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } } Uint8Array(2) [ 0, 0 ] Float64Array(1) [ 0 ]",
+      "MyArr(1) [Uint8Array] [ 0 ] MyMap(1) { 1 => 2 } MySet(1) { 1 }",
+      "Object [Math] {} Object [JSON] {} Object [Reflect] {} Object [Atomics] {} Object [Intl] {}",
+      "Object [Map] {} Object [Array Iterator] {} Object [Generator] {}",
+      "{ a: { b: { c: [A] } } } { a: { b: { c: [Object: null prototype] {} } } } { a: { b: { c: T [Tag] {} } } }",
+      "{}",
+      "[Map(0): null prototype] {} [Array(1): null prototype] [ 1 ] [Object: null prototype] { x: 1 }",
+      "URL { href: 'https://a.example/p?q=1#h', origin: 'https://a.example', protocol: 'https:', username: '', password: '', host: 'a.example', hostname: 'a.example', port: '', pathname: '/p', search: '?q=1', searchParams: URLSearchParams { 'q' => '1' }, hash: '#h' } URLSearchParams { 'a' => '1', 'b' => '2' } { u: { v: { w: URL {} } } }",
+      "Headers { a: '1', b: '2' }",
+      "Locale [Intl.Locale] {} { l: Locale [Intl.Locale] {} }",
+      "K { '0': 3, '2': 5 } K { '0': 1 } { a: { b: { ka: [K] } } }",
+      "WeakMap { <items unknown>, x: [Getter] }",
+      "{ a: { b: { s5: [String] } } } [String: 'ab'] { '5': 1 }",
+      "PB {} Headers { a: '1' }",
+      "{ x: 1 }",
+      "WeakSet <[Object: null prototype] {}> { <items unknown> } MapIterator <[Object: null prototype] {}> {}",
+      "{ a: { b: { c: [WeakMap: null prototype], d: [SetIterator: null prototype] } } }",
+      "{ a: { b: { c: SubU [URL] {} } } }",
+      "[ SubU [URL] {} ]",
+      "[Object: null prototype] { child: Object <[Object: null prototype]> {} }",
+      "",
+    ].join("\n");
+    const namesRun = await $`${RUNNER} --inspect-depth=3 ${names}`.nothrow().quiet();
+    const namesOut = scriptStdout(namesRun.stdout.toString());
+    if (namesRun.exitCode !== 0 || namesOut !== expectedNames)
+      throw new Error(`Class names should print:\n${expectedNames}\ngot (exit ${namesRun.exitCode}):\n${namesOut}${namesRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

@@ -50,6 +50,14 @@ Use `--module` for an inline definition:
   --module='host:data={"type":"json","content":{"answer":42}}'
 ```
 
+On Linux and macOS the name before the first `=` is read from the argument's
+bytes as UTF-8 in every locale, as a path is and as a config's `module` entry
+is UTF-8 text, so `--module='./é.js=…'` defines the module an import of
+`./é.js` reaches under `C` or ISO-8859-1 too. A name whose bytes are not UTF-8
+fails with status 2 and the message a path argument gets. The source or
+descriptor after it is text in the locale's code page, as `--global`'s value is
+([ADR 0366](adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md)).
+
 Use repeatable `--modules` options for bulk manifests:
 
 ```bash

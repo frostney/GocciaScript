@@ -251,8 +251,6 @@ begin
     Engine.ResultForm := grfString;
     Engine.JSModuleSources := True;
     Check(not Engine.DefineNativeModule('/file.mjs', Factory.CreateExports, ErrorText), 'file name accepted');
-    Check(not Engine.DefineNativeModule('host:typed'#1'text', Factory.CreateExports, ErrorText),
-      'specifier contains the internal type separator');
     {$IFDEF WINDOWS}
     Check(not Engine.DefineNativeModule('\\?\C:\modules\file.mjs', Factory.CreateExports, ErrorText),
       'verbatim file path accepted as a virtual address');
@@ -319,6 +317,36 @@ begin
     Check(not RunResult.Ok, 'a native module survived engine teardown');
   finally
     Engine.Free;
+  end;
+end;
+
+{ a virtual address with U+0001 in it is an address like any other (#3116): an import keeps its specifier and its type
+  apart, so the address registers, an untyped import of it reaches its factory, and an import of the text before
+  U+0001 with the type after it names another module }
+procedure CheckAddressWithU0001(ABare: Boolean);
+var
+  Engine: TGocciaEngine;
+  Factory: TFactory;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+begin
+  Factory := TFactory.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.Bare := ABare;
+    Engine.ResultForm := grfString;
+    Check(Engine.DefineNativeModule('host:typed'#1'text', Factory.CreateExports, ErrorText), ErrorText);
+    RunResult := Engine.Run('typed-name.mjs',
+      'await import("host:typed", { with: { type: "text" } }).then(() => "loaded", e => e.message);');
+    Check(RunResult.Ok and (Factory.Calls = 0) and (Pos('host:typed', RunResult.ResultText) > 0) and
+      (RunResult.ResultText <> 'loaded'), 'an import of the text before U+0001, typed, reached the module: ' +
+      RunResult.ResultText + RunResult.ErrorMessage);
+    RunResult := Engine.Run('untyped-name.mjs', 'import { answer } from "host:typed\x01text"; answer();');
+    Check(RunResult.Ok and (RunResult.ResultText = '42') and (Factory.Calls = 1),
+      'the address with U+0001 did not link: ' + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+    Factory.Free;
   end;
 end;
 
@@ -395,5 +423,7 @@ begin
   CheckNestedEntry;
   CheckRegistration(False);
   CheckRegistration(True);
+  CheckAddressWithU0001(False);
+  CheckAddressWithU0001(True);
   WriteLn('Native module factories: passed');
 end.

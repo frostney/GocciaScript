@@ -219,6 +219,11 @@ function RunHoistedMocks(const FileName: string): Boolean;
   a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
   may be set when the report itself failed too (False, Err its error) }
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
+{ a thrown value as text without running script: for a symbol or an object, made from strings the heap already holds
+  (an object with a string name or message as Error.prototype.toString joins them, any other object as
+  "[object Tag]"); for another primitive, its string ('' for a BigInt whose string an interrupt stopped, or during an
+  abort the abort error's text), and then clears Pending }
+function ThrownText(V: TValue): UnicodeString;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -333,8 +338,8 @@ begin
 end;
 
 threadvar
-  { the vi.mock modules: address, then source }
-  MockModules: TStringList;
+  { the vi.mock modules' sources, by MockKey of their address }
+  MockModules: TDictionary<UnicodeString, UnicodeString>;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -507,6 +512,15 @@ begin
   PopRoots(1);
 end;
 
+{ PushAt of a heap string of S, as long as the script made it: reserved first (StrFromUnicodeChecked), False with
+  the limit's RangeError when it does not fit }
+function PushStrAt(Slot: Integer; const S: UnicodeString): Boolean;
+var V: TValue;
+begin
+  Result := StrFromUnicodeChecked(S, V);
+  if Result then PushAt(Slot, V);
+end;
+
 const
   { the slots of the URL record array url.js holds (RecordValue pushes them in this order) }
   URL_SLOT_SCHEME = 0;
@@ -523,25 +537,36 @@ const
   URL_SLOT_HAS_NULL_FRAGMENT = 11;
   URL_RECORD_LENGTH = 12;
 
-{ the URL record as url.js reads it, its fields in URL_SLOT_ order }
-function RecordValue(const R: TGocciaURLRecord): TValue;
+{ the URL record as url.js reads it, its fields in URL_SLOT_ order; False with the limit's RangeError when a field,
+  as long as the script's input made it, does not fit }
+function RecordValue(const R: TGocciaURLRecord; var Res: TValue): Boolean;
 var Slot: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
-  PushAt(Slot, StrFromUnicode(R.Scheme));
-  PushAt(Slot, StrFromUnicode(R.Username));
-  PushAt(Slot, StrFromUnicode(R.Password));
-  PushAt(Slot, StrFromUnicode(R.Host));
-  PushAt(Slot, MkBool(R.HasNullHost));
-  PushAt(Slot, MkInt(R.Port));
-  PushAt(Slot, StrFromUnicode(SerializePath(R)));
-  PushAt(Slot, MkBool(R.HasOpaquePath));
-  PushAt(Slot, StrFromUnicode(R.Query));
-  PushAt(Slot, MkBool(R.HasNullQuery));
-  PushAt(Slot, StrFromUnicode(R.Fragment));
-  PushAt(Slot, MkBool(R.HasNullFragment));
-  Result := RootAt(Slot);
+  Result := PushStrAt(Slot, R.Scheme) and PushStrAt(Slot, R.Username) and PushStrAt(Slot, R.Password) and
+    PushStrAt(Slot, R.Host);
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullHost));
+    PushAt(Slot, MkInt(R.Port));
+    Result := PushStrAt(Slot, SerializePath(R));
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasOpaquePath));
+    Result := PushStrAt(Slot, R.Query);
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullQuery));
+    Result := PushStrAt(Slot, R.Fragment);
+  end;
+  if Result then
+  begin
+    PushAt(Slot, MkBool(R.HasNullFragment));
+    Res := RootAt(Slot);
+  end;
   PopRoots(1);
 end;
 
@@ -562,7 +587,7 @@ begin
   except
     on ENativeWorkStopped do Exit(False);
   end;
-  if R.IsValid then Res := RecordValue(R) else Res := VNull;
+  if R.IsValid then Result := RecordValue(R, Res) else Res := VNull;
 end;
 
 { the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
@@ -652,7 +677,7 @@ begin
   except
     on ENativeWorkStopped do Exit(False);
   end;
-  Res := RecordValue(R);
+  Result := RecordValue(R, Res);
 end;
 
 { urlOrigin(scheme, host, hasNullHost, port) }
@@ -664,16 +689,14 @@ begin
   R.Host := ArgStr(Args, Argc, 2);
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
-  Res := StrFromUnicode(SerializeOrigin(R));
-  Result := True;
+  Result := StrFromUnicodeChecked(SerializeOrigin(R), Res);
 end;
 
 { urlEncodeUserinfo(input): input percent-encoded with the userinfo percent-encode set, as the username and password
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)));
-  Result := True;
+  Result := StrFromUnicodeChecked(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { formParse(input): names and values interleaved }
@@ -683,20 +706,19 @@ begin
   ParseFormEncoded(ArgStr(Args, Argc, 1), Names, Values);
   PushRoot(MkPtr(NewArray(0, 2 * Length(Names))));
   Slot := TempTop - 1;
+  Result := True;
   for I := 0 to High(Names) do
   begin
-    PushAt(Slot, StrFromUnicode(Names[I]));
-    PushAt(Slot, StrFromUnicode(Values[I]));
+    Result := PushStrAt(Slot, Names[I]) and PushStrAt(Slot, Values[I]);
+    if not Result then Break;
   end;
-  Res := RootAt(Slot);
+  if Result then Res := RootAt(Slot);
   PopRoots(1);
-  Result := True;
 end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)));
-  Result := True;
+  Result := StrFromUnicodeChecked(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)), Res);
 end;
 
 { plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object or an array),
@@ -734,8 +756,8 @@ begin
         okProxy: Tag := 'Proxy';
       end;
   end;
-  Res := StrFromUnicode(Tag);
-  Result := True;
+  { a tag the script set (Symbol.toStringTag) is as long as it made it: reserved }
+  Result := StrFromUnicodeChecked(Tag, Res);
 end;
 
 { viewInfo(view): [length-tracking, out of bounds] of a typed array or a DataView (25.3.1.3 IsViewOutOfBounds:
@@ -2070,25 +2092,29 @@ begin
   Result := ((Factories <> nil) and Factories.ContainsKey(Key)) or ((Providers <> nil) and Providers.ContainsKey(Key));
 end;
 
+{ an address as MockModules keys it: its whole text, U+0001 included, with ASCII letters in either case alike, so a
+  consumer that spells a file in another case gets its mock as before (docs/testing-api.md) and two names that differ
+  in any other code unit stay apart }
+function MockKey(const Address: UnicodeString): UnicodeString;
+begin
+  Result := LowerCase(Address);
+end;
+
 function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
 begin
-  Result := NativeModuleRegistered(Key) and ((MockModules = nil) or (MockModules.IndexOfName(string(Key)) < 0));
+  Result := NativeModuleRegistered(Key) and ((MockModules = nil) or not MockModules.ContainsKey(MockKey(Key)));
 end;
 
 { Goccia.Modules's host hook: native factories and shared.loadHostModule(Key, FilePath) }
 function HostModule(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 var A: array[0..1] of TValue; I: Integer; Factory: TNativeModuleFactory; Factories: TNativeModuleFactories;
-  Marker: UnicodeString; Provider: TModuleProvider; Providers: TModuleProviders; Answer: TModuleProviderAnswer;
-  Bytes: RawByteString;
+  Marker, MockSource: UnicodeString; Provider: TModuleProvider; Providers: TModuleProviders;
+  Answer: TModuleProviderAnswer; Bytes: RawByteString;
 begin
-  if (FilePath = '') and Assigned(MockModules) then
+  if (FilePath = '') and Assigned(MockModules) and MockModules.TryGetValue(MockKey(Key), MockSource) then
   begin
-    I := MockModules.IndexOfName(string(Key));
-    if I >= 0 then
-    begin
-      Exp := StrFromUnicode(UnicodeString(MockModules.ValueFromIndex[I]));
-      Exit(2);
-    end;
+    Exp := StrFromUnicode(MockSource);
+    Exit(2);
   end;
   Factories := NativeModuleFactories;
   if (FilePath = '') and (Factories <> nil) and Factories.TryGetValue(Key, Factory) then
@@ -2258,6 +2284,63 @@ begin
   if not SameEngine(HostErrorRootedGen) then Exit(VUndefined);
   Result := HostErrorV;
   HostErrorV := VUndefined;
+end;
+
+{ the uncaught value as text without running script, its string properties read with Goccia.ObjModel's
+  StringDataProperty (no getter or trap runs): a symbol's descriptive string, an object with a string name or message
+  as Error.prototype.toString joins them (20.5.3.4), any other object as "[object Tag]", and a primitive's string. For
+  a symbol or an object the text is made from strings the heap already holds, outside the collected heap; only a
+  BigInt's string can fail (an interrupt while it is made), which gives '', or during an abort the abort error's text.
+  A primitive's path clears Pending }
+function ThrownText(V: TValue): UnicodeString;
+const
+  okDate = 18; { Goccia.Date's }
+var S, D: TValue; Tag, N, M, HN, HM: UnicodeString; HasN, HasM: Boolean;
+begin
+  if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
+  begin
+    D := SymbolDescription(V);
+    if D = VUndefined then Exit('Symbol()');
+    Exit('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+  end;
+  if IsObject(V) then
+  begin
+    if ObjOf(V)^.OKind = okProxy then Exit('[object Proxy]');
+    HasN := StringDataProperty(V, AtomOf('name'), N);
+    HasM := StringDataProperty(V, AtomOf('message'), M);
+    { a host prelude's error (a DOMException) reads them through getters: the name and message it was made with }
+    if not (HasN and HasM) and ErrorHeader(V, HN, HM) then
+    begin
+      if not HasN then N := HN;
+      if not HasM then M := HM;
+      HasN := True;
+      HasM := True;
+    end;
+    if HasN or HasM then
+    begin
+      if not HasN then N := 'Error';
+      if N = '' then Exit(M);
+      if M = '' then Exit(N);
+      Exit(N + ': ' + M);
+    end;
+    if not StringDataProperty(V, SymKey(SymToStringTagW), Tag) then
+      case ObjOf(V)^.OKind of
+        okArray: Tag := 'Array';
+        okArguments, okArgumentsOrd: Tag := 'Arguments';
+        okFunction, okNative, okBound: Tag := 'Function';
+        okError: Tag := 'Error';
+        okBoolean: Tag := 'Boolean';
+        okNumber: Tag := 'Number';
+        okStringObj: Tag := 'String';
+        okDate: Tag := 'Date';
+      else Tag := 'Object';
+      end;
+    Exit('[object ' + Tag + ']');
+  end;
+  Result := '';
+  if ToStringV(V, S) and IsString(S) then Result := StrToUnicode(StrOf(S))
+  else if (AbortKind <> 0) and IsObject(Pending) then Result := ThrownText(Pending);
+  Pending := VUndefined;
 end;
 
 { the pending exception's string form (Error: message), taken; the error itself stays for the host, as
@@ -2820,7 +2903,7 @@ function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeSt
   IncludeBareRegistry: Boolean = False): Integer;
 var A: array[0..0] of TValue; R, Lookup: TValue;
 begin
-  if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
+  if Assigned(MockModules) and MockModules.ContainsKey(MockKey(Key)) then
   begin
     Registered := Key;
     Exit(1);
@@ -2837,7 +2920,9 @@ begin
   if not IsObject(Lookup) then Exit;
   PushRoot(Lookup);
   try
-    A[0] := StrFromUnicode(Key);
+    { the specifier is the script's, as long as it made it: reserved first, so that the copy the lookup takes does
+      not pass the limit beside the string the script holds }
+    if not StrFromUnicodeChecked(Key, A[0]) then Exit(-1);
     if not CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) then Result := -1
     else if IsString(R) then
     begin
@@ -2871,8 +2956,7 @@ function CanRegisterHostModule(const Specifier, What: UnicodeString; var Err: Un
 var Registered: UnicodeString;
 begin
   Result := False;
-  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or
-    (Pos(#0, Specifier) > 0) or (Pos(#1, Specifier) > 0) then
+  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or (Pos(#0, Specifier) > 0) then
   begin
     Err := What + ' specifier must be a virtual address';
     Exit;
@@ -3136,7 +3220,12 @@ begin
   Saved := CurRealm;
   if Saved <> HostRealm then SwitchRealm(HostRealm);
   try
-    NewPermissionDenied(UnicodeString(Capability), UnicodeString(Scope), UnicodeString(Suggestion), E);
+    { a refusal of its construction (the memory limit's RangeError) is the rejection instead }
+    if not NewPermissionDenied(UnicodeString(Capability), UnicodeString(Scope), UnicodeString(Suggestion), E) then
+    begin
+      E := Pending;
+      Pending := VUndefined;
+    end;
   finally
     if Saved <> HostRealm then SwitchRealm(Saved);
   end;
@@ -3235,9 +3324,8 @@ begin
     its directories by the text before the NUL, so it would match another module's (ADR 0296) }
   if Pos(#0, Spec) > 0 then
   begin
-    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
-    if IsAbsoluteFilePath(Spec) then
-      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    { the message in UTF-16, so the specifier is named with every code unit it has, an unpaired surrogate included }
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
     Exit(-1);
   end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
@@ -3258,6 +3346,14 @@ begin
       1: Exit(1);
       -1: Exit(ResolveLookupFailed);
     end;
+  end;
+  { a specifier with an unpaired surrogate names no host file, and the conversions below would drop the surrogate and
+    reach the file named by the rest: a missing module, named as written (ADR 0360). Only a registered key with the
+    same code units, looked up above, names a module }
+  if not IsWellFormedUTF16(Spec) then
+  begin
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
   end;
   { a registered relative address can name a module even when no file is there }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
@@ -3406,8 +3502,9 @@ begin
   O := NewObject(RootShapeFor(Args[1]), 6, okError);
   Res := MkPtr(O);
   PushRoot(Res);
-  AttachStackWithHeader(Res, Nm, Msg);
-  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
+  { the stack, as long as the message: reserved }
+  if not AttachStackWithHeader(Res, Nm, Msg, True) then begin PopRoots(1); Exit(False); end;
+  if not SetErrorHeader(RootAt(TempTop - 1), Nm, Msg) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -3415,7 +3512,7 @@ end;
 
 { errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
   the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
-  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+  as the host's own printers do (ThrownText), and no getter or trap runs }
 function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Nm, Msg: UnicodeString;
 begin
@@ -3423,13 +3520,9 @@ begin
   Result := True;
   if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
   PushRoot(MkPtr(NewArray(0, 2)));
-  PushRoot(StrFromUnicode(Nm));
-  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
-  PopRoots(1);
-  PushRoot(StrFromUnicode(Msg));
-  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
-  PopRoots(1);
-  Res := RootAt(TempTop - 1);
+  { the message, as long as the script's: reserved }
+  Result := PushStrAt(TempTop - 1, Nm) and PushStrAt(TempTop - 1, Msg);
+  if Result then Res := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 
@@ -3523,7 +3616,7 @@ begin
   if not ReadModuleBytes(Path, FilePath, B) then Exit(Pending = VUndefined);
   if (Length(B) >= 3) and (B[1] = #$EF) and (B[2] = #$BB) and (B[3] = #$BF) then Delete(B, 1, 3);
   SetCodePage(B, CP_UTF8, False);
-  Res := StrFromUnicode(UTF8DecodeKeepingNoncharacters(B));
+  Result := StrFromUnicodeChecked(UTF8DecodeKeepingNoncharacters(B), Res);
 end;
 
 { fileSize(path): a file's size in bytes, -1 when it cannot be read }
@@ -3535,24 +3628,27 @@ begin
 end;
 
 { expandPath(dir, rel): on Windows, rel under the directory dir expanded as GocciaScript's resolver spells the paths
-  it resolves (ExpandFileName: '\' separators, '.' and '..' folded); '' elsewhere, where the prelude joins with '/' }
+  it resolves (ExpandFileName: '\' separators, '.' and '..' folded); '' elsewhere, and for a rel with an unpaired
+  surrogate, which UTF-8 would drop (ADR 0360), where the prelude joins with '/' }
 function Host_ExpandPath(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-{$IFDEF MSWINDOWS}
-  Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-    UTF8Encode(ArgStr(Args, Argc, 1))) + UTF8Encode(ArgStr(Args, Argc, 2)))));
-{$ELSE}
   Res := StrFromUnicode('');
+{$IFDEF MSWINDOWS}
+  if IsWellFormedUTF16(ArgStr(Args, Argc, 2)) then
+    Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
+      UTF8Encode(ArgStr(Args, Argc, 1))) + UTF8Encode(ArgStr(Args, Argc, 2)))));
 {$ENDIF}
   Result := True;
 end;
 
-{ A virtual file can have no disk counterpart. Resolve its parent directory and keep its configured name. }
+{ A virtual file can have no disk counterpart. Resolve its parent directory and keep its configured name. An address
+  with an unpaired surrogate is its own key: UTF-8 would drop the surrogate, and the key would be another file's
+  (ADR 0360). }
 function Host_VirtualFileKey(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Key: UnicodeString; Directory, Path: string;
 begin
   Key := ArgStr(Args, Argc, 1);
-  if not SandboxActive and IsAbsoluteFilePath(Key) then
+  if not SandboxActive and IsAbsoluteFilePath(Key) and IsWellFormedUTF16(Key) then
   begin
     Path := ExpandFileName(UTF8Encode(Key));
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
@@ -3560,8 +3656,7 @@ begin
     if Directory = '' then Directory := ExtractFileDir(Path);
     Key := IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path);
   end;
-  Res := StrFromUnicode(Key);
-  Result := True;
+  Result := StrFromUnicodeChecked(Key, Res);
 end;
 
 function Host_FileSize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -3667,8 +3762,7 @@ begin
       its error, thrown here, is the run's uncatchable one }
     on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
   end;
-  Res := StrFromUnicode(Json);
-  Result := True;
+  Result := StrFromUnicodeChecked(Json, Res);
 end;
 
 { dataParse(kind, text): a parse as Goccia.DataTree's JSON (DataTreeToJSON), which datatree.js rebuilds: kind 0 YAML
@@ -3718,8 +3812,7 @@ begin
       Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     end;
   end;
-  Res := StrFromUnicode(Json);
-  Result := True;
+  Result := StrFromUnicodeChecked(Json, Res);
 end;
 
 { RFC 8089: a host path as a file: URL (absolute, percent-encoded), as GocciaScript's import.meta.url has it }
@@ -3842,15 +3935,19 @@ end;
 const
   { ownKeyKinds' answers, which console.js names alike }
   OWN_NAMED_KEYS = 1; OWN_SYMBOL_KEYS = 2; OWN_KEYS_OF_PROXY = 4; OWN_ACCESSORS = 8; OWN_INDEX_KEYS = 16;
-  OWN_QUOTED_KEYS = 32;
+  OWN_QUOTED_KEYS = 32; OWN_KEYED = 64;
   OWN_STRING_KEYS = OWN_NAMED_KEYS or OWN_SYMBOL_KEYS or OWN_INDEX_KEYS or OWN_QUOTED_KEYS;
-  { the internal slot ownKeyKinds reports in its bits from 6 up (SLOT_SHIFT), which console.js names alike: a Date, a
+  { the internal slot ownKeyKinds reports in its bits from 7 up (SLOT_SHIFT), which console.js names alike: a Date, a
     RegExp, a Number, String, Boolean, BigInt or Symbol wrapper, a module namespace, an arguments object, a Map or a
-    Set, a typed array, an ArrayBuffer, a SharedArrayBuffer or a DataView }
-  SLOT_SHIFT = 6;
+    Set, a typed array, an ArrayBuffer, a SharedArrayBuffer or a DataView, a Promise, the iterator a Map's or a Set's
+    keys, values or entries give, and SLOT_PRIVATE for an object of any other kind with a private element or a
+    built-in's slot (kfBuiltinSlot), such as a WeakMap or a WeakSet the builtins prelude defines }
+  SLOT_SHIFT = 7;
   SLOT_DATE = 1; SLOT_REGEXP = 2; SLOT_NUMBER = 3; SLOT_STRING = 4; SLOT_BOOLEAN = 5; SLOT_BIGINT = 6;
   SLOT_SYMBOL = 7; SLOT_MODULE_NAMESPACE = 8; SLOT_ARGUMENTS = 9; SLOT_MAP_OR_SET = 10; SLOT_BINARY = 11;
+  SLOT_PROMISE = 12; SLOT_MAP_ITERATOR = 13; SLOT_SET_ITERATOR = 14; SLOT_PRIVATE = 15;
   okDate = 18;   { Goccia.Date's }
+  okPromise = 20;   { Goccia.Promise's }
 
 { ownKeyKinds(obj): which own keys an object has beyond its elements, read from its shape without listing them:
   OWN_NAMED_KEYS when an enumerable string key that is not an array index is there (what ownNamedKeys lists),
@@ -3864,9 +3961,13 @@ const
   object has, which a script cannot add or fake (its prototype does not count): 0 for none of those named above.
   console.js asks it first, so printing an object or a list without such keys allocates nothing for them, and an
   object without an accessor is read without a descriptor for each property. With a second argument true it stops
-  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only }
+  before the keys: the proxy and slot bits, OWN_ACCESSORS and the kind's OWN_QUOTED_KEYS only (not SLOT_PRIVATE,
+  which takes a look at each key of the shape). With a second argument 2 it gives those, SLOT_PRIVATE included, and
+  OWN_KEYED when the object has an own enumerable key util.inspect lists, an array's or a typed array's indices and a
+  String object's characters aside (an arguments object's elements count), looking for keys no further than the
+  first: console.js asks it for an object past the depth, which prints whole when it has none }
 function Host_OwnKeyKinds(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64;
+var O: PObj; S: PShape; Key: PStr; I, Kinds: Integer; Idx: Int64; E: PValueArray; Indexed: Boolean;
 
   { whether Key is an identifier util.inspect prints without quotes }
   function Unquoted(Key: PStr): Boolean;
@@ -3905,6 +4006,12 @@ begin
       okArguments, okArgumentsOrd: Kinds := SLOT_ARGUMENTS shl SLOT_SHIFT;
       okMap, okSet: Kinds := SLOT_MAP_OR_SET shl SLOT_SHIFT;
       okTypedArray, okArrayBuffer, okDataView: Kinds := SLOT_BINARY shl SLOT_SHIFT;
+      okPromise: Kinds := SLOT_PROMISE shl SLOT_SHIFT;
+      okIterator:
+        case KindFlags(O) of
+          5, 6, 7: Kinds := SLOT_MAP_ITERATOR shl SLOT_SHIFT;
+          ikSetValues, ikSetEntries: Kinds := SLOT_SET_ITERATOR shl SLOT_SHIFT;
+        end;
       okPlain: if IsBigInt(O^.Aux1) then Kinds := SLOT_BIGINT shl SLOT_SHIFT;   { ToObjectV's BigInt wrapper }
     end;
     if (O^.OKind <> okPlain) or ((O^.Elements <> nil) and (O^.Elements^.Len > 0)) then
@@ -3914,6 +4021,41 @@ begin
     { ownKeyKinds(obj, true): what the object is, without its keys, at a cost that does not grow with them }
     if (Argc >= 2) and (Args[2] = VTrue) then
     begin
+      Res := MkNumber(Kinds);
+      Exit;
+    end;
+    { (looking for a private element or a built-in's slot takes a look at each key) }
+    if ((Kinds shr SLOT_SHIFT) = 0) and HasBuiltinSlot(O) then Kinds := Kinds or (SLOT_PRIVATE shl SLOT_SHIFT);
+    if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) = 2) then
+    begin
+      if O^.OKind <> okProxy then
+      begin
+        { (an array's, a typed array's and a String object's elements print as elements, not keys) }
+        Indexed := O^.OKind in [okArray, okTypedArray, okStringObj];
+        E := O^.Elements;
+        if (E <> nil) and not Indexed and (O^.OKind <> okModuleNS) then
+          for I := 0 to E^.Len - 1 do
+          begin
+            if ((I and $FFFF) = $FFFF) and not PollInterrupt then Exit(False);
+            if E^.Data[I] <> VHole then
+            begin
+              Kinds := Kinds or OWN_KEYED;
+              Break;
+            end;
+          end;
+        if (Kinds and OWN_KEYED) = 0 then
+          for I := 0 to S^.Count - 1 do
+          begin
+            if ((I and $FFF) = $FFF) and not PollInterrupt then Exit(False);
+            Key := S^.Keys[I];
+            if ((S^.PFlags[I] and pfEnumerable) = 0) or ((Key^.Hdr.Extra and not kfSymbol) <> 0) then Continue;
+            { (a String object's shape holds only the indices past its characters, which are keys) }
+            if (O^.OKind in [okArray, okTypedArray]) and ((Key^.Hdr.Extra and kfSymbol) = 0) and
+              IndexFromString(Key, Idx) then Continue;
+            Kinds := Kinds or OWN_KEYED;
+            Break;
+          end;
+      end;
       Res := MkNumber(Kinds);
       Exit;
     end;
@@ -3955,6 +4097,115 @@ begin
   Res := V;
 end;
 
+{ proxyDetails(v): a proxy's own target and handler as a new array, as console.js prints a proxy for %o (util.inspect's
+  showProxy), read without running a trap: the target is not looked through when it is a proxy itself; null for a
+  revoked proxy and undefined for any other value }
+function Host_ProxyDetails(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj;
+begin
+  Result := True;
+  Res := VUndefined;
+  if (Argc < 1) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) then Exit;
+  if not IsObject(ObjOf(Args[1])^.Aux2) then
+  begin
+    Res := VNull;
+    Exit;
+  end;
+  PushRoot(Args[1]);
+  A := NewArray(2, 2);
+  O := ObjOf(RootAt(TempTop - 1));
+  A^.Elements^.Data[0] := O^.Aux1;
+  A^.Elements^.Data[1] := O^.Aux2;
+  PopRoots(1);
+  Res := MkPtr(A);
+end;
+
+{ iteratorEntries(it, limit): what a Map's or a Set's keys, values or entries iterator has left to give, read without
+  stepping it, as util.inspect previews it: a new array [pairs, count, item ...], pairs true for an entries iterator,
+  whose items then come two by two (key and value; a Set's value twice), count the entries left and the items those of
+  the first limit of them; undefined for any other value }
+function Host_IteratorEntries(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj; E: PValueArray; I, J, Count, Shown, Limit, Per, At: Integer; K: Byte; Src: TValue; Pairs: Boolean;
+
+  { E and I: the list the iterator steps through next and its data index there, as Goccia.VM's MapIterAdvance finds
+    them, without moving the iterator }
+  procedure Locate;
+  begin
+    Src := O^.Aux1;
+    I := Integer(PtrUInt(O^.Native));
+    E := PValueArray(PtrOf(O^.Aux2));
+    if O^.Pad <> ObjOf(Src)^.Pad then
+    begin
+      I := 0;
+      E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
+    end
+    else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
+      MapListFollow(E, I);
+  end;
+
+begin
+  Result := True;
+  Res := VUndefined;
+  if (Argc < 1) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okIterator) then Exit;
+  O := ObjOf(Args[1]);
+  K := KindFlags(O);
+  if not (K in [5, 6, 7, ikSetValues, ikSetEntries]) then Exit;
+  Pairs := K in [7, ikSetEntries];
+  if Pairs then Per := 2 else Per := 1;
+  Limit := MaxInt;
+  if (Argc >= 2) and IsNumber(Args[2]) and (NumOf(Args[2]) >= 0) and (NumOf(Args[2]) < MaxInt) then
+    Limit := Trunc(NumOf(Args[2]));
+  Count := 0;
+  if O^.Aux1 <> VUndefined then
+  begin
+    Locate;
+    J := I;
+    while J < Integer(E^.Len) do
+    begin
+      if ((J and $1FFFE) = $1FFFE) and not PollInterrupt then Exit(False);
+      if E^.Data[J] <> VHole then Inc(Count);
+      Inc(J, 2);
+    end;
+  end;
+  if Count < Limit then Shown := Count else Shown := Limit;
+  PushRoot(Args[1]);
+  A := NewArray(2 + Shown * Per, 2 + Shown * Per);
+  A^.Elements^.Data[0] := MkBool(Pairs);
+  A^.Elements^.Data[1] := MkInt(Count);
+  if Shown > 0 then
+  begin
+    { (the allocation may have moved the iterator and its lists) }
+    O := ObjOf(RootAt(TempTop - 1));
+    Locate;
+    At := 2;
+    J := I;
+    while (At < 2 + Shown * Per) and (J < Integer(E^.Len)) do
+    begin
+      if E^.Data[J] <> VHole then
+      begin
+        case K of
+          5, ikSetValues: A^.Elements^.Data[At] := E^.Data[J];
+          6: A^.Elements^.Data[At] := E^.Data[J + 1];
+          7:
+            begin
+              A^.Elements^.Data[At] := E^.Data[J];
+              A^.Elements^.Data[At + 1] := E^.Data[J + 1];
+            end;
+          ikSetEntries:
+            begin
+              A^.Elements^.Data[At] := E^.Data[J];
+              A^.Elements^.Data[At + 1] := E^.Data[J];
+            end;
+        end;
+        Inc(At, Per);
+      end;
+      Inc(J, 2);
+    end;
+  end;
+  PopRoots(1);
+  Res := MkPtr(A);
+end;
+
 { denseLength(array): how many of an array's first elements are held in its dense storage, from index 0 up to the
   first hole, so console.js reads each of them as a value (none is an accessor) and lists the array's keys only when
   it has a hole; 0 for any other object }
@@ -3981,9 +4232,8 @@ end;
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   { a virtual module's address is its URL already }
-  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Res := StrFromUnicode(ArgStr(Args, Argc, 1))
-  else Res := StrFromUnicode(ModuleFileURL(ArgStr(Args, Argc, 1)));
-  Result := True;
+  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
+  else Result := StrFromUnicodeChecked(ModuleFileURL(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
@@ -4001,17 +4251,14 @@ begin
   if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
   else Resolver := ResolverUnder(lrEngine);
   Result := True;
-  { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
-  if FindHostModuleKey(UnicodeString(Spec), Registered) then
-  begin
-    Res := StrFromUnicode(Registered);
-    Exit;
+  { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
+    refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
+  case LookupHostModuleKey(UnicodeString(Spec), Registered) of
+    1: Exit(StrFromUnicodeChecked(Registered, Res));
+    -1: Exit(False);
   end;
   if IsVirtualKey(Ref) and IsRelativeSpecifier(Spec) then
-  begin
-    Res := StrFromUnicode(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref));
-    Exit;
-  end;
+    Exit(StrFromUnicodeChecked(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref), Res));
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
   { a sandbox's paths are its own, as HostResolveSpec has them }
   else if SandboxActive then RefPath := UTF8Encode(Ref)
@@ -4025,10 +4272,7 @@ begin
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
        ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
        Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
-    begin
-      Res := StrFromUnicode(Path);
-      Exit;
-    end;
+      Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
     on E: Exception do
       if IsEngineFault(E) then raise;
@@ -4039,9 +4283,8 @@ begin
   begin
     try
       Path := Resolver.Resolve(Spec, RefPath);
-      if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
-      else Res := StrFromUnicode(ModuleFileURL(Path));
-      Exit;
+      if IsVirtualModuleURI(UnicodeString(Path)) then Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
+      Exit(StrFromUnicodeChecked(ModuleFileURL(Path), Res));
     except
       on E: Exception do
       begin
@@ -4057,7 +4300,7 @@ begin
     Path := ExpandFileName(Spec)
   else
     Path := ExpandFileName(ModuleDirOf(UTF8Encode(Ref)) + Spec);
-  Res := StrFromUnicode(ModuleFileURL(Path));
+  Result := StrFromUnicodeChecked(ModuleFileURL(Path), Res);
 end;
 
 { Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path, module) (modules.js) }
@@ -4090,8 +4333,7 @@ end;
 { specifierOf(key): HostModuleSpecifier }
 function Host_SpecifierOf(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(HostModuleSpecifier(ArgStr(Args, Argc, 1)));
-  Result := True;
+  Result := StrFromUnicodeChecked(HostModuleSpecifier(ArgStr(Args, Argc, 1)), Res);
 end;
 
 { Goccia.Modules's JSON module exports hook: shared.jsonExports(value) (modules.js) }
@@ -4204,6 +4446,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'ownKeyKinds', Host_OwnKeyKinds, 2);
   DefineNative(RootAt(TempTop - 1), 'inspectTarget', Host_InspectTarget, 1);
   DefineNative(RootAt(TempTop - 1), 'denseLength', Host_DenseLength, 1);
+  DefineNative(RootAt(TempTop - 1), 'iteratorEntries', Host_IteratorEntries, 2);
+  DefineNative(RootAt(TempTop - 1), 'proxyDetails', Host_ProxyDetails, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 4);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
@@ -4695,12 +4939,20 @@ end;
 
 { HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
   that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
-  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint). False, with its error, once the
+  entry module threw after it had waited at a top-level await: the run fails with that and ends there, as when a module
+  throws at once, before a listener hears of it or anything else runs. A step takes its entry's promise over
+  (TakeEntryEvaluation), and reports the failure itself }
 function Checkpoint: Boolean;
-var Ran: Boolean;
+var Ran: Boolean; Reason: TValue;
 begin
   repeat
     if not RunMicrotasks then Exit(False);
+    if EntryEvaluationFailed(Reason) then
+    begin
+      Pending := Reason;
+      Exit(False);
+    end;
     if not RunRejectionTask(Ran) then Exit(False);
   until not Ran;
   Result := True;
@@ -4982,12 +5234,11 @@ begin
     ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
-  if not Assigned(MockModules) then
-  begin
-    MockModules := TStringList.Create;
-    MockModules.NameValueSeparator := #1;
-  end;
-  for I := 0 to High(Mocks) do MockModules.Add(Mocks[I].Address + #1 + Mocks[I].Source);
+  if not Assigned(MockModules) then MockModules := TDictionary<UnicodeString, UnicodeString>.Create;
+  { an address the list holds twice keeps its first entry, as the list's lookup did }
+  for I := 0 to High(Mocks) do
+    if not MockModules.ContainsKey(MockKey(UnicodeString(Mocks[I].Address))) then
+      MockModules.Add(MockKey(UnicodeString(Mocks[I].Address)), UnicodeString(Mocks[I].Source));
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
@@ -5136,7 +5387,7 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if not RunHostLoop(False, @HostWorkOrFetchTaskPending) then Exit(False);
       if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
@@ -5490,25 +5741,34 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
+var A: array[0..0] of TValue; Report, R, Errors, ReportPromise, Reason: TValue; SavedToHost: Boolean; Mark: Integer;
 begin
   ReportJson := ''; ReportErr := '';
   StartRunTimers;
   Late := '';
   SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
-  { report is read again from its root after the done function's allocation (a collection moves it) }
-  PushRoot(Report);
-  PushRoot(NewNativeFunction(Test_Done, 'done', 2));
-  A[0] := RootAt(TempTop - 1);
-  Report := RootAt(TempTop - 2);
-  { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
+  { the roots pushed here and JobErrorsToHost are restored however the run ends, an embedder's exception included
+    (Test_Done turns JobErrorsToHost off) }
+  Mark := TempTop;
   try
-    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+    { report is read again from its root after the done function's allocation (a collection moves it) }
+    PushRoot(Report);
+    PushRoot(NewNativeFunction(Test_Done, 'done', 2));
+    A[0] := RootAt(TempTop - 1);
+    Report := RootAt(TempTop - 2);
+    { the report's promise, rooted across the loop }
+    ReportPromise := VUndefined;
+    PushRoot(ReportPromise);
+    Result := CallValue(Report, TestApiV, @A[0], 1, ReportPromise);
+    { read again from its root after the loop (a collection moves it) }
+    TempRoots[TempTop - 1] := ReportPromise;
+    Result := Result and RunEventLoopIn(True);
+    ReportPromise := RootAt(TempTop - 1);
   finally
     JobErrorsToHost := SavedToHost;
+    PopRoots(TempTop - Mark);
   end;
-  PopRoots(2);
   if not Result then
   begin
     { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
@@ -5537,7 +5797,15 @@ begin
       them. An abort meanwhile is the caller's to report }
     if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Pending := VUndefined;
   end;
-  if not ReportDone then Exit(False);
+  if not ReportDone then
+  begin
+    { the report's own work threw before it called done, as an allocation the memory limit refused while it made the
+      report's text does: its promise holds what it threw, the suites' error. Its text is made without running script,
+      from the strings the error already holds, so the spent limit cannot refuse it (#3557) }
+    if IsPromiseValue(ReportPromise) and (PromiseStatus(ReportPromise, Reason) = 2) then
+      Err := ThrownText(Reason);
+    Exit(False);
+  end;
   Json := ReportJson;
   Err := ReportErr;
   Result := ReportErr = '';

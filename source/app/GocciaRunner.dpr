@@ -205,7 +205,8 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     procedure AfterExecute; override;
     { AHidePaths: --hide-paths as the file's config resolves it }
-    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths: Boolean);
+    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths,
+      AAutomaticSemicolonInsertion: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
     procedure RunFileList(const AFiles: TStringList);
@@ -336,8 +337,10 @@ begin
   FSourceMap.WritesHostFile := True;
   FHostEnvironmentModule := AddString('host-environment',
     'Configure script-visible time and randomness from a module with named exports');
+  FHostEnvironmentModule.NamesHostPath := True;
   FGlobalFiles := AddRepeatable('globals',
     'Inject globals from a JSON/JSON5/TOML/YAML file or a module with named exports');
+  FGlobalFiles.NamesHostPath := True;
   FInlineGlobals := AddRepeatable('global',
     'Inject a single global; value is parsed as JSON or kept as a string');
 
@@ -370,6 +373,12 @@ begin
   FFrozen.CommandLineOnly := True;
   FCheckRefs.CommandLineOnly := True;
   FAcceptMovedTags.CommandLineOnly := True;
+  { Each value names an import-map key, as --alias's does. A path key is
+    spelled as a file name, so all four read the key as UTF-8 in every
+    locale and the same bytes name the same entry (ADR 0366). }
+  FAddPackages.NamesHostPath := True;
+  FRemovePackages.NamesHostPath := True;
+  FUpdatePackages.NamesHostPath := True;
 end;
 
 { Host mode grants everything the command line and trusted config ask for. Sandbox mode loads no host files and has
@@ -925,7 +934,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaRunner's WriteSourceMapIfEnabled), beside it as
   <file>.map or at the path given; nothing for a file the transform leaves alone }
 procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList;
-  const AHidePaths: Boolean);
+  const AHidePaths, AAutomaticSemicolonInsertion: Boolean);
 var
   Transformed: TGocciaJSXTransformResult;
   MapPath, Text: string;
@@ -934,7 +943,9 @@ begin
     Exit;
   { the text as the source pipeline joins it, and the original as the map's source content, as GocciaScript's }
   Text := StringListToSourceText(ASource);
-  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName);
+  { read as the run reads it: semicolons decide what a container's text holds }
+  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
+    DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
@@ -1219,7 +1230,7 @@ begin
         Exit;
       end;
       if FSourceMap.Present then
-        WriteRunSourceMap(AFileName, ASource, HidePaths);
+        WriteRunSourceMap(AFileName, ASource, HidePaths, cfASI in Settings.Compatibility);
       { a bytecode file (GocciaBundler's output) runs from its bytes }
       if SameText(ExtractFileExt(AFileName), EXT_GBC) then
         RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, ShownName))
@@ -1745,8 +1756,8 @@ begin
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,
-  without write-back, to /<basename>. The entry is the command line's text, which the RTL spelled in the process
-  code page; copy-in reads a host name as its UTF-8 bytes under every locale, so it takes the entry the same way. }
+  without write-back, to /<basename>. The parser read the entry from the argument's bytes as UTF-8, as copy-in
+  reads every host name (ADR 0340). }
 function TGocciaRunnerApp.ResolveSandboxEntry(const AHost: TGocciaSandboxHost;
   const ARequest: TGocciaSandboxModeRequest): string;
 var
@@ -1754,9 +1765,7 @@ var
 begin
   if ARequest.EntrySandbox <> '' then
     Exit(AHost.Context.Fs.Normalize(ARequest.EntrySandbox));
-  if not HostPathFromCodePageText(ARequest.EntryHost, EntryHost) then
-    raise Exception.CreateFmt('the entry %s is not UTF-8, which sandbox mode reads a host name as under every ' +
-      'locale', [ARequest.EntryHost]);
+  EntryHost := ARequest.EntryHost;
   if AHost.Inputs.SandboxPathOfHostFile(EntryHost, Result) then
     Exit;
   Target := DefaultSandboxPathFor(EntryHost, EntryHost, 'the entry');
@@ -1830,7 +1839,16 @@ begin
     ConfigPath := RootConfigPath;
     if ConfigPath = '' then
     begin
+      { on Linux and macOS a path is the text of the argument's bytes as UTF-8,
+        as the parser reads it (ADR 0340); an argument whose bytes are not UTF-8
+        names no file and is kept as the parser shows it. Elsewhere the parser's
+        text is the path. }
       Arguments := GetCommandLineArguments;
+      {$IFDEF UNIX}
+      for I := 0 to High(Arguments) do
+        if ParamHostPath(I + 1, Candidate) then
+          Arguments[I] := Candidate;
+      {$ENDIF}
       StartDirectory := '';
       for I := 0 to High(Arguments) do
       begin

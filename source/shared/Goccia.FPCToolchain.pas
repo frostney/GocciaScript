@@ -84,10 +84,10 @@ end;
 function ToolchainRoot: string;
 begin
   {$IFDEF UNIX}
-  { paths in the locale's code page (LocaleEnvironmentVariable) }
-  Result := LocaleEnvironmentVariable('FPC_TOOLCHAIN_ROOT');
-  if (Result = '') and (LocaleEnvironmentVariable('HOME') <> '') then
-    Result := IncludeTrailingPathDelimiter(LocaleEnvironmentVariable('HOME')) + '.local/share/fpc-toolchains';
+  { paths: their bytes are read as UTF-8, as every file name is (EnvironmentHostPath, ADR 0340) }
+  Result := EnvironmentHostPath('FPC_TOOLCHAIN_ROOT');
+  if (Result = '') and (EnvironmentHostPath('HOME') <> '') then
+    Result := IncludeTrailingPathDelimiter(EnvironmentHostPath('HOME')) + '.local/share/fpc-toolchains';
   {$ELSE}
   Result := '';
   {$ENDIF}
