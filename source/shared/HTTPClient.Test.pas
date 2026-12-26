@@ -5657,16 +5657,22 @@ begin
     Result := Result + FetchKeepAlive(Server, Policy) + ';';
 end;
 
+const
+  { How often, and at what interval, a wait looks for what another thread or
+    the system does: 10 s in all. }
+  WAIT_LOOKS = 1000;
+  WAIT_INTERVAL_MILLISECONDS = 10;
+
 { Waits, at most 10 s, until the server's thread counted ACounter to AValue. }
 function Reaches(const ACounter: PInteger; const AValue: Integer): Boolean;
 var
   I: Integer;
 begin
-  for I := 1 to 1000 do
+  for I := 1 to WAIT_LOOKS do
   begin
     if ACounter^ >= AValue then
       Exit(True);
-    Sleep(10);
+    Sleep(WAIT_INTERVAL_MILLISECONDS);
   end;
   Result := False;
 end;
@@ -5687,11 +5693,11 @@ begin
   { No longer quiet when it was taken, so the pool closed it. }
   if Connection = nil then
     Exit(True);
-  for I := 1 to 1000 do
+  for I := 1 to WAIT_LOOKS do
   begin
     if not Connection.IsQuiet then
       Break;
-    Sleep(10);
+    Sleep(WAIT_INTERVAL_MILLISECONDS);
   end;
   Result := not Connection.IsQuiet;
   Pool.Give(Connection);
