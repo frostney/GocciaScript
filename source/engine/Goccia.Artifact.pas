@@ -894,7 +894,8 @@ end;
 
 { A module's record as CollectModule writes it, its parts checked against one another, since the linker, the evaluator
   and the namespace builder look one part up by another and trust what they find (#3605):
-  - Requests: each in ModuleRequestKey's form, none twice, each at the place of a declaration;
+  - Requests: each in ModuleRequestKey's form, none twice, each at the place of a declaration (a place: a line and a
+    column, both positive);
   - EvalOrder: each entry a request of Requests, no request twice in one phase;
   - Imports: entry I in cell I, under a local name no other import has, from a request of Requests, at the place of
     its declaration; a namespace or named import needs its request evaluated eagerly, a deferred namespace's
@@ -906,7 +907,7 @@ end;
     import's, at the place of its declaration;
   - no export name twice among the local and indirect exports, and every name of the record well-formed UTF-16, as
     the compiler refuses a string export name that is not; each star export a request evaluated eagerly;
-  - every request used: evaluated in some phase or imported as source. A deferred phase only for a request a
+  - every request used: named by an entry or by EvalOrder. A deferred phase only for a request a
     deferred namespace import names. EvalOrder's order among its entries is not checked: any order links;
   - the cell count the imports and the local names make, and the module's function a generator, async exactly when
     the record says the module has top-level await.
@@ -931,10 +932,11 @@ var
     Reject(A.Top, -1, Msg);
   end;
 
+  { a declaration's line and column, both 0 for none: only shown in messages, so any positive pair the compiler can
+    write, a declaration past the 64 MiB a file may hold included }
   procedure Location(Line, Column: Integer; Required: Boolean);
   begin
-    if (Line < 0) or (Column < 0) or (Line > GOCCIA_GBC_MAX_FILE_BYTES) or (Column > GOCCIA_GBC_MAX_FILE_BYTES) or
-       ((Line = 0) <> (Column = 0)) or (Required <> (Line > 0)) then
+    if (Line < 0) or (Column < 0) or ((Line = 0) <> (Column = 0)) or (Required <> (Line > 0)) then
       Bad('invalid module declaration location');
   end;
 
@@ -975,8 +977,6 @@ begin
   Info := A.Info;
   { the compiler gives a module at most MODCELL_CONST cells (cell indices below it) }
   if (Info.SlotCount < 0) or (Info.SlotCount > MODCELL_CONST) then Bad('module cell count');
-  if (Length(Info.RequestLines) <> Length(Info.Requests)) or (Length(Info.RequestColumns) <> Length(Info.Requests)) then
-    Bad('module request locations');
   NameTableInit(Requests, Length(Info.Requests));
   NameTableInit(ImportNames, Length(Info.Imports));
   NameTableInit(LocalCells, Length(Info.LocalExports));
@@ -1041,7 +1041,7 @@ begin
   if Info.SlotCount <> NextCell then Bad(Format('module cell count %d, expected %d', [Info.SlotCount, NextCell]));
   for I := 0 to High(Uses_) do
   begin
-    if Uses_[I] and (U_EAGER or U_DEFERRED or U_SOURCE) = 0 then Bad('module request no entry uses');
+    if Uses_[I] = 0 then Bad('module request no entry uses');
     if (Uses_[I] and U_NEED_EAGER <> 0) and (Uses_[I] and U_EAGER = 0) then
       Bad('module request missing from the eager evaluation order');
     if (Uses_[I] and U_DEFERRED <> 0) and (Uses_[I] and U_NEED_DEFERRED = 0) then

@@ -620,8 +620,8 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
 
 await section("Runners: a Script's failed static import is located at the name it was run under...", async () => {
   // #3614: a missing module or export in a Script's static import is reported at the name the Script was run
-  // under, in the text, its code frame and the JSON, as its other errors are; a bytecode Script's at the source it
-  // was compiled from, as its frames are.
+  // under, in the text, its code frame and the JSON, as its other errors are; a bytecode Script's at its file's path
+  // with its source's extension, as its frames are.
   const tmp = makeNativeTmp();
   try {
     mkdirSync(join(tmp, "sub"), { recursive: true });
@@ -663,7 +663,7 @@ await section("Runners: a Script's failed static import is located at the name i
       [file.fileName, file.ok, file.output.join(""), file.error?.fileName ?? null]);
     if (!isDeepStrictEqual(files, [["s.js", false, "", "s.js"], ["sub/s.js", true, "sub", null]]))
       throw new Error(`two Scripts named s.js should stay two Scripts: ${JSON.stringify(both.files)}`);
-    // a bytecode Script is located at the source it was compiled from, as its frames are
+    // a bytecode Script is located at its file's path with its source's extension, as its frames are
     writeFileSync(join(tmp, "s.js"), missingModule);
     const bundled = spawnSync([resolve(BUNDLER), "s.js", "--source-type=script", "--output=s.gbc"],
       { cwd: tmp, stdout: "pipe", stderr: "pipe" });

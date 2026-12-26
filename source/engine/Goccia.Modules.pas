@@ -2890,8 +2890,8 @@ begin
           Tbl := ModCellsOf(ObjOf(GetRoot(M, rTable)))^.Data[M.Info.LocalExports[I].Slot];
           if not IsPtr(Tbl) or (PCell(PtrOf(Tbl))^.Kind <> ckUpval) then
           begin
-            ThrowError('TypeError', 'Invalid bytecode: the module''s code makes no cell for its export "' +
-              M.Info.LocalExports[I].ExportName + '"');
+            ThrowError('TypeError', 'Invalid bytecode in ' + StackSourceForDisplay(DiagnosticSource(M)) +
+              ': the module''s code makes no cell for its export "' + M.Info.LocalExports[I].ExportName + '"');
             Exit(LinkFail(L));
           end;
         end;

@@ -2068,7 +2068,7 @@ begin
       if ScriptImportSource <> '' then
       begin
         { a failed import is located where the Script's other errors are: at the name it was run under, and for a
-          bytecode file at the source it was compiled from, which is EntryKey (#3614) }
+          bytecode file at EntryKey, the file's path with its source's extension (#3614) }
         if FArtifactEntry then ScriptName := '' else ScriptName := UnicodeString(FileName);
         Result.Ok := StartScriptImports(EntryKey, ScriptName, ScriptId, ScriptImportSource, Imports);
         if Result.Ok then

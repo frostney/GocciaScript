@@ -340,7 +340,7 @@ An explicit `--source-type=script` entry keeps GocciaScript's acceptance of impo
 Script and runs them, each at its own line and column, as a module of their own keyed by the entry's path plus
 `#script-imports`, so its requests resolve as the entry's would, from the entry file's real directory when a symlink
 names it. That module's graph links as one, so a missing export fails before any module evaluates, and a missing
-module or export is located at the name the entry was run under. It then evaluates, through the event loop when a top-level await
+module or export is located at the name the entry was run under ([Errors](../errors.md), a `.gbc` entry as its frames are). It then evaluates, through the event loop when a top-level await
 waits on more. Each imported name then becomes a const global lexical binding that shares the cell of the binding
 it imports: it reads live, throws in that binding's temporal dead zone, and refuses assignment. An export
 declaration declares its binding as it would without `export`. The entry's own file, imported by a module, loads

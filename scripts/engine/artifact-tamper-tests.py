@@ -56,12 +56,13 @@ A case rewrites a module's requests, written as the type's length in decimal dig
 specifier since bytecode version 211 (#3116), into text in no such form: the verifier must refuse each.
 
 Another case edits a module's record so that its parts disagree, one rule at a time (#3605): an import, an indirect
-export, a star export and the evaluation order each naming a request the module does not have, a request named twice
-or in no phase, the evaluation order naming a request twice in one phase, deferring one an import needs eagerly or
+export, a star export and the evaluation order each naming a request the module does not have, a request named
+twice, named by nothing or with no place, the evaluation order naming a request twice in one phase, deferring one an import needs eagerly or
 one no deferred namespace import names, or leaving out the request of a deferred namespace import, an import in
-another's cell, under a name another import has, with an export name, with no place or with a name that is not
-well-formed UTF-16, a local export of an imported binding or in an import's cell, an indirect export with a cell, an
-export name declared twice, a cell no declaration has, and top-level await the module's function does not have: the
+another's cell, under a name another import has, with an export name, with no place, half a place or a negative
+one, or with a name that is not well-formed UTF-16, a local export of an imported binding, in an import's cell, with
+a place or with an ill-formed name, an indirect export with a cell or a local name, an export name declared twice, a
+cell no declaration has, a negative cell count, and top-level await the module's function does not have: the
 verifier must refuse each with its own message. Two edits agree with themselves but name a cell the module's code
 does not make (an import added with the cells moved up, an export added): linking must refuse them before a
 namespace or an importer reads the cell.
@@ -840,8 +841,12 @@ ENTRY_CASES = [
     ('a request named twice', lambda mi: mi['Requests'].append(list(mi['Requests'][0])), 'module request named twice'),
     ('the evaluation order names a request twice', lambda mi: mi['EvalOrder'].append(list(mi['EvalOrder'][0])),
      'module evaluation order names a request twice in one phase'),
-    ('a request in no phase and imported as no source', lambda mi: mi['EvalOrder'].pop(0),
+    ('a request an import needs in no phase', lambda mi: mi['EvalOrder'].pop(0),
+     'module request missing from the eager evaluation order'),
+    ('a request nothing names', lambda mi: mi['Requests'].append(['0\x01./entries-other.js', 1, 1]),
      'module request no entry uses'),
+    ('a request with no place', lambda mi: mi['Requests'][0].__setitem__(1, 0) or mi['Requests'][0].__setitem__(2, 0),
+     'invalid module declaration location'),
     ('a request an import needs evaluated only as deferred',
      lambda mi: mi['EvalOrder'].__setitem__(0, [mi['EvalOrder'][0][0], 0]),
      'module request missing from the eager evaluation order'),
@@ -852,26 +857,37 @@ ENTRY_CASES = [
     ('a name imported twice', _import_twice, 'module binding imported twice'),
     ('an import with an export name', lambda mi: mi['Imports'][0].__setitem__(0, 'x'), 'invalid module import'),
     ('an import with no place', _no_place, 'invalid module declaration location'),
+    ('an import with a line and no column', lambda mi: mi['Imports'][0].__setitem__(6, 0),
+     'invalid module declaration location'),
+    ('an import at a negative line', lambda mi: mi['Imports'][0].__setitem__(5, -1),
+     'invalid module declaration location'),
     ('an import name that is not well-formed UTF-16', lambda mi: mi['Imports'][0].__setitem__(3, '\ud800'),
      'module name that is not well-formed UTF-16'),
     ('a local export of an imported binding', lambda mi: mi['LocalExports'][0].__setitem__(1, 'v'),
      'invalid local module export'),
     ('a local export in an import\'s cell', lambda mi: mi['LocalExports'][0].__setitem__(4, 0),
      'local module export in cell 0, expected 1'),
+    ('a local export with a place', lambda mi: mi['LocalExports'][0].__setitem__(5, 1) or
+     mi['LocalExports'][0].__setitem__(6, 1), 'invalid module declaration location'),
+    ('a local export name that is not well-formed UTF-16', lambda mi: mi['LocalExports'][0].__setitem__(0, '\udc00'),
+     'module name that is not well-formed UTF-16'),
+    ('an indirect export with a local name', lambda mi: mi['IndirectExports'][0].__setitem__(1, 'w'),
+     'invalid indirect module export'),
     ('an indirect export with a cell', lambda mi: mi['IndirectExports'][0].__setitem__(4, 0),
      'invalid indirect module export'),
     ('an export name declared twice', lambda mi: mi['IndirectExports'][0].__setitem__(0, mi['LocalExports'][0][0]),
      'module export name declared twice'),
     ('a cell no declaration has', lambda mi: mi.__setitem__('SlotCount', mi['SlotCount'] + 1),
      'module cell count 3, expected 2'),
+    ('a negative cell count', lambda mi: mi.__setitem__('SlotCount', -1), 'module cell count'),
     ('top-level await the module\'s function does not have', lambda mi: mi.__setitem__('HasTLA', 1),
      'module function does not match the module\'s top-level await'),
     # the record agrees with itself, so the verifier passes it; the code makes no cell for the export, which linking
     # finds before a namespace or an importer reads it
     ('an import added and the cells moved up', _import_added,
-     'Invalid bytecode: the module\'s code makes no cell for its export "own"'),
+     'the module\'s code makes no cell for its export "own"'),
     ('an export added with a cell of its own', _export_added,
-     'Invalid bytecode: the module\'s code makes no cell for its export "zz"'),
+     'the module\'s code makes no cell for its export "zz"'),
 ]
 
 # phases.js: import defer * as d from dep; import source s from dep: one request, deferred and imported as source
