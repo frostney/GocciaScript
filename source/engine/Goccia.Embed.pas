@@ -2456,6 +2456,8 @@ begin
     { each step runs whatever the one before it did: the discard calls the embedder's own HasPending and Discard,
       which may raise, and the steps after it (the abort's modules, the hooks, the root, the limits) still run; the
       exception goes on to the embedder once they have }
+    { a run that failed must not fail the calls and steps after it too: the event loop looks at this promise }
+    TakeEntryEvaluation;
     try
       if Steps and not Reported then TakeLateStop;
       { a run that failed or aborted takes the work it left pending with it, work the host queued before it and work

@@ -1176,6 +1176,16 @@ begin
     CheckFailed(R, 'RangeError: late', 'a run that ends a module which fails');
     Check(Pos('late.mjs', string(R.ErrorFile)) > 0, 'the module that failed: ' + string(R.ErrorFile));
     CheckDone(Host.Engine.RunPending(0), 'after that run');
+    { a module that failed a run, at once or once it had waited, does not fail the steps after it }
+    CheckOk(Host.Engine.Run('/two.js', 'globalThis.two = () => 2;'), 'a run that defines a function');
+    CheckFailed(Host.Engine.Run('/waited.mjs', 'await 0; throw new RangeError("waited");'), 'RangeError: waited',
+      'a module that fails once it has waited');
+    CheckDone(Host.Engine.RunPending(0), 'a step after a module that failed once it had waited');
+    R := Host.Call('two', VUndefined, Value);
+    CheckDone(R, 'a call after a module that failed');
+    CheckFailed(Host.Engine.Run('/at-once.mjs', 'throw new RangeError("at once");'), 'RangeError: at once',
+      'a module that fails at once');
+    CheckDone(Host.Engine.RunPending(0), 'a step after a module that failed at once');
     { and so does an error that no RunPending returned }
     CheckOk(Host.Engine.Start('/held.js', 'queueMicrotask(() => { throw new RangeError("held"); });'),
       'a callback that throws');
