@@ -8193,6 +8193,35 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
     if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
       throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+
+    // A function expression's return type ends where a complete type does:
+    // `void` there is the type, not the operator waiting for its operand, and
+    // `keyof` waits for its own (#3542). The forms run with --compat-function
+    // (tests/language/types-as-comments/function-keyword/).
+    const completeReturnTypes = [
+      "let f: (x = function (): void {}) => void;",
+      "let f: (x = function (): void { String(1); }) => void;",
+      "let f: { [function (): void {}.name]: number } = {} as any;",
+      "let f: new (x = function (): void {}) => void;",
+      "let f: (x = function (): void {} ? 1 : 2) => void;",
+      "let f: (x = function (): keyof { k: 1 } {}) => void;",
+      "let f: (x = void 0) => void;",
+    ];
+    for (const line of completeReturnTypes) {
+      const path = join(tmp, "complete-return-type.ts");
+      writeFileSync(path, `${line}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", ["--compat-function", path]);
+      if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "ok\n")
+        throw new Error(`${line} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+    // As in TypeScript, `keyof {}` is an object type with no body after it.
+    const keyofPath = join(tmp, "keyof-without-body.ts");
+    writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
+    assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
+      message: 'Expected "=>" after return type',
+      line: 1,
+      column: 33,
+    });
   } finally {
     clean(tmp);
   }

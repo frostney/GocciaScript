@@ -18411,8 +18411,24 @@ begin
           gttIncrement, gttDecrement:
             NeedsOperand := WasNeedsOperand or (not Assigned(PreviousToken)) or
               HasLineTerminatorBetween(PreviousToken, Token);
+          // In a return type `void` is the type, which is complete, not the
+          // operator that waits for its operand: the '{' after
+          // `function (): void` opens the function's body (#3542).
+          gttVoid:
+            NeedsOperand := not (WasInReturnType and InReturnType);
         else
-          if Assigned(PreviousToken) then
+          // Where a type starts in a return type, `keyof`, `unique` and
+          // `readonly` are type operators, as TypeScript reads them
+          // (parseTypeOperatorOrHigher), and wait for their operand: the '{'
+          // after `function (): keyof` opens an object type, and the next
+          // one the function's body (#3542).
+          if WasInReturnType and InReturnType and WasNeedsOperand and
+             not PreviousWasDot and (TokenType = gttIdentifier) and
+             ((Token.Lexeme = KEYWORD_KEYOF) or
+              (Token.Lexeme = KEYWORD_UNIQUE) or
+              (Token.Lexeme = KEYWORD_READONLY)) then
+            NeedsOperand := True
+          else if Assigned(PreviousToken) then
             NeedsOperand := TokenExpectsFollowingOperand(PreviousToken.TokenType,
               TokenType)
           else
