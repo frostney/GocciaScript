@@ -137,7 +137,7 @@ type
       // Result of TryConsumeAsyncFunction: whether 'async function' was detected
       TAsyncFunctionCheck = (
         afcNotMatched,  // Not 'async function' (different line or no function token)
-        afcDisabled,    // Matched but disabled; warning issued and body skipped
+        afcDisabled,    // Matched but disabled; warning issued, the function not read yet
         afcReady        // 'function' consumed; caller should proceed with parsing
       );
       // Open brackets tracked by the token-level type scanners so computed
@@ -228,19 +228,42 @@ type
         tlsrLists
       );
       // What SkipUntilSemicolon is skipping, so ASI applies the type-continuation
-      // rule only to real type positions inside skipped declarations and `var`.
+      // rule only to real type positions inside skipped declarations.
       // ssmTypeAlias is a type alias's type, from the token after its '='
-      // (SkipTypeAliasDeclaration). ssmStatement is a statement that a skipped
-      // body holds, and ssmExpressionStatement one that starts as an
-      // expression statement, which ends at a line break it cannot go on
-      // across with or without ASI, as ExpressionStatement ends it.
+      // (SkipTypeAliasDeclaration).
       TSkipSemicolonMode = (
         ssmTypeAlias,
-        ssmAmbientDeclaration,
-        ssmVarDeclaration,
-        ssmStatement,
-        ssmExpressionStatement
+        ssmAmbientDeclaration
       );
+      // What BeginSkippedRead changed, for EndSkippedRead to put back: the
+      // options of the kinds warning recovery skips, the strictness a `with`
+      // is read in, what the parse records for the code that runs, and the
+      // warnings there were.
+      TSkippedReadState = record
+        WarningCount: Integer;
+        VarDeclarations, FunctionDeclarations, TraditionalForLoops,
+          ForInLoops, WhileLoops, LabelStatements, LooseEquality,
+          NonStrictMode, StrictModeActive, HasTopLevelAwait: Boolean;
+        DirectEvalUsage: TGocciaDirectEvalUsage;
+        BodySkipper: TGocciaFunctionBodySkipper;
+        BodySkipperData: Pointer;
+      end;
+      // A for loop that warning recovery skips once its head is read: its
+      // body and the loop are read on with BeginSkippedRead's options, and
+      // ForStatement drops the loop (BeginSkippedLoop).
+      TSkippedLoop = record
+        Active: Boolean;
+        Line, Column: Integer;
+        State: TSkippedReadState;
+      end;
+      // The labels of the innermost statement a jump without a label leaves:
+      // the iteration statement or `switch` for `break`, the iteration
+      // statement for `continue`. They are the entries Start to Stop - 1 of
+      // Owner, the FActiveLabels of the function that statement is in.
+      TJumpTargetLabels = record
+        Owner: TUnicodeStringList;
+        Start, Stop: Integer;
+      end;
       // Bracket classification tracked by speculative token scans so a
       // TypeScript non-null '!' after a call or expression closer is told apart
       // from a logical '!' after a statement head or block.
@@ -468,6 +491,18 @@ type
     // ADR 0134 static detection: what the function being parsed contains
     // so far (TGocciaDirectEvalUsage).
     FDirectEvalUsage: TGocciaDirectEvalUsage;
+    // The for loop being read that warning recovery skips (TSkippedLoop).
+    FSkippedLoop: TSkippedLoop;
+    // Where `break` and `continue` without a label go (TJumpTargetLabels).
+    FBreakTargetLabels: TJumpTargetLabels;
+    FContinueTargetLabels: TJumpTargetLabels;
+    // The empty statement that stands for the function declaration warning
+    // recovery skipped last, and the statement whose label it stripped last,
+    // a function declaration: the statement around them checks them as it
+    // checks the declaration (IsFunctionDeclarationStatement).
+    FSkippedFunctionDeclaration: TGocciaStatement;
+    FSkippedFunctionIsPlain: Boolean;
+    FStrippedLabelledFunction: TGocciaStatement;
     // The parameter and binding element defaults the last
     // ValidateTypeSyntaxTokens read, for the type grammar that checks the same
     // run after it (CheckTypeGrammar).
@@ -947,10 +982,7 @@ type
     procedure SkipToGroupClose(const AOpenType, ACloseType: TGocciaTokenType;
       const ABlock, AKindFollowsAsync: Boolean);
     procedure SkipBlock;
-    procedure SkipBalancedParens(const AKindFollowsAsync: Boolean = False);
-    procedure SkipStatementOrBlock;
     procedure SkipTemplateLiteral;
-    procedure SkipTemplateAsGroups;
     function TrySkipTemplateLiteral(const AStopAtSlash: Boolean): Boolean;
     function SkipTypeArgumentList(
       const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
@@ -1056,6 +1088,8 @@ type
     function UnguardedStatement: TGocciaStatement;
     function StatementWithoutDirectLabels: TGocciaStatement;
     function IterationBodyStatement: TGocciaStatement;
+    function IsFunctionDeclarationStatement(
+      const AStatement: TGocciaStatement): Boolean;
     function IsLabelledFunctionDeclaration(
       const AStatement: TGocciaStatement): Boolean;
     procedure RejectLabelledFunctionStatementBody(
@@ -1077,10 +1111,18 @@ type
     function ReadsTraditionalForHeads: Boolean; inline;
     function ReadsForInHeads: Boolean; inline;
     function ReadsVarForHeads: Boolean; inline;
-    function SkipLoopReadWhole(const AKindEnabled: Boolean;
+    procedure SkipLoopReadWhole(const AKindEnabled: Boolean;
       const AKindMessage, AKindSuggestion: string;
-      const ALine, AColumn, AVarLine, AVarColumn,
-      AWarningsBefore: Integer): TGocciaStatement;
+      const ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore: Integer);
+    function ReadForStatement: TGocciaStatement;
+    procedure BeginSkippedRead(out AState: TSkippedReadState;
+      const ANonStrict: Boolean = False);
+    procedure EndSkippedRead(const AState: TSkippedReadState);
+    procedure SetJumpTargetLabels(var ATarget: TJumpTargetLabels);
+    procedure RefuseStrippedLabel(const ALabel: TGocciaToken;
+      const AStatement: TGocciaStatement);
+    procedure RefuseStrippedLabelJump(const AKeyword, ALabel: string;
+      const ATarget: TJumpTargetLabels; const ALine, AColumn: Integer);
     function LooksLikeForInInitializerHead(const AScanInitializer: Boolean): Boolean;
     function ParseTraditionalForBody(const ALine, AColumn,
       AWarningsBefore: Integer;
@@ -1125,7 +1167,7 @@ type
     function SwitchStatement: TGocciaStatement;
     function BreakStatement: TGocciaStatement;
     function ContinueStatement: TGocciaStatement;
-    function LabeledStatement: TGocciaStatement;
+    function LabeledStatement(const AStripLabel: Boolean = False): TGocciaStatement;
     function ParseProgram: TGocciaProgram;
     function ParseInArena: TGocciaProgram;
     procedure BeginProfiledFunction(const ALine, AColumn: Integer);
@@ -1284,6 +1326,12 @@ const
   SVarDeclarationsDisabled =
     '''var'' declarations are not supported in GocciaScript';
   SSuggestLetOrConst = 'Use ''let'' or ''const'' instead';
+  SStrippedLabelJump =
+    '''%s %s'' needs labeled statements (--compat-label): ''%s'' is not ' +
+    'a label of the innermost %s around it';
+  SSuggestStrippedLabelJump =
+    'Enable --compat-label, or use ''%s'' without a label inside the ' +
+    'innermost %s it leaves';
 
 type
   TGocciaTokenTypeSet = set of TGocciaTokenType;
@@ -5487,6 +5535,7 @@ end;
 
 function TGocciaParser.PrimarySlow: TGocciaExpression;
 var
+  SkippedRead: TSkippedReadState;
   AbstractAllowed: Boolean;
   Token: TGocciaToken;
   SpreadSpan: TGocciaSourceSpan;
@@ -5868,7 +5917,17 @@ begin
             afcNotMatched:
               Result := TGocciaIdentifierExpression.Create(Name, Token.Span);
             afcDisabled:
+            begin
+              // read on from the `async` again, with the option on
+              FCurrent := FCurrent - 2;
+              BeginSkippedRead(SkippedRead);
+              try
+                PrimarySlow().Free;
+              finally
+                EndSkippedRead(SkippedRead);
+              end;
               Result := TGocciaLiteralExpression.CreateUndefined(Token.Span);
+            end;
             afcReady:
             begin
               IsGenerator := False;
@@ -5959,7 +6018,14 @@ begin
           AddUnsupportedFeatureWarning('''function'' expressions are not supported in GocciaScript',
             'Use arrow functions: const f = (...) => { ... }; for wrappers needing call-site this, use method shorthand: ({ m(...) {} }).m',
             Token.StartLine, Token.Column);
-          SkipUnsupportedFunctionSignature;
+          // read on from the `function` again, with the option on
+          FCurrent := FCurrent - 1;
+          BeginSkippedRead(SkippedRead);
+          try
+            PrimarySlow().Free;
+          finally
+            EndSkippedRead(SkippedRead);
+          end;
           Result := TGocciaLiteralExpression.CreateUndefined(Token.Span);
         end
         else if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
@@ -8395,6 +8461,7 @@ var
   AtTopLevel: Boolean;
   DeclarationToken: TGocciaToken;
   DroppedGoalSensitiveAfterAwait: Boolean;
+  SkippedRead: TSkippedReadState;
 
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
@@ -8626,7 +8693,19 @@ begin
         Result := ExpressionStatement;
       end;
       afcDisabled:
+      begin
+        BeginSkippedRead(SkippedRead);
+        try
+          FunctionStatement(True,
+            CheckWithLexicalGoal(gttStar, glgInputElementDiv), Line,
+            Column).Free;
+        finally
+          EndSkippedRead(SkippedRead);
+        end;
         Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+        FSkippedFunctionDeclaration := Result;
+        FSkippedFunctionIsPlain := False;
+      end;
       afcReady:
       begin
         // Line/Column are the 'async' token, so FunctionStatement's
@@ -8711,9 +8790,7 @@ begin
       AddUnsupportedFeatureWarning('Labeled statements are not supported in GocciaScript',
         'Enable --compat-label for JavaScript labeled break/continue compatibility',
         Line, Column);
-      Advance;
-      Advance;
-      Result := Statement;
+      Result := LabeledStatement(True);
     end;
   end
   else if Match(gttSemicolon) then
@@ -8742,10 +8819,15 @@ function TGocciaParser.IterationBodyStatement: TGocciaStatement;
 var
   SavedDirectLabelStart: Integer;
   SavedIterationLabelCount: Integer;
+  SavedBreakTargetLabels, SavedContinueTargetLabels: TJumpTargetLabels;
   I: Integer;
 begin
   SavedDirectLabelStart := FDirectLabelStart;
   SavedIterationLabelCount := FActiveIterationLabels.Count;
+  SavedBreakTargetLabels := FBreakTargetLabels;
+  SavedContinueTargetLabels := FContinueTargetLabels;
+  SetJumpTargetLabels(FBreakTargetLabels);
+  SetJumpTargetLabels(FContinueTargetLabels);
 
   if FDirectLabelStart >= 0 then
     for I := FDirectLabelStart to FActiveLabels.Count - 1 do
@@ -8759,14 +8841,96 @@ begin
     while FActiveIterationLabels.Count > SavedIterationLabelCount do
       FActiveIterationLabels.Delete(FActiveIterationLabels.Count - 1);
     FDirectLabelStart := SavedDirectLabelStart;
+    FBreakTargetLabels := SavedBreakTargetLabels;
+    FContinueTargetLabels := SavedContinueTargetLabels;
   end;
+end;
+
+// The checks the compiler gives a label and the statement it labels
+// (ES2026 §13.1.1, §14.13.1, B.3.1), for a label that warning recovery
+// stripped: the statement runs without it, so the compiler does not see it.
+procedure TGocciaParser.RefuseStrippedLabel(const ALabel: TGocciaToken;
+  const AStatement: TGocciaStatement);
+var
+  Name: string;
+begin
+  if FEarlyErrorsChecked then
+    Exit;
+  Name := ALabel.Lexeme;
+  if ((Name = KEYWORD_AWAIT) and ((FInAsyncFunction > 0) or FModuleSource or
+       ((FStaticBlockFunctionDepth >= 0) and
+        (FStaticBlockFunctionDepth = FFunctionDepth)))) or
+     ((Name = KEYWORD_YIELD) and (FStrictModeActive or
+       (FInGeneratorFunction > 0))) then
+    raise TGocciaSyntaxError.Create('Unexpected reserved word ''' + Name +
+      '''', ALabel.StartLine, ALabel.Column, FFileName, FSourceLines);
+  if FStrictModeActive and (Name <> KEYWORD_YIELD) and
+     IsStrictModeReservedKeyword(Name) then
+    raise TGocciaSyntaxError.Create('Unexpected strict mode reserved word ''' +
+      Name + '''', ALabel.StartLine, ALabel.Column, FFileName, FSourceLines);
+  if ((AStatement is TGocciaFunctionDeclaration) and
+      (TGocciaFunctionDeclaration(AStatement).FunctionExpression.IsAsync or
+       TGocciaFunctionDeclaration(AStatement).FunctionExpression.IsGenerator)) or
+     ((AStatement = FSkippedFunctionDeclaration) and
+      not FSkippedFunctionIsPlain) then
+    raise TGocciaSyntaxError.Create('Labelled function declarations are ' +
+      'only allowed for plain functions in non-strict code', AStatement.Line,
+      AStatement.Column, FFileName, FSourceLines);
+end;
+
+// The direct labels of the statement being read, which a jump without a
+// label leaves too (TJumpTargetLabels).
+procedure TGocciaParser.SetJumpTargetLabels(var ATarget: TJumpTargetLabels);
+begin
+  ATarget.Owner := FActiveLabels;
+  ATarget.Stop := FActiveLabels.Count;
+  if FDirectLabelStart >= 0 then
+    ATarget.Start := FDirectLabelStart
+  else
+    ATarget.Start := ATarget.Stop;
+end;
+
+// A `break` or `continue` (AKeyword) to the label ALabel, at ALine:AColumn,
+// that warning recovery stripped: it is read as the jump without its label
+// where the label is one of the innermost statement's that such a jump leaves
+// (ATarget), so that it goes where --compat-label sends it. Any other is
+// refused, as nothing else would send it there.
+procedure TGocciaParser.RefuseStrippedLabelJump(const AKeyword,
+  ALabel: string; const ATarget: TJumpTargetLabels;
+  const ALine, AColumn: Integer);
+var
+  Index: Integer;
+  Innermost: string;
+begin
+  Index := FActiveLabels.IndexOf(ALabel);
+  if (ATarget.Owner = FActiveLabels) and (Index >= ATarget.Start) and
+     (Index < ATarget.Stop) then
+    Exit;
+  if AKeyword = KEYWORD_BREAK then
+    Innermost := 'loop or switch'
+  else
+    Innermost := 'loop';
+  raise TGocciaSyntaxError.Create(
+    Format(SStrippedLabelJump, [AKeyword, ALabel, ALabel, Innermost]),
+    ALine, AColumn, FFileName, FSourceLines,
+    Format(SSuggestStrippedLabelJump, [AKeyword, Innermost]));
+end;
+
+// A function declaration, or the empty statement that stands for one warning
+// recovery skipped, which is checked where it stands as the declaration is.
+function TGocciaParser.IsFunctionDeclarationStatement(
+  const AStatement: TGocciaStatement): Boolean;
+begin
+  Result := (AStatement is TGocciaFunctionDeclaration) or
+    (Assigned(AStatement) and (AStatement = FSkippedFunctionDeclaration));
 end;
 
 function TGocciaParser.IsLabelledFunctionDeclaration(
   const AStatement: TGocciaStatement): Boolean;
 begin
-  Result := Assigned(AStatement) and (AStatement.LabelCount > 0) and
-    (AStatement is TGocciaFunctionDeclaration);
+  Result := Assigned(AStatement) and
+    (((AStatement.LabelCount > 0) and IsFunctionDeclarationStatement(AStatement)) or
+     (AStatement = FStrippedLabelledFunction));
 end;
 
 procedure TGocciaParser.RejectLabelledFunctionStatementBody(
@@ -8782,7 +8946,7 @@ end;
 procedure TGocciaParser.RejectFunctionStatementBody(
   const AStatement: TGocciaStatement; const ALine, AColumn: Integer);
 begin
-  if AStatement is TGocciaFunctionDeclaration then
+  if IsFunctionDeclarationStatement(AStatement) then
     raise TGocciaSyntaxError.Create(
       'Function declarations cannot be used as unbraced statement bodies',
       ALine, AColumn, FFileName, FSourceLines,
@@ -8790,7 +8954,12 @@ begin
 end;
 
 // ES2026 §14.13 Labelled Statements
-function TGocciaParser.LabeledStatement: TGocciaStatement;
+// Warning recovery strips the label (AStripLabel) of a statement that it
+// reads as --compat-label reads it: the label is active while the statement is
+// read, so that a jump to it is checked as it is then, but the statement does
+// not carry it. A jump whose label is stripped is the jump without its label
+// where that means the same (RefuseStrippedLabelJump).
+function TGocciaParser.LabeledStatement(const AStripLabel: Boolean): TGocciaStatement;
 var
   LabelToken: TGocciaToken;
   SavedDirectLabelStart: Integer;
@@ -8802,7 +8971,7 @@ var
       Exit(not TGocciaVariableDeclaration(AStatement).IsVar);
     if AStatement is TGocciaDestructuringDeclaration then
       Exit(not TGocciaDestructuringDeclaration(AStatement).IsVar);
-    if AStatement is TGocciaFunctionDeclaration then
+    if IsFunctionDeclarationStatement(AStatement) then
       Exit(FStrictModeActive);
     Result := (AStatement is TGocciaClassDeclaration) or
       (AStatement is TGocciaEnumDeclaration) or
@@ -8856,7 +9025,15 @@ begin
         LabelToken.StartLine, LabelToken.Column, FFileName, FSourceLines,
         'Labels can only target statements, not lexical declarations');
     end;
-    Result.AddLabel(LabelToken.Lexeme, LabelToken.Span.StartOffset);
+    if not AStripLabel then
+      Result.AddLabel(LabelToken.Lexeme, LabelToken.Span.StartOffset)
+    else
+    begin
+      RefuseStrippedLabel(LabelToken, Result);
+      if IsFunctionDeclarationStatement(Result) or
+         IsLabelledFunctionDeclaration(Result) then
+        FStrippedLabelledFunction := Result;
+    end;
   finally
     FActiveLabels.Delete(FActiveLabels.Count - 1);
     FDirectLabelStart := SavedDirectLabelStart;
@@ -9171,7 +9348,7 @@ end;
 
 // Skips a complete template literal whose leading token (gttTemplate or
 // gttTemplateHead) is at the cursor, leaving the cursor just past the closing
-// backtick.  The error-recovery skips below (SkipBlock, SkipBalancedParens,
+// backtick.  The error-recovery skips below (SkipBlock,
 // SkipUntilSemicolon) and the speculative parenthesized-group probes
 // (IsArrowFunction's SkipArrowDefaultExpression / SkipDestructuringPattern,
 // IsMatchExpressionAhead, and ClassifyForHead) must route templates
@@ -9189,47 +9366,6 @@ end;
 procedure TGocciaParser.SkipTemplateLiteral;
 begin
   TrySkipTemplateLiteral(False);
-end;
-
-// Steps over the template literal at the cursor in a skipped statement. Each
-// substitution is a group stepped over as SkipToGroupClose steps over the
-// groups of a skipped block, up to the `}` that closes it, so a `/` there gets
-// the goal it needs after the `}` of a block in a function, as in a template
-// inside a skipped block (SkipToGroupClose's own SkipTemplate), and an `async`
-// or a `*` there makes `await` or `yield` an operator, as in a block. The part
-// after that `}` is read again as the template's continuation.
-procedure TGocciaParser.SkipTemplateAsGroups;
-var
-  SavedStackTop: Integer;
-begin
-  if Check(gttTemplate) then
-  begin
-    Advance;
-    Exit;
-  end;
-  Advance; // gttTemplateHead: `...${
-  SavedStackTop := FScanBracketTop;
-  // The groups a scan has open around a substitution are not recorded (see
-  // PopScanBracket).
-  FScanRecordableFrom := FScanBracketTop;
-  try
-    repeat
-      EnterNesting;
-      try
-        SkipToGroupClose(gttLeftBrace, gttRightBrace, False, True);
-      finally
-        LeaveNesting;
-      end;
-      // An unterminated substitution leaves the cursor at the end
-      if not Check(gttRightBrace) then
-        Exit;
-      Advance;
-    until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
-  finally
-    FScanBracketTop := SavedStackTop;
-    if FScanRecordableFrom > FScanBracketTop then
-      FScanRecordableFrom := FScanBracketTop;
-  end;
 end;
 
 // SkipTemplateLiteral for a scan that must not read past a `/`. The goal a
@@ -10007,112 +10143,6 @@ begin
     SSuggestCloseBlock);
 end;
 
-// AKindFollowsAsync is SkipToGroupClose's: a loop or `with` head that is
-// skipped where it stands is read by the kind of the function around it, and
-// the head of a statement inside a skipped body as a block's groups are read.
-procedure TGocciaParser.SkipBalancedParens(const AKindFollowsAsync: Boolean);
-begin
-  Consume(gttLeftParen, 'Expected "("',
-    SSuggestOpenParenExpression);
-  SkipToGroupClose(gttLeftParen, gttRightParen, False, AKindFollowsAsync);
-  Consume(gttRightParen, 'Expected ")"',
-    SSuggestCloseParenExpression);
-end;
-
-// Steps over the statement at the cursor, the body of a skipped loop or `with`
-// statement. A statement that holds statements ends where its last one ends,
-// as its parse ends it: an `if` after its `else` branch, a `do` after the `;`
-// of its `while (...)`, a loop or `with` after its body, a `try` after its
-// last block and a labelled statement after the statement it labels. A walk
-// to the first `;` instead stopped inside them: `if (a) b(); else c();` left
-// the `else` to be parsed, and `try {} finally {}` or a nested loop took the
-// statement after it up to that statement's `;`. A statement that starts as an
-// expression statement ends at a line break it cannot go on across, with or
-// without ASI, as ExpressionStatement ends it; any other ends at its `;`, or
-// where ASI ends it.
-procedure TGocciaParser.SkipStatementOrBlock;
-begin
-  EnterNesting;
-  try
-    if Check(gttLeftBrace) then
-      SkipBlock
-    else if Match(gttIf) then
-    begin
-      SkipBalancedParens(True);
-      SkipStatementOrBlock;
-      if Match(gttElse) then
-        SkipStatementOrBlock;
-    end
-    else if Match(gttDo) then
-    begin
-      SkipStatementOrBlock;
-      Consume(gttWhile, 'Expected "while" after do body',
-        SSuggestAddWhileAfterDo);
-      SkipBalancedParens(True);
-      ConsumeDoWhileSemicolonOrASI('Expected ";" after do-while statement',
-        SSuggestAddSemicolon);
-    end
-    else if Match(gttFor) then
-    begin
-      if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
-        Advance;
-      SkipBalancedParens(True);
-      SkipStatementOrBlock;
-    end
-    else if Match(gttWhile) or Match(gttWith) then
-    begin
-      SkipBalancedParens(True);
-      SkipStatementOrBlock;
-    end
-    else if Match(gttSwitch) then
-    begin
-      SkipBalancedParens(True);
-      SkipBlock;
-    end
-    else if Match(gttTry) then
-    begin
-      SkipBlock;
-      if Match(gttCatch) then
-      begin
-        if Check(gttLeftParen) then
-          SkipBalancedParens(True);
-        SkipBlock;
-      end;
-      if Match(gttFinally) then
-        SkipBlock;
-    end
-    else if IsLabelIdentifierToken(Peek.TokenType) and
-            CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) then
-    begin
-      Advance;
-      Advance;
-      SkipStatementOrBlock;
-    end
-    // A function declaration as an if statement's body (ES2026 B.3.3, in
-    // non-strict code) or as a labelled statement ends at its body's `}`, as
-    // the declaration does.
-    else if Match(gttFunction) then
-      SkipUnsupportedFunctionSignature(False)
-    else if CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
-            CheckNextWithLexicalGoal(gttFunction, glgInputElementDiv) and
-            not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
-    begin
-      Advance;
-      Advance;
-      SkipUnsupportedFunctionSignature(True);
-    end
-    else if (Peek.TokenType in [gttVar, gttLet, gttConst, gttClass,
-              gttReturn, gttThrow, gttBreak, gttContinue,
-              gttSemicolon]) or
-            CheckUnescapedIdentifierKeyword(KEYWORD_DEBUGGER) then
-      SkipUntilSemicolon(ssmStatement)
-    else
-      SkipUntilSemicolon(ssmExpressionStatement);
-  finally
-    LeaveNesting;
-  end;
-end;
-
 // AIsAsync: the function is an async one, whose body reads `await` as the
 // operator.
 procedure TGocciaParser.SkipUnsupportedFunctionSignature(
@@ -10229,7 +10259,7 @@ begin
     AddUnsupportedFeatureWarning('''async function'' is not supported in GocciaScript',
       'Use async arrow functions: const name = async (...) => { ... }; for this binding, use async method shorthand: ({ async m(...) {} }).m',
       AAsyncLine, AAsyncColumn);
-    SkipUnsupportedFunctionSignature(True);
+    // the caller reads the function on as it is with the option on
     Exit(afcDisabled);
   end;
 
@@ -10275,6 +10305,7 @@ end;
 function TGocciaParser.VarStatement: TGocciaStatement;
 var
   Line, Column: Integer;
+  SkippedRead: TSkippedReadState;
   Name: string;
   HasDefiniteAssignment: Boolean;
   Variables: TArray<TGocciaVariableInfo>;
@@ -10295,7 +10326,12 @@ begin
   begin
     AddUnsupportedFeatureWarning(SVarDeclarationsDisabled, SSuggestLetOrConst,
       Line, Column);
-    SkipUntilSemicolon(ssmVarDeclaration);
+    BeginSkippedRead(SkippedRead);
+    try
+      VarStatement().Free;
+    finally
+      EndSkippedRead(SkippedRead);
+    end;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
     Exit;
   end;
@@ -10368,7 +10404,37 @@ begin
 end;
 
 // ES2026 §14.7.5 ForIn/OfStatement
+// A for loop. One that warning recovery skips (SkipLoopReadWhole) is read
+// whole as it is with the loop options on, and dropped once its tree has had
+// the checks the statement around it would give it, so that an empty
+// statement stands for it.
 function TGocciaParser.ForStatement: TGocciaStatement;
+var
+  SavedSkippedLoop: TSkippedLoop;
+begin
+  SavedSkippedLoop := FSkippedLoop;
+  FSkippedLoop.Active := False;
+  try
+    Result := ReadForStatement;
+    if FSkippedLoop.Active then
+    begin
+      // ES2026 §14.7.4.1, §14.7.5.1: a name the head binds is not declared
+      // again by a `var` in the body (Statement checks the loop that runs).
+      if not FEarlyErrorsChecked then
+        ValidateScopedStatementBindings(Result, FFileName,
+          GetSourceLinesLazily);
+      Result.Free;
+      Result := TGocciaEmptyStatement.Create(
+        SourceSpanAtPosition(FSkippedLoop.Line, FSkippedLoop.Column));
+    end;
+  finally
+    if FSkippedLoop.Active then
+      EndSkippedRead(FSkippedLoop.State);
+    FSkippedLoop := SavedSkippedLoop;
+  end;
+end;
+
+function TGocciaParser.ReadForStatement: TGocciaStatement;
 var
   Line, Column: Integer;
   IsAwait: Boolean;
@@ -10686,14 +10752,8 @@ begin
         Consume(gttRightParen, 'Expected ")" after for...in expression',
           SSuggestCloseParenForOf);
 
-        Result := SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
+        SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
           SSuggestForInLoops, Line, Column, VarLine, VarColumn, WarningsBefore);
-        if Assigned(Result) then
-        begin
-          BindingPattern.Free;
-          IterableExpr.Free;
-          Exit;
-        end;
 
         BodyStmt := IterationBodyStatement;
         RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -10714,15 +10774,8 @@ begin
           SSuggestCloseParenForOf);
 
         // for...of loops are always on: only a `var` head may be off
-        Result := SkipLoopReadWhole(True, '', '', Line, Column, VarLine,
+        SkipLoopReadWhole(True, '', '', Line, Column, VarLine,
           VarColumn, WarningsBefore);
-        if Assigned(Result) then
-        begin
-          BindingPattern.Free;
-          MatchPattern.Free;
-          IterableExpr.Free;
-          Exit;
-        end;
 
         BodyStmt := IterationBodyStatement;
         RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -10842,14 +10895,8 @@ begin
         Consume(gttRightParen, 'Expected ")" after for...in expression',
           SSuggestCloseParenForOf);
 
-        Result := SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
+        SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
           SSuggestForInLoops, Line, Column, 0, 0, WarningsBefore);
-        if Assigned(Result) then
-        begin
-          AssignmentTarget.Free;
-          IterableExpr.Free;
-          Exit;
-        end;
 
         BodyStmt := IterationBodyStatement;
         RejectLabelledFunctionStatementBody(BodyStmt, Line, Column);
@@ -10985,17 +11032,16 @@ begin
     AToken.Column, FFileName, FSourceLines, SSuggestForOfHead);
 end;
 
-// A for loop of a kind that is turned off: its error, or under warning
-// recovery its warning, after which the loop is skipped from its head's '(',
-// the token at AHeadStart, and stands for nothing.
+// A for loop of a kind that is turned off, whose head from the '(' at
+// AHeadStart is not read on: its SyntaxError at `for`. Warning recovery reads
+// every head (ReadsTraditionalForHeads) and skips the loop once it is read
+// (SkipLoopReadWhole), so it never comes here.
 function TGocciaParser.SkipUnsupportedLoop(const AMessage, ASuggestion: string;
   const ALine, AColumn, AHeadStart: Integer): TGocciaStatement;
 begin
-  AddUnsupportedFeatureWarning(AMessage, ASuggestion, ALine, AColumn);
-  RewindTo(AHeadStart);
-  SkipBalancedParens;
-  SkipStatementOrBlock;
-  Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn));
+  Result := nil;
+  raise TGocciaSyntaxError.Create(AMessage, ALine, AColumn, FFileName,
+    FSourceLines, ASuggestion);
 end;
 
 // Warning recovery reads every for head as the loop options and --compat-var
@@ -11020,24 +11066,23 @@ begin
   Result := FVarDeclarationsEnabled or FWarningUnsupportedFeatures;
 end;
 
-// A loop whose head has been read whole, up to its ')', and which runs: nil.
-// One of a kind that is off (AKindEnabled False), or whose head declares with
+// A loop whose head has been read whole, up to its ')', and which runs: no
+// change. One of a kind that is off (AKindEnabled False), or whose head declares with
 // the `var` at AVarLine:AVarColumn while `var` is off (AVarLine is 0 for no
 // `var`), is reached under warning recovery only. The warnings its head added
 // since there were AWarningsBefore are dropped, so that the loop is reported
-// once, as one skipped unread is; then come its kind's warning, at `for`, and
-// the `var` warning. Its body is stepped over as SkipUnsupportedLoop steps over
-// one, and an empty statement stands for the loop.
-function TGocciaParser.SkipLoopReadWhole(const AKindEnabled: Boolean;
+// once; then come its kind's warning, at `for`, and the `var` warning. Its
+// body and the loop are then read on as they are with the options on
+// (BeginSkippedRead), and ForStatement drops the loop that was read.
+procedure TGocciaParser.SkipLoopReadWhole(const AKindEnabled: Boolean;
   const AKindMessage, AKindSuggestion: string;
-  const ALine, AColumn, AVarLine, AVarColumn,
-  AWarningsBefore: Integer): TGocciaStatement;
+  const ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore: Integer);
 var
   VarOff: Boolean;
 begin
   VarOff := (AVarLine > 0) and not FVarDeclarationsEnabled;
   if AKindEnabled and not VarOff then
-    Exit(nil);
+    Exit;
   FWarningCount := AWarningsBefore;
   SetLength(FWarnings, FWarningCount);
   if not AKindEnabled then
@@ -11045,8 +11090,75 @@ begin
   if VarOff then
     AddUnsupportedFeatureWarning(SVarDeclarationsDisabled, SSuggestLetOrConst,
       AVarLine, AVarColumn);
-  SkipStatementOrBlock;
-  Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(ALine, AColumn));
+  // ForStatement starts each loop with no skip active, and a loop inside a
+  // skipped one runs with every loop option on.
+  FSkippedLoop.Active := True;
+  FSkippedLoop.Line := ALine;
+  FSkippedLoop.Column := AColumn;
+  BeginSkippedRead(FSkippedLoop.State);
+end;
+
+// Warning recovery reads a statement of a kind that is off as the parser reads
+// it with the options of every kind it skips on, so that the statement ends
+// where it ends then and is the SyntaxError it is then, and drops what it
+// read: the warnings added from here on, and the tree. The statement's own
+// warning comes first. A `with` statement is read in non-strict code
+// (ANonStrict), which is its option. What the parse records for the code that
+// runs goes back as it was: a direct eval or a top-level `await` in it, which
+// do not run. No function body is left to a lazy compile (FBodySkipper), so
+// that each is read. Every caller ends the read in a finally, so that a
+// SyntaxError that a speculative parse catches leaves the options as they
+// were.
+procedure TGocciaParser.BeginSkippedRead(out AState: TSkippedReadState;
+  const ANonStrict: Boolean);
+begin
+  AState.WarningCount := FWarningCount;
+  AState.VarDeclarations := FVarDeclarationsEnabled;
+  AState.FunctionDeclarations := FFunctionDeclarationsEnabled;
+  AState.TraditionalForLoops := FTraditionalForLoopsEnabled;
+  AState.ForInLoops := FForInLoopsEnabled;
+  AState.WhileLoops := FWhileLoopsEnabled;
+  AState.LabelStatements := FLabelStatementsEnabled;
+  AState.LooseEquality := FLooseEqualityEnabled;
+  AState.NonStrictMode := FNonStrictModeEnabled;
+  AState.StrictModeActive := FStrictModeActive;
+  AState.HasTopLevelAwait := FHasTopLevelAwait;
+  AState.DirectEvalUsage := FDirectEvalUsage;
+  AState.BodySkipper := FBodySkipper;
+  AState.BodySkipperData := FBodySkipperData;
+  FVarDeclarationsEnabled := True;
+  FFunctionDeclarationsEnabled := True;
+  FTraditionalForLoopsEnabled := True;
+  FForInLoopsEnabled := True;
+  FWhileLoopsEnabled := True;
+  FLabelStatementsEnabled := True;
+  FLooseEqualityEnabled := True;
+  if ANonStrict then
+  begin
+    FNonStrictModeEnabled := True;
+    FStrictModeActive := False;
+  end;
+  FBodySkipper := nil;
+  FBodySkipperData := nil;
+end;
+
+procedure TGocciaParser.EndSkippedRead(const AState: TSkippedReadState);
+begin
+  FVarDeclarationsEnabled := AState.VarDeclarations;
+  FFunctionDeclarationsEnabled := AState.FunctionDeclarations;
+  FTraditionalForLoopsEnabled := AState.TraditionalForLoops;
+  FForInLoopsEnabled := AState.ForInLoops;
+  FWhileLoopsEnabled := AState.WhileLoops;
+  FLabelStatementsEnabled := AState.LabelStatements;
+  FLooseEqualityEnabled := AState.LooseEquality;
+  FNonStrictModeEnabled := AState.NonStrictMode;
+  FStrictModeActive := AState.StrictModeActive;
+  FHasTopLevelAwait := AState.HasTopLevelAwait;
+  FDirectEvalUsage := AState.DirectEvalUsage;
+  FBodySkipper := AState.BodySkipper;
+  FBodySkipperData := AState.BodySkipperData;
+  FWarningCount := AState.WarningCount;
+  SetLength(FWarnings, FWarningCount);
 end;
 
 // What a for head is, read from its tokens before they are parsed. The head of
@@ -11623,15 +11735,9 @@ begin
       InExpr := Expression;
       Consume(gttRightParen, 'Expected ")" after for...in expression',
         SSuggestCloseParenForOf);
-      Result := SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
+      SkipLoopReadWhole(FForInLoopsEnabled, SForInLoopsDisabled,
         SSuggestForInLoops, ALine, AColumn, VarLine, VarColumn,
         AWarningsBefore);
-      if Assigned(Result) then
-      begin
-        Variables[0].Initializer.Free;
-        InExpr.Free;
-        Exit;
-      end;
       HeadExprs := TObjectList<TGocciaExpression>.Create(True);
       HeadExprs.Add(TGocciaAssignmentExpression.Create(Variables[0].Name,
         Variables[0].Initializer, SourceSpanAtPosition(DeclLine, DeclColumn)));
@@ -11679,13 +11785,11 @@ begin
       SourceSpanAtPosition(DeclLine, DeclColumn), IsVarKeyword);
   end
   else if Check(gttVar) then
-  begin
-    AddUnsupportedFeatureWarning('''var'' in for-init requires --compat-var',
-      'Use ''let''/''const'' or enable --compat-var',
-      CursorLine, CursorColumn);
-    SkipUntilSemicolon(ssmVarDeclaration);
-    InitStmt := nil;
-  end
+    // `var` is off and warning recovery, which reads a `var` head
+    // (ReadsVarForHeads), is not on
+    raise TGocciaSyntaxError.Create(
+      '''var'' in for-init requires --compat-var', CursorLine, CursorColumn,
+      FFileName, FSourceLines, 'Use ''let''/''const'' or enable --compat-var')
   else if IsAwaitUsingDeclarationStart then
   begin
     // ForStatement's for-of probe ran CheckAwaitStatement and this refusal on
@@ -11737,16 +11841,9 @@ begin
   Consume(gttRightParen, 'Expected '')'' after for-update',
     SSuggestCloseParenExpression);
 
-  Result := SkipLoopReadWhole(FTraditionalForLoopsEnabled,
+  SkipLoopReadWhole(FTraditionalForLoopsEnabled,
     STraditionalForLoopsDisabled, SSuggestTraditionalForLoops, ALine, AColumn,
     VarLine, VarColumn, AWarningsBefore);
-  if Assigned(Result) then
-  begin
-    InitStmt.Free;
-    CondExpr.Free;
-    UpdateExpr.Free;
-    Exit;
-  end;
 
   // ---- BODY ----
   BodyStmt := IterationBodyStatement;
@@ -11762,6 +11859,7 @@ var
   Line, Column: Integer;
   Condition: TGocciaExpression;
   BodyStmt: TGocciaStatement;
+  SkippedRead: TSkippedReadState;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -11772,10 +11870,12 @@ begin
       'Use for...of/array methods, or enable --compat-while-loops',
       Line, Column);
 
-    SkipBalancedParens;
-    BodyStmt := StatementWithoutDirectLabels;
-    BodyStmt.Free;
-
+    BeginSkippedRead(SkippedRead);
+    try
+      WhileStatement().Free;
+    finally
+      EndSkippedRead(SkippedRead);
+    end;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
     Exit;
   end;
@@ -11798,6 +11898,7 @@ var
   Line, Column: Integer;
   BodyStmt: TGocciaStatement;
   Condition: TGocciaExpression;
+  SkippedRead: TSkippedReadState;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -11808,17 +11909,12 @@ begin
       'Use for...of/array methods, or enable --compat-while-loops',
       Line, Column);
 
-    BodyStmt := StatementWithoutDirectLabels;
+    BeginSkippedRead(SkippedRead);
     try
-      Consume(gttWhile, 'Expected "while" after do body',
-        SSuggestAddWhileAfterDo);
-      SkipBalancedParens;
-      ConsumeDoWhileSemicolonOrASI('Expected ";" after do-while statement',
-        SSuggestAddSemicolon);
+      DoWhileStatement().Free;
     finally
-      BodyStmt.Free;
+      EndSkippedRead(SkippedRead);
     end;
-
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
     Exit;
   end;
@@ -11845,6 +11941,7 @@ var
   Line, Column: Integer;
   ObjectExpr: TGocciaExpression;
   BodyStmt: TGocciaStatement;
+  SkippedRead: TSkippedReadState;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -11867,8 +11964,14 @@ begin
     if not (FDetectModuleGoal and not FWarningUnsupportedFeatures) then
       AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
         SSuggestWithStatementNonStrictMode, Line, Column);
-    SkipBalancedParens;
-    SkipStatementOrBlock;
+    // Read on as non-strict code reads it, under warning recovery and while
+    // the goal of the source is not known yet, whose Script refuses it later.
+    BeginSkippedRead(SkippedRead, True);
+    try
+      WithStatement().Free;
+    finally
+      EndSkippedRead(SkippedRead);
+    end;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
     Exit;
   end;
@@ -11894,6 +11997,7 @@ var
   TypeParameters: TGocciaTypeRangeArray;
   NameToken: TGocciaToken;
   FunctionExpr: TGocciaFunctionExpression;
+  SkippedRead: TSkippedReadState;
 begin
   if AStartLine > 0 then
   begin
@@ -11911,8 +12015,15 @@ begin
     AddUnsupportedFeatureWarning('''function'' declarations are not supported in GocciaScript',
       'Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name',
       Line, Column);
-    SkipUnsupportedFunctionSignature;
+    BeginSkippedRead(SkippedRead);
+    try
+      FunctionStatement(AIsAsync, AIsGenerator, AStartLine, AStartColumn).Free;
+    finally
+      EndSkippedRead(SkippedRead);
+    end;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+    FSkippedFunctionDeclaration := Result;
+    FSkippedFunctionIsPlain := not AIsAsync and not AIsGenerator;
     Exit;
   end;
 
@@ -13091,6 +13202,7 @@ var
   SpecifierStart: Integer;
   NamespaceNameOffset: Integer;
   AsyncLine, AsyncColumn: Integer;
+  SkippedRead: TSkippedReadState;
   I: Integer;
 
   // What a type-only export leaves, `export type { A }` or `export type *
@@ -13375,6 +13487,14 @@ begin
       end;
       afcDisabled:
       begin
+        BeginSkippedRead(SkippedRead);
+        try
+          FunctionStatement(True,
+            CheckWithLexicalGoal(gttStar, glgInputElementDiv), AsyncLine,
+            AsyncColumn).Free;
+        finally
+          EndSkippedRead(SkippedRead);
+        end;
         Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
         Exit;
       end;
@@ -13405,7 +13525,13 @@ begin
         'Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name',
         Line, Column);
       Advance;
-      SkipUnsupportedFunctionSignature;
+      BeginSkippedRead(SkippedRead);
+      try
+        FunctionStatement(False,
+          CheckWithLexicalGoal(gttStar, glgInputElementDiv)).Free;
+      finally
+        EndSkippedRead(SkippedRead);
+      end;
       Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
       Exit;
     end;
@@ -21670,24 +21796,12 @@ type
   TSkipTypeKind = (
     stkNone,
     stkAnnotation,
-    stkTypeParameters,
-    stkArrowReturnType,
-    stkAssertion
+    stkTypeParameters
   );
 var
-  StartIndex, TypeAngleDepth, TypeStartIndex, TernaryDepth: Integer;
-  AssertionExtends, ClosingAngles, LastTopParenStart: Integer;
-  // The `}` of the last arrow function's block body at the statement's own
-  // depth, or -1: no call, index or operator goes on from it.
-  ArrowBodyClose: Integer;
-  // The `(` and `)` of the last parenthesised group stepped over at the
-  // statement's own depth, or -1, and where an arrow's `async` stands.
-  GroupOpen, GroupClose, AsyncIndex: Integer;
-  ArrowIsAsync: Boolean;
-  SavedInAsyncFunction: Integer;
+  StartIndex, TypeAngleDepth, TypeStartIndex, ClosingAngles: Integer;
   TypeKind: TSkipTypeKind;
-  OpenerFollowsImport, InInitializer, IsAssertionKeyword: Boolean;
-  ClosedTypeArguments, StepsGroups, OpensArrowBody: Boolean;
+  OpenerFollowsImport, InInitializer: Boolean;
   ScanState: TScanLexicalState;
   CurrentType: TGocciaTokenType;
   // The angle brackets of a skipped alias's type, walked as far as a line
@@ -21700,33 +21814,7 @@ var
   begin
     TypeKind := AKind;
     TypeAngleDepth := AAngleDepth;
-    AssertionExtends := 0;
-    LastTopParenStart := -1;
     TypeStartIndex := FCurrent + 1;
-  end;
-
-  // Whether the `=>` at Peek belongs to a function or constructor type inside
-  // an arrow function's return type rather than opening the arrow body.
-  function ArrowContinuesFunctionReturnType: Boolean;
-  var
-    BeforeParen: TGocciaToken;
-  begin
-    if (FCurrent <= TypeStartIndex) or
-       (FTokens[FCurrent - 1].TokenType <> gttRightParen) or
-       (LastTopParenStart < TypeStartIndex) or
-       OpenerFollowsImport then
-      Exit(False);
-    if LastTopParenStart > TypeStartIndex then
-    begin
-      BeforeParen := FTokens[LastTopParenStart - 1];
-      if not ((BeforeParen.TokenType in [gttArrow, gttNew, gttGreater,
-               gttRightShift, gttUnsignedRightShift, gttExtends, gttQuestion,
-               gttColon]) or
-              ((BeforeParen.TokenType = gttIdentifier) and
-               (BeforeParen.Lexeme = KEYWORD_IS))) then
-        Exit(False);
-    end;
-    Result := IsFunctionTypeParameterList(LastTopParenStart + 1, FCurrent - 2);
   end;
 
   // Whether ATokenType on a new line continues a preceding expression as a
@@ -21822,14 +21910,8 @@ var
   var
     PreviousToken: TGocciaToken;
   begin
-    if not (FAutomaticSemicolonInsertion or
-            (AMode = ssmExpressionStatement)) or
+    if not FAutomaticSemicolonInsertion or
        not HasLineTerminatorBeforePeek or (FCurrent < 1) then
-      Exit(False);
-    // A statement starts at its first token: a line break before it, as
-    // after the `)` of a loop's head, ends nothing.
-    if (AMode in [ssmStatement, ssmExpressionStatement]) and
-       (FCurrent = StartIndex) then
       Exit(False);
     PreviousToken := FTokens[FCurrent - 1];
     // A '<<' leaves the line waiting as a '<' does: in a type it opens a
@@ -21902,22 +21984,9 @@ var
       if TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
            OpenerFollowsImport, glgInputElementDiv) then
         Exit(False);
-      if (TypeKind = stkAssertion) and
-         TokenContinuesBinaryExpression(Peek.TokenType) then
-      begin
-        TypeKind := stkNone;
-        Exit(False);
-      end;
       Exit(True);
     end;
-    // An arrow function is an AssignmentExpression (ES2026 §15.3), no operand
-    // of a call, an index or an operator, so after its block body only a `,`
-    // or a conditional's `:` goes on (`x = () => {}` and then a line that
-    // starts with `[` or `(`).
-    if (ArrowBodyClose >= 0) and (FCurrent - 1 = ArrowBodyClose) then
-      Exit(not (Peek.TokenType in [gttComma, gttColon]));
-    Result := not StatementContinuesAcrossLineBreak(
-      (AMode in [ssmStatement, ssmExpressionStatement]) or InInitializer);
+    Result := not StatementContinuesAcrossLineBreak(InInitializer);
   end;
 
 begin
@@ -21925,12 +21994,6 @@ begin
   AliasWalk := StartTypeAliasAngleWalk(StartIndex);
   TypeAngleDepth := 0;
   TypeStartIndex := FCurrent;
-  TernaryDepth := 0;
-  AssertionExtends := 0;
-  LastTopParenStart := -1;
-  ArrowBodyClose := -1;
-  GroupOpen := -1;
-  GroupClose := -1;
   TypeKind := stkNone;
   OpenerFollowsImport := False;
   InInitializer := False;
@@ -21941,14 +22004,12 @@ begin
       // Choose the lexical goal from ScanState so '/' divides after a complete
       // operand (including a same-line non-null '!') inside skipped expressions
       // and brackets, while keeping the default RegExp goal at top level
-      // outside initializers/statements so an ASI exit never turns a leading
-      // regex on the next statement into division.
+      // outside initializers so an ASI exit never turns a leading regex on the
+      // next statement into division.
       if ScanState.NeedsOperand or
          ((FScanBracketTop = ScanState.StackBase) and
-          not (((AMode in [ssmStatement, ssmExpressionStatement]) or
-                ((AMode in [ssmAmbientDeclaration, ssmVarDeclaration]) and
-                 InInitializer)) and
-               (TypeKind in [stkNone, stkAssertion]))) then
+          not ((AMode = ssmAmbientDeclaration) and InInitializer and
+               (TypeKind = stkNone))) then
         CurrentType := PeekWithLexicalGoal(glgInputElementRegExp).TokenType
       else
         CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -21966,77 +22027,6 @@ begin
         end;
       end;
 
-      // A bracket of a skipped statement, or of a skipped `var` declaration's
-      // initializer outside a type, is stepped over as the brackets of a
-      // skipped block are (SkipToGroupClose, as SkipBlock calls it), with the
-      // goal each token there needs, and an `async` or a `*` there makes
-      // `await` or `yield` an operator, as in a block: this scan's own goal
-      // takes a `/` inside a bracket after the `}` of a block for a
-      // division, as in `() => { if (a) {} /re/.test(s); }`. The
-      // bracket and its closer are this scan's, so after the group, which
-      // ends an operand at the statement's own level, a `/` divides. A
-      // template there is stepped over the same way (SkipTemplateAsGroups).
-      StepsGroups := (FScanBracketTop = ScanState.StackBase) and
-        (TypeKind = stkNone) and
-        ((AMode in [ssmStatement, ssmExpressionStatement]) or
-         ((AMode = ssmVarDeclaration) and InInitializer));
-      if StepsGroups and (CurrentType in [gttTemplateHead, gttTemplate]) then
-      begin
-        SkipTemplateAsGroups;
-        FinishScanTemplate(ScanState);
-        Continue;
-      end;
-      if StepsGroups and
-         (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
-      begin
-        OpensArrowBody := (CurrentType = gttLeftBrace) and (FCurrent > 0) and
-          (FTokens[FCurrent - 1].TokenType = gttArrow);
-        // The body of an `async` arrow, `async (a) => {` or `async a => {`,
-        // is skipped as an async function's: `await` there is the operator.
-        AsyncIndex := -1;
-        if OpensArrowBody and (FCurrent >= 3) then
-          if (FTokens[FCurrent - 2].TokenType = gttRightParen) and
-             (FCurrent - 2 = GroupClose) then
-            AsyncIndex := GroupOpen - 1
-          else if FTokens[FCurrent - 2].TokenType = gttIdentifier then
-            AsyncIndex := FCurrent - 3;
-        ArrowIsAsync := (AsyncIndex >= 0) and
-          (FTokens[AsyncIndex].TokenType = gttIdentifier) and
-          (FTokens[AsyncIndex].Lexeme = KEYWORD_ASYNC) and
-          not FTokens[AsyncIndex].ContainsEscape and
-          not HasLineTerminatorBetween(FTokens[AsyncIndex],
-            FTokens[AsyncIndex + 1]) and
-          ((AsyncIndex = 0) or
-           not (FTokens[AsyncIndex - 1].TokenType in [gttDot,
-             gttOptionalChaining, gttHash]));
-        if CurrentType = gttLeftParen then
-          GroupOpen := FCurrent;
-        AdvanceScanLexicalState(ScanState, CurrentType);
-        Advance;
-        SavedInAsyncFunction := FInAsyncFunction;
-        if ArrowIsAsync then
-          FInAsyncFunction := 1;
-        try
-          case CurrentType of
-            gttLeftParen:
-              SkipToGroupClose(gttLeftParen, gttRightParen, False, True);
-            gttLeftBracket:
-              SkipToGroupClose(gttLeftBracket, gttRightBracket, False, True);
-          else
-            SkipToGroupClose(gttLeftBrace, gttRightBrace,
-              FScanBracketStack[FScanBracketTop - 1].Kind = sbkBlockBrace,
-              True);
-          end;
-        finally
-          FInAsyncFunction := SavedInAsyncFunction;
-        end;
-        if CurrentType = gttLeftParen then
-          GroupClose := FCurrent;
-        if OpensArrowBody and Check(gttRightBrace) then
-          ArrowBodyClose := FCurrent;
-        Continue;
-      end;
-
       // Skip template literals whole so a substitution's closing '}' is not
       // miscounted as a structural brace (see SkipTemplateLiteral).
       if CurrentType in [gttTemplateHead, gttTemplate] then
@@ -22047,29 +22037,20 @@ begin
       end;
 
       // Track real type positions at top level inside skipped ambient
-      // declarations (`declare let/const/var/function`) and skipped `var`
-      // statements so binding names and initializers do not use the type rule
-      // while annotations, type parameters, `as`/`satisfies` types and arrow
-      // return types still do.
-      ClosedTypeArguments := False;
+      // declarations (`declare let/const/var/function`) so binding names and
+      // initializers do not use the type rule while annotations and type
+      // parameters still do.
       if (FScanBracketTop = ScanState.StackBase) and
-         (AMode in [ssmAmbientDeclaration, ssmVarDeclaration, ssmStatement,
-           ssmExpressionStatement]) then
+         (AMode = ssmAmbientDeclaration) then
       begin
         if TypeKind <> stkNone then
         begin
           case CurrentType of
             gttLess:
-              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
-                 (FCurrent > TypeStartIndex) and
-                 (HasLineTerminatorBeforePeek or
-                  not TokenTakesTypeArguments(FTokens[FCurrent - 1],
-                    OpenerFollowsImport)) then
-                TypeKind := stkNone
-              else
-                Inc(TypeAngleDepth);
+              Inc(TypeAngleDepth);
             gttGreater, gttRightShift, gttUnsignedRightShift,
             gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
+              if TypeAngleDepth > 0 then
               begin
                 case CurrentType of
                   gttGreater, gttGreaterEqual: ClosingAngles := 1;
@@ -22077,30 +22058,18 @@ begin
                 else
                   ClosingAngles := 3;
                 end;
-                if TypeAngleDepth = 0 then
+                Dec(TypeAngleDepth, ClosingAngles);
+                if TypeAngleDepth <= 0 then
                 begin
-                  if TypeKind = stkAssertion then
-                    TypeKind := stkNone;
-                end
-                else
-                begin
-                  ClosedTypeArguments := (TypeKind = stkAssertion) and
-                    (TypeAngleDepth = ClosingAngles) and
-                    (CurrentType in [gttGreater, gttRightShift,
-                      gttUnsignedRightShift]);
-                  Dec(TypeAngleDepth, ClosingAngles);
-                  if TypeAngleDepth <= 0 then
+                  TypeAngleDepth := 0;
+                  if CurrentType in [gttGreaterEqual, gttRightShiftAssign,
+                     gttUnsignedRightShiftAssign] then
                   begin
-                    TypeAngleDepth := 0;
-                    if CurrentType in [gttGreaterEqual, gttRightShiftAssign,
-                       gttUnsignedRightShiftAssign] then
-                    begin
-                      TypeKind := stkNone;
-                      InInitializer := True;
-                    end
-                    else if TypeKind = stkTypeParameters then
-                      TypeKind := stkNone;
-                  end;
+                    TypeKind := stkNone;
+                    InInitializer := True;
+                  end
+                  else if TypeKind = stkTypeParameters then
+                    TypeKind := stkNone;
                 end;
               end;
             gttAssign, gttComma:
@@ -22108,137 +22077,30 @@ begin
               begin
                 TypeKind := stkNone;
                 InInitializer := CurrentType = gttAssign;
-                TernaryDepth := 0;
               end;
-            gttArrow:
-              if (TypeKind = stkArrowReturnType) and (TypeAngleDepth = 0) and
-                 not ArrowContinuesFunctionReturnType then
-                TypeKind := stkNone;
-            gttExtends:
-              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
-                Inc(AssertionExtends);
-            gttQuestion:
-              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) then
-              begin
-                if AssertionExtends > 0 then
-                  Dec(AssertionExtends)
-                else
-                begin
-                  TypeKind := stkNone;
-                  Inc(TernaryDepth);
-                end;
-              end;
-            gttColon:
-              if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
-                 (TernaryDepth > 0) then
-              begin
-                TypeKind := stkNone;
-                Dec(TernaryDepth);
-              end;
-          else
-            if (TypeKind = stkAssertion) and (TypeAngleDepth = 0) and
-               (FCurrent > TypeStartIndex) and
-               not TypeTokenExpectsOperand(FCurrent - 1, TypeStartIndex,
-                 Peek) then
-            begin
-              IsAssertionKeyword := (CurrentType = gttAs) or
-                CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES);
-              if IsAssertionKeyword then
-                EnterTypePosition(stkAssertion)
-              else if not (CurrentType in [gttBitwiseOr, gttBitwiseAnd]) and
-                      TokenContinuesBinaryExpression(CurrentType) then
-                TypeKind := stkNone;
-            end;
           end;
         end
-        else if AMode in [ssmStatement, ssmExpressionStatement] then
+        else if not InInitializer then
         begin
-          // A statement's own `as` or `satisfies` assertion: its type ends
-          // where a type does, at a line break too, and not at the `>` of a
-          // type argument list (`x = y as Array<string>`).
-          if ((CurrentType = gttAs) or
-              CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES)) and
-             (FCurrent > 0) and
-             not (FTokens[FCurrent - 1].TokenType in [gttDot,
-               gttOptionalChaining]) and
-             not HasLineTerminatorBeforePeek and
-             not ScanState.NeedsOperand then
-            EnterTypePosition(stkAssertion)
-          // A conditional's `?` and `:`, so that the `:` ends an assertion
-          // in its first branch (`c ? a as number : b`).
-          else if CurrentType = gttQuestion then
-            Inc(TernaryDepth)
-          else if (CurrentType = gttColon) and (TernaryDepth > 0) then
-            Dec(TernaryDepth);
+          if CurrentType = gttColon then
+            EnterTypePosition(stkAnnotation)
+          else if CurrentType = gttLess then
+            EnterTypePosition(stkTypeParameters, 1)
+          else if CurrentType = gttAssign then
+            InInitializer := True;
         end
-        else if AMode = ssmAmbientDeclaration then
-        begin
-          if not InInitializer then
-          begin
-            if CurrentType = gttColon then
-              EnterTypePosition(stkAnnotation)
-            else if CurrentType = gttLess then
-              EnterTypePosition(stkTypeParameters, 1)
-            else if CurrentType = gttAssign then
-              InInitializer := True;
-          end
-          else if CurrentType = gttComma then
-            InInitializer := False;
-        end
-        else
-        begin
-          IsAssertionKeyword := (CurrentType = gttAs) or
-            CheckUnescapedIdentifierKeyword(KEYWORD_SATISFIES);
-          if IsAssertionKeyword and InInitializer and (FCurrent > 0) and
-             not (FTokens[FCurrent - 1].TokenType in [gttDot,
-               gttOptionalChaining]) and
-             not HasLineTerminatorBeforePeek and
-             not ScanState.NeedsOperand then
-            EnterTypePosition(stkAssertion)
-          else
-            case CurrentType of
-              gttColon:
-                if not InInitializer then
-                  EnterTypePosition(stkAnnotation)
-                else if TernaryDepth > 0 then
-                  Dec(TernaryDepth)
-                else if (FCurrent > 0) and
-                        (FTokens[FCurrent - 1].TokenType = gttRightParen) then
-                  EnterTypePosition(stkArrowReturnType);
-              gttQuestion:
-                if InInitializer then
-                  Inc(TernaryDepth);
-              gttAssign:
-                InInitializer := True;
-              gttComma:
-                begin
-                  InInitializer := False;
-                  TernaryDepth := 0;
-                end;
-            end;
-        end;
+        else if CurrentType = gttComma then
+          InInitializer := False;
       end;
 
       // The '(' of an import type, `import("m")`, whose ')' a member's '.'
-      // may follow on the next line, and the top-level '(' whose matching ')'
-      // may precede a function type's '=>' inside an arrow return type.
-      if FScanBracketTop = ScanState.StackBase then
-      begin
-        if CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
-          OpenerFollowsImport := (CurrentType = gttLeftParen) and
-            (FCurrent > TypeStartIndex) and
-            (FTokens[FCurrent - 1].TokenType = gttImport);
-        if CurrentType = gttLeftParen then
-          LastTopParenStart := FCurrent
-        else
-          LastTopParenStart := -1;
-      end;
+      // may follow on the next line.
+      if (FScanBracketTop = ScanState.StackBase) and
+         (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
+        OpenerFollowsImport := (CurrentType = gttLeftParen) and
+          (FCurrent > TypeStartIndex) and
+          (FTokens[FCurrent - 1].TokenType = gttImport);
       AdvanceScanLexicalState(ScanState, CurrentType);
-      if ClosedTypeArguments then
-      begin
-        ScanState.NeedsOperand := False;
-        ScanState.PreviousWasCompleteOperand := True;
-      end;
       Advance;
     end;
   finally
@@ -24637,6 +24499,7 @@ var
   TestExpression: TGocciaExpression;
   Statements: TObjectList<TGocciaStatement>;
   Line, Column, CaseLine, CaseColumn: Integer;
+  SavedBreakTargetLabels: TJumpTargetLabels;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -24654,6 +24517,8 @@ begin
 
   Cases := TObjectList<TGocciaCaseClause>.Create(True);
 
+  SavedBreakTargetLabels := FBreakTargetLabels;
+  SetJumpTargetLabels(FBreakTargetLabels);
   try
     while not Check(gttRightBrace) and not IsAtEnd do
     begin
@@ -24703,6 +24568,7 @@ begin
 
     Consume(gttRightBrace, 'Expected "}" after switch body',
       SSuggestCloseSwitchBody);
+    FBreakTargetLabels := SavedBreakTargetLabels;
     DeclarationNodes := TList<TGocciaASTNode>.Create;
     try
       for I := 0 to Cases.Count - 1 do
@@ -24715,6 +24581,7 @@ begin
       DeclarationNodes.Free;
     end;
   except
+    FBreakTargetLabels := SavedBreakTargetLabels;
     Cases.Free;
     raise;
   end;
@@ -24731,7 +24598,8 @@ begin
   TargetLabel := '';
 
   // ES2026 §14.9 BreakStatement : break [no LineTerminator here] LabelIdentifier ;
-  if FLabelStatementsEnabled and IsLabelIdentifierToken(AskedTokenType) and
+  if (FLabelStatementsEnabled or FWarningUnsupportedFeatures) and
+     IsLabelIdentifierToken(AskedTokenType) and
      not HasLineTerminatorBeforePeek then
   begin
     TargetLabel := Advance.Lexeme;
@@ -24739,6 +24607,12 @@ begin
       raise TGocciaSyntaxError.Create('Undefined break target',
         Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         'Use the name of an enclosing statement label');
+    if not FLabelStatementsEnabled then
+    begin
+      RefuseStrippedLabelJump(KEYWORD_BREAK, TargetLabel, FBreakTargetLabels,
+        Previous.StartLine, Previous.Column);
+      TargetLabel := '';
+    end;
   end;
 
   ConsumeSemicolonOrASI('Expected ";" after break statement',
@@ -24756,7 +24630,8 @@ begin
   TargetLabel := '';
 
   // ES2026 §14.8 ContinueStatement : continue [no LineTerminator here] LabelIdentifier ;
-  if FLabelStatementsEnabled and IsLabelIdentifierToken(AskedTokenType) and
+  if (FLabelStatementsEnabled or FWarningUnsupportedFeatures) and
+     IsLabelIdentifierToken(AskedTokenType) and
      not HasLineTerminatorBeforePeek then
   begin
     TargetLabel := Advance.Lexeme;
@@ -24768,6 +24643,12 @@ begin
       raise TGocciaSyntaxError.Create('Invalid continue target',
         Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         'Use the name of an enclosing iteration label');
+    if not FLabelStatementsEnabled then
+    begin
+      RefuseStrippedLabelJump(KEYWORD_CONTINUE, TargetLabel,
+        FContinueTargetLabels, Previous.StartLine, Previous.Column);
+      TargetLabel := '';
+    end;
   end;
 
   ConsumeSemicolonOrASI('Expected ";" after continue statement',

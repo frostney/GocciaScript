@@ -784,8 +784,8 @@ console.log("What a decorator may be...");
 
 console.log("A body that warning mode skips...");
 {
-  // A body that --warning-unsupported-features skips is stepped over with the
-  // goal each token needs, which the tests under
+  // A body that --warning-unsupported-features skips is read by the parser
+  // as it reads one that runs, which the tests under
   // tests/language/statements/unsupported-features and
   // tests/language/asi/unsupported-features check. The step stays linear: one
   // parse of a body eight times as long takes about as long as eight of the
@@ -800,7 +800,7 @@ console.log("A body that warning mode skips...");
   try {
     expectGrowsLinearly("a body that warning mode skips", tmp, {
       source: `const prepare = (size) =>
-  "for (;;) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); function* g() { yield /{/ }\\n".repeat(size) + "}\\n";
+  "for (;;) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); (function* g() { yield /{/ });\\n".repeat(size) + "}\\n";
 const work = (text) => Function("a", "b", text);`,
       unit: "lines",
       run: "parse",
@@ -808,9 +808,11 @@ const work = (text) => Function("a", "b", text);`,
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
     }, 500, { bound: 2.5, timeout: 180_000 });
     // A class expression's `extends` clause may hold another class, whose own
-    // clause holds another, and the step follows each from its `class` to the
+    // clause holds another, and the parse reads each from its `class` to the
     // `}` of its body once (#3547): a nest of classes in `extends` clauses,
-    // each level one more class, after which a `/` divides.
+    // each level one more class, after which a `/` divides. The nest stays
+    // under the parser's nesting limit, which a skipped body meets as one that
+    // runs does.
     expectGrowsLinearly("a nest of classes in extends clauses in a skipped body", tmp, {
       source: `const prepare = (size) =>
   "for (;;) { const C = " + "class extends ".repeat(size) + "Object" + " {}".repeat(size) + " / 2 }\\n";
@@ -819,10 +821,176 @@ const work = (text) => Function(text);`,
       run: "parse",
       runs: "parses",
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
-    }, 500, { bound: 2.5, timeout: 180_000 });
+    }, 60, { bound: 2.5, timeout: 180_000 });
+    // A skipped statement is read once, with its option on, so one skipped
+    // inside another is not read again for each statement around it (#3585):
+    // a nest of function declarations and a nest of `while` loops, each
+    // skipped at its outermost statement.
+    expectGrowsLinearly("a nest of skipped function declarations", tmp, {
+      source: `const prepare = (size) => "function g() { ".repeat(size) + "}".repeat(size);
+const work = (text) => Function(text);`,
+      unit: "functions",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+    }, 50, { bound: 2.5, timeout: 180_000 });
+    expectGrowsLinearly("a nest of skipped while loops", tmp, {
+      source: `const prepare = (size) => "while (a) ".repeat(size) + "a--;";
+const work = (text) => Function("a", text);`,
+      unit: "loops",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+    }, 50, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
+}
+
+// -- A skipped statement is read as the parser reads it (#3585, #3589, #3630, #3637, #3083) --
+
+console.log("A skipped statement is read as the parser reads it...");
+{
+  // Under --warning-unsupported-features a statement of a kind that is off is
+  // read as the parser reads it with the options of the kinds it skips on,
+  // and dropped: where that parse refuses the source, warning recovery gives
+  // the same SyntaxError at the same place, and nothing of the source runs.
+  const compat = ["--compat-var", "--compat-function", "--compat-traditional-for-loop",
+    "--compat-for-in-loop", "--compat-while-loops", "--compat-label"];
+  for (const [desc, source, compatExtra, message, line, column] of [
+    ["a for(;;) body that begins no statement (#3637)",
+      'const o = {};\nfor (;;) ) {}\nconsole.log("after");\n', [], "Expected expression", 2, 10],
+    ["a for...in body that begins no statement (#3637)",
+      'const o = {};\nfor (const k in o) ) {}\nconsole.log("after");\n', [], "Expected expression", 2, 20],
+    ["a with body that begins no statement (#3637)",
+      'const o = {};\nwith (o) ]\nconsole.log("after");\n', ["--compat-non-strict-mode"],
+      "Expected expression", 2, 10],
+    ["a var statement that runs on into the next line without ASI",
+      'console.log("before");\nconst o = { n: 8 };\nvar a = o.n! / 2\nconsole.log("after");\n', [],
+      'Expected ";" after variable declaration', 4, 1],
+    ["a skipped function whose parameter list does not close",
+      'function f(a = () => { if (a) {} /)/.test("x"); ) {}\n', [], "Expected expression", 1, 49],
+    ["a name declared twice in a skipped function", "function f() { let a; let a; }\n", [],
+      "Identifier 'a' has already been declared", 1, 23],
+    ["a duplicate parameter in a skipped strict function", 'function f(a, a) { "use strict"; }\n', [],
+      "Duplicate parameter name not allowed", 1, 1],
+    ["a return outside a function in a skipped with statement", "with ({}) { return; }\n",
+      ["--compat-non-strict-mode"], "Illegal return statement", 1, 13],
+    ["an undeclared private name in a skipped function",
+      "class A { #x; m() { function g() { return this.#y; } } }\n", [],
+      "Private field '#y' must be declared in an enclosing class", 1, 49],
+    ["a lexical declaration after a stripped label", "L: let z = 1;\n", [],
+      "Invalid labeled declaration", 1, 1],
+    ["a skipped function declaration after a stripped label in strict code", "L: function f() {}\n", [],
+      "Invalid labeled declaration", 1, 1],
+    ["a skipped function declaration as a skipped loop's body", "for (const x of []) function f() {}\n", [],
+      "Function declarations cannot be used as unbraced statement bodies", 1, 1],
+    ["a yield after its line break in a skipped generator",
+      'function* g(s) {\n  yield\n  class D {} /}/.test(s);\n}\nconsole.log("after");\n', [],
+      "Expected expression", 3, 15],
+  ] as const) {
+    for (const [what, args] of [
+      ["--warning-unsupported-features", ["--warning-unsupported-features"]],
+      ["the --compat-* flags", [...compat, ...compatExtra]],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(source, [...args]);
+      if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+          json.error?.line !== line || json.error?.column !== column || json.output?.length)
+        throw new Error(`${desc} (${what}) should be "${message}" at ${line}:${column} before anything runs, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    }
+  }
+
+  // A skipped statement ends where the parse ends it, so the code after it
+  // runs and none of its own text does: a regular expression after the `)`
+  // of a head (#3630), in a parameter's default (#3589), and a division after
+  // a type or a non-null `!` in a loop's body (#3083).
+  for (const [desc, source, path, output] of [
+    ["a regular expression after an if head in a skipped var (#3630)",
+      'const H = () => { console.log("HIT") }; const f = (...c) => c;\nconst r = f(() => { var g = () => { if (1) /}}, H(), () => {{1/ - 1; }; });\nconsole.log(r.length);\n',
+      "case.js", "1\n"],
+    ["a regular expression after a block in a skipped function's default (#3589)",
+      'function f(p = () => { if (p) {} /[/]/.test("x"); }) {}\nfunction g(p = () => { function h() {} /=/.test("x"); }) {}\nconsole.log("after");\n',
+      "case.js", "after\n"],
+    ["a division after a type in a skipped loop's body (#3083)",
+      'const a: any = 8;\nfor (let j = 0; j < 1; j++) { const y = a as Array<number> / 2; }\nfor (const x in {}) { const y = a as Array<number> / 2; }\nconsole.log("after");\n',
+      "case.ts", "after\n"],
+  ] as const) {
+    const tmp = mkdtemp("goccia-skipped-read-");
+    try {
+      const file = join(tmp, path);
+      writeFileSync(file, source);
+      const { exitCode, json } = runLoaderJson("", ["--warning-unsupported-features", file]);
+      if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== output)
+        throw new Error(`${desc} should print ${JSON.stringify(output)}, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    } finally {
+      clean(tmp);
+    }
+  }
+
+  // A jump whose label warning recovery stripped is the jump without its
+  // label where that leaves the same statement (#3585), and otherwise an error
+  // that names labels and --compat-label: the program never runs with another
+  // meaning than --compat-label gives it.
+  for (const [desc, source, output, extra] of [
+    ["a break to the innermost loop", "L: for (const x of [1, 2]) { console.log(x); break L; }\n", "1\n"],
+    ["a continue to the innermost loop", "L: for (const x of [1, 2]) { console.log(x); continue L; }\n", "1\n2\n"],
+    ["a continue to the loop around a switch",
+      "L: for (const x of [1, 2]) { switch (x) { case 1: continue L; } console.log(x); }\n", "2\n"],
+    ["a break to a switch", "L: switch (1) { case 1: console.log(1); break L; }\n", "1\n"],
+    ["a jump to either of two labels", "A: B: for (const x of [1, 2]) { console.log(x); continue A; }\n", "1\n2\n"],
+    ["a jump to a contextual keyword label", "async: for (const x of [1, 2]) { console.log(x); break async; }\n", "1\n"],
+    // The loop runs nothing under warning recovery, and with --compat-label
+    // runs only with its own option on as well.
+    ["a jump inside a skipped loop", "L: for (const x of [1]) { while (0) { break L; } console.log(x); }\n", "1\n",
+      ["--compat-while-loops"]],
+  ] as const) {
+    for (const args of [["--warning-unsupported-features"], ["--compat-label", ...(extra ?? [])]]) {
+      const { exitCode, json } = runLoaderJson(source, args);
+      if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== output)
+        throw new Error(`${desc} (${args[0]}) should print ${JSON.stringify(output)}, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    }
+  }
+  for (const [desc, source, jump, line, column] of [
+    ["a break out of a labelled block", "L: { console.log(1); break L; }\n", "break L", 1, 28],
+    ["a break out of an inner loop",
+      "L: for (const x of [1]) { for (const y of [1]) { break L; } }\n", "break L", 1, 56],
+    ["a continue of an outer loop",
+      "L: for (const x of [1]) { for (const y of [1]) { continue L; } }\n", "continue L", 1, 59],
+    ["a break out of a switch to the loop around it",
+      "L: for (const x of [1]) { switch (x) { case 1: break L; } }\n", "break L", 1, 54],
+    ["a continue of the outer of two nested labelled loops",
+      "A: for (const x of [1]) B: for (const y of [1]) { continue A; }\n", "continue A", 1, 60],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.output?.length ||
+        !String(json.error?.message).startsWith(`'${jump}' needs labeled statements (--compat-label)`) ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be refused at ${line}:${column} with an error that names labels and --compat-label, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    const labelled = runLoaderJson(source, ["--compat-label"]);
+    if (labelled.exitCode !== 0 || labelled.json.ok !== true)
+      throw new Error(`${desc} should run with --compat-label, got exit=${labelled.exitCode} json=${JSON.stringify(labelled.json.error)}`);
+  }
+  // `break` at the end of a line takes no label, with and without ASI, as
+  // --compat-label reads it.
+  for (const args of [[], ["--compat-asi"]]) {
+    const source = "L: for (const x of [1, 2]) { console.log(x); break\nL; }\n";
+    const warned = runLoaderJson(source, ["--warning-unsupported-features", ...args]);
+    const labelled = runLoaderJson(source, ["--compat-label", ...args]);
+    if (JSON.stringify([warned.exitCode, warned.json.output, warned.json.error?.message, warned.json.error?.line]) !==
+        JSON.stringify([labelled.exitCode, labelled.json.output, labelled.json.error?.message, labelled.json.error?.line]))
+      throw new Error(`break at the end of a line (${args.join(" ") || "no ASI"}) should read as --compat-label reads it, got ${JSON.stringify(warned.json)} and ${JSON.stringify(labelled.json)}`);
+  }
+
+  // One warning stands for each skipped statement, at its first token, in
+  // source order: what is inside a skipped statement adds none.
+  const warned = runLoaderText(
+    'function f() { var a = 1; while (0) {} }\nvar b = 1;\nL: for (const x of [1]) { break L; }\nconsole.log("after");\n',
+    ["--warning-unsupported-features"]);
+  const places = normalizeLineEndings(warned.text).split("\n")
+    .filter((l) => l.trim().startsWith("-->")).map((l) => l.trim().replace(/^--> .*:(\d+:\d+)$/, "$1"));
+  if (warned.exitCode !== 0 || JSON.stringify(places) !== JSON.stringify(["1:1", "2:1", "3:1"]) ||
+      !containsLine(warned.text, "after"))
+    throw new Error(`a skipped function, var and label should give one warning each, at 1:1, 2:1 and 3:1, got exit=${warned.exitCode} places=${JSON.stringify(places)} text=${warned.text}`);
 }
 
 // -- Strict-mode legacy octal literal rejection ---------------------------------
