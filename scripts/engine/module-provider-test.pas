@@ -615,7 +615,8 @@ begin
     Engine.TimeoutMs := 1000;
     Check(Engine.PrepareHost(ErrorText), ErrorText);
     Check(InstallTestingAPI(ErrorText), ErrorText);
-    RunResult := Engine.Run('/endless.test.mjs', 'test("ends", () => { for (;;) {} });');
+    RunResult := Engine.Run('/endless.test.mjs', 'const endless = { [Symbol.iterator]: () => ({ next: () => ' +
+      '({ done: false }) }) }; test("ends", () => { for (const _ of endless); });');
     Check(RunResult.Ok, 'the test file: ' + RunResult.ErrorMessage);
     Check(Engine.InjectInlineGlobal('between', '1', ErrorText), 'the step between: ' + ErrorText);
     Check(not Engine.RunTests(Report, ErrorText, Aborted) and (Aborted = gaTimeout),
