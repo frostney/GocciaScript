@@ -541,7 +541,7 @@ begin
   PushRoot(O);
   if not ArrayLengthFromValue(D.Value, NewLen) then begin PopRoots(1); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
-    are read-only ones }
+    are read-only ones, but for a shrink a non-configurable element stops (sfDeleteStopped) }
   SetFailReason := sfReadOnly;
   O := RootAt(TempTop - 1);
   PopRoots(1);
@@ -1335,9 +1335,10 @@ begin
     end;
     SetFailReason := sfReadOnly;
     Result := DefineOwnPropertyV(RootAt(Base + 2), Key, ND, Ok);
-    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal; otherwise name the step
-      from the receiver (through its proxies to the target), read through the root, which a collection kept current }
-    if Result and not Ok and (SetFailReason <> sfProxyDefine) then
+    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal, ArrayDefineLength a shrink
+      a non-configurable element stopped; otherwise name the step from the receiver (through its proxies to the
+      target), read through the root, which a collection kept current }
+    if Result and not Ok and (SetFailReason <> sfProxyDefine) and (SetFailReason <> sfDeleteStopped) then
     begin
       R := RootAt(Base + 2);
       while IsObject(R) and (ObjOf(R)^.OKind = okProxy) do R := ObjOf(R)^.Aux1;

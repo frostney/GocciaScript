@@ -1197,7 +1197,7 @@ begin
   E := TGocciaExpressionStatement(Prog.Body[0]).Expression;
   if not (E is TGocciaFunctionExpression) then Exit;
   { a return type the parser erased: only parameter text that closes the list can write one there }
-  if (TGocciaFunctionExpression(E).ReturnType <> '') or (Length(TGocciaFunctionExpression(E).TypeRanges) <> 0) then Exit;
+  if TGocciaFunctionExpression(E).ReturnType <> '' then Exit;
   if not TGocciaFunctionExpression(E).SourceRange.GetRange(Whole, Start, Len) then Exit;
   Result := (Start = 1) and (Start + Len = Length(Whole) - 1);
 end;
@@ -1291,10 +1291,15 @@ begin
       before the body: in a function with an empty body, which must then be the whole source and nothing else. A
       comment, template, string or bracket they open, or a parenthesis they close (with a return type after it,
       too), is refused here, where no body text can end it. The parse only validates: the whole source below
-      compiles the parameters again }
-    if Prof <> nil then Prof.BeginUnit('<Function:params>', Ident);
-    ParamsOk := CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err, @CheckDynamicParams, True);
-    if Prof <> nil then Prof.EndUnitTo(Depth2);
+      compiles the parameters again. Empty parameter text is FormalParameters as it stands, and is parsed only
+      for the compile profile }
+    ParamsOk := True;
+    if (Params <> '') or (Prof <> nil) then
+    begin
+      if Prof <> nil then Prof.BeginUnit('<Function:params>', Ident);
+      ParamsOk := CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err, @CheckDynamicParams, True);
+      if Prof <> nil then Prof.EndUnitTo(Depth2);
+    end;
     if not ParamsOk then Exit(ThrowError('SyntaxError', Err));
     if Prof <> nil then
     begin

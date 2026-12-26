@@ -9,9 +9,11 @@ features: [Function, unsafe-function-constructor]
 // close the function early in the body or the parameters, so the source is
 // more than the one function expression the constructor wraps them in: the
 // assignment after the early close must not run, and a throw there must not
-// replace the SyntaxError. The last texts make a source that is one function,
-// but with parameters that are not the parameter text: only the parse of the
-// parameters on their own refuses them.
+// replace the SyntaxError. The comment, template and function texts after
+// them make a source that is one function, but with parameters that are not
+// the parameter text: only the parse of the parameters on their own refuses
+// them. The last closes the parameter list and writes a return type, which
+// the parser erases: a function with a return type is refused.
 const constructors = [
   ["Function", Function],
   ["GeneratorFunction", Object.getPrototypeOf({ *g() {} }.g).constructor],
