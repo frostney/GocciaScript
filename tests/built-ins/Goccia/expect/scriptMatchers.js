@@ -105,9 +105,22 @@ describe("each comparison calls the method with the value and its testers", () =
     expect(calls[0].testers).toEqual(["iterableEquality"]);
   });
 
-  test("toBe names the deep equality the matcher passes", () => {
+  test("toBe fails and asks the matcher for the deep equality its message names", () => {
+    calls.length = 0;
     const message = fails(() => expect(5).toBe(matcher(() => true)));
-    expect(message).not.toBe(null);
+    expect([message !== null, calls.length > 0 ? calls[0].other : "not called"]).toEqual([true, 5]);
+  });
+
+  test("toStrictEqual passes iterableEquality first", () => {
+    calls.length = 0;
+    expect(5).toStrictEqual(matcher((v) => v === 5));
+    expect(calls[0].testers[0]).toBe("iterableEquality");
+  });
+
+  test("a snapshot's property shape passes iterableEquality first, and a refusal is the shape's mismatch", () => {
+    calls.length = 0;
+    const message = fails(() => expect({ id: 5 }).toMatchInlineSnapshot({ id: matcher((v) => v === 6) }, "ignored"));
+    expect([message, calls[0].other, calls[0].testers[0]]).toEqual(["Snapshot properties mismatched", 5, "iterableEquality"]);
   });
 });
 
@@ -159,6 +172,22 @@ describe("what counts as such a matcher", () => {
 
   test("one beside a matcher of the library's compares as an object", () => {
     expect({ asymmetricMatch: () => true }).not.toEqual(expect.anything());
+  });
+
+  test("one without keys of its own differs from a matcher of the library's, except as toMatchObject's shape", () => {
+    class Five {
+      asymmetricMatch(v) {
+        return v === 5;
+      }
+    }
+    expect(new Five()).not.toEqual(expect.any(Number));
+    expect({ v: new Five() }).not.toEqual({ v: expect.objectContaining({ zzz: 1 }) });
+    expect({ v: expect.stringContaining("q") }).not.toEqual({ v: new Five() });
+    expect({ v: new Five() }).not.toMatchObject({ v: expect.any(Number) });
+    expect({ v: expect.any(Number) }).toMatchObject({ v: new Five() });
+    const spy = mock();
+    spy(new Five());
+    expect(spy).not.toHaveBeenCalledWith(expect.stringContaining("q"));
   });
 
   test("received null meets the matcher", () => {

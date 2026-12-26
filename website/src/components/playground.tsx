@@ -227,7 +227,7 @@ function findCallEnd(source: string, openParen: number): number {
 function skipPredicateChains(source: string, cursor: number): number {
   while (true) {
     while (/\s/.test(source[cursor] ?? "")) cursor++;
-    const match = source.slice(cursor).match(/^\.(?:runIf|skipIf|each)\s*\(/);
+    const match = source.slice(cursor).match(/^\.(?:runIf|skipIf|each|for)\s*\(/);
     if (!match) return cursor;
     cursor += match[0].length - 1;
     cursor = findCallEnd(source, cursor) + 1;
@@ -329,7 +329,7 @@ function extractSourceTests(source: string): SourceTestCase[] {
     status: SourceTestStatus;
   }[] = [];
   const suiteStart =
-    /\bdescribe(?:\.(?:runIf|skipIf|each)\s*\([^)]*\)|\.(?:only|skip|todo))*\s*\(/g;
+    /\bdescribe(?:\.(?:runIf|skipIf|each|for)\s*\([^)]*\)|\.(?:only|skip|todo))*\s*\(/g;
   let suiteMatch = suiteStart.exec(structureSource);
 
   while (suiteMatch) {
@@ -357,7 +357,7 @@ function extractSourceTests(source: string): SourceTestCase[] {
   }
 
   const testStart =
-    /\b(?:test|it)(?:\.(?:runIf|skipIf|each)\s*\([^)]*\)|\.(?:only|skip|todo))*\s*\(/g;
+    /\b(?:test|it)(?:\.(?:runIf|skipIf|each|for)\s*\([^)]*\)|\.(?:only|skip|todo))*\s*\(/g;
   let match = testStart.exec(structureSource);
   const findSuite = (start: number, end: number) =>
     suites

@@ -188,6 +188,27 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/Goccia/expect/assertionCount.js",
+    {
+      reason:
+        "one counting contract that expect.assertions and expect.hasAssertions count calls of expect, whatever each kind of matcher then does",
+    },
+  ],
+  [
+    "tests/built-ins/Goccia/expect/scriptMatchers.js",
+    {
+      reason:
+        "one equality contract that an object whose asymmetricMatch is a function is a matcher in every comparison the matchers share",
+    },
+  ],
+  [
+    "tests/built-ins/Goccia/expect/softAssertions.js",
+    {
+      reason:
+        "one contract that expect.soft gives each kind of matcher, .not, .resolves, .rejects and an expect.extend matcher the soft form",
+    },
+  ],
+  [
     "tests/built-ins/Temporal/removed-methods.js",
     {
       reason:

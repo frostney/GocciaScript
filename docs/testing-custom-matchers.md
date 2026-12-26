@@ -151,7 +151,7 @@ The fourth argument, `strictCheck`, makes the comparison count a key that holds 
 - **Assertions return less.** A matcher whose result has no `then` returns `undefined` from the assertion, where Vitest returns its chai assertion; so does a thenable whose `then` returns `undefined`. With `.resolves` and `.rejects` the assertion returns a Promise, where Vitest returns a thenable of its own. A failed assertion throws an `AssertionError`, where Vitest throws an `Error`.
 - **An unawaited failure fails the test or the file.** It fails the test when it comes before the test ends, and the file when it comes later. In Vitest the test passes and the run fails with an unhandled rejection.
 - **Two matchers under `.toMatchObject()` compare their arguments in full.** Vitest compares them as a subset, so `expect({ k: expect.objectContaining({ a: 1, b: 2 }) }).toMatchObject({ k: expect.objectContaining({ a: 1 }) })` passes there and fails here. When the arguments lead back to the matchers, a pair met again beside a different partner is unequal here, as under `.toEqual()`, where Vitest's subset comparison can still pass it.
-- **Some shapes are not special-cased.** An object of your own with an `asymmetricMatch` method is compared as a plain object ([#3044](https://github.com/frostney/GocciaScript/issues/3044)). Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
+- **Some shapes are not special-cased.** Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
 
 ## Related documents
 

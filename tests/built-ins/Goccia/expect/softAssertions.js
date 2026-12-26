@@ -76,7 +76,20 @@ describe("a soft matcher in a hook", () => {
 });
 
 describe("outside a test", () => {
-  test("a soft matcher throws before it runs", () => {
-    expect(outside).toBe("expect.soft() can only be used inside a test");
+  let inBeforeAll = null;
+  beforeAll(() => {
+    try {
+      expect.soft(1).toBe(1);
+      inBeforeAll = "ran";
+    } catch (e) {
+      inBeforeAll = e.message;
+    }
+  });
+
+  test("a soft matcher throws before it runs, in a suite's body and in beforeAll", () => {
+    expect([outside, inBeforeAll]).toEqual([
+      "expect.soft() can only be used inside a test",
+      "expect.soft() can only be used inside a test",
+    ]);
   });
 });

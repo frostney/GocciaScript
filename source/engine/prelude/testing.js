@@ -1646,6 +1646,10 @@
         // primitive: an object it took is not walked, so a cycle through that object would go unseen
         if (compared || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
         return result;
+      } else if (am !== bm) {
+        // a matcher of the library's beside a script's: Vitest's comparison goes on as for two objects, which differ,
+        // its matcher holding keys of its own (sample, inverse, $$typeof) that the script's object does not
+        return false;
       }
       // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
       // so an object with an iterator compared with itself is still compared (a generator object yields to both
@@ -2094,6 +2098,11 @@
           return result;
         }
       }
+      // a matcher of the library's received beside a script's expected: Vitest's subsetEquality takes the script's as a
+      // shape of its own keys, which one without keys is of any object. The other way round the two differ, as in
+      // deepEqual, the script's object lacking the keys of Vitest's matcher
+      if (am !== bm && (am ? bs : as))
+        return am ? partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member) : false;
       // what a shape cannot describe a subset of compares in full: two matchers, toBeOneOf, errors, Dates and a Set or
       // Map that meets no iterableEquality (one side has no iterator), with the iterables under comparison on
       // iterableEquality's stack. A typed array without an iterator is a shape of its
@@ -2350,6 +2359,8 @@
         const r = apply(testers[i], { equals: extendEquals }, [a, b, testers]);
         if (r !== undefined) return r;
       }
+      // a matcher of the library's beside a script's, which no tester decided, differs from it, as in deepEqual
+      if (am !== bm) return false;
       // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
       // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
       // comparison, which has none, takes any two families as equal and never shows them to a tester. The pair goes
@@ -4069,8 +4080,8 @@
       // then, as Vitest calls it. Any other is settled through the then the realm started with, whose species (another
       // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
       // throws fails the assertion, but none can make a failing matcher pass. Its expect call has counted (see
-      // expect), so one nobody awaits counts for its own test and never for a later one. It is made in the static block (a script reaches the class through
-      // any expectation's constructor, so the library calls no member of it)
+      // expect), so one nobody awaits counts for its own test and never for a later one. It is made in the static
+      // block (a script reaches the class through any expectation's constructor, so the library calls no member of it)
       static { addCustomMatcher = (name, fn) => {
         // the first object on o's chain below Object.prototype that has an own then, or null
         const thenHolder = (o) => {
@@ -4575,14 +4586,26 @@
           const details = [];
           let hard = false;
           // every failure adds one to the report's assertion total, as the old library's AssertionFailed counts it,
-          // except an assertion's, whose expect call has counted. It comes after the check of expect.assertions, which
-          // a failure skips
+          // except an assertion's that the test or a soft matcher threw, whose expect call has counted (an assertion a
+          // hook throws counts again). expect.assertions reads only the calls of expect (assertionCount), not these
+          let otherFailures = 0;
+          // ended: the test's result is written; passedAtEnd: as a pass. A soft matcher's failure can still come after
+          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles
+          // later): it fails the test in the file's result, as Vitest records it on the test
+          let ended = false, passedAtEnd = false;
           const fail = (consoleText, detailText, counted, soft) => {
-            if (!counted) assertionCount++;
+            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
             reportLine(`    \u274C ${item.name}${suiteName !== '' ? ' in ' + suiteName : ''}: ${consoleText}`);
-            if (soft || !hard) append(details, detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`);
-            if (!soft) hard = true;
             endMessage();
+            if (ended) {
+              if (passedAtEnd) { result.passed--; result.failed++; passedAtEnd = false; }
+              append(result.failedTests, { name: detail, error: '' });
+              if (!counted) result.assertions++;
+              return;
+            }
+            if (!counted) otherFailures++;
+            if (soft || !hard) append(details, detail);
+            if (!soft) hard = true;
           };
           // what a test or hook threw, or a soft assertion recorded: an assertion keeps its message, anything else its
           // stack
@@ -4682,11 +4705,15 @@
             if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();
           }
           softFailure = null;
-          result.assertions += assertionCount;
+          ended = true;
+          result.assertions += assertionCount + otherFailures;
           if (details.length > 0) {
             result.failed++;
             for (let di = 0; di < details.length; di++) append(result.failedTests, { name: details[di], error: '' });
-          } else result.passed++;
+          } else {
+            result.passed++;
+            passedAtEnd = true;
+          }
         }
         if (!skipAll) {
           // what the file's own afterAll leaves runs once the report is done

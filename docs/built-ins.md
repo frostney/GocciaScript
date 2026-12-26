@@ -923,7 +923,7 @@ describe("group name", () => {
 - `beforeEach(fn)` / `afterEach(fn)` are suite-scoped and inherited by nested suites
 - `test.each(table)(name, fn)` expands one test per table row and passes row values as callback arguments
 - `describe.each(table)(name, fn)` expands one suite per table row and passes row values as callback arguments
-- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` expand the table the same way but pass each row whole as the one argument; a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
+- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` expand the table the same way but pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
 - `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
 

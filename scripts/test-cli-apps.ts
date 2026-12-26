@@ -9754,7 +9754,7 @@ await section("TestRunner: expect.assertions counts expect calls, a thrown error
   }
 });
 
-await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, as Vitest lists them (#3486)...", async () => {
+await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, one after its test ended too, and .for titles its cases, as in Vitest (#3486)...", async () => {
   const tmp = makeTmp();
   try {
     const file = join(tmp, "soft.js");
@@ -9762,6 +9762,7 @@ await section("TestRunner: each expect.soft failure is its own console line and 
       file,
       [
         'expect.extend({ toBeEven: (r) => ({ pass: r % 2 === 0, message: () => `expected ${r} to be even` }) });',
+        'expect.extend({ toThrowOwn: () => { throw new TypeError("own"); } });',
         'test("two soft failures, then one that ends the test", () => {',
         '  expect.soft(1).toBe(2);',
         '  expect.soft("a").not.toBe("a");',
@@ -9785,6 +9786,18 @@ await section("TestRunner: each expect.soft failure is its own console line and 
         '  });',
         '});',
         'test("passes", () => { expect.soft(1).toBe(1); });',
+        'test("a soft matcher\'s own error does not count", () => { expect.assertions(1); expect.soft(1).toThrowOwn(); });',
+        'test("nor does it fill the count", () => { expect.assertions(2); expect.soft(1).toThrowOwn(); });',
+        'describe("after", () => {',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("a soft failure in afterEach after one that ends the test", () => { throw new Error("hard"); });',
+        '});',
+        'test.for([[1, 2]])("for %i and %i", () => { throw new Error("for"); });',
+        'describe.for([["x"]])("suite %s", () => { test("in a for suite", () => { throw new Error("suite"); }); });',
+        // an expectation kept for a later test fails its own test there, though that test already passed
+        'let kept;',
+        'test("kept for later", () => { kept = expect.soft(1); });',
+        'test("fails it later", () => { kept.toBe(2); });',
         "",
       ].join("\n"),
     );
@@ -9794,7 +9807,7 @@ await section("TestRunner: each expect.soft failure is its own console line and 
     );
     const json = JSON.parse(proc.stdout.toString());
     const failed: string[] = json.files[0].failedTests;
-    // Vitest 4.1.10's JSON report lists 3, 2, 2 and 3 errors for these tests, in this order
+    // Vitest 4.1.10's JSON report lists 3, 2, 2, 3, 1, 2, 2, 1, 1 and 1 errors for the failed tests, in this order
     const expected = [
       'Test "two soft failures, then one that ends the test": Expected 1 to be 2',
       'Test "two soft failures, then one that ends the test": Expected a not to be a',
@@ -9806,10 +9819,18 @@ await section("TestRunner: each expect.soft failure is its own console line and 
       'Test "each hook\'s soft failure" in suite "hooks": Expected before to be b',
       'Test "each hook\'s soft failure" in suite "hooks": Expected after to be a',
       'Test "each hook\'s soft failure" in suite "hooks": Expected finished to be f',
+      'Test "a soft matcher\'s own error does not count": TypeError: own',
+      'Test "nor does it fill the count": TypeError: own',
+      'Test "nor does it fill the count": Expected 2 assertions, got 1',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Error: hard',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Expected after to be a',
+      'Test "for 1 and 2": Error: for',
+      'Test "in a for suite" in suite "suite x": Error: suite',
+      'Test "kept for later": Expected 1 to be 2',
     ];
-    // the calls of expect, soft ones included, and one for the count's failure, which no assertion made: 3, 2 + 1, 2,
-    // 3 and 1
-    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 4 || json.assertions !== 12 ||
+    // the calls of expect, soft ones included, and one for each failure no assertion made (a count's, a thrown
+    // error): 3, 2 + 1, 2, 3, 1, then 1 + 1, 1 + 2, 1 + 1, 1, 1, 1 and 0
+    if (proc.exitCode !== 1 || json.passed !== 2 || json.failed !== 10 || json.assertions !== 22 ||
         failed.length !== expected.length || !failed.every((f, i) => f.startsWith(expected[i])))
       throw new Error(`soft failures mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
     const text = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress"], { stdout: "pipe", stderr: "pipe" });

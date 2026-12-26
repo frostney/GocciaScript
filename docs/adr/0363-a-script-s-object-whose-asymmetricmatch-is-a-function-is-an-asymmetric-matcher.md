@@ -42,7 +42,10 @@ was compared as a plain object: `expect(5).toEqual({ asymmetricMatch: (v) => v =
   without its `$$typeof` brand, which pretty-format checks and this library does not ([ADR 0334](0334-a-matcher-reads-what-vitests-message-reads.md)).
 - **A matcher of the library's own is still told by its brand.** Its answer comes from the library, not from the
   `asymmetricMatch` method a script reaches through its class, and two of them compare by kind and sample as before.
-  Beside a script's matcher it compares as an object, as Vitest's `asymmetricMatch` answers nothing for two matchers.
+  Beside a script's matcher, where Vitest's `asymmetricMatch` answers nothing, the comparison goes on as Vitest's
+  does for two objects, which differ: Vitest's matcher holds keys of its own (`sample`, `inverse`, `$$typeof`) that
+  the script's object does not. Only `.toMatchObject()` with the library's matcher received and the script's
+  expected takes the script's object as a shape of its own keys, which one without keys is of any value there.
 
 Not chosen:
 
@@ -61,6 +64,9 @@ Not chosen:
   primitives now go straight to the comparison its walk ends in, and with that five calls take 7.4 s where they
   took 7.7 s before (alternating rounds), while `.toEqual()` and `.toStrictEqual()` on the same arrays stay within
   2%.
-- An object whose `asymmetricMatch` method runs no faster than its comparison would: the method runs once for each
-  comparison that meets it, twice under `.toMatchObject()`, whose message walk compares again on every call, as in
-  Vitest.
+- A script's `asymmetricMatch` method runs once for each comparison that meets it, and once more under
+  `.toMatchObject()`, whose message walk compares again on every call, as in Vitest. Under `.toMatchObject()` a
+  received matcher that answers `undefined` for a value that is no object is asked again by the comparison the walk
+  ends in, where Vitest asks it once.
+- Its answer counts by whether it is truthy, among a `Set`'s members and a `Map`'s keys too, where Vitest's search
+  for a partner takes only `true`: a matcher that answers with a match array passes there and fails in Vitest.
