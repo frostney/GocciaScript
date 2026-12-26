@@ -227,7 +227,9 @@ function findCallEnd(source: string, openParen: number): number {
 function skipPredicateChains(source: string, cursor: number): number {
   while (true) {
     while (/\s/.test(source[cursor] ?? "")) cursor++;
-    const match = source.slice(cursor).match(/^\.(?:runIf|skipIf|each|for)\s*\(/);
+    const match = source
+      .slice(cursor)
+      .match(/^\.(?:runIf|skipIf|each|for)\s*\(/);
     if (!match) return cursor;
     cursor += match[0].length - 1;
     cursor = findCallEnd(source, cursor) + 1;
