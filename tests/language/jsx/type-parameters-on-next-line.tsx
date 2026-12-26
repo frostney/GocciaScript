@@ -134,3 +134,91 @@ test("an element after a complete declaration is still an element", () => {
   <b id="after-interface" />;
   expect(made).toEqual(["after-class", "after-interface"]);
 });
+
+// prettier-ignore
+test("an element after a block of a case or a default is still an element", () => {
+  made.length = 0;
+  for (const n of [1, 2]) {
+    switch (n) {
+      case 1: {
+        if (made) { made.length; }
+        <b id="in-case" />;
+        break;
+      }
+      default: {
+        if (made) { made.length; }
+        <b id="in-default" />;
+      }
+    }
+  }
+  expect(made).toEqual(["in-case", "in-default"]);
+});
+
+// prettier-ignore
+test("an element in the body of a function that returns void is still an element", () => {
+  made.length = 0;
+  const runner = {
+    run(): void {
+      if (made) { made.length; }
+      <b id="in-void-function" />;
+    },
+  };
+  class Runner {
+    go(): void {
+      if (made) { made.length; }
+      <b id="in-void-method" />;
+    }
+  }
+  runner.run();
+  new Runner().go();
+  expect(made).toEqual(["in-void-function", "in-void-method"]);
+});
+
+// prettier-ignore
+test("an element after class used as a property's name is still an element", () => {
+  made.length = 0;
+  const names = { class: "a" };
+  if (names) { names.class; }
+  <b id="after-class-key" />;
+  class Field {
+    class = 1;
+    get other() { return this.class; }
+  }
+  if (made) { made.length; }
+  <b id="after-class-field" />;
+  expect(new Field().other).toBe(1);
+  expect(made).toEqual(["after-class-key", "after-class-field"]);
+});
+
+// prettier-ignore
+test("an object type in a class's or an interface's head leaves its body to come", () => {
+  class Base<T> {
+    base?: T;
+  }
+  class Typed extends Base<{ a: 1 }> {
+    pick
+    <T>(value: T): T {
+      return value;
+    }
+  }
+  class Defaulted<A = {}> {
+    pick
+    <T>(value: T): T {
+      return value;
+    }
+  }
+  interface Shaped<A = {}> {
+    pick
+    <T>(value: T): T;
+  }
+  type Keys = keyof {
+    pick
+    <T>(value: T): T;
+  };
+  const key: Keys = "pick";
+  const shaped: Shaped = { pick: (value) => value };
+  expect(new Typed().pick(1)).toBe(1);
+  expect(new Defaulted().pick(2)).toBe(2);
+  expect(shaped.pick(3)).toBe(3);
+  expect(key).toBe("pick");
+});

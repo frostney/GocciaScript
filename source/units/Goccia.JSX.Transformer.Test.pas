@@ -547,6 +547,11 @@ begin
   for FileName in FILE_NAMES do
     Expect<string>(TransformedSource(HEADS + 'class C {}' + #10 + '<b />;',
       FileName)).ToBe(HEADS + 'class C {}' + #10 + 'createElement("b", null);');
+  // A block after a label holds statements, so an element on the line after
+  // a `}` in it is an element.
+  Expect<string>(TransformedSource('done: {' + #10 + '  if (a) { a; }' + #10 +
+    '  <b />;' + #10 + '}', 'input.tsx')).ToBe('done: {' + #10 +
+    '  if (a) { a; }' + #10 + '  createElement("b", null);' + #10 + '}');
 end;
 
 { The same for a function: TypeScript reads a `<` after `function`, `function*`

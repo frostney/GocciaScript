@@ -191,6 +191,19 @@ type
     FBodyPending: Boolean;
     FBodyBraceCount: Integer;
     FBodyParenDepth: Integer;
+    // The FLastSignificant of the last `:` that ends a `case`, a `default`
+    // or a label, whose block holds statements (NoteColon). Whether a
+    // `case` waits for its `:`, how many braces and how deep parentheses are
+    // open where it stands, and how many `?` of conditionals in its
+    // expression wait for theirs. And where the last word ends, and the
+    // FLastSignificant before it.
+    FStatementColon: Integer;
+    FCasePending: Boolean;
+    FCaseBraceCount: Integer;
+    FCaseParenDepth: Integer;
+    FCaseQuestions: Integer;
+    FLastWordEnd: Integer;
+    FLastWordBefore: Integer;
     FCalleeEnd: Integer;
     // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
     // arguments after a callee: a template there goes on with the callee, as
@@ -270,6 +283,11 @@ type
     procedure OpenBrace(const ABefore: Integer);
     procedure CloseBrace;
     procedure ExpectBody;
+    function InStatements: Boolean;
+    procedure NoteStatementWord(const AWord: string;
+      const AStart, ABefore: Integer);
+    procedure NoteColon(const ABefore: Integer);
+    function CharBeforeWord(const AEnd, ALength: Integer): Char;
     function IsForOfKeyword(const AStart: Integer): Boolean;
     function InForHeader: Boolean;
 
@@ -940,6 +958,7 @@ begin
   NoteTypeAfterWord(Result, Start, OperandEnd);
   NoteCalleeWord(Result, Before);
   NoteDeclarationHead(Result, Start, Before);
+  NoteStatementWord(Result, Start, Before);
 end;
 
 { Notes the head of a declaration or expression that a type parameter list
@@ -952,6 +971,8 @@ end;
   `interface` before a line break is a name. }
 procedure TGocciaJSXTransformer.NoteDeclarationHead(const AWord: string;
   const AStart, ABefore: Integer);
+var
+  Next: Char;
 begin
   if IsMemberName(AStart) then
     Exit;
@@ -970,6 +991,13 @@ begin
   if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_FUNCTION) or
      (AWord = KEYWORD_INTERFACE) or (AWord = KEYWORD_TYPE) then
   begin
+    // A word that a `:`, `=`, `;`, `,`, `}`, `)`, `?` or `!` follows is a
+    // property's or a field's name, `{ class: "a" }`, `class = 1`; so is one
+    // that a `(` follows, `get class()`, but for `function`.
+    Next := CharAt(SkipTriviaAt(FPos));
+    if CharInSet(Next, [':', '=', ';', ',', '}', ')', '?', '!']) or
+       ((Next = '(') and (AWord <> KEYWORD_FUNCTION)) then
+      Exit;
     FDeclarationKeyword := AWord;
     FDeclarationKeywordEnd := FLastSignificant;
     if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_FUNCTION) then
@@ -994,20 +1022,36 @@ end;
   brace where an operand may start, which opens an object literal or an
   object type: after a `(`, `[`, `,`, `:`, `?`, `=`, `<` or another operator
   but `=>` and `>`, after a spread's `...`, and after a keyword that an
-  operand follows. Every other brace, a block's or a function body's, holds
+  operand or a type follows, `keyof` among them. A `:` that ends a `case`,
+  a `default` or a label (NoteColon), and a return type `void`, come before
+  a block. Every other brace, a block's or a function body's, holds
   statements. }
 procedure TGocciaJSXTransformer.OpenBrace(const ABefore: Integer);
+const
+  OPERAND_MAY_FOLLOW = ['(', '[', ',', ':', '?', '=', '<', '+', '-', '*', '/',
+    '%', '&', '|', '^', '~', '!'];
 var
   HoldsMembers: Boolean;
   C: Char;
 begin
+  // A brace where an operand may start, in a head, opens an object type in
+  // it, `extends B<{ a: 1 }>` or `<A = {}>`, and the body is still to come.
   if FBodyPending and (FBraceCount = FBodyBraceCount) and
-     (FParenDepth = FBodyParenDepth) then
+     (FParenDepth = FBodyParenDepth) and
+     ((ABefore = 0) or not CharInSet(FSource[ABefore], OPERAND_MAY_FOLLOW)) then
   begin
     FBodyPending := False;
     HoldsMembers := True;
   end
   else if ABefore = 0 then
+    HoldsMembers := False
+  // The block of a `case`, a `default` or a label holds statements.
+  else if ABefore = FStatementColon then
+    HoldsMembers := False
+  // So does the body of a function whose return type is `void`.
+  else if EndsInKeyword(ABefore, KEYWORD_VOID) and
+     CharInSet(CharBeforeWord(ABefore, Length(KEYWORD_VOID)),
+       [':', '|', '&', '>']) then
     HoldsMembers := False
   else
   begin
@@ -1023,7 +1067,8 @@ begin
          EndsInKeyword(ABefore, KEYWORD_DELETE) or
          EndsInKeyword(ABefore, KEYWORD_IN) or
          EndsInKeyword(ABefore, KEYWORD_INSTANCEOF) or
-         EndsInKeyword(ABefore, KEYWORD_DEFAULT)
+         EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
+         EndsInKeyword(ABefore, KEYWORD_KEYOF)
     else
       case C of
         '(', '[', ',', ':', '?', '=', '<', '+', '-', '*', '/', '%', '&', '|',
@@ -1046,6 +1091,77 @@ procedure TGocciaJSXTransformer.CloseBrace;
 begin
   if FBraceCount > 0 then
     Dec(FBraceCount);
+end;
+
+// Whether statements stand here: at the top, or right in a brace that holds
+// them, outside any parentheses opened in it.
+function TGocciaJSXTransformer.InStatements: Boolean;
+begin
+  if FBraceCount = 0 then
+    Result := FParenDepth = 0
+  else
+    Result := not FBraces[FBraceCount - 1].HoldsMembers and
+      (FBraces[FBraceCount - 1].ParenDepth = FParenDepth);
+end;
+
+{ Notes the word AWord just copied at AStart, after the FLastSignificant
+  ABefore, for NoteColon: where it ends, and a `case` that starts a clause. }
+procedure TGocciaJSXTransformer.NoteStatementWord(const AWord: string;
+  const AStart, ABefore: Integer);
+begin
+  FLastWordEnd := FLastSignificant;
+  FLastWordBefore := ABefore;
+  if (AWord = KEYWORD_CASE) and not IsMemberName(AStart) and InStatements then
+  begin
+    FCasePending := True;
+    FCaseBraceCount := FBraceCount;
+    FCaseParenDepth := FParenDepth;
+    FCaseQuestions := 0;
+  end;
+end;
+
+(* Notes the `:` just copied, after the FLastSignificant ABefore, when it ends
+  a `case` clause's expression, a `default` or a label (`done:`, a name
+  right after a `{`, `}`, `;` or `:`) where statements stand: the block after
+  it holds statements, where a property's, a type annotation's or a
+  conditional's `:` comes before an object (OpenBrace). *)
+procedure TGocciaJSXTransformer.NoteColon(const ABefore: Integer);
+begin
+  if not InStatements then
+    Exit;
+  if FCasePending and (FBraceCount = FCaseBraceCount) and
+     (FParenDepth = FCaseParenDepth) then
+  begin
+    if FCaseQuestions > 0 then
+    begin
+      Dec(FCaseQuestions);
+      Exit;
+    end;
+    FCasePending := False;
+    FStatementColon := FLastSignificant;
+    Exit;
+  end;
+  if EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
+     ((ABefore > 0) and (ABefore = FLastWordEnd) and
+      ((FLastWordBefore = 0) or
+       CharInSet(FSource[FLastWordBefore], ['{', '}', ';', ':']))) then
+    FStatementColon := FLastSignificant;
+end;
+
+// The first character before the word of ALength that ends at AEnd, past
+// whitespace, or #0.
+function TGocciaJSXTransformer.CharBeforeWord(const AEnd,
+  ALength: Integer): Char;
+var
+  Index: Integer;
+begin
+  Index := AEnd - ALength;
+  while (Index >= 1) and CharInSet(FSource[Index], [' ', #9, #10, #13]) do
+    Dec(Index);
+  if Index >= 1 then
+    Result := FSource[Index]
+  else
+    Result := #0;
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
@@ -1445,6 +1561,12 @@ begin
     Exit;
   end;
 
+  // A conditional's `?` in a `case` clause's expression, whose `:` is not
+  // the clause's (NoteColon).
+  if (C = '?') and FCasePending and (FBraceCount = FCaseBraceCount) and
+     (FParenDepth = FCaseParenDepth) and
+     not ((Next = '.') and not CharInSet(PeekAt(2), ['0'..'9'])) then
+    Inc(FCaseQuestions);
   PostfixBang := (C = '!') and FollowsOperand;
   // A `*` after `function` is a generator head, never multiplication: neither
   // a JSX element (`function* <T>() {}`) nor a regex can start after it.
@@ -1487,7 +1609,11 @@ begin
     end;
   end
   else
+  begin
     FLastTokenKind := ltkOperator;
+    if C = ':' then
+      NoteColon(Before);
+  end;
 end;
 
 (* Whether a `/` here starts a regular expression rather than dividing:
