@@ -291,12 +291,13 @@ begin
     RunResult := Engine.Run('woken.js', 'woken;');
     Check(RunResult.Ok and (RunResult.ResultText = 'ok'), 'a wait of an earlier run did not end: ' + RunResult.ResultText +
       RunResult.ErrorMessage);
-    { one whose buffer the script dropped is not another buffer's, which may be made at its address }
+    { one whose buffer the script dropped is not another buffer's, which may be made at its address. The buffer is a
+      function's, since a script's own registers keep their last values until the next run }
     CollectMinor;
     CollectMajor;
     Charged := HeapExternalBytes;
-    RunResult := Engine.Run('dropped-buffer.js', 'woken = "no"; Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(1048576)), ' +
-      '0, 0).value.then((state) => { woken = state; }); 1;');
+    RunResult := Engine.Run('dropped-buffer.js', 'woken = "no"; (() => { Atomics.waitAsync(new Int32Array(' +
+      'new SharedArrayBuffer(1048576)), 0, 0).value.then((state) => { woken = state; }); })(); 1;');
     Check(RunResult.Ok, 'a wait on a buffer that is dropped: ' + RunResult.ErrorMessage);
     CollectMinor;
     CollectMajor;
