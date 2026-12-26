@@ -1615,9 +1615,6 @@ begin
   if VA(D)^.Data[2] = VTrue then Exit(True);
   VA(D)^.Data[2] := VTrue;
   St := VA(D)^.Data[0];
-  { the loop ended abruptly and dropped the list (CombinatorIn): the count it left can no longer reach zero, so what
-    this call would record is never seen, and it makes nothing (allSettled's result object) }
-  if VA(St)^.Data[0] = VUndefined then Exit(True);
   Kind := IntOf(VA(St)^.Data[3]);
   PushRoot(D); PushRoot(St);
   V := Arg(Args, Argc, 1);
@@ -1782,11 +1779,7 @@ begin
     PopRoots(4);
     Inc(Index);
   end;
-  { abrupt: close the iterator unless it failed itself, then reject. The count keeps the 1 the loop's end would have
-    taken off, so no element function can finish the combinator: the values (or errors) list is dropped, freeing
-    it, and the element functions still queued do nothing (ElementFn), as their jobs run where no refusal of the
-    memory limit is delivered }
-  VA(RootAt(TempTop - 1))^.Data[0] := VUndefined;
+  { abrupt: close the iterator unless it failed itself, then reject }
   if not IterDone then IteratorCloseV(RootAt(TempTop - 2), True);
   Result := RejectWithPending(RootAt(TempTop - 4), Res);
   PopRoots(4);

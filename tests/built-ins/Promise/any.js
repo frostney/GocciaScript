@@ -114,47 +114,6 @@ test("Promise.any skips IteratorClose when an iterator result accessor throws", 
   }
 });
 
-test("Promise.any element functions called after the iteration ended abruptly settle nothing", () => {
-  const settled = [];
-  const captured = [];
-  const sentinel = new Error("boom");
-
-  class NotPromise {
-    constructor(executor) {
-      executor((value) => settled.push(["resolve", value]), (reason) => settled.push(["reject", reason]));
-    }
-
-    static resolve(value) {
-      return value;
-    }
-  }
-
-  const thenable = { then(resolve, reject) { captured.push(resolve, reject); } };
-  const iterable = {
-    [Symbol.iterator]() {
-      let step = 0;
-      return {
-        next() {
-          step++;
-          if (step > 2) throw sentinel;
-          return { done: false, value: thenable };
-        },
-      };
-    },
-  };
-
-  Promise.any.call(NotPromise, iterable);
-  expect(settled.length).toBe(1);
-  expect(settled[0][0]).toBe("reject");
-  expect(settled[0][1]).toBe(sentinel);
-
-  // the element functions are the reject functions; each resolve is the capability's own
-  const elements = captured.filter((_, i) => i % 2 === 1);
-  expect(elements.length).toBe(2);
-  for (const fn of elements) expect(fn("late")).toBeUndefined();
-  expect(settled.length).toBe(1);
-});
-
 // Same rooting exposure as Promise.all: see that file for the rationale.
 describe.runIf(typeof Goccia !== "undefined")("Promise.any under explicit GC", () => {
   // A bare gc() usually leaves the freed slot readable; the allocation churn

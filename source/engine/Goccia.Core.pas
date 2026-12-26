@@ -2895,7 +2895,7 @@ end;
 
 { a view of Len code units of the buffer rooted at RootIdx, from Off (0, or at least STRBUF_SLICE_SHIFT): a buffered
   string from Chars[0], else a slice }
-function NewBufView(RootIdx, Off, Len: Integer): PStr;
+function NewBufView(RootIdx, Off, Len: Integer): PStr; inline;
 var Buf: PStrBuf;
 begin
   if Off > 0 then Exit(NewSliceFromRoot(RootIdx, Off - STRBUF_SLICE_SHIFT, Len));
@@ -2917,7 +2917,7 @@ end;
 function ConcatStrings(A, B: PStr): TValue;
 var
   R: PStr; LA, LB, Total, Cap, OffA, OffB, Off, Front: Integer; BufA, BufB, Buf: PStrBuf;
-  AtEnd, AtStart, RoomBefore, Prepend: Boolean; Marks: Word;
+  AtEnd, AtStart, RoomBefore, Append, Prepend: Boolean; Marks: Word;
 begin
   LA := A^.Len; LB := B^.Len;
   if LA = 0 then Exit(MkPtr(B));
@@ -2935,17 +2935,27 @@ begin
     Move(StrChars(B)^, StrChars(R)[LA], LB * 2);
     Exit(MkPtr(R));
   end;
+  { in place: B after A in A's buffer when A ends where its buffer's text ends, or A before B in B's when B starts
+    where its buffer's text starts; where both have room, the one that copies less. B's buffer is looked at only
+    where it can decide: an append that fits is taken without it unless B is the longer }
   BufA := ViewBuf(A, OffA);
-  BufB := ViewBuf(B, OffB);
-  { A ends where its buffer's text ends, B starts where its buffer's text starts: the ends a concatenation can write
-    beyond in place }
   AtEnd := (BufA <> nil) and (OffA + LA = BufA^.Used);
-  AtStart := (BufB <> nil) and (OffB = BufB^.Start);
+  Append := AtEnd and (StrBufCap(BufA) - BufA^.Used >= LB);
+  BufB := nil;
+  OffB := 0;
+  AtStart := False;
+  RoomBefore := False;
+  if not Append or (LA < LB) then
+  begin
+    BufB := ViewBuf(B, OffB);
+    AtStart := (BufB <> nil) and (OffB = BufB^.Start);
+    { room before B is usable when the new start is 0 or a slice can start there }
+    RoomBefore := AtStart and (BufB^.Start >= LA) and
+      ((BufB^.Start = LA) or (BufB^.Start - LA >= STRBUF_SLICE_SHIFT));
+    if RoomBefore then Append := False;
+  end;
   PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
-  { in place: B after A in A's buffer, or A before B in B's; where both have room, the one that copies less }
-  { (room before B is usable when the new start is 0 or a slice can start there) }
-  RoomBefore := AtStart and (BufB^.Start >= LA) and ((BufB^.Start = LA) or (BufB^.Start - LA >= STRBUF_SLICE_SHIFT));
-  if AtEnd and (StrBufCap(BufA) - BufA^.Used >= LB) and not (RoomBefore and (LA < LB)) then
+  if Append then
   begin
     PushRoot(MkPtr(BufA));
     R := NewBufView(TempTop - 1, OffA, Total);

@@ -240,47 +240,6 @@ test("Promise.all skips IteratorClose when an iterator result accessor throws", 
   }
 });
 
-test("Promise.all element functions called after the iteration ended abruptly settle nothing", () => {
-  const settled = [];
-  const captured = [];
-  const sentinel = new Error("boom");
-
-  class NotPromise {
-    constructor(executor) {
-      executor((value) => settled.push(["resolve", value]), (reason) => settled.push(["reject", reason]));
-    }
-
-    static resolve(value) {
-      return value;
-    }
-  }
-
-  const thenable = { then(resolve, reject) { captured.push(resolve, reject); } };
-  const iterable = {
-    [Symbol.iterator]() {
-      let step = 0;
-      return {
-        next() {
-          step++;
-          if (step > 2) throw sentinel;
-          return { done: false, value: thenable };
-        },
-      };
-    },
-  };
-
-  Promise.all.call(NotPromise, iterable);
-  expect(settled.length).toBe(1);
-  expect(settled[0][0]).toBe("reject");
-  expect(settled[0][1]).toBe(sentinel);
-
-  // the element functions are the resolve functions; each reject is the capability's own
-  const elements = captured.filter((_, i) => i % 2 === 0);
-  expect(elements.length).toBe(2);
-  for (const fn of elements) expect(fn("late")).toBeUndefined();
-  expect(settled.length).toBe(1);
-});
-
 // The capability triple comes out of a user subclass constructor, the resolve
 // method out of a user getter, and both — along with the iterator and the
 // shared element state — sit in native locals across the iterator's next and
