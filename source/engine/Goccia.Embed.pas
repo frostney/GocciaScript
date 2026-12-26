@@ -2136,13 +2136,6 @@ begin
       PushRoot(Completion);
       Result.Ok := Result.Ok and RunEventLoop;
     end;
-    { an entry module that threw after it had waited fails its run as one that threw at once does, ahead of the
-      rejections nothing handled }
-    if Result.Ok and Result.IsModule and EntryEvaluationFailed(Thrown) then
-    begin
-      Pending := Thrown;
-      Result.Ok := False;
-    end;
     if Result.Ok and FFailOnUnhandledRejection and TakeUnhandledRejection(Thrown) then
     begin
       Pending := Thrown;

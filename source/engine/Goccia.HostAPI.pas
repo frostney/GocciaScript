@@ -4978,10 +4978,17 @@ begin
   if Ran then Result := RunFetchTask else Result := True;
 end;
 
-{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
-function HostWorkOrFetchTaskPending: Boolean;
+function EntryFailed: Boolean;
+var Reason: TValue;
 begin
-  Result := EmbedderWorkPending or FetchTaskPending;
+  Result := EntryEvaluationFailed(Reason);
+end;
+
+{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one), and
+  once the entry module has failed, which ends the run }
+function LeavesAsyncWaits: Boolean;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending or EntryFailed;
 end;
 
 threadvar
@@ -5026,6 +5033,13 @@ begin
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
     { the rejection tasks the checkpoint queued, after the interval counts as started again (ADR 0282) }
     if not Checkpoint then Exit(False);
+    { the entry module threw after it had waited at a top-level await: the run fails with that and ends there, as when
+      a module throws at once }
+    if EntryEvaluationFailed(R) then
+    begin
+      Pending := R;
+      Exit(False);
+    end;
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
@@ -5069,8 +5083,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
-      if EmbedderWorkPending or FetchTaskPending then Continue;
+      if not RunHostLoop(@LeavesAsyncWaits) then Exit(False);
+      if LeavesAsyncWaits then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }

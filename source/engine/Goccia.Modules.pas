@@ -4367,6 +4367,8 @@ procedure SetEntryModuleMark(Mark: Integer);
 begin
   EntryModuleMark := Mark;
   EntryStarted := True;
+  { the entry before it, which may have failed }
+  EntryEvalPromise := VUndefined;
 end;
 
 function HasModuleSource(M: TModRec): Boolean;

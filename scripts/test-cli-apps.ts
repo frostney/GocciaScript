@@ -969,16 +969,25 @@ await section("Bare Loader: .mjs module inference...", async () => {
 });
 
 await section("Bare Loader and Test262 Runner: a module that throws after a top-level await fails, however long it waited...", async () => {
+  const memory = "const memory = new Int32Array(new SharedArrayBuffer(4));";
+  const waits = [
+    "await null;",
+    `${memory} await Atomics.waitAsync(memory, 0, 0, 20).value;`,
+    // a wait that nothing ends does not keep the run from failing
+    `${memory} await Atomics.waitAsync(memory, 0, 0, 20).value; Atomics.waitAsync(memory, 0, 0);`,
+  ];
   for (const command of [[BARE, "--source-type=module"], [TEST262RUNNER, "--eval-host", "--source-type=module"]])
-    for (const wait of ["await null;", "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;"]) {
+    for (const wait of waits) {
       const proc = spawnSync(command, {
         stdin: new TextEncoder().encode(`print("before");\n${wait}\nthrow new RangeError("late failure");\n`),
         stdout: "pipe",
         stderr: "pipe",
+        timeout: 60_000,
       });
-      const output = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
-      if (proc.exitCode === 0 || !output.includes("RangeError: late failure") || !output.startsWith("before\n"))
-        throw new Error(`${command.join(" ")}: a module that throws after \`${wait}\` should fail with its error, exited ${proc.exitCode}:\n${output}`);
+      const stdout = normalizeLineEndings(proc.stdout.toString());
+      const stderr = normalizeLineEndings(proc.stderr.toString());
+      if (proc.exitCode !== 1 || stdout !== "before\n" || !stderr.includes("RangeError: late failure"))
+        throw new Error(`${command.join(" ")}: a module that throws after \`${wait}\` should fail with its error, exited ${proc.exitCode}:\n${stdout}${stderr}`);
     }
 });
 
@@ -1788,6 +1797,11 @@ await section("test262 runner: negative tests need the expected error in the exp
       ["resolution-rejected.js", [...negative("resolution", "SyntaxError", ["module"]), "$DONOTEVALUATE();", "import { missing } from './resolution_FIXTURE.js';"], "PASS", ""],
       ["runtime-module.js", [...negative("runtime", "TypeError", ["module"]), "export {};", 'throw new TypeError("x");'], "PASS", ""],
       ["runtime-module-wrong-type.js", [...negative("runtime", "TypeError", ["module"]), "export {};", 'throw new RangeError("x");'], "FAIL", "got RangeError"],
+      // #3590: a module that throws after it waited, and a class that only
+      // running code of the test could name
+      ["runtime-module-late.js", [...negative("runtime", "RangeError", ["module"]), "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;", 'throw new RangeError("x");'], "PASS", ""],
+      ["runtime-module-late-none.js", [...negative("runtime", "RangeError", ["module"]), "await Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;"], "FAIL", "none thrown"],
+      ["runtime-trapped-name.js", [...negative("runtime", "RangeError"), 'throw { constructor: new Proxy(() => {}, { get() { return "RangeError"; } }), message: "x" };'], "FAIL", "expected RangeError"],
       ["runtime-unresolvable.js", [...negative("runtime", "ReferenceError"), "unresolvable;"], "PASS", ""],
       ["runtime-none.js", [...negative("runtime", "ReferenceError"), "var x = 1;"], "FAIL", "none thrown"],
       // #2067: a runtime negative is graded on the test Script's own
