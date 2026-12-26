@@ -275,6 +275,13 @@ function HostPathIsWellFormed(const APath: string): Boolean;
   HOST_PATH_MALFORMED_REASON. }
 function HostPathHasNul(const APath: string): Boolean;
 
+{ True when APath has an embedded NUL (HostPathHasNul) or an unpaired UTF-16
+  surrogate, and so names no file: no host name holds a NUL, and a lone
+  surrogate has no UTF-8 bytes, so a conversion would drop it or put U+FFFD
+  in its place and reach a file whose name lacks it. Scans APath without
+  allocating. }
+function HostPathIsMalformed(const APath: string): Boolean;
+
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
   the RTL's conversion to the file-system code page yields exactly APath's
   UTF-8 bytes. A path is judged by its UTF-8 bytes (CanonicalHostPath), while
@@ -869,6 +876,31 @@ end;
 function HostPathHasNul(const APath: string): Boolean;
 begin
   Result := Pos(#0, APath) > 0;
+end;
+
+function HostPathIsMalformed(const APath: string): Boolean;
+var
+  Index, Count: Integer;
+  CodeUnit: Word;
+begin
+  Count := Length(APath);
+  Index := 1;
+  while Index <= Count do
+  begin
+    CodeUnit := Ord(APath[Index]);
+    if CodeUnit = 0 then
+      Exit(True);
+    if (CodeUnit >= $D800) and (CodeUnit <= $DFFF) then
+    begin
+      { a high surrogate followed by a low one is a pair }
+      if (CodeUnit > $DBFF) or (Index = Count) or
+         (Ord(APath[Index + 1]) < $DC00) or (Ord(APath[Index + 1]) > $DFFF) then
+        Exit(True);
+      Inc(Index);
+    end;
+    Inc(Index);
+  end;
+  Result := False;
 end;
 
 function HostPathNulOpenError(const AShown: string): EFOpenError;

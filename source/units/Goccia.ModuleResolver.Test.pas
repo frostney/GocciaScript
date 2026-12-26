@@ -41,6 +41,7 @@ type
     procedure TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
     procedure TestResolveRefusesPackageTargetWithEmbeddedNul;
     procedure TestFileSystemContentRefusesPathWithEmbeddedNul;
+    procedure TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe;
   public
     procedure SetupTests; override;
   end;
@@ -73,6 +74,8 @@ begin
     TestResolveRefusesPackageTargetWithEmbeddedNul);
   Test('File system module content refuses a path with an embedded NUL',
     TestFileSystemContentRefusesPathWithEmbeddedNul);
+  Test('Resolve refuses a specifier or alias target with an unpaired surrogate before probing',
+    TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe);
 end;
 
 procedure TModuleResolverTests.RecordProbe(const ACandidatePath: string);
@@ -343,6 +346,66 @@ begin
       Expect<Boolean>(FProbeCalled).ToBe(False);
       Expect<string>(FailureMessage).ToBe(
         Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['bad-alias']));
+    finally
+      Resolver.Free;
+    end;
+  finally
+    RemoveTempTree(TempDir);
+  end;
+end;
+
+procedure TModuleResolverTests.TestResolveRefusesSpecifierWithUnpairedSurrogateBeforeProbe;
+const
+  REPLACEMENT = Char($FFFD);
+  SPECIFIERS: array[0..3] of string = ('./present.js' + Char($D800),
+    './pre' + Char($DC00) + 'sent.js', Char($DBFF) + './present.js',
+    './present.js' + Char($DC00) + Char($D800));
+var
+  EntryPath, TempDir: string;
+  Raised: Boolean;
+  Resolver: TTestModuleResolver;
+  I: Integer;
+
+  procedure ExpectRefused(const ASpecifier: string);
+  begin
+    FProbeCalled := False;
+    Raised := False;
+    try
+      Resolver.Resolve(ASpecifier, EntryPath);
+    except
+      on E: EModuleNotFound do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Expect<Boolean>(FProbeCalled).ToBe(False);
+  end;
+
+begin
+  TempDir := CreateUniqueTempDir('goccia_resolver_surrogate_');
+  try
+    { the files a conversion that dropped the surrogate, or put U+FFFD in
+      its place, would reach }
+    WriteUTF8FileText(TempDir + PathDelim + 'present.js', 'export const x = 1;');
+    WriteUTF8FileText(TempDir + PathDelim + 'present.js' + REPLACEMENT,
+      'export const x = 2;');
+    WriteUTF8FileText(TempDir + PathDelim + 'pre' + REPLACEMENT + 'sent.js',
+      'export const x = 3;');
+    EntryPath := TempDir + PathDelim + 'entry.js';
+    Resolver := TTestModuleResolver.Create(TempDir);
+    try
+      Resolver.ProbeGuard := RecordProbe;
+      Resolver.AddAlias('bad-alias', './present.js' + Char($D800));
+      for I := 0 to High(SPECIFIERS) do
+        ExpectRefused(SPECIFIERS[I]);
+      ExpectRefused('bad-alias');
+      { a surrogate pair is a character: the specifier is probed }
+      FProbeCalled := False;
+      try
+        Resolver.Resolve('./present-' + Char($D83D) + Char($DE00) + '.js', EntryPath);
+      except
+        on E: EModuleNotFound do;
+      end;
+      Expect<Boolean>(FProbeCalled).ToBe(True);
     finally
       Resolver.Free;
     end;

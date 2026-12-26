@@ -1417,6 +1417,49 @@ await section("test262 runner: every run and its agents take UTC as the local zo
   }
 });
 
+await section("test262 runner: an agent's report comes back code unit for code unit, an unpaired surrogate included...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(join(suite, "test", "built-ins"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    const sent = '"a\\uD800b\\uDC00c\\u00E9\\uD83D\\uDE00\\uFFFE\\uFFFD\\u0000z"';
+    writeFileSync(join(suite, "test", "built-ins", "report.js"), [
+      "/*---",
+      "features: [SharedArrayBuffer]",
+      "---*/",
+      "$262.agent.start(`",
+      "  $262.agent.receiveBroadcast(() => {",
+      `    $262.agent.report(${sent.replaceAll("\\", "\\\\")});`,
+      "    $262.agent.leaving();",
+      "  });",
+      "`);",
+      "$262.agent.broadcast(new SharedArrayBuffer(4));",
+      "let report = null;",
+      "for (const _ of Array.from({ length: 60000 })) {",
+      "  report = $262.agent.getReport();",
+      "  if (report !== null) break;",
+      "  $262.agent.sleep(1);",
+      "}",
+      `const sent = ${sent};`,
+      "if (report !== sent) throw new Error('report ' + JSON.stringify(report) + ', sent ' + JSON.stringify(sent));",
+      "",
+    ].join("\n"));
+    const out = join(tmp, "report.json");
+    const proc = spawnSync([TEST262RUNNER, "--suite-dir", suite, "--jobs=1", "--isolation=process", "--output", out], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(readFileSync(out, "utf8"));
+    if (proc.exitCode !== 0 || report.summary.passed !== report.summary.totalRun || report.summary.totalRun === 0)
+      throw new Error(`an agent's report should come back as it was sent, got exit ${proc.exitCode}: ` +
+        `${JSON.stringify(report.results)} ${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {
@@ -6251,7 +6294,9 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
         throw new Error(`engine text ${label} failed checks: ${res.json.files?.[0]?.result}`);
     }
 
-    // Lone surrogates in import specifiers and config module manifests must not get around read permissions under an ASCII locale
+    // A lone surrogate in an import specifier or a config module manifest names no file (ADR 0372): the request fails
+    // as a missing module or manifest does, under a read deny on the file named without it and outside the project
+    // alike, and never reads that file, under an ASCII locale too
     if (process.platform !== "win32") {
       const cEnv = { ...process.env, LC_ALL: "C" };
       const permRoot = join(tmp, "surrogate-read-perms");
@@ -6306,8 +6351,8 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
       ] as const) {
         const res = spawnSync([resolve(RUNNER), ...args], { cwd, env: cEnv, stdout: "pipe", stderr: "pipe" });
         const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
-        if (res.exitCode === 0 || !combined.includes("PermissionDenied"))
-          throw new Error(`${desc}: expected PermissionDenied, got exit=${res.exitCode} output=${combined}`);
+        if (res.exitCode === 0 || !combined.includes("Module not found") || /read 7|outside 99/.test(combined))
+          throw new Error(`${desc}: expected Module not found, got exit=${res.exitCode} output=${combined}`);
       }
 
       for (const ext of ["json", "js"] as const) {
@@ -6321,7 +6366,7 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
           { cwd: cfgDenyDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
         );
         const cfgDenyOut = cfgDenyRes.stdout.toString("utf8") + cfgDenyRes.stderr.toString("utf8");
-        if (cfgDenyRes.exitCode === 0 || !cfgDenyOut.includes("PermissionDenied"))
+        if (cfgDenyRes.exitCode === 0 || !cfgDenyOut.includes('"modules" names ./man-') || cfgDenyOut.includes("read 7"))
           throw new Error(
             `a lone surrogate in a config .${ext} modules path does not get around a read deny under an ASCII locale: got exit=${cfgDenyRes.exitCode} output=${cfgDenyOut}`,
           );
@@ -6335,7 +6380,7 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
           { cwd: cfgOutDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
         );
         const cfgOutOut = cfgOutRes.stdout.toString("utf8") + cfgOutRes.stderr.toString("utf8");
-        if (cfgOutRes.exitCode === 0 || !cfgOutOut.includes("PermissionDenied"))
+        if (cfgOutRes.exitCode === 0 || !cfgOutOut.includes('"modules" names ./.') || cfgOutOut.includes("outside 99"))
           throw new Error(
             `a lone surrogate in a config .${ext} modules path does not escape the project root under an ASCII locale: got exit=${cfgOutRes.exitCode} output=${cfgOutOut}`,
           );
@@ -22611,6 +22656,32 @@ await section("Loader: attributed virtual modules reinterpret their stored conte
     throw new Error(`Attributed virtual module failed: ${proc.stderr.toString()}`);
   if (!containsLine(proc.stdout.toString(), "65"))
     throw new Error(`Attributed virtual module should expose source bytes: ${proc.stdout.toString()}`);
+});
+
+await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF BF BD, as TextEncoder encodes it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const manifest = join(tmp, "modules.mjs");
+    writeFileSync(manifest, 'export default {"host:lone": {content: "a\\uD800b"}};\n');
+    const proc = spawnSync(
+      [RUNNER, "-", "--source-type=module", "--print", "--modules", manifest],
+      {
+        stdin: new TextEncoder().encode(
+          'import bytes from "host:lone" with { type: "bytes" };\n' +
+            'import text from "host:lone" with { type: "text" };\n' +
+            '[Array.from(bytes).join(","), text === "a\\uD800b", ' +
+            'Array.from(new TextEncoder().encode(text)).join(",")].join(" ");',
+        ),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 0 || !containsLine(proc.stdout.toString(), "97,239,191,189,98 true 97,239,191,189,98"))
+      throw new Error(`A virtual module's bytes should encode an unpaired surrogate as EF BF BD: ${output}`);
+  } finally {
+    clean(tmp);
+  }
 });
 
 await section("Loader: virtual definitions validate eagerly but JavaScript parses lazily...", async () => {

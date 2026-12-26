@@ -3216,5 +3216,276 @@ console.log("Module specifiers and config paths with embedded NUL characters are
   }
 }
 
+console.log("Module specifiers and config paths with an unpaired surrogate are refused in every locale...");
+// The scripts print "R" + "AN" and "LO" + "ADED", so a refusal's code frame, which
+// shows the script's source, never holds the marker the checks look for.
+{
+  // No file name holds a lone surrogate (ADR 0372). Each request below names a file beside two that a lossy
+  // conversion would reach instead, the one named without the surrogate and the one with U+FFFD in its place, and
+  // each fails as a request for a missing file does, under every locale and whatever the read scopes say.
+  const FFFD = "\uFFFD";
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const data = join(proj, "data");
+    const legacyPkg = join(proj, "node_modules", "legacy");
+    mkdirSync(data, { recursive: true });
+    mkdirSync(legacyPkg, { recursive: true });
+    mkdirSync(join(proj, "lib"));
+    for (const name of ["key.txt", `key${FFFD}.txt`, `ke${FFFD}y.txt`, `${FFFD}key.txt`]) writeFileSync(join(data, name), "LOADED\n");
+    for (const name of ["val.json", `val${FFFD}.json`]) writeFileSync(join(data, name), '{"a":"LOADED"}\n');
+    for (const name of ["mod.js", `mod${FFFD}.js`, `mo${FFFD}d.js`]) writeFileSync(join(data, name), 'export const x = "LOADED";\n');
+    writeFileSync(join(legacyPkg, "package.json"), JSON.stringify({ name: "legacy", type: "module" }));
+    for (const name of ["sub.js", `sub${FFFD}.js`]) writeFileSync(join(legacyPkg, name), 'export const v = "LOADED";\n');
+
+    const dynamicCases: [string, string, string | undefined][] = [
+      ["text-start", "./data/\\uD800key.txt", "text"],
+      ["text-mid", "./data/ke\\uDBFFy.txt", "text"],
+      ["text-end", "./data/key\\uDC00.txt", "text"],
+      ["json-end", "./data/val\\uDFFF.json", "json"],
+      ["bytes-mid", "./data/ke\\uD800y.txt", "bytes"],
+      ["mod-mid", "./data/mo\\uDC00d.js", undefined],
+      ["mod-end", "./data/mod\\uD800.js", undefined],
+      ["mod-pair-reversed", "./data/mod\\uDC00\\uD800.js", undefined],
+      ["dir", "./da\\uD800ta/mod.js", undefined],
+    ];
+    writeFileSync(
+      join(proj, "dynamic.mjs"),
+      [
+        "const cases = [",
+        ...dynamicCases.map(
+          ([label, spec, type]) =>
+            `  [${JSON.stringify(label)}, "${spec}", ${type ? `{ with: { type: ${JSON.stringify(type)} } }` : "undefined"}],`,
+        ),
+        "];",
+        "for (const [label, spec, opts] of cases) {",
+        "  try {",
+        "    const m = opts ? await import(spec, opts) : await import(spec);",
+        '    console.log(label + " LO" + "ADED " + String(m.default ?? m.x));',
+        "  } catch (e) {",
+        '    console.log(label + " " + e.name + ": " + JSON.stringify(e.message));',
+        "  }",
+        "}",
+        // the file: URL keeps the character's place as U+FFFD's bytes, as Node's does
+        'console.log("resolve " + import.meta.resolve("./data/mod\\uD800.js").split("/").pop());',
+      ].join("\n") + "\n",
+    );
+    const evalSpec = (spec: string): string => JSON.parse(`"${spec}"`);
+    for (const [localeLabel, locale] of [
+      ["LC_ALL=C", ASCII_LOCALE],
+      ["a UTF-8 locale", UTF8_LOCALE],
+      ["a Latin-1 locale", LATIN1_LOCALE],
+    ] as const) {
+      for (const [label, flags] of [
+        ["with a read grant", ["--allow-read=./data"]],
+        ["without a read grant", []],
+        ["under a deny-read on the files a conversion would reach", ["--allow-read=./data", "--deny-read=./data/key.txt", "--deny-read=./data/mod.js"]],
+        ["under an allow-read of only the files a conversion would reach", ["--allow-read=./data/key.txt", "--allow-read=./data/val.json", "--allow-read=./data/mod.js"]],
+      ] as const) {
+        const context = `dynamic surrogate imports (${label}, ${localeLabel})`;
+        const auditPath = join(proj, "audit-surrogate.jsonl");
+        rmSync(auditPath, { force: true });
+        const res = run(RUNNER, ["dynamic.mjs", ...flags, `--audit-log=${auditPath}`], { cwd: proj, env: locale });
+        expectExit(res, 0, context);
+        expectExcludes(res.stdout, "LOADED", context);
+        expectExcludes(res.stdout, "PermissionDenied", context);
+        for (const [caseLabel, spec] of dynamicCases)
+          expectIncludes(res.stdout, `${caseLabel} Error: ${JSON.stringify(`Module not found: "${evalSpec(spec)}"`)}`, context);
+        expectIncludes(res.stdout, "resolve mod%EF%BF%BD.js", context);
+        const events = readEvents(auditPath);
+        if (events.length > 0) throw new Error(`${context} must not probe or read any file: ${JSON.stringify(events)}`);
+      }
+
+      // A static import, a bare specifier, a prefix alias, a sandbox path and a registered module's directory.
+      writeFileSync(join(proj, "static.mjs"), 'import { x } from "./data/mod\\uD800.js";\nconsole.log("R" + "AN " + x);\n');
+      const staticRes = run(RUNNER, ["static.mjs", "--allow-read=./data"], { cwd: proj, env: locale });
+      expectExit(staticRes, 1, `static surrogate import (${localeLabel})`);
+      expectIncludes(staticRes.combined, 'Module not found: "./data/mod', `static surrogate import (${localeLabel})`);
+      expectExcludes(staticRes.combined, 'Module not found: "./data/mod.js"', `static surrogate import (${localeLabel})`);
+      expectExcludes(staticRes.stdout, "RAN", `static surrogate import (${localeLabel})`);
+
+      writeFileSync(
+        join(proj, "bare-and-alias.mjs"),
+        [
+          'for (const p of ["legacy/sub\\uD800.js", "@d/key\\uDC00.txt", "./lib\\uD800/v.js", "./lib/v\\uDC00.js"]) {',
+          "  try {",
+          '    const m = p.startsWith("@d/") ? await import(p, { with: { type: "text" } }) : await import(p);',
+          '    console.log("LO" + "ADED " + JSON.stringify(p) + " " + String(m.default ?? m.v));',
+          "  } catch (e) {",
+          '    console.log(JSON.stringify(p) + " -> " + e.name + ": " + JSON.stringify(e.message));',
+          "  }",
+          "}",
+          'console.log("GOOD " + (await import("./lib/v.js")).default);',
+        ].join("\n") + "\n",
+      );
+      const bareRes = run(
+        RUNNER,
+        [
+          "bare-and-alias.mjs",
+          "--allow-import=node_modules",
+          "--allow-read=.",
+          "--alias",
+          "@d/=./data/",
+          "--module",
+          `${join(proj, "lib", "v.js")}=export default 7`,
+        ],
+        { cwd: proj, env: locale },
+      );
+      expectExit(bareRes, 0, `bare, alias and registered surrogate imports (${localeLabel})`);
+      expectExcludes(bareRes.stdout, "LOADED", `bare, alias and registered surrogate imports (${localeLabel})`);
+      expectIncludes(bareRes.stdout, "GOOD 7", `bare, alias and registered surrogate imports (${localeLabel})`);
+      for (const spec of ["legacy/sub\\ud800.js", "@d/key\\udc00.txt", "./lib\\ud800/v.js", "./lib/v\\udc00.js"])
+        expectIncludes(bareRes.stdout, `Module not found: \\"${spec}\\"`, `surrogate import ${spec} (${localeLabel})`);
+
+      writeFileSync(
+        join(proj, "sandbox-import.mjs"),
+        [
+          "try {",
+          '  const m = await import("/data/key\\uD800.txt", { with: { type: "text" } });',
+          '  console.log("LO" + "ADED " + m.default);',
+          "} catch (e) {",
+          '  console.log(e.name + ": " + JSON.stringify(e.message));',
+          "}",
+          'console.log("resolve " + import.meta.resolve("/data/key\\uD800.txt"));',
+        ].join("\n") + "\n",
+      );
+      const sbRes = run(RUNNER, ["sandbox-import.mjs", "--sandbox", "--copy", "./data=/data"], { cwd: proj, env: locale });
+      expectExit(sbRes, 0, `sandbox surrogate import (${localeLabel})`);
+      expectExcludes(sbRes.stdout, "LOADED", `sandbox surrogate import (${localeLabel})`);
+      expectIncludes(sbRes.stdout, 'Error: "Module not found: \\"/data/key\\ud800.txt\\""', `sandbox surrogate import (${localeLabel})`);
+      expectIncludes(sbRes.stdout, "resolve file:///data/key%EF%BF%BD.txt", `sandbox surrogate resolve (${localeLabel})`);
+    }
+
+    // Paths a config names: each fails as a missing file would, never reading a file a conversion would reach, and
+    // a read scope with a lone surrogate is refused as one with a NUL is. Each case runs where the file named
+    // without the surrogate and the one with U+FFFD in its place both exist and would print LOADED.
+    const twins = (name: string, at: number, text: string): Record<string, string> => ({
+      [name]: text,
+      [name.slice(0, at) + FFFD + name.slice(at)]: text,
+    });
+    const configCases: {
+      label: string;
+      files: Record<string, string>;
+      config: Record<string, unknown>;
+      flags?: string[];
+      script?: string;
+      expected: string[];
+      unexpected?: string[];
+    }[] = [
+      {
+        label: "import-map",
+        files: { ...twins("map.json", 3, JSON.stringify({ imports: { x: "./real.js" } })), "real.js": 'export const x = "LOADED";\n' },
+        config: { "import-map": "./map\uD800.json" },
+        script: 'import { x } from "x";\nconsole.log("R" + "AN " + x);\n',
+        expected: ["Import map not found"],
+      },
+      {
+        label: "imports target",
+        files: twins("real.js", 4, 'export const x = "LOADED";\n'),
+        config: { imports: { m: "./real\uDC00.js" } },
+        script: 'import { x } from "m";\nconsole.log("R" + "AN " + x);\n',
+        expected: ['Module not found: "m"'],
+      },
+      // A repeatable option ("globals", "modules", "alias", "global") keeps its values as 8-bit text, which would put
+      // U+FFFD in the surrogate's place, so the config refuses such a value as it is read, naming it.
+      {
+        label: "globals module",
+        files: twins("g.js", 1, 'console.log("LOADED"); export const G = 1;\n'),
+        config: { globals: ["./g\uD800.js"] },
+        expected: ['"globals" names ./g', MALFORMED_PATH],
+      },
+      {
+        label: "globals data file",
+        files: twins("secret.json", 6, '{"LEAK": "LOADED"}\n'),
+        config: { globals: ["./secret\uD800.json"] },
+        expected: ['"globals" names ./secret', MALFORMED_PATH],
+      },
+      {
+        label: "globals data file under a deny-read on the files a conversion would reach",
+        files: twins("secret.json", 6, '{"LEAK": "LOADED"}\n'),
+        config: {
+          globals: ["./secret\uDC00.json"],
+          permissions: { "allow-read": ["."], "deny-read": ["./secret.json", `./secret${FFFD}.json`] },
+        },
+        expected: ['"globals" names ./secret', MALFORMED_PATH],
+      },
+      {
+        label: "globals data file under --deny-read on the file named without the surrogate",
+        files: twins("secret.json", 6, '{"LEAK": "LOADED"}\n'),
+        config: { globals: ["./secret\uD800.json"] },
+        flags: ["--deny-read=./secret.json"],
+        expected: ['"globals" names ./secret', MALFORMED_PATH],
+      },
+      {
+        label: "modules",
+        files: twins("mods.json", 4, JSON.stringify({ "v:mod": 'console.log("LOADED"); export const v = 5;' })),
+        config: { modules: ["./mods\uD800.json"] },
+        script: 'import { v } from "v:mod";\nconsole.log("R" + "AN " + v);\n',
+        expected: ['"modules" names ./mods', MALFORMED_PATH],
+      },
+      {
+        label: "alias",
+        files: { ...twins("d/key.txt", 1, "LOADED\n") },
+        config: { alias: ["@d/=./d\uD800/"] },
+        script: 'const m = await import("@d/key.txt", { with: { type: "text" } });\nconsole.log("R" + "AN " + m.default);\n',
+        expected: ['"alias" names @d/=./d', MALFORMED_PATH],
+      },
+      {
+        label: "inline global",
+        files: {},
+        config: { global: ["LEAK=a\uDC00b"] },
+        expected: ['"global" holds an unpaired surrogate'],
+      },
+      {
+        label: "host-environment",
+        files: twins("env.js", 3, 'console.log("LOADED");\n'),
+        config: { "host-environment": "./env\uDC00.js" },
+        expected: ['Module not found: "./env'],
+        unexpected: ['Module not found: "./env.js"'],
+      },
+      {
+        label: "deny-read scope",
+        files: twins("key.txt", 3, "LOADED\n"),
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./key\uD800.txt"] } },
+        expected: ['invalid scope in "permissions.deny-read": "./key', MALFORMED_PATH],
+      },
+      {
+        label: "allow-read scope",
+        files: twins("key.txt", 3, "LOADED\n"),
+        config: { permissions: { "allow-read": ["./key.txt\uDC00"] } },
+        expected: ['invalid scope in "permissions.allow-read": "./key.txt', MALFORMED_PATH],
+      },
+    ];
+    for (const c of configCases) {
+      const dir = join(tmp, `cfg-surrogate-${c.label.replace(/[^a-z]+/g, "-")}`);
+      mkdirSync(dir);
+      for (const [name, text] of Object.entries(c.files)) {
+        mkdirSync(join(dir, name, ".."), { recursive: true });
+        writeFileSync(join(dir, name), text);
+      }
+      writeFileSync(join(dir, "goccia.json"), JSON.stringify(c.config));
+      writeFileSync(
+        join(dir, "run.mjs"),
+        c.script ?? 'console.log("R" + "AN " + (typeof LEAK === "undefined" ? "" : LEAK));\n',
+      );
+      for (const [localeLabel, locale] of [
+        ["LC_ALL=C", ASCII_LOCALE],
+        ["a UTF-8 locale", UTF8_LOCALE],
+        ["a Latin-1 locale", LATIN1_LOCALE],
+      ] as const) {
+        const context = `config ${c.label} with a lone surrogate (${localeLabel})`;
+        const res = run(RUNNER, ["run.mjs", "-P", ...(c.flags ?? [])], { cwd: dir, env: locale });
+        expectExit(res, 1, context);
+        for (const text of c.expected) expectIncludes(res.combined, text, context);
+        for (const text of c.unexpected ?? []) expectExcludes(res.combined, text, context);
+        expectExcludes(res.combined, "LOADED", context);
+        expectExcludes(res.stdout, "RAN", context);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 clean(privateHome);
 console.log("\nAll test-cli-permissions.ts tests passed.");

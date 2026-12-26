@@ -281,6 +281,49 @@ describe("dynamic import()", () => {
     }
   });
 
+  test("rejects specifiers with an unpaired surrogate instead of loading the file named without it", async () => {
+    // helpers/math-utils.js, note.txt, config.json and asset.bin exist: a
+    // conversion that dropped the surrogate, or put U+FFFD in its place,
+    // would load another file than the one named
+    const cases = [
+      ["./helpers/math-utils.js\uD800", undefined],
+      ["./helpers/math-\uD800utils.js", undefined],
+      ["./helpers/\uDC00math-utils.js", undefined],
+      ["./helpers\uD800/math-utils.js", undefined],
+      ["./helpers/math-utils.js\uDC00\uD800", undefined],
+      ["./helpers/no\uD800te.txt", { with: { type: "text" } }],
+      ["./helpers/config\uDBFF.json", { with: { type: "json" } }],
+      ["./helpers/asset.bin\uDFFF", { with: { type: "bytes" } }],
+    ];
+    for (const [specifier, options] of cases) {
+      let caught = null;
+      try {
+        if (options) {
+          await import(specifier, options);
+        } else {
+          await import(specifier);
+        }
+      } catch (e) {
+        caught = e;
+      }
+      // The specifier leads each line, so a failure names the case.
+      expect(`${JSON.stringify(specifier)}: ${caught instanceof Error ? caught.message : String(caught)}`).toBe(
+        `${JSON.stringify(specifier)}: Module not found: "${specifier}"`,
+      );
+    }
+  });
+
+  test("a surrogate pair in a specifier is a character, not a malformed path", async () => {
+    let caught = null;
+    try {
+      await import("./helpers/math-utils-\u{1F600}.js");
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught instanceof Error).toBe(true);
+    expect(caught.message.startsWith('Module not found: "./helpers/math-utils-\u{1F600}.js"')).toBe(true);
+  });
+
   test("import.defer rejects a specifier with an embedded NUL", async () => {
     let caught = null;
     try {

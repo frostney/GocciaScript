@@ -92,6 +92,24 @@ describe("import.meta", () => {
     expect(resolved).toBe(expected);
   });
 
+  test("import.meta.resolve keeps a lone surrogate as U+FFFD's UTF-8 bytes, as the WHATWG URL serializer does", () => {
+    // dropped, the URL would name /a-e.js, a file whose name lacks it
+    const cases = [
+      ["/\uD800a-e.js", "/%EF%BF%BDa-e.js"],
+      ["/a-\uD800e.js", "/a-%EF%BF%BDe.js"],
+      ["/a-e.js\uDC00", "/a-e.js%EF%BF%BD"],
+      ["/a-\uDC00\uD800e.js", "/a-%EF%BF%BD%EF%BF%BDe.js"],
+    ];
+    for (const [specifier, path] of cases) {
+      const expected = driveMatch ? "file:///" + driveMatch[1] + path : "file://" + path;
+      expect(`${JSON.stringify(specifier)}: ${import.meta.resolve(specifier)}`).toBe(
+        `${JSON.stringify(specifier)}: ${expected}`,
+      );
+    }
+    const relative = import.meta.resolve("./helpers/math-\uD800.js");
+    expect(relative.endsWith("/helpers/math-%EF%BF%BD.js")).toBe(true);
+  });
+
   test("import.meta.url percent-encodes spaces in the path", () => {
     // The URL should not contain raw spaces
     expect(import.meta.url.includes(" ")).toBe(false);

@@ -527,6 +527,34 @@ describe("ast.parse", () => {
     const src = 'const x = "\uFFFF\uFFFE";';
     expect(parse(src).source).toBe(src);
   });
+
+  // Every kind of character at the start, the middle and the end of a string
+  // literal, a template, a line and a block comment: the text handed back is
+  // the text given, code unit for code unit, so every range reads the same
+  // text from either.
+  test("returns every code unit it was given, astral characters and lone surrogates included", () => {
+    const characters = ["\u00E9", "\u4E2D", "\u{1F600}", "\uD800", "\uDBFF", "\uDC00", "\uDFFF", "\uFFFD", "\uFFFE", "\uFFFF", "\uFDD0", "\u0000"];
+    for (const c of characters) {
+      for (const text of [c + "ab", "a" + c + "b", "ab" + c]) {
+        const src = `const s = "${text}";\nconst t = \`${text}\`;\n// ${text}\n/* ${text} */\n`;
+        const result = parse(src, { tokens: true });
+        const label = JSON.stringify(src);
+        expect(`${label}: ${result.source === src}`).toBe(`${label}: true`);
+        const ranges = [
+          ...result.root.children,
+          ...result.comments,
+          ...result.tokens,
+        ];
+        for (const range of ranges) {
+          expect(result.source.slice(range.start, range.end)).toBe(src.slice(range.start, range.end));
+        }
+        const comments = result.comments.map((comment) => src.slice(comment.start, comment.end));
+        expect(comments).toEqual([`// ${text}`, `/* ${text} */`]);
+        const literal = result.tokens.find((token) => token.type === "StringLiteral");
+        expect(src.slice(literal.start, literal.end)).toBe(`"${text}"`);
+      }
+    }
+  });
 });
 
 // ES2027 §16.1.1 ScriptBody and §8.6.6 ContainsUsing.
