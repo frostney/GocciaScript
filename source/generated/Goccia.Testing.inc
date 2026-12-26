@@ -3620,10 +3620,12 @@ const
     '    // the snapshot text a toMatchSnapshot or toMatchInlineSnapshot compares, reached as Vitest 4.1.10''s'#10 +
     '    // SnapshotClient.match and SnapshotState.match reach it. A step that ends the match early first counts the'#10 +
     '    // snapshot''s key and marks it checked, so its stored entry is neither obsolete nor removed by -u: a received value'#10 +
-    '    // that is no object under a property shape, a comparison of the shape that throws or does not match (the'#10 +
-    '    // snapshot.check natives, before Vitest''s markAsChecked), and a serializer that throws (as SnapshotState.match has'#10 +
-    '    // counted and checked the key by then, but for an inline matcher leaves an external entry of that key unchecked).'#10 +
-    '    // The shape is put over the value between them, where an error counts nothing, as in Vitest'#10 +
+    '    // that is no object under a property shape, and a comparison of the shape that throws or does not match, call'#10 +
+    '    // check(false), as SnapshotClient.match calls markAsChecked; a serializer that throws calls check(inline), as'#10 +
+    '    // SnapshotState.match has counted the key by then and, for an inline matcher, left an external entry of that key'#10 +
+    '    // unchecked. The shape is put over the value between them, where an error counts nothing, as in Vitest. The key is'#10 +
+    '    // counted after the comparison and the serializer run, where Vitest counts it before, so a snapshot taken inside an'#10 +
+    '    // asymmetricMatch or a serializer takes the number before the outer one''s, the reverse of Vitest''s order'#10 +
     '    function snapshotText(actual, properties, hasProperties, hint, inline) {'#10 +
     '      const check = (keepExternal) => snapshotNatives.check(snapshotTestName, hint, keepExternal);'#10 +
     '      let value = actual;'#10 +

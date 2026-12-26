@@ -1,8 +1,9 @@
-// Differential suite S — test.each and describe.each tables. Vitest decides:
+// Differential suite S — .each and .for tables. Vitest decides:
 // goccia's .each targets @vitest/runner's each, which spreads a row only when
 // every row of the table is an array, reads the table through its every and
-// forEach, and reads a template as formatTemplateString does. The title tests
-// below fail on purpose, so the failed-test names compare the titles too.
+// forEach (.for through forEach alone), and reads a template as
+// formatTemplateString does. The title tests below fail on purpose, so the
+// failed-test names compare the titles too.
 
 const fail = () => {
   throw new Error("title");
@@ -51,12 +52,41 @@ describe("each rows", () => {
   });
 });
 
+describe("for items", () => {
+  const items = [];
+  const keep = (label) => (item) => {
+    items.push([label, item]);
+  };
+  test.for([[1], , [2]])("for holes", keep("holes"));
+  test.for([[1, 2], 3])("for mixed", keep("mixed"));
+  test.for({ forEach: (f) => f([1], 0) })("for its own forEach", keep("own forEach"));
+  test.for([1, 2], 3)("for an array with more arguments", keep("more arguments"));
+  test.for`
+    a | b
+    ${1} | ${2}
+    ${3}
+  `("for a template with a short row", keep("template"));
+  test("passed each item whole, read through forEach alone", () => {
+    expect(items).toEqual([
+      ["holes", [1]],
+      ["holes", [2]],
+      ["mixed", [1, 2]],
+      ["mixed", 3],
+      ["own forEach", [1]],
+      ["more arguments", { 12: 3 }],
+      ["template", { a: 1, b: 2 }],
+    ]);
+  });
+});
+
 describe("each titles", () => {
   test.each([
     [1, "a", { b: 1 }],
     [2, "b", [3]],
   ])("arrays %# %$ %s %i %j %o %% $0 $1 end", fail);
   test.each([[1, 2], 3])("mixed %s %i $0", fail);
+  test.each([[1], , [2]])("holes %#", fail);
+  test.for([[1], , [2]])("for holes %# %s", fail);
   test.each([{ a: 1, b: { c: 2 } }, { a: "x" }])("object $a $b.c %s", fail);
   test.each`
     a | b

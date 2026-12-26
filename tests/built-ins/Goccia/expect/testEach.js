@@ -183,9 +183,8 @@ describe.skip.each([[1, 2]])("skipped suite %i", (...args) => {
   });
 });
 
-describe.todo.each([[1], [2]])("todo suite %i", () => {
-  suites.push(["todo"]);
-});
+// no function: describe.todo never calls one (#3647), where Vitest does
+describe.todo.each([[1], [2]])("todo suite %i");
 
 test.todo.each([[1], [2]])("todo test %i");
 
@@ -194,7 +193,7 @@ test.skip.each([[1], 2])("skipped test %s", () => {
 });
 
 describe("describe.each", () => {
-  test("passed mixed rows whole, collected a skipped suite and never called a todo suite", () => {
+  test("passed mixed rows whole and collected a skipped suite", () => {
     expect(suites).toEqual([
       ["mixed", [[1, 2]]],
       ["mixed", [3]],
