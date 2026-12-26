@@ -95,26 +95,58 @@ begin
   end;
 end;
 
-{ --test: the file's suites registered (Err: the uncaught error while registering them, '' for none), run them;
-  their result as one JSON line on stdout, a throw while registering or running a suite error }
-procedure ReportTests(const Err: UnicodeString);
-var Json, E, Late: UnicodeString;
+type
+  { the limits the command line gives a file's run, each 0 for none: --timeout in milliseconds, --max-instructions and
+    --max-stack (--max-memory is HeapCeiling). Every mode that runs a file takes them from here: the plain run arms them
+    itself, and --test gives them to its engine (TGocciaEngine), which arms them as GocciaTestRunner's engine does }
+  TRunLimits = record
+    TimeoutMs, MaxInstructions: Int64;
+    MaxStack: Integer;
+  end;
+
+{ a spent limit as GocciaRunner and GocciaTestRunner name it (Goccia.CLI.FileEngine AbortErrorInfoOf): the deadline and
+  the budget the command line gave, and a memory limit or the host's abort by its own text (Text) }
+function SpentLimitText(Aborted: TGocciaAbort; const Limits: TRunLimits; const Text: UnicodeString): UnicodeString;
 begin
-  if Err <> '' then E := Err
-  else if RunTestSuites(Json, E, Late) and (Late = '') then
+  case Aborted of
+    gaTimeout: Result := 'file timed out after ' + UnicodeString(IntToStr(Limits.TimeoutMs)) + 'ms';
+    gaInstructionLimit: Result := 'Execution exceeded instruction limit of ' + UnicodeString(IntToStr(Limits.MaxInstructions));
+  else Result := Text;
+  end;
+end;
+
+{ --test: the suite error line, which says why the file has no report }
+procedure ReportSuiteError(const E: UnicodeString);
+begin
+  WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
+  Halt(0);
+end;
+
+{ --test: the file's entry ran (R), then its suites under the same limits (TGocciaEngine.RunTests); their result as one
+  JSON line on stdout. A throw while registering or running a suite, or a limit spent anywhere from the entry's
+  compile to the end of the report, is the suite error: a spent limit by its own text (SpentLimitText), as
+  GocciaTestRunner reports the file }
+procedure ReportTests(Engine: TGocciaEngine; const R: TGocciaRunResult; const Limits: TRunLimits);
+var Json, E, Late: UnicodeString; Aborted: TGocciaAbort;
+begin
+  if R.Aborted <> gaNone then ReportSuiteError(SpentLimitText(R.Aborted, Limits, R.ErrorText));
+  if not R.Ok then ReportSuiteError(R.ErrorMessage);
+  Json := ''; E := ''; Aborted := gaNone;
+  if Engine.RunTests(Json, E, Aborted) and (Engine.LateError = '') then
   begin
     // a report's text is well-formed before it is encoded: an unpaired surrogate is U+FFFD, not dropped
     WriteLn('__GOCCIATEST__ ', UTF8Encode(ToWellFormedUTF16(Json)));
     Halt(0);
   end;
+  if Aborted <> gaNone then ReportSuiteError(SpentLimitText(Aborted, Limits, E));
   { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
     without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
-  if E = '' then E := Late;
-  { suites that did not finish and left no error to name (GocciaTestRunner's text for them): a suite error always says
-    why }
+  { RunTests names suites that did not finish and left no error of their own with GocciaTestRunner's text for them,
+    which a late error replaces: a suite error always says why }
+  Late := Engine.LateError;
+  if (Late <> '') and ((E = '') or (E = 'the test suites did not finish')) then E := Late;
   if E = '' then E := 'the test suites did not finish';
-  WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
-  Halt(0);
+  ReportSuiteError(E);
 end;
 
 { --test: the language profile and source type of the nearest goccia.json (Goccia.CLI.ConfigFile, as the CLIs find
@@ -207,13 +239,16 @@ end;
 
 { --test FILE: GocciaTestRunner's run of one test file. The engine with the test framework API (prelude/testing.js)
   and the host's globals, the file under its goccia.json profile as a script or a module (source-type, .mjs, or a
-  top-level import or export declaration), then its suites. Packages under node_modules, a config's virtual modules
-  and globals, and snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
-procedure RunTestFile(const FileName: string; const SrcText: UnicodeString);
+  top-level import or export declaration), then its suites, under the command line's limits (Limits) from the
+  entry's compile to the end of the suites' report, as GocciaTestRunner runs a file. --compat-annex-b (AnnexB) adds
+  HTML-like comments to the config's profile. Packages under node_modules, a config's virtual modules and globals, and
+  snapshots are GocciaTestRunner's alone, so the test-file sweeps run that (ADR 0300) }
+procedure RunTestFile(const FileName: string; const SrcText: UnicodeString; const Limits: TRunLimits; AnnexB: Boolean);
 var Prof: TLangProfile; SourceType: string; Err, ConfigJson: UnicodeString; Engine: TGocciaEngine; R: TGocciaRunResult;
   Caps: TGocciaCapabilities; ModuleSources, Ok: Boolean; Refusals: Int64;
 begin
   LoadTestConfig(FileName, Prof, SourceType, ConfigJson, Caps, ModuleSources);
+  if AnnexB then Prof.AnnexB := True;
   { the engine's creation (its set-up and what follows it) and the host's set-up: a refusal met there is the set-up's }
   Refusals := MemoryRefusalCount;
   try
@@ -236,6 +271,11 @@ begin
   Engine.TestMode := True;
   { --max-memory, else the file's config (LoadTestConfig) }
   if HeapCeiling > 0 then Engine.MaxMemory := HeapCeiling;
+  { the engine arms them when the entry is handed to it, keeps them through its suites and disarms them after their
+    report (TGocciaEngine.Run, RunTests) }
+  Engine.TimeoutMs := Limits.TimeoutMs;
+  Engine.MaxInstructions := Limits.MaxInstructions;
+  Engine.MaxFrames := Limits.MaxStack;
   if SourceType = 'module' then Engine.SourceKind := gskModule
   else if SourceType = 'script' then Engine.SourceKind := gskScript;
   Err := '';
@@ -251,8 +291,7 @@ begin
   SetActiveProfile(Prof);
   HoistTestMocks(FileName, SrcText);
   R := Engine.Run(FileName, SrcText);
-  if R.Ok then Err := '' else Err := R.ErrorMessage;
-  ReportTests(Err);
+  ReportTests(Engine, R, Limits);
 end;
 
 procedure ReportSamples;
@@ -624,28 +663,19 @@ begin
 end;
 
 { a spent limit, as GocciaRunner reports it: the fatal line and exit 1; nothing when no limit is spent }
-procedure ExitOnSpentLimit(TimeoutMs, MaxInstr: Int64);
+procedure ExitOnSpentLimit(const Limits: TRunLimits);
+const SPENT: array[1..3] of TGocciaAbort = (gaTimeout, gaInstructionLimit, gaMemoryLimit);
 begin
-  if AbortKind = 1 then
+  if (AbortKind >= 1) and (AbortKind <= 3) then
   begin
-    WriteLn('Fatal error: file timed out after ', TimeoutMs, 'ms');
-    Halt(1);
-  end;
-  if AbortKind = 2 then
-  begin
-    WriteLn('Fatal error: Execution exceeded instruction limit of ', MaxInstr);
-    Halt(1);
-  end;
-  if AbortKind = 3 then
-  begin
-    WriteLn('Fatal error: ', UTF8Encode(MemoryLimitMessage));
+    WriteLn('Fatal error: ', UTF8Encode(SpentLimitText(SPENT[AbortKind], Limits, MemoryLimitMessage)));
     Halt(1);
   end;
 end;
 
 var
   RawBytes: TBytes; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
-  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
+  Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, MaxStack: Int64; Limits: TRunLimits; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
 begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   if ParamStr(1) = '--test262' then begin RunTest262Host; Halt(0); end;
@@ -653,7 +683,7 @@ begin
   HasFile := False;
   EndOfOptions := False;
   TestMode := False;
-  TimeoutMs := 0; MaxInstr := 0; MaxStack := 0;
+  Limits := Default(TRunLimits); MaxStack := 0;
   { the whole language (an unrestricted profile); --compat-annex-b adds B.1.1 HTML-like comments, which only that
     switch turns on (ADR 0222) }
   EntryProfile := Default(TLangProfile);
@@ -700,7 +730,7 @@ begin
           end;
           optTimeout:
           begin
-            if not TryParseDurationMilliseconds(OptVal, TimeoutMs, SizeErr) or (TimeoutMs < 0) then
+            if not TryParseDurationMilliseconds(OptVal, Limits.TimeoutMs, SizeErr) or (Limits.TimeoutMs < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --timeout: ', Arg, ' (', SizeErr, ')');
               Halt(EXIT_CODE_USAGE);
@@ -708,7 +738,7 @@ begin
           end;
           optMaxInstructions:
           begin
-            if not TryStrToInt64(OptVal, MaxInstr) or (MaxInstr < 0) then
+            if not TryStrToInt64(OptVal, Limits.MaxInstructions) or (Limits.MaxInstructions < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-instructions: ', Arg);
               Halt(EXIT_CODE_USAGE);
@@ -721,6 +751,7 @@ begin
               WriteLn(ErrOutput, 'Invalid value for --max-stack: ', Arg);
               Halt(EXIT_CODE_USAGE);
             end;
+            Limits.MaxStack := Integer(MaxStack);
           end;
         else
           UsageError('internal: option ' + MAIN_OPTIONS[OptId].Name + ' is declared but not handled', USAGE_LINE);
@@ -766,7 +797,7 @@ begin
   if (Length(Raw) >= 3) and (Raw[1] = #$EF) and (Raw[2] = #$BB) and (Raw[3] = #$BF) then Delete(Raw, 1, 3);
   SrcText := DecodeSource(Raw);
   Raw := '';
-  if TestMode then RunTestFile(FileName, SrcText);
+  if TestMode then RunTestFile(FileName, SrcText, Limits, EntryProfile.AnnexB);
   { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB (1 MiB on WebAssembly) }
   HeapInit(EngineNurseryBytes);
   VMInit;
@@ -788,7 +819,7 @@ begin
   { the limits count from the moment the file is handed to the pre-parse: the pre-parse, the parse and the compile
     look at the deadline as they go (Goccia.NativeLimits CheckCompileLimits), as GocciaRunner's run does. The engine
     is set up first, so its preludes run outside the limits, as before }
-  LimitsArm(TimeoutMs, MaxInstr);
+  LimitsArm(Limits.TimeoutMs, Limits.MaxInstructions);
   T1 := GetTickCount64;
   { the functions the pre-parse finds eligible are compiled on their first call (Goccia.Lazy); GOCCIA_LAZY=0 compiles
     everything now }
@@ -805,7 +836,7 @@ begin
         LazySrc := BuildLazySource(SrcText, FileName, PP);
       except
         on EScanError do LazySrc := nil;
-        on ECompileStopped do ExitOnSpentLimit(TimeoutMs, MaxInstr);
+        on ECompileStopped do ExitOnSpentLimit(Limits);
       end;
     finally
       PP.Free;
@@ -847,7 +878,7 @@ begin
     begin
       { the run's limits stopped the parse, or its deadline passed before the parse failed on its own: the limit's
         exit, as RecordCompileFailure reports such a failure (the look reads the clock) }
-      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('parse error: ', E.Message);
       Halt(2);
     end;
@@ -882,7 +913,7 @@ begin
   except
     on E: Exception do
     begin
-      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('compile error: ', E.Message);
       Halt(3);
     end;
@@ -906,7 +937,7 @@ begin
     WriteLn(ErrOutput, 'templates ', StatTpl, '; code ', StatCode * 8 div 1024, ' KB (capacity); consts ', StatConsts * 8 div 1024,
       ' KB; lines ', StatLines * 4 div 1024, ' KB; ICs ', StatICs, ' x ', SizeOf(TPropIC), ' B = ', StatICs * SizeOf(TPropIC) div 1024, ' KB');
   end;
-  SetMaxFrames(MaxStack);
+  SetMaxFrames(Limits.MaxStack);
   Ok := RunScript(T);
   if Ok then Ok := RunMicrotasks;
   if Ok then Ok := RunHostLoop;   { Atomics.waitAsync }
@@ -932,7 +963,7 @@ begin
       LazySetupNs div 1000000, ' parse ', LazyParseNs div 1000000, ', ', LazyTokens, ' tokens, ', LazyChars,
       ' chars)');
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then ReportSamples;
-  ExitOnSpentLimit(TimeoutMs, MaxInstr);
+  ExitOnSpentLimit(Limits);
   LimitsDisarm;
   if not Ok then
   begin
