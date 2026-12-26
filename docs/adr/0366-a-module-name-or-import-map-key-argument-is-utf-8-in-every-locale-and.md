@@ -23,7 +23,7 @@ code page, as text (ADR 0280):
 
 Under `C`, `POSIX`, ISO-8859-1 or ISO-8859-15, a name given as UTF-8 bytes, as a script or a UTF-8 terminal gives it,
 became other characters (`./Ã©.js` or two U+FFFD for `./é.js`). It then matched neither the import that spells it nor
-the `goccia.json` entry `--add` wrote: `--module=./é.js=…` left the import `./é.js` not found, and `--remove é` said
+the `goccia.json` entry that spells it: `--module=./é.js=…` left the import `./é.js` not found, and `--remove é` said
 the import map has no entry. A config's `module` entries are UTF-8 text, so the same definition worked from the config
 and failed from the command line. For the same bytes, `--alias` read `é` while `--remove` read `??` (#3627).
 

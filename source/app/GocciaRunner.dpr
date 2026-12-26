@@ -372,9 +372,9 @@ begin
   FFrozen.CommandLineOnly := True;
   FCheckRefs.CommandLineOnly := True;
   FAcceptMovedTags.CommandLineOnly := True;
-  { an import-map key, as --alias's, which a path key spells as a file name
-    does: read as UTF-8 in every locale (ADR 0340), so the same bytes name
-    the same entry for --alias, --add, --remove and --update }
+  { Each value names an import-map key, as --alias's does. A path key is
+    spelled as a file name, so all four read the key as UTF-8 in every
+    locale and the same bytes name the same entry (ADR 0366). }
   FAddPackages.NamesHostPath := True;
   FRemovePackages.NamesHostPath := True;
   FUpdatePackages.NamesHostPath := True;

@@ -330,13 +330,14 @@ begin
     TestCopiedRootMapsItsFilesBothWays);
   Test('A config pin at a filesystem root itself identifies the root',
     TestPinAtARootItselfIdentifiesTheRoot);
+  { It reads back the host's names as the bytes a POSIX host stores. }
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Write-back judges only the names below the input, whatever the ' +
     'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput);
   {$ELSE}
   Skip('Write-back judges only the names below the input, whatever the ' +
     'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput,
-    'this host''s file names never followed a locale''s code page');
+    'the test compares the bytes a POSIX host stores for a name');
   {$IFEND}
   Test('Write-back skips a name with an unpaired surrogate',
     TestWriteBackSkipsNamesWithAnUnpairedSurrogate);
@@ -1976,7 +1977,10 @@ begin
       Expect<string>(Plan[1].SandboxPath).ToBe('/out/' + HIGH_SURROGATE_FIRST +
         '.txt');
       Expect<Boolean>(Plan[1].Action = swaSkipNameUnpairedSurrogate).ToBe(True);
-      { as above, with the other reason a name is skipped for }
+      { During the run the input whose one changed file is skipped for its
+        name is moved away and a new directory takes its name. The run still
+        changed a file under it, so it counts among the inputs that must be
+        the directories that were copied. }
       Expect<Boolean>(RenameFile(HostPath('out'), HostPath('out.real')))
         .ToBe(True);
       ForceDirectories(HostPath('out'));

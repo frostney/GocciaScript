@@ -18210,11 +18210,11 @@ await section("A module name and an import-map key on the command line name the 
     }
 
     if (process.platform !== "win32") {
-      // a name whose bytes are not UTF-8 names no module: a usage error naming only the name's bytes; a source in
-      // ISO-8859-1's bytes is text and runs
-      const shell = (command: string, env: Record<string, string>) => {
+      // a name or key whose bytes are not UTF-8 names no module: a usage error naming only those bytes, before any
+      // file is touched or fetched; a source in ISO-8859-1's bytes is text and runs
+      const shell = (command: string, env: Record<string, string>, cwd = mods) => {
         const proc = spawnSync(["/bin/sh", "-c", command, "sh", resolve(RUNNER)], {
-          cwd: mods, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+          cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
         });
         return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
       };
@@ -18227,6 +18227,21 @@ await section("A module name and an import-map key on the command line name the 
         const text = shell(`exec "$1" rel.js "--module=./é.js=export const v = \\"found$(printf '\\351')\\";"`, env);
         check(`--module=./é.js=<source with E9> with ${label}`, text.exitCode === 0 && text.stdout.startsWith("found"),
           `expected the source run and exit 0, got exit=${text.exitCode} stdout=${text.stdout} stderr=${text.stderr}`);
+        const keys = join(tmp, `keys-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+        mkdirSync(keys);
+        const held = JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } });
+        writeFileSync(join(keys, "goccia.json"), held);
+        for (const [what, args, shown] of [
+          ["--add d<E9>=github:o/r@v1.0.0", `--add "$(printf 'd\\351')=github:o/r@v1.0.0"`, "--add d\\xE9=github:o/r@v1.0.0:"],
+          ["--remove d<E9>", `--remove "$(printf 'd\\351')"`, "--remove d\\xE9:"],
+          ["--update=d<E9>", `"--update=$(printf 'd\\351')"`, "--update d\\xE9:"],
+        ] as const) {
+          const key = shell(`exec "$1" ${args}`, env, keys);
+          check(`${what} with ${label}`,
+            key.exitCode === 2 && key.stderr.includes(`${shown} the path's bytes are not UTF-8`) &&
+              readFileSync(join(keys, "goccia.json"), "utf-8") === held,
+            `expected the key refused, goccia.json untouched and exit 2, got exit=${key.exitCode} stderr=${key.stderr}`);
+        }
       }
     }
   } finally {

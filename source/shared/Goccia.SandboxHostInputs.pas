@@ -1102,8 +1102,8 @@ begin
           Result[Count].RelativePath;
       { The names below the input are the sandbox's, checked as the script
         gave them and before anything converts them for the host. The plan
-        records which of the two reasons it met, so the report never judges
-        another part of the path than the plan did. }
+        records the reason it met, so the report never judges another part
+        of the path than the plan did. }
       BelowInput := Copy(Paths[I], Length(Origin.SandboxPath) + 1, MaxInt);
       if not Origin.ReadWrite then
         Result[Count].Action := swaSkipReadOnly
