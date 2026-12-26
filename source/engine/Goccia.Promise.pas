@@ -72,7 +72,7 @@ function RejectionHeld: Boolean;
 { the tracked rejections forgotten; the events about them still fire }
 procedure ForgetRejections;
 { P's rejection, made or still to come, is the host's: no longer reported as one without a handler, by event or error }
-procedure HandleRejection(P: TValue);
+procedure MarkRejectionHandled(P: TValue);
 threadvar
   JobErrorsToHost: Boolean;
   { while a test file's suites are collected, a recorded job error drops the jobs behind it (the runner's own work
@@ -503,7 +503,7 @@ begin
   if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
 end;
 
-procedure HandleRejection(P: TValue);
+procedure MarkRejectionHandled(P: TValue);
 begin
   if not IsPromise(P) or ((ObjOf(P)^.OFlags and pfHandled) <> 0) then Exit;
   ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfHandled;

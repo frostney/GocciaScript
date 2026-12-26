@@ -2418,7 +2418,7 @@ begin
         else
         begin
           { reported from here, now or once it stops waiting }
-          HandleRejection(EntryEvaluation);
+          MarkRejectionHandled(EntryEvaluation);
           Result.Ok := RunReadyCallbacks(Result.Ok);
           if Result.Ok then
             case PromiseStatus(EntryEvaluation, Thrown) of
@@ -2450,7 +2450,7 @@ begin
         PushRoot(Imports);
         if Steps then
         begin
-          HandleRejection(EntryEvaluation);
+          MarkRejectionHandled(EntryEvaluation);
           Result.Ok := RunReadyCallbacks(Result.Ok);
           Waits := Result.Ok and (PromiseStatus(RootAt(TempTop - 1), Completion) = 0);
           if Waits then AddWaiting(EntryKey, FileName, T, ImportsRecord);

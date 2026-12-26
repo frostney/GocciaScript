@@ -3484,7 +3484,7 @@ begin
       begin
         { the caller reports it, so it is not a rejection without a handler too }
         Pending := R;
-        HandleRejection(P);
+        MarkRejectionHandled(P);
         Exit(False);
       end;
   else
