@@ -620,8 +620,8 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
 
 await section("Runners: a Script's failed static import is located at the name it was run under...", async () => {
   // #3614: a missing module or export in a Script's static import is reported at the name the Script was run
-  // under, in the text, its code frame and the JSON, as its other errors are; the module behind it keeps its
-  // absolute identity, so two Scripts of one name in two directories stay two Scripts.
+  // under, in the text, its code frame and the JSON, as its other errors are; a bytecode Script's at the source it
+  // was compiled from, as its frames are.
   const tmp = makeNativeTmp();
   try {
     mkdirSync(join(tmp, "sub"), { recursive: true });
@@ -655,7 +655,7 @@ await section("Runners: a Script's failed static import is located at the name i
           throw new Error(`${what} from ${from} should name ${name} in the JSON: ${JSON.stringify(error)}`);
       }
     }
-    // the same name in another directory is another Script, resolving from its own directory
+    // a Script of the same name in another directory is located at its own name and resolves from its own directory
     writeFileSync(join(tmp, "s.js"), missingExport);
     writeFileSync(join(tmp, "sub", "s.js"), missingExport);
     const both = JSON.parse(run(["s.js", "sub/s.js", "--output=compact-json"]).stdout);
@@ -663,6 +663,14 @@ await section("Runners: a Script's failed static import is located at the name i
       [file.fileName, file.ok, file.output.join(""), file.error?.fileName ?? null]);
     if (!isDeepStrictEqual(files, [["s.js", false, "", "s.js"], ["sub/s.js", true, "sub", null]]))
       throw new Error(`two Scripts named s.js should stay two Scripts: ${JSON.stringify(both.files)}`);
+    // a bytecode Script is located at the source it was compiled from, as its frames are
+    writeFileSync(join(tmp, "s.js"), missingModule);
+    const bundled = spawnSync([resolve(BUNDLER), "s.js", "--source-type=script", "--output=s.gbc"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    if (bundled.exitCode !== 0) throw new Error(`s.js should compile: ${bundled.stdout}${bundled.stderr}`);
+    const fromBytecode = run(["s.gbc"]);
+    if (fromBytecode.exitCode !== 1 || !fromBytecode.out.includes(`  --> ${join(tmp, "s.js")}:2:1\n`))
+      throw new Error(`a bytecode Script's missing module should be located at its source: ${fromBytecode.out}`);
   } finally {
     clean(tmp);
   }

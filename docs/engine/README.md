@@ -609,7 +609,7 @@ reader bounds every length and count (64 MiB, 256 nested functions). The verifie
 checks every operand of every instruction, the jump targets, a terminator at the end, the exception handler
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
 emits and an inline cache two instructions share, but for the compiler's two pairs, and makes every suspension keep
-all its registers. It refuses a module record the compiler could not write ([Validation](../bytecode-loading.md#validation)). What the code cannot show, a register holding the
+all its registers. It refuses a module record whose parts disagree ([Validation](../bytecode-loading.md#validation)). What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a

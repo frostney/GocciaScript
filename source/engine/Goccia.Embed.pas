@@ -1843,7 +1843,7 @@ end;
 
 function TGocciaEngine.RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
 var Kind, Phase, I, ScriptId: Integer; T: PFuncTemplate;
-  Err, EntryKey: UnicodeString; LoadFailed: TModuleLoadFailure;
+  Err, EntryKey, ScriptName: UnicodeString; LoadFailed: TModuleLoadFailure;
   S, Thrown, Completion, Imports: TValue; Start: Int64;
   Compiled, HasErrorLocation, FailedToLoad, Finished, Rooted: Boolean; EnvAbort, EnvMark: Integer;
   EnvEvaluationMark: Int64; EnvRules: TLoadRules;
@@ -2067,7 +2067,10 @@ begin
       { an explicit Script's imports: their graph linked and evaluated first, then bound as its globals }
       if ScriptImportSource <> '' then
       begin
-        Result.Ok := StartScriptImports(EntryKey, UnicodeString(FileName), ScriptId, ScriptImportSource, Imports);
+        { a failed import is located where the Script's other errors are: at the name it was run under, and for a
+          bytecode file at the source it was compiled from, which is EntryKey (#3614) }
+        if FArtifactEntry then ScriptName := '' else ScriptName := UnicodeString(FileName);
+        Result.Ok := StartScriptImports(EntryKey, ScriptName, ScriptId, ScriptImportSource, Imports);
         if Result.Ok then
         begin
           PushRoot(Imports);

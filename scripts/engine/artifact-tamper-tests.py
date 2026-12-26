@@ -55,12 +55,16 @@ a compiled function can have, and refuse the second (#3000).
 A case rewrites a module's requests, written as the type's length in decimal digits, U+0001, the type and the
 specifier since bytecode version 211 (#3116), into text in no such form: the verifier must refuse each.
 
-Another case edits a module's record so that its parts disagree, one kind of entry at a time (#3605): an import, an
-indirect export, a star export and the evaluation order each naming a request the module does not have, a request
-named twice, a request twice in one phase of the evaluation order, left out of it or deferred with no deferred import,
-an import in another's cell, a local export in an import's cell, an export name declared twice, a cell no
-declaration has, and top-level await the module's function does not have: the verifier must refuse each, which the
-linker would otherwise trust.
+Another case edits a module's record so that its parts disagree, one rule at a time (#3605): an import, an indirect
+export, a star export and the evaluation order each naming a request the module does not have, a request named twice
+or in no phase, the evaluation order naming a request twice in one phase, deferring one an import needs eagerly or
+one no deferred namespace import names, or leaving out the request of a deferred namespace import, an import in
+another's cell, under a name another import has, with an export name, with no place or with a name that is not
+well-formed UTF-16, a local export of an imported binding or in an import's cell, an indirect export with a cell, an
+export name declared twice, a cell no declaration has, and top-level await the module's function does not have: the
+verifier must refuse each with its own message. Two edits agree with themselves but name a cell the module's code
+does not make (an import added with the cells moved up, an export added): linking must refuse them before a
+namespace or an importer reads the cell.
 
 One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
 the verifier must refuse it.
@@ -782,7 +786,6 @@ def write_module_part(mi):
     return out + struct.pack('<B', mi['HasTLA']) + struct.pack('<i', mi['SlotCount'])
 
 
-# (what is changed, the change, the refusal): each a module record the compiler never writes (#3605)
 def _swap_request(mi, table, field):
     other = '0\x01./entries-other.js'
     if table == 'StarExports':
@@ -792,6 +795,39 @@ def _swap_request(mi, table, field):
     else:
         mi[table][0][field] = other
 
+
+def _import_twice(mi):
+    """the import repeated under a new name: the compiler gives every local binding one import"""
+    mi['Imports'].append(list(mi['Imports'][0]))
+    mi['Imports'][1][4] = 1
+
+
+def _import_added(mi):
+    """an import added under a new name, with the local export's cell and the cell count moved up to make room: the
+    record agrees with itself, but the module's code makes the export's cell where it was"""
+    mi['Imports'].append(list(mi['Imports'][0]))
+    mi['Imports'][1][1] = 'v2'
+    mi['Imports'][1][4] = 1
+    mi['LocalExports'][0][4] += 1
+    mi['SlotCount'] += 1
+
+
+def _no_place(mi):
+    """an import at line 0, column 0: the compiler places every import at its declaration"""
+    mi['Imports'][0][5] = 0
+    mi['Imports'][0][6] = 0
+
+
+def _export_added(mi):
+    """a local export of a binding the module does not have, with a cell of its own: the record agrees with itself,
+    but no code makes that cell"""
+    mi['LocalExports'].append(['zz', 'zz', '', '', mi['SlotCount'], 0, 0])
+    mi['SlotCount'] += 1
+
+
+# entries.js: import { v } from dep; export { v as w } from dep; export * from star; export const own: requests dep,
+# star; imports [v in cell 0]; local exports [own in cell 1]; indirect exports [w]; evaluation order [dep, star], both
+# eager; two cells. Each case: what is changed, the change, the refusal it must end in, word for word (#3605).
 ENTRY_CASES = [
     ('an import names a request the module does not have', lambda mi: _swap_request(mi, 'Imports', 2),
      'module entry names a request the module does not have'),
@@ -804,62 +840,105 @@ ENTRY_CASES = [
     ('a request named twice', lambda mi: mi['Requests'].append(list(mi['Requests'][0])), 'module request named twice'),
     ('the evaluation order names a request twice', lambda mi: mi['EvalOrder'].append(list(mi['EvalOrder'][0])),
      'module evaluation order names a request twice in one phase'),
-    ('a request left out of the evaluation order', lambda mi: mi['EvalOrder'].pop(0),
-     'module request'),
-    ('a request evaluated as deferred that no deferred import names',
-     lambda mi: mi['EvalOrder'].__setitem__(0, [mi['EvalOrder'][0][0], 0]), 'module request'),
+    ('a request in no phase and imported as no source', lambda mi: mi['EvalOrder'].pop(0),
+     'module request no entry uses'),
+    ('a request an import needs evaluated only as deferred',
+     lambda mi: mi['EvalOrder'].__setitem__(0, [mi['EvalOrder'][0][0], 0]),
+     'module request missing from the eager evaluation order'),
+    ('a request deferred that no deferred namespace import names',
+     lambda mi: mi['EvalOrder'].append([mi['EvalOrder'][0][0], 0]),
+     'module request deferred without a deferred namespace import'),
     ('an import in another import\'s cell', lambda mi: mi['Imports'][0].__setitem__(4, 1), 'module import 0 in cell 1'),
+    ('a name imported twice', _import_twice, 'module binding imported twice'),
+    ('an import with an export name', lambda mi: mi['Imports'][0].__setitem__(0, 'x'), 'invalid module import'),
+    ('an import with no place', _no_place, 'invalid module declaration location'),
+    ('an import name that is not well-formed UTF-16', lambda mi: mi['Imports'][0].__setitem__(3, '\ud800'),
+     'module name that is not well-formed UTF-16'),
+    ('a local export of an imported binding', lambda mi: mi['LocalExports'][0].__setitem__(1, 'v'),
+     'invalid local module export'),
     ('a local export in an import\'s cell', lambda mi: mi['LocalExports'][0].__setitem__(4, 0),
-     'local module export in cell 0'),
+     'local module export in cell 0, expected 1'),
+    ('an indirect export with a cell', lambda mi: mi['IndirectExports'][0].__setitem__(4, 0),
+     'invalid indirect module export'),
     ('an export name declared twice', lambda mi: mi['IndirectExports'][0].__setitem__(0, mi['LocalExports'][0][0]),
      'module export name declared twice'),
-    ('a cell no declaration has', lambda mi: mi.__setitem__('SlotCount', mi['SlotCount'] + 1), 'module cell count'),
+    ('a cell no declaration has', lambda mi: mi.__setitem__('SlotCount', mi['SlotCount'] + 1),
+     'module cell count 3, expected 2'),
     ('top-level await the module\'s function does not have', lambda mi: mi.__setitem__('HasTLA', 1),
-     'module function does not match'),
+     'module function does not match the module\'s top-level await'),
+    # the record agrees with itself, so the verifier passes it; the code makes no cell for the export, which linking
+    # finds before a namespace or an importer reads it
+    ('an import added and the cells moved up', _import_added,
+     'Invalid bytecode: the module\'s code makes no cell for its export "own"'),
+    ('an export added with a cell of its own', _export_added,
+     'Invalid bytecode: the module\'s code makes no cell for its export "zz"'),
+]
+
+# phases.js: import defer * as d from dep; import source s from dep: one request, deferred and imported as source
+PHASE_CASES = [
+    ('a deferred namespace import whose request is in no phase', lambda mi: mi['EvalOrder'].clear(),
+     'module request missing from the evaluation order'),
 ]
 
 
-def run_entries_case(tmp):
-    """a module record whose parts disagree with one another (#3605): the file runs as compiled, and each edit of the
-    record that the compiler never writes is refused by the verifier, not left to crash the linker"""
-    js = os.path.join(tmp, 'entries.js')
-    gbc = os.path.join(tmp, 'entries.gbc')
-    open(os.path.join(tmp, 'entries-dep.js'), 'w').write('export const v = "dep ran";\n')
-    open(os.path.join(tmp, 'entries-star.js'), 'w').write('export const s = "star ran";\n')
-    open(os.path.join(tmp, 'entries-other.js'), 'w').write('export const v = "other ran";\n')
-    open(js, 'w').write('import { v } from "./entries-dep.js";\n'
-                        'export { v as w } from "./entries-dep.js";\n'
-                        'export * from "./entries-star.js";\n'
-                        'export const own = 1;\n'
-                        'console.log(v);\n')
-    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
-    if p.returncode != 0:
-        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+def _refused_edits(tmp, gbc, flags, cases):
+    """each edit of gbc's module record in a file of its own, all run at once, so that the cases add little to the
+    script's time: None when every edit ends in exit 1 with its refusal"""
     data = open(gbc, 'rb').read()
     head, mi, tail = module_part(data)
     if head + write_module_part(mi) + tail != data:
         return 'the module record did not read back as written (has the layout changed?)'
-    p = subprocess.run([RUNNER, gbc, '--allow-read=' + tmp], capture_output=True, timeout=120)
-    out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
-    if p.returncode != 0 or 'dep ran' not in out:
-        return 'rc %d, expected the file to run as compiled, got %r' % (p.returncode, out[-300:])
+    stem = os.path.splitext(gbc)[0]
+
     def refused(k):
-        # each edit in a file of its own, all run at once, so that the case adds little to the script's time
-        what, edit, refusal = ENTRY_CASES[k]
+        what, edit, refusal = cases[k]
         m = module_part(data)[1]
         edit(m)
-        edited = os.path.join(tmp, 'entries-%d.gbc' % k)
+        edited = '%s-%d.gbc' % (stem, k)
         open(edited, 'wb').write(head + write_module_part(m) + tail)
-        p = subprocess.run([RUNNER, edited, '--allow-read=' + tmp], capture_output=True, timeout=120)
+        p = subprocess.run([RUNNER, edited, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
         out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
-        if p.returncode != 1 or 'invalid bytecode' not in out or refusal not in out:
-            return '%s: rc %d, expected the verifier to refuse it with %r, got %r' % (what, p.returncode, refusal,
-                                                                                    out[-300:])
+        if p.returncode != 1 or 'invalid bytecode' not in out.lower() or refusal not in out:
+            return '%s: rc %d, expected the refusal %r, got %r' % (what, p.returncode, refusal, out[-300:])
         return None
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENTRY_CASES)) as pool:
-        for why in pool.map(refused, range(len(ENTRY_CASES))):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(cases)) as pool:
+        for why in pool.map(refused, range(len(cases))):
             if why:
                 return why
+    return None
+
+
+def run_entries_case(tmp):
+    """a module record whose parts disagree with one another (#3605): each file runs as compiled, and each edit of its
+    record that the compiler never writes is refused, by the verifier or, for a cell the code does not make, when
+    the module links, never left to crash the linker or a namespace"""
+    for name, text in (('entries-dep.js', 'export const v = "dep ran";\n'),
+                       ('entries-star.js', 'export const s = "star ran";\n'),
+                       ('entries-other.js', 'export const v = "other ran";\n'),
+                       ('entries.js', 'import { v } from "./entries-dep.js";\n'
+                                      'export { v as w } from "./entries-dep.js";\n'
+                                      'export * from "./entries-star.js";\n'
+                                      'export const own = 1;\n'
+                                      'console.log(v);\n'),
+                       ('phases.js', 'import defer * as d from "./entries-dep.js";\n'
+                                     'import source s from "./entries-dep.js";\n'
+                                     'console.log(d.v, typeof s);\n')):
+        open(os.path.join(tmp, name), 'w').write(text)
+    source_flag = ['--experimental-js-module-source']
+    for name, flags, cases, ran in (('entries', [], ENTRY_CASES, 'dep ran'),
+                                    ('phases', source_flag, PHASE_CASES, 'dep ran object')):
+        js = os.path.join(tmp, name + '.js')
+        gbc = os.path.join(tmp, name + '.gbc')
+        p = subprocess.run([BUNDLER, js, '--output=' + gbc] + flags, capture_output=True, timeout=120)
+        if p.returncode != 0:
+            return '%s: compile failed: %s' % (name, p.stdout.decode('utf-8', 'replace')[-200:])
+        p = subprocess.run([RUNNER, gbc, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if p.returncode != 0 or ran not in out:
+            return '%s: rc %d, expected the file to run as compiled, got %r' % (name, p.returncode, out[-300:])
+        why = _refused_edits(tmp, gbc, flags, cases)
+        if why:
+            return '%s: %s' % (name, why)
     return None
 
 

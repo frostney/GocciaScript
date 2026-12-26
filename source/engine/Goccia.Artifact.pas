@@ -84,7 +84,7 @@ implementation
 
 uses
   TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
-  Goccia.ThreadState, Goccia.TextSemantics;
+  Goccia.ThreadState, Goccia.TextSemantics, Goccia.TimingUtils;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -822,7 +822,12 @@ begin
 end;
 
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
-  each lookup and addition is a probe or two, with no allocation, growth or storage charge (#3605). }
+  each lookup and addition is a probe or two, with no allocation, growth or storage charge (#3605). The names come
+  from the file, so the hash takes a seed chosen when the process starts and mixes every bit into the slot: a file
+  cannot choose names that all fall into one run of slots. }
+var
+  NameHashSeed: Cardinal;
+
 type
   TNameTable = record
     Names: array of UnicodeString;
@@ -849,8 +854,12 @@ function NameTableProbe(const T: TNameTable; const Name: UnicodeString; out Inde
 var H: Cardinal; I: Integer;
 begin
   {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
-  H := 2166136261;
+  H := 2166136261 xor NameHashSeed;
   for I := 1 to Length(Name) do H := (H xor Ord(Name[I])) * 16777619;
+  { MurmurHash3's finalizer: the slot's low bits depend on every bit of H }
+  H := (H xor (H shr 16)) * $85EBCA6B;
+  H := (H xor (H shr 13)) * $C2B2AE35;
+  H := H xor (H shr 16);
   {$POP}
   Result := Integer(H and Cardinal(T.Mask));
   while T.Slots[Result] <> 0 do
@@ -889,7 +898,8 @@ end;
   - EvalOrder: each entry a request of Requests, no request twice in one phase;
   - Imports: entry I in cell I, under a local name no other import has, from a request of Requests, at the place of
     its declaration; a namespace or named import needs its request evaluated eagerly, a deferred namespace's
-    deferred, a source phase import's neither;
+    deferred (or eagerly: a string import name can spell the marker ModDeferNamespace, and the compiler then lists
+    the request as eager), a source phase import's neither;
   - LocalExports: a local name no import has and no request; the cells after the imports, one for each local name in
     the order the names first come, so two exports of one binding share its cell; no place;
   - IndirectExports: no local name and no cell, a request of Requests in the phase its import name needs, as an
@@ -897,11 +907,11 @@ end;
   - no export name twice among the local and indirect exports, and every name of the record well-formed UTF-16, as
     the compiler refuses a string export name that is not; each star export a request evaluated eagerly;
   - every request used: evaluated in some phase or imported as source. A deferred phase only for a request a
-    deferred namespace import names, so that EvalOrder's phases are exactly the ones the entries need, apart from the
-    eager phase of an import without bindings;
+    deferred namespace import names. EvalOrder's order among its entries is not checked: any order links;
   - the cell count the imports and the local names make, and the module's function a generator, async exactly when
     the record says the module has top-level await.
-  One pass over each part, each request and name found through a table: a check that is linear in the entries. }
+  One pass over each part, each request and name found through a seeded table (TNameTable): expected time in
+  proportion to the entries. }
 procedure VerifyModuleInfo(const A: TGocciaArtifact);
 const
   { what a request's entries are, as bits }
@@ -963,7 +973,8 @@ var Spec, AType: UnicodeString; Cell, Bit: Integer;
 begin
   if A.Info = nil then Exit;
   Info := A.Info;
-  if (Info.SlotCount < 0) or (Info.SlotCount > MAX_REGS) then Bad('module cell count');
+  { the compiler gives a module at most MODCELL_CONST cells (cell indices below it) }
+  if (Info.SlotCount < 0) or (Info.SlotCount > MODCELL_CONST) then Bad('module cell count');
   if (Length(Info.RequestLines) <> Length(Info.Requests)) or (Length(Info.RequestColumns) <> Length(Info.Requests)) then
     Bad('module request locations');
   NameTableInit(Requests, Length(Info.Requests));
@@ -1033,8 +1044,10 @@ begin
     if Uses_[I] and (U_EAGER or U_DEFERRED or U_SOURCE) = 0 then Bad('module request no entry uses');
     if (Uses_[I] and U_NEED_EAGER <> 0) and (Uses_[I] and U_EAGER = 0) then
       Bad('module request missing from the eager evaluation order');
-    if (Uses_[I] and U_DEFERRED <> 0) <> (Uses_[I] and U_NEED_DEFERRED <> 0) then
-      Bad('module request deferred without a deferred namespace import, or the reverse');
+    if (Uses_[I] and U_DEFERRED <> 0) and (Uses_[I] and U_NEED_DEFERRED = 0) then
+      Bad('module request deferred without a deferred namespace import');
+    if (Uses_[I] and U_NEED_DEFERRED <> 0) and (Uses_[I] and (U_DEFERRED or U_EAGER) = 0) then
+      Bad('module request missing from the evaluation order');
   end;
   if not A.Top^.IsGenerator or (A.Top^.IsAsync <> Info.HasTLA) then
     Bad('module function does not match the module''s top-level await');
@@ -1249,5 +1262,9 @@ end;
 
 initialization
   {$I Goccia.Artifact.ThreadState.inc}
+  {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
+  NameHashSeed := Cardinal(GetNanoseconds) xor Cardinal(QWord(GetNanoseconds) shr 32) xor
+    Cardinal(PtrUInt(@NameHashSeed) shr 4) xor Cardinal(GetProcessID) * 2654435761;
+  {$POP}
 
 end.

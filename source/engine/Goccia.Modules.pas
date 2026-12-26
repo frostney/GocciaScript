@@ -2882,6 +2882,19 @@ begin
       if not CallValue(RootAt(TempTop - 1), VUndefined, @Tbl, 1, Gen) then begin PopRoots(1); Exit(LinkFail(L)); end;
       PopRoots(1);
       SetRoot(M, rGen, Gen);
+      { the function made the cell of each local export (opMakeModCell): a namespace and an importer read them as
+        cells unchecked. A file whose record names a cell its code does not make is refused here (#3605) }
+      if M.Tpl^.Loaded then
+        for I := 0 to High(M.Info.LocalExports) do
+        begin
+          Tbl := ModCellsOf(ObjOf(GetRoot(M, rTable)))^.Data[M.Info.LocalExports[I].Slot];
+          if not IsPtr(Tbl) or (PCell(PtrOf(Tbl))^.Kind <> ckUpval) then
+          begin
+            ThrowError('TypeError', 'Invalid bytecode: the module''s code makes no cell for its export "' +
+              M.Info.LocalExports[I].ExportName + '"');
+            Exit(LinkFail(L));
+          end;
+        end;
     end;
     { the namespace imports first: a re-export of one (export of the ns binding) is a local export whose cell is the import's
       table slot, which a named import or a namespace elsewhere in the graph may take. Their cells are made
