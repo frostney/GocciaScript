@@ -508,13 +508,13 @@ export function verifyReportEncoding(): void {
       }
     }
     // A file that is not there fails outside any script, and GocciaRunner reports it in the JSON envelope. Its name
-    // is given as a shell in that locale passes it: UTF-8 bytes, or under ISO-8859-1 é as the one byte E9 and no 中,
-    // which that code page lacks. C has no non-ASCII character, so é's two UTF-8 bytes arrive as two U+FFFD there.
+    // is a path, read from the argument's bytes as UTF-8 in every locale (ADR 0340), so é中 arrives whole under
+    // ISO-8859-1 and C too.
     const envelopes: [string | undefined, string, string][] = [
       [undefined, "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
       ["C.UTF-8", "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
-      [LATIN1_LOCALE.LC_ALL, "missing-\\351.js", "missing-é.js"],
-      [ASCII_LOCALE.LC_ALL, "missing-\\303\\251.js", "missing-\uFFFD\uFFFD.js"],
+      [LATIN1_LOCALE.LC_ALL, "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
+      [ASCII_LOCALE.LC_ALL, "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
     ];
     for (const [locale, octal, name] of process.platform === "win32" ? [] : envelopes) {
       const env = localeEnv(locale);
@@ -530,6 +530,17 @@ export function verifyReportEncoding(): void {
         fail(`GocciaRunner --output=json, a missing file's envelope ${label}: ` +
           `expected ${JSON.stringify(`Path not found: ${name}`)}, got ${JSON.stringify(got)} ` +
           `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
+        failures++;
+      }
+    }
+    // a path whose bytes are not UTF-8 (é as ISO-8859-1 types it, the byte E9) names no text: the command line is
+    // refused before anything runs
+    if (process.platform !== "win32") {
+      const result = spawnSync(["/bin/sh", "-c", `exec "$0" --output=json "$(printf 'missing-\\351.js')"`, resolve(RUNNER)],
+        { cwd: tmp, env: localeEnv(LATIN1_LOCALE.LC_ALL), stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      if (result.exitCode !== 2 || !result.stderr.toString("latin1").includes("the path's bytes are not UTF-8")) {
+        fail(`GocciaRunner given a path whose bytes are not UTF-8 under LC_ALL=${LATIN1_LOCALE.LC_ALL}: expected exit 2 ` +
+          `with the reason, got exit ${result.exitCode}, stderr ${result.stderr.toString("latin1").slice(0, 300)}`);
         failures++;
       }
     }
