@@ -8138,9 +8138,15 @@ begin
   Left := ALeft;
 
   // Single-parameter unparenthesized arrow: ident [no LineTerminator here] => body
-  // A value with type arguments, `(f<T>) => 1`, is no parameter.
-  if (Left is TGocciaIdentifierExpression) and
-     not IsInstantiationExpression(Left) then
+  // Only a name the source wrote bare is that parameter. A name in
+  // parentheses, `((x)) => 1`, reached here because the parenthesized group
+  // is no parameter list (IsArrowFunction), and ES2026 15.3.1 refuses it, as
+  // the group covers no ArrowFormalParameters; so is a name with an
+  // assertion, `(x!) => 1`, `(x as T) => 1` or a value with type arguments,
+  // `(f<T>) => 1`, which TypeScript refuses. The `=>` is then refused where
+  // it stands, as after any other expression (#3543).
+  if (Left is TGocciaIdentifierExpression) and not Left.Parenthesized and
+     (Left.TypeAssertionCount = 0) then
   begin
     if CheckWithLexicalGoal(gttArrow, glgInputElementDiv) and
        not HasLineTerminatorBetween(Previous, FTokens[FCurrent]) then
@@ -14815,6 +14821,12 @@ begin
             end;
           gttIdentifier, gttAs, gttFrom, gttStatic:
             begin
+              // A name starts a parameter only after the '(' or a ','. After
+              // another name it is no parameter list, `(x as T) => 1`: the
+              // group is an expression and its `=>` is refused where it
+              // stands, as TypeScript refuses it (#3543).
+              if not ParameterStarts then
+                Exit;
               Advance;
               if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) then
               begin

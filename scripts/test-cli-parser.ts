@@ -15811,4 +15811,51 @@ console.log("A value's type arguments without a call: refusals...");
   }
 }
 
+console.log("Only a name written bare before => is an arrow's one parameter (#3543)...");
+{
+  // A name in parentheses, or with an assertion, is no parameter: the group
+  // covers no ArrowFormalParameters (ES2026 15.3.1) and TypeScript refuses
+  // each (TS1005), so the `=>` is refused where it stands, as after any
+  // other expression. `([a]) => 1` and `(x) => 1` keep running
+  // (tests/language/expressions/arrow-function/).
+  const DECL = 'Expected ";" after variable declaration';
+  const every: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["a name in two parentheses", "const g = ((x)) => 1;\n", DECL, 17],
+    ["a name in three parentheses", "const g = (((x))) => 1;\n", DECL, 19],
+    ["a parenthesized name as the first parameter", "const g = ((x), y) => 1;\n", DECL, 20],
+    ["a parenthesized name as the second parameter", "const g = (x, (y)) => 1;\n", DECL, 20],
+    ["an async arrow with a name in two parentheses", "const g = async ((x)) => 1;\n", DECL, 23],
+    ["a pattern in two parentheses", "const g = (([a])) => 1;\n", DECL, 19],
+    ["a default in two parentheses", "const g = ((x = 1)) => 1;\n", DECL, 21],
+    ["a name in two parentheses as an argument", "f(((x)) => 1);\n", 'Expected ")" after arguments', 9],
+    ["a name with a non-null assertion in parentheses", "const g = (x!) => 1;\n", DECL, 16],
+    ["a name with a non-null assertion", "const g = x! => 1;\n", DECL, 14],
+  ];
+  const typeScriptOnly: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["a name with type arguments in parentheses", "const g = (f<T>) => 1;\n", DECL, 18],
+    ["a name asserted with as", "const g = (x as any) => 1;\n", DECL, 22],
+    ["an async arrow's name asserted with as", "const g = async (x as any) => 1;\n", DECL, 28],
+    ["a name asserted with satisfies", "const g = (x satisfies any) => 1;\n", DECL, 29],
+  ];
+  const tmp = mkdtemp("goccia-arrow-parameter-");
+  try {
+    for (const extension of ["js", "jsx", "ts", "tsx"]) {
+      const rows = extension.startsWith("ts") ? [...every, ...typeScriptOnly] : every;
+      for (const flags of [[], ["--compat-asi"]]) {
+        for (const [desc, source, message, column] of rows) {
+          const path = join(tmp, `case.${extension}`);
+          writeFileSync(path, source);
+          assertSyntaxError("", `${desc} (.${extension} ${flags.join(" ")})`, [...flags, path], {
+            message,
+            line: 1,
+            column,
+          });
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");

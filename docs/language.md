@@ -58,7 +58,7 @@ const name = "Goccia";
 
 ### Functions
 
-- Arrow functions by default (`function` keyword via `--compat-function`).
+- Arrow functions by default (`function` keyword via `--compat-function`). A single parameter without parentheses is a name written bare before `=>`: a name in parentheses inside the parameter list, `((x)) => 1` or `((x), y) => 1`, or with a TypeScript assertion, `(x!) => 1`, `x! => 1` or `(x as T) => 1`, is a `SyntaxError` at the `=>`, as in V8 and TypeScript.
 - Default parameters (including in destructured parameters).
 - Rest parameters (`...args`).
 - Destructuring parameters (array and object patterns with defaults).
