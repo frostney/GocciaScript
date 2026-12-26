@@ -280,6 +280,16 @@ begin
       'const answer = await hostPromise(); Atomics.notify(a, 0); await held; answer;';
     RunResult := Engine.Run('external-async.mjs', Source);
     Check(RunResult.Ok and (RunResult.ResultText = '42'), 'an async wait blocked host work: ' + RunResult.ErrorMessage);
+    { a wait that nothing notifies ends no run late, and a later run can still notify it }
+    RunResult := Engine.Run('endless-wait.js', 'globalThis.cells = new Int32Array(new SharedArrayBuffer(4)); ' +
+      'globalThis.woken = "no"; Atomics.waitAsync(cells, 0, 0).value.then((state) => { woken = state; }); 1;');
+    Check(RunResult.Ok, 'a wait without a timeout held the run: ' + RunResult.ErrorMessage);
+    RunResult := Engine.Run('notify-later.js', 'Atomics.notify(cells, 0);');
+    Check(RunResult.Ok and (RunResult.ResultText = '1'), 'a later run found no wait to notify: ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
+    RunResult := Engine.Run('woken.js', 'woken;');
+    Check(RunResult.Ok and (RunResult.ResultText = 'ok'), 'a wait of an earlier run did not end: ' + RunResult.ResultText +
+      RunResult.ErrorMessage);
     Engine.TimeoutMs := 0;
 
     if not ABare and (ParamCount = 1) then

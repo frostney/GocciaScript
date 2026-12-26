@@ -23,10 +23,11 @@ const
 procedure InitAtomics;
 { the host's event loop for Atomics.waitAsync: after a script and its jobs, resolves this engine's
   async waits as other threads notify them or their timeouts pass, running the jobs that follow, until none
-  is pending. False if a job threw. }
+  is pending. Without AwaitsNotify, for a run no other thread notifies, the waits that have no timeout and were not
+  notified do not hold it. False if a job threw. }
 type
   THostLoopYield = function: Boolean;
-function RunHostLoop(ShouldYield: THostLoopYield = nil): Boolean;
+function RunHostLoop(ShouldYield: THostLoopYield = nil; AwaitsNotify: Boolean = True): Boolean;
 var
   { the microtask checkpoint after each turn of RunHostLoop: RunMicrotasks, or the host's own, which also runs the
     tasks the checkpoint queues for the global object's promise rejection events (Goccia.HostAPI Checkpoint,
@@ -597,11 +598,17 @@ begin
   ResolvePendingPromise(Pr, V);
 end;
 
-function RunHostLoop(ShouldYield: THostLoopYield): Boolean;
+{ whether a pending async wait ends without another notify: one was notified, or has a timeout }
+function AsyncWaitsEnd: Boolean;
+begin
+  Result := (AsyncPending > 0) and (SharedAsyncNotified or (NextAsyncDeadline <> High(QWord)));
+end;
+
+function RunHostLoop(ShouldYield: THostLoopYield; AwaitsNotify: Boolean): Boolean;
 var Done: TBoundArray; I: Integer; Now_, Next: QWord; Wait: Cardinal; Remaining: Int64;
 begin
   Result := True;
-  while AsyncPending > 0 do
+  while (AsyncPending > 0) and (AwaitsNotify or AsyncWaitsEnd) do
   begin
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);

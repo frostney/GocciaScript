@@ -5069,7 +5069,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      { a wait nothing notified and that has no timeout holds up neither the timers nor the run's end (ADR 0142) }
+      if not RunHostLoop(@HostWorkOrFetchTaskPending, False) then Exit(False);
       if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the

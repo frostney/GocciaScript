@@ -23679,6 +23679,57 @@ await section("Runner: a fetch awaited after a top-level await that settles at o
     throw new Error(`${failures.length} case(s) failed:\n${failures.join("\n")}`);
 });
 
+await section("Runner: an Atomics.waitAsync wait without a timeout does not keep the run going...", async () => {
+  const wait = "const view = new Int32Array(new SharedArrayBuffer(4));";
+  const cases = [
+    { name: "nothing notifies it", source: [wait, "Atomics.waitAsync(view, 0, 0);", "console.log('end');"], printed: "end", exitCode: 0 },
+    {
+      name: "a wait with a timeout beside it",
+      source: [
+        wait,
+        "Atomics.waitAsync(view, 0, 0).value.then(() => console.log('unreachable'));",
+        "Atomics.waitAsync(view, 0, 0, 10).value.then((outcome) => console.log(outcome));",
+        "console.log('end');",
+      ],
+      printed: "end timed-out",
+      exitCode: 0,
+    },
+    {
+      name: "a wait whose timeout notifies it",
+      source: [
+        wait,
+        "Atomics.waitAsync(view, 0, 0).value.then((outcome) => console.log(outcome));",
+        "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10).value.then(() => Atomics.notify(view, 0));",
+        "console.log('end');",
+      ],
+      printed: "end ok",
+      exitCode: 0,
+    },
+    {
+      name: "a module that awaits it",
+      source: [wait, "console.log('end');", "await Atomics.waitAsync(view, 0, 0).value;", "console.log('unreachable');", "export {};"],
+      printed: "end TypeError: await: Promise did not settle",
+      exitCode: 1,
+    },
+  ];
+  const tmp = makeTmp();
+  try {
+    for (const { name, source, printed, exitCode } of cases) {
+      const file = join(tmp, "wait.js");
+      writeFileSync(file, source.join("\n"));
+      const proc = spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
+      const output = normalizeLineEndings(proc.stdout.toString());
+      const errors = normalizeLineEndings(proc.stderr.toString());
+      // The program's own output, without the runner's timing report.
+      const lines = output.split("\n").filter((line) => line !== "" && !line.startsWith("Running script") && !line.startsWith("  "));
+      if (proc.exitCode !== exitCode || lines.join(" ") !== printed)
+        throw new Error(`${name}: expected exit ${exitCode} and "${printed}", got ${proc.exitCode}: ${JSON.stringify(output)}, ${JSON.stringify(errors)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: the idle wait for an Atomics.waitAsync timeout neither delays nor is delayed by a fetch, and does not hold a nested run...", async () => {
   // The scripts time each step from inside and print whether it was prompt.
   // A waiter's timeout is what a slow fetch would have waited out, and the

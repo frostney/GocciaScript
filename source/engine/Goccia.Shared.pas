@@ -79,6 +79,8 @@ function SharedAsyncCancel(Token: Integer): Boolean;
 
 { waits up to TimeoutMs for this thread's async waiters to be notified; returns their tokens }
 function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArray;
+{ whether an async waiter of this thread was notified and not yet polled for }
+function SharedAsyncNotified: Boolean;
 { drops this thread's async waiters and notifications without settling their promises }
 procedure SharedAsyncDiscard;
 { Atomics.notify: wakes up to Count (negative: all) waiters on (Block, ByteIndex), oldest first, sync and
@@ -452,6 +454,14 @@ begin
   SetLength(Result, M^.DoneCount);
   for I := 0 to M^.DoneCount - 1 do Result[I] := M^.Done[I];
   M^.DoneCount := 0;
+  LeaveCriticalSection(WaitLock);
+end;
+
+function SharedAsyncNotified: Boolean;
+begin
+  if MyMailbox = nil then Exit(False);
+  EnterCriticalSection(WaitLock);
+  Result := MyMailbox^.DoneCount > 0;
   LeaveCriticalSection(WaitLock);
 end;
 
