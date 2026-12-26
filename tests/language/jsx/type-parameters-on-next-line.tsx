@@ -168,10 +168,15 @@ test("an element in the body of a function that returns void is still an element
       if (made) { made.length; }
       <b id="in-void-method" />;
     }
+    noted(): /* returns nothing */ void {
+      if (made) { made.length; }
+      <b id="in-void-after-comment" />;
+    }
   }
   runner.run();
   new Runner().go();
-  expect(made).toEqual(["in-void-function", "in-void-method"]);
+  new Runner().noted();
+  expect(made).toEqual(["in-void-function", "in-void-method", "in-void-after-comment"]);
 });
 
 // prettier-ignore
@@ -188,6 +193,17 @@ test("an element after class used as a property's name is still an element", () 
   <b id="after-class-field" />;
   expect(new Field().other).toBe(1);
   expect(made).toEqual(["after-class-key", "after-class-field"]);
+});
+
+// prettier-ignore
+test("a method named class may have type parameters on the next line", () => {
+  class Named {
+    class
+    <T>(value: T): T {
+      return value;
+    }
+  }
+  expect(new Named().class("a")).toBe("a");
 });
 
 // prettier-ignore
@@ -211,6 +227,19 @@ test("an object type in a class's or an interface's head leaves its body to come
     pick
     <T>(value: T): T;
   }
+  class Bounded<T extends { id: string }> {
+    pick
+    <U>(value: U): U {
+      return value;
+    }
+  }
+  const mixin = (Base: new () => object) => class extends Base {};
+  class Mixed extends mixin(class {}) {
+    pick
+    <U>(value: U): U {
+      return value;
+    }
+  }
   type Keys = keyof {
     pick
     <T>(value: T): T;
@@ -220,5 +249,7 @@ test("an object type in a class's or an interface's head leaves its body to come
   expect(new Typed().pick(1)).toBe(1);
   expect(new Defaulted().pick(2)).toBe(2);
   expect(shaped.pick(3)).toBe(3);
+  expect(new Bounded().pick(4)).toBe(4);
+  expect(new Mixed().pick(5)).toBe(5);
   expect(key).toBe("pick");
 });

@@ -566,20 +566,30 @@ const
     'interface Pair' + #10 + '<A, B> { a: A; b: B }' + #10 +
     'type Wrap' + #10 + '<T> = T;' + #10 +
     'class M { static m' + #10 + '<T>(v: T) { return v; } }' + #10 +
-    'interface E { echo' + #10 + '<T>(v: T): T }' + #10;
+    'interface E { echo' + #10 + '<T>(v: T): T }' + #10 +
+    'class Q {' + #10 + '  class' + #10 + '  <T>(t: T) { return t; }' + #10 +
+    '}' + #10 +
+    'class R<T extends { id: string }> {' + #10 + '  m' + #10 +
+    '  <U>(u: U) { return u; }' + #10 + '}' + #10 +
+    'class S extends X(class {}) {' + #10 + '  m' + #10 +
+    '  <U>(u: U) { return u; }' + #10 + '}' + #10;
   FILE_NAMES: array[0..3] of string = ('input.tsx', 'input.jsx', 'input.js',
     'input.mjs');
+  BLOCK_HEADS: array[0..4] of string = ('done: ', 'if (a) done: ',
+    'if (a) a; else done: ', 'i++' + #10, 'a = /x/' + #10);
 var
-  FileName: string;
+  FileName, Head: string;
 begin
   for FileName in FILE_NAMES do
     Expect<string>(TransformedSource(HEADS + 'class C {}' + #10 + '<b />;',
       FileName)).ToBe(HEADS + 'class C {}' + #10 + 'createElement("b", null);');
   // A block after a label holds statements, so an element on the line after
-  // a `}` in it is an element.
-  Expect<string>(TransformedSource('done: {' + #10 + '  if (a) { a; }' + #10 +
-    '  <b />;' + #10 + '}', 'input.tsx')).ToBe('done: {' + #10 +
-    '  if (a) { a; }' + #10 + '  createElement("b", null);' + #10 + '}');
+  // a `}` in it is an element; so does a block after an operator that ends
+  // an operand.
+  for Head in BLOCK_HEADS do
+    Expect<string>(TransformedSource(Head + '{' + #10 + '  if (a) { a; }' +
+      #10 + '  <b />;' + #10 + '}', 'input.tsx')).ToBe(Head + '{' + #10 +
+      '  if (a) { a; }' + #10 + '  createElement("b", null);' + #10 + '}');
 end;
 
 { The same for a function: TypeScript reads a `<` after `function`, `function*`

@@ -83,6 +83,10 @@ type
         HoldsMembers: Boolean;
         ParenDepth: Integer;
       end;
+      TOpenBody = record
+        BraceCount: Integer;
+        ParenDepth: Integer;
+      end;
       // An element read inside an expression container: its input positions,
       // Finish exclusive, the line and column after it, and whether it spans
       // lines.
@@ -186,25 +190,26 @@ type
     FDeclarationKeyword: string;
     FDeclarationKeywordEnd: Integer;
     // The braces copied and not yet closed, innermost last (OpenBrace). And
-    // whether the head of a class or an interface is being read, whose body
-    // is the next brace that opens where its keyword stands, how many braces
-    // and how deep parentheses are open there.
+    // the heads of classes and interfaces being read, innermost last, whose
+    // body is the next brace that opens where its keyword stands: how many
+    // braces and how deep parentheses are open there (ExpectBody).
     FBraces: array of TOpenBrace;
     FBraceCount: Integer;
-    FBodyPending: Boolean;
-    FBodyBraceCount: Integer;
-    FBodyParenDepth: Integer;
+    FBodies: array of TOpenBody;
+    FBodyCount: Integer;
     // The FLastSignificant of the last `:` that ends a `case`, a `default`
     // or a label, whose block holds statements (NoteColon). Whether a
-    // `case` waits for its `:`, how many braces and how deep parentheses are
-    // open where it stands, and how many `?` of conditionals in its
-    // expression wait for theirs. And where the last word ends, and the
+    // `case` waits for its `:`, how many braces, parentheses and square
+    // brackets are open where it stands, and how many `?` of conditionals in
+    // its expression wait for theirs. And where the last word ends, and the
     // FLastSignificant before it.
     FStatementColon: Integer;
     FCasePending: Boolean;
     FCaseBraceCount: Integer;
     FCaseParenDepth: Integer;
     FCaseQuestions: Integer;
+    FCaseSquareDepth: Integer;
+    FSquareDepth: Integer;
     FLastWordEnd: Integer;
     FLastWordBefore: Integer;
     FCalleeEnd: Integer;
@@ -290,7 +295,8 @@ type
     procedure NoteStatementWord(const AWord: string;
       const AStart, ABefore: Integer);
     procedure NoteColon(const ABefore: Integer);
-    function CharBeforeWord(const AEnd, ALength: Integer): Char;
+    function InMembers: Boolean;
+    procedure DropBodies(const AHere: Boolean);
     function IsForOfKeyword(const AStart: Integer): Boolean;
     function InForHeader: Boolean;
 
@@ -378,6 +384,10 @@ uses
 
 const
   INITIAL_TOKEN_CAPACITY = 64;
+
+  // The characters that end an operator after which an operand may start.
+  OPERAND_MAY_FOLLOW_CHARS = ['(', '[', ',', ':', '?', '=', '<', '+', '-', '*',
+    '/', '%', '&', '|', '^', '~', '!'];
 
   // Defence-in-depth bound on JSX nesting recursion. Real JSX rarely nests
   // beyond a few dozen levels; this fires when the transformer's open-tag
@@ -981,6 +991,7 @@ procedure TGocciaJSXTransformer.NoteDeclarationHead(const AWord: string;
   const AStart, ABefore: Integer);
 var
   Next: Char;
+  NextStart: Integer;
 begin
   if IsMemberName(AStart) then
     Exit;
@@ -999,12 +1010,23 @@ begin
   if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_FUNCTION) or
      (AWord = KEYWORD_INTERFACE) or (AWord = KEYWORD_TYPE) then
   begin
-    // A word that a `:`, `=`, `;`, `,`, `}`, `)`, `?` or `!` follows is a
-    // property's or a field's name, `{ class: "a" }`, `class = 1`; so is one
-    // that a `(` follows, `get class()`, but for `function`.
-    Next := CharAt(SkipTriviaAt(FPos));
+    // A word that a `:`, `=`, `;`, `,`, `}`, `)`, `?`, `!` or `as` follows
+    // is a name, `{ class: "a" }`, `class = 1`, `{ class as k }`; so is one
+    // that a `(` follows, `get class()`, but for `function`, and one where a
+    // member's name starts, in a class's body, an object literal or an
+    // object type: after its `{`, a `;`, a `,` or a `}`, or on the line
+    // after an operand.
+    NextStart := SkipTriviaAt(FPos);
+    Next := CharAt(NextStart);
     if CharInSet(Next, [':', '=', ';', ',', '}', ')', '?', '!']) or
-       ((Next = '(') and (AWord <> KEYWORD_FUNCTION)) then
+       ((Next = '(') and (AWord <> KEYWORD_FUNCTION)) or
+       ((Copy(FSource, NextStart, Length(KEYWORD_AS)) = KEYWORD_AS) and
+        not IsIdentifierPart(CharAt(NextStart + Length(KEYWORD_AS)))) then
+      Exit;
+    if InMembers and ((ABefore = 0) or
+       CharInSet(FSource[ABefore], ['{', ';', ',', '}']) or
+       (HasLineBreakBetween(ABefore + 1, AStart) and
+        not CharInSet(FSource[ABefore], OPERAND_MAY_FOLLOW_CHARS))) then
       Exit;
     FDeclarationKeyword := AWord;
     FDeclarationKeywordEnd := FLastSignificant;
@@ -1019,36 +1041,53 @@ end;
 // head is being read.
 procedure TGocciaJSXTransformer.ExpectBody;
 begin
-  FBodyPending := True;
-  FBodyBraceCount := FBraceCount;
-  FBodyParenDepth := FParenDepth;
+  if FBodyCount = Length(FBodies) then
+    SetLength(FBodies, 2 * FBodyCount + 4);
+  FBodies[FBodyCount].BraceCount := FBraceCount;
+  FBodies[FBodyCount].ParenDepth := FParenDepth;
+  Inc(FBodyCount);
 end;
 
-{ Notes the brace just copied, after the FLastSignificant ABefore: whether it
+// Heads that end with no body: those in a brace that closed, and with AHere
+// the one whose body would open here, where a `;` came (`class = 1;`).
+procedure TGocciaJSXTransformer.DropBodies(const AHere: Boolean);
+begin
+  while (FBodyCount > 0) and
+        ((FBodies[FBodyCount - 1].BraceCount > FBraceCount) or
+         (AHere and (FBodies[FBodyCount - 1].BraceCount = FBraceCount) and
+          (FBodies[FBodyCount - 1].ParenDepth = FParenDepth))) do
+    Dec(FBodyCount);
+end;
+
+(* Notes the brace just copied, after the FLastSignificant ABefore: whether it
   holds members, whose names a type parameter list may follow on the next
   line (IsJSXStart). A class's or an interface's body does, and so does a
   brace where an operand may start, which opens an object literal or an
   object type: after a `(`, `[`, `,`, `:`, `?`, `=`, `<` or another operator
   but `=>` and `>`, after a spread's `...`, and after a keyword that an
-  operand or a type follows, `keyof` among them. A `:` that ends a `case`,
-  a `default` or a label (NoteColon), and a return type `void`, come before
-  a block. Every other brace, a block's or a function body's, holds
-  statements. }
+  operand or a type follows, `keyof` and `extends` among them. A `:` that
+  ends a `case`, a `default` or a label (NoteColon), a return type `void`,
+  and an operator's last character after an operand (`i++`, `/x/`) come
+  before a block. Every other brace, a block's or a function body's, holds
+  statements. *)
 procedure TGocciaJSXTransformer.OpenBrace(const ABefore: Integer);
-const
-  OPERAND_MAY_FOLLOW = ['(', '[', ',', ':', '?', '=', '<', '+', '-', '*', '/',
-    '%', '&', '|', '^', '~', '!'];
 var
-  HoldsMembers: Boolean;
+  HoldsMembers, OperandMayStart: Boolean;
   C: Char;
 begin
+  OperandMayStart := (ABefore > 0) and
+    (CharInSet(FSource[ABefore], OPERAND_MAY_FOLLOW_CHARS) or
+     EndsInKeyword(ABefore, KEYWORD_EXTENDS) or
+     EndsInKeyword(ABefore, KEYWORD_KEYOF));
   // A brace where an operand may start, in a head, opens an object type in
-  // it, `extends B<{ a: 1 }>` or `<A = {}>`, and the body is still to come.
-  if FBodyPending and (FBraceCount = FBodyBraceCount) and
-     (FParenDepth = FBodyParenDepth) and
-     ((ABefore = 0) or not CharInSet(FSource[ABefore], OPERAND_MAY_FOLLOW)) then
+  // it, `extends B<{ a: 1 }>`, `<A = {}>` or `<T extends { id: string }>`,
+  // and the body is still to come.
+  if (FBodyCount > 0) and
+     (FBraceCount = FBodies[FBodyCount - 1].BraceCount) and
+     (FParenDepth = FBodies[FBodyCount - 1].ParenDepth) and
+     not OperandMayStart then
   begin
-    FBodyPending := False;
+    Dec(FBodyCount);
     HoldsMembers := True;
   end
   else if ABefore = 0 then
@@ -1056,11 +1095,16 @@ begin
   // The block of a `case`, a `default` or a label holds statements.
   else if ABefore = FStatementColon then
     HoldsMembers := False
-  // So does the body of a function whose return type is `void`.
-  else if EndsInKeyword(ABefore, KEYWORD_VOID) and
-     CharInSet(CharBeforeWord(ABefore, Length(KEYWORD_VOID)),
-       [':', '|', '&', '>']) then
+  // So does the body of a function whose return type is `void`, or a type
+  // predicate's `void`.
+  else if (ABefore = FLastWordEnd) and EndsInKeyword(ABefore, KEYWORD_VOID) and
+     (FLastWordBefore > 0) and
+     (CharInSet(FSource[FLastWordBefore], [':', '|', '&', '>']) or
+      EndsInKeyword(FLastWordBefore, KEYWORD_IS)) then
     HoldsMembers := False
+  // `extends {` opens an object type, in a head or a conditional type.
+  else if EndsInKeyword(ABefore, KEYWORD_EXTENDS) then
+    HoldsMembers := True
   else
   begin
     C := FSource[ABefore];
@@ -1077,16 +1121,14 @@ begin
          EndsInKeyword(ABefore, KEYWORD_INSTANCEOF) or
          EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
          EndsInKeyword(ABefore, KEYWORD_KEYOF)
+    // Not the last character of a postfix operator, a regular expression or
+    // a non-null assertion, after which a block starts.
+    else if CharInSet(C, OPERAND_MAY_FOLLOW_CHARS) then
+      HoldsMembers := not (FLastTokenKind in [ltkExpressionEnd, ltkLineBreak])
+    else if C = '.' then
+      HoldsMembers := (ABefore > 1) and (FSource[ABefore - 1] = '.')
     else
-      case C of
-        '(', '[', ',', ':', '?', '=', '<', '+', '-', '*', '/', '%', '&', '|',
-        '^', '~', '!':
-          HoldsMembers := True;
-        '.':
-          HoldsMembers := (ABefore > 1) and (FSource[ABefore - 1] = '.');
-      else
-        HoldsMembers := False;
-      end;
+      HoldsMembers := False;
   end;
   if FBraceCount = Length(FBraces) then
     SetLength(FBraces, 2 * FBraceCount + 4);
@@ -1099,6 +1141,15 @@ procedure TGocciaJSXTransformer.CloseBrace;
 begin
   if FBraceCount > 0 then
     Dec(FBraceCount);
+  DropBodies(False);
+end;
+
+// Whether members stand here: right in a brace that holds them, outside any
+// parentheses opened in it.
+function TGocciaJSXTransformer.InMembers: Boolean;
+begin
+  Result := (FBraceCount > 0) and FBraces[FBraceCount - 1].HoldsMembers and
+    (FBraces[FBraceCount - 1].ParenDepth = FParenDepth);
 end;
 
 // Whether statements stand here: at the top, or right in a brace that holds
@@ -1124,13 +1175,15 @@ begin
     FCasePending := True;
     FCaseBraceCount := FBraceCount;
     FCaseParenDepth := FParenDepth;
+    FCaseSquareDepth := FSquareDepth;
     FCaseQuestions := 0;
   end;
 end;
 
 (* Notes the `:` just copied, after the FLastSignificant ABefore, when it ends
   a `case` clause's expression, a `default` or a label (`done:`, a name
-  right after a `{`, `}`, `;` or `:`) where statements stand: the block after
+  right after a `{`, `}`, `;`, `:`, an `if`'s or a loop's `)`, an `else`, a
+  `do`, or an operand on the line before) where statements stand: the block after
   it holds statements, where a property's, a type annotation's or a
   conditional's `:` comes before an object (OpenBrace). *)
 procedure TGocciaJSXTransformer.NoteColon(const ABefore: Integer);
@@ -1138,7 +1191,7 @@ begin
   if not InStatements then
     Exit;
   if FCasePending and (FBraceCount = FCaseBraceCount) and
-     (FParenDepth = FCaseParenDepth) then
+     (FParenDepth = FCaseParenDepth) and (FSquareDepth = FCaseSquareDepth) then
   begin
     if FCaseQuestions > 0 then
     begin
@@ -1152,24 +1205,11 @@ begin
   if EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
      ((ABefore > 0) and (ABefore = FLastWordEnd) and
       ((FLastWordBefore = 0) or
-       CharInSet(FSource[FLastWordBefore], ['{', '}', ';', ':']))) then
+       CharInSet(FSource[FLastWordBefore],
+         ['{', '}', ';', ':', ')', ']', '"', '''', '`']) or
+       EndsInKeyword(FLastWordBefore, KEYWORD_ELSE) or
+       EndsInKeyword(FLastWordBefore, KEYWORD_DO))) then
     FStatementColon := FLastSignificant;
-end;
-
-// The first character before the word of ALength that ends at AEnd, past
-// whitespace, or #0.
-function TGocciaJSXTransformer.CharBeforeWord(const AEnd,
-  ALength: Integer): Char;
-var
-  Index: Integer;
-begin
-  Index := AEnd - ALength;
-  while (Index >= 1) and CharInSet(FSource[Index], [' ', #9, #10, #13]) do
-    Dec(Index);
-  if Index >= 1 then
-    Result := FSource[Index]
-  else
-    Result := #0;
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
@@ -1572,7 +1612,7 @@ begin
   // A conditional's `?` in a `case` clause's expression, whose `:` is not
   // the clause's (NoteColon).
   if (C = '?') and FCasePending and (FBraceCount = FCaseBraceCount) and
-     (FParenDepth = FCaseParenDepth) and
+     (FParenDepth = FCaseParenDepth) and (FSquareDepth = FCaseSquareDepth) and
      not ((Next = '.') and not CharInSet(PeekAt(2), ['0'..'9'])) then
     Inc(FCaseQuestions);
   PostfixBang := (C = '!') and FollowsOperand;
@@ -1598,7 +1638,9 @@ begin
   begin
     FLastTokenKind := ltkExpressionEnd;
     if C = '}' then
-      CloseBrace;
+      CloseBrace
+    else if FSquareDepth > 0 then
+      Dec(FSquareDepth);
   end
   else if C = '{' then
   begin
@@ -1620,7 +1662,13 @@ begin
   begin
     FLastTokenKind := ltkOperator;
     if C = ':' then
-      NoteColon(Before);
+      NoteColon(Before)
+    else if C = '[' then
+      Inc(FSquareDepth)
+    // A head that a `;` ends has no body, an overload's or a declared
+    // function's: `function f<T>(t: T): T;`.
+    else if C = ';' then
+      DropBodies(True);
   end;
 end;
 
@@ -1673,13 +1721,16 @@ begin
   if (FLastTokenKind = ltkLineBreak) and (FTypeParametersMayFollow > 0) and
      (FLastSignificant = FTypeParametersMayFollow) then
     Exit(False);
-  // So does one on the line after a member's name, `m` and `<T>() {}`, and
-  // no element can stand there after an operand: in a class's or an
-  // interface's body, an object literal or an object type, a `<` on the line
-  // after an operand opens no element.
+  // So does one on the line after a member's name, `m` and `<T>() {}`: in a
+  // class's or an interface's body, an object literal or an object type, a
+  // `<` on the line after an operand that opens a whole type parameter list
+  // with a `(` after it is a method's. Anything else there is still read as
+  // an element, so a brace taken for one that holds members costs no element
+  // but one that reads as such a list.
   if (FLastTokenKind = ltkLineBreak) and (FBraceCount > 0) and
      FBraces[FBraceCount - 1].HoldsMembers and
-     (FBraces[FBraceCount - 1].ParenDepth = FParenDepth) then
+     (FBraces[FBraceCount - 1].ParenDepth = FParenDepth) and
+     OpensMethodTypeParameters then
     Exit(False);
   // A type holds no element, which always has a `/` in it, and in a TypeScript
   // file `new` constructs none, as in TypeScript: a `<` there opens the type
