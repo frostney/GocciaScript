@@ -56,7 +56,7 @@ import {
   WASM_EXNREF_MIN_BROWSERS,
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
-import { extractSourceTests, sourceTestLines } from "@/lib/playground-tests";
+import { readSourceTests, sourceTestLines } from "@/lib/playground-tests";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
 import {
   runnerBinaryKind,
@@ -618,7 +618,7 @@ export function Playground({
         });
       }
       if (runner === "test" && typeof data.totalTests === "number") {
-        lines.push(...sourceTestLines(extractSourceTests(code), data));
+        lines.push(...sourceTestLines(readSourceTests(code), data));
         lines.push({
           kind: data.ok === false || data.failed ? "err" : "log",
           text: `${data.passed ?? 0}/${data.totalTests} tests passed${

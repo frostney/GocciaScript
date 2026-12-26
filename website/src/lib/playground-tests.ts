@@ -3,8 +3,12 @@
  * playground can print one line for each test after a run: each `test` or
  * `it` call with a string title, its enclosing `describe` suites, its
  * `only`/`skip`/`todo` status and the number of `expect` calls in its body.
- * The source is read, not run, so a regular expression literal that holds a
- * quote or a comment marker can hide the tests after it.
+ * The source is read, not run. A regular expression literal that holds a
+ * quote or a comment marker, or a template literal with a quote or backtick
+ * inside a `${…}`, can hide the tests after it; a test registered some other
+ * way (a helper that calls `test`, `const t = test`) is not seen at all. The
+ * counts `sourceTestLines` compares with the run catch most such files, and
+ * one that hides a test as another goes unlisted can still pass them.
  */
 
 export type SourceTestCase = {
@@ -12,13 +16,30 @@ export type SourceTestCase = {
   /** The enclosing suites' names, outermost first, joined with ` > ` as the
    *  test runner names a test's suite; null at the top level. */
   suite: string | null;
+  /** `skip` when the test or a suite around it is skipped, which wins over an
+   *  `only` inside it, then `todo`, then `only`. */
   status: "only" | "skip" | "todo" | null;
-  assertions: number;
+  /** The `expect` calls in its body; null when the body is not in the call,
+   *  as in `test("a", check)`. */
+  assertions: number | null;
   /** Whether the runner reports the test under exactly this suite and name,
-   *  and runs it unless its status says otherwise: false under `.each`,
-   *  `.for`, `.runIf` or `.skipIf` (the title is filled, or the run decided,
-   *  when the file runs), and for a title with an escape or a `${…}`. */
+   *  and registers it once whenever the file runs: false under `.each`,
+   *  `.for`, `.runIf` or `.skipIf`, for a title with an escape or a `${…}` or
+   *  that is not the whole first argument, and for a call that is not a
+   *  statement of its file or suite body (inside an `if`, a loop, a function
+   *  or an expression). */
   exact: boolean;
+};
+
+/** What `readSourceTests` reads from a test file's source. */
+export type SourceTests = {
+  tests: SourceTestCase[];
+  /** False when the source has a `test`, `it` or `describe` call whose title
+   *  is no string literal, or a suite whose body is not in the call. */
+  complete: boolean;
+  /** Whether a `.only` test or suite is declared anywhere, which focuses the
+   *  run even inside a skipped suite. */
+  focused: boolean;
 };
 type SourceTestStatus = SourceTestCase["status"];
 
@@ -283,10 +304,83 @@ function findCallbackBody(
   return null;
 }
 
-export function extractSourceTests(source: string): SourceTestCase[] {
+/** The previous character that is not whitespace, and its position. */
+function previousToken(structure: string, before: number) {
+  let i = before - 1;
+  while (i >= 0 && /\s/.test(structure[i])) i--;
+  return { char: i >= 0 ? structure[i] : "", at: i };
+}
+
+/** The position of the `(` that the `)` at `close` closes. */
+function findCallStart(structure: string, close: number): number {
+  let depth = 0;
+  for (let i = close; i >= 0; i--) {
+    if (structure[i] === ")") depth++;
+    if (structure[i] === "(") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Whether the call whose name starts at `nameStart` is a statement of the
+ * region that starts at `regionStart` (the file, or a suite's callback body):
+ * no bracket of the region is open there and nothing makes it conditional,
+ * such as an `if (…)`, `else`, `=>`, `?` or `&&` before it.
+ */
+function isStatementOf(
+  structure: string,
+  regionStart: number,
+  nameStart: number,
+): boolean {
+  let braces = 0;
+  let parens = 0;
+  let brackets = 0;
+  const from = structure[regionStart] === "{" ? regionStart + 1 : regionStart;
+  for (let i = from; i < nameStart; i++) {
+    const char = structure[i];
+    if (char === "{") braces++;
+    if (char === "}") braces--;
+    if (char === "(") parens++;
+    if (char === ")") parens--;
+    if (char === "[") brackets++;
+    if (char === "]") brackets--;
+  }
+  if (braces !== 0 || parens !== 0 || brackets !== 0) return false;
+  const previous = previousToken(structure, nameStart);
+  if (previous.at < from) return true;
+  if (previous.char === ";" || previous.char === "{" || previous.char === "}") {
+    return true;
+  }
+  if (previous.char === ")") {
+    // the end of an earlier statement, unless it closes `if (…)` or a loop's
+    const keyword = structure
+      .slice(0, findCallStart(structure, previous.at))
+      .match(/(\w+)\s*$/);
+    return !keyword || !/^(?:if|for|while|with)$/.test(keyword[1]);
+  }
+  if (/[\w$\]'"`]/.test(previous.char)) {
+    // an earlier statement without its semicolon, unless the word is a keyword
+    // that takes the call as its operand or body
+    const word = structure.slice(0, previous.at + 1).match(/(\w+)$/);
+    return (
+      !word ||
+      !/^(?:else|do|return|yield|await|void|typeof|case|in|of|new)$/.test(
+        word[1],
+      )
+    );
+  }
+  return false;
+}
+
+export function readSourceTests(source: string): SourceTests {
   const structureSource = blankSource(source, true);
   const commentFree = blankSource(source, false);
   const tests: SourceTestCase[] = [];
+  let complete = true;
+  let focused = false;
   const suites: {
     name: string;
     bodyStart: number;
@@ -294,30 +388,55 @@ export function extractSourceTests(source: string): SourceTestCase[] {
     status: SourceTestStatus;
     exact: boolean;
   }[] = [];
-  // a call's title and callback, from the position after its name
-  const readCall = (nameEnd: number) => {
+  // the suites around a position, outermost first
+  const enclosingSuites = (at: number) =>
+    suites
+      .filter((candidate) => at > candidate.bodyStart && at < candidate.bodyEnd)
+      .sort((a, b) => a.bodyStart - b.bodyStart || b.bodyEnd - a.bodyEnd);
+  // a call's title and callback, from its name
+  const readCall = (nameStart: number, nameEnd: number) => {
     const chain = readCallChain(structureSource, commentFree, nameEnd);
-    if (!chain) return null;
+    if (!chain) {
+      // a name followed by `(` or `.` that reads as no call this file knows
+      const next = skipToArgument(commentFree, nameEnd);
+      if (structureSource[next] === "(" || structureSource[next] === ".") {
+        complete = false;
+      }
+      return null;
+    }
     const titleStart = skipToArgument(commentFree, chain.titleCall);
     const title = readStringLiteral(source, titleStart);
-    if (!title) return null;
-    // an escape or a ${…} makes the runner's title differ from the text
+    if (!title) {
+      complete = false;
+      return null;
+    }
+    if (chain.status === "only") focused = true;
+    const afterTitle = structureSource[skipToArgument(commentFree, title.end)];
+    // an escape or a ${…} makes the runner's title differ from the text, and
+    // so does anything joined to the literal (`"a" + b`)
     const titleAsWritten =
       !title.value.includes("\\") &&
-      !(source[titleStart] === "`" && title.value.includes("${"));
+      !(source[titleStart] === "`" && title.value.includes("${")) &&
+      (afterTitle === "," || afterTitle === ")");
+    const around = enclosingSuites(nameStart);
+    const region = around.length ? around[around.length - 1].bodyStart : 0;
     return {
       name: title.value,
       status: chain.status,
-      exact: chain.asWritten && titleAsWritten,
+      exact:
+        chain.asWritten &&
+        titleAsWritten &&
+        isStatementOf(structureSource, region, nameStart),
       body: findCallbackBody(structureSource, title.end),
     };
   };
 
-  // a name that is not a property (`/x/.test(…)`) or part of a longer name
+  // a name that is not a property (`/x/.test(…)`) or part of a longer name;
+  // suites in source order, so each one's own suites are known when it is read
   const suiteStart = /(?<![.\w$])describe\b/g;
   let suiteMatch = suiteStart.exec(structureSource);
   while (suiteMatch) {
-    const call = readCall(suiteStart.lastIndex);
+    const call = readCall(suiteMatch.index, suiteStart.lastIndex);
     if (call?.body) {
       suites.push({
         name: call.name,
@@ -326,66 +445,52 @@ export function extractSourceTests(source: string): SourceTestCase[] {
         status: call.status,
         exact: call.exact,
       });
+    } else if (call && call.status !== "todo") {
+      complete = false;
     }
     suiteMatch = suiteStart.exec(structureSource);
   }
 
-  // the suites around a range, outermost first
-  const enclosingSuites = (start: number, end: number) =>
-    suites
-      .filter(
-        (candidate) => start > candidate.bodyStart && end < candidate.bodyEnd,
-      )
-      .sort((a, b) => a.bodyStart - b.bodyStart || b.bodyEnd - a.bodyEnd);
-  const addTest = (
-    call: { name: string; status: SourceTestStatus; exact: boolean },
-    start: number,
-    end: number,
-    assertions: number,
-  ) => {
-    const around = enclosingSuites(start, end);
-    // the innermost status that is set: a test in a skipped suite is skipped
-    const inherited =
-      [...around].reverse().find((suite) => suite.status !== null)?.status ??
-      null;
+  const testStart = /(?<![.\w$])(?:test|it)\b/g;
+  let match = testStart.exec(structureSource);
+  while (match) {
+    const call = readCall(match.index, testStart.lastIndex);
+    if (!call) {
+      match = testStart.exec(structureSource);
+      continue;
+    }
+    const around = enclosingSuites(match.index);
+    const statuses = [call.status, ...around.map((suite) => suite.status)];
+    const status: SourceTestStatus = statuses.includes("skip")
+      ? "skip"
+      : statuses.includes("todo")
+        ? "todo"
+        : statuses.includes("only")
+          ? "only"
+          : null;
+    const { body } = call;
     tests.push({
       name: call.name,
       suite: around.length
         ? around.map((suite) => suite.name).join(" > ")
         : null,
-      status: call.status ?? inherited,
-      assertions,
+      status,
+      assertions: body
+        ? countExpectCalls(source.slice(body.start, body.end + 1))
+        : call.status === "skip" || call.status === "todo"
+          ? 0
+          : null,
       exact: call.exact && around.every((suite) => suite.exact),
     });
-  };
-
-  const testStart = /(?<![.\w$])(?:test|it)\b/g;
-  let match = testStart.exec(structureSource);
-  while (match) {
-    const call = readCall(testStart.lastIndex);
-    if (!call) {
-      match = testStart.exec(structureSource);
-      continue;
-    }
-    const { body } = call;
-    if (!body) {
-      if (call.status === "skip" || call.status === "todo") {
-        addTest(call, match.index, match.index, 0);
-      }
-      match = testStart.exec(structureSource);
-      continue;
-    }
-    addTest(
-      call,
-      body.start,
-      body.end,
-      countExpectCalls(source.slice(body.start, body.end + 1)),
-    );
-    testStart.lastIndex = body.end + 1;
+    if (body) testStart.lastIndex = body.end + 1;
     match = testStart.exec(structureSource);
   }
 
-  return tests;
+  return { tests, complete, focused };
+}
+
+export function extractSourceTests(source: string): SourceTestCase[] {
+  return readSourceTests(source).tests;
 }
 
 export function testStatusKey(test: Pick<SourceTestCase, "name" | "suite">) {
@@ -396,21 +501,30 @@ export function testStatusKey(test: Pick<SourceTestCase, "name" | "suite">) {
 export type TestRunReport = {
   ok?: boolean;
   error?: unknown;
+  totalTests?: number;
   failed?: number;
+  skipped?: number;
   suiteErrors?: number;
   files?: unknown[];
   results?: unknown[];
   failedTests?: unknown[];
 };
 
+/** How the runner begins a failure of the test: `Test "a" in suite "S": `. */
+function failurePrefix(test: SourceTestCase) {
+  return `Test "${test.name}"${
+    test.suite === null ? "" : ` in suite "${test.suite}"`
+  }: `;
+}
+
 /**
  * The tests a report names as failed, by `testStatusKey`, and whether it holds
- * a failure that names no test the source declares: a hook's, a suite's or
- * the file's, such as a syntax error, or a test whose title is filled when the
- * file runs. After one of those, no test without a failure of its own is
- * known to have passed.
+ * a failure that names no one declared test: a hook's, a suite's or the
+ * file's, such as a syntax error, a test whose title is filled when the file
+ * runs, or one that more than one declared test's prefix fits. After one of
+ * those, no test without a failure of its own is known to have passed.
  */
-function reportFailures(report: TestRunReport, declared: Set<string>) {
+function reportFailures(report: TestRunReport, tests: SourceTestCase[]) {
   const failed = new Set<string>();
   let unattributed = Boolean(report.error) || (report.suiteErrors ?? 0) > 0;
   const rows = Array.isArray(report.files)
@@ -434,70 +548,67 @@ function reportFailures(report: TestRunReport, declared: Set<string>) {
     if (Array.isArray(failedTests)) entries.push(...failedTests);
   }
   for (const entry of entries) {
-    if (typeof entry !== "string") {
-      unattributed = true;
-      continue;
-    }
-    const quoted = entry.match(
-      /^Test "([\s\S]*?)"(?: in suite "([\s\S]*?)")?: /,
-    );
-    const key = quoted
-      ? testStatusKey({ name: quoted[1], suite: quoted[2] ?? null })
-      : null;
-    if (key !== null && declared.has(key)) failed.add(key);
+    const owners =
+      typeof entry === "string"
+        ? tests.filter((test) => entry.startsWith(failurePrefix(test)))
+        : [];
+    if (owners.length === 1) failed.add(testStatusKey(owners[0]));
     else unattributed = true;
-  }
-  if (typeof report.failed === "number" && report.failed > failed.size) {
-    unattributed = true;
   }
   if (report.ok === false && entries.length === 0) unattributed = true;
   return { failed, unattributed };
 }
 
 /**
- * One line for each test the source declares, after a run that gave `report`:
- * `SKIP` and `TODO` as the source marks them (or a `.only` elsewhere leaves
- * them out), `FAIL` for a test the report names, and `PASS` only for a test
- * whose title and run are as written and that no failure in the report could
- * belong to. Any other test is listed with `—`: its result is in the summary,
- * not known by name. A title that two tests share is left out.
+ * One line for each test the source declares, after a run that gave `report`.
+ * `FAIL` marks a test the report names. `PASS`, `SKIP` and `TODO` are given
+ * only when the run is known to have registered exactly the declared tests:
+ * every one is read exactly and is a statement of its file or suite, the
+ * source has no call it cannot read, no failure in the report belongs to
+ * anything else, and the run's test, skipped and failed counts equal the
+ * declared ones. Otherwise any other test is listed with `—`: its result is
+ * in the summary, not known by name. A title that two tests share is left
+ * out, and a test a `.only` elsewhere leaves out is `SKIP` unless it failed.
  */
 export function sourceTestLines(
-  sourceTests: SourceTestCase[],
+  source: SourceTests,
   report: TestRunReport,
 ): { kind: "log" | "err"; text: string }[] {
+  const { tests, complete, focused } = source;
+  const { failed, unattributed } = reportFailures(report, tests);
   const keyCounts = new Map<string, number>();
-  for (const test of sourceTests) {
+  for (const test of tests) {
     const key = testStatusKey(test);
     keyCounts.set(key, (keyCounts.get(key) ?? 0) + 1);
   }
-  const { failed, unattributed } = reportFailures(
-    report,
-    new Set(keyCounts.keys()),
-  );
-  const hasOnly = sourceTests.some((test) => test.status === "only");
+  const verdicts = tests.map((test) => {
+    if (failed.has(testStatusKey(test))) return "FAIL";
+    if (test.status === "todo") return "TODO";
+    if (test.status === "skip" || (focused && test.status !== "only")) {
+      return "SKIP";
+    }
+    return "PASS";
+  });
+  const count = (...kinds: string[]) =>
+    verdicts.filter((verdict) => kinds.includes(verdict)).length;
+  const registeredAsDeclared =
+    complete &&
+    !unattributed &&
+    tests.every((test) => test.exact) &&
+    report.totalTests === tests.length &&
+    (report.skipped ?? 0) === count("SKIP", "TODO") &&
+    (report.failed ?? 0) === count("FAIL");
   const lines: { kind: "log" | "err"; text: string }[] = [];
-  for (const test of sourceTests) {
-    const key = testStatusKey(test);
-    if ((keyCounts.get(key) ?? 0) > 1) continue;
-    const focusedOut = hasOnly && test.status !== "only";
-    const isFailed = failed.has(key) && !focusedOut;
-    const verdict =
-      test.status === "todo"
-        ? "TODO"
-        : test.status === "skip" || focusedOut
-          ? "SKIP"
-          : isFailed
-            ? "FAIL"
-            : test.exact && !unattributed
-              ? "PASS"
-              : "—";
+  tests.forEach((test, index) => {
+    if ((keyCounts.get(testStatusKey(test)) ?? 0) > 1) return;
+    const verdict = verdicts[index];
+    const shown = verdict === "FAIL" || registeredAsDeclared ? verdict : "—";
     lines.push({
-      kind: isFailed ? "err" : "log",
-      text: `${verdict} ${test.suite ? `${test.suite} > ` : ""}${test.name}${
+      kind: verdict === "FAIL" ? "err" : "log",
+      text: `${shown} ${test.suite ? `${test.suite} > ` : ""}${test.name}${
         test.status === "only" ? " [only]" : ""
-      } (${test.assertions} assertions)`,
+      }${test.assertions === null ? "" : ` (${test.assertions} assertions)`}`,
     });
-  }
+  });
   return lines;
 }

@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { extractSourceTests, sourceTestLines } from "@/lib/playground-tests";
+import {
+  extractSourceTests,
+  readSourceTests,
+  sourceTestLines,
+} from "@/lib/playground-tests";
 
 describe("extractSourceTests", () => {
   test("lists a plain test with its expect count", () => {
@@ -197,46 +201,70 @@ describe("extractSourceTests", () => {
   });
 });
 
-// Reports as GocciaTestRunner --output=json gives them, cut to what is read.
-const nested = [
-  'describe("O", () => {',
-  '  describe("I", () => {',
-  '    test("t1", () => { expect(1).toBe(2); });',
-  '    test("t2", () => { expect(1).toBe(1); });',
-  "  });",
-  "});",
-  'test("top", () => {});',
-].join("\n");
+// Reports as GocciaTestRunner --output=json gives them for each source, cut
+// to what is read. X fails.
+const X = "expect(1).toBe(2)";
+const linesFor = (
+  source: string,
+  report: Parameters<typeof sourceTestLines>[1],
+) => sourceTestLines(readSourceTests(source), report);
 
 describe("sourceTestLines", () => {
-  test("fails the test the report names under its full suite path and passes the rest", () => {
+  test("gives every verdict when the run registered exactly the declared tests", () => {
     expect(
-      sourceTestLines(extractSourceTests(nested), {
-        ok: false,
-        failed: 1,
-        files: [
-          {
-            errorMessage: "",
-            error: null,
-            failedTests: ['Test "t1" in suite "O > I": Expected 1 to be 2'],
-          },
-        ],
-      }),
+      linesFor(
+        `test("a", () => {}); test.skip("s", () => {}); test.todo("t"); test("f", () => { ${X}; });`,
+        {
+          ok: false,
+          totalTests: 4,
+          skipped: 2,
+          failed: 1,
+          files: [
+            { errorMessage: "", failedTests: ['Test "f": Expected 1 to be 2'] },
+          ],
+        },
+      ),
+    ).toEqual([
+      { kind: "log", text: "PASS a (0 assertions)" },
+      { kind: "log", text: "SKIP s (0 assertions)" },
+      { kind: "log", text: "TODO t (0 assertions)" },
+      { kind: "err", text: "FAIL f (1 assertions)" },
+    ]);
+  });
+
+  test("names a failed test by its full suite path", () => {
+    expect(
+      linesFor(
+        `describe("O", () => { describe("I", () => { test("t1", () => { ${X}; }); test("t2", () => {}); }); }); test("top", () => {});`,
+        {
+          ok: false,
+          totalTests: 3,
+          skipped: 0,
+          failed: 1,
+          files: [
+            {
+              errorMessage: "",
+              failedTests: ['Test "t1" in suite "O > I": Expected 1 to be 2'],
+            },
+          ],
+        },
+      ),
     ).toEqual([
       { kind: "err", text: "FAIL O > I > t1 (1 assertions)" },
-      { kind: "log", text: "PASS O > I > t2 (1 assertions)" },
+      { kind: "log", text: "PASS O > I > t2 (0 assertions)" },
       { kind: "log", text: "PASS top (0 assertions)" },
     ]);
   });
 
-  test("gives no verdict after a failure that names no declared test", () => {
-    const tests = extractSourceTests(
-      'test("x", () => {});\nconst = 1;\ntest.skip("s", () => {});',
-    );
-    // a syntax error, a top-level throw, a hook's error and a failed .each row
+  test("gives no verdict after a failure that names no one declared test", () => {
+    const source =
+      'test("x", () => {});\nconst = 1;\ntest.skip("s", () => {});';
+    // a syntax error, a suite's error, a failed .each row and a failed run
+    // with no failure listed
     const reports = [
       {
         ok: false,
+        totalTests: 1,
         failed: 1,
         files: [
           {
@@ -246,61 +274,176 @@ describe("sourceTestLines", () => {
           },
         ],
       },
-      { ok: false, failed: 0, suiteErrors: 1, files: [{ failedTests: [] }] },
+      { ok: false, totalTests: 2, skipped: 1, suiteErrors: 1, files: [] },
       {
         ok: false,
+        totalTests: 2,
+        skipped: 1,
         failed: 1,
         files: [{ failedTests: ['Test "each 1": Expected 1 to be 2'] }],
       },
       { ok: false, files: [] },
     ];
     for (const report of reports) {
-      expect(sourceTestLines(tests, report)).toEqual([
+      expect(linesFor(source, report)).toEqual([
         { kind: "log", text: "— x (0 assertions)" },
-        { kind: "log", text: "SKIP s (0 assertions)" },
+        { kind: "log", text: "— s (0 assertions)" },
       ]);
     }
-  });
-
-  test("gives no verdict to a test whose title or run is decided when the file runs", () => {
+    // a failure that two declared titles' prefixes fit: `a` and `a": x`
     expect(
-      sourceTestLines(
-        extractSourceTests(
-          [
-            'test.runIf(false)("conditional", () => {});',
-            'test.each([[1]])("row %i", () => {});',
-            'describe.each([["a"]])("suite %s", () => { test("in", () => {}); });',
-            'test("plain", () => {});',
-          ].join("\n"),
-        ),
-        { ok: true, failed: 0, files: [{ errorMessage: "", failedTests: [] }] },
-      ),
+      linesFor(`test('a": x', () => { ${X}; }); test("a", () => {});`, {
+        ok: false,
+        totalTests: 2,
+        skipped: 0,
+        failed: 1,
+        files: [{ failedTests: ['Test "a": x": Expected 1 to be 2'] }],
+      }),
     ).toEqual([
-      { kind: "log", text: "— conditional (0 assertions)" },
-      { kind: "log", text: "— row %i (0 assertions)" },
-      { kind: "log", text: "— suite %s > in (0 assertions)" },
-      { kind: "log", text: "PASS plain (0 assertions)" },
+      { kind: "log", text: '— a": x (1 assertions)' },
+      { kind: "log", text: "— a (0 assertions)" },
     ]);
   });
 
-  test("skips the tests a .only leaves out, keeps todo and leaves out shared titles", () => {
-    expect(
-      sourceTestLines(
-        extractSourceTests(
-          [
-            'test.only("focused", () => { expect(1).toBe(1); });',
-            'test("left out", () => {});',
-            'test.todo("later");',
-            'test("same", () => {});',
-            'test("same", () => {});',
-          ].join("\n"),
+  test("gives no verdict when the run's counts or the titles may differ from the source", () => {
+    const passed = { ok: true, failed: 0, files: [{ failedTests: [] }] };
+    const cases: [string, number, number, string[]][] = [
+      // a test the run never registers
+      [
+        `if (false) { test("never", () => { ${X}; }); } test("a", () => {});`,
+        1,
+        0,
+        ["— never (1 assertions)", "— a (0 assertions)"],
+      ],
+      // a .only the run never registers
+      [
+        `if (false) { test.only("o", () => {}); } test("q", () => {});`,
+        1,
+        0,
+        ["— o [only] (0 assertions)", "— q (0 assertions)"],
+      ],
+      // a .only whose title is no literal focuses the run
+      [
+        `const t = "a"; test.only(t, () => {}); test("b", () => {});`,
+        2,
+        1,
+        ["— b (0 assertions)"],
+      ],
+      // a title joined to more text
+      [
+        'test("a" + "b", () => {}); test("c", () => {});',
+        2,
+        0,
+        ["— a (0 assertions)", "— c (0 assertions)"],
+      ],
+      // titles filled or runs decided when the file runs
+      [
+        'test.runIf(false)("conditional", () => {}); test.each([[1]])("row %i", () => {}); describe.each([["a"]])("suite %s", () => { test("in", () => {}); }); test("plain", () => {});',
+        4,
+        1,
+        [
+          "— conditional (0 assertions)",
+          "— row %i (0 assertions)",
+          "— suite %s > in (0 assertions)",
+          "— plain (0 assertions)",
+        ],
+      ],
+    ];
+    for (const [source, totalTests, skipped, lines] of cases) {
+      expect(
+        linesFor(source, { ...passed, totalTests, skipped }).map(
+          (line) => line.text,
         ),
-        { ok: true, failed: 0, files: [{ errorMessage: "", failedTests: [] }] },
+      ).toEqual(lines);
+    }
+  });
+
+  test("lets a skipped suite win over an only inside it, and a failure over focus", () => {
+    expect(
+      linesFor(
+        `describe.skip("K", () => { describe.only("S", () => { test("p", () => { ${X}; }); }); }); test("q", () => {});`,
+        { ok: true, totalTests: 2, skipped: 2, failed: 0, files: [] },
+      ).map((line) => line.text),
+    ).toEqual(["SKIP K > S > p (1 assertions)", "SKIP q (0 assertions)"]);
+    expect(
+      linesFor(
+        `if (false) { test.only("o", () => {}); } test("q", () => { ${X}; });`,
+        {
+          ok: false,
+          totalTests: 1,
+          skipped: 0,
+          failed: 1,
+          files: [{ failedTests: ['Test "q": Expected 1 to be 2'] }],
+        },
+      ).map((line) => line.text),
+    ).toEqual(["— o [only] (0 assertions)", "FAIL q (1 assertions)"]);
+  });
+
+  test("lists a test whose callback is a reference, skips focused-out tests and leaves out shared titles", () => {
+    expect(
+      linesFor(
+        [
+          "const check = () => {};",
+          'test.only("focused", check);',
+          'test("left out", () => {});',
+          'test.todo("later");',
+          'test("same", () => {});',
+          'test("same", () => {});',
+        ].join("\n"),
+        { ok: true, totalTests: 5, skipped: 4, failed: 0, files: [] },
       ),
     ).toEqual([
-      { kind: "log", text: "PASS focused [only] (1 assertions)" },
+      { kind: "log", text: "PASS focused [only]" },
       { kind: "log", text: "SKIP left out (0 assertions)" },
       { kind: "log", text: "TODO later (0 assertions)" },
+    ]);
+  });
+});
+
+describe("readSourceTests", () => {
+  test("marks a source with a call it cannot read incomplete", () => {
+    expect(readSourceTests('test("a", () => {});').complete).toBe(true);
+    expect(readSourceTests("test(name, () => {});").complete).toBe(false);
+    expect(readSourceTests('describe("s", body);').complete).toBe(false);
+    expect(readSourceTests('test.concurrent("c", () => {});').complete).toBe(
+      false,
+    );
+    expect(readSourceTests("for (const it of list) use(it);").complete).toBe(
+      true,
+    );
+  });
+
+  test("reads a call as exact only when it is a statement of its file or suite", () => {
+    const exactness = (source: string) =>
+      readSourceTests(source).tests.map((test) => [test.name, test.exact]);
+    expect(
+      exactness(
+        [
+          "const n = 1",
+          'test("after a statement without a semicolon", () => {})',
+          "setup()",
+          'test("after a call", () => {})',
+          'if (n) test("under an if", () => {});',
+          'else test("under an else", () => {});',
+          'for (const x of [1]) test("in a loop", () => {});',
+          'const helper = () => test("in a helper", () => {});',
+          'n && test("in an expression", () => {});',
+          'describe("s", () => {',
+          '  test("in a suite", () => {});',
+          '  [1].forEach(() => { test("in a callback", () => {}); });',
+          "});",
+        ].join("\n"),
+      ),
+    ).toEqual([
+      ["after a statement without a semicolon", true],
+      ["after a call", true],
+      ["under an if", false],
+      ["under an else", false],
+      ["in a loop", false],
+      ["in a helper", false],
+      ["in an expression", false],
+      ["in a suite", true],
+      ["in a callback", false],
     ]);
   });
 });
