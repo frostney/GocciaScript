@@ -23556,15 +23556,15 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // prepends: the bytes allocated during the run, which count every copy, and the
 // collections. A copy per prepend makes the larger run allocate about sixteen
 // times what the smaller does; these allocate about three times as much, with
-// no collection, and under PREPEND_BYTES (16 MB; 1.0 to 4.3 MB measured, where
-// main allocated 441 MB to 12.96 GB). One-byte and two-byte text, a loop
-// that prepends and appends in each step (`s = "<" + s + ">"`) and one whose
+// at most one collection, and under PREPEND_BYTES (16 MB; 1.0 to 4.3 MB
+// measured, where main allocated 441 MB to 12.96 GB). One-byte and two-byte
+// text, a loop that prepends and appends in each step (`s = "<" + s + ">"`),
+// the same after one earlier prepend (`s = "<b>" + s + "</b>"`), and one whose
 // prefix is built by a concatenation of its own (1,000 and 4,000 steps of 300
 // code units, under 40 MB, where main allocated 607 MB and 9.6 GB) are
 // counted. A run of
 // appends after one prepend allocates at most a quarter more than the same
-// appends alone (main's figures; a prepend's mark once made appends leave half
-// the room before the text), and 400 substrings of 40 code units kept from
+// appends alone, and 400 substrings of 40 code units kept from
 // prepended strings of 50,000 run within 32 MiB, as on main.
 // Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
 // runs until the limit refuses a step. That ends in the script's catch block
@@ -23572,15 +23572,15 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // times the limit allocated, with the string at 40% of the limit or more, and
 // the refused step leaves the string it was given as it was. Near the limit
 // each new buffer takes a quarter of the room left, as an append's does, so the
-// string reaches the limit in a few dozen copies: 3.5 times the limit allocated
-// for prepends, 13.6 times for prepends and appends, measured.
+// string reaches the limit in a few dozen copies: 3.5 to 3.9 times the limit
+// allocated for prepends, 13 to 14 times for prepends and appends, measured.
 await section("Memory budget: a run of prepends writes in place, not a copy per prepend (#3616)...", async () => {
   const tmp = makeTmp();
   try {
     const PREPEND_BYTES = 16_000_000;
-    const loop = (step: string, n: number) =>
+    const loop = (step: string, n: number, start = '"a".repeat(1000)') =>
       [
-        'let s = "a".repeat(1000);',
+        `let s = ${start};`,
         `for (const _ of Array.from({ length: ${n} })) ${step};`,
         "console.log(s.length);",
         "",
@@ -23600,16 +23600,19 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
     // label, the loop's step, the code units each step adds, the two sizes, the
     // most bytes either may allocate (a prefix of 300 code units built by a
     // concatenation is a buffer of 2 KB itself, at every step)
-    const loops: [label: string, step: string, adds: number, sizes: [number, number], most: number][] = [
+    // the string of 1,000 code units the loop starts from, made by one prepend
+    const prepended = '"a" + "a".repeat(999)';
+    const loops: [label: string, step: string, adds: number, sizes: [number, number], most: number, start?: string][] = [
       ["one-byte prepends", 's = "bcde" + s', 4, [10_000, 40_000], PREPEND_BYTES],
       ["two-byte prepends", 's = "\\u0105\\u010d" + s', 2, [10_000, 40_000], PREPEND_BYTES],
       ["prepends and appends in one loop", 's = "<" + s + ">"', 2, [10_000, 40_000], PREPEND_BYTES],
+      ["prepends and appends in one loop after one prepend", 's = "<b>" + s + "</b>"', 7, [10_000, 40_000], PREPEND_BYTES, prepended],
       ["prepends of a prefix built by its own concatenation", 's = ("x".repeat(299) + "y") + s', 300, [1_000, 4_000], 40_000_000],
     ];
-    for (const [label, step, adds, sizes, most] of loops) {
+    for (const [label, step, adds, sizes, most, start] of loops) {
       const counts: number[] = [];
       for (const n of sizes) {
-        const json = report(`${label} (${n})`, loop(step, n), []);
+        const json = report(`${label} (${n})`, loop(step, n, start), []);
         if (json === null) continue;
         const gc = json.memory?.gc;
         if ((json.stdout ?? "").trim() !== String(1000 + adds * n))
@@ -23712,17 +23715,17 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
 // 63 MB, Promise.all of 200,000 values at 67 MB and Promise.allSettled at
 // 86 MB, the refusal reaching the script only at the next call after the
 // loop; Promise.any and Promise.race, AggregateError of a long string's
-// characters, a Set of 900,000 keys and Intl.ListFormat's parts of 70,000
-// items passed it the same way (36 to 71 MB). Each now peaks within a tenth
-// past the limit. A script's own loop that grows an array passes the limit by
+// characters and a Set of 900,000 keys passed it the same way (36 to 71 MB),
+// a Set or Map of 400,000 at 24.5 MB, and under 4 MiB Intl.ListFormat's parts
+// of 20,000 items at 7.9 MB. Each now peaks within a tenth past the limit. A script's own loop that grows an array passes the limit by
 // a little too, on main as here (#3655): one that pushes pairs peaks at
 // 17.2 MB under 16 MiB.
 await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
   const tmp = makeTmp();
   try {
     const failures: string[] = [];
-    // label, the script, what it should print
-    const cases: [label: string, source: string, expected: RegExp][] = [
+    // label, the script, what it should print, the limit (16 MiB unless named)
+    const cases: [label: string, source: string, expected: RegExp, limit?: string][] = [
       [
         "Intl.Segmenter's segments",
         'try { let n = 0; for (const _ of new Intl.Segmenter().segment("a".repeat(2000000))) n++; console.log("done " + n); } catch (e) { console.log("caught " + e.name); }',
@@ -23769,15 +23772,26 @@ await section("Memory budget: a native loop that fills a list stays within the l
         /^caught RangeError$/,
       ],
       [
-        "Intl.ListFormat's parts of many items",
-        'try { console.log("done " + new Intl.ListFormat().formatToParts(new Array(70000).fill("a")).length); } catch (e) { console.log("caught " + e.name); }',
+        "a Set of 400,000 keys",
+        'try { console.log("done " + new Set(new Array(400000).keys()).size); } catch (e) { console.log("caught " + e.name); }',
         /^caught RangeError$/,
       ],
+      [
+        "a Map of 400,000 entries",
+        'try { console.log("done " + new Map(new Array(400000).entries()).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "Intl.ListFormat's parts of many items",
+        'try { console.log("done " + new Intl.ListFormat().formatToParts(new Array(20000).fill("a")).length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+        "4MiB",
+      ],
     ];
-    for (const [label, source, expected] of cases) {
+    for (const [label, source, expected, limit = "16MiB"] of cases) {
       const file = join(tmp, "native-list.js");
       writeFileSync(file, source + "\n");
-      const run = spawnSync([RUNNER, "--max-memory=16MiB", "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
       let json: any = null;
       try {
         json = JSON.parse(run.stdout.toString());

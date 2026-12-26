@@ -3753,12 +3753,37 @@ begin
   Result := MkPtr(O);
 end;
 
-procedure MapAppend(M, K, V: TValue);
-var E, NE, Ix: PValueArray; N, Cap: Integer;
+{ entry K, V appended to M. The entries' and the index's growth are reserved before either is made (HeapReserveCell,
+  ADR 0202), so that a table an iterable fills stays within the memory limit: False, with M unchanged and the refusal
+  recorded for the caller's RangeError (ThrowMemoryLimit), when one does not fit after a full collection. Collects:
+  M, K and V stay rooted }
+function MapAppend(M, K, V: TValue): Boolean;
+var E, NE, Ix: PValueArray; N, Cap, IxCap: Integer;
 begin
   PushRoot(M); PushRoot(K); PushRoot(V);
   E := MapEntries(M);
   N := E^.Len;
+  if (N + 2 > Integer(E^.Cap)) and
+    not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(E^.Cap) * 2 * SizeOf(TValue)) then
+  begin
+    PopRoots(3);
+    Exit(False);
+  end;
+  Ix := MapIndex(RootAt(TempTop - 3));
+  Cap := IntOf(Ix^.Data[MIX_MASK]) + 1;
+  if (N div 2 + 1) * 2 > Cap then
+  begin
+    { MapRebuild's index for N div 2 + 1 entries }
+    IxCap := 8;
+    while IxCap < (N div 2 + 1) * 2 + 2 do IxCap := IxCap * 2;
+    if not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(MIX_SLOTS + IxCap) * SizeOf(TValue)) then
+    begin
+      PopRoots(3);
+      Exit(False);
+    end;
+  end;
+  M := RootAt(TempTop - 3);
+  E := MapEntries(M);
   if N + 2 > Integer(E^.Cap) then
   begin
     NE := NewValueArray(E^.Cap * 2);
@@ -3790,6 +3815,7 @@ begin
   E^.Len := N + 2;
   MapIndexInsert(MapIndex(M), E, N div 2);
   SetMapCount(M, MapCount(M) + 1);
+  Result := True;
 end;
 
 { 24.1.1.2 AddEntriesFromIterable (Pairs: [key, value] entry objects) / 24.2.1.1 Set step 8: Adder called on
@@ -3916,7 +3942,7 @@ begin
   if not MapKeyHashed(K) then Exit(False);
   I := MapFind(Args[0], K);
   if I >= 0 then ValueArrayStore(MapEntries(Args[0]), I + 1, Arg(Args, Argc, 2))
-  else MapAppend(Args[0], K, Arg(Args, Argc, 2));
+  else if not MapAppend(Args[0], K, Arg(Args, Argc, 2)) then Exit(ThrowMemoryLimit);
   Res := Args[0];
   Result := True;
 end;
@@ -3992,7 +4018,7 @@ begin
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
   if not MapKeyHashed(K) then Exit(False);
-  if MapFind(Args[0], K) < 0 then MapAppend(Args[0], K, K);
+  if (MapFind(Args[0], K) < 0) and not MapAppend(Args[0], K, K) then Exit(ThrowMemoryLimit);
   Res := Args[0];
   Result := True;
 end;

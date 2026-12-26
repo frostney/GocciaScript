@@ -280,10 +280,11 @@ room beyond the result, after it for appends and before it for a run of prepends
 is at most the result's length when the result is longer than 512 code units), an array that a native loop grows by as much as the
 script's input decides, with no safe point between its steps (`ArrayPushReserved` and `EnsureElementsCapReserved`:
 the boundaries `Intl.Segmenter`'s `segment` lists, and `Array.prototype.concat`'s result when it appends an array's
-elements at once, and the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, whose loop over
-the iterable, `Promise.race`'s too, also polls for a refusal at each step, and the `errors` list `AggregateError`
-builds from an iterable, which polls too; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal; the loops that
-fill a `Map` or `Set` from an iterable and the parts `Intl` builds poll at each step without reserving), and a
+elements at once, and the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, and the `errors`
+list `AggregateError` builds from an iterable; each of these loops but `concat`'s, and `Promise.race`'s, also polls
+the limits at each step; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal), a `Map`'s or `Set`'s entries
+and index as `set` and `add` grow them (`MapAppend`; the constructors' loop over an iterable polls at each step too),
+and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
 `toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
 `Object.prototype.toString`, the host functions' results, and the copy of a specifier that an import or

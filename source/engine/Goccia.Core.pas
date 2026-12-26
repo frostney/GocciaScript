@@ -537,9 +537,10 @@ const
     >= UsedStart are immutable forever, and indices < UsedStart are free prefix space. }
   kfPrependBuf = 8;
   { a concatenation buffer's Hdr.Extra: sbPrepended once a prepend made the buffer or wrote into it, sbAppended once
-    an append wrote into it in place; a new buffer carries the marks of the buffer it copies. Only a prepend whose
-    carried marks show an earlier one gives a new buffer room at the front (two prepends in a row), so that a one-off
-    "<" + s + ">" copies s once and an append makes no room it will not use }
+    an append wrote into it in place or copied a buffered string into it; a new buffer carries the marks of the buffer
+    it copies. Only a prepend whose carried marks show an earlier one gives a new buffer room at the front, all of it,
+    or half when they show an append too, so that a one-off "<" + s + ">" copies s once and an append makes no room it
+    will not use }
   sbPrepended = 1;
   sbAppended = 2;
   { the code units between where a concatenation buffer's characters start and where a flat string's do (4 on 64-bit
@@ -2952,7 +2953,8 @@ begin
     Exit(MkPtr(R));
   end;
   { a new buffer. A prepend (A the shorter, B flat or at its buffer's start, so that a prefix made by its own
-    concatenation counts) carries B's buffer's marks, anything else A's; the prepend adds its own. The capacity is an
+    concatenation counts) carries B's buffer's marks and adds its own; anything else carries A's buffer's and, when A
+    is in one, adds an append's, so that a wrap after a prepend splits the room between both ends. The capacity is an
     append's: one of the least, 1,024 code units, is as bounded as a short string and is made at once; a larger one
     is reserved before it is made (A and B stay rooted across the collection a reservation may run). The room beyond
     the result goes after it, as for appends, unless this is a prepend and the marks carried show an earlier one: then
@@ -2963,7 +2965,7 @@ begin
   begin
     if BufB <> nil then Marks := BufB^.Hdr.Extra;
   end
-  else if BufA <> nil then Marks := BufA^.Hdr.Extra;
+  else if BufA <> nil then Marks := BufA^.Hdr.Extra or sbAppended;
   if Total <= 512 then Cap := 1024
   else
   begin

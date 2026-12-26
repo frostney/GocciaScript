@@ -1,10 +1,10 @@
-// Strings built in concatenation buffers with room at both ends (#3616), checked against a plain model: a seeded run
-// of random prepends, appends, wraps, joins, slices and shared copies over eight variables, each string's text kept
-// beside it as an array of code units built without concatenating strings. A prepend to the newest front of a buffer
-// and an append to its newest end write in place, so all eight strings are checked after every step: an in-place
-// write must never change a string another variable holds. The pieces
-// are one-byte and two-byte text, short and longer than the strings they meet. Each operation is a small function,
-// so that compiled code runs them too (GOCCIA_JIT_HOT=1 compiles them at once). Prints ok last.
+// Strings built in concatenation buffers with room at both ends (#3616), checked against a plain model: a seeded run of
+// random prepends, appends, wraps, joins, slices and shared copies over eight variables, each string's text kept beside
+// it as an array of code units built without concatenating strings. A prepend to the newest front of a buffer and an
+// append to its newest end write in place, so all eight strings are checked after every step: an in-place write must
+// never change a string another variable holds. The pieces are one-byte and two-byte text, short and longer than the
+// strings they meet. Each operation is a small function, so that compiled code runs them too (GOCCIA_JIT_HOT=1 compiles
+// them at once). Prints ok last.
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; if (bad < 20) console.log('FAIL', what, got, want); } }
 

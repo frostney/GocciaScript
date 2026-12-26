@@ -28,7 +28,9 @@ for the start of the text would have made every buffer 8 bytes larger on a 64-bi
   the shorter and its right one is flat or starts where its buffer's text starts, whatever the left one is, so a
   prefix built by a concatenation of its own counts. The room goes after the text, as before, unless the
   concatenation is a prepend and the buffer it copies from was itself made by one (`sbPrepended`): then before the
-  text, or half before and half after when that buffer was also appended to in place (`sbAppended`). So the first
+  text, or half before and half after when that buffer was also appended to (`sbAppended`), in place or by an append
+  that copied a buffered string into a new buffer, which carries both marks on. So a wrap after a prepend splits the
+  room between the two ends instead of copying at each one. The first
   prepend to a string copies it into a buffer with room at the end, the second copies it into one with room at the
   front, and later ones write in place. A one-off `"<" + s + ">"` copies `s` once, as before; an append never makes
   room before the text, so a run of appends after a prepend grows as an append's buffer does; and the room in a buffer

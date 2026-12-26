@@ -522,10 +522,11 @@ begin
         begin
           PushRoot(MkPtr(NewArray(0, 16)));
           try
-            { as many boundaries as the text has, with no safe point between them: each growth is reserved, and a
-              refusal is the limit's RangeError (Refused fails the operation) }
+            { as many boundaries as the text has, with no safe point between them: each polls the limits and each
+              growth is reserved, and a refusal is the limit's RangeError (Refused fails the operation) }
             while TryICUBreakIteratorNext(BI, Pos) do
             begin
+              if not PollInterrupt then begin Refused := True; Break; end;
               if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkInt(Pos)) then begin Refused := True; Break; end;
               if G = isgWord then V := MkBool(TryICUBreakIteratorGetRuleStatus(BI) >= 100) else V := VFalse;
               if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin Refused := True; Break; end;
