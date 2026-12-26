@@ -514,6 +514,34 @@ describe("type arguments of each type form", () => {
     expect(id<({ [f<({ [a + b]: c }: Pair) => void>(a)]: d }: Pair) => void>(1)).toBe(1);
   });
 
+  test("a computed key that divides after type arguments", () => {
+    expect(id<({ [new Set<Pair> / 2]: c }: Pair) => void>(1)).toBe(1);
+    expect(id<({ [a as Array<Pair> / 2]: c }: Pair) => void>(2)).toBe(2);
+    expect(id<new ({ [new Set<Pair> / 2]: c }: Pair) => void>(3)).toBe(3);
+    // The list stands in a parameter's default, which is read more than once.
+    expect(((p = id<({ [new Set<Pair> / 2]: c }: Pair) => void>(4)) => p)()).toBe(4);
+    expect(((p = id<({ [new Set<Pair> / /[}\]]/g.lastIndex + `${`]${a / id<({ [b / 2]: d }: Pair) => void>(3)}` + /}`/.source}`]: c }: Pair) => void>(5)) => p)()).toBe(5);
+  });
+
+  test("a computed key that holds an object type whose members end in semicolons", () => {
+    expect(id<({ [(a as { k: string; n: number }).k]: c }: Pair) => void>(1)).toBe(1);
+    expect(id<({ [(a satisfies { k: { l: string; m: number }; n: number }).k]: c }: Pair) => void>(2)).toBe(2);
+    expect(id<({ [f<{ k: string; n: number }>(a)]: c }: Pair) => void>(3)).toBe(3);
+  });
+
+  test("a list in a computed key of an annotation whose last '>' stands before the '='", () => {
+    // prettier-ignore
+    const grouped: Map<{ [id<(A)[]>(1)]: number }, string>=new Map();
+    // prettier-ignore
+    const mapped: Map<{ [id<({ [K in T]: V })>(1)]: number }, string>=new Map();
+    // prettier-ignore
+    const nested: Array<Map<{ [id<({ [a + b]: c }: T) => Array<Array<U>>>(1)]: number }, string>>=[];
+    // prettier-ignore
+    const read = (given: Map<{ [id<({ [new Set<X> / 2]: c }: T) => void>(1)]: number }, string>=new Map()) => given;
+
+    expect([grouped.size, mapped.size, nested.length, read().size]).toEqual([0, 0, 0, 0]);
+  });
+
   test("a mapped type or an index signature in parentheses, beside a parameter with a key like it", () => {
     expect(id<({ [K in keyof Pair]: string })>(1)).toBe(1);
     expect(id<({ [key: string]: number })[]>(2)).toBe(2);

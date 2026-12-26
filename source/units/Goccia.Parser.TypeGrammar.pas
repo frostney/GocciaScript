@@ -327,8 +327,9 @@ end;
 // would never run. Only a function's or a class's body holds statements: a
 // '{' after `=>`, `class`, a closing bracket, a name or the end of a return
 // type (a literal, `this`, or `void` after its ':') opens one, as no object
-// literal follows those, and a ';' anywhere inside it is its own. Any other
-// '{' is an object literal.
+// literal follows those, and a ';' anywhere inside it is its own. So does an
+// object type's '{' after `as`, `satisfies` or '<', whose members a ';' ends.
+// Any other '{' is taken for an object literal.
 function FindStatementEnd(const ATokens: TGocciaTokenList;
   const AFrom, ATo: Integer; out ADepth: Integer): Integer;
 var
@@ -344,10 +345,10 @@ begin
         begin
           if (BodyDepth < 0) and (I > AFrom) and
              ((ATokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
-               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
-               gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
-               gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
-               gttTemplate, gttTemplateTail]) or
+               gttClass, gttIdentifier, gttAs, gttLess, gttRightBracket,
+               gttRightBrace, gttGreater, gttRightShift,
+               gttUnsignedRightShift, gttString, gttNumber, gttBigInt, gttTrue,
+               gttFalse, gttNull, gttThis, gttTemplate, gttTemplateTail]) or
               ((ATokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
                (ATokens.At(I - 2).TokenType = gttColon))) then
             BodyDepth := ADepth;

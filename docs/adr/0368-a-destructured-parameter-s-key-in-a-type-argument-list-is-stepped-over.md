@@ -22,25 +22,30 @@ call there, and so did the reader for a key that is a name.
 
 ## Decision
 
-- **What follows the pattern decides before its key is read.** At a key that is more than a name or a literal, in the
-  first parameter after a `(` that could open a type, the parser pairs the brackets of the whole pattern and looks at
-  the token after it. A `:`, `,`, `?` or `=`, or a `)` with a `=>` after it, makes the `(` a parameter list, as in
-  TypeScript's `isUnambiguouslyStartOfFunctionType`, and there is no second reading. Anything else makes it a type,
-  such as the mapped type `({ [K in T]: V })`.
-- **The key is stepped over by the check that annotations use** (`SkipTypeExpression`), and a `;` outside a function's
-  or a class's body is refused as it is there. So `[a b]` and `[a; b]` are no keys, and the list is an expression.
-- **What a key holds is remembered by its offset.** A key met again has only its brackets paired, so keys inside keys do
-  not multiply the work.
+- **A key that is more than a name or a literal is stepped over by the check that annotations use**
+  (`SkipTypeExpression`), and a `;` outside a function's or a class's body and outside an object type is refused as it
+  is there. So `[a b]` and `[a; b]` are no keys, and the list is an expression.
+- **What a key was read as is remembered by its offset:** where it ends and how its regular expressions and templates
+  lexed, or that its brackets hold no expression. A key met again is stepped over by that, so keys inside keys do not
+  multiply the work, and a later reading cannot answer otherwise than the first.
+- **What follows a pattern settles what its `(` opens.** With a `:`, `,`, `?` or `=` after it, the `(` is a parameter
+  list, as in TypeScript's `isUnambiguouslyStartOfFunctionType`, and is not read again as a type. A pattern with a `)`
+  after it and no `=>` is read again, as the mapped type `({ [K in T]: V })` is.
+- **The tokens stay when the reader goes back to that `(`.** An outer pass, such as the check of an annotation, can be
+  reading the same tokens, so the reader neither drops them nor joins a `>` that the pass has split.
 - **A list inside a key goes on counting the nesting depth of the list around it,** so the parser's nesting limit
   holds for both together.
 
 ## Consequences
 
-- Of the forms TypeScript accepts in a list, only a generic function type straight after the list's `<` is not read.
+- One of the two forms that ADR 0345's reader left out although TypeScript accepts them is read now. The other, a
+  generic function type straight after the list's `<`, is still not read.
 - In a list, `(({ [b + 1]: x }) => x)` is a type now where it was an arrow function, as `((x) => x)` already was.
-- A list with such a key can cost a second look at its patterns. The look records the groups it passes, so a look from
-  a pattern inside another steps over them (ADR 0264). A `/` or a template with a substitution in the pattern drops the
-  tokens the look read, since they can lex apart, and patterns that nest around one cost the square of their depth.
+- The check of an expression among types takes a `{` for an object type, whose members a `;` can end, after `as`,
+  `satisfies` and `<`, in annotations too. Elsewhere it still takes it for an object literal, so a key such as
+  `(y: { a: A; b: B }) => y` is not read; with `,` between the members it is.
+- A list that turns out to hold no types drops the tokens it read, as before. Comparisons nested in such keys therefore
+  cost the square of their depth, which the nesting limit bounds.
 - What the check lets through in an annotation it lets through here, such as a missing operand in `[a +]`
   ([#3598](https://github.com/frostney/GocciaScript/issues/3598)).
 - `verifyTypeArgumentProbeBound` in `scripts/test-cli-profiling.ts` checks the cost of nested keys.

@@ -400,24 +400,27 @@ export function verifyTypeArgumentProbeBound(): void {
 
     // A computed key of a destructured parameter is an expression, which can
     // hold another list with such a key, and the '(' before the pattern may
-    // open a type instead, which a look at the whole pattern decides (ADR
-    // 0368). Neither reads a level twice. The look counts as arrow probe
-    // tokens, so the two counters are taken together.
-    const nests: [string, (n: number) => string][] = [
+    // open a type instead (ADR 0368). Neither may read each level twice, which
+    // would double the cost with every level. A list that holds no types drops
+    // the tokens it read, so comparisons nested in keys may cost the square of
+    // their depth: four times as much at twice the depth. Stepping over a key
+    // again counts as arrow probe tokens, so the two counters are taken
+    // together.
+    const nests: [string, (n: number) => string, number?][] = [
       ["keys in the lists of keys", (n) => `${"f<({ [".repeat(n)}a + b${"]: c }: T) => void>(1)".repeat(n)}`],
       ["keys in the lists of keys in a conditional", (n) => `${"f<({ [a ? (b) : ".repeat(n)}a + b${"]: c }: T) => void>(1)".repeat(n)}`],
-      ["comparisons with objects whose keys compare", (n) => `${"a < ({ [".repeat(n)}a + b${"]: c }, 1) > (1)".repeat(n)}`],
+      ["comparisons with objects whose keys compare", (n) => `${"a < ({ [".repeat(n)}a + b${"]: c }, 1) > (1)".repeat(n)}`, 4.5],
       ["mapped types in parentheses", (n) => `f<${"({ [K in T]: ".repeat(n)}U${" })".repeat(n)}>(1)`],
       ["patterns in patterns", (n) => `f<(${"{ [a + b]: ".repeat(n)}c${" }".repeat(n)}: T) => void>(1)`],
     ];
-    for (const [what, text] of nests) {
+    for (const [what, text, growth = 2.5] of nests) {
       const [short, long] = [40, 80].map((n) => {
         const counters = compileCounters(tmp, `nest-${n}`, "ts",
           `const nest = () => ${text(n)};\n`, `${what}, ${n} deep (.ts)`);
         return counters.typeArgumentProbeTokens + counters.arrowProbeTokens;
       });
-      if (!(short > 0) || long > short * 2.5)
-        throw new Error(`${what} (.ts) must cost probe tokens in proportion to their size: ${short} at 40 levels, ${long} at 80`);
+      if (!(short > 0) || long > short * growth)
+        throw new Error(`${what} (.ts) must cost at most ${growth} times the probe tokens at twice the depth: ${short} at 40 levels, ${long} at 80`);
     }
   } finally {
     clean(tmp);
