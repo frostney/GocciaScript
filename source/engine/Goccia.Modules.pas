@@ -49,6 +49,9 @@ function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boo
 { whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
   waits on what nothing settled }
 function EntryEvaluationPending: Boolean;
+{ whether that entry, or those imports, threw, Reason what: a module that waited at a top-level await may do so long
+  after RunModuleFile returned }
+function EntryEvaluationFailed(out Reason: TValue): Boolean;
 { the asynchronous module evaluations started so far, a mark for the next two }
 function ModuleEvaluationMark: Int64;
 { whether a module whose asynchronous evaluation started after Mark has not finished it }
@@ -3424,6 +3427,12 @@ begin
   Result := IsObject(EntryEvalPromise) and (PromiseStatus(EntryEvalPromise, R) = 0);
 end;
 
+function EntryEvaluationFailed(out Reason: TValue): Boolean;
+begin
+  Reason := VUndefined;
+  Result := IsObject(EntryEvalPromise) and (PromiseStatus(EntryEvalPromise, Reason) = 2);
+end;
+
 function ModuleEvaluationMark: Int64;
 begin
   Result := AsyncEvalCount;
@@ -4358,6 +4367,8 @@ procedure SetEntryModuleMark(Mark: Integer);
 begin
   EntryModuleMark := Mark;
   EntryStarted := True;
+  { the entry before it, which may have failed }
+  EntryEvalPromise := VUndefined;
 end;
 
 function HasModuleSource(M: TModRec): Boolean;
