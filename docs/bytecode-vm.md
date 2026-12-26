@@ -189,12 +189,14 @@ See [Errors](errors.md) for the messages and stack format.
 `Goccia.Artifact` writes and reads `.gbc` files:
 
 - Magic: `GBC\0`
-- Format version: `GOCCIA_GBC_VERSION` (210; older files must be recompiled)
+- Format version: `GOCCIA_GBC_VERSION` (211; older files must be recompiled)
 - Runtime tag: `goccia-engine`
 - Engine fingerprint: a hash of the opcode names and the intrinsic count (`EngineFingerprint`), so a build with another instruction set refuses the file
 - Little-endian; strings are UTF-16 code units after a u32 length
 
 The header continues with the source path and the compile profile (`TGocciaCompileProfile`'s fields, then the engine's unrestricted flag) and the kind (Script or Module). The body holds the source texts the templates' `Function.prototype.toString` ranges point into, the module record (`TModuleInfo`) or a Script's import text, and the top-level template with every nested function compiled eagerly. Constants carry explicit kinds (double, int32, special, string, BigInt decimal text), never raw value bits that could forge a pointer or a hole. Inline caches are stored as their keys. Code for a file names no global lexical binding by its index in the compiling engine's table (`SetArtifactCompile`); such bindings are found by name at run time.
+
+Version 211 writes each module request with its import type apart from its specifier: the type's length in decimal digits, U+0001, the type, then the specifier as written (`ModuleRequestKey`), so a specifier that holds U+0001 is never read as a typed request. Earlier versions wrote an untyped request as its specifier and a typed one as the specifier, U+0001 and the type; the verifier refuses a request that is not in the new form.
 
 Version 210 resolves the global name of every assignment, non-strict ones and names in patterns included, before a value that runs code: `opHasGlobalRef` asks for the name, and the new `opSetGlobalRef` stores by that answer. Earlier versions did so only for compound assignments and strict code's plain ones, the latter with `opThrowConst`'s B = 2, which the verifier now refuses.
 
