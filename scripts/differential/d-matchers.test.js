@@ -3141,3 +3141,58 @@ describe("an iterable's reads as Vitest's iterableEquality makes them", () => {
     expect(list(1)).toEqual(list(2));
   });
 });
+
+// #3044: an object whose asymmetricMatch is a function is an asymmetric
+// matcher in every comparison, on either side and at any depth, as Vitest's
+// equals asks isAsymmetric of each side.
+describe("a script's asymmetric matcher", () => {
+  const is5 = { asymmetricMatch: (v) => v === 5 };
+
+  test("on either side of toEqual, and nested", () => {
+    expect(5).toEqual(is5);
+    expect(is5).toEqual(5);
+    expect({ a: [5] }).toEqual({ a: [is5] });
+    expect(6).not.toEqual(is5);
+  });
+
+  test("in a toMatchObject shape and toContainEqual", () => {
+    expect({ a: 5, b: 1 }).toMatchObject({ a: is5 });
+    expect([1, 5]).toContainEqual(is5);
+  });
+
+  test("a method inherited from a class", () => {
+    class Even {
+      asymmetricMatch(v) {
+        return v % 2 === 0;
+      }
+    }
+    expect(4).toEqual(new Even());
+    expect(3).not.toEqual(new Even());
+  });
+
+  test("a property that is not a function is compared as a value", () => {
+    expect({ asymmetricMatch: 1 }).toEqual({ asymmetricMatch: 1 });
+    expect(1).not.toEqual({ asymmetricMatch: 1 });
+  });
+
+  test("a method that throws fails the assertion with its error", () => {
+    const boom = {
+      asymmetricMatch() {
+        throw new Error("boom");
+      },
+    };
+    expect(() => expect(1).toEqual(boom)).toThrow("boom");
+  });
+
+  test("an answer of undefined compares the two as objects", () => {
+    const m = { asymmetricMatch: () => undefined };
+    expect(1).not.toEqual(m);
+    expect(m).toEqual(m);
+  });
+
+  test("toThrow calls it with the thrown value", () => {
+    expect(() => {
+      throw new Error("x");
+    }).toThrow({ asymmetricMatch: (e) => e.message === "x" });
+  });
+});
