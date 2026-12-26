@@ -812,6 +812,14 @@ export function verifyArrowProbeBound(): void {
       ["a nest through function expressions' parameter defaults", "ts", (n) => `${"c ? (p): T => function (a = ".repeat(n)}x${") {} : 1".repeat(n)}`, 75, ["--compat-function"]],
       ["a nest through superclasses that are function expressions", "ts", (n) => `${"c ? (p): T => class extends function (a = ".repeat(n)}x${") {} {} : 1".repeat(n)}`, 75, ["--compat-function"]],
       ["a line of comparisons in a nest of consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}${"a < ".repeat(n)}b${" : 1".repeat(n)}`, 75],
+      // A function head with no body, an overload signature in a block, fails
+      // in the probe, which reads its tokens once, whatever nests in them.
+      ["a nest of overload signatures in parameter defaults", "ts", (n) => `c ? (p): T => ${"() => { function g(q = ".repeat(n)}x${"): void; return 1; }".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of generic overload signatures with type arguments in their return types", "ts", (n) => `c ? (p): T => ${"() => { function* g<Q>(q = ".repeat(n)}x${"): Map<string, number>; return 1; }".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures ended by a line break", "ts", (n) => `c ? (p): T => ${"() => {\nfunction g(q = ".repeat(n)}x${"): void\nreturn 1; }".repeat(n)} : 1`, 75, ["--compat-function", "--compat-asi"]],
+      ["a nest of overload signatures in superclass calls", "ts", (n) => `c ? (p): T => ${"class extends (() => { function g(q = ".repeat(n)}x${"): void; return Box; })() {}".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures in templates", "ts", (n) => `c ? (p): T => ${`${tick}\${(() => { function g(q = `.repeat(n)}x${`): void; return 1; })()}${tick}`.repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures in function expressions' parameter defaults", "ts", (n) => `c ? (p): T => ${"function (a = () => { function g(q = ".repeat(n)}x${"): void; return 1; }) {}".repeat(n)} : 1`, 75, ["--compat-function"]],
     ];
     for (const [what, extension, text, size, flags] of bodies) {
       const [short, long] = [size, size * 2].map((n) =>
@@ -822,6 +830,40 @@ export function verifyArrowProbeBound(): void {
       }
       if (!(short.arrowProbeTokens > 0))
         throw new Error(`${what} (.${extension}) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
+    }
+
+    // What the parse refuses costs its tokens once too: a function or class
+    // head that cannot be read up to a body, type parameters it cannot read
+    // or that no '(' follows, nested in each other and mixed. Each body is
+    // compiled by the Function constructor, which hands the SyntaxError to
+    // the program, so the run ends and writes its compile profile.
+    const refused: [string, (n: number) => string][] = [
+      ["function heads with no body in parameter defaults", (n) => `${"function (a = ".repeat(n)}x${") 1".repeat(n)}`],
+      ["function heads in parameter defaults whose return types open an object type", (n) => `${"function (a = ".repeat(n)}x${"): T | {".repeat(n)}`],
+      ["function heads with no body in generic functions' type parameters", (n) => `${"function <P = (q = ".repeat(n)}x${") => 1>(z) 1".repeat(n)}`],
+      ["function heads with no body in return types", (n) => `${"function (): T<".repeat(n)}x${"> 1".repeat(n)}`],
+      ["function heads in return types that close the wrong bracket", (n) => `${"function (): T<(".repeat(n)}x${"] 1".repeat(n)}`],
+      ["generic function heads whose type parameters do not close", (n) => `${"function <P = (q = ".repeat(n)}x${") 1".repeat(n)}`],
+      ["class heads with no body in type parameters", (n) => `${"class C<P = ".repeat(n)}x${"> 1".repeat(n)}`],
+      ["class heads with no body whose superclasses take two type arguments and a call", (n) => `${"class extends B<C, D>(".repeat(n)}x${") 1".repeat(n)}`],
+      ["type parameters that no '(' follows", (n) => `${"<P = ".repeat(n)}x${"> 1".repeat(n)}`],
+      ["type parameters whose brackets do not pair", (n) => `${"<P = (q = ".repeat(n)}x${"]".repeat(n)}`],
+      // Mixtures.
+      ["class heads in generic functions' type parameters", (n) => `${"function <P = class C<Q = ".repeat(n)}x${"> 1>(z) 1".repeat(n)}`],
+      ["generic function heads in classes' type parameters", (n) => `${"class C<P = function <Q = ".repeat(n)}x${">(z) 1> 1".repeat(n)}`],
+      ["function heads with no body in superclasses in parentheses", (n) => `${"class extends (function (a = ".repeat(n)}x${") 1) 1".repeat(n)}`],
+      ["function heads with no body in templates", (n) => `${`${tick}\${function (a = `.repeat(n)}x${`) 1}${tick}`.repeat(n)}`],
+    ];
+    for (const [what, text] of refused) {
+      const [short, long] = [100, 200].map((n) => {
+        const body = `const c = 0, x = 3;\nconst v = c ? (p): T => ${text(n)} : 1;\n`;
+        const program = `let name = "none";\ntry { new Function(${JSON.stringify(body)}); } catch (e) { name = e.name; }\n` +
+          `if (name !== "SyntaxError") throw new Error("expected a SyntaxError, got " + name);\n`;
+        return compileCounters(tmp, `refused-${n}`, "js", program, `${what} at ${n}`,
+          ["--compat-function", "--unsafe-function-constructor"]).arrowProbeTokens;
+      });
+      if (!(short > 0) || long > short * 2.5)
+        throw new Error(`${what} must cost arrow probe tokens in proportion to their size: ${short} at 100, ${long} at 200`);
     }
   } finally {
     clean(tmp);

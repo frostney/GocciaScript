@@ -126,8 +126,19 @@ type
   end;
   // The same by the source offset of the '=>' or ':' the scan starts after.
   TGocciaProbeEnds = THashMap<Integer, TGocciaProbeEnd>;
-  // Source offsets of tokens, each with no value of its own.
-  TGocciaOffsetSet = THashMap<Integer, Boolean>;
+  // Where a scan for the end of an AssignmentExpression went on after a head
+  // it could not read up to a body, or after type parameters no '(' follows:
+  // the index and the source offset of the token it stopped at, or -1 when it
+  // stepped over the head's tokens one by one
+  // (SkipAssignmentExpressionForProbe); and whether the parse refuses what
+  // the scan read there (FProbeRefused).
+  TGocciaHeadFailure = record
+    ResumeIndex: Integer;
+    ResumeOffset: Integer;
+    Refused: Boolean;
+  end;
+  // The same by the source offset of the head's `class`, `function` or '<'.
+  TGocciaHeadFailures = THashMap<Integer, TGocciaHeadFailure>;
 
   { A host that compiles function bodies on demand (lazy compilation): given
     the 0-based source offset of a function body's opening brace, whether the
@@ -359,9 +370,15 @@ type
     // What each scan for the end of an AssignmentExpression found, for the
     // probes after it (SkipAssignmentExpressionForProbe, KnownColonRun).
     FProbeEnds: TGocciaProbeEnds;
-    // By its source offset, each `class` whose head a scan could not read
-    // up to a body (SkipAssignmentExpressionForProbe).
-    FClassHeadFailures: TGocciaOffsetSet;
+    // By its source offset, each `class` or `function` whose head a scan
+    // could not read up to a body, and each '<' of type parameters that no
+    // '(' follows (SkipAssignmentExpressionForProbe).
+    FHeadFailures: TGocciaHeadFailures;
+    // Whether the probe for a return-typed arrow in a conditional's
+    // consequent met type parameters the parse refuses: its answer cannot
+    // make the source valid, so its scans read no more heads
+    // (SkipAssignmentExpressionForProbe).
+    FProbeRefused: Boolean;
     // By the source offset of its `for`, a loop whose head the for-in and
     // for-of readings have declined once, so that a later parse of the same
     // loop reads its head as a for(init; test; update) head straight away.
@@ -1642,7 +1659,7 @@ destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
   FProbeEnds.Free;
-  FClassHeadFailures.Free;
+  FHeadFailures.Free;
   FForHeadsReadAsLoop.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
@@ -15388,7 +15405,7 @@ function TGocciaParser.ReturnTypedArrowClosesConsequents(
 var
   I, Depth, Questions, Colons: Integer;
   ArrowIndex, Run: Integer;
-  RunComplete, HasDefault: Boolean;
+  RunComplete, HasDefault, OuterRefused: Boolean;
   BodyLexer: TGocciaLexerCheckpoint;
 begin
   Depth := 0;
@@ -15442,6 +15459,8 @@ begin
   ArrowIndex := FCurrent;
   if Assigned(FLexer) then
     BodyLexer := FLexer.CreateCheckpoint;
+  OuterRefused := FProbeRefused;
+  FProbeRefused := False;
   try
     Advance; // '=>'
     SkipAssignmentExpressionForProbe; // the arrow's body
@@ -15468,6 +15487,7 @@ begin
         ;
     end;
   finally
+    FProbeRefused := OuterRefused;
     FCurrent := ArrowIndex;
     if Assigned(FLexer) then
       FLexer.RestoreCheckpoint(BodyLexer);
@@ -15593,6 +15613,13 @@ var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   Stepped: Boolean;
+  // A group read by a head or a template's substitution ran to the end of
+  // the source: the cursor is left there, as this scan's own stepping, which
+  // ends nothing inside an open bracket, would reach it too.
+  ReachedEnd: Boolean;
+  // A head this scan could not read up to a body, or type parameters no '('
+  // follows, left the cursor after the tokens it read (FailHead).
+  HeadResumed: Boolean;
 
   procedure AddPending;
   begin
@@ -15674,24 +15701,176 @@ var
         Instantiation, False, Starts);
   end;
 
+  // Counts ATokens a collector read for a head that could not be read as
+  // arrow probe tokens: they are this scan's work. The type parameters and
+  // the return type of a head that is read are not counted, as a type
+  // annotation is not (ADR 0351).
+  procedure CountFailedRead(const ATokens: Integer);
+  begin
+    if Assigned(FCompileProfile) and (ATokens > 0) then
+      FCompileProfile.Count(ccArrowProbeTokens, ATokens);
+  end;
+
+  // Whether the tokens from AFrom up to ATo close each bracket and template
+  // they open and no other, as this scan's stepping counts brackets. A group
+  // a scan recorded is passed whole, and so is a head that could not be read
+  // and was passed whole itself, so no token is counted twice.
+  function TokensBalance(const AFrom, ATo: Integer): Boolean;
+  var
+    J, CloseIndex, Brackets, Templates: Integer;
+    Failure: TGocciaHeadFailure;
+  begin
+    Brackets := 0;
+    Templates := 0;
+    J := AFrom;
+    while J < ATo do
+    begin
+      case FTokens[J].TokenType of
+        gttFunction, gttClass:
+          if FHeadFailures.TryGetValue(FTokens[J].StartOffset, Failure) and
+             (Failure.ResumeIndex > J) and (Failure.ResumeIndex <= ATo) and
+             (FTokens[Failure.ResumeIndex].StartOffset =
+              Failure.ResumeOffset) then
+          begin
+            J := Failure.ResumeIndex;
+            Continue;
+          end;
+        gttLeftParen, gttLeftBracket, gttLeftBrace:
+          begin
+            CloseIndex := FTokens.GroupClose(J);
+            if (CloseIndex > J) and (CloseIndex < ATo) then
+            begin
+              J := CloseIndex + 1;
+              Continue;
+            end;
+            Inc(Brackets);
+          end;
+        gttRightParen, gttRightBracket, gttRightBrace:
+          begin
+            if Brackets = 0 then
+              Exit(False);
+            Dec(Brackets);
+          end;
+        gttTemplateHead:
+          Inc(Templates);
+        gttTemplateTail:
+          begin
+            if Templates = 0 then
+              Exit(False);
+            Dec(Templates);
+          end;
+      end;
+      Inc(J);
+    end;
+    Result := (Brackets = 0) and (Templates = 0);
+  end;
+
+  // Whether the head at the cursor, whose first token starts at AStartOffset,
+  // could not be read before, or is not to be read: the probe met type
+  // parameters the parse refuses (FProbeRefused). The cursor then goes where
+  // the scan went on after it before, as FailHead says.
+  function HeadFailedBefore(const AStartOffset: Integer): Boolean;
+  var
+    Failure: TGocciaHeadFailure;
+  begin
+    HeadResumed := False;
+    if FProbeRefused then
+      Exit(True);
+    if not Assigned(FHeadFailures) then
+      FHeadFailures := TGocciaHeadFailures.Create;
+    Result := FHeadFailures.TryGetValue(AStartOffset, Failure);
+    if Result and Failure.Refused then
+      FProbeRefused := True;
+    if Result and (Failure.ResumeIndex > FCurrent) and
+       (Failure.ResumeIndex < FTokens.Count) and
+       (FTokens[Failure.ResumeIndex].StartOffset = Failure.ResumeOffset) then
+    begin
+      RewindTo(Failure.ResumeIndex);
+      HeadResumed := True;
+    end;
+  end;
+
+  // Ends a head from AStartIndex that could not be read up to a body, with
+  // the cursor at the token it stopped at. Its tokens are read once, whatever
+  // nests in them: when they were kept and pair their brackets, the scan goes
+  // on from there as after an operand (HeadResumed). A head reads its type
+  // parameters and its return type as the parse reads them, and the scans of
+  // its groups keep the ends of the scans in them, so nothing in its tokens
+  // is left for the stepping. Else the cursor and, when the tokens were not
+  // kept, the lexer go back to where the head started, and the scan steps
+  // over its tokens one by one. Either way the head is kept in
+  // FHeadFailures, so no scan tries it again, with whether the probe met
+  // what the parse refuses while it read the head. A head that ran to the
+  // end of the source (ReachedEnd) leaves the cursor there.
+  procedure FailHead(const AStartIndex, AStartOffset: Integer;
+    const AStartLexer: TGocciaLexerCheckpoint; const AKeepTokens: Boolean);
+  var
+    Failure: TGocciaHeadFailure;
+  begin
+    Failure.ResumeIndex := -1;
+    Failure.ResumeOffset := -1;
+    Failure.Refused := FProbeRefused;
+    HeadResumed := False;
+    // A head that read up to the end of the source is one the parse refuses
+    // too; the scan has nothing left to read.
+    if AKeepTokens and (FCurrent < FTokens.Count) and
+       (FTokens[FCurrent].TokenType = gttEOF) then
+      ReachedEnd := True;
+    if not ReachedEnd then
+    begin
+      if AKeepTokens and (FCurrent > AStartIndex) and
+         TokensBalance(AStartIndex + 1, FCurrent) then
+      begin
+        HeadResumed := True;
+        if FCurrent < FTokens.Count then
+        begin
+          Failure.ResumeIndex := FCurrent;
+          Failure.ResumeOffset := FTokens[FCurrent].StartOffset;
+        end;
+      end
+      else
+      begin
+        RewindTo(AStartIndex);
+        if Assigned(FLexer) and not AKeepTokens then
+          FLexer.RestoreCheckpoint(AStartLexer);
+      end;
+    end;
+    FHeadFailures.AddOrSetValue(AStartOffset, Failure);
+  end;
+
   // The type parameters of a generic arrow function at the cursor, where an
   // operand starts, as Primary reads them (SkipToGenericArrowParameters), up
-  // to the '(' of its parameters.
+  // to the '(' of its parameters. Type parameters it cannot read, or that no
+  // '(' follows, are ended as a head that could not be read is (FailHead):
+  // the parse refuses them, as no expression starts with '<'. Those it cannot
+  // read are refused (FProbeRefused): they are given back to the stepping,
+  // with the cursor and, unless they run to the end of the source, the lexer
+  // back where they were.
   function SkipTypeParameters: Boolean;
   var
-    StartIndex: Integer;
+    StartIndex, StartOffset: Integer;
     StartLexer: TGocciaLexerCheckpoint;
   begin
     StartIndex := FCurrent;
+    StartOffset := Peek.StartOffset;
+    if HeadFailedBefore(StartOffset) then
+      Exit(False);
     if Assigned(FLexer) then
       StartLexer := FLexer.CreateCheckpoint;
-    Result := (CollectGenericParameters(False) <> '') and
-      CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv);
+    if CollectGenericParameters(False) = '' then
+    begin
+      FProbeRefused := True;
+      CountFailedRead(FCurrent - StartIndex);
+      FailHead(StartIndex, StartOffset, StartLexer,
+        (FCurrent < FTokens.Count) and
+        (FTokens[FCurrent].TokenType = gttEOF));
+      Exit(False);
+    end;
+    Result := CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv);
     if not Result then
     begin
-      RewindTo(StartIndex);
-      if Assigned(FLexer) then
-        FLexer.RestoreCheckpoint(StartLexer);
+      CountFailedRead(FCurrent - StartIndex);
+      FailHead(StartIndex, StartOffset, StartLexer, True);
     end;
   end;
 
@@ -15723,55 +15902,97 @@ var
   // A function expression's head at the cursor, from `function` up to the
   // '{' of its body, as ParseFunctionBodyExpression reads it: its `*`, its
   // name, its type parameters, its parameters and its return type, so that a
-  // line break before the '{' ends nothing. False with the cursor and the
-  // lexer back where they were when it reads otherwise.
+  // line break before the '{' ends nothing. False when it reads otherwise,
+  // with the cursor where FailHead leaves it. The tokens it lexed are kept,
+  // with the groups its scans recorded, which a scan passes whole
+  // (SkipToRecordedGroupClose); the lexer is restored only after a lexer
+  // error, which leaves it where no token ends.
   function SkipFunctionHead: Boolean;
   var
-    StartIndex: Integer;
+    StartIndex, StartOffset: Integer;
     StartLexer: TGocciaLexerCheckpoint;
+    KeepTokens: Boolean;
+    // Where its return type starts, or -1.
+    TypeStart: Integer;
+    // Where the collector reading its type parameters or its return type
+    // started, while it reads, or -1, and the tokens such collectors read.
+    CollectStart, ReadTokens: Integer;
   begin
     StartIndex := FCurrent;
+    StartOffset := Peek.StartOffset;
+    if HeadFailedBefore(StartOffset) then
+      Exit(False);
     if Assigned(FLexer) then
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
+    KeepTokens := False;
+    TypeStart := -1;
+    CollectStart := -1;
+    ReadTokens := 0;
     try
       try
+        KeepTokens := True;
         Advance; // `function`
         if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
           Advance;
         if IsIdentifierBindingToken(
            PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
           Advance;
-        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) and
-           (CollectGenericParameters(False) = '') then
-          Exit;
+        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+        begin
+          CollectStart := FCurrent;
+          if CollectGenericParameters(False) = '' then
+          begin
+            // The parse reads them with the same collector.
+            FProbeRefused := True;
+            Exit;
+          end;
+          Inc(ReadTokens, FCurrent - CollectStart);
+          CollectStart := -1;
+        end;
         if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
           Exit;
         // The parameters are scanned as a group, so the ends of the scans in
         // their defaults are kept for the probes there.
         SkipAssignmentExpressionForProbe(True);
         if Previous.TokenType <> gttRightParen then
+        begin
+          ReachedEnd := Peek.TokenType = gttEOF;
           Exit;
+        end;
         if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
         begin
           Advance;
+          TypeStart := FCurrent;
+          CollectStart := FCurrent;
           if CollectTypeAnnotationTokens([gttLeftBrace], '', '', True, False,
              '', False) = '' then
             Exit;
+          Inc(ReadTokens, FCurrent - CollectStart);
+          CollectStart := -1;
         end;
         Result := CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv);
       except
         on E: TGocciaLexerError do
+        begin
           Result := False;
+          KeepTokens := False;
+        end;
         on E: TGocciaSyntaxError do
           Result := False;
       end;
     finally
       if not Result then
       begin
-        RewindTo(StartIndex);
-        if Assigned(FLexer) then
-          FLexer.RestoreCheckpoint(StartLexer);
+        // A return type the collector left inside a bracket is one the parse
+        // refuses too: a type ends outside its brackets.
+        if KeepTokens and (TypeStart >= 0) and not ReachedEnd and
+           not TokensBalance(TypeStart, FCurrent) then
+          FProbeRefused := True;
+        if CollectStart >= 0 then
+          Inc(ReadTokens, FCurrent - CollectStart);
+        CountFailedRead(ReadTokens);
+        FailHead(StartIndex, StartOffset, StartLexer, KeepTokens);
       end;
     end;
   end;
@@ -15781,8 +16002,9 @@ var
   // A template with substitutions at the cursor, each substitution scanned
   // as any expression is, so that its type syntax is read as the parse reads
   // it and the ends of the scans in it are kept for the probes there. False
-  // with the cursor and the lexer back where they were when a substitution
-  // does not end at its '}'.
+  // with the cursor and the lexer back where they were after a lexer or
+  // syntax error, and with the cursor at the end of the source (ReachedEnd) when
+  // a substitution runs to it.
   function SkipTemplateForProbe: Boolean;
   var
     StartIndex: Integer;
@@ -15803,8 +16025,19 @@ var
           while MatchWithLexicalGoal(gttComma, glgInputElementDiv) or
                 MatchWithLexicalGoal(gttColon, glgInputElementDiv) do
             SkipAssignmentExpressionForProbe;
-          if not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) then
-            Exit;
+          // Any other token the scan stops at is stepped over, as the
+          // template's own skip steps over it, and the scan reads on to the
+          // '}': no token of the substitution is read twice.
+          while not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) do
+          begin
+            if CheckWithLexicalGoal(gttEOF, glgInputElementDiv) then
+            begin
+              ReachedEnd := True;
+              Exit;
+            end;
+            Advance;
+            SkipAssignmentExpressionForProbe;
+          end;
           Advance; // the '}' that closes the substitution
         until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
         Result := True;
@@ -15816,7 +16049,7 @@ var
       end;
     finally
       LeaveNesting;
-      if not Result then
+      if not Result and not ReachedEnd then
       begin
         RewindTo(StartIndex);
         if Assigned(FLexer) then
@@ -15873,7 +16106,10 @@ var
             NeedsOperand := False;
             Continue;
           end;
-          Exit(CollectGenericParameters(False) <> '');
+          Result := CollectGenericParameters(False) <> '';
+          if not Result then
+            FProbeRefused := True;
+          Exit;
         end;
         // A class or function expression is one operand, its body
         // included, on any line after its head.
@@ -15894,7 +16130,10 @@ var
             Exit(False);
           SkipAssignmentExpressionForProbe(True); // its body
           if Previous.TokenType <> gttRightBrace then
+          begin
+            ReachedEnd := Peek.TokenType = gttEOF;
             Exit(False);
+          end;
           NeedsOperand := False;
           Continue;
         end;
@@ -15905,7 +16144,14 @@ var
       end;
       if HeritageType in [gttTemplateHead, gttTemplate] then
       begin
-        SkipTemplateLiteral;
+        if HeritageType = gttTemplate then
+          Advance
+        else if not SkipTemplateForProbe then
+        begin
+          if ReachedEnd then
+            Exit(False);
+          SkipTemplateLiteral;
+        end;
         NeedsOperand := False;
         Continue;
       end;
@@ -15917,7 +16163,10 @@ var
           Closer := gttRightBracket;
         SkipAssignmentExpressionForProbe(True);
         if Previous.TokenType <> Closer then
+        begin
+          ReachedEnd := Peek.TokenType = gttEOF;
           Exit(False);
+        end;
         NeedsOperand := False;
         Continue;
       end;
@@ -15968,28 +16217,30 @@ var
   // A class expression's head at the cursor, from `class` up to the '{' of
   // its body, as ParseClassBodyImpl reads it: its name, its type parameters,
   // its superclass with the type arguments after it, and its `implements`
-  // list. False with the cursor and the lexer back where they were when it
-  // reads otherwise. A head it could not read is kept as such: the scan then
-  // steps over its tokens one by one, and a class in its superclass would
-  // otherwise be tried once by this head and again by that stepping, at each
-  // depth of a nest.
+  // list. False when it reads otherwise, with the cursor where FailHead
+  // leaves it; it keeps its tokens as SkipFunctionHead does.
   function SkipClassHead: Boolean;
   var
     StartIndex, StartOffset: Integer;
     StartLexer: TGocciaLexerCheckpoint;
     NameToken: TGocciaToken;
+    KeepTokens: Boolean;
+    // As in SkipFunctionHead, for its type parameters.
+    CollectStart, ReadTokens: Integer;
   begin
     StartIndex := FCurrent;
     StartOffset := Peek.StartOffset;
-    if not Assigned(FClassHeadFailures) then
-      FClassHeadFailures := TGocciaOffsetSet.Create;
-    if FClassHeadFailures.ContainsKey(StartOffset) then
+    if HeadFailedBefore(StartOffset) then
       Exit(False);
     if Assigned(FLexer) then
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
+    KeepTokens := False;
+    CollectStart := -1;
+    ReadTokens := 0;
     try
       try
+        KeepTokens := True;
         Advance; // `class`
         NameToken := PeekWithLexicalGoal(glgInputElementDiv);
         if IsIdentifierBindingToken(NameToken.TokenType) and
@@ -15997,9 +16248,17 @@ var
                 not NameToken.ContainsEscape and
                 (NameToken.Lexeme = KEYWORD_IMPLEMENTS)) then
           Advance;
-        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) and
-           (CollectGenericParameters(False) = '') then
-          Exit;
+        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+        begin
+          CollectStart := FCurrent;
+          if CollectGenericParameters(False) = '' then
+          begin
+            FProbeRefused := True;
+            Exit;
+          end;
+          Inc(ReadTokens, FCurrent - CollectStart);
+          CollectStart := -1;
+        end;
         if CheckWithLexicalGoal(gttExtends, glgInputElementDiv) then
         begin
           Advance;
@@ -16016,17 +16275,20 @@ var
         Result := CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv);
       except
         on E: TGocciaLexerError do
+        begin
           Result := False;
+          KeepTokens := False;
+        end;
         on E: TGocciaSyntaxError do
           Result := False;
       end;
     finally
       if not Result then
       begin
-        FClassHeadFailures.AddOrSetValue(StartOffset, True);
-        RewindTo(StartIndex);
-        if Assigned(FLexer) then
-          FLexer.RestoreCheckpoint(StartLexer);
+        if CollectStart >= 0 then
+          Inc(ReadTokens, FCurrent - CollectStart);
+        CountFailedRead(ReadTokens);
+        FailHead(StartIndex, StartOffset, StartLexer, KeepTokens);
       end;
     end;
   end;
@@ -16044,6 +16306,8 @@ begin
   LexedBefore := FTokens.Count;
   LastLexedBefore := -1;
   Starts := nil;
+  ReachedEnd := False;
+  HeadResumed := False;
   InitScanLexicalState(ScanState);
   ScanState.RecordsGroups := True;
   try
@@ -16132,6 +16396,16 @@ begin
       begin
         ScanState.NeedsOperand := True;
         ScanState.PreviousWasCompleteOperand := False;
+        Levels[Depth].InNewCallee := False;
+        Continue;
+      end;
+      if ReachedEnd then
+        Continue;
+      if HeadResumed then
+      begin
+        HeadResumed := False;
+        ScanState.NeedsOperand := False;
+        ScanState.PreviousWasCompleteOperand := True;
         Levels[Depth].InNewCallee := False;
         Continue;
       end;
@@ -16228,6 +16502,8 @@ begin
       begin
         if (CurrentType = gttTemplateHead) and not SkipTemplateForProbe then
         begin
+          if ReachedEnd then
+            Continue;
           // The tokens the skip steps over are this scan's work too.
           SavedCurrent := FCurrent;
           SkipTemplateLiteral;

@@ -49,9 +49,16 @@ The scan reads each form a body holds, and keeps where every scan it would start
   in parentheses or square brackets, and the body of a class or function expression that is a superclass are each
   scanned as one group by the same scan, so the ends of the scans inside them are kept too, and so is each substitution
   of a template. A template whose substitution that scan cannot read to its `}` is walked as before, and the tokens
-  of that walk are counted as arrow probe tokens. A class head that cannot
-  be read up to a body is kept as such (`FClassHeadFailures`, by the offset of its `class`), so the token-by-token
-  stepping that follows does not try it again at every depth of a nest. Inside brackets, an asserted type that the collector refuses
+  of that walk are counted as arrow probe tokens.
+- **What fails is read once.** A function or class head that cannot be read up to a body, and type parameters that
+  no `(` follows, keep the tokens they lexed, with the groups their scans recorded. When the tokens a head read pair
+  their brackets, the scan goes on from the token where the head stopped; otherwise it steps over them one by one,
+  passing each recorded group whole. Either way the head is kept in `FHeadFailures`, by the offset of its first token,
+  with where the scan went on, so no scan reads it again. The tokens it read in its type parameters and return type,
+  which a head that is read keeps as a type annotation's, are counted as arrow probe tokens. A head, a group or a substitution that reads to the end of
+  the file leaves the scan there. Type parameters the collector cannot read, in a head or where an operand starts, and
+  a return type it leaves inside a bracket, are ones the parse refuses as well: the probe then reads no more heads
+  (`FProbeRefused`), since no answer it gives makes the source valid. Inside brackets, an asserted type that the collector refuses
   is read token by token, as the scan read it before. The candidate's return type must be accepted
   by the type grammar (`TypeGrammarAccepts`), as the parse requires once it commits to the arrow: in
   `c ? ({ a: 1 }) : async () => 1` the "type" `async ()` is the alternate's arrow, not a type.
@@ -82,5 +89,12 @@ The scan reads each form a body holds, and keeps where every scan it would start
   goal-sensitive scan dropped (ADR 0264). Parse time of ordinary files is unchanged.
 - An entry is keyed by source offset and lives as long as the parser; offsets are unique within one source, and the
   maps are freed with the parser.
-- A program whose class head cannot be read, which the parse then refuses, scans that head's superclass twice: once
-  in the head and once token by token. A nest of such heads stays within the parser's nesting limit.
+- A head that cannot be read costs its tokens once, however such heads nest and mix. A nest of 14 overload signatures
+  in parameter defaults, a valid program, costs 230 arrow probe tokens where it cost 311,283, a count that doubled with
+  each level. Nests the parse refuses, of function and class heads with no body and of type parameters, are compiled
+  by the `Function` constructor, which hands the SyntaxError to the program so that the run writes its profile, and
+  `verifyArrowProbeBound` measures them at two sizes as well. A nest of 200 function heads with no body in each other's
+  type parameters costs 6,015 arrow probe tokens; a scan that steps over each failed head's tokens, as it did
+  before, costs 608,215 counted the same way.
+- A probe that met type parameters the parse refuses can give another answer than it would without them. The parse
+  refuses the source either way, though its message can name another place.
