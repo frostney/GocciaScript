@@ -198,3 +198,25 @@ describe("TextEncoder.prototype.encodeInto", () => {
     }
   });
 });
+
+describe("TextEncoder.prototype.encodeInto's argument conversion (Web IDL)", () => {
+  test("a Symbol source is a TypeError, and nothing is written", () => {
+    const d = new Uint8Array(4);
+    expect(() => new TextEncoder().encodeInto(Symbol("a"), d)).toThrow(TypeError);
+    expect(() => new TextEncoder().encodeInto(Object(Symbol("a")), d)).toThrow(TypeError);
+    expect(Array.from(d)).toEqual([0, 0, 0, 0]);
+  });
+
+  test("the source converts before the destination is checked", () => {
+    expect(() => new TextEncoder().encodeInto({ toString() { throw new RangeError("source"); } }, 5)).toThrow(RangeError);
+    const log = [];
+    expect(() => new TextEncoder().encodeInto({ toString() { log.push("source"); return "a"; } }, [])).toThrow(TypeError);
+    expect(log).toEqual(["source"]);
+  });
+
+  test("both arguments are required, before either converts", () => {
+    const log = [];
+    expect(() => new TextEncoder().encodeInto({ toString() { log.push("source"); return "a"; } })).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+});

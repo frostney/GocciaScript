@@ -159,3 +159,18 @@ describe("TextEncoder.prototype.encode", () => {
     }
   });
 });
+
+describe("TextEncoder.prototype.encode's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol is a TypeError", () => {
+    expect(() => new TextEncoder().encode(Symbol("a"))).toThrow(TypeError);
+    expect(() => new TextEncoder().encode(Object(Symbol("a")))).toThrow(TypeError);
+  });
+
+  test("undefined is the empty string, other values convert as ToString does", () => {
+    const e = new TextEncoder();
+    expect(e.encode(undefined).length).toBe(0);
+    expect(Array.from(e.encode(null))).toEqual([110, 117, 108, 108]);
+    expect(Array.from(e.encode(5n))).toEqual([53]);
+    expect(Array.from(e.encode("\uD800"))).toEqual([0xef, 0xbf, 0xbd]);
+  });
+});

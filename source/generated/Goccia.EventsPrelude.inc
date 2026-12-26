@@ -23,7 +23,7 @@ const
     '  const uncurry = Function.prototype.bind.bind(Function.prototype.call);'#10 +
     '  const StringPrototypeSplit = uncurry(String.prototype.split), StringPrototypeSlice = uncurry(String.prototype.slice);'#10 +
     '  const StringPrototypeLastIndexOf = uncurry(String.prototype.lastIndexOf);'#10 +
-    '  const StringPrototypeToWellFormed = uncurry(String.prototype.toWellFormed), ObjectHasOwn = Object.hasOwn;'#10 +
+    '  const ObjectHasOwn = Object.hasOwn;'#10 +
     '  const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;'#10 +
     '  // the engine''s WeakRef (builtins5 installs it before any host prelude runs), for AbortSignal''s weak source links'#10 +
     '  const WeakRefCtor = G.WeakRef, weakDeref = G.WeakRef.prototype.deref;'#10 +
@@ -48,11 +48,8 @@ const
     '      throw new TypeError(`Failed to construct ''${what}'': The provided value is not of type ''${what}Init''.`);'#10 +
     '    return dict === undefined || dict === null ? { __proto__: null } : dict;'#10 +
     '  };'#10 +
-    '  // WebIDL''s DOMString conversion: ToString, which throws for a symbol'#10 +
-    '  const toDOMString = (v) => {'#10 +
-    '    if (typeof v === ''symbol'') throw new TypeError(''Cannot convert a Symbol value to a string'');'#10 +
-    '    return String(v);'#10 +
-    '  };'#10 +
+    '  // modules.js''s Web IDL conversions: DOMString and USVString (a Symbol is a TypeError)'#10 +
+    '  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString;'#10 +
     '  // A WebIDL constructor converts its arguments, then creates its object from new.target''s "prototype", or from'#10 +
     '  // the interface''s own prototype when that is not an object; it never calls the constructor''s current parent. A'#10 +
     '  // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose'#10 +
@@ -158,8 +155,7 @@ const
     '    addEventListener(type, callback, options = undefined) {'#10 +
     '      const list = EventTarget.#check(this, ''addEventListener'');'#10 +
     '      if (arguments.length < 2) throw new TypeError("Failed to execute ''addEventListener'' on ''EventTarget'': 2 arguments required.");'#10 +
-    '      if (typeof type === ''symbol'') throw new TypeError(''Cannot convert a Symbol value to a string'');'#10 +
-    '      type = String(type);'#10 +
+    '      type = toDOMString(type);'#10 +
     '      if (callback !== null && callback !== undefined && !isObject(callback))'#10 +
     '        throw new TypeError("Failed to execute ''addEventListener'' on ''EventTarget'': parameter 2 is not of type ''Object''.");'#10 +
     '      const o = flatten(options, true);'#10 +
@@ -173,8 +169,7 @@ const
     '    removeEventListener(type, callback, options = undefined) {'#10 +
     '      const list = EventTarget.#check(this, ''removeEventListener'');'#10 +
     '      if (arguments.length < 2) throw new TypeError("Failed to execute ''removeEventListener'' on ''EventTarget'': 2 arguments required.");'#10 +
-    '      if (typeof type === ''symbol'') throw new TypeError(''Cannot convert a Symbol value to a string'');'#10 +
-    '      type = String(type);'#10 +
+    '      type = toDOMString(type);'#10 +
     '      if (callback !== null && callback !== undefined && !isObject(callback))'#10 +
     '        throw new TypeError("Failed to execute ''removeEventListener'' on ''EventTarget'': parameter 2 is not of type ''Object''.");'#10 +
     '      const o = flatten(options, false);'#10 +
@@ -525,7 +520,6 @@ const
     '      static { errorState = (e) => (isObject(e) && #r in e ? e.#r : undefined); }'#10 +
     '    }'#10 +
     '    // Web IDL USVString: a lone surrogate becomes U+FFFD'#10 +
-    '    const toUSVString = (v) => StringPrototypeToWellFormed(toDOMString(v));'#10 +
     '    class ErrorEvent extends null {'#10 +
     '      constructor(type, eventInitDict = undefined) {'#10 +
     '        if (arguments.length < 1) throw new TypeError("Failed to construct ''ErrorEvent'': 1 argument required, but only 0 present.");'#10 +

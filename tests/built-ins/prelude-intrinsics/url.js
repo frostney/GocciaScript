@@ -30,7 +30,8 @@ test("URLSearchParams", () => {
   const p = expectClean(wire.construct("globalThis.URLSearchParams", "?a=1&b=2&a=3"));
   expect(expectClean(wire.construct("globalThis.URLSearchParams", [["x", "1"]]), ARRAY_ITERATION).get("x")).toBe("1");
   expect(expectClean(wire.construct("globalThis.URLSearchParams", { y: "2" })).get("y")).toBe("2");
-  expect(expectClean(wire.construct("globalThis.URLSearchParams", p)).get("b")).toBe("2");
+  // a URLSearchParams init is a sequence like any other (Web IDL): read through its iterator, each pair an array
+  expect(expectClean(wire.construct("globalThis.URLSearchParams", p), ["URLSearchParams.prototype[Symbol.iterator]", ...ARRAY_ITERATION]).get("b")).toBe("2");
   const seen = [];
   wire.covers("URLSearchParams.prototype", p, [
     ["append", ["c", "4"]], ["get", ["a"], "1"], ["getAll", ["a"], ["1", "3"]], ["has", ["a", "3"], true],

@@ -168,3 +168,62 @@ describe("URLSearchParams's operations, as Web IDL defines them", () => {
     expect(URLSearchParams.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });
+
+describe("URLSearchParams constructor's argument conversion (Web IDL)", () => {
+  test("a Symbol init is a TypeError; a wrapped Symbol is an object, so a record of no keys", () => {
+    expect(() => new URLSearchParams(Symbol("a=1"))).toThrow(TypeError);
+    expect(new URLSearchParams(Object(Symbol("a=1"))).toString()).toBe("");
+  });
+
+  test("a Symbol in a pair of a sequence is a TypeError", () => {
+    expect(() => new URLSearchParams([[Symbol("k"), "v"]])).toThrow(TypeError);
+    expect(() => new URLSearchParams([["k", Symbol("v")]])).toThrow(TypeError);
+  });
+
+  test("a Symbol key or value of a record is a TypeError", () => {
+    expect(() => new URLSearchParams({ a: "1", [Symbol("k")]: "2" })).toThrow(TypeError);
+    expect(() => new URLSearchParams({ a: Symbol("v") })).toThrow(TypeError);
+  });
+
+  test("a record's Symbol key that is not enumerable is skipped", () => {
+    const o = { a: "1" };
+    Object.defineProperty(o, Symbol("k"), { value: "2", enumerable: false });
+    expect(new URLSearchParams(o).toString()).toBe("a=1");
+  });
+
+  test("a sequence converts whole before any pair's length is checked", () => {
+    const log = [];
+    const item = (s) => ({ toString() { log.push(s); return s; } });
+    expect(() => new URLSearchParams([["a", "b", item("c")], [{ toString() { throw new RangeError("bad"); } }, "x"]])).toThrow(RangeError);
+    expect(log).toEqual(["c"]);
+    log.length = 0;
+    expect(() => new URLSearchParams([["a", "b", item("c")], [item("d"), item("e")]])).toThrow(TypeError);
+    expect(log).toEqual(["c", "d", "e"]);
+  });
+
+  test("the sequence's iterator method is read once", () => {
+    let reads = 0;
+    const init = { get [Symbol.iterator]() { reads++; return { *pairs() { yield ["a", "1"]; } }.pairs; } };
+    expect(new URLSearchParams(init).toString()).toBe("a=1");
+    expect(reads).toBe(1);
+  });
+
+  test("a URLSearchParams init is read through its iterator, as any sequence is", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const own = URLSearchParams.prototype[Symbol.iterator];
+    let calls = 0;
+    try {
+      URLSearchParams.prototype[Symbol.iterator] = { entries() { calls++; return own.call(this); } }.entries;
+      expect(new URLSearchParams(p).toString()).toBe("a=1&b=2");
+    } finally {
+      URLSearchParams.prototype[Symbol.iterator] = own;
+    }
+    expect(calls).toBe(1);
+  });
+
+  test("other values convert as ToString does", () => {
+    expect(new URLSearchParams(null).toString()).toBe("null=");
+    expect(new URLSearchParams(1n).toString()).toBe("1=");
+    expect(new URLSearchParams([["\uD800", 2n]]).toString()).toBe("%EF%BF%BD=2");
+  });
+});

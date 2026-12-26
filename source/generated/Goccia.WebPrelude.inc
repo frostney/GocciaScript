@@ -41,6 +41,8 @@ const
     '  const ToObject = Object, isView = ArrayBuffer.isView, SetCtor = Set, ArrayCtor = Array, ProxyCtor = Proxy;'#10 +
     '  const SymToStringTag = Symbol.toStringTag;'#10 +
     '  const lazy = n.lazy, force = lazy.force;'#10 +
+    '  // modules.js''s Web IDL conversions (a Symbol is a TypeError)'#10 +
+    '  const toDOMString = shared.toDOMString;'#10 +
     '  const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);'#10 +
     '  const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);'#10 +
     '  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script''s last match set them (#2649)'#10 +
@@ -159,11 +161,6 @@ const
     '      const entry = LEGACY_CODES[i];'#10 +
     '      if (entry[2] !== null) CODES[entry[2]] = entry[1];'#10 +
     '    }'#10 +
-    '    // Web IDL '#$00A7'3.2.10 DOMString: ToString, which throws a TypeError for a Symbol'#10 +
-    '    const toDOMString = (v) => {'#10 +
-    '      if (typeof v === ''symbol'') throw new TypeError(''Cannot convert a Symbol value to a string'');'#10 +
-    '      return String(v);'#10 +
-    '    };'#10 +
     '    // returns the object it is given, so super(o) in a class that extends it makes o the instance: DOMException''s'#10 +
     '    // private fields land on the error object newError made, the one with [[ErrorData]]'#10 +
     '    class Stamp { constructor(o) { return o; } }'#10 +
@@ -245,7 +242,7 @@ const
     '  const fromCharCode = String.fromCharCode;'#10 +
     '  const atob = { atob(data) {'#10 +
     '    if (arguments.length < 1) throw new TypeError("Failed to execute ''atob'': 1 argument required, but only 0 present.");'#10 +
-    '    let s = String(data);'#10 +
+    '    let s = typeof data === ''string'' ? data : toDOMString(data);'#10 +
     '    if (RegExpPrototypeExec(/[\t\n\f\r ]/, s) !== null) s = strip(s, true);'#10 +
     '    // (an empty string has no last character to read: s[-1] would be looked up on Object.prototype)'#10 +
     '    if (s.length > 0 && s.length % 4 === 0) s = s[s.length - 1] !== ''='' ? s : StringPrototypeSlice(s, 0, s[s.length - 2] === ''='' ? -2 : -1);'#10 +
@@ -265,7 +262,7 @@ const
     '  } }.atob;'#10 +
     '  const btoa = { btoa(data) {'#10 +
     '    if (arguments.length < 1) throw new TypeError("Failed to execute ''btoa'': 1 argument required, but only 0 present.");'#10 +
-    '    const s = String(data);'#10 +
+    '    const s = typeof data === ''string'' ? data : toDOMString(data);'#10 +
     '    const bytes = new Uint8Array(s.length);'#10 +
     '    for (let i = 0; i < s.length; i++) {'#10 +
     '      const c = StringPrototypeCharCodeAt(s, i);'#10 +
@@ -598,18 +595,23 @@ const
     '        if (e === null || typeof e !== ''object'' || !(#brand in e)) throw new TypeError(`TextEncoder.prototype.${what}: Illegal invocation`);'#10 +
     '      }'#10 +
     '      get encoding() { TextEncoder.#check(this, ''encoding''); return ''utf-8''; }'#10 +
-    '      // the host encodes (a lone surrogate becomes U+FFFD): the bytes are counted, reserved at once, then written'#10 +
+    '      // a USVString: the host encodes a lone surrogate as U+FFFD, as converting first would. The bytes are counted,'#10 +
+    '      // reserved at once, then written'#10 +
     '      encode(input = '''') {'#10 +
     '        TextEncoder.#check(this, ''encode'');'#10 +
-    '        const s = String(input);'#10 +
+    '        const s = typeof input === ''string'' ? input : toDOMString(input);'#10 +
     '        const out = new Uint8Array(n.utf8Length(s));'#10 +
     '        n.utf8Write(s, out, 0);'#10 +
     '        return out;'#10 +
     '      }'#10 +
     '      encodeInto(source, destination) {'#10 +
     '        TextEncoder.#check(this, ''encodeInto'');'#10 +
+    '        if (arguments.length < 2)'#10 +
+    '          throw new TypeError(`Failed to execute ''encodeInto'' on ''TextEncoder'': 2 arguments required, but only ${arguments.length} present.`);'#10 +
+    '        // Web IDL converts the arguments in order: the source (a USVString, as encode''s input) before the destination is'#10 +
+    '        // checked'#10 +
+    '        const s = typeof source === ''string'' ? source : toDOMString(source);'#10 +
     '        if (!isView(destination) || taTagOf(destination) !== ''Uint8Array'') throw new TypeError("Failed to execute ''encodeInto'' on ''TextEncoder'': parameter 2 is not of type ''Uint8Array''.");'#10 +
-    '        const s = String(source);   // converted first, as Web IDL converts the arguments in order'#10 +
     '        if (resizableBuffer(taBufferOf(destination))) throw new TypeError("Failed to execute ''encodeInto'' on ''TextEncoder'': The provided Uint8Array value must not be resizable.");'#10 +
     '        const r = n.utf8Write(s, destination, 0);'#10 +
     '        return { read: r[0], written: r[1] };'#10 +
@@ -635,8 +637,7 @@ const
     '      constructor(label = ''utf-8'', options = undefined) {'#10 +
     '        // Web IDL converts both arguments before the constructor''s steps run: the label as a DOMString (a Symbol is a'#10 +
     '        // TypeError), then the options as a TextDecoderOptions dictionary, its members read in order (fatal, ignoreBOM)'#10 +
-    '        if (typeof label === ''symbol'') throw new TypeError("Failed to construct ''TextDecoder'': Cannot convert a Symbol value to a string.");'#10 +
-    '        const l = String(label);'#10 +
+    '        const l = toDOMString(label, "construct ''TextDecoder''");'#10 +
     '        if (options !== undefined && options !== null && typeof options !== ''object'' && typeof options !== ''function'')'#10 +
     '          throw new TypeError("Failed to construct ''TextDecoder'': The provided value is not of type ''TextDecoderOptions''.");'#10 +
     '        const o = options === undefined || options === null ? { __proto__: null } : options;'#10 +

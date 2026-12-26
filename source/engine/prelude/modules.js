@@ -2,7 +2,8 @@
 // shared.hostModules (key -> a function returning the module's exports object, or its JavaScript source text).
 // Goccia.Modules asks Goccia.HostAPI's hook, which calls shared.loadHostModule(key, filePath): undefined for no host
 // module, the source text, or the export names and values interleaved. Called first, with the global object, the
-// host's natives (n) and the preludes' shared internals.
+// host's natives (n) and the preludes' shared internals; gives the other preludes Web IDL's conversions of a string
+// argument and of a sequence (shared.toDOMString, toUSVString and sequenceOf).
 (function (G, n, shared) {
   'use strict';
   // what the functions below call, captured before any script runs: a module imported after a script changed a
@@ -25,6 +26,44 @@
   // whether proto is on o's prototype chain (instanceof would call a Symbol.hasInstance a script defined)
   const getPrototypeOf = Object.getPrototypeOf;
   const inherits = (o, proto) => { if (o === null || typeof o !== 'object') return false; for (let p = getPrototypeOf(o); p !== null; p = getPrototypeOf(p)) if (p === proto) return true; return false; };
+  // ---------------- Web IDL conversions ----------------
+  // What every web prelude converts an argument with, given to them on shared: this prelude runs first in the full and
+  // in the bare profile, before console.js, url.js, web.js, events.js and fetch.js. Built from what is captured here,
+  // so a script that replaces String, String.prototype.toWellFormed or a Symbol's methods does not reach them.
+  const StringCtor = String, StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed), ReflectApply = Reflect.apply;
+  // Web IDL DOMString: ToString, which throws a TypeError for a Symbol, and for an object whose ToPrimitive gives one
+  // (a wrapped Symbol); a string comes back as it is. what, when given, opens the message ("construct 'TextDecoder'").
+  // A caller on a hot path may test typeof v === 'string' itself and call this only for the rest, which saves the call
+  const toDOMString = (v, what) => {
+    if (typeof v === 'string') return v;
+    if (typeof v === 'symbol')
+      throw new TypeError(what === undefined ? 'Cannot convert a Symbol value to a string' : `Failed to ${what}: Cannot convert a Symbol value to a string.`);
+    return StringCtor(v);
+  };
+  // Web IDL USVString: the DOMString with each lone surrogate replaced by U+FFFD
+  const toUSVString = (v, what) => StringPrototypeToWellFormed(typeof v === 'string' ? v : toDOMString(v, what));
+  // Web IDL "create a sequence from an iterable": the iterator made with method (the @@iterator the caller read once),
+  // its next read once, and each value converted as it arrives; a conversion that throws ends it without closing the
+  // iterator. what names the call in the messages ("construct 'Headers'")
+  // (IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object, B.3.6)
+  const isCallable = (f) => typeof f === 'function' || (typeof f === 'undefined' && f !== undefined);
+  const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+  const sequenceOf = (iterable, method, convert, what) => {
+    const it = ReflectApply(method, iterable, []);
+    if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);
+    const next = it.next, items = [];
+    for (;;) {
+      if (!isCallable(next)) throw new TypeError(`Failed to ${what}: iterator.next is not a function`);
+      const r = ReflectApply(next, it, []);
+      if (!isObject(r)) throw new TypeError(`Failed to ${what}: the iterator result is not an object`);
+      if (r.done) return items;
+      append(items, convert(r.value));
+    }
+  };
+  shared.toDOMString = toDOMString;
+  shared.toUSVString = toUSVString;
+  shared.sequenceOf = sequenceOf;
+
   const registry = Object.create(null);
   shared.hostModules = registry;
   // the data and text files a module may import, by extension: each a function from the file's text (and path) to

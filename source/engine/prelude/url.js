@@ -14,12 +14,13 @@
   const ObjectCreate = Object.create, ownKeys = Reflect.ownKeys, ReflectApply = Reflect.apply;
   const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
-  const toWellFormed = uncurryThis(String.prototype.toWellFormed);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
   // %IteratorPrototype%, the URLSearchParams iterators' prototype's prototype
   const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
-  const usv = v => toWellFormed(String(v));
+  // modules.js's Web IDL conversions: USVString (a Symbol is a TypeError), and a sequence from an iterable
+  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf;
+  const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   // urlSet's setter kinds: Goccia.URL.Parser's TGocciaURLStateOverride ordinals
   const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;
   // a list append that defines the index (a setter on Array.prototype must not see it)
@@ -53,30 +54,33 @@
       #list = [];   // [name, value] pairs
       #url = null;  // the URL whose query this is, if any
 
+      // Web IDL converts init, a (sequence<sequence<USVString>> or record<USVString, USVString> or USVString), whole
+      // before the constructor's steps check any pair's length: an object with an @@iterator (read once) is a sequence,
+      // any other object a record, anything else a USVString
       constructor(init = undefined) {
         if (init === undefined) return;
-        if (init !== null && typeof init === 'object' && #list in init) {
-          const l = init.#list;
-          for (let i = 0; i < l.length; i++) append(this.#list, [l[i][0], l[i][1]]);
-        } else if (init !== null && (typeof init === 'object' || typeof init === 'function')) {
-          const iter = init[SymIterator];
-          if (iter !== undefined && iter !== null) {
-            if (typeof iter !== 'function')
+        if (isObject(init)) {
+          const what = 'construct URLSearchParams';
+          const method = init[SymIterator];
+          if (method !== undefined && method !== null) {
+            if (typeof method !== 'function')
               throw new TypeError('Failed to construct URLSearchParams: The provided value cannot be converted to a sequence');
-            // Web IDL sequence<sequence<USVString>>: the argument's and each pair's own iterator
-            for (const pair of init) {
-              if (pair === null || (typeof pair !== 'object' && typeof pair !== 'function') || typeof pair[SymIterator] !== 'function')
+            const pairs = sequenceOf(init, method, (pair) => {
+              const inner = isObject(pair) ? pair[SymIterator] : undefined;
+              if (typeof inner !== 'function')
                 throw new TypeError('Failed to construct URLSearchParams: The provided value cannot be converted to a sequence');
-              const items = [...pair];
-              if (items.length !== 2)
+              return sequenceOf(pair, inner, usv, what);
+            }, what);
+            for (let i = 0; i < pairs.length; i++)
+              if (pairs[i].length !== 2)
                 throw new TypeError('Failed to construct URLSearchParams: Sequence initializer must contain pairs with exactly two items');
-              append(this.#list, [usv(items[0]), usv(items[1])]);
-            }
+            for (let i = 0; i < pairs.length; i++) append(this.#list, [pairs[i][0], pairs[i][1]]);
           } else {
+            // record: each own enumerable key in property order, a Symbol key among them a TypeError; two keys that
+            // convert to one name keep the first one's place and the last one's value
             const keys = ownKeys(init);
             for (let i = 0; i < keys.length; i++) {
               const key = keys[i];
-              if (typeof key !== 'string') continue;
               const d = getOwnPropertyDescriptor(init, key);
               if (d === undefined || !d.enumerable) continue;
               const name = usv(key), value = usv(init[key]);
@@ -270,9 +274,11 @@
         const r = arguments.length >= 2 && base !== undefined ? n.urlParse(usv(url), usv(base)) : n.urlParse(usv(url));
         return r !== null && r !== -1;
       }
+      // converts both arguments first, so an error from either reaches the caller; only a URL that does not parse is null
       static parse(url, base = undefined) {
         if (arguments.length === 0) throw new TypeError('URL.parse: 1 argument required');
-        try { return arguments.length >= 2 && base !== undefined ? new URL(url, base) : new URL(url); }
+        const s = usv(url), hasBase = arguments.length >= 2 && base !== undefined, b = hasBase ? usv(base) : undefined;
+        try { return hasBase ? new URL(s, b) : new URL(s); }
         catch { return null; }
       }
 

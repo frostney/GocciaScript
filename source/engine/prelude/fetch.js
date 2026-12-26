@@ -26,7 +26,6 @@
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
-  const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice);
   const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
@@ -68,24 +67,12 @@
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   // IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object (B.3.6)
   const isCallable = (f) => typeof f === "function" || (typeof f === "undefined" && f !== undefined);
-  // Web IDL, create a sequence from an iterable: each value the iterator gives converted (convert) before the next
-  // is asked for, through the iterator method it was looked up with
-  const sequenceOf = (iterable, method, convert, what) => {
-    const it = apply(method, iterable, []);
-    if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);
-    const next = it.next, items = [];
-    for (;;) {
-      if (!isCallable(next)) throw new TypeError(`Failed to ${what}: iterator.next is not a function`);
-      const r = apply(next, it, []);
-      if (!isObject(r)) throw new TypeError(`Failed to ${what}: the iterator result is not an object`);
-      if (r.done) return items;
-      append(items, convert(r.value));
-    }
-  };
   // what web.js and url.js give: the deferred groups of TextEncoder and TextDecoder and of URL, and the helpers
   const lazy = n.lazy, force = lazy.force;
   const encodingGroup = shared.encodingGroup, urlGroup = shared.urlGroup;
   const interfaceObject = shared.interfaceObject, isDOMException = shared.isDOMException, webIDL = shared.webIDL;
+  // modules.js's Web IDL conversions: DOMString and USVString (a Symbol is a TypeError), and a sequence from an iterable
+  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString, sequenceOf = shared.sequenceOf;
 
 
   // ---------------- Blob and File ----------------
@@ -139,9 +126,8 @@
         if (isAB(buffer) && apply(abResizable, buffer, [])) throw new TypeError(`Failed to construct '${what}': The provided ArrayBufferView value must not be resizable.`);
         return { __proto__: null, view: part };
       }
-      if (typeof part === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
       // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
-      return { __proto__: null, string: String(part) };
+      return { __proto__: null, string: toDOMString(part) };
     }
     // Web IDL BlobPropertyBag, or FilePropertyBag (file): the members in Web IDL's order, the inherited endings and
     // type, then lastModified (a long long, undefined when absent)
@@ -151,15 +137,13 @@
         if (!isObject(options)) throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${file ? 'FilePropertyBag' : 'BlobPropertyBag'}'.`);
         const endings = options.endings;
         if (endings !== undefined) {
-          if (typeof endings === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-          const e = String(endings);
+          const e = toDOMString(endings);
           if (e !== 'transparent' && e !== 'native')
             throw new TypeError(`Failed to construct '${what}': The provided value '${e}' is not a valid enum value of type EndingType.`);
           native = e === 'native';
         }
         const t = options.type;
-        if (typeof t === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-        if (t !== undefined) type = String(t);
+        if (t !== undefined) type = toDOMString(t);
         if (file) {
           const lm = options.lastModified;
           if (lm !== undefined) lastModified = toLongLong(lm);
@@ -239,8 +223,9 @@
         const len = taLength(this.#bytes);
         const rel = (v, d) => {
           if (v === undefined) return d;
-          // Web IDL [Clamp] long long: clamped, then rounded to the nearest integer, ties to even
-          let x = Number(v);
+          // Web IDL [Clamp] long long: ToNumber (a BigInt or a Symbol is a TypeError), clamped, then rounded to the
+          // nearest integer, ties to even
+          let x = +v;
           if (NumberIsNaN(x)) x = 0;
           else if (NumberIsFinite(x)) {
             const f = MathFloor(x), diff = x - f;
@@ -249,7 +234,7 @@
           return x < 0 ? MathMax(len + x, 0) : MathMin(x, len);
         };
         const from = rel(start, 0), to = rel(end, len);
-        let type = contentType === undefined ? '' : String(contentType);
+        let type = contentType === undefined ? '' : toDOMString(contentType);
         type = nonPrintable(type) ? '' : StringPrototypeToLowerCase(type);
         const b = new Blob();
         b.#bytes = sliceBytes(this.#bytes, from, MathMax(from, to));
@@ -315,8 +300,7 @@
       if (args.length < 2) throw new TypeError(`Failed to construct 'File': 2 arguments required, but only ${args.length} present.`);
       if (args[0] === undefined) throw new TypeError("Failed to construct 'File': The provided value cannot be converted to a sequence.");
       const pieces = convertBlobParts(args[0], 'File');
-      if (typeof args[1] === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      const name = StringPrototypeToWellFormed(String(args[1]));   // USVString
+      const name = toUSVString(args[1]);
       const o = convertBlobPropertyBag(args.length > 2 ? args[2] : undefined, 'File', true);
       return [BLOB_INIT, pieces, o.type, o.native, name, o.lastModified];
     }, BlobCtor);
@@ -618,8 +602,8 @@
       if (isView(body)) return { bytes: takeBytes(viewBuffer(body), viewOffset(body), viewLength(body)), type: null };
       const takeText = (s) => (sent ? s : utf8(s));
       if (isURLSearchParams(body)) return { bytes: takeText(searchParamsToString(body)), type: 'application/x-www-form-urlencoded;charset=UTF-8' };
-      if (typeof body === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      return { bytes: takeText(String(body)), type: 'text/plain;charset=UTF-8' };
+      // USVString: the encoding turns a lone surrogate into U+FFFD, as converting first would
+      return { bytes: takeText(toDOMString(body)), type: 'text/plain;charset=UTF-8' };
     }
     // HTTP's reason-phrase, for a ByteString: HTAB, SP, VCHAR and obs-text, so no control character but HTAB and no DEL
     const isReasonPhrase = (s) => {
@@ -726,7 +710,7 @@
         return r;
       }
       static redirect(url, status = 302) {
-        const u = urlHref(new URLCtor(String(url)));
+        const u = urlHref(new URLCtor(toUSVString(url)));
         const s = Number(status);
         if (s !== 301 && s !== 302 && s !== 303 && s !== 307 && s !== 308) throw new RangeError("Failed to execute 'redirect' on 'Response': Invalid status code");
         const r = new Response(null, { __proto__: null, status: s });
@@ -958,7 +942,7 @@
       let bodyBytes = null;
       try {
         if (arguments.length === 0) throw new TypeError('fetch requires a URL argument');
-        url = String(input);
+        url = toUSVString(input);   // RequestInfo: a USVString, as GocciaScript has no Request
         // a data: URL is answered here, without the network, so the net capability does not judge it
         dataURL = dataURLOf(url);
         if (dataURL === null) n.fetchCheck(url);
@@ -966,11 +950,13 @@
         let bodyInit = null;
         if (isObject(init)) {
           const m = init.method;
-          // WHATWG Fetch, normalize a method: PATCH is not among the methods whose case is changed, so 'patch' stays
-          // as written, a method no server knows, and is refused below. The case changes for ASCII letters only: a
-          // letter such as U+017F, whose upper case is S, does not come back from its upper case
+          // RequestInit's method is a ByteString, so a Symbol or a character beyond U+00FF (U+017F, whose upper case is
+          // S, among them) is a TypeError. WHATWG Fetch, normalize a method: PATCH is not among the methods whose case
+          // is changed, so 'patch' stays as written, a method no server knows, and is refused below. The case changes
+          // for ASCII letters only: a letter such as U+00DF, whose upper case is SS, does not come back from its upper
+          // case
           if (m !== undefined) {
-            method = String(m);
+            method = byteString(m, "execute 'fetch'");
             const upper = StringPrototypeToUpperCase(method);
             if (upper !== 'PATCH' && StringPrototypeToLowerCase(upper) === StringPrototypeToLowerCase(method)) method = upper;
           }
@@ -981,7 +967,7 @@
           if (h !== undefined) headerObj = new Headers(h);
           const r = init.redirect;
           if (r !== undefined) {
-            const t = String(r);
+            const t = toDOMString(r);   // RequestRedirect, an enumeration: a DOMString first
             if (!ObjectPrototypeHasOwnProperty(REDIRECT_MODES, t))
               throw new TypeError(`fetch redirect option '${t}' is not a valid redirect mode`);
             redirect = REDIRECT_MODES[t];

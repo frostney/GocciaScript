@@ -20,7 +20,7 @@
   const uncurry = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeSplit = uncurry(String.prototype.split), StringPrototypeSlice = uncurry(String.prototype.slice);
   const StringPrototypeLastIndexOf = uncurry(String.prototype.lastIndexOf);
-  const StringPrototypeToWellFormed = uncurry(String.prototype.toWellFormed), ObjectHasOwn = Object.hasOwn;
+  const ObjectHasOwn = Object.hasOwn;
   const NumberIsFinite = Number.isFinite, MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
   // the engine's WeakRef (builtins5 installs it before any host prelude runs), for AbortSignal's weak source links
   const WeakRefCtor = G.WeakRef, weakDeref = G.WeakRef.prototype.deref;
@@ -45,11 +45,8 @@
       throw new TypeError(`Failed to construct '${what}': The provided value is not of type '${what}Init'.`);
     return dict === undefined || dict === null ? { __proto__: null } : dict;
   };
-  // WebIDL's DOMString conversion: ToString, which throws for a symbol
-  const toDOMString = (v) => {
-    if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-    return String(v);
-  };
+  // modules.js's Web IDL conversions: DOMString and USVString (a Symbol is a TypeError)
+  const toDOMString = shared.toDOMString, toUSVString = shared.toUSVString;
   // A WebIDL constructor converts its arguments, then creates its object from new.target's "prototype", or from
   // the interface's own prototype when that is not an object; it never calls the constructor's current parent. A
   // class constructor would create its object first, from its parent, so Event and CustomEvent extend null, whose
@@ -155,8 +152,7 @@
     addEventListener(type, callback, options = undefined) {
       const list = EventTarget.#check(this, 'addEventListener');
       if (arguments.length < 2) throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': 2 arguments required.");
-      if (typeof type === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      type = String(type);
+      type = toDOMString(type);
       if (callback !== null && callback !== undefined && !isObject(callback))
         throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
       const o = flatten(options, true);
@@ -170,8 +166,7 @@
     removeEventListener(type, callback, options = undefined) {
       const list = EventTarget.#check(this, 'removeEventListener');
       if (arguments.length < 2) throw new TypeError("Failed to execute 'removeEventListener' on 'EventTarget': 2 arguments required.");
-      if (typeof type === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string');
-      type = String(type);
+      type = toDOMString(type);
       if (callback !== null && callback !== undefined && !isObject(callback))
         throw new TypeError("Failed to execute 'removeEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
       const o = flatten(options, false);
@@ -522,7 +517,6 @@
       static { errorState = (e) => (isObject(e) && #r in e ? e.#r : undefined); }
     }
     // Web IDL USVString: a lone surrogate becomes U+FFFD
-    const toUSVString = (v) => StringPrototypeToWellFormed(toDOMString(v));
     class ErrorEvent extends null {
       constructor(type, eventInitDict = undefined) {
         if (arguments.length < 1) throw new TypeError("Failed to construct 'ErrorEvent': 1 argument required, but only 0 present.");

@@ -17,12 +17,13 @@ const
     '  const ObjectCreate = Object.create, ownKeys = Reflect.ownKeys, ReflectApply = Reflect.apply;'#10 +
     '  const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;'#10 +
     '  const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);'#10 +
-    '  const toWellFormed = uncurryThis(String.prototype.toWellFormed);'#10 +
     '  const StringPrototypeSlice = uncurryThis(String.prototype.slice), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);'#10 +
     '  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);'#10 +
     '  // %IteratorPrototype%, the URLSearchParams iterators'' prototype''s prototype'#10 +
     '  const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));'#10 +
-    '  const usv = v => toWellFormed(String(v));'#10 +
+    '  // modules.js''s Web IDL conversions: USVString (a Symbol is a TypeError), and a sequence from an iterable'#10 +
+    '  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf;'#10 +
+    '  const isObject = (v) => v !== null && (typeof v === ''object'' || typeof v === ''function'');'#10 +
     '  // urlSet''s setter kinds: Goccia.URL.Parser''s TGocciaURLStateOverride ordinals'#10 +
     '  const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;'#10 +
     '  // a list append that defines the index (a setter on Array.prototype must not see it)'#10 +
@@ -56,30 +57,33 @@ const
     '      #list = [];   // [name, value] pairs'#10 +
     '      #url = null;  // the URL whose query this is, if any'#10 +
     ''#10 +
+    '      // Web IDL converts init, a (sequence<sequence<USVString>> or record<USVString, USVString> or USVString), whole'#10 +
+    '      // before the constructor''s steps check any pair''s length: an object with an @@iterator (read once) is a sequence,'#10 +
+    '      // any other object a record, anything else a USVString'#10 +
     '      constructor(init = undefined) {'#10 +
     '        if (init === undefined) return;'#10 +
-    '        if (init !== null && typeof init === ''object'' && #list in init) {'#10 +
-    '          const l = init.#list;'#10 +
-    '          for (let i = 0; i < l.length; i++) append(this.#list, [l[i][0], l[i][1]]);'#10 +
-    '        } else if (init !== null && (typeof init === ''object'' || typeof init === ''function'')) {'#10 +
-    '          const iter = init[SymIterator];'#10 +
-    '          if (iter !== undefined && iter !== null) {'#10 +
-    '            if (typeof iter !== ''function'')'#10 +
+    '        if (isObject(init)) {'#10 +
+    '          const what = ''construct URLSearchParams'';'#10 +
+    '          const method = init[SymIterator];'#10 +
+    '          if (method !== undefined && method !== null) {'#10 +
+    '            if (typeof method !== ''function'')'#10 +
     '              throw new TypeError(''Failed to construct URLSearchParams: The provided value cannot be converted to a sequence'');'#10 +
-    '            // Web IDL sequence<sequence<USVString>>: the argument''s and each pair''s own iterator'#10 +
-    '            for (const pair of init) {'#10 +
-    '              if (pair === null || (typeof pair !== ''object'' && typeof pair !== ''function'') || typeof pair[SymIterator] !== ''function'')'#10 +
+    '            const pairs = sequenceOf(init, method, (pair) => {'#10 +
+    '              const inner = isObject(pair) ? pair[SymIterator] : undefined;'#10 +
+    '              if (typeof inner !== ''function'')'#10 +
     '                throw new TypeError(''Failed to construct URLSearchParams: The provided value cannot be converted to a sequence'');'#10 +
-    '              const items = [...pair];'#10 +
-    '              if (items.length !== 2)'#10 +
+    '              return sequenceOf(pair, inner, usv, what);'#10 +
+    '            }, what);'#10 +
+    '            for (let i = 0; i < pairs.length; i++)'#10 +
+    '              if (pairs[i].length !== 2)'#10 +
     '                throw new TypeError(''Failed to construct URLSearchParams: Sequence initializer must contain pairs with exactly two items'');'#10 +
-    '              append(this.#list, [usv(items[0]), usv(items[1])]);'#10 +
-    '            }'#10 +
+    '            for (let i = 0; i < pairs.length; i++) append(this.#list, [pairs[i][0], pairs[i][1]]);'#10 +
     '          } else {'#10 +
+    '            // record: each own enumerable key in property order, a Symbol key among them a TypeError; two keys that'#10 +
+    '            // convert to one name keep the first one''s place and the last one''s value'#10 +
     '            const keys = ownKeys(init);'#10 +
     '            for (let i = 0; i < keys.length; i++) {'#10 +
     '              const key = keys[i];'#10 +
-    '              if (typeof key !== ''string'') continue;'#10 +
     '              const d = getOwnPropertyDescriptor(init, key);'#10 +
     '              if (d === undefined || !d.enumerable) continue;'#10 +
     '              const name = usv(key), value = usv(init[key]);'#10 +
@@ -273,9 +277,11 @@ const
     '        const r = arguments.length >= 2 && base !== undefined ? n.urlParse(usv(url), usv(base)) : n.urlParse(usv(url));'#10 +
     '        return r !== null && r !== -1;'#10 +
     '      }'#10 +
+    '      // converts both arguments first, so an error from either reaches the caller; only a URL that does not parse is null'#10 +
     '      static parse(url, base = undefined) {'#10 +
     '        if (arguments.length === 0) throw new TypeError(''URL.parse: 1 argument required'');'#10 +
-    '        try { return arguments.length >= 2 && base !== undefined ? new URL(url, base) : new URL(url); }'#10 +
+    '        const s = usv(url), hasBase = arguments.length >= 2 && base !== undefined, b = hasBase ? usv(base) : undefined;'#10 +
+    '        try { return hasBase ? new URL(s, b) : new URL(s); }'#10 +
     '        catch { return null; }'#10 +
     '      }'#10 +
     ''#10 +

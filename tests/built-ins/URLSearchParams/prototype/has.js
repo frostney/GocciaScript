@@ -78,3 +78,20 @@ describe("URLSearchParams.prototype.has", () => {
     expect(params.has("\ud800", "x")).toBe(true);
   });
 });
+
+describe("URLSearchParams.prototype.has's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol name or value is a TypeError, and nothing is matched", () => {
+    const p = new URLSearchParams("Symbol(k)=Symbol(v)");
+    expect(() => p.has(Symbol("k"))).toThrow(TypeError);
+    expect(() => p.has("Symbol(k)", Symbol("v"))).toThrow(TypeError);
+    expect(() => p.has(Object(Symbol("k")))).toThrow(TypeError);
+    expect(p.toString()).toBe("Symbol%28k%29=Symbol%28v%29");
+  });
+
+  test("name converts before value, once each", () => {
+    const log = [];
+    const arg = (s) => ({ toString() { log.push(s); return s; } });
+    new URLSearchParams("k=v").has(arg("k"), arg("v"));
+    expect(log).toEqual(["k", "v"]);
+  });
+});
