@@ -21,7 +21,7 @@ interface
 uses
   SysUtils,
 
-  JSONParser;
+  Goccia.JSONParser;
 
 const
   NODE_MODULES_DIRECTORY_NAME = 'node_modules';
@@ -230,10 +230,9 @@ implementation
 uses
   StrUtils,
 
-  FileUtils,
-
   Goccia.EngineFault,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.TextFiles;
 
 const

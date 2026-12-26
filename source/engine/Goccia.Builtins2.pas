@@ -13,7 +13,7 @@ procedure InitBuiltins2;
 implementation
 
 uses
-  SysUtils, Math, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
+  SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
   Goccia.ThreadState;
 
 type

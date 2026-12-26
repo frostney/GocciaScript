@@ -9,7 +9,7 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils in 'source/shared/FileUtils.pas';
+  Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas';
 
 type
   TUnitCategory = (ucSystem, ucThirdParty, ucProject, ucRelative);

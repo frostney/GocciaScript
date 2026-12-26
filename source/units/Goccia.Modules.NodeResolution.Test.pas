@@ -11,7 +11,7 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
+  Goccia.FileUtils,
   TestingPascalLibrary,
 
   Goccia.Modules.NodeResolution,
@@ -121,7 +121,7 @@ end;
 procedure TNodeResolutionTests.WriteFixtureFile(const APath, AText: string);
 begin
   ForceDirectories(ExtractFileDir(APath));
-  FileUtils.WriteUTF8FileText(APath, AText);
+  Goccia.FileUtils.WriteUTF8FileText(APath, AText);
 end;
 
 function TNodeResolutionTests.TryCreateSymlink(const ATarget,

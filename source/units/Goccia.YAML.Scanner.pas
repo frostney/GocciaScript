@@ -279,9 +279,8 @@ function YAMLMarker(const AIndex, ALine, AColumn: Integer): TGocciaYAMLMarker;
 implementation
 
 uses
-  StringBuffer,
-
-  Goccia.DataTree;
+  Goccia.DataTree,
+  Goccia.StringBuffer;
 
 const
   CHARACTER_NIL = #0;

@@ -3,7 +3,7 @@
 #
 #   DEST/lib/libicuuc.a, libicui18n.a  ICU's common and i18n libraries, built with wasi-sdk's clang
 #   DEST/lib/libicudata.a              ICU's empty built-in data, which sends ICU to its data file
-#   DEST/lib/libgocciaicu.a            scripts/wasm-icu/icu-symbols.c: the table that source/shared/ICU.pas resolves
+#   DEST/lib/libgocciaicu.a            scripts/wasm-icu/icu-symbols.c: the table that source/shared/Goccia.ICU.pas resolves
 #                                      ICU's functions from, and the call that points ICU at its data
 #   DEST/icudt79l.dat                  ICU's data for the locales and services scripts/wasm-icu/data-filter.json keeps,
 #                                      which a host offers the module as /.goccia/icu/icudt79l.dat

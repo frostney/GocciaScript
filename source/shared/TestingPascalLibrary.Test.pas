@@ -1,12 +1,12 @@
 program TestingPascalLibrary.Test;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils,
 
-  DetailedError,
+  Goccia.DetailedError,
   TestingPascalLibrary;
 
 type

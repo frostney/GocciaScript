@@ -8,7 +8,7 @@ program scancmp;
 {$mode objfpc}{$H+}
 
 uses
-  SysUtils, Classes, Math, Goccia.Core, Goccia.Scan, Goccia.Lexer, Goccia.Token, NumericText;
+  SysUtils, Classes, Math, Goccia.Core, Goccia.Scan, Goccia.Lexer, Goccia.Token, Goccia.NumericText;
 
 function DecodeUTF8(const Raw: RawByteString): UnicodeString;
 begin

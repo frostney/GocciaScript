@@ -5,9 +5,8 @@ unit Goccia.Benchmark.Reporter;
 interface
 
 uses
-  StringBuffer,
-
-  Goccia.CLI.JSON.Reporter;
+  Goccia.CLI.JSON.Reporter,
+  Goccia.StringBuffer;
 
 type
   TBenchmarkEntry = record
@@ -94,13 +93,12 @@ uses
   Math,
   SysUtils,
 
-  ConsoleStreams,
-  CSVFields,
-  HostOutputFiles,
-  NumericText,
-  TimingUtils,
-
-  Goccia.JSON.Utils;
+  Goccia.ConsoleStreams,
+  Goccia.CSVFields,
+  Goccia.HostOutputFiles,
+  Goccia.JSON.Utils,
+  Goccia.NumericText,
+  Goccia.TimingUtils;
 
 type
   TBenchmarkCSVField = (bcfFile, bcfSuite, bcfName, bcfOpsPerSec,

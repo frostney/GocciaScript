@@ -11,7 +11,7 @@ function Float16ToDouble(const AValue: Word): Double;
 implementation
 
 uses
-  NumberBits;
+  Goccia.NumberBits;
 
 const
   FLOAT16_SIGN_BIT          = Word($8000);

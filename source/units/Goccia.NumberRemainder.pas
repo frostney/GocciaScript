@@ -9,7 +9,7 @@ function NumberRemainder(const ANumerator, ADenominator: Double): Double;
 implementation
 
 uses
-  NumberBits;
+  Goccia.NumberBits;
 
 const
   SIGN_BIT: UInt64 = UInt64(1) shl 63;

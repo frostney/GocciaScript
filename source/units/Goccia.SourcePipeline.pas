@@ -8,15 +8,14 @@ uses
   Classes,
   Generics.Collections,
 
-  UnicodeStringList,
-
   Goccia.AST.Node,
   Goccia.JSX.Transformer,
   Goccia.Lexer,
   Goccia.OriginMap,
   Goccia.Parser,
   Goccia.SourceMap,
-  Goccia.Token;
+  Goccia.Token,
+  Goccia.UnicodeStringList;
 
 type
   TGocciaPreprocessor = (ppJSX);
@@ -234,19 +233,18 @@ implementation
 uses
   SysUtils,
 
-  OrderedStringMap,
-  TextSemantics,
-  TimingUtils,
-
   Goccia.AST.BindingPatterns,
   Goccia.AST.Statements,
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.FileExtensions,
   Goccia.NativeLimits,
+  Goccia.OrderedStringMap,
   Goccia.Profiler.Compile,
   Goccia.SourceSpan,
-  Goccia.ThreadState;
+  Goccia.TextSemantics,
+  Goccia.ThreadState,
+  Goccia.TimingUtils;
 
 threadvar
   // Non-owning "active scope" pointer, save/restored around each pipeline run

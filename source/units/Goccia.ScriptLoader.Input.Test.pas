@@ -8,10 +8,10 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
-  TextSemantics,
 
   Goccia.ScriptLoader.Input,
-  Goccia.TestSetup;
+  Goccia.TestSetup,
+  Goccia.TextSemantics;
 
 type
   TScriptLoaderInputTests = class(TTestSuite)

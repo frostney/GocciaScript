@@ -1,6 +1,6 @@
 unit CLI.Options;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

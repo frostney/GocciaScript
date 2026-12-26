@@ -7,7 +7,7 @@ uses
   StrUtils,
   SysUtils,
 
-  FileUtils,
+  Goccia.FileUtils,
   TestingPascalLibrary,
 
   Goccia.Builtins.Testing.Snapshots,

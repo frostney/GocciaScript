@@ -106,20 +106,20 @@ wasmedge --dir "/app:$PWD" GocciaRunner.wasm /app/app.js     # the same, under W
 FreePascal's runtime takes the first preopened directory as the current one, which relative paths start from. When the
 host preopens none, there is no current directory, and relative paths start from `/`.
 
-A directory preopened under a relative name gets an absolute one as the program starts (`WASIPreopens`): `.` is
+A directory preopened under a relative name gets an absolute one as the program starts (`Goccia.WASIPreopens`): `.` is
 `/host/cwd` in error messages and `import.meta.url`, `../lib` is `/host/lib`, and `../..` is `/`. `app` is `/app`, and
 beside `.` also `/host/cwd/app`; WasmEdge drops the leading `/` of a name, so the command above hands the module a
 directory named `app`. The runtime itself keeps the relative name, under which no expanded path is absolute; the module
 loader then read an imported data file as JavaScript
-([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `WASIPreopens` writes the runtime's own tables, as it
+([#3282](https://github.com/frostney/GocciaScript/issues/3282)). `Goccia.WASIPreopens` writes the runtime's own tables, as it
 offers no call for this, so a new toolchain can break it; the `wasm` job checks it.
 
 With no current directory, `SysUtils.GetCurrentDir` leaves an I/O error pending in the runtime, which silently drops
 the output written after it until a checked write raises it as `EInOutError: Invalid drive specified`
 ([#3280](https://github.com/frostney/GocciaScript/issues/3280)). Code the applications run therefore asks
-`HostCurrentDirectory` (`FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
+`HostCurrentDirectory` (`Goccia.FileUtils`) for the current directory, never `GetCurrentDir`. The runtime also finds nothing at
 a preopened directory's own name, only below it. Code that may be handed that directory therefore calls
-`HostDirectoryExists` and `ForceHostDirectories` (`FileUtils`), not `DirectoryExists` and `ForceDirectories`
+`HostDirectoryExists` and `ForceHostDirectories` (`Goccia.FileUtils`), not `DirectoryExists` and `ForceDirectories`
 ([#3289](https://github.com/frostney/GocciaScript/issues/3289)).
 
 ## Fetch through the host
@@ -212,9 +212,9 @@ nightly ship them so.
   but no C compiler. It needs a C++ compiler, `make` and `python3` on the host, and does nothing when the directory
   already holds a build of the same script, filter and table. CI caches the directory by their hash.
 - **Linking** — `GOCCIA_WASM_ICU` makes `build.pas` define `GOCCIA_STATIC_ICU` and add the directory's `lib/` to the
-  library path, in a unit directory of its own (`-icu`). `ICU.pas` then links ICU's libraries, the C++ runtime and
+  library path, in a unit directory of its own (`-icu`). `Goccia.ICU.pas` then links ICU's libraries, the C++ runtime and
   `wasilibc`, which puts C's `malloc` on FreePascal's heap and runs ICU's constructors.
-- **Resolving functions** — a module loads no shared library, so `ICU.pas` looks each function up by name in
+- **Resolving functions** — a module loads no shared library, so `Goccia.ICU.pas` looks each function up by name in
   `scripts/wasm-icu/icu-symbols.c`, a table compiled with ICU's headers, which give every entry its versioned name and
   real signature. `node scripts/generate-wasm-icu-symbols.js` writes it from the names the sources resolve, and
   `--check`, which the `wasm` job runs, fails when it is out of date.
@@ -232,7 +232,7 @@ nightly ship them so.
 
 ## What the host lacks
 
-`source/shared/HostPlatform.inc`, which `Shared.inc` and the engine's `Goccia.Checks.inc` both include, names what a
+`source/shared/HostPlatform.inc`, which `Goccia.inc` and the engine's `Goccia.Checks.inc` both include, names what a
 WASI preview 1 host lacks. Code that works around what a host lacks branches on these symbols; a call of a WASI API
 branches on `WASI`.
 
@@ -240,10 +240,10 @@ branches on `WASI`.
 | --- | --- | --- |
 | `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
-| `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
+| `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `Goccia.ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
 
-The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
+The clocks read WASI's `clock_time_get` to the nanosecond (`Goccia.TimingUtils`).
 
 ## Performance and footprint
 

@@ -24,16 +24,15 @@ uses
   Math,
   SysUtils,
 
-  BaseMap,
-  HostOutputFiles,
-  NumericText,
-  StringBuffer,
-  TextSemantics,
-  TimingUtils,
-
+  Goccia.BaseMap,
   Goccia.Bytecode.OpCodeNames,
+  Goccia.HostOutputFiles,
   Goccia.JSON.Utils,
-  Goccia.Profiler.Compile;
+  Goccia.NumericText,
+  Goccia.Profiler.Compile,
+  Goccia.StringBuffer,
+  Goccia.TextSemantics,
+  Goccia.TimingUtils;
 
 { The opcode's name, as the engine that ran it names it. }
 function ReportOpcodeName(const AOp: Byte): string;

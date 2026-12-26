@@ -105,7 +105,7 @@ Implements the [ECMAScript Math object](https://developer.mozilla.org/en-US/docs
 
 **Full standard compliance** — all standard constants and methods are available.
 
-**The same result on every platform** — the transcendental functions, `cbrt` and `hypot` of two arguments come from `FdLibm`, the engine's own port of fdlibm, and never from the platform's C library, so a script computes the same numbers on Linux, macOS, Windows and WebAssembly ([ADR 0323](adr/0323-every-target-computes-math-with-the-engine-s-own-ports.md)). fdlibm is also what V8's `Math` derives from. The results of most functions are V8's too, bit for bit; `cbrt`, `log10`, `hypot`, `**` and rarely `tanh` can differ in the last bit, and `cosh` and `sinh` between 709.78 and their overflow at 710.48.
+**The same result on every platform** — the transcendental functions, `cbrt` and `hypot` of two arguments come from `Goccia.FdLibm`, the engine's own port of fdlibm, and never from the platform's C library, so a script computes the same numbers on Linux, macOS, Windows and WebAssembly ([ADR 0323](adr/0323-every-target-computes-math-with-the-engine-s-own-ports.md)). fdlibm is also what V8's `Math` derives from. The results of most functions are V8's too, bit for bit; `cbrt`, `log10`, `hypot`, `**` and rarely `tanh` can differ in the last bit, and `cosh` and `sinh` between 709.78 and their overflow at 710.48.
 
 **`Math.pow` and `**`** — both compute ES2026 §6.1.6.1.3 `Number::exponentiate` through one function, `NumberExponentiation` (`Goccia.NumberExponentiation`). The cases ECMAScript fixes come first: a NaN exponent, and a base of magnitude 1 with an infinite exponent, give `NaN`. For a positive finite base, `x ** 0.5` is `Math.sqrt(x)`, correctly rounded. `x ** -1` is the correctly rounded `1 / x`, which a `pow` within one ULP misses for about one base in a thousand; for a base of magnitude 2^1022 or more, whose reciprocal is subnormal or the smallest normal, it is rounded in integer arithmetic. Every other exponent goes through a port of the `pow` of Arm's optimized-routines (the algorithm of glibc and musl), within 0.54 ULP of the exact value. FPC's i386 builds compute doubles in SSE2, so a product or quotient rounds once there too ([ADR 0191](adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
@@ -720,7 +720,7 @@ Core High Resolution Time API:
 | `performance.toJSON()` | Returns `{ timeOrigin }` |
 | `performance[Symbol.toStringTag]` | `"Performance"` |
 
-`performance.now()` uses `TimingUtils.GetNanoseconds`, so wall-clock changes do not affect it. `performance.timeOrigin` is captured once from `TimingUtils.GetEpochNanoseconds` when the engine starts (`TimeOriginInit` in `Goccia.Core`), and again when the host installs a clock of its own, as under `--deterministic`.
+`performance.now()` uses `Goccia.TimingUtils.GetNanoseconds`, so wall-clock changes do not affect it. `performance.timeOrigin` is captured once from `Goccia.TimingUtils.GetEpochNanoseconds` when the engine starts (`TimeOriginInit` in `Goccia.Core`), and again when the host installs a clock of its own, as under `--deterministic`.
 
 `Performance` is not constructible: `Performance()` throws `TypeError` (`"Illegal constructor"`) and `new Performance()` throws `TypeError` (`"Performance is not a constructor"`); the web platform uses `"Illegal constructor"` for both ([#1277](https://github.com/frostney/GocciaScript/issues/1277)).
 

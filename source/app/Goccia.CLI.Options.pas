@@ -5,10 +5,10 @@ unit Goccia.CLI.Options;
 interface
 
 uses
-  CLI.ConfigFile,
   CLI.Options,
 
   Goccia.Capabilities,
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.Permissions,
   Goccia.SourcePipeline;
 
@@ -283,9 +283,9 @@ uses
   SysUtils,
 
   CLI.Parser,
-  FileUtils,
 
-  Goccia.DiagnosticPaths;
+  Goccia.DiagnosticPaths,
+  Goccia.FileUtils;
 
 const
   ENGINE_FIXED_OPTION_COUNT = 19;

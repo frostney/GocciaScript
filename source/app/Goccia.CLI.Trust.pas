@@ -20,12 +20,12 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
   CLI.Options,
-  CriticalSections,
 
   Goccia.Capabilities,
+  Goccia.CLI.ConfigFile,
   Goccia.CLI.Permissions,
+  Goccia.CriticalSections,
   Goccia.FileExtensions;
 
 type
@@ -317,13 +317,13 @@ uses
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   DateUtils,
 
-  FileUtils,
-  HostFileLock,
-  JSONParser,
-  NumericText,
-  ProcessEncoding,
-  StringBuffer,
-  TextEncoding,
+  Goccia.FileUtils,
+  Goccia.HostFileLock,
+  Goccia.JSONParser,
+  Goccia.NumericText,
+  Goccia.ProcessEncoding,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding,
 
   Goccia.CLI.Stdin,
   Goccia.JSON.Utils,

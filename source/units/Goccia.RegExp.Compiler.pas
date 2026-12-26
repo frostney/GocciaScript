@@ -101,15 +101,14 @@ uses
   Math,
   SysUtils,
 
-  OrderedStringMap,
-  TextEncoding,
-  TextSemantics,
-  UnicodeICU,
-
   Goccia.Identifier,
   Goccia.NestingLimit,
+  Goccia.OrderedStringMap,
   Goccia.RegExp.Engine,
-  Goccia.RegExp.UnicodeData;
+  Goccia.RegExp.UnicodeData,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
+  Goccia.UnicodeICU;
 
 type
   TModifierState = record
@@ -454,7 +453,7 @@ begin
       CodePoint := ReadRegExpGroupNameLiteralCodePoint(ARawName, I);
 
     ValidateRegExpGroupNameCodePoint(CodePoint, AtStart);
-    Result := Result + TextEncoding.CodePointToUTF16(CodePoint);
+    Result := Result + Goccia.TextEncoding.CodePointToUTF16(CodePoint);
     AtStart := False;
   end;
 end;

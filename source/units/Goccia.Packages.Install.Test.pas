@@ -12,11 +12,11 @@ uses
   Generics.Collections,
   SysUtils,
 
-  FileUtils,
-  HostFileLock,
-  SHA256,
+  Goccia.FileUtils,
+  Goccia.HostFileLock,
+  Goccia.SHA256,
   TestingPascalLibrary,
-  TextEncoding,
+  Goccia.TextEncoding,
 
   Goccia.Capabilities,
   Goccia.Packages.Address,

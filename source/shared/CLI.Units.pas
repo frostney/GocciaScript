@@ -13,7 +13,7 @@ unit CLI.Units;
 
   No form accepts a sign, a fraction, or surrounding whitespace. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

@@ -32,7 +32,7 @@ uses
   Goccia.CapabilityAudit, Goccia.DiagnosticPaths, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.FFI.ABI, Goccia.FFI.Call, Goccia.FFI.LibraryGuard,
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
-  FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
+  Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
   Goccia.ThreadState;
 
 const

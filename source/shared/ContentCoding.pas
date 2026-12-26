@@ -3,7 +3,7 @@ unit ContentCoding;
 { HTTP content codings (RFC 9110 section 8.4): what a response's
   Content-Encoding header says was done to its body, undone. Socket-free. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

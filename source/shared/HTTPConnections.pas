@@ -4,7 +4,7 @@ unit HTTPConnections;
   same origin (THTTPRequestPolicy.Connections): the idle HTTP/1.1 ones, which
   one request uses at a time, and the HTTP/2 ones, which requests share. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -12,11 +12,12 @@ interface
 uses
   SyncObjs,
 
-  CriticalSections,
   HTTP2Connection,
   HTTPConnection,
   HTTPTypes,
-  NetworkCancellation;
+  NetworkCancellation,
+
+  Goccia.CriticalSections;
 
 const
   { A connection that was idle for longer than this is not used. Many servers
@@ -104,7 +105,7 @@ implementation
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
 uses
-  TimingUtils;
+  Goccia.TimingUtils;
 
 const
   NANOSECONDS_PER_SECOND = Int64(1000000000);

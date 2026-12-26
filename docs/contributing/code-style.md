@@ -26,7 +26,7 @@ Every unit outside `source/engine` includes the shared compiler directives file:
 {$I Goccia.inc}
 ```
 
-Which includes `Shared.inc` and so sets:
+Which sets:
 
 ```pascal
 {$mode delphiunicode}    // Delphi-compatible mode, UnicodeString by default
@@ -71,17 +71,17 @@ Source files live in five directories under `source/`, each with different namin
 |-----------|---------|-------------|-------------|---------|
 | `source/engine/` | The engine: compiler, bytecode, VM, object model, collector and built-ins, plus its JavaScript preludes in `source/engine/prelude/` | `Goccia.*` | `{$I Goccia.Checks.inc}` after the unit's own mode directives | `Goccia.VM.pas` |
 | `source/units/` | GocciaScript-specific units the engine and the applications share: lexer, parser and AST, the RegExp compiler, modules and packages, coverage and profiling, error text | `Goccia.*` | `{$I Goccia.inc}` | `Goccia.Parser.pas` |
-| `source/shared/` | Reusable infrastructure — not GocciaScript-specific | No prefix | `{$I Shared.inc}` | `HashMap.pas`, `StringBuffer.pas`, `CLI.Options.pas` |
+| `source/shared/` | Reusable infrastructure — not GocciaScript-specific | `Goccia.*`, except the units lwpt's packages will replace | `{$I Goccia.inc}`, which lives here | `Goccia.HashMap.pas`, `Goccia.StringBuffer.pas`, `CLI.Options.pas` |
 | `source/generated/` | Generated source and resources consumed by the runtime; do not edit by hand | No required prefix | Generator-defined | `Generated.TimeZoneData.pas`, `Generated.TimeZoneData.res` |
 | `source/app/` | CLI application entrypoints and app-level wiring | `Goccia.*` for units, `Goccia` prefix (no dot) for programs | `{$I Goccia.inc}` | `GocciaTestRunner.dpr`, `Goccia.CLI.Application.pas` |
 
 Generated units should contain generated data, generated resource links, and the minimum schema needed to describe that data. Hand-authored lookup, decoding, validation, and other behavior belongs in `source/units/` or `source/shared/`, depending on ownership.
 
-**When to use `Goccia.*`:** Any GocciaScript-specific unit (parser, modules, CLI wiring, reports, etc.). The engine's own units live in `source/engine/` and use `Goccia.*` too.
+**When to use `Goccia.*`:** Every hand-written unit. GocciaScript is compiled from source inside other projects, where the units of all packages share one set of names, and lwpt's packages have a `StringBuffer` and a `FileUtils` of their own ([ADR 0355](../adr/0355-gocciascript-is-an-lwpt-package.md)).
 
 **`source/engine/` is outside these Pascal rules.** `./format.pas` covers `source/app`, `source/units`, `source/shared`, `build.pas` and `format.pas`, and the pre-commit format hook skips `source/engine` and the engine's test programs in `scripts/engine`. The engine's units and those programs keep their own style (parameters without the `A` prefix, short type names such as `TValue` and `PObj`, threadvars for engine state) and follow the engine's own [working rules](../engine/README.md#working-rules).
 
-**When to omit the prefix:** Generic data structures, utilities, and framework code that could be extracted to a standalone library. These live in `source/shared/` and use `{$I Shared.inc}` instead of `{$I Goccia.inc}`.
+**Units without the prefix:** the command line (`CLI.Options`, `CLI.Parser`, `CLI.Units`), `TestingPascalLibrary` and the HTTP client with the units that only serve it. They keep their names until lwpt's packages replace them ([#880](https://github.com/frostney/GocciaScript/issues/880)).
 
 **CLI program naming:** Application `.dpr` files use `Goccia` as a prefix without a dot separator — `GocciaTestRunner.dpr`, `GocciaRunner.dpr`, `GocciaREPL.dpr`. This produces binary names like `build/GocciaTestRunner`.
 
@@ -125,7 +125,7 @@ Trivial literals that are self-explanatory in context (`0`, `1`, `-1`, `''`, `Tr
 
 Never use bare `FloatToStr` or `FormatFloat` without an explicit `TFormatSettings` argument — these use the system decimal separator which varies by locale and breaks deterministic output.
 
-Use `NumberToString` (from `NumericText`, in `source/shared/`) for any float-to-string conversion that must produce ECMAScript-compliant output (property keys, error messages, serialization). For formatted output that needs a specific pattern (e.g., timing, report columns), pass the settings `CreateInvariantFormatSettings` (same unit) returns to `FormatFloat`:
+Use `NumberToString` (from `Goccia.NumericText`, in `source/shared/`) for any float-to-string conversion that must produce ECMAScript-compliant output (property keys, error messages, serialization). For formatted output that needs a specific pattern (e.g., timing, report columns), pass the settings `CreateInvariantFormatSettings` (same unit) returns to `FormatFloat`:
 
 ```pascal
 // Wrong — locale-dependent, breaks on systems with comma decimal separator
@@ -142,7 +142,7 @@ Result := FormatFloat('0.###', AValue, FormatSettings);
 
 ### Characters Above U+007F
 
-A `string` is UTF-16, and FPC tests a `Char` against a set of characters by converting it through the string manager first. A character the conversion cannot map becomes `'?'`: under a UTF-8 system code page ([`ProcessEncoding`](../../source/shared/ProcessEncoding.pas)) that is every character above U+007F. So `C in ['/', '?', '#']` is true for `ä` and `日`, and `C in [#128..#255]` is false for `é`. Test a `Char` with `CharInSet`, which compares the code point, or with a `case`, never with `in`. `SysUtils.LastDelimiter` and `IsDelimiter` convert the whole string the same way, so the index they answer or take counts its bytes: for `LastDelimiter` use `LastCharIndex` from [`StringIndex`](../../source/shared/StringIndex.pas), and for `IsDelimiter` test the character at the index itself, `(I >= 1) and (I <= Length(S)) and CharInSet(S[I], [...])`. `scripts/check-char-set-tests.ts` refuses all three in `source/`: a set literal written after `in` (in parentheses or not) that holds `'?'`, a range over it or a character above U+007F, and every `LastDelimiter` and `IsDelimiter` call. It does not see a named set constant tested with `in`, so test those with `CharInSet` too. A set test whose operand is a byte carries a `char-set:` comment saying so.
+A `string` is UTF-16, and FPC tests a `Char` against a set of characters by converting it through the string manager first. A character the conversion cannot map becomes `'?'`: under a UTF-8 system code page ([`Goccia.ProcessEncoding`](../../source/shared/Goccia.ProcessEncoding.pas)) that is every character above U+007F. So `C in ['/', '?', '#']` is true for `ä` and `日`, and `C in [#128..#255]` is false for `é`. Test a `Char` with `CharInSet`, which compares the code point, or with a `case`, never with `in`. `SysUtils.LastDelimiter` and `IsDelimiter` convert the whole string the same way, so the index they answer or take counts its bytes: for `LastDelimiter` use `LastCharIndex` from [`Goccia.StringIndex`](../../source/shared/Goccia.StringIndex.pas), and for `IsDelimiter` test the character at the index itself, `(I >= 1) and (I <= Length(S)) and CharInSet(S[I], [...])`. `scripts/check-char-set-tests.ts` refuses all three in `source/`: a set literal written after `in` (in parentheses or not) that holds `'?'`, a range over it or a character above U+007F, and every `LastDelimiter` and `IsDelimiter` call. It does not see a named set constant tested with `in`, so test those with `CharInSet` too. A set test whose operand is a byte carries a `char-set:` comment saying so.
 
 ```pascal
 // Wrong — true for every character above U+007F under a UTF-8 code page
@@ -313,9 +313,9 @@ This is auto-fixed by `./format.pas`.
 Each unit in the `uses` clause must appear on its own line, following [Embarcadero's recommended style](https://docwiki.embarcadero.com/RADStudio/Athens/en/Source_Code_Files_Units_and_Their_Structure). Units are grouped by category with a blank line between groups, and sorted alphabetically within each group:
 
 1. **System units** — FPC standard library (`Classes`, `SysUtils`, `Math`, `Generics.Collections`, etc.)
-2. **Third-party / non-prefixed project units** — units without `Goccia.*` prefix and without an `in` path (`TimingUtils`, etc.)
+2. **Third-party / non-prefixed project units** — units without `Goccia.*` prefix and without an `in` path (`HTTPClient`, etc.)
 3. **Project units** — `Goccia.*` namespaced units
-4. **Relative units** — units with an explicit `in` path (`FileUtils in 'source/shared/FileUtils.pas'`, etc.)
+4. **Relative units** — units with an explicit `in` path (`Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas'`, etc.)
 
 ```pascal
 uses
@@ -323,12 +323,12 @@ uses
   Generics.Collections,
   SysUtils,
 
-  TimingUtils,
+  HTTPClient,
 
   Goccia.AST.Node,
   Goccia.Parser,
 
-  FileUtils in 'source/shared/FileUtils.pas';
+  Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas';
 ```
 
 This ordering is enforced automatically by `./format.pas` via Lefthook pre-commit hook.

@@ -96,9 +96,8 @@ implementation
 uses
   Math,
 
-  JSONParser,
-
-  Goccia.JSON.Utils;
+  Goccia.JSON.Utils,
+  Goccia.JSONParser;
 
 const
   LINE_FEED = 10;

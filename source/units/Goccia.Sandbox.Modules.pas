@@ -8,11 +8,10 @@ uses
   Classes,
   SysUtils,
 
-  SandboxVirtualFileSystem,
-
   Goccia.ModuleResolver,
   Goccia.Modules.ContentProvider,
-  Goccia.Modules.Resolver;
+  Goccia.Modules.Resolver,
+  Goccia.SandboxVirtualFileSystem;
 
 type
   TGocciaSandboxModuleContentProvider = class(TGocciaModuleContentProvider)

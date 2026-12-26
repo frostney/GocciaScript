@@ -12,8 +12,7 @@ unit Goccia.Coverage;
 interface
 
 uses
-  OrderedStringMap,
-
+  Goccia.OrderedStringMap,
   Goccia.SourceMap,
   Goccia.SourceSpan;
 
@@ -177,7 +176,7 @@ type
 
   TGocciaCoverageFileMap = TOrderedStringMap<TGocciaFileCoverage>;
 
-  { Specialized here rather than reusing OrderedStringMap's TStringStringMap
+  { Specialized here rather than reusing Goccia.OrderedStringMap's TStringStringMap
     so the protected sequential-iteration API is reachable from this unit,
     exactly as it is for the two maps above. }
   TGocciaCoveragePathMap = TOrderedStringMap<string>;
@@ -296,7 +295,7 @@ implementation
 uses
   SysUtils,
 
-  FileUtils;
+  Goccia.FileUtils;
 
 
 { Coverage Path Canonicalization }

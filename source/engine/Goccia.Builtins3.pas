@@ -18,7 +18,7 @@ function SymbolRegistryObject: TValue;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
+  SysUtils, Math, DateUtils, Goccia.TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
   Goccia.ThreadState;
 
 const

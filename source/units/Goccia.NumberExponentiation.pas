@@ -11,7 +11,7 @@ implementation
 uses
   Math,
 
-  NumberBits;
+  Goccia.NumberBits;
 
 { Copyright (c) 2018-2026, Arm Limited.
 

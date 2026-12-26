@@ -6,9 +6,9 @@ uses
   Generics.Collections,
   SysUtils,
 
-  AllocationCounter,
   TestingPascalLibrary,
 
+  Goccia.AllocationCounter,
   Goccia.Error,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,

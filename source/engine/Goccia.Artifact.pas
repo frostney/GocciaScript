@@ -83,7 +83,7 @@ function CurrentArtifactProfile(Module, ModuleSource: Boolean; out Unrestricted:
 implementation
 
 uses
-  TypInfo, BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
+  TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
   Goccia.ThreadState;
 
 const

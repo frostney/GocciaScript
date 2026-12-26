@@ -5,7 +5,7 @@ unit HTTP2Connection;
   threads that wait for a response, one waits for the socket and reads for all
   of them, and hands that role on when its own response has arrived. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -14,11 +14,12 @@ uses
   SyncObjs,
   SysUtils,
 
-  CriticalSections,
   HTTP2Session,
   HTTPConnection,
   HTTPTypes,
-  NetworkCancellation;
+  NetworkCancellation,
+
+  Goccia.CriticalSections;
 
 type
   THTTP2Outcome = (
@@ -129,8 +130,9 @@ implementation
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
 uses
-  TimingUtils,
-  TransportSecurity;
+  TransportSecurity,
+
+  Goccia.TimingUtils;
 
 const
   { As much as one TLS record holds, and how many are read before the output

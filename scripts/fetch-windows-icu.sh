@@ -3,7 +3,7 @@
 # license as ICU-LICENSE.txt) into DEST for a Windows TARGET (x86_64-win64, i386-win32); any other target is a
 # no-op. Windows' own icu.dll exports only part of ICU's C API (no udtitvfmt_formatCalendarToResult, which a
 # proleptic Gregorian formatRange needs), so Windows builds carry the same full ICU the other platforms load from the
-# system; source/shared/ICU.pas prefers these DLLs beside the executable. The release is pinned by version and
+# system; source/shared/Goccia.ICU.pas prefers these DLLs beside the executable. The release is pinned by version and
 # SHA-256 (docs/built-ins-intl.md, "Platform ICU details").
 set -euo pipefail
 

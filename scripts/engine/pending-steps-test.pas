@@ -21,7 +21,7 @@ program PendingStepsTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Math, HTTPTypes, TimingUtils,
+  Classes, SysUtils, Math, HTTPTypes, Goccia.TimingUtils,
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,

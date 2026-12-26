@@ -13,9 +13,8 @@ uses
   Generics.Collections,
   SysUtils,
 
-  OrderedStringMap,
-
   Goccia.DataTree,
+  Goccia.OrderedStringMap,
   Goccia.Temporal.Utils;
 
 type
@@ -161,7 +160,7 @@ implementation
 uses
   Math,
 
-  NumericText;
+  Goccia.NumericText;
 
 const
   { the most quotes in a row a multi-line string may end with: its closing

@@ -9,7 +9,7 @@ unit HTTP2Session;
   bounded: the header block being read, HPACK's table, each stream's body, and
   the answers to the frames of one Receive. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -192,7 +192,7 @@ implementation
 uses
   Math,
 
-  TimingUtils;
+  Goccia.TimingUtils;
 
 const
   CONNECTION_PREFACE = 'PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10;

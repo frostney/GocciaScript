@@ -14,8 +14,8 @@ procedure InitBuiltins4;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
-  FdLibm,
+  SysUtils, Math, DateUtils, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
+  Goccia.FdLibm,
   Goccia.ThreadState;
 
 type
@@ -886,7 +886,7 @@ end;
 
 { ---------------- Math ---------------- }
 
-{ fdlibm's functions (FdLibm) and fround, the same bits on every target (ADR 0323) }
+{ fdlibm's functions (Goccia.FdLibm) and fround, the same bits on every target (ADR 0323) }
 function MathFn(Args: TArgs; Argc: Integer; var Res: TValue; Which: Integer): Boolean;
 var X: Double;
 begin

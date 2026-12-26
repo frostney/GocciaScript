@@ -66,10 +66,9 @@ function FormatErrorWithSourceContext(
 implementation
 
 uses
-  StringBuffer,
-  TextSemantics,
-
-  Goccia.Terminal.Colors;
+  Goccia.StringBuffer,
+  Goccia.Terminal.Colors,
+  Goccia.TextSemantics;
 
 const
   CONTEXT_LINES_BEFORE = 2;

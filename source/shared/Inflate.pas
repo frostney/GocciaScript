@@ -3,7 +3,7 @@ unit Inflate;
 { Decodes DEFLATE (RFC 1951) in its two containers: gzip (RFC 1952) and zlib
   (RFC 1950). See CompressedData for how hostile input is bounded. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

@@ -23,16 +23,15 @@ uses
   Classes,
   SysUtils,
 
-  SandboxHostInputs,
-  SandboxVirtualFileSystem,
-  ThreadLaunch,
-  UnicodeStringList,
-
   Goccia.Capabilities,
   Goccia.CLI.SandboxMode,
   Goccia.Embed,
   Goccia.Packages.Address,
-  Goccia.Sandbox.Context;
+  Goccia.Sandbox.Context,
+  Goccia.SandboxHostInputs,
+  Goccia.SandboxVirtualFileSystem,
+  Goccia.ThreadLaunch,
+  Goccia.UnicodeStringList;
 
 const
   { Each nesting level holds an engine, a thread and a virtual filesystem, so
@@ -169,7 +168,6 @@ implementation
 
 uses
   CLI.Options,
-  TextSemantics,
 
   Goccia.CapabilityAudit,
   Goccia.EngineFault,
@@ -178,6 +176,7 @@ uses
   Goccia.HostEnvironment,
   Goccia.Sandbox,
   Goccia.Sandbox.Modules,
+  Goccia.TextSemantics,
   Goccia.ThreadCleanupRegistry,
   Goccia.VM;
 

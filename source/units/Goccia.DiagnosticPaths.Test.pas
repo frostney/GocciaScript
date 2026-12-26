@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils,
 
-  FileUtils,
+  Goccia.FileUtils,
   TestingPascalLibrary,
 
   Goccia.DiagnosticPaths;

@@ -1,6 +1,6 @@
 #!/usr/bin/env -Sinstantfpc\_-B\_"--set-cache=./build/instantfpc\_cache"\_-Fu./source/shared
 { Writes the committed includes the engine compiles its JS preludes from:
-  source/engine/prelude/*.js into source/generated (PreludeIncludes).
+  source/engine/prelude/*.js into source/generated (Goccia.PreludeIncludes).
 
     ./scripts/generate-preludes.pas            writes the ones that changed
     ./scripts/generate-preludes.pas --check    fails when one is out of date
@@ -16,7 +16,7 @@ uses
   Classes,
   SysUtils,
 
-  PreludeIncludes in 'source/shared/PreludeIncludes.pas';
+  Goccia.PreludeIncludes in 'source/shared/Goccia.PreludeIncludes.pas';
 
 var
   CheckOnly: Boolean;

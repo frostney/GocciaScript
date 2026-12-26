@@ -20,9 +20,8 @@ uses
   Generics.Collections,
   SysUtils,
 
-  OrderedStringMap,
-
   Goccia.DataTree,
+  Goccia.OrderedStringMap,
   Goccia.YAML.Events,
   Goccia.YAML.Scanner;
 
@@ -88,9 +87,8 @@ implementation
 uses
   Math,
 
-  NumericText,
-
   Goccia.Base64,
+  Goccia.NumericText,
   Goccia.Temporal.Utils;
 
 const

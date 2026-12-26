@@ -13,16 +13,16 @@ function ReadFileBytes(const APath: string): TBytes;
 implementation
 
 uses
-  FileUtils;
+  Goccia.FileUtils;
 
 function ReadUTF8FileText(const APath: string): string;
 begin
-  Result := FileUtils.ReadUTF8FileText(APath);
+  Result := Goccia.FileUtils.ReadUTF8FileText(APath);
 end;
 
 function ReadFileBytes(const APath: string): TBytes;
 begin
-  Result := FileUtils.ReadFileBytes(APath);
+  Result := Goccia.FileUtils.ReadFileBytes(APath);
 end;
 
 end.

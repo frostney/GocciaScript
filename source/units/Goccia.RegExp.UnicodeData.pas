@@ -5,7 +5,7 @@ unit Goccia.RegExp.UnicodeData;
 interface
 
 uses
-  UnicodeICU;
+  Goccia.UnicodeICU;
 
 type
   TUnicodeStringSequence = record
@@ -38,11 +38,11 @@ uses
   Classes,
   SysUtils,
 
-  EmbeddedResourceReader,
   Generated.UnicodeData,
-  LazyPublishedCache,
 
-  Goccia.EngineFault;
+  Goccia.EmbeddedResourceReader,
+  Goccia.EngineFault,
+  Goccia.LazyPublishedCache;
 
 type
   TCodePointPair = record

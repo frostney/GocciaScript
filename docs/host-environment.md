@@ -8,7 +8,7 @@
 - `GocciaRunner --host-environment=<module>` takes the providers as callable named JavaScript exports; Pascal embedders set the same module path, or the deterministic profile, on `TGocciaEngine`.
 - Child engines share the clock and receive derived random stream identifiers, so realms remain reproducible without replaying the parent stream.
 - A **clock override** layers a mocked epoch and/or monotonic time over the configured providers, which is how fake timers reach `Date`, `Temporal.Now`, and `performance` at once.
-- Timeouts, profiling, benchmarks, and other infrastructure continue to use the real clocks in `TimingUtils`.
+- Timeouts, profiling, benchmarks, and other infrastructure continue to use the real clocks in `Goccia.TimingUtils`.
 
 ## JavaScript Provider Modules
 

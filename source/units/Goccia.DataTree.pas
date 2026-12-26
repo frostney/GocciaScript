@@ -25,7 +25,7 @@ uses
   Generics.Collections,
   SysUtils,
 
-  OrderedStringMap;
+  Goccia.OrderedStringMap;
 
 const
   DATA_TREE_MAX_DEPTH = 256;
@@ -164,11 +164,10 @@ implementation
 uses
   Math,
 
-  NativeStackBounds,
-  NumberBits,
-  NumericText,
-  StringBuffer,
-
+  Goccia.NativeStackBounds,
+  Goccia.NumberBits,
+  Goccia.NumericText,
+  Goccia.StringBuffer,
   Goccia.ThreadState;
 
 threadvar

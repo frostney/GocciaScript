@@ -17,7 +17,7 @@ function Host_Semver(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 implementation
 
 uses
-  SysUtils, Classes, TextEncoding, Goccia.VM, Goccia.Semver;
+  SysUtils, Classes, Goccia.TextEncoding, Goccia.VM, Goccia.Semver;
 
 function Arg(Args: PValue; Argc, I: Integer): UnicodeString;
 var S: TValue;

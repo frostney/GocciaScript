@@ -272,7 +272,7 @@ await section("GocciaRunner: no JSON report, in sandbox mode too, and across par
   }
 });
 
-// Each standard stream has a lock of its own (ConsoleStreams), so a worker blocked writing a full stdout holds up
+// Each standard stream has a lock of its own (Goccia.ConsoleStreams), so a worker blocked writing a full stdout holds up
 // nobody's stderr (#2352).
 await section("GocciaRunner: a parallel worker blocked on a full stdout does not keep a fault's report off stderr", () => {
   if (process.platform === "win32") return;

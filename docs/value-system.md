@@ -211,7 +211,7 @@ The conversions that may run JavaScript are in `Goccia.VM`; those that cannot ar
 | `ToNumberV` | ES2026 §7.1.4 ToNumber | throws for BigInt and Symbol |
 | `PrimitiveToNumber` | ES2026 §7.1.4 | primitives only |
 | `ToStringV` | ES2026 §7.1.17 ToString | throws for Symbol |
-| `NumberToStr` | Number::toString | through the shared `NumericText` unit |
+| `NumberToStr` | Number::toString | through the shared `Goccia.NumericText` unit |
 | `ToObjectV` | ES2026 §7.1.18 ToObject | makes a wrapper; throws for `undefined` and `null` |
 | `ToPropKey` | ES2026 §7.1.19 ToPropertyKey | returns the atom, or the symbol's key atom |
 | `ToBigIntV` | ToBigInt | |

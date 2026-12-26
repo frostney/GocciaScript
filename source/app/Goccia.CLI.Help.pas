@@ -16,7 +16,7 @@ uses
   Classes,
   SysUtils,
 
-  StringBuffer;
+  Goccia.StringBuffer;
 
 type
   TGroupEntry = record

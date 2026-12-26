@@ -21,11 +21,11 @@ implementation
 uses
   Classes,
 
-  EmbeddedResourceReader,
   Generated.TimeZoneData,
-  LazyPublishedCache,
 
-  Goccia.EngineFault;
+  Goccia.EmbeddedResourceReader,
+  Goccia.EngineFault,
+  Goccia.LazyPublishedCache;
 
 const
   TIME_ZONE_DATA_MAGIC: TEmbeddedResourceMagic =

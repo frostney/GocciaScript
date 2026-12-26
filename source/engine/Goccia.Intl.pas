@@ -1,7 +1,7 @@
 unit Goccia.Intl;
 { ECMA-402 (Intl): the objects and their option processing are a JS prelude (prelude/intl.js -> Goccia.Intl.inc);
-  the locale data and the formatting come from the shared units Goccia's Intl uses: BCP47 and
-  IntlLocaleResolver (language tags), IntlICU (ICU, loaded at run time) and Goccia.Intl.CLDRData (the CLDR data
+  the locale data and the formatting come from the shared units Goccia's Intl uses: Goccia.BCP47 and
+  Goccia.IntlLocaleResolver (language tags), Goccia.IntlICU (ICU, loaded at run time) and Goccia.Intl.CLDRData (the CLDR data
   embedded in the binary), through one native, intlOp(op, ...), given to the prelude.
     0 isValidTag(tag)                       -> Boolean (IsStructurallyValidLanguageTag)
     1 canonicalize(tag)                     -> String, or null for a tag that is not valid
@@ -54,8 +54,8 @@ procedure InitIntl;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, IntlTypes, BCP47, IntlLocaleResolver,
-  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
+  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, Goccia.IntlTypes, Goccia.BCP47, Goccia.IntlLocaleResolver,
+  Goccia.IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, Goccia.TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
 
@@ -85,7 +85,7 @@ begin
   Result := StrFromUnicode(S);
 end;
 
-function StrArray(const A: IntlTypes.TStringArray): TValue;
+function StrArray(const A: Goccia.IntlTypes.TStringArray): TValue;
 var I: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, Length(A) + 1)));
@@ -147,7 +147,7 @@ begin
 end;
 
 { the strings of a JS Array (non-strings are skipped: the prelude passes strings) }
-function ArgStrings(Args: TArgs; Argc, K: Integer): IntlTypes.TStringArray;
+function ArgStrings(Args: TArgs; Argc, K: Integer): Goccia.IntlTypes.TStringArray;
 var A: PObj; I, N: Integer;
 begin
   SetLength(Result, 0);
@@ -372,7 +372,7 @@ end;
 
 function Intl_Op(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; RP: TIntlRelativeTimePattern; BI: TIntlBreakIterator;
-  G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
+  G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: Goccia.IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
   Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer;
   procedure Add(const C: string);
   begin
@@ -455,7 +455,7 @@ begin
         if TryICUGetDisplayName(SArg(Args, Argc, 2), SArg(Args, Argc, 3), DisplayType(T),
            DisplayStyle(SArg(Args, Argc, 5)), S) and (S <> '') then Res := UStr(S);
       end;
-    17: Res := StrArray(IntlTypes.TStringArray(GetAvailablePrimaryTimeZoneIdentifiers));
+    17: Res := StrArray(Goccia.IntlTypes.TStringArray(GetAvailablePrimaryTimeZoneIdentifiers));
     18:
       if TryICUGetCurrencyCodes(A) then Res := StrArray(A);
     20: FormatNumberOp(Args, Argc, Res);

@@ -5,7 +5,7 @@ unit Goccia.FFI.LibraryGuard;
 interface
 
 uses
-  DynamicLibraries;
+  Goccia.DynamicLibraries;
 
 type
   TGocciaFFIDependentGuard = class
@@ -42,7 +42,7 @@ type
     procedure ReleaseOwner;
     function FindSymbol(const AName: string): Pointer;
     { The file the platform loader mapped, where it can say; see
-      DynamicLibraries.LoadedLibraryPath. }
+      Goccia.DynamicLibraries.LoadedLibraryPath. }
     function LoadedPath: string;
     function ClosedErrorMessage: string; override;
     procedure Close;
@@ -55,10 +55,9 @@ implementation
 uses
   SysUtils,
 
-  FileUtils,
-
   Goccia.DiagnosticPaths,
-  Goccia.Error.Messages;
+  Goccia.Error.Messages,
+  Goccia.FileUtils;
 
 { APath, the library as the script named it, in a message: an absolute path as
   diagnostics show it (--hide-paths, Goccia.DiagnosticPaths) }

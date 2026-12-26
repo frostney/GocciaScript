@@ -8,7 +8,7 @@ unit NetworkAddress;
   pulling the socket closure. HTTPClient re-exports IsPrivateNetworkAddress
   under its original name. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

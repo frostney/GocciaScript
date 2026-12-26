@@ -25,7 +25,7 @@ interface
 uses
   SysUtils,
 
-  FileUtils;
+  Goccia.FileUtils;
 
 type
   TGocciaCapability = (gcRead, gcNet, gcFFI, gcImport);

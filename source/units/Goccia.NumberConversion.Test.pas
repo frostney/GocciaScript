@@ -5,9 +5,9 @@ program Goccia.NumberConversion.Test;
 uses
   Math,
 
-  NumberBits,
   TestingPascalLibrary,
 
+  Goccia.NumberBits,
   Goccia.NumberConversion;
 
 type

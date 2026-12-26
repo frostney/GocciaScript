@@ -54,11 +54,10 @@ function IsFileURL(const AText: string): Boolean;
 implementation
 
 uses
-  StringBuffer,
-  TextEncoding,
-
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions;
+  Goccia.Error.Suggestions,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding;
 
 procedure ThrowURIError(const AMessage, ASuggestion: string);
 begin

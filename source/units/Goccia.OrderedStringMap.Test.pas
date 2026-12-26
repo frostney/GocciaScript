@@ -5,9 +5,9 @@ program Goccia.OrderedStringMap.Test;
 uses
   SysUtils,
 
-  OrderedStringMap,
   TestingPascalLibrary,
 
+  Goccia.OrderedStringMap,
   Goccia.TestSetup;
 
 type

@@ -8,23 +8,22 @@ uses
   Classes,
   Generics.Collections,
 
-  BigInteger,
-  HashMap,
-  OrderedStringMap,
-  UnicodeStringList,
-
   Goccia.AST.Expressions,
   Goccia.AST.Node,
   Goccia.AST.Statements,
+  Goccia.BigInteger,
+  Goccia.HashMap,
   Goccia.Lexer,
   Goccia.Modules.Phases,
   Goccia.NestingLimit,
+  Goccia.OrderedStringMap,
   Goccia.OriginMap,
   Goccia.Parser.TypeGrammar,
   Goccia.Parser.TypeRanges,
   Goccia.Profiler.Compile,
   Goccia.SourceSpan,
-  Goccia.Token;
+  Goccia.Token,
+  Goccia.UnicodeStringList;
 
 type
   // A level of nesting open in the parser; see TGocciaParser.LeaveNesting.
@@ -1173,12 +1172,6 @@ uses
   Math,
   SysUtils,
 
-  NativeStackBounds,
-  NumericText,
-  StringBuffer,
-  TextEncoding,
-  TextSemantics,
-
   Goccia.AST.BindingPatterns,
   Goccia.ClassMask,
   Goccia.Constants,
@@ -1190,6 +1183,11 @@ uses
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
   Goccia.NativeLimits,
+  Goccia.NativeStackBounds,
+  Goccia.NumericText,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
   Goccia.ThreadState;
 
 function IsInOptionalChain(AExpr: TGocciaExpression): Boolean; forward;
@@ -22937,7 +22935,7 @@ begin
       CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestNumberFormatValid);
 
-  // NumericLiteral grammar is owned by the lexer/parser; NumericText owns the
+  // NumericLiteral grammar is owned by the lexer/parser; Goccia.NumericText owns the
   // exact decimal MV -> binary64 rounding shared with runtime coercion. The
   // exact conversion's time grows with the square of the digit count: it
   // looks at the run's limits as it goes.

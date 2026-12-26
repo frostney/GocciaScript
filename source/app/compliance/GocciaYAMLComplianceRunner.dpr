@@ -30,9 +30,9 @@ uses
   Goccia.YAML,
   Goccia.YAML.Events,
 
-  NumericText,
-  ProcessEncoding,
-  StringBuffer;
+  Goccia.NumericText,
+  Goccia.ProcessEncoding,
+  Goccia.StringBuffer;
 
 const
   SUITE_NAME = 'yaml-test-suite';

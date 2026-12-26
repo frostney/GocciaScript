@@ -4,7 +4,7 @@ program HTTP2Session.Test;
   it sends, what it makes of a response, and what it does with frames a server
   must not send. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   Math,

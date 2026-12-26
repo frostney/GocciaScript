@@ -1,6 +1,6 @@
 unit Goccia.Builtins5;
 { Array.fromAsync, Object.groupBy / Map.groupBy, Map and WeakMap getOrInsert / getOrInsertComputed, written in JS
-  (source/engine/prelude/builtins5.js, turned into Goccia.Builtins5.inc by PreludeIncludes) and compiled once into
+  (source/engine/prelude/builtins5.js, turned into Goccia.Builtins5.inc by Goccia.PreludeIncludes) and compiled once into
   the prelude snapshot. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}

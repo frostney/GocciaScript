@@ -13,7 +13,7 @@ program ProviderDeadlineTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Sockets,
-  HTTPClient, HTTPTypes, SHA256,
+  HTTPClient, HTTPTypes, Goccia.SHA256,
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,

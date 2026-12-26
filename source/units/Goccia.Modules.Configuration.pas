@@ -19,7 +19,7 @@ implementation
 uses
   SysUtils,
 
-  FileUtils;
+  Goccia.FileUtils;
 
 type
   TModuleAliasPair = record

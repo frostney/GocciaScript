@@ -8,11 +8,10 @@ uses
   Classes,
   SysUtils,
 
-  SandboxShell,
-  SandboxVirtualFileSystem,
-  UnicodeStringList,
-
-  Goccia.HostEnvironment;
+  Goccia.HostEnvironment,
+  Goccia.SandboxShell,
+  Goccia.SandboxVirtualFileSystem,
+  Goccia.UnicodeStringList;
 
 const
   DEFAULT_SANDBOX_BYTE_QUOTA = 16 * 1024 * 1024;
@@ -210,15 +209,14 @@ function SandboxFailureKindName(
 implementation
 
 uses
-  NumericText,
-  TextSemantics,
-
   Goccia.Base64,
   Goccia.EngineFault,
   Goccia.JSON.Utils,
   Goccia.NativeLimits,
+  Goccia.NumericText,
   Goccia.RegExp.VM,
-  Goccia.Sandbox.Search;
+  Goccia.Sandbox.Search,
+  Goccia.TextSemantics;
 
 const
   { Added to twice the count when the diff's path array grows. }

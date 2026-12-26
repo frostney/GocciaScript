@@ -136,12 +136,12 @@ type
 implementation
 
 uses
-  CriticalSections,
   HTTPClient,
-  ThreadLaunch,
 
+  Goccia.CriticalSections,
   Goccia.EngineFault,
-  Goccia.NativeLimits;
+  Goccia.NativeLimits,
+  Goccia.ThreadLaunch;
 
 const
   HTTPS_SCHEME = 'https';
@@ -385,7 +385,7 @@ begin
           'the request could not start: ' + E.Message);
       end;
     end;
-    { on a host without threads the request runs now, to its end (ThreadLaunch) }
+    { on a host without threads the request runs now, to its end (Goccia.ThreadLaunch) }
     LaunchThread(Worker);
     if not Await(Request, Reason) then
     begin

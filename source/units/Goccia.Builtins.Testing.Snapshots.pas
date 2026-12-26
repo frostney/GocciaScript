@@ -98,11 +98,10 @@ uses
   Generics.Defaults,
   SysUtils,
 
-  StringBuffer,
-  TextEncoding,
-  TextSemantics,
-
-  Goccia.EngineFault;
+  Goccia.EngineFault,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
 
 const
   SNAPSHOT_HEADER =

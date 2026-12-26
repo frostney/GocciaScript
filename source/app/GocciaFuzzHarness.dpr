@@ -68,13 +68,13 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
-  ProcessEncoding,
-  TextEncoding,
-  TextSemantics,
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
 
-  SandboxShell,
-  SandboxVirtualFileSystem,
+  Goccia.SandboxShell,
+  Goccia.SandboxVirtualFileSystem,
 
   Goccia.CLI.Stdin,
   Goccia.Fuzz.Generator,

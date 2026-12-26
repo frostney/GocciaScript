@@ -3,7 +3,7 @@ program HPACK.Test;
 { Header compression for HTTP/2, on the examples of RFC 7541 Appendix C and on
   blocks a server must not send. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   SysUtils,

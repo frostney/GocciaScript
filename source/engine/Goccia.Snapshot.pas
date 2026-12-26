@@ -39,7 +39,7 @@ function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 implementation
 
 uses
-  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, ProcessEncoding;
+  Goccia.BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, Goccia.ProcessEncoding;
 
 {$I Goccia.PreludeSnapshot.inc}
 
