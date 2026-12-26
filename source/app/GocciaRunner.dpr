@@ -1030,6 +1030,21 @@ var
   { the file as its own lines name it (--hide-paths, resolved from the config it runs under) }
   ShownName: string;
   HidePaths: Boolean;
+
+  { a spent limit stopped a set-up step (a manifest or a global): reported as the run's would be (a TimeoutError in
+    JSON), naming the file that spent it; False when no limit stopped it }
+  function ReportedSetupAbort: Boolean;
+  begin
+    Result := SetupAbortOf(Engine, GlobalsError, SetupAbort);
+    if not Result then
+      Exit;
+    if IsJsonOutput then
+      ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
+    else
+      WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
+    ExitCode := 1;
+  end;
+
 begin
   Start := GetNanoseconds;
   { the console capture, which also prints the parse warnings (not in a JSON report, as GocciaRunner) }
@@ -1173,16 +1188,8 @@ begin
       { a module definition that cannot apply is a configuration error, as GocciaRunner's }
       if not DefineVirtualModules(Engine, FileConfigPath, GlobalsError) then
       begin
-        { a spent limit stopped a manifest: reported as the run's would be, naming the file that spent it }
-        if SetupAbortOf(Engine, GlobalsError, SetupAbort) then
-        begin
-          if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
-          else
-            WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
-          ExitCode := 1;
+        if ReportedSetupAbort then
           Exit;
-        end;
         { an error a manifest threw is reported as the run's would be, located where it threw; one without a location
           (a refused read's PermissionDenied) by its name. In a JSON report the file's entry carries it, so nothing
           is printed ahead of the envelope }
@@ -1200,17 +1207,8 @@ begin
       end;
       if not InjectGlobals(Engine, GlobalsError) then
       begin
-        { a spent limit stopped a global: reported as the run's would be (a TimeoutError in JSON), naming the file
-          that spent it }
-        if SetupAbortOf(Engine, GlobalsError, SetupAbort) then
-        begin
-          if IsJsonOutput then
-            ReportSetupFailure(AReportIndex, AFileName, ErrorInfoOf(AFileName, SetupAbort, Engine), Start)
-          else
-            WriteLn(FailureText(AFileName, SetupAbort, nil, Engine, '', nil, False, True, IsColorTerminal));
-          ExitCode := 1;
+        if ReportedSetupAbort then
           Exit;
-        end;
         Located := LocatedSetupFailure(Engine, GlobalsError, HostError);
         if IsJsonOutput then
         begin
@@ -1704,6 +1702,9 @@ var
   Effective: TGocciaCapabilityAuditEvent;
   Error: string;
   Abort: EGocciaSandboxSetUpAbort;
+  Failure: TGocciaRunResult;
+  Described: string;
+  SpentFile: UnicodeString;
 begin
   EmptyConfig := nil;
   Verdict := FileConfigVerdict('');
@@ -1750,17 +1751,30 @@ begin
     if not DefineCommandLineVirtualModules(ARun.Engine, Error) then
     begin
       { a spent limit ends the run as the same limit in its code does; the root's report names the host file that
-        spent it, which a nested run's caller does not see }
+        spent it (shown as --hide-paths says), which a nested run's caller does not see }
       if ARun.Engine.SetupAborted <> gaNone then
       begin
         Abort := EGocciaSandboxSetUpAbort.Create(Error);
         Abort.Aborted := ARun.Engine.SetupAborted;
-        if (ARun.Parent = nil) and (ARun.Engine.SetupAbortFile <> '') then
-          Abort.Location := '  --> ' + EngineOptions.ShownPathWhen(UTF8Encode(ARun.Engine.SetupAbortFile),
-            ResolveFlagOption(EngineOptions.HidePaths, EmptyConfig));
-        raise Abort;
+        SpentFile := ARun.Engine.SetupAbortFile;
+      end
+      else
+      begin
+        { --max-memory's first refusal left uncaught in a step's code: the limit too, as in the entry (the engine
+          marks it with its suggestion, which a script cannot set) }
+        Described := Error;
+        LocatedSetupFailure(ARun.Engine, Described, Failure);
+        if (Failure.ErrorSuggestion <> SSuggestMemoryLimitExceeded) and
+           (Failure.ErrorSuggestion <> SSuggestStackMemoryLimitExceeded) then
+          raise Exception.Create(Error);
+        Abort := EGocciaSandboxSetUpAbort.Create(UTF8Encode(Failure.ErrorText));
+        Abort.Aborted := gaMemoryLimit;
+        SpentFile := Failure.ErrorFile;
       end;
-      raise Exception.Create(Error);
+      if (ARun.Parent = nil) and (SpentFile <> '') then
+        Abort.Location := '  --> ' + EngineOptions.ShownPathWhen(UTF8Encode(SpentFile),
+          ResolveFlagOption(EngineOptions.HidePaths, EmptyConfig));
+      raise Abort;
     end;
   finally
     SandboxHostReads(False);

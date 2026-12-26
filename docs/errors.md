@@ -30,7 +30,7 @@ GocciaScript supports the standard ECMAScript error constructors plus the resour
 | [`SuppressedError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SuppressedError) | Disposal error during explicit resource management (`using`/`await using`); wraps both the new and suppressed error | [SuppressedError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SuppressedError) |
 | `TimeoutError` | The run exceeded the `--timeout` limit, while it compiled or while it ran (CLI only; not a JS-visible constructor) | -- |
 | `InstructionLimitError` | Execution exceeded the `--max-instructions` budget (CLI only; not a JS-visible constructor) | -- |
-| `MemoryLimitError` | Eight `--max-memory` refusals in a row freed nothing: the live heap still exceeds the limit (`Live heap of N bytes exceeds ...`), or a reservation still does not fit under it (`An allocation of N bytes does not fit under ...`). Each refusal before it is a catchable `RangeError` (CLI only; not a JS-visible constructor) | -- |
+| `MemoryLimitError` | Eight `--max-memory` refusals in a row freed nothing, or one refused the host's parse of a data file before the entry ([Virtual Modules § Limits](virtual-modules.md#limits)): the live heap still exceeds the limit (`Live heap of N bytes exceeds ...`), or a reservation still does not fit under it (`An allocation of N bytes does not fit under ...`). Each refusal before it is a catchable `RangeError` (CLI only; not a JS-visible constructor) | -- |
 
 The last three are resource ceilings rather than in-language errors. Script
 `try`/`catch` cannot observe them: they unwind past
@@ -47,13 +47,10 @@ asking ends too, with `An allocation of N bytes does not fit under the memory
 limit of M bytes`. A single request larger than the whole limit never counts:
 a script can keep asking for one and go on.
 
-The same limits bound what a file's engine reads or evaluates before its entry:
-a manifest, a globals module or data file, a `--global` or `--module` value and
-the host environment module. A limit one of them spends ends the file with the
-same type and text, and names the file that spent it on the next line
-(an indented `--> m.js`) and as the JSON error's `fileName`; a `--global` or
-`--module` value has no file of its own, so its report has no such line and the
-JSON names the entry ([Virtual Modules § Limits](virtual-modules.md#limits)).
+The same limits bound what a file's engine parses or evaluates before its
+entry, such as a manifest or a globals module, and a limit spent there is
+reported with the same type and text at the file that spent it
+([Virtual Modules § Limits](virtual-modules.md#limits)).
 
 Another thread stops a run through the handle `TGocciaEngine.CaptureAbortHandle`
 returns ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)):
@@ -496,7 +493,7 @@ It covers every line a run prints that names a host file:
 
 The code frame is still read from the real file. A name that is not a host file, such as `<stdin>` or a virtual module's address, is shown as it is.
 
-What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes nothing there ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md), [ADR 0229](adr/0229-hidden-paths-resolve-per-file.md)).
+What the program computes for itself is unchanged: `import.meta.url`, `import.meta.resolve()`, and a relative import specifier as the source wrote it, which a `PermissionDenied` message quotes. The report files an operator asks for are unchanged too: the audit log and coverage and profile reports, as is the path stored in a `.gbc` header. So are errors in the configuration itself, which stop the run (an invalid config value, a missing `extends` target or import map, configs whose permissions are not trusted), and commands that are not a script run, such as `--trust` and `--install`. Sandbox mode already shows only virtual paths, so the option changes only one line there: the host file of a `--modules` manifest that spent a limit before the root's entry, which it shows relative to the working directory ([ADR 0225](adr/0225-hidden-paths-show-files-relative-to-the-config.md), [ADR 0228](adr/0228-hidden-paths-cover-every-line-and-hold-for-the-run.md), [ADR 0229](adr/0229-hidden-paths-resolve-per-file.md)).
 
 ## Error.cause
 

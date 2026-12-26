@@ -2867,6 +2867,12 @@ var V: TValue;
 begin
   if not DataValue(ValueText, '.json', V) then
   begin
+    { a value the memory limit refused to parse is not text: the call fails with the refusal, wherever it is made }
+    if DataRefused then
+    begin
+      Err := TakePendingText;
+      Exit(False);
+    end;
     Pending := VUndefined;
     V := StrFromUnicode(ValueText);
   end;

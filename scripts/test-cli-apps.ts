@@ -27875,11 +27875,11 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         stderr: normalizeLineEndings(proc.stderr.toString()) };
     };
     const jsonError = (stdout: string) => JSON.parse(stdout).files[0].error;
-    // the steps: a --modules manifest, a config's modules, a --globals module, a config's globals (which reaches the
-    // engine through the same set-up call as --globals: one limit is enough to show the config's file is named)
+    // the steps: a --modules manifest, a config's modules, a --globals module, a config's globals (a config's reach the
+    // engine through the same set-up calls as the options: one limit is enough to show the config's file is named)
     const steps: { name: string; file: string; args: string[]; config?: unknown; apps: (keyof typeof apps)[]; once?: boolean }[] = [
       { name: "--modules manifest", file: "m.js", args: ["--modules=m.js"], apps: ["runner", "testrunner", "bench"] },
-      { name: "a config's modules", file: "m.js", args: [], config: { modules: "./m.js" }, apps: ["runner", "testrunner", "bench"] },
+      { name: "a config's modules", file: "m.js", args: [], config: { modules: "./m.js" }, apps: ["runner", "testrunner", "bench"], once: true },
       { name: "--globals module", file: "g.js", args: ["--globals=g.js"], apps: ["runner", "testrunner"] },
       { name: "a config's globals", file: "g.js", args: [], config: { globals: ["./g.js"] }, apps: ["runner", "testrunner"], once: true },
     ];
@@ -27921,6 +27921,9 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     const hidden = run([RUNNER, "--hide-paths", "--timeout=300", "--modules=m.js", "main.js"], case0);
     if (hidden.exitCode !== 1 || !hidden.stdout.includes("Fatal error: file timed out after 300ms\n  --> m.js\n"))
       throw new Error(`Runner --hide-paths --timeout=300 in a --modules manifest: expected m.js as given, got exit ${hidden.exitCode}:\n${hidden.stdout}${hidden.stderr}`);
+    const hiddenJson = jsonError(run([RUNNER, "--hide-paths", "--timeout=300", "--modules=m.js", "main.js", "--output=json"], case0).stdout);
+    if (hiddenJson?.type !== "TimeoutError" || hiddenJson?.fileName !== "m.js")
+      throw new Error(`Runner --hide-paths --timeout=300 in a --modules manifest, JSON: expected m.js as the fileName, got ${JSON.stringify(hiddenJson)}`);
     // the host environment module's limits: its time is its own window, and it is named as the other steps are
     writeFileSync(join(case0, "env.js"), `${loop}\nexport {};\n`);
     const env = run([RUNNER, "--timeout=300", "--host-environment=env.js", "main.js"], case0);
@@ -27934,8 +27937,13 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     // its text is not let stand in place of the value the parse refused
     const globalValue = `--global=q=[${Array(20000).fill("[]").join(",")},1]`;
     const inline = run([RUNNER, "--max-memory=2000000", globalValue, "main.js"], case0);
-    if (inline.exitCode !== 1 || !/Fatal error: (Live heap of \d+ bytes exceeds|An allocation of \d+ bytes does not fit under) the memory limit of 2000000 bytes\n/.test(inline.stdout) ||
-        inline.stdout.includes("-->") || inline.stdout.includes("ENTRY RAN"))
+    // a live heap the message names is over the limit; a refusal with no collection's figure names none
+    const liveFigure = (text: string, limit: number) => {
+      const live = /Live heap of (\d+) bytes exceeds/.exec(text);
+      return live === null || Number(live[1]) > limit;
+    };
+    if (inline.exitCode !== 1 || !/Fatal error: (Live heap of \d+ bytes exceeds|The live heap exceeds|An allocation of \d+ bytes does not fit under) the memory limit of 2000000 bytes\n/.test(inline.stdout) ||
+        !liveFigure(inline.stdout, 2000000) || inline.stdout.includes("-->") || inline.stdout.includes("ENTRY RAN"))
       throw new Error(`Runner --max-memory=2000000 with a --global value it refuses: expected the spent limit and no file, got exit ${inline.exitCode}:\n${inline.stdout}${inline.stderr}`);
     const inlineJson = jsonError(run([RUNNER, "--max-memory=2000000", globalValue, "main.js", "--output=json"], case0).stdout);
     if (inlineJson?.type !== "MemoryLimitError" || inlineJson?.fileName !== "main.js")
@@ -27947,24 +27955,33 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     mkdirSync(sandboxDir);
     writeFileSync(join(sandboxDir, "main.js"), common["main.js"]);
     writeFileSync(join(sandboxDir, "m.js"), `${loop}\nexport default {};\n`);
-    const sandboxRoot = run([RUNNER, "--sandbox", "--timeout=300", "--modules=m.js", "main.js"], sandboxDir);
+    // (under --hide-paths that host file is shown from the working directory, as in host mode)
+    const sandboxRoot = run([RUNNER, "--sandbox", "--hide-paths", "--timeout=300", "--modules=m.js", "main.js"], sandboxDir);
     const sandboxOut = sandboxRoot.stdout + sandboxRoot.stderr;
-    if (sandboxRoot.exitCode !== 1 || !sandboxOut.includes(`file timed out after 300ms\n  --> ${join(sandboxDir, "m.js")}\n`) ||
-        sandboxOut.includes("ENTRY RAN"))
-      throw new Error(`Runner --sandbox --timeout=300 in a --modules manifest: expected the limit and m.js, got exit ${sandboxRoot.exitCode}:\n${sandboxOut}`);
-    // a manifest that takes 600 ms by the clock: the root's own window has room for it, the child's 400 ms or less not
+    if (sandboxRoot.exitCode !== 1 || !sandboxOut.includes("file timed out after 300ms\n  --> m.js\n") ||
+        sandboxOut.includes("ENTRY RAN") || sandboxOut.includes(sandboxDir))
+      throw new Error(`Runner --sandbox --hide-paths --timeout=300 in a --modules manifest: expected the limit and m.js, got exit ${sandboxRoot.exitCode}:\n${sandboxOut}`);
+    // --max-memory's first refusal, left uncaught by a manifest, is the memory limit, as in the entry
+    writeFileSync(join(sandboxDir, "grow.js"), "const keep = []; for (const _ of Array(10000000).keys()) keep.push([1, 2, 3, 4, 5, 6, 7, 8]);\nexport default {};\n");
+    const sandboxMemory = run([RUNNER, "--sandbox", "--max-memory=16777216", "--modules=grow.js", "main.js"], sandboxDir);
+    const sandboxMemoryOut = sandboxMemory.stdout + sandboxMemory.stderr;
+    if (sandboxMemory.exitCode !== 1 || !sandboxMemoryOut.includes("memory limit exceeded: ") ||
+        !sandboxMemoryOut.includes(`  --> ${join(sandboxDir, "grow.js")}`) || sandboxMemoryOut.includes("ENTRY RAN"))
+      throw new Error(`Runner --sandbox --max-memory=16777216 with a manifest that grows: expected the memory limit at grow.js, got exit ${sandboxMemory.exitCode}:\n${sandboxMemoryOut}`);
+    // a manifest that takes 3 s by the clock: the root's own 4 s window has room for it, the 2 s or less its parent
+    // leaves the child not; each margin is a second, so a stall on a busy machine changes neither result
     const until = (ms: number) => `const t0 = performance.now();\nfor (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: performance.now() - t0 > ${ms} }) }) }) {}\n`;
-    writeFileSync(join(sandboxDir, "wait.js"), `${until(600)}export default {};\n`);
+    writeFileSync(join(sandboxDir, "wait.js"), `${until(3000)}export default {};\n`);
     writeFileSync(join(sandboxDir, "parent.js"), [
       'import { writeFileSync } from "fs";',
       'import { runScript } from "goccia";',
       "writeFileSync(\"/child.js\", 'console.log(\"CHILD RAN\");');",
-      until(2600),
+      until(2000),
       'const child = runScript("/child.js");',
       "console.log(JSON.stringify({ kind: child.failureKind, error: child.error }));",
       "",
     ].join("\n"));
-    const nested = run([RUNNER, "--sandbox", "--timeout=3000", "--modules=wait.js", "parent.js"], sandboxDir);
+    const nested = run([RUNNER, "--sandbox", "--timeout=4000", "--modules=wait.js", "parent.js"], sandboxDir);
     const nestedLine = nested.stdout.split("\n").find(line => line.startsWith("{")) ?? "";
     const nestedResult = nestedLine ? JSON.parse(nestedLine) : {};
     if (nested.exitCode !== 0 || nestedResult.kind !== "timeout" || String(nestedResult.error).includes(sandboxDir))
@@ -28006,7 +28023,8 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     ] as const) {
       const { exitCode, stdout, stderr } = run([...args], dataDir);
       const out = stdout + stderr;
-      if (exitCode !== 1 || !/Fatal error: Live heap of \d+ bytes exceeds the memory limit of 16777216 bytes\n/.test(out) ||
+      const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/.exec(out);
+      if (exitCode !== 1 || !live || Number(live[1]) <= 16777216 ||
           !out.includes(`  --> ${join(dataDir, file)}\n`) || out.includes("ENTRY RAN"))
         throw new Error(`${label} --max-memory: expected the spent memory limit at ${file}, got exit ${exitCode}:\n${out}`);
     }

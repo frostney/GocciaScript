@@ -147,7 +147,9 @@ function verifyLimitReasons(binary: string, tmp: string): void {
     writeFileSync(join(tmp, "limit-manifest.js"), `${body}\nexport default {};\n`);
     writeFileSync(join(tmp, "limit-passes.js"), 'test("passes", () => { expect(1).toBe(1); });\n');
     runs.push({ name: "limit-passes.js", extra: ["--globals=limit-globals.js"], spent: "limit-globals.js" });
-    runs.push({ name: "limit-passes.js", extra: ["--modules=limit-manifest.js"], spent: "limit-manifest.js" });
+    // a manifest reaches the same report through another set-up call: one limit shows its file is named there too
+    if (flag === limits[0].flag)
+      runs.push({ name: "limit-passes.js", extra: ["--modules=limit-manifest.js"], spent: "limit-manifest.js" });
     for (const { name, extra, spent } of runs) {
       const args = [resolve(binary), "-P", "--no-progress", flag, ...extra, name];
       const textRun = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp });

@@ -274,7 +274,7 @@ var
   Resolver: TGocciaModuleResolver;
   Engine: TGocciaEngine;
   Capture: TGocciaConsoleCapture;
-  RunResult, HostError, Failure: TGocciaRunResult;
+  RunResult, Failure: TGocciaRunResult;
   Err: UnicodeString;
   Entries: TGocciaBenchEntries;
   Total, I: Integer;
@@ -391,12 +391,7 @@ begin
         RootConfigHeld, RootConfigText) then
       begin
         { a spent limit stopped a manifest: the file fails with the limit's own text, naming the file that spent it }
-        if SetupAbortOf(Engine, SetupError, HostError) then
-          raise ELocatedSetupFailure.CreateFor(Engine, FileName, ErrorInfoOf(FileName, HostError, Engine).Message,
-            HostError);
-        if LocatedSetupFailure(Engine, SetupError, HostError) then
-          raise ELocatedSetupFailure.CreateFor(Engine, FileName, SetupError, HostError);
-        raise Exception.Create(SetupError);
+        RaiseSetupFailure(Engine, FileName, SetupError);
       end;
       if not InstallBenchmarkAPI(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));

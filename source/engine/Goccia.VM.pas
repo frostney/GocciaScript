@@ -2230,15 +2230,11 @@ end;
 procedure EndOnMemoryRefusal;
 begin
   if AbortKind <> 0 then Exit;
-  { the message names what was refused: a pending refusal's collection left LimitHeapBytes over the limit; else a
-    reservation's size, which may exceed the limit itself (a data file's one long string) }
-  if MemRefusePending then LimitRefusedBytes := 0
-  else if HeapRefusedBytes > 0 then LimitRefusedBytes := HeapRefusedBytes
-  else
-  begin
-    LimitRefusedBytes := 0;
-    LimitHeapBytes := GCOldBytes + HeapChargedExternalBytes;
-  end;
+  { the message names what was refused: a collection's figure over the limit (MemoryLimitHit, since the limits were
+    armed); else a reservation's size, which may exceed the limit itself (a data file's one long string); else no
+    figure, since what is live now, once the refused work is dropped, may be under the limit }
+  LimitRefusedBytes := 0;
+  if (LimitHeapBytes = 0) and (HeapRefusedBytes > 0) then LimitRefusedBytes := HeapRefusedBytes;
   MemRefusePending := False;
   AbortKind := 3;
   JitBlocked := True;
@@ -2263,6 +2259,8 @@ begin
     Exit('An allocation of ' + IntToStr(LimitRefusedBytes) + ' bytes does not fit under the memory limit of ' +
       IntToStr(HeapCeiling) + ' bytes');
   Bytes := LimitHeapBytes;
+  { (no collection's figure: a refusal that ended a set-up step, EndOnMemoryRefusal) }
+  if Bytes <= 0 then Exit('The live heap exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes');
   Result := 'Live heap of ' + IntToStr(Bytes) + ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) +
     ' bytes';
 end;

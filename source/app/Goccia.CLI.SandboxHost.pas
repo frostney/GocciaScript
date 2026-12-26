@@ -42,8 +42,9 @@ const
 type
   TGocciaSandboxHost = class;
 
-  { what OnConfigureEngine raises when a set-up step of the run's engine (the command line's --modules, --module and
-    --globals) spent a limit (TGocciaEngine.SetupAborted): the run ends as the same limit spent by its code ends it;
+  { what OnConfigureEngine raises when a set-up step of the run's engine (the command line's --modules and --module)
+    spent a limit (TGocciaEngine.SetupAborted, or --max-memory's first refusal left uncaught): the run ends as the
+    same limit spent by its code ends it;
     Location, for the root run only, is the line that names the file that spent it, which a nested run's caller does
     not see (it names a host path) }
   EGocciaSandboxSetUpAbort = class(Exception)

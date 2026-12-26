@@ -606,7 +606,6 @@ procedure TGocciaTestRunnerApp.SetUpTestEngine(AEngine: TGocciaEngine; const C: 
 var
   Err: UnicodeString;
   SetupError: string;
-  HostError: TGocciaRunResult;
   Settings: TGocciaFileSettings;
 begin
   AEngine.Capabilities := C.Capabilities;
@@ -666,12 +665,7 @@ begin
   begin
     { a spent limit stopped a set-up step: the file fails with the limit's own text and error object, naming the
       file that spent it, and a text run prints it as a set-up failure's fatal line, as GocciaRunner does }
-    if SetupAbortOf(AEngine, SetupError, HostError) then
-      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, ErrorInfoOf(C.FileName, HostError, AEngine).Message,
-        HostError);
-    if LocatedSetupFailure(AEngine, SetupError, HostError) then
-      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, SetupError, HostError);
-    raise Exception.Create(SetupError);
+    RaiseSetupFailure(AEngine, C.FileName, SetupError);
   end;
   { the testing API after the globals, which load before it (a globals module sees no test global) }
   if not InstallTestingAPI(Err) then

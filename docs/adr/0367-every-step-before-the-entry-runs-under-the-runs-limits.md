@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-26
 **Area:** `engine`, `embedding`, `cli`
-**Related:** [ADR 0277](0277-a-runs-deadline-covers-its-compile.md), [ADR 0242](0242-every-abort-leaves-cut-short-module-evaluations-to-load-again.md), [ADR 0207](0207-a-runs-limits-live-in-the-engine.md), [#3624](https://github.com/frostney/GocciaScript/issues/3624), [#3625](https://github.com/frostney/GocciaScript/issues/3625), [#3626](https://github.com/frostney/GocciaScript/issues/3626)
+**Related:** refines [ADR 0277](0277-a-runs-deadline-covers-its-compile.md) and [ADR 0242](0242-every-abort-leaves-cut-short-module-evaluations-to-load-again.md); [ADR 0207](0207-a-runs-limits-live-in-the-engine.md), [#3624](https://github.com/frostney/GocciaScript/issues/3624), [#3625](https://github.com/frostney/GocciaScript/issues/3625), [#3626](https://github.com/frostney/GocciaScript/issues/3626)
 
 ## Context
 
@@ -66,3 +66,7 @@ deadline of their own, of the same length as the entry's, armed when they start.
 - A set-up that fit under a small `--max-memory` only because its step ran under the default ceiling no longer fits:
   the memory it keeps alive counts against the limit as the entry's does. That is the point of the limit.
 - `GocciaBenchmarkRunner` names a spent limit by its own text and type in its report, on stderr and in JSON (#3626).
+- A manifest or a config's `modules` that a limit stops discards the work it left pending (queued jobs, module
+  evaluations it started), as `InjectModuleGlobals` already did after a failure, and what the abort cut short loads
+  again (ADR 0242). The limits are read when each step starts, so an embedder sets `TimeoutMs`, `MaxInstructions`,
+  `MaxMemory` and `MaxFrames` before the first step.

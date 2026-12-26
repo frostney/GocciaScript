@@ -152,6 +152,11 @@ function LocatedSetupFailure(const AEngine: TGocciaEngine; var AError: string; o
   it (AEngine.SetupAbortFile), which FailureText and ErrorInfoOf name in place of the entry }
 function SetupAbortOf(const AEngine: TGocciaEngine; const AError: string; out AFailure: TGocciaRunResult): Boolean;
 
+{ after InjectGlobals or DefineVirtualModules failed, for a runner whose file fails with it: raises
+  ELocatedSetupFailure for a spent limit (SetupAbortOf) or an error that says where it stands (LocatedSetupFailure),
+  else an Exception of AError }
+procedure RaiseSetupFailure(const AEngine: TGocciaEngine; const AFileName: string; AError: string);
+
 type
   { a setup failure that says where it stands, for a runner whose file fails with it: the report FailureText gives and
     the error object of a JSON report }
@@ -1001,10 +1006,11 @@ function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
   const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 begin
   { a limit a set-up step spent names the file that spent it (SetupAbortOf); an entry's names the entry }
-  if (AResult.Aborted <> gaNone) and (AResult.ErrorFile <> '') then
-    Exit(AbortErrorInfoOf(AResult.ErrorFile, AResult.Aborted, AResult.ErrorText, AEngine));
   if AResult.Aborted <> gaNone then
-    Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
+    if AResult.ErrorFile <> '' then
+      Exit(AbortErrorInfoOf(AResult.ErrorFile, AResult.Aborted, AResult.ErrorText, AEngine))
+    else
+      Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
   Result := DefaultCLIJSONErrorInfo;
   { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
   Result.FileName := HiddenDiagnosticPath(AFileName, AEngine.DiagnosticPathRoot);
@@ -1048,6 +1054,17 @@ begin
   AFailure.Aborted := AEngine.SetupAborted;
   AFailure.ErrorText := UnicodeString(AError);
   AFailure.ErrorFile := AEngine.SetupAbortFile;
+end;
+
+procedure RaiseSetupFailure(const AEngine: TGocciaEngine; const AFileName: string; AError: string);
+var Failure: TGocciaRunResult;
+begin
+  if SetupAbortOf(AEngine, AError, Failure) then
+    raise ELocatedSetupFailure.CreateFor(AEngine, AFileName, ErrorInfoOf(AFileName, Failure, AEngine).Message,
+      Failure);
+  if LocatedSetupFailure(AEngine, AError, Failure) then
+    raise ELocatedSetupFailure.CreateFor(AEngine, AFileName, AError, Failure);
+  raise Exception.Create(AError);
 end;
 
 constructor ELocatedSetupFailure.CreateFor(const AEngine: TGocciaEngine; const AFileName, AError: string;
