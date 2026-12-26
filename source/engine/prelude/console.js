@@ -1421,7 +1421,7 @@
   // ToPrimitive(v, hint) (ECMA-262 7.1.1) as far as it calls built-in methods only, which each answer from the
   // object's internal slot: NO_PRIMITIVE when it would call script code (a method, getter or Proxy trap of the
   // value's own) or throw. seen, made by the first array joined, holds the arrays whose elements are being joined, as
-  // V8 joins a cycle to ''
+  // V8 joins a cycle to '', and what restConverts has found to convert
   const NO_PRIMITIVE = { __proto__: null }, AN_OBJECT = { __proto__: null }, HINT_NUMBER = 0, HINT_STRING = 1;
   // whether the conversion in progress is %s's, which needs the text itself: a built-in whose text is no number
   // (NOT_A_NUMBER) then answers NO_PRIMITIVE
@@ -1545,19 +1545,41 @@
     MapPrototypeDelete(seen, v);
     return last < len ? s + ',' : s;
   }
+  // the objects found to convert (CONVERTED) and the arrays whose elements after the first were (REST_CONVERTED), kept
+  // in seen for the rest of the conversion so that an object met again is not walked again: the cost follows the
+  // objects held, not how often they are met. (One that converted only because it led back to an array still being
+  // converted is kept too: that array's own answer decides, and a failure anywhere fails the whole conversion)
+  const CONVERTED = { __proto__: null }, REST_CONVERTED = { __proto__: null };
+  function doneIn(seen, kind) {
+    let done = MapPrototypeGet(seen, kind);
+    if (done === undefined) { done = new MapCtor(); MapPrototypeSet(seen, kind, done); }
+    return done;
+  }
   // whether join converts an element with built-ins alone: a primitive but a symbol, or an object primitiveOf
-  // converts to one (its text is not made)
+  // converts to one (the text of a primitive element is not made)
   function converts(e, seen) {
     if (e === undefined || e === null) return true;
-    const p = typeof e === 'object' || typeof e === 'function' ? primitiveOf(e, HINT_STRING, seen) : e;
-    return p !== NO_PRIMITIVE && typeof p !== 'symbol';
+    if (typeof e !== 'object' && typeof e !== 'function') return typeof e !== 'symbol';
+    const done = doneIn(seen, CONVERTED);
+    if (MapPrototypeHas(done, e)) return true;
+    const p = primitiveOf(e, HINT_STRING, seen);
+    if (p === NO_PRIMITIVE || typeof p === 'symbol') return false;
+    MapPrototypeSet(done, e, true);
+    return true;
   }
   // whether join could convert every element of v (an array without accessors of its own) after the first, told
   // without making their text: its dense elements, then its other own index keys, then, while it has a hole, each
   // index key of its prototype chain that v does not hold, since a hole reads the data property the chain holds there
   // as join does (a getter there, or a proxy or module namespace on the chain, converts by no built-in alone). The
-  // cost follows the keys the array and its chain hold, not its length
+  // cost follows the keys the array and its chain hold, not its length, and an array met again is not walked again
   function restConverts(v, len, seen) {
+    const done = doneIn(seen, REST_CONVERTED);
+    if (MapPrototypeHas(done, v)) return true;
+    if (!restConvertsOnce(v, len, seen)) return false;
+    MapPrototypeSet(done, v, true);
+    return true;
+  }
+  function restConvertsOnce(v, len, seen) {
     const dense = denseLength(v);
     for (let i = 1; i < dense; i++) if (!converts(v[i], seen)) return false;
     if (dense >= len) return true;

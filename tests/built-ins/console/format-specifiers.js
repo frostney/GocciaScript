@@ -134,7 +134,8 @@ test("an array's hole reads the data its prototype chain holds there and runs no
 });
 
 test("an array over 65,536 long checks its later elements and runs none of their code", () => {
-  // (what each prints, NaN where join would throw or call the element's own code, is pinned in scripts/test-cli.ts)
+  // (this checks that none of their code runs; what the symbol, toString and null-prototype rows print, NaN where join
+  // would throw or call the element's own code, is pinned in scripts/test-cli.ts)
   const ran = [];
   const after = (second, length) => {
     const a = ["1.5", second];

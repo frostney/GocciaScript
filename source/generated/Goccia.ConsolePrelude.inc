@@ -1424,7 +1424,7 @@ const
     '  // ToPrimitive(v, hint) (ECMA-262 7.1.1) as far as it calls built-in methods only, which each answer from the'#10 +
     '  // object''s internal slot: NO_PRIMITIVE when it would call script code (a method, getter or Proxy trap of the'#10 +
     '  // value''s own) or throw. seen, made by the first array joined, holds the arrays whose elements are being joined, as'#10 +
-    '  // V8 joins a cycle to '''''#10 +
+    '  // V8 joins a cycle to '''', and what restConverts has found to convert'#10 +
     '  const NO_PRIMITIVE = { __proto__: null }, AN_OBJECT = { __proto__: null }, HINT_NUMBER = 0, HINT_STRING = 1;'#10 +
     '  // whether the conversion in progress is %s''s, which needs the text itself: a built-in whose text is no number'#10 +
     '  // (NOT_A_NUMBER) then answers NO_PRIMITIVE'#10 +
@@ -1548,19 +1548,41 @@ const
     '    MapPrototypeDelete(seen, v);'#10 +
     '    return last < len ? s + '','' : s;'#10 +
     '  }'#10 +
+    '  // the objects found to convert (CONVERTED) and the arrays whose elements after the first were (REST_CONVERTED), kept'#10 +
+    '  // in seen for the rest of the conversion so that an object met again is not walked again: the cost follows the'#10 +
+    '  // objects held, not how often they are met. (One that converted only because it led back to an array still being'#10 +
+    '  // converted is kept too: that array''s own answer decides, and a failure anywhere fails the whole conversion)'#10 +
+    '  const CONVERTED = { __proto__: null }, REST_CONVERTED = { __proto__: null };'#10 +
+    '  function doneIn(seen, kind) {'#10 +
+    '    let done = MapPrototypeGet(seen, kind);'#10 +
+    '    if (done === undefined) { done = new MapCtor(); MapPrototypeSet(seen, kind, done); }'#10 +
+    '    return done;'#10 +
+    '  }'#10 +
     '  // whether join converts an element with built-ins alone: a primitive but a symbol, or an object primitiveOf'#10 +
-    '  // converts to one (its text is not made)'#10 +
+    '  // converts to one (the text of a primitive element is not made)'#10 +
     '  function converts(e, seen) {'#10 +
     '    if (e === undefined || e === null) return true;'#10 +
-    '    const p = typeof e === ''object'' || typeof e === ''function'' ? primitiveOf(e, HINT_STRING, seen) : e;'#10 +
-    '    return p !== NO_PRIMITIVE && typeof p !== ''symbol'';'#10 +
+    '    if (typeof e !== ''object'' && typeof e !== ''function'') return typeof e !== ''symbol'';'#10 +
+    '    const done = doneIn(seen, CONVERTED);'#10 +
+    '    if (MapPrototypeHas(done, e)) return true;'#10 +
+    '    const p = primitiveOf(e, HINT_STRING, seen);'#10 +
+    '    if (p === NO_PRIMITIVE || typeof p === ''symbol'') return false;'#10 +
+    '    MapPrototypeSet(done, e, true);'#10 +
+    '    return true;'#10 +
     '  }'#10 +
     '  // whether join could convert every element of v (an array without accessors of its own) after the first, told'#10 +
     '  // without making their text: its dense elements, then its other own index keys, then, while it has a hole, each'#10 +
     '  // index key of its prototype chain that v does not hold, since a hole reads the data property the chain holds there'#10 +
     '  // as join does (a getter there, or a proxy or module namespace on the chain, converts by no built-in alone). The'#10 +
-    '  // cost follows the keys the array and its chain hold, not its length'#10 +
+    '  // cost follows the keys the array and its chain hold, not its length, and an array met again is not walked again'#10 +
     '  function restConverts(v, len, seen) {'#10 +
+    '    const done = doneIn(seen, REST_CONVERTED);'#10 +
+    '    if (MapPrototypeHas(done, v)) return true;'#10 +
+    '    if (!restConvertsOnce(v, len, seen)) return false;'#10 +
+    '    MapPrototypeSet(done, v, true);'#10 +
+    '    return true;'#10 +
+    '  }'#10 +
+    '  function restConvertsOnce(v, len, seen) {'#10 +
     '    const dense = denseLength(v);'#10 +
     '    for (let i = 1; i < dense; i++) if (!converts(v[i], seen)) return false;'#10 +
     '    if (dense >= len) return true;'#10 +
