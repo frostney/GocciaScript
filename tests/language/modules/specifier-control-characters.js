@@ -106,9 +106,9 @@ describe("a specifier with a control character", () => {
   });
 
   test("the same file still loads with each type when the specifier holds none of them", async () => {
-    expect((await import("./helpers/note.txt", { with: { type: "text" } })).default).toBe(
-      "Caf\u00e9 asset\nSecond line\n",
-    );
+    // A text import keeps the file's line breaks, and a Windows checkout writes this one with CRLF.
+    const text = (await import("./helpers/note.txt", { with: { type: "text" } })).default;
+    expect(text.replaceAll("\r\n", "\n")).toBe("Caf\u00e9 asset\nSecond line\n");
     expect(typeof (await import("./helpers/config.json", { with: { type: "json" } })).default).toBe("object");
     expect((await import("./helpers/asset.bin", { with: { type: "bytes" } })).default).toBeInstanceOf(Uint8Array);
   });
