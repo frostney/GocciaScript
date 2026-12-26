@@ -6447,10 +6447,12 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
           proj,
         ],
       ] as const) {
+        // a specifier with a lone surrogate names no host file, so it is a missing module before any read is
+        // decided (docs/module-resolution.md): neither the denied file nor the one outside the project is read
         const res = spawnSync([resolve(RUNNER), ...args], { cwd, env: cEnv, stdout: "pipe", stderr: "pipe" });
         const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
-        if (res.exitCode === 0 || !combined.includes("PermissionDenied"))
-          throw new Error(`${desc}: expected PermissionDenied, got exit=${res.exitCode} output=${combined}`);
+        if (res.exitCode === 0 || !combined.includes("Module not found") || /read 7|outside 99/.test(combined))
+          throw new Error(`${desc}: expected Module not found and no read, got exit=${res.exitCode} output=${combined}`);
       }
 
       for (const ext of ["json", "js"] as const) {
