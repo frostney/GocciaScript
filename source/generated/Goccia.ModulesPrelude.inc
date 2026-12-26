@@ -72,7 +72,10 @@ const
     '  // iterator. what names the call in the messages ("construct ''Headers''"). When method is the built-in values, the'#10 +
     '  // iterable an array, and the next read from its iterator the built-in one, the array is read by index instead: the'#10 +
     '  // same reads of its length and elements, in the same order, without a call and a result object for each element.'#10 +
-    '  // The read of next is the standard''s own, so a getter a script put there runs once, as it would anyway'#10 +
+    '  // The read of next is the standard''s own, so a getter a script put there runs once, as it would anyway. One case'#10 +
+    '  // differs: such a getter sees the iterator as this and may move it, or keep it and move it later, while still giving'#10 +
+    '  // the built-in next; the index loop then starts at 0 and does not see the move. Telling that case apart needs a'#10 +
+    '  // descriptor read for every sequence, which made a URLSearchParams of four pairs slower than before this shortcut'#10 +
     '  const sequenceOf = (iterable, method, convert, what) => {'#10 +
     '    const items = [];'#10 +
     '    const it = ReflectApply(method, iterable, []);'#10 +
