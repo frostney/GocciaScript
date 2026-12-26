@@ -60,6 +60,8 @@ type
     procedure TestRemovedOptionRaises;
     procedure TestHiddenOptionOmittedFromHelp;
     procedure TestUnitOptionsParse;
+    procedure TestHostPathArgumentsAreReadAsUTF8;
+    procedure TestHostPathArgumentThatIsNotUTF8Raises;
   public
     procedure SetupTests; override;
   end;
@@ -113,6 +115,23 @@ begin
   Test('Hidden options are omitted from help', TestHiddenOptionOmittedFromHelp);
   Test('Byte size, duration, and count options parse units',
     TestUnitOptionsParse);
+  Test('A host path argument is read from its bytes as UTF-8, other values ' +
+    'as their text', TestHostPathArgumentsAreReadAsUTF8);
+  Test('A host path argument whose bytes are not UTF-8 is a usage error',
+    TestHostPathArgumentThatIsNotUTF8Raises);
+end;
+
+{ AASCII's characters, then ATail, as the bytes of one argument }
+function ArgumentBytes(const AASCII: string;
+  const ATail: array of Byte): RawByteString;
+var
+  I: Integer;
+begin
+  SetLength(Result, Length(AASCII) + Length(ATail));
+  for I := 1 to Length(AASCII) do
+    Result[I] := AnsiChar(Ord(AASCII[I]));
+  for I := 0 to High(ATail) do
+    Result[Length(AASCII) + 1 + I] := AnsiChar(ATail[I]);
 end;
 
 function ParseMessage(const AArgs: array of string;
@@ -648,22 +667,38 @@ procedure TCLIOptionsTests.TestOptionalStringOptionParsing;
     Opt: TOptionalStringOption;
     Options: TOptionArray;
     Positionals: TStringList;
+    Bytes: array of RawByteString;
+    I: Integer;
+    FromBytes: Boolean;
   begin
-    Opt := TOptionalStringOption.Create('source-map', 'Write source map');
-    try
-      SetLength(Options, 1);
-      Options[0] := Opt;
-      Positionals := ParseArguments(AArgs, Options);
+    { as text, and as a host path read from the arguments' bytes, where a
+      bare `--source-map` has no value either }
+    Bytes := nil;
+    SetLength(Bytes, Length(AArgs));
+    for I := 0 to High(AArgs) do
+      Bytes[I] := ArgumentBytes(AArgs[I], []);
+    for FromBytes := False to True do
+    begin
+      Opt := TOptionalStringOption.Create('source-map', 'Write source map');
       try
-        Expect<Boolean>(Opt.Present).ToBe(True);
-        Expect<string>(Opt.Value).ToBe(AExpectedValue);
-        Expect<Integer>(Positionals.Count).ToBe(1);
-        Expect<string>(Positionals[0]).ToBe('positional');
+        Opt.WritesHostFile := FromBytes;
+        SetLength(Options, 1);
+        Options[0] := Opt;
+        if FromBytes then
+          Positionals := ParseArguments(AArgs, Bytes, Options, True)
+        else
+          Positionals := ParseArguments(AArgs, Options);
+        try
+          Expect<Boolean>(Opt.Present).ToBe(True);
+          Expect<string>(Opt.Value).ToBe(AExpectedValue);
+          Expect<Integer>(Positionals.Count).ToBe(1);
+          Expect<string>(Positionals[0]).ToBe('positional');
+        finally
+          Positionals.Free;
+        end;
       finally
-        Positionals.Free;
+        Opt.Free;
       end;
-    finally
-      Opt.Free;
     end;
   end;
 
@@ -982,6 +1017,166 @@ begin
     Expect<Boolean>(Opt.FromCommandLine).ToBe(False);
   finally
     Opt.Free;
+  end;
+end;
+
+{ Under ISO-8859-1 the bytes 64 C3 A9, the UTF-8 of dé, are decoded as the
+  text dÃ©; a file name is UTF-8 in every locale (ADR 0340), so an option that
+  names a host path, and a positional path, take the text of the bytes as
+  UTF-8, in each place a value can be given, and any other value keeps the
+  decoded text. }
+procedure TCLIOptionsTests.TestHostPathArgumentsAreReadAsUTF8;
+const
+  UTF8_OF_E_ACUTE: array[0..1] of Byte = ($C3, $A9);
+var
+  HostPath, Output, Label_: TStringOption;
+  Paths: TRepeatableOption;
+  Options: TOptionArray;
+  Positionals: TStringList;
+  Decoded, Path: string;
+begin
+  Decoded := 'd' + Char($00C3) + Char($00A9);
+  Path := 'd' + Char($00E9);
+  HostPath := TStringOption.Create('host-path', 'A host path');
+  Output := TStringOption.Create('output', 'A file to write');
+  Label_ := TStringOption.Create('label', 'Text');
+  Paths := TRepeatableOption.Create('paths', 'Host paths');
+  try
+    HostPath.NamesHostPath := True;
+    HostPath.ShortName := 'h';
+    { an option that writes a host file names a host path }
+    Output.WritesHostFile := True;
+    Paths.NamesHostPath := True;
+    Paths.ShortName := 'p';
+    Expect<Boolean>(Output.NamesHostPath).ToBe(True);
+    Expect<Boolean>(Label_.NamesHostPath).ToBe(False);
+    SetLength(Options, 4);
+    Options[0] := HostPath;
+    Options[1] := Output;
+    Options[2] := Label_;
+    Options[3] := Paths;
+    Positionals := ParseArguments(
+      ['--host-path', Decoded, '--output=' + Decoded, '--label=' + Decoded,
+       '-p', Decoded, '-p' + Decoded, Decoded],
+      [ArgumentBytes('--host-path', []),
+       ArgumentBytes('d', UTF8_OF_E_ACUTE),
+       ArgumentBytes('--output=d', UTF8_OF_E_ACUTE),
+       ArgumentBytes('--label=d', UTF8_OF_E_ACUTE),
+       ArgumentBytes('-p', []),
+       ArgumentBytes('d', UTF8_OF_E_ACUTE),
+       ArgumentBytes('-pd', UTF8_OF_E_ACUTE),
+       ArgumentBytes('d', UTF8_OF_E_ACUTE)],
+      Options, True);
+    try
+      Expect<string>(HostPath.Value).ToBe(Path);
+      Expect<string>(Output.Value).ToBe(Path);
+      Expect<string>(Label_.Value).ToBe(Decoded);
+      Expect<Integer>(Paths.Values.Count).ToBe(2);
+      Expect<string>(Paths.Values[0]).ToBe(Path);
+      Expect<string>(Paths.Values[1]).ToBe(Path);
+      Expect<Integer>(Positionals.Count).ToBe(1);
+      Expect<string>(Positionals[0]).ToBe(Path);
+    finally
+      Positionals.Free;
+    end;
+
+    { without APositionalPaths a positional keeps its text; with no bytes
+      every value does }
+    Positionals := ParseArguments(['-h', Decoded, Decoded],
+      [ArgumentBytes('-h', []), ArgumentBytes('d', UTF8_OF_E_ACUTE),
+       ArgumentBytes('d', UTF8_OF_E_ACUTE)], Options, False);
+    try
+      Expect<string>(HostPath.Value).ToBe(Path);
+      Expect<string>(Positionals[0]).ToBe(Decoded);
+    finally
+      Positionals.Free;
+    end;
+    Positionals := ParseArguments(['--host-path', Decoded, Decoded], Options);
+    try
+      Expect<string>(HostPath.Value).ToBe(Decoded);
+      Expect<string>(Positionals[0]).ToBe(Decoded);
+    finally
+      Positionals.Free;
+    end;
+  finally
+    Paths.Free;
+    Label_.Free;
+    Output.Free;
+    HostPath.Free;
+  end;
+end;
+
+{ E9, ISO-8859-1's byte for U+00E9, is not UTF-8: no text names that file,
+  so the run is refused rather than handed a path with U+FFFD in it }
+procedure TCLIOptionsTests.TestHostPathArgumentThatIsNotUTF8Raises;
+const
+  LATIN1_OF_E_ACUTE: array[0..0] of Byte = ($E9);
+var
+  HostPath: TStringOption;
+  Help: TFlagOption;
+  Options: TOptionArray;
+  Decoded, Message: string;
+  IsUsageError: Boolean;
+  Positionals: TStringList;
+begin
+  Decoded := 'd' + Char($00E9);
+  HostPath := TStringOption.Create('host-path', 'A host path');
+  Help := TFlagOption.Create('help', 'Show this help message');
+  try
+    HostPath.NamesHostPath := True;
+    SetLength(Options, 2);
+    Options[0] := HostPath;
+    Options[1] := Help;
+    Message := '';
+    IsUsageError := False;
+    try
+      Positionals := ParseArguments(['--host-path=' + Decoded],
+        [ArgumentBytes('--host-path=d', LATIN1_OF_E_ACUTE)], Options, False);
+      Positionals.Free;
+    except
+      on E: TCLIUsageError do
+      begin
+        IsUsageError := True;
+        Message := E.Message;
+      end;
+    end;
+    Expect<Boolean>(IsUsageError).ToBe(True);
+    Expect<string>(Message).ToBe('--host-path d\xE9: the path''s ' +
+      'bytes are not UTF-8, and a file name is UTF-8 in every locale');
+
+    Message := '';
+    try
+      Positionals := ParseArguments([Decoded],
+        [ArgumentBytes('d', LATIN1_OF_E_ACUTE)], Options, True);
+      Positionals.Free;
+    except
+      on E: TCLIUsageError do
+        Message := E.Message;
+    end;
+    Expect<string>(Message).ToBe('d\xE9: the path''s bytes are not ' +
+      'UTF-8, and a file name is UTF-8 in every locale');
+
+    { --help answers, wherever it stands: the refusal waits for the whole
+      command line }
+    Message := '';
+    try
+      Positionals := ParseArguments([Decoded, '--help'],
+        [ArgumentBytes('d', LATIN1_OF_E_ACUTE), ArgumentBytes('--help', [])],
+        Options, True);
+      try
+        Expect<Integer>(Positionals.Count).ToBe(0);
+      finally
+        Positionals.Free;
+      end;
+    except
+      on E: TCLIUsageError do
+        Message := E.Message;
+    end;
+    Expect<string>(Message).ToBe('');
+    Expect<Boolean>(Help.Present).ToBe(True);
+  finally
+    Help.Free;
+    HostPath.Free;
   end;
 end;
 

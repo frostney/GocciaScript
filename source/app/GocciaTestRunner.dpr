@@ -253,6 +253,7 @@ begin
   FUpdateSnapshotsAlias := AddFlag('update', 'Alias for --update-snapshots');
   FGlobalFiles := AddRepeatable('globals',
     'Inject globals from a JSON/JSON5/TOML/YAML file or a module with named exports');
+  FGlobalFiles.NamesHostPath := True;
   FInlineGlobals := AddRepeatable('global', 'Inject a single global; value is parsed as JSON or kept as a string');
   FHeapSnapshots := AddFlag('heap-snapshots',
     'Round-trip objects observed by expect() at file idle; runs files serially');

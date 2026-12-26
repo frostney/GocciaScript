@@ -336,8 +336,10 @@ begin
   FSourceMap.WritesHostFile := True;
   FHostEnvironmentModule := AddString('host-environment',
     'Configure script-visible time and randomness from a module with named exports');
+  FHostEnvironmentModule.NamesHostPath := True;
   FGlobalFiles := AddRepeatable('globals',
     'Inject globals from a JSON/JSON5/TOML/YAML file or a module with named exports');
+  FGlobalFiles.NamesHostPath := True;
   FInlineGlobals := AddRepeatable('global',
     'Inject a single global; value is parsed as JSON or kept as a string');
 
@@ -1745,8 +1747,8 @@ begin
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,
-  without write-back, to /<basename>. The entry is the command line's text, which the RTL spelled in the process
-  code page; copy-in reads a host name as its UTF-8 bytes under every locale, so it takes the entry the same way. }
+  without write-back, to /<basename>. The parser read the entry from the argument's bytes as UTF-8, as copy-in
+  reads every host name (ADR 0340). }
 function TGocciaRunnerApp.ResolveSandboxEntry(const AHost: TGocciaSandboxHost;
   const ARequest: TGocciaSandboxModeRequest): string;
 var
@@ -1754,9 +1756,7 @@ var
 begin
   if ARequest.EntrySandbox <> '' then
     Exit(AHost.Context.Fs.Normalize(ARequest.EntrySandbox));
-  if not HostPathFromCodePageText(ARequest.EntryHost, EntryHost) then
-    raise Exception.CreateFmt('the entry %s is not UTF-8, which sandbox mode reads a host name as under every ' +
-      'locale', [ARequest.EntryHost]);
+  EntryHost := ARequest.EntryHost;
   if AHost.Inputs.SandboxPathOfHostFile(EntryHost, Result) then
     Exit;
   Target := DefaultSandboxPathFor(EntryHost, EntryHost, 'the entry');
@@ -1830,7 +1830,16 @@ begin
     ConfigPath := RootConfigPath;
     if ConfigPath = '' then
     begin
+      { on Linux and macOS a path is the text of the argument's bytes as UTF-8,
+        as the parser reads it (ADR 0340); an argument whose bytes are not UTF-8
+        names no file and is kept as the parser shows it. Elsewhere the parser's
+        text is the path. }
       Arguments := GetCommandLineArguments;
+      {$IFDEF UNIX}
+      for I := 0 to High(Arguments) do
+        if ParamHostPath(I + 1, Candidate) then
+          Arguments[I] := Candidate;
+      {$ENDIF}
       StartDirectory := '';
       for I := 0 to High(Arguments) do
       begin

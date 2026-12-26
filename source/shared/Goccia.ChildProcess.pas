@@ -37,12 +37,16 @@ type
   end;
   {$ENDIF}
 
+  {$IFDEF UNIX}
+  TRawByteStringArray = array of RawByteString;
+  {$ENDIF}
+
   TChildProcess = class(TProcess)
   {$IFDEF UNIX}
   private
     FDescriptorsInUse: LongInt;
-    { What the child starts with, as the locale's bytes, made before the fork
-      since the child may not convert or allocate: the program's path, the
+    { What the child starts with, as bytes made before the fork since the
+      child may not convert or allocate: the program's path, the
       directory to start in ('' for the parent's), and argv and envp, each
       ending with nil, pointing into FChildStrings. An envp of length 0 is the
       parent's environment. }
@@ -52,6 +56,11 @@ type
     FStartsItself: Boolean;
     FChildStrings: array of RawByteString;
     FChildArgv, FChildEnvp: array of PAnsiChar;
+    { True once InheritEnvironment has run: the child then gets
+      FInheritedEnvironment, the entries of this process's environment it
+      kept, as the bytes this process was given }
+    FInheritsEnvironment: Boolean;
+    FInheritedEnvironment: array of RawByteString;
     {$IFDEF DARWIN}
     { room for the child's list of its open descriptors, made before the fork
       since the child may not allocate }
@@ -60,6 +69,12 @@ type
     procedure CloseInheritedDescriptors;
     procedure StartInChild(ASender: TObject);
     procedure PrepareChild(const AProgram: string);
+    { True when Environment[AIndex] holds a path AddEnvironmentPath added }
+    function PathEntry(const AIndex: Integer): Boolean;
+    function EnvironmentEntryBytes(const AIndex: Integer): RawByteString;
+    function KeptInheritedEntries(
+      const AOwn: array of RawByteString): TRawByteStringArray;
+    procedure ExecuteWithInheritedText;
   protected
     { Closes every descriptor from AFirst up without trying each number below
       the descriptor limit and returns True, or returns False where the system
@@ -70,14 +85,41 @@ type
       those. It runs in the forked child, so an override makes system calls
       only. }
     function CloseDescriptorsFrom(const AFirst: LongInt): Boolean; virtual;
+    { InheritEnvironment with the entries AEntries lists, ending with nil,
+      in place of this process's: a test gives it entries the process was
+      not started with }
+    procedure InheritEnvironmentFrom(const AEntries: PPAnsiChar;
+      const ALeaveOut: array of string);
   {$ENDIF}
   public
     constructor Create(AOwner: TComponent); override;
+    { Gives the child this process's environment, without the variables
+      ALeaveOut names, and the entries Environment holds after it. On Linux
+      and macOS an inherited entry keeps the bytes this process was given,
+      in every locale, the C locale included: it is not read as text, so a
+      value in another code page than the locale's, such as a path's UTF-8,
+      reaches the child as it came. An entry Environment holds replaces the
+      inherited one of its name. On Windows the entries are added to
+      Environment as GetEnvironmentString reads them, a name compared without
+      regard to case. }
+    procedure InheritEnvironment(const ALeaveOut: array of string);
+    { Adds AName=APath to Environment for a variable that holds a path, such
+      as TMPDIR or GIT_INDEX_FILE. On Linux and macOS the child gets the path
+      as its UTF-8, as it gets a parameter: a file name is UTF-8 in every
+      locale, and a program reads such a variable so (EnvironmentHostPath,
+      docs/adr/0340-a-file-name-is-utf-8-in-every-locale.md). Every other
+      entry in Environment is text, which the child gets in the locale's
+      code page. }
+    procedure AddEnvironmentPath(const AName, APath: string);
     {$IFDEF UNIX}
-    { Starts the program with its executable, working directory, parameters
-      and environment in the locale's code page, as the system takes them;
-      their strings hold UTF-8, as all text the process keeps
-      (docs/adr/0280-process-text-is-utf-8-in-every-locale.md). TProcess
+    { Starts the program with its executable, working directory and
+      parameters as UTF-8, as every file name and every path given on a
+      command line is in every locale
+      (docs/adr/0340-a-file-name-is-utf-8-in-every-locale.md), the
+      environment's text in the locale's code page, as the system takes text
+      (docs/adr/0280-process-text-is-utf-8-in-every-locale.md), a path added
+      with AddEnvironmentPath as UTF-8, and an inherited entry as the bytes
+      this process was given (InheritEnvironment). TProcess
       passes the parameters and environment as the bytes the strings hold,
       and converts the directory's and the program's names in the forked
       child, where a conversion can wait forever on a lock another thread of
@@ -103,6 +145,16 @@ uses
   SysUtils,
 
   Goccia.ProcessEncoding;
+{$ELSE}
+uses
+  SysUtils;
+{$ENDIF}
+
+{$IFDEF UNIX}
+var
+  { What Environment.Objects holds for an entry AddEnvironmentPath added:
+    its address, which no object has }
+  PathEntryMark: Byte;
 
 const
   FIRST_INHERITED_DESCRIPTOR = 3;
@@ -182,14 +234,114 @@ begin
 end;
 
 {$IFDEF UNIX}
-{ AText, which holds UTF-8 as an AnsiString made from text does, as the
-  locale's bytes (a character the locale lacks becomes '?') }
-function LocaleBytes(const AText: AnsiString): RawByteString;
+{ AText, which holds UTF-8 as an AnsiString made from text does, as UTF-8
+  bytes: a file name, or a parameter, which a program takes as the bytes of a
+  path when it names one }
+function UTF8Bytes(const AText: AnsiString): RawByteString;
 begin
   Result := AText;
-  SetCodePage(Result, DefaultFileSystemCodePage, True);
+  SetCodePage(Result, CP_UTF8, True);
 end;
 
+{ The name of AEntry, a NAME=value entry's bytes: the bytes before its first
+  '=' (all of them when it has none) }
+function EntryName(const AEntry: RawByteString): RawByteString;
+var
+  I: Integer;
+begin
+  for I := 1 to Length(AEntry) do
+    if AEntry[I] = '=' then
+      Exit(Copy(AEntry, 1, I - 1));
+  Result := AEntry;
+end;
+
+{ True when A and B hold the same bytes, whatever code page each is marked
+  with }
+function SameBytes(const A, B: RawByteString): Boolean;
+begin
+  Result := (Length(A) = Length(B)) and
+    ((Length(A) = 0) or (CompareByte(A[1], B[1], Length(A)) = 0));
+end;
+
+function TChildProcess.PathEntry(const AIndex: Integer): Boolean;
+begin
+  Result := Environment.Objects[AIndex] = TObject(@PathEntryMark);
+end;
+
+procedure TChildProcess.InheritEnvironment(const ALeaveOut: array of string);
+begin
+  InheritEnvironmentFrom(envp, ALeaveOut);
+end;
+
+procedure TChildProcess.InheritEnvironmentFrom(const AEntries: PPAnsiChar;
+  const ALeaveOut: array of string);
+var
+  Entry: PPAnsiChar;
+  Bytes, Name: RawByteString;
+  Count, Length_, J: Integer;
+  LeftOut: Boolean;
+begin
+  FInheritsEnvironment := True;
+  SetLength(FInheritedEnvironment, 0);
+  Count := 0;
+  Entry := AEntries;
+  while (Entry <> nil) and (Entry^ <> nil) do
+  begin
+    Length_ := StrLen(Entry^);
+    Bytes := '';
+    SetLength(Bytes, Length_);
+    if Length_ > 0 then
+      Move(Entry^^, Bytes[1], Length_);
+    Name := EntryName(Bytes);
+    LeftOut := Length_ = 0;
+    for J := Low(ALeaveOut) to High(ALeaveOut) do
+      if SameBytes(Name, UTF8Bytes(ALeaveOut[J])) then
+        LeftOut := True;
+    if not LeftOut then
+    begin
+      if Count = Length(FInheritedEnvironment) then
+        SetLength(FInheritedEnvironment, 2 * Count + 16);
+      FInheritedEnvironment[Count] := Bytes;
+      Inc(Count);
+    end;
+    Inc(Entry);
+  end;
+  SetLength(FInheritedEnvironment, Count);
+end;
+
+procedure TChildProcess.AddEnvironmentPath(const AName, APath: string);
+begin
+  Environment.AddObject(AName + '=' + APath, TObject(@PathEntryMark));
+end;
+{$ELSE}
+procedure TChildProcess.InheritEnvironment(const ALeaveOut: array of string);
+var
+  Entry, Name: string;
+  K, J: Integer;
+  LeftOut: Boolean;
+begin
+  { GetEnvironmentString counts from 1: index 0 answers the first entry
+    again and a loop to Count - 1 never reaches the last }
+  for K := 1 to GetEnvironmentVariableCount do
+  begin
+    Entry := GetEnvironmentString(K);
+    Name := Copy(Entry, 1, Pos('=', Entry) - 1);
+    LeftOut := Entry = '';
+    for J := Low(ALeaveOut) to High(ALeaveOut) do
+      if SameText(Name, ALeaveOut[J]) then
+        LeftOut := True;
+    if not LeftOut then
+      Environment.Add(Entry);
+  end;
+end;
+
+procedure TChildProcess.AddEnvironmentPath(const AName, APath: string);
+begin
+  Environment.Add(AName + '=' + APath);
+end;
+{$ENDIF}
+
+{$IFDEF UNIX}
 { The program to exec: Executable when it names a file, else the file of that
   name on PATH, as TProcess finds it; '' when there is none }
 function ResolveExecutable(const AExecutable: string): string;
@@ -197,35 +349,81 @@ begin
   if FileExists(AExecutable) then
     Result := AExecutable
   else
-    Result := ExeSearch(AExecutable, LocaleEnvironmentVariable('PATH'));
+    Result := ExeSearch(AExecutable, EnvironmentHostPath('PATH'));
+end;
+
+{ The bytes the child gets for Environment[AIndex]: a path's UTF-8, or text
+  in the locale's code page }
+function TChildProcess.EnvironmentEntryBytes(
+  const AIndex: Integer): RawByteString;
+begin
+  if PathEntry(AIndex) then
+    Result := UTF8Bytes(Environment[AIndex])
+  else
+    Result := LocaleBytesOfText(Environment[AIndex]);
+end;
+
+{ The inherited entries the child gets: those whose name no entry in
+  Environment has, which AOwn holds as the child gets them }
+function TChildProcess.KeptInheritedEntries(
+  const AOwn: array of RawByteString): TRawByteStringArray;
+var
+  I, J, Count: Integer;
+  Name: RawByteString;
+  Replaced: Boolean;
+begin
+  SetLength(Result, Length(FInheritedEnvironment));
+  Count := 0;
+  for I := 0 to High(FInheritedEnvironment) do
+  begin
+    Name := EntryName(FInheritedEnvironment[I]);
+    Replaced := False;
+    for J := 0 to High(AOwn) do
+      if SameBytes(Name, EntryName(AOwn[J])) then
+        Replaced := True;
+    if not Replaced then
+    begin
+      Result[Count] := FInheritedEnvironment[I];
+      Inc(Count);
+    end;
+  end;
+  SetLength(Result, Count);
 end;
 
 { AProgram: the path the child execs }
 procedure TChildProcess.PrepareChild(const AProgram: string);
 var
-  I, Count: Integer;
+  I, First, EntryCount: Integer;
+  Own, Inherited_: TRawByteStringArray;
 begin
-  FChildPath := LocaleBytes(AProgram);
-  FChildDirectory := LocaleBytes(CurrentDirectory);
-  Count := 1 + Parameters.Count + Environment.Count;
-  SetLength(FChildStrings, Count);
-  FChildStrings[0] := LocaleBytes(Executable);
-  for I := 0 to Parameters.Count - 1 do
-    FChildStrings[1 + I] := LocaleBytes(Parameters[I]);
+  FChildPath := UTF8Bytes(AProgram);
+  FChildDirectory := UTF8Bytes(CurrentDirectory);
+  SetLength(Own, Environment.Count);
   for I := 0 to Environment.Count - 1 do
-    FChildStrings[1 + Parameters.Count + I] := LocaleBytes(Environment[I]);
+    Own[I] := EnvironmentEntryBytes(I);
+  Inherited_ := KeptInheritedEntries(Own);
+  EntryCount := Length(Inherited_) + Length(Own);
+  First := 1 + Parameters.Count;
+  SetLength(FChildStrings, First + EntryCount);
+  FChildStrings[0] := UTF8Bytes(Executable);
+  for I := 0 to Parameters.Count - 1 do
+    FChildStrings[1 + I] := UTF8Bytes(Parameters[I]);
+  for I := 0 to High(Inherited_) do
+    FChildStrings[First + I] := Inherited_[I];
+  for I := 0 to High(Own) do
+    FChildStrings[First + Length(Inherited_) + I] := Own[I];
   SetLength(FChildArgv, Parameters.Count + 2);
   for I := 0 to Parameters.Count do
     FChildArgv[I] := PAnsiChar(FChildStrings[I]);
   FChildArgv[Parameters.Count + 1] := nil;
-  if Environment.Count = 0 then
+  if (EntryCount = 0) and not FInheritsEnvironment then
     SetLength(FChildEnvp, 0)
   else
   begin
-    SetLength(FChildEnvp, Environment.Count + 1);
-    for I := 0 to Environment.Count - 1 do
-      FChildEnvp[I] := PAnsiChar(FChildStrings[1 + Parameters.Count + I]);
-    FChildEnvp[Environment.Count] := nil;
+    SetLength(FChildEnvp, EntryCount + 1);
+    for I := 0 to EntryCount - 1 do
+      FChildEnvp[I] := PAnsiChar(FChildStrings[First + I]);
+    FChildEnvp[EntryCount] := nil;
   end;
 end;
 
@@ -250,6 +448,42 @@ begin
     ChildEnvironment := @FChildEnvp[0];
   FpExecve(PAnsiChar(FChildPath), @FChildArgv[0], ChildEnvironment);
   FpExit(127);
+end;
+
+{ Runs TProcess's own start, which makes the child's environment from
+  Environment's text, with the inherited entries it keeps put before
+  Environment's own, as text, for the length of the start: a program started
+  from ApplicationName or CommandLine, or in a new console, still gets the
+  environment InheritEnvironment gave it, though not byte for byte. }
+procedure TChildProcess.ExecuteWithInheritedText;
+var
+  Saved: TStringList;
+  Own: TRawByteStringArray;
+  Inherited_: TRawByteStringArray;
+  I: Integer;
+begin
+  if not FInheritsEnvironment then
+  begin
+    inherited Execute;
+    Exit;
+  end;
+  Saved := TStringList.Create;
+  try
+    Saved.Assign(Environment);
+    SetLength(Own, Environment.Count);
+    for I := 0 to Environment.Count - 1 do
+      Own[I] := EnvironmentEntryBytes(I);
+    Inherited_ := KeptInheritedEntries(Own);
+    for I := High(Inherited_) downto 0 do
+      Environment.Insert(0, TextFromLocaleBytes(Inherited_[I]));
+    try
+      inherited Execute;
+    finally
+      Environment.Assign(Saved);
+    end;
+  finally
+    Saved.Free;
+  end;
 end;
 
 { A descriptor opened before the soft descriptor limit was lowered can lie
@@ -286,7 +520,7 @@ begin
   {$POP}
   if not FStartsItself then
   begin
-    inherited Execute;
+    ExecuteWithInheritedText;
     Exit;
   end;
   Resolved := ResolveExecutable(Executable);
