@@ -28,6 +28,7 @@ type
 const
   ofElemGuard = 64;     { element writes go through the checked path }
   ofLenReadOnly = 128;  { an array's length is not writable }
+  ENUMERATE_KEYS = 0;   { EnumerableOwn's Kind; 1 the values, 2 the entries }
 
 { 6.2.6.5 ToPropertyDescriptor; the descriptor's values are rooted by the caller }
 function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
@@ -55,6 +56,8 @@ function IsArrayV(V: TValue; var R: Boolean): Boolean;
 function PreventExtensionsV(O: TValue; var Ok: Boolean): Boolean;
 { [[Delete]] of the object O: Ok False when the property stays }
 function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
+{ 7.3.23 EnumerableOwnProperties of the object O, as an array: Kind ENUMERATE_KEYS, or its values or entries }
+function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean;
 { [[OwnPropertyKeys]] as an array: integer keys ascending, strings in order, then symbols }
 function OwnPropertyKeysV(O: TValue; var Res: TValue): Boolean;
 { 7.1.18 ToObject }
@@ -545,7 +548,7 @@ begin
   PushRoot(O);
   if not ArrayLengthFromValue(D.Value, NewLen) then begin PopRoots(1); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
-    are read-only ones }
+    are read-only ones, but for a shrink a non-configurable element stops (sfDeleteStopped) }
   SetFailReason := sfReadOnly;
   O := RootAt(TempTop - 1);
   PopRoots(1);
@@ -568,6 +571,8 @@ begin
     begin
       ArraySetLengthAny(P, I);
       if D.HasWritable and not D.Writable then ArrayLockLength(P);
+      SetFailReason := sfDeleteStopped;
+      SetFailIndex := I - 1;
       Ok := False;
       Exit(True);
     end;
@@ -580,6 +585,17 @@ begin
   P := ObjOf(O);
   if D.HasWritable and not D.Writable then ArrayLockLength(P);
   Result := True;
+end;
+
+{ 10.4.2.4 ArraySetLength with a descriptor of only a value: the [[DefineOwnProperty]] of an array's length that an
+  ordinary [[Set]] makes (10.1.9.2 step 2.d.iv), for the VM's assignment (ArraySetLengthHook) }
+function ArraySetLengthValue(A, V: TValue; var Ok: Boolean): Boolean;
+var D: TPropDesc;
+begin
+  EmptyDesc(D);
+  D.HasValue := True;
+  D.Value := V;
+  Result := ArrayDefineLength(A, D, Ok);
 end;
 
 { 10.5.6 [[DefineOwnProperty]] of a proxy, through its trap }
@@ -843,8 +859,6 @@ begin
   Ext := (ObjOf(O)^.OFlags and 8) = 0;
   Result := True;
 end;
-
-function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean; forward;
 
 { a proxy's string keys, through its ownKeys trap }
 function Obj_StringKeys(PV: TValue; var Res: TValue): Boolean;
@@ -1326,9 +1340,10 @@ begin
     end;
     SetFailReason := sfReadOnly;
     Result := DefineOwnPropertyV(RootAt(Base + 2), Key, ND, Ok);
-    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal; otherwise name the step
-      from the receiver (through its proxies to the target), read through the root, which a collection kept current }
-    if Result and not Ok and (SetFailReason <> sfProxyDefine) then
+    { the receiver refused the definition: ProxyDefineOwnProperty recorded a trap's refusal, ArrayDefineLength a shrink
+      a non-configurable element stopped; otherwise name the step from the receiver (through its proxies to the
+      target), read through the root, which a collection kept current }
+    if Result and not Ok and (SetFailReason <> sfProxyDefine) and (SetFailReason <> sfDeleteStopped) then
     begin
       R := RootAt(Base + 2);
       while IsObject(R) and (ObjOf(R)^.OKind = okProxy) do R := ObjOf(R)^.Aux1;
@@ -1612,7 +1627,7 @@ begin
   if not ThisSymbol(Args[0], S) then Exit(False);
   D := SymbolDescription(S);
   if D = VUndefined then Res := StrFromUnicode('Symbol()')
-  else Res := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(D)) + ')');
+  else Exit(StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(D)) + ')', Res));
   Result := True;
 end;
 
@@ -2045,6 +2060,7 @@ begin
   TemplateCache := VUndefined;
   RealmVals([@TemplateCache]);
   SetReceiverHook := @SetWithReceiver;
+  ArraySetLengthHook := @ArraySetLengthValue;
   SetProtoHook := @SetPrototypeOfV;
   ProxyCheckHook := @ProxyCheckOM;
   ToObjectHook := @ToObjectV;

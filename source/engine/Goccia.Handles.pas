@@ -22,7 +22,7 @@ unit Goccia.Handles;
 interface
 
 uses
-  SysUtils, Goccia.Core;
+  SysUtils, Goccia.Core, Goccia.VM;
 
 const
   { the slots of a table's first block (a power of two); each block after it has as many as all before it }
@@ -51,18 +51,19 @@ type
   { why a use of a handle failed (EGocciaValueError.Status). The numbers are fixed: new ones go to the end of their
     group, and a caller treats one it does not know as a failure }
   TGocciaValueStatus = (
-    { the host's own mistakes: nothing ran }
+    { what the host asked is refused. Script may have run before it was found out: a call that made one handle too many
+      had its effects }
     gvsWrongThread = 1,          { not the engine's thread }
     gvsEngineEnded = 2,          { the engine was freed }
     gvsReleased = 3,             { the handle's last hold was released, or the scope was closed }
     gvsOtherEngine = 4,          { the handle or scope is another engine's }
     gvsUnset = 5,                { no handle: Default(TGocciaHandle) }
-    gvsRefused = 6,              { the engine cannot do it now (the message says why) }
+    gvsRefused = 6,              { the engine cannot do it, or not now (the message says why) }
     gvsTooMany = 7,              { no room for another handle or function }
-    { what the script did: Thrown has the value, and a native function that lets the exception pass throws it on }
-    gvsThrown = 16,              { an exception of the script }
+    { what ended the script. A host's function that lets the exception pass throws it on }
+    gvsThrown = 16,              { an exception of the script: Thrown has the value }
     gvsTimeout = 17, gvsInstructionLimit = 18, gvsMemoryLimit = 19,   { a spent limit }
-    gvsStopped = 20);            { the host's stop request }
+    gvsStopped = 20);            { the host's stop request, or an audit that failed }
 
   { the language's types, a function apart from the other objects as typeof has it }
   TGocciaValueType = (gvtUndefined, gvtNull, gvtBoolean, gvtNumber, gvtString, gvtSymbol, gvtBigInt, gvtObject,
@@ -77,14 +78,15 @@ type
     FThrown: TGocciaHandle;
     FErrorName, FErrorText, FStack, FFileName: UnicodeString;
     FLine, FColumn: Integer;
+    { AOther's failure in place of its own }
+    procedure Become(AOther: EGocciaValueError);
   public
     destructor Destroy; override;
     property Status: TGocciaValueStatus read FStatus;
-    { what the script threw, or a spent limit's or a stop's own error; not set for a mistake of the host's. The
-      exception holds it: Retain it to keep it longer }
+    { gvsThrown: the value. The exception holds it: Retain it to keep it longer }
     property Thrown: TGocciaHandle read FThrown;
-    { the thrown error's name and message, its stack and where it was made ('' and 0 when it has none), read without
-      running script code }
+    { the thrown error's name and message (Message is both, in the system's code page), its stack and where it was made,
+      read without running script code. For another value and a mistake of the host's, ErrorText alone }
     property ErrorName: UnicodeString read FErrorName;
     property ErrorText: UnicodeString read FErrorText;
     property Stack: UnicodeString read FStack;
@@ -95,10 +97,12 @@ type
 
   { a host's function (NewFunction). This and Args belong to a scope that closes when it returns, as every handle it
     takes and does not Retain; Res starts unset, which is undefined. It throws with AValues.Throw or ThrowError, and an
-    EGocciaValueError of the script's that it does not catch throws on. Any other exception leaves the engine }
+    EGocciaValueError of the script's that it does not catch throws on. Any other exception ends the script as a stop
+    does, and is raised from the host's own call that ran it }
   TGocciaHostFunction = procedure(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
     const AArgs: array of TGocciaHandle; var ARes: TGocciaHandle);
-  { told once that no call will use AData again. It must not raise }
+  { told once that no call will use AData again. It frees what is the host's: of the engine it may only release
+    handles (anything else is gvsRefused), and it must not raise }
   TGocciaCleanUp = procedure(AData: Pointer);
 
   { an engine's values as handles (TGocciaEngine.Values). Every routine but Release is for the engine's thread and
@@ -192,6 +196,9 @@ type
     { throws from a host's function: raises gvsThrown with AValue, or with a new error (NewError) }
     procedure Throw(const AValue: TGocciaHandle);
     procedure ThrowError(const AName, AMessage: UnicodeString);
+    { AValue as a global constant of every script and module compiled from now on; a TypeError for a name that a
+      built-in or a script has }
+    procedure DefineGlobal(const AName: UnicodeString; const AValue: TGocciaHandle);
     { ---- raw values, for code that also uses the engine's own routines ---- }
     function FromRaw(AValue: TValue): TGocciaHandle;
     { right until the next allocation: root it as any TValue }
@@ -201,18 +208,24 @@ type
   { the engine's part (Goccia.Embed). Open: an entry for work with handles that comes from outside one, True when it
     opened one, False inside an entry; ARunsScript False for work that only allocates. It raises EGocciaValueError
     (ValueError) when the engine cannot take it. Close ends an entry Open opened: AReturned False when an exception of
-    the host's is leaving it. The limit it met is read (StoppedStatus) before it clears it, and is its result }
+    the host's is leaving it. Its result is the limit or stop request that it met itself (ScriptError), nil without
+    one }
   TValuesOpen = function(ARunsScript: Boolean): Boolean of object;
-  TValuesClose = procedure(ARunsScript, AReturned: Boolean) of object;
+  TValuesClose = function(ARunsScript, AReturned: Boolean): EGocciaValueError of object;
 
   TGocciaValues = class;
 
   { one use of the table from the host: what it opened and has to undo }
   TValuesUse = record
     Base: Integer;
-    Opened, RunsScript, Returned: Boolean;
+    { Nested: script run inside an entry. Kept is what ran before it, for an exception of the host's that a caller
+      further out catches: the entry goes on without the calls it left }
+    Opened, Nested, RunsScript, Returned: Boolean;
+    Kept: TActivation;
     { a handle given that the caller has not got yet }
     Given: TGocciaHandle;
+    { the exception on its way to the caller }
+    Error: EGocciaValueError;
   end;
 
   THandleList = array[0..MaxInt div SizeOf(TGocciaHandle) - 1] of TGocciaHandle;
@@ -249,8 +262,10 @@ type
     { the slots made; a slot below it has its block }
     FSlotCount: LongInt;
     FFree: UInt32;
-    { the slots other threads emptied (index + 1) }
+    { the slots other threads emptied (index + 1), and those of them this thread has taken over to use again, one as
+      each is needed: however many there are, taking a handle touches one }
     FReleased: LongInt;
+    FTaken: UInt32;
     FHeld: Int64;
     FYoung: array of UInt32;
     FYoungCount: Integer;
@@ -260,6 +275,8 @@ type
     FScopes: array of record Start: Integer; Serial: Int64; end;
     FScopeCount: Integer;
     FScopeSerial: Int64;
+    { the scopes below it belong to what is around the host's function that runs, its own scope included }
+    FScopeFloor: Integer;
     FFunctions: array of THostFunctionRow;
     FFunctionCount: Integer;
     FFreeFunction, FDueFunction: Integer;
@@ -269,7 +286,8 @@ type
     function SlotAt(AIndex: UInt32): PHandleSlot; inline;
     function NewSlot: UInt32;
     procedure FreeSlot(AIndex: UInt32; ASlot: PHandleSlot);
-    procedure TakeReleased;
+    procedure TakeOver;
+    procedure FreeReleased;
     function TryLower(ASlot: PHandleSlot; ATurn: UInt32; out ALast: Boolean): Boolean;
     procedure CheckUsable; inline;
     procedure RefuseUse;
@@ -285,6 +303,9 @@ type
     function Give(var AUse: TValuesUse; AOk: Boolean; AValue: TValue): TGocciaHandle;
     procedure Need(var AUse: TValuesUse; AOk: Boolean);
     function PushKey(const AName: UnicodeString): Boolean;
+    procedure NeedRoom(var AUse: TValuesUse; const AText: UnicodeString; ACopies: Integer);
+    procedure RunHostFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue);
+    function ThrowCaught(AError: EGocciaValueError): Boolean;
     procedure PushArgs(const AArgs: array of TGocciaHandle);
     function GetKeyed(const AObject: TGocciaHandle; AByName: Boolean; const AName: UnicodeString;
       const AKey: TGocciaHandle): TGocciaHandle;
@@ -306,6 +327,8 @@ type
     procedure EndEngine;
     { runs the clean-ups that collections since the last use made due (the engine calls it as an entry ends) }
     procedure RunDueCleanUps;
+    { a clean-up is running: the engine takes no entry }
+    property Cleaning: Boolean read FCleaning;
     { a hold on AValue that no scope has (a run's result) }
     function TakeUnscoped(AValue: TValue): TGocciaHandle;
     { the exception for Pending, which it takes: what a script threw, or the limit that ended it }
@@ -361,20 +384,25 @@ type
     function Construct(const AConstructor: TGocciaHandle; const AArgs: array of TGocciaHandle): TGocciaHandle;
     procedure Throw(const AValue: TGocciaHandle);
     procedure ThrowError(const AName, AMessage: UnicodeString);
+    procedure DefineGlobal(const AName: UnicodeString; const AValue: TGocciaHandle);
     function FromRaw(AValue: TValue): TGocciaHandle;
     function ToRaw(const AHandle: TGocciaHandle): TValue;
   end;
 
 { an EGocciaValueError of the engine's, with a message and no thrown value }
 function ValueError(AStatus: TGocciaValueStatus; const AMessage: UnicodeString): EGocciaValueError;
+{ the one for a spent limit or a stop request, with its error's name and text }
+function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString): EGocciaValueError;
 
 implementation
 
 uses
-  Math, Goccia.BigIntV, Goccia.JSON, Goccia.ObjModel, Goccia.Thrown, Goccia.Typed, Goccia.TypedArrays, Goccia.VM,
-  Goccia.ThreadState;
+  Math, Goccia.BigIntV, Goccia.JSON, Goccia.ObjModel, Goccia.Promise, Goccia.Thrown, Goccia.Typed,
+  Goccia.TypedArrays, Goccia.EngineFault, Goccia.ThreadState;
 
 const
+  { by AbortKind }
+  ABORT_STATUS: array[1..4] of TGocciaValueStatus = (gvsTimeout, gvsInstructionLimit, gvsMemoryLimit, gvsStopped);
   ERROR_NAMES: array[0..6] of UnicodeString = ('Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError',
     'URIError', 'EvalError');
   FIRST_BLOCK = 1 shl HANDLE_FIRST_BLOCK_BITS;
@@ -400,6 +428,33 @@ function ValueError(AStatus: TGocciaValueStatus; const AMessage: UnicodeString):
 begin
   Result := EGocciaValueError.Create(string(AMessage));
   Result.FStatus := AStatus;
+  Result.FErrorText := AMessage;
+end;
+
+function LimitError(AStatus: TGocciaValueStatus; const AName, AText: UnicodeString): EGocciaValueError;
+begin
+  Result := ValueError(AStatus, AName + ': ' + AText);
+  Result.FErrorName := AName;
+  Result.FErrorText := AText;
+end;
+
+procedure EGocciaValueError.Become(AOther: EGocciaValueError);
+var Mine: TGocciaHandle; Values: IGocciaValues;
+begin
+  Message := AOther.Message;
+  FStatus := AOther.FStatus;
+  FErrorName := AOther.FErrorName;
+  FErrorText := AOther.FErrorText;
+  FStack := AOther.FStack;
+  FFileName := AOther.FFileName;
+  FLine := AOther.FLine;
+  FColumn := AOther.FColumn;
+  Mine := FThrown;
+  FThrown := AOther.FThrown;
+  AOther.FThrown := Mine;
+  Values := FValues;
+  FValues := AOther.FValues;
+  AOther.FValues := Values;
 end;
 
 destructor EGocciaValueError.Destroy;
@@ -485,24 +540,44 @@ begin
   FFree := AIndex + 1;
 end;
 
-{ the slots other threads emptied }
-procedure TGocciaValues.TakeReleased;
-var I, N: UInt32; S: PHandleSlot;
+{ the list of the slots other threads emptied, when the last one is used up. The barrier is Release's other half: an
+  interlocked exchange orders nothing around it on arm64 }
+procedure TGocciaValues.TakeOver;
 begin
-  I := UInt32(InterlockedExchange(FReleased, 0));
-  while I <> 0 do
+  if (FTaken <> 0) or (FReleased = 0) then Exit;
+  FTaken := UInt32(InterlockedExchange(FReleased, 0));
+  ReadWriteBarrier;
+end;
+
+{ every slot other threads emptied: a collection must not keep their values }
+procedure TGocciaValues.FreeReleased;
+var I: UInt32; S: PHandleSlot;
+begin
+  TakeOver;
+  while FTaken <> 0 do
   begin
-    S := SlotAt(I - 1);
-    N := S^.Next;
-    FreeSlot(I - 1, S);
-    I := N;
+    I := FTaken - 1;
+    S := SlotAt(I);
+    FTaken := S^.Next;
+    FreeSlot(I, S);
+    TakeOver;
   end;
 end;
 
 function TGocciaValues.TakeUnscoped(AValue: TValue): TGocciaHandle;
 var I: UInt32; S: PHandleSlot;
 begin
-  if FReleased <> 0 then TakeReleased;
+  if FFree = 0 then
+  begin
+    TakeOver;
+    if FTaken <> 0 then
+    begin
+      I := FTaken - 1;
+      S := SlotAt(I);
+      FTaken := S^.Next;
+      FreeSlot(I, S);
+    end;
+  end;
   if FFree <> 0 then
   begin
     I := FFree - 1;
@@ -539,12 +614,14 @@ end;
 
 procedure TGocciaValues.CheckUsable; inline;
 begin
-  if ValuesNow <> Self then RefuseUse;
+  if (ValuesNow <> Self) or FCleaning then RefuseUse;
 end;
 
 procedure TGocciaValues.RefuseUse;
 begin
   if FEnded <> 0 then raise ValueError(gvsEngineEnded, 'The engine of these values was freed');
+  if (FThread = GetCurrentThreadId) and FCleaning then
+    raise ValueError(gvsRefused, 'A clean-up of the host''s may only release handles');
   if FThread = GetCurrentThreadId then
     raise ValueError(gvsRefused, 'Another engine took this thread since: the engine of these values cannot run');
   raise ValueError(gvsWrongThread, 'These values belong to an engine on another thread, which may only release them');
@@ -575,7 +652,7 @@ end;
 procedure TGocciaValues.Visit;
 var I: Integer; S: PHandleSlot;
 begin
-  if FReleased <> 0 then TakeReleased;
+  FreeReleased;
   if GCInMinor then
     for I := 0 to FYoungCount - 1 do
     begin
@@ -620,7 +697,7 @@ begin
 end;
 
 procedure TGocciaValues.Release(const AHandle: TGocciaHandle);
-var S: PHandleSlot; Last: Boolean; Head: LongInt;
+var S: PHandleSlot; Last: Boolean; Head, Was: LongInt;
 begin
   if AHandle.FEngine = 0 then Exit;
   if AHandle.FEngine <> FNumber then RefuseHandle(AHandle);
@@ -634,11 +711,14 @@ begin
     FreeSlot(AHandle.FSlot, S);
     Exit;
   end;
+  { the slot is the engine's thread's as soon as it is on the list }
   Head := FReleased;
   repeat
-    S^.Next := UInt32(Head);
-    Head := InterlockedCompareExchange(FReleased, LongInt(AHandle.FSlot + 1), Head);
-  until UInt32(Head) = S^.Next;
+    Was := Head;
+    S^.Next := UInt32(Was);
+    ReadWriteBarrier;
+    Head := InterlockedCompareExchange(FReleased, LongInt(AHandle.FSlot + 1), Was);
+  until Head = Was;
 end;
 
 procedure TGocciaValues.AddToScope(const AHandle: TGocciaHandle);
@@ -670,6 +750,8 @@ begin
   Result := AScope.FIndex;
   if (Result >= FScopeCount) or (FScopes[Result].Serial <> AScope.FSerial) then
     raise ValueError(gvsReleased, 'The scope is closed');
+  if Result < FScopeFloor then
+    raise ValueError(gvsRefused, 'The scope was opened outside the host''s function that runs, which cannot close it');
 end;
 
 { closes scope AIndex and those in it }
@@ -704,7 +786,7 @@ end;
 function TGocciaValues.HeldCount: Int64;
 begin
   CheckUsable;
-  if FReleased <> 0 then TakeReleased;
+  FreeReleased;
   Result := FHeld;
 end;
 
@@ -717,27 +799,66 @@ begin
   RunDueCleanUps;
   AUse.RunsScript := ARunsScript;
   AUse.Opened := FOpen(ARunsScript);
+  AUse.Nested := ARunsScript and not AUse.Opened;
+  if AUse.Nested then
+  begin
+    AUse.Kept := ActivationNow;
+    PushRoot(GetAsyncContext);
+  end;
   AUse.Base := TempTop;
 end;
 
 procedure TGocciaValues.EndUse(var AUse: TValuesUse);
+var E: EGocciaValueError;
 begin
   if TempTop > AUse.Base then PopRoots(TempTop - AUse.Base);
+  if AUse.Nested then
+  begin
+    if AUse.Returned then PopRoots(1)
+    else
+    begin
+      SetAsyncContext(RootAt(TempTop - 1));
+      UnwindActivation(AUse.Kept);
+    end;
+    Exit;
+  end;
   if not AUse.Opened then Exit;
   try
-    FClose(AUse.RunsScript, AUse.Returned);
+    E := FClose(AUse.RunsScript, AUse.Returned);
   except
-    { the use worked, but its entry ended with a limit: the caller never gets the handle }
     Release(AUse.Given);
     raise;
   end;
+  if E = nil then Exit;
+  { the use worked, but its entry ended with a limit: the caller never gets the handle }
+  Release(AUse.Given);
+  if AUse.Error = nil then raise E;
+  AUse.Error.Become(E);
+  E.Free;
 end;
 
 { AOk False: raises what is pending }
 procedure TGocciaValues.Need(var AUse: TValuesUse; AOk: Boolean);
 begin
+  { what ended the script ends the use, though something on the way took its error (an async function's promise, a
+    host's function that caught it) }
+  if AUse.RunsScript and (AbortKind <> 0) then
+  begin
+    RaiseHostException;
+    AOk := False;
+  end;
   AUse.Returned := True;
-  if not AOk then raise ScriptError;
+  if AOk then Exit;
+  AUse.Error := ScriptError;
+  raise AUse.Error;
+end;
+
+{ the memory limit's say on a text of the host's that the engine is about to copy ACopies times }
+procedure TGocciaValues.NeedRoom(var AUse: TValuesUse; const AText: UnicodeString; ACopies: Integer);
+begin
+  if Length(AText) > MAX_STRING_LENGTH then Need(AUse, Goccia.VM.ThrowError('RangeError', 'Invalid string length'))
+  else Need(AUse, ReserveHeap(StringBytes(Length(AText)) * ACopies));
+  AUse.Returned := False;
 end;
 
 function TGocciaValues.Give(var AUse: TValuesUse; AOk: Boolean; AValue: TValue): TGocciaHandle;
@@ -748,37 +869,25 @@ begin
 end;
 
 function TGocciaValues.ScriptError: EGocciaValueError;
-var D: TThrownError; Text: UnicodeString; Status: TGocciaValueStatus; Kind: Integer;
+var D: TThrownError; Text: UnicodeString;
 begin
-  Kind := AbortKind;
-  case Kind of
-    0: Status := gvsThrown;
-    1: Status := gvsTimeout;
-    2: Status := gvsInstructionLimit;
-    3: Status := gvsMemoryLimit;
-  else Status := gvsStopped;
+  { a spent limit refuses every call: its error is the limit's own, whatever is pending }
+  if AbortKind <> 0 then
+  begin
+    Pending := VUndefined;
+    Exit(LimitError(ABORT_STATUS[AbortKind], AbortErrorName, AbortErrorMessage));
   end;
   PushRoot(Pending);
   Pending := VUndefined;
+  Text := ThrownText(RootAt(TempTop - 1));
+  if Text = '' then Text := 'uncaught exception';
   D := Default(TThrownError);
-  if Kind <> 0 then
-  begin
-    { a spent limit refuses every call: its error is the limit's own }
-    D.Name := AbortErrorName;
-    D.Text := AbortErrorMessage;
-    Text := D.Name + ': ' + D.Text;
-  end
-  else
-  begin
-    Text := ThrownText(RootAt(TempTop - 1));
-    if Text = '' then Text := 'uncaught exception';
-    DescribeThrown(RootAt(TempTop - 1), D);
-  end;
-  Result := ValueError(Status, Text);
+  DescribeThrown(RootAt(TempTop - 1), D);
+  Result := ValueError(gvsThrown, Text);
   Result.FValues := Self;
   Result.FThrown := TakeUnscoped(RootAt(TempTop - 1));
   Result.FErrorName := D.Name;
-  Result.FErrorText := D.Text;
+  if D.IsError then Result.FErrorText := D.Text else Result.FErrorText := Text;
   Result.FStack := D.Stack;
   Result.FFileName := D.FileName;
   Result.FLine := D.Line;
@@ -823,7 +932,7 @@ var U: TValuesUse; V: TValue; Ok: Boolean;
 begin
   BeginUse(U, False);
   try
-    Ok := StrFromWideCharsChecked(PWideChar(AText), Length(AText), V);
+    Ok := StrFromUnicodeChecked(AText, V);
     Result := Give(U, Ok, V);
   finally
     EndUse(U);
@@ -846,7 +955,7 @@ var U: TValuesUse; V, B: TValue; Ok: Boolean;
 begin
   BeginUse(U, False);
   try
-    Ok := StrFromWideCharsChecked(PWideChar(AText), Length(AText), V) and ToBigIntV(V, B);
+    Ok := StrFromUnicodeChecked(AText, V) and ToBigIntV(V, B);
     Result := Give(U, Ok, B);
   finally
     EndUse(U);
@@ -906,6 +1015,8 @@ begin
   if not IsErrorName(AName) then raise ValueError(gvsRefused, 'NewError makes no ' + AName);
   BeginUse(U, False);
   try
+    { its message, and its stack, which begins with the message, as the script and as the host see it }
+    NeedRoom(U, AMessage, 3);
     Goccia.VM.ThrowError(AName, AMessage);
     V := Pending;
     Pending := VUndefined;
@@ -1105,7 +1216,7 @@ end;
 function TGocciaValues.PushKey(const AName: UnicodeString): Boolean;
 var V: TValue;
 begin
-  Result := StrFromWideCharsChecked(PWideChar(AName), Length(AName), V);
+  Result := StrFromUnicodeChecked(AName, V);
   if Result then PushRoot(V);
 end;
 
@@ -1231,7 +1342,7 @@ var U: TValuesUse; O, V: TValue; Ok: Boolean;
 begin
   BeginUse(U, True);
   try
-    Ok := ToObjectV(ValueOf(AObject), O) and OwnKeys(ObjOf(O), True, V);
+    Ok := ToObjectV(ValueOf(AObject), O) and EnumerableOwn(O, ENUMERATE_KEYS, V);
     Result := Give(U, Ok, V);
   finally
     EndUse(U);
@@ -1307,6 +1418,19 @@ begin
   end;
 end;
 
+procedure TGocciaValues.DefineGlobal(const AName: UnicodeString; const AValue: TGocciaHandle);
+var U: TValuesUse; Ok: Boolean;
+begin
+  BeginUse(U, False);
+  try
+    NeedRoom(U, AName, 1);
+    Ok := InjectGlobalBinding(AName, ValueOf(AValue));
+    Need(U, Ok);
+  finally
+    EndUse(U);
+  end;
+end;
+
 { ---- raw values ---- }
 
 function TGocciaValues.FromRaw(AValue: TValue): TGocciaHandle;
@@ -1331,44 +1455,69 @@ begin
   Result := ValuesNow.CallFunction(Row, AArgs, AArgc, ARes);
 end;
 
-function TGocciaValues.CallFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+{ the function with its arguments as handles, in a scope that the caller closes }
+procedure TGocciaValues.RunHostFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue);
 var Few: array[0..FEW_ARGS - 1] of TGocciaHandle; Many: array of TGocciaHandle; List: PHandleList;
-  Held: IGocciaValues; This, Res: TGocciaHandle; Scope: TGocciaHandleScope; I, Base: Integer; Code: TGocciaHostFunction;
-  Data: Pointer;
+  Held: IGocciaValues; This, Res: TGocciaHandle; I: Integer; Code: TGocciaHostFunction; Data: Pointer;
+begin
+  Code := FFunctions[ARow].Code;
+  Data := FFunctions[ARow].Data;
+  Held := Self;
+  RunDueCleanUps;
+  This := Take(AArgs[0]);
+  if AArgc <= FEW_ARGS then List := @Few[0]
+  else
+  begin
+    SetLength(Many, AArgc);
+    List := @Many[0];
+  end;
+  for I := 0 to AArgc - 1 do List^[I] := Take(AArgs[I + 1]);
+  Res := Default(TGocciaHandle);
+  Code(Held, Data, This, Slice(List^, AArgc), Res);
+  if Res.IsSet then ARes := ValueOf(Res) else ARes := VUndefined;
+end;
+
+{ what a use of a handle raised and the host's function let out, to the script. False }
+function TGocciaValues.ThrowCaught(AError: EGocciaValueError): Boolean;
+begin
+  Result := False;
+  if (AError.Status = gvsThrown) and (AError.Thrown.FEngine = FNumber) then Pending := ValueOf(AError.Thrown)
+  { one that was kept from an earlier entry, or comes from another engine, is an error like others }
+  else if AbortKind = 0 then Goccia.VM.ThrowError('Error', UnicodeString(AError.Message))
+  else AbortInterrupted;
+end;
+
+function TGocciaValues.CallFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+var Scope: TGocciaHandleScope; Base, Floor: Integer;
 begin
   { the function stays alive while it runs, so its data does }
   Base := TempTop;
   PushRoot(NativeSelf);
-  Code := FFunctions[ARow].Code;
-  Data := FFunctions[ARow].Data;
-  Held := Self;
+  Floor := FScopeFloor;
   Scope := OpenScope;
+  FScopeFloor := FScopeCount;
   try
-    RunDueCleanUps;
-    This := Take(AArgs[0]);
-    if AArgc <= FEW_ARGS then List := @Few[0]
-    else
-    begin
-      SetLength(Many, AArgc);
-      List := @Many[0];
-    end;
-    for I := 0 to AArgc - 1 do List^[I] := Take(AArgs[I + 1]);
-    Res := Default(TGocciaHandle);
+    { no exception but the engine's own leaves through the script's built-ins }
     try
-      Code(Held, Data, This, Slice(List^, AArgc), Res);
-      Result := True;
-      if Res.IsSet then ARes := ValueOf(Res) else ARes := VUndefined;
+      try
+        RunHostFunction(ARow, AArgs, AArgc, ARes);
+        Result := True;
+      except
+        on E: EGocciaValueError do
+          { a mistake with a handle is the host's own }
+          if E.Status < gvsThrown then raise else Result := ThrowCaught(E);
+      end;
     except
-      on E: EGocciaValueError do
+      on E: Exception do
       begin
-        if E.Status < gvsThrown then raise;
-        Pending := ValueOf(E.Thrown);
+        if IsEngineFault(E) then raise;
+        CarryHostException;
         Result := False;
       end;
     end;
   finally
-    { a host may have closed it with one around it }
-    if (Scope.FIndex < FScopeCount) and (FScopes[Scope.FIndex].Serial = Scope.FSerial) then CloseTo(Scope.FIndex);
+    FScopeFloor := Floor;
+    CloseTo(Scope.FIndex);
     PopRoots(TempTop - Base);
   end;
 end;
@@ -1403,11 +1552,13 @@ function TGocciaValues.NewFunction(const AName: UnicodeString; ALength: Integer;
   AData: Pointer; ACleanUp: TGocciaCleanUp): TGocciaHandle;
 var U: TValuesUse; Row: Integer; V: TValue;
 begin
-  if not Assigned(AFunction) then raise EArgumentNilException.Create('NewFunction: no function');
+  CheckUsable;
+  if not Assigned(AFunction) then raise ValueError(gvsRefused, 'NewFunction got no function');
   BeginUse(U, False);
   Row := -1;
   try
     try
+      NeedRoom(U, AName, 1);
       if FYoungFunctionCount >= Length(FYoungFunctions) then SetLength(FYoungFunctions, FYoungFunctionCount * 2 + 16);
       Row := AddFunctionRow;
       V := NewNativeFunctionData(HostFunctionNative, AName, ALength, UInt32(Row));
@@ -1460,7 +1611,6 @@ end;
 procedure TGocciaValues.RunCleanUps;
 var Row: Integer; CleanUp: TGocciaCleanUp; Data: Pointer;
 begin
-  { a clean-up that uses the values starts no other one }
   if FCleaning then Exit;
   FCleaning := True;
   try

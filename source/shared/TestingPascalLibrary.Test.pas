@@ -583,9 +583,10 @@ begin
     Created := CreateFileNamedByBytes(Root, E_ACUTE_TXT, 'top');
     // the name is taken now, and the helper never opens what is there
     CreatedAgain := CreateFileNamedByBytes(Root, E_ACUTE_TXT, 'again');
-    // an ASCII code page lists each of these names with ? for every byte
-    // above 7F, and no file has that name
-    UseProcessCodePage(CP_ASCII);
+    // an ASCII file-system code page, which no locale gives a process since
+    // ADR 0340, lists each of these names with ? for every byte above 7F,
+    // and no file has that name
+    UseFileSystemCodePage(CP_ASCII);
     Removed := RemoveTempTree(Root);
   finally
     RestoreProcessCodePages(Saved);

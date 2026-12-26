@@ -104,10 +104,9 @@ type
   TBytesRead = (brRead,
     { not a buffer or a view of one }
     brNoBytes,
-    { a DataView of a detached buffer, or of one that no longer covers it }
+    { a view of a detached buffer, or of one that no longer covers it }
     brOutOfBounds);
-{ the bytes V shows: an ArrayBuffer's whole, a typed array's (none when it is out of bounds) or a DataView's. P is right
-  until the next allocation }
+{ the bytes V shows: an ArrayBuffer's whole, a typed array's or a DataView's. P is right until the next allocation }
 function ReadBytesOf(V: TValue; out P: PByte; out Len: Int64): TBytesRead;
 
 { IEEE 754 binary16 (Float16Array, DataView, Math.f16round): round to nearest, ties to even }
@@ -524,6 +523,7 @@ begin
       end;
     okTypedArray:
       begin
+        if TAOutOfBounds(O) then Exit(brOutOfBounds);
         Len := Int64(TALength(O)) * TAElemSize[TAKind(O)];
         if Len > 0 then P := TAData(O);
       end;

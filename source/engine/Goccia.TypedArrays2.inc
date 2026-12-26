@@ -381,8 +381,7 @@ begin
     B := B + StrToUnicode(StrOf(SV));
   end;
   PopRoots(1);
-  Res := StrFromUnicode(B);
-  Result := True;
+  Result := StrFromUnicodeChecked(B, Res);
 end;
 
 function TAP_Join(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := TAJoin(Args, Argc, Res, False); end;

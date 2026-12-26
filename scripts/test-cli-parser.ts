@@ -807,6 +807,19 @@ const work = (text) => Function("a", "b", text);`,
       runs: "parses",
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
     }, 500, { bound: 2.5, timeout: 180_000 });
+    // A class expression's `extends` clause may hold another class, whose own
+    // clause holds another, and the step follows each from its `class` to the
+    // `}` of its body once (#3547): a nest of classes in `extends` clauses,
+    // each level one more class, after which a `/` divides.
+    expectGrowsLinearly("a nest of classes in extends clauses in a skipped body", tmp, {
+      source: `const prepare = (size) =>
+  "for (;;) { const C = " + "class extends ".repeat(size) + "Object" + " {}".repeat(size) + " / 2 }\\n";
+const work = (text) => Function(text);`,
+      unit: "classes",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+    }, 500, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
@@ -2239,6 +2252,70 @@ console.log("JSX preprocessor termination...");
       line,
     });
 
+  // An expression container holds one expression, so its text cannot end the
+  // argument or property of the factory's call it is copied into. The error
+  // stands at the first token that does not belong, also after an element in
+  // the container that spans lines.
+  for (const { desc, source, message, line, column } of [
+    {
+      desc: "JSX child container whose text ends its argument",
+      source: "const e = <p>{1), (f()), (2}</p>;\n",
+      message: 'JSX: Expected "}" to end the expression container, found ")"',
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "JSX attribute value whose text adds a property",
+      source: "const e = <p a={1, b: 2} />;\n",
+      message: 'JSX: Expected "}" to end the value of attribute a, found ":"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX spread child whose text ends its argument",
+      source: "const e = <p>{...[1]), (f()), ([2]}</p>;\n",
+      message: 'JSX: Expected "}" to end the spread child, found ")"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX attribute value with no expression",
+      source: "const e = <p a={} />;\n",
+      message: "JSX: Expected an expression in the value of attribute a",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "JSX container whose text ends its argument after an element that spans lines",
+      source: "const e = <p>{<b>\n</b>), (f}</p>;\n",
+      message: 'JSX: Expected "}" to end the expression container, found ")"',
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "JSX container with a / after await, which divides or starts a regular expression",
+      source: "const e = <p>{await /a/.test(s)}</p>;\n",
+      message:
+        'JSX: The text in the expression container reads as other tokens where "await" or "yield" is a name than where it is an operator; put parentheses around what each applies to',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX container with an HTML-like comment",
+      source: "const e = <p>{a\n-->b}</p>;\n",
+      message:
+        'JSX: Expected no "<!--" and no "-->" at the start of a line in the expression container, which --compat-annex-b reads as a comment to the end of its line',
+      line: 2,
+      column: 1,
+    },
+  ])
+    assertSyntaxError(source, desc, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message,
+      line,
+      column,
+    });
+
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
   // U+2028 and U+2029 end a line as a line feed does.
@@ -2555,6 +2632,295 @@ console.log("Code inside or beside a type...");
         { fileName: "t.ts" }),
       unit: "parameters",
     }, 6250, { bound: 2.8, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Code inside or after a skipped declaration ------------------------------------
+
+console.log("Code inside or after a skipped declaration...");
+{
+  // A declaration that is erased whole, a type alias, an interface, a
+  // `declare` declaration, a type parameter list, a class's `extends` type
+  // arguments or a type-only import, is read by the type grammar (ADR 0356),
+  // so code inside it or after it on its line stops being erased with it
+  // (#2693, #2828, #3070, #3519). Each row is a declaration with the token
+  // the SyntaxError stands at marked as <|...|>. It is refused on one line
+  // without ASI, in a .tsx file too when its source holds a '<', and with
+  // --compat-asi when a line break follows every opening bracket before the
+  // marked token and the marked token itself when a bracket is open there:
+  // places where a line break ends nothing.
+  const rows: { decl: string; message: string; flags?: string[] }[] = [
+    // A type alias, its type parameters and its type (#2693, #2828, #3519).
+    { decl: "type T = number <|f|>()", message: 'Unexpected "f" after the type "number"' },
+    { decl: "type T = { a: number } <|f|>()", message: 'Unexpected "f" after a type' },
+    { decl: "type T = Foo< n <|=|> 5 >", message: 'Unexpected "=" after the type "n"' },
+    { decl: "type T = Foo <|+|> (n = 5)", message: 'Unexpected "+" after the type "Foo"' },
+    { decl: "type T<U = n<|++|>> = U", message: 'Unexpected "++" after the type "n"' },
+    { decl: "type T<U <|(|>)> = U", message: 'Unexpected "(" after the type "U"' },
+    { decl: "type T<U = {a: 1} <|;|> f()> = U", message: 'Unexpected ";" in type syntax' },
+    { decl: "type T = { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
+    { decl: "type T = Array<number<|>=|>", message: 'Unexpected ">=" after a type' },
+    { decl: "type T = { x: number }<|>=|>", message: 'Unexpected ">=" after a type' },
+    { decl: "type T = type <|Y|>", message: 'Unexpected "Y" after the type "type"' },
+    { decl: "type T = Array<<T<|>>|>", message: 'Unexpected ">>" after the type "T"' },
+    // An interface: its type parameters, its extends list and its body.
+    { decl: "interface I { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
+    { decl: "interface I { m(): void <|{|> n++ } }", message: 'Unexpected "{" after the type "void"' },
+    { decl: "interface I<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "interface I extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "interface I { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
+    { decl: "interface I { m(a = 1 <|2|>): void }", message: 'Unexpected "2" in expression' },
+    { decl: "interface I extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
+    { decl: "class K<X = A <|<<|> B> { }", message: '"<<" is not valid type syntax' },
+    { decl: "class K { m<X = A <|<<|> B>() { } }", message: '"<<" is not valid type syntax' },
+    { decl: "function h<X extends A <|<<|> B>() { }", message: '"<<" is not valid type syntax', flags: ["--compat-function"] },
+    { decl: "type T = Array<Array<number<|>>=|>", message: 'Unexpected ">>=" after a type' },
+    { decl: "type T = Array<Array<Array<number<|>>>=|>", message: 'Unexpected ">>>=" after a type' },
+    // An empty type parameter list on a class, a function, a method or a
+    // signature, and an empty type argument list, which TypeScript's checker
+    // reports (TS1098, TS1099); an interface's and an alias's are taken.
+    { decl: "class C<<|>|> { }", message: "A type parameter list cannot be empty" },
+    { decl: "function h<<|>|>() { }", message: "A type parameter list cannot be empty", flags: ["--compat-function"] },
+    { decl: "class K { m<<|>|>() { } }", message: "A type parameter list cannot be empty" },
+    { decl: "interface I { m<<|>|>(): void }", message: "A type parameter list cannot be empty" },
+    { decl: "declare function g<<|>|>(): void", message: "A type parameter list cannot be empty" },
+    { decl: "class C extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
+    // A declare declaration: variables, a function, a class, an enum.
+    { decl: "declare const c: number <|f|>()", message: 'Unexpected "f" after the type "number"' },
+    { decl: "declare const c = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
+    { decl: "declare const c = 1 <|f|>()", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare let c = <|;|>", message: 'Expected a value after "=", found ";"' },
+    { decl: "declare const c = <|x|> as number", message: 'Unexpected "x" in an ambient initializer' },
+    { decl: "declare let c: number, d = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
+    { decl: "declare let c: Foo< n <|=|> 5 >", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare function h(): void <|{|> n++ }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare function h<U = n<|++|>>(): void", message: 'Unexpected "++" after the type "n"' },
+    { decl: "declare function h(): Foo<n <|=|> 5>", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare function h(a <|=|> n++): void", message: "A parameter of an ambient declaration takes no default" },
+    { decl: "declare class D { m(): void <|{|> n++ } }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare class D { get p(): number <|{|> return n } }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare class D { a = <|n|>++ }", message: 'Unexpected "n" in an ambient initializer' },
+    { decl: "declare class D { static a: number = <|f|>() }", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare class D { <|@|>dec a: number }", message: 'Unexpected "@" in an ambient class' },
+    { decl: "declare class D { static { <|n|>++ } }", message: 'Unexpected "n" in an ambient class' },
+    { decl: "declare class D { <|{|> } }", message: 'Unexpected "{" in an ambient class' },
+    { decl: "declare const { a = <|f|>() }: any", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare class D { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
+    { decl: "declare class D { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
+    // A reserved word names no variable, as in TypeScript's parser.
+    { decl: "declare class D { [<|enum|>]: number }", message: 'Unexpected "enum" in a computed property name' },
+    { decl: "declare const c = <|enum|>.A", message: 'Unexpected "enum" in an ambient initializer' },
+    // After a '*' only a method follows, as TypeScript's parser reads it.
+    { decl: "declare class D { *m<|:|> number }", message: `Expected "(" after a generator method's name, found ":"` },
+    { decl: "declare class D { *m<|;|> }", message: `Expected "(" after a generator method's name, found ";"` },
+    { decl: "declare class D { *m<|!|>(): any }", message: `Expected "(" after a generator method's name, found "!"` },
+    { decl: "declare class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "declare class D extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare class D extends class { m() <|{|> return n } } { }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare enum E { A = <|f|>() }", message: "An ambient enum member's value must be a constant" },
+    { decl: "declare enum E { A = 1 + n<|++|> }", message: "An ambient enum member's value must be a constant" },
+    { decl: "declare enum E { <|[|>x] = 1 }", message: "Expected enum member name" },
+    // The type parameters of a function, an arrow, a class and a method,
+    // and a class's extends type arguments (#2828, #3519).
+    { decl: "function h<U = n<|++|>>() { }", message: 'Unexpected "++" after the type "n"', flags: ["--compat-function"] },
+    { decl: "const h = function <U = n<|++|>>() { }", message: 'Unexpected "++" after the type "n"', flags: ["--compat-function"] },
+    { decl: "const h = <U = n<|++|>,>() => 1", message: 'Unexpected "++" after the type "n"' },
+    { decl: "class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "class D { m<U = n<|++|>>() { } }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "class D extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "class D extends Foo<f<|(|>)> { }", message: 'Unexpected "(" after the type "f"' },
+    { decl: "const D = class extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    // A type-only import (#3070), read as a value import is.
+    { decl: 'import type { A } from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type A from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type * as N from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type A = require("m") <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: "import type A = N.B <|f|>()", message: 'Expected ";" after import declaration' },
+    { decl: "import type A<|<|>T> = N.B", message: 'Expected "from" after import binding' },
+    { decl: 'import type { A } from "./m.js" with { type: "json" } <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type <|"./m.js"|>', message: 'Expected a binding, "{" or "*" after "import type"' },
+  ];
+  const acrossLines = (decl: string) => {
+    const at = decl.indexOf("<|");
+    const end = decl.indexOf("|>", at + 2) + 2;
+    const head = decl.slice(0, at);
+    const open = (head.match(/[([{<]/g) ?? []).length > (head.match(/[)\]}>]/g) ?? []).length;
+    // A break after every opening bracket but the first '<' of a '<<'.
+    return head.replace(/([([{<])(?![<=]) ?/g, "$1\n  ") + decl.slice(at, end) + (open ? "\n" : "") + decl.slice(end);
+  };
+  const prelude = "let n = 0; let x: any = 0; class Foo {} class Bar {}\n";
+  const tmp = mkdtemp("goccia-skipped-declarations-");
+  try {
+    // An across-lines layout that breaks no line is the one-line source
+    // again, so that source is run with --compat-asi instead.
+    for (const { decl, message, flags: extra = [] } of rows)
+      for (const layout of acrossLines(decl) === decl ? ["one line", "one line, ASI"] : ["one line", "across lines"]) {
+        const marked = prelude + (layout === "across lines" ? acrossLines(decl) : decl) + "\nconsole.log(n);\n";
+        const offset = marked.indexOf("<|");
+        const source = marked.slice(0, offset) + marked.slice(offset + 2).replace("|>", "");
+        const before = source.slice(0, offset);
+        const line = before.split("\n").length;
+        const column = offset - before.lastIndexOf("\n");
+        const flags = layout === "one line" ? [] : ["--compat-asi"];
+        for (const extension of layout === "one line" && source.includes("<") ? ["ts", "tsx"] : ["ts"]) {
+          const path = join(tmp, `case.${extension}`);
+          writeFileSync(path, source);
+          assertSyntaxError("", `${JSON.stringify(decl)}, ${layout} (case.${extension}, ${mode(flags)})`,
+            [...extra, ...flags, path], { message, line, column });
+        }
+      }
+
+    // Code on the line after a declaration that ends without a ';': without
+    // ASI it is refused where it starts, as after an annotation, and with
+    // --compat-asi the declaration ends at the line break and the code runs,
+    // as TypeScript reads it (#2693, #3070).
+    const nextLine: { decl: string; message: string }[] = [
+      { decl: "type T = number", message: 'Unexpected "n" after the type "number"' },
+      { decl: "type T<U> = U[]", message: 'Unexpected "n" after a type' },
+      { decl: "declare const c: number", message: 'Unexpected "n" after the type "number"' },
+      { decl: "declare let c = 1", message: 'Expected ";" after variable declaration' },
+      { decl: "declare function h(): void", message: 'Unexpected "n" after the type "void"' },
+      { decl: 'import type { A } from "./m.js"', message: 'Expected ";" after import declaration' },
+      { decl: 'import type A = require("m")', message: 'Expected ";" after import declaration' },
+      { decl: "import type A = N.B", message: 'Expected ";" after import declaration' },
+    ];
+    for (const { decl, message } of nextLine) {
+      const path = join(tmp, "next-line.ts");
+      writeFileSync(path, `let n = 0;\n${decl}\nn++\nconsole.log(n)\n`);
+      assertSyntaxError("", `the line after ${JSON.stringify(decl)} without ASI`, [path], { message, line: 3, column: 1 });
+      const res = runLoaderJson("", ["--compat-asi", path]);
+      if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["1"]))
+        throw new Error(`the line after ${JSON.stringify(decl)} should run under ASI, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // A '{' on the line after an ambient function's signature is its body,
+    // as TypeScript reads it, so it is refused with and without ASI, and a
+    // block after the signature's ';' is a block that runs.
+    for (const decl of ["declare function h(): void", "declare function h<U>(a: U): U", "export declare function h()"]) {
+      const path = join(tmp, "body-next-line.ts");
+      writeFileSync(path, `let n = 0;\n${decl}\n{ n++ }\nconsole.log(n)\n`);
+      for (const flags of [[], ["--compat-asi"]])
+        assertSyntaxError("", `a body on the line after ${JSON.stringify(decl)} (${mode(flags)})`, [...flags, path],
+          { message: 'An ambient declaration has no body, found "{"', line: 3, column: 1 });
+    }
+
+    // A '<' on the line after a class field's type starts no member and is
+    // refused, as TypeScript refuses it (TS1068); after a field's name or its
+    // '?' it opens a method's type parameters (the rows in kept).
+    for (const field of ["p: number", "p?: number"]) {
+      const path = join(tmp, "field-next-line.ts");
+      writeFileSync(path, `class D { ${field}\n<U>(x: U) { return x } }\nconsole.log(1)\n`);
+      assertSyntaxError("", `a '<' on the line after ${JSON.stringify(field)} without ASI`, [path],
+        { message: 'Unexpected "<" after the type "number"', line: 2, column: 1 });
+      assertSyntaxError("", `a '<' on the line after ${JSON.stringify(field)} under ASI`, ["--compat-asi", path],
+        { message: "Expected method or property name", line: 2, column: 1 });
+    }
+
+    // A '[' that starts a line inside a type parameter list continues no
+    // type, as TypeScript reads it, so it is refused where it stands and the
+    // line is not taken into the list (#3519).
+    for (const { head, tail, flags: extra = [] } of [
+      { head: "class C<A = {}", tail: "[f(), 2] > {}" },
+      { head: "interface I<A = {}", tail: "[f(), 2] > {}" },
+      { head: "function h<A = {}", tail: "[f(), 2] >() {}", flags: ["--compat-function"] },
+    ]) {
+      const path = join(tmp, "bracket-next-line.ts");
+      writeFileSync(path, `${head}\n${tail}\nconsole.log(1)\n`);
+      for (const flags of [[], ["--compat-asi"]])
+        assertSyntaxError("", `a '[' on the line after ${JSON.stringify(head)} (${mode(flags)})`, [...extra, ...flags, path],
+          { message: 'Unexpected "[" after a type', line: 2, column: 1 });
+    }
+
+    // What a skipped declaration still holds and erases (ADR 0356): in a
+    // type, a computed name's and a default's expression, read as in an
+    // annotation (ADR 0344); in an ambient declaration a computed name that
+    // is a literal or a name and its members, an initializer and an enum
+    // member's value that are constants; an import's `assert` attributes; a
+    // '>=' whose '=' starts a type parameter's default; and the forms
+    // TypeScript continues across a line break under ASI.
+    const kept: { desc: string; source: string; flags?: string[] }[] = [
+      { desc: "expressions in a type's computed names and defaults", source: "type T = { [K.a + 1]: 1 }; interface I { [K.a < 2]: number; m(p = K.a > 2): void } class D<U = { [K.a << 2]: 1 }> { }" },
+      { desc: "a '>=' whose '=' starts a type parameter's default", source: "type M = <T extends Array<number>= number[]>() => T; interface J { f<T extends Array<Array<number>>= number[][]>(): T }" },
+      { desc: "computed names that are a literal or a name and its members", source: 'interface I { [Symbol.iterator](): 1; [K.a["b"]]: 2; ["s"]: 3; [1]: 4; [k: string]: any }' },
+      { desc: "a computed name in an ambient class", source: "declare class D { [Symbol.iterator](): Iterator<number> }" },
+      { desc: "ambient initializers that are constants", source: 'declare const a = 1, b = -2n, c = "s", d = `t`, e = true, f = K.a, g = K["a"];' },
+      { desc: "ambient enum values that are constants", source: 'declare enum E { A = 1, B = A << 2, C = "x", D = `t${1}`, F = -A, G = E.A, H = E["A"], I = (1 + 2) * 3 }' },
+      { desc: "an import type's assert attributes", source: 'import type { A } from "./m.js" assert { type: "json" };' },
+      { desc: "a ',' that starts the line after an ambient binding", source: "declare let a: number\n  , b: string", flags: ["--compat-asi"] },
+      { desc: "an ambient initializer whose number is on the next line", source: "declare const a = -\n  1", flags: ["--compat-asi"] },
+      { desc: "an ambient function's parameters on the line after its name", source: "declare function h\n  (a: number): void", flags: ["--compat-asi"] },
+      { desc: "a block after an ambient function's ';'", source: "declare function h(): void;\n{ K.a++ }" },
+      { desc: "a block after an ambient function's ';', under ASI", source: "declare function h(): void;\n{ K.a++ }", flags: ["--compat-asi"] },
+      { desc: "a method's type parameters on the line after its name", source: "class M { m\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "a generic function type's head on the line after a '<<'", source: "type F = Array<<\n  T>(x: T) => T>\ndeclare let g: Array<<\n  T>(x: T) => T>", flags: ["--compat-asi"] },
+      { desc: "a method's type parameters on the line after its '?'", source: "class M { m?\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "an interface's and a type alias's empty type parameter list", source: "interface I<> { } type T<> = 1;" },
+      { desc: "an empty static block in an ambient class", source: "declare class D { static {} }" },
+      { desc: "a negative number as an ambient computed name", source: "declare class D { [-1]: number }" },
+      { desc: "a string in brackets naming an ambient enum member", source: 'declare enum E { ["x"] = 1 }' },
+      { desc: "a member with no value after a string in an ambient enum", source: 'declare enum E { A = "x", B, C = `t`, D }' },
+      { desc: "private names after modifiers in an ambient class", source: "declare class D { #p; static #q; readonly #r: number; static #m(): void; static accessor #a: number }" },
+      { desc: "constant defaults in an ambient binding pattern", source: "declare const { a = 1, b: [c = -2] = K.a }: any;" },
+      { desc: "generator method signatures in an ambient class", source: "declare class D { *m(): any; *n<T>(): any; *o?(): any; *[Symbol.iterator](): Iterator<number>; static *p(): any }" },
+      // The contextual words that lex as tokens of their own name a variable
+      // as any identifier does.
+      ...["from", "as", "let", "static"].flatMap((word) => [
+        { desc: `"${word}" as an ambient computed name`, source: `declare class D { [${word}]: string; [${word}.a](): void; static readonly [${word}]: string; [${word}["b"]]: 1 }` },
+        { desc: `"${word}" naming an enum in an ambient initializer`, source: `declare const a = ${word}.A, b = ${word}["A"]; declare class E { static c = ${word}.B }` },
+        { desc: `a class body after "${word}" in a type's computed name`, source: `interface I { [(class extends ${word} { a = 1; b = 2 }, "k")]: string }` },
+      ]),
+      { desc: "an object type after \"as\" in a type's computed name", source: "interface I { [K as { b: 1; c: 2 }]: string }" },
+    ];
+    for (const { desc, source, flags = [] } of kept) {
+      const path = join(tmp, "kept.ts");
+      writeFileSync(path, `const K: any = { a: 1 };\n${source}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", [...flags, path]);
+      if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
+        throw new Error(`${desc} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // Each run is read once, so an interface's and an ambient class's
+    // members read in time linear in their number (docs/testing.md). On
+    // x86_64 Linux one read of 50,000 took 1.09 times as long as eight of
+    // 6,250 for an interface and 0.96 for an ambient class; a reader that
+    // went back over the run for each member would take about eight times
+    // as long. The bound is ADR 0344's, 2.8.
+    expectGrowsLinearly("an interface's members, read by the type grammar", tmp, {
+      ...parseWork({ before: "interface I { ", open: "a: Array<{ b: number }>; ", inner: "", close: "", after: "}\n" },
+        { fileName: "t.ts" }),
+      unit: "members",
+    }, 6250, { bound: 2.8, timeout: 180_000 });
+    expectGrowsLinearly("an ambient class's members, read by the type grammar", tmp, {
+      ...parseWork({ before: "declare class D { ", open: "a: Array<{ b: number }>; m(x: number): void; ", inner: "", close: "", after: "}\n" },
+        { fileName: "t.ts" }),
+      unit: "members",
+    }, 6250, { bound: 2.8, timeout: 180_000 });
+
+    // A type nested 20,000 levels deep still parses in each place: past the
+    // reader's depth limit the run is left to the token-level check, as
+    // ADR 0344 has it for an annotation, so code after a type that deep is
+    // still erased (ADR 0356's consequences).
+    const deep = 20_000;
+    const nestedArray = "Array<".repeat(deep) + "number" + ">".repeat(deep);
+    const nestedObject = "{ a: ".repeat(deep) + "number" + " }".repeat(deep);
+    const deepSources = [
+      `type T = ${nestedArray};`,
+      `interface I { a: ${nestedObject} }`,
+      `class C<U = ${nestedArray}> {}`,
+      `class C extends Foo<${nestedObject}> {}`,
+      `declare const c: ${nestedObject};`,
+      `declare class D { a: ${nestedObject} }`,
+      `declare function h(): ${nestedArray};`,
+    ];
+    for (const source of deepSources) {
+      const path = join(tmp, "deep.ts");
+      writeFileSync(path, `class Foo {}\n${source}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", [path], { timeout: 60_000 });
+      if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
+        throw new Error(`${source.slice(0, 30)}... nested ${deep} levels deep should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -3765,11 +4131,6 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       source: "type A = number;\nexport type { A }\n= 5\n",
       line: 3,
     },
-    {
-      desc: "an = on the line after a name that follows type inside the alias",
-      source: "type X = type Y\n= 5\n",
-      line: 2,
-    },
   ];
   // A head the '=' does not continue: what the head lacks is reported on its
   // own line, as it is with the '=' on the head's line (the next section).
@@ -4144,16 +4505,20 @@ console.log("A type alias's type parameter list across line breaks...");
         assertSyntaxError("", `${desc} (${mode.name})`, [...mode.args, path], { message, line, column });
       }
 
-    // Under ASI only an '=' right after the name of an `import type` continues
-    // it on the next line; after type parameters, which an `import type` does
-    // not take, the statement ends before the '='.
-    writeFileSync(path, 'import type X<T>\n= require("x")\nconsole.log("after")\n');
-    assertSyntaxError("", "an import type with type parameters before an = on the next line (ASI)", [...asiModule, path],
-      { message: "Expected expression", line: 2, column: 1 });
+    // Under ASI an '=' right after the name of an `import type` continues it
+    // on the next line. An `import type` takes no type parameters: it is read
+    // as a value import is (#3070), so a '<' after its name is where it goes
+    // wrong, as in TypeScript, on one line or two.
     expectAfter("an import type before an = on the next line (ASI)",
       'import type X\n= require("x")\nconsole.log("after")\n', asiModule, "after\n");
-    expectAfter("an import type with type parameters and its = on one line (ASI)",
-      'import type X<T> = require("x");\nconsole.log("after");\n', asiModule, "after\n");
+    for (const [desc, source] of [
+      ["an import type with type parameters before an = on the next line", 'import type X<T>\n= require("x")\nconsole.log("after")\n'],
+      ["an import type with type parameters and its = on one line", 'import type X<T> = require("x");\nconsole.log("after");\n'],
+    ]) {
+      writeFileSync(path, source);
+      assertSyntaxError("", `${desc} (ASI)`, [...asiModule, path],
+        { message: 'Expected "from" after import binding', line: 1, column: 14 });
+    }
   } finally {
     clean(tmp);
   }
@@ -8222,9 +8587,11 @@ console.log("A generic function type as the first type argument...");
   // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
   // look reads those as the head of that '<<' and the arrow's list stays open.
   // It reports `Expected expression` at its '<' (the rows below). A type that
-  // is erased whole is not checked: `type F = Array<<T>>;` and
-  // `declare let d: A << B;` run. The same holds for the type parameters of a
-  // class and an interface. A type alias's are checked (#3109).
+  // is erased whole, a type alias's, a `declare` declaration's and the type
+  // parameters of a class and an interface, is read by the type grammar
+  // (ADR 0356), so `type F = Array<<T>>;` and `class K<X = A << B> {}` are
+  // SyntaxErrors too (the rows in the section on skipped declarations and
+  // tests/built-ins/Goccia/ast/parse-types.js).
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   // '<<' nested through the defaults of type parameters, none of them with a
@@ -9819,40 +10186,32 @@ console.log("A for-in or for-of head whose binding is no name...");
 
   // The token after the one that is no name may not scan at all. Looking at
   // it never reports that: the head is the for(init; test; update) loop it
-  // was, and warning recovery, which reads on, reports the token where it
-  // starts.
+  // was, and warning recovery reads it as that loop does (#3530).
   const unscannable = [
     {
       desc: "an unterminated string after a binding named let",
       source: "for (let let \"abc\n",
-      message: "String literals cannot contain unescaped line terminators",
-      column: 18,
     },
     {
       desc: "a character that starts no token after a binding named let",
       source: "for (let let #) {}\n",
-      message: "Unexpected character: #",
-      column: 14,
     },
   ] as const;
 
-  for (const { desc, source, message, column } of unscannable) {
+  for (const { desc, source } of unscannable) {
     assertRejected(source, desc, [], traditionalDisabled, 1, 1);
     assertRejected(source, `${desc} (traditional loops)`, ["--compat-traditional-for-loop"], noNameInInit, 1, 10);
-    assertRejected(source, `${desc} (warning recovery)`, ["--warning-unsupported-features"], message, 1, column);
+    assertRejected(source, `${desc} (warning recovery)`, ["--warning-unsupported-features"], noNameInInit, 1, 10);
   }
 
   // A look at the token after the one that is no name is given back when the
-  // head is no for-in or for-of head: warning recovery then skips the loop
-  // reading the `/` after `(` as the start of a regular expression, whose `)`
-  // closes nothing.
+  // head is no for-in or for-of head, which the loop's reading then refuses at
+  // that token, with traditional loops on and under warning recovery alike.
   {
     const source = 'for (const (/)/.source); false; ) {}\nconsole.log("after");\n';
-    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
-    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
-      throw new Error(
-        `a regular expression after a token that is no binding (warning recovery) should skip the loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
-      );
+    for (const flags of [["--compat-traditional-for-loop"], ["--warning-unsupported-features"]])
+      assertRejected(source, `a regular expression after a token that is no binding (${flags[0]})`, flags,
+        noNameInInit, 1, 12);
   }
 }
 
@@ -10271,6 +10630,193 @@ console.log("A for head with no ';' of its own...");
     "after",
   ]);
 
+  // Warning recovery reads every head as the loop options and --compat-var
+  // read it, and skips a loop once its head is read: with its kind's warning
+  // at `for` while that kind is off, and with the `var` warning at the `var`
+  // while its head declares with `var` and --compat-var is off (#3530). A
+  // for(init; test; update) head is that loop's whatever its first token
+  // (#3532), and in module code a head that starts with `await` is no target
+  // (#2782). Without warning recovery each is the error it was: a head that
+  // starts with an operator, or with `using of =`, is read as a target there,
+  // and refused where that reading stops.
+  const varWarning = "Warning: 'var' declarations are not supported in GocciaScript";
+  const headsReadWhole = [
+    {
+      desc: "a for(;;) head that declares with var",
+      source: 'for (var i = 0; i < 2; i++) console.log("ran", i);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: true,
+      without: { message: "Expected expression", line: 1, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that declares two var bindings with a division",
+      source: 'for (var i = 8 / 2, j = /;/; i < 2; i++) console.log("ran", i);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: true,
+      without: { message: "Expected expression", line: 1, column: 6 },
+    },
+    {
+      desc: "a for-of head that declares with var",
+      source: 'for (var x of [1, 2]) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "of",
+      declaresVar: true,
+      without: { message: "Expected expression", line: 1, column: 6 },
+    },
+    {
+      desc: "a for-of head that declares a pattern with var",
+      source: 'for (var { k } of [{ k: 1 }]) console.log("ran", k);\nconsole.log("after");\n',
+      kind: "of",
+      declaresVar: true,
+      without: { message: "Expected expression", line: 1, column: 6 },
+    },
+    {
+      desc: "a for-in head that declares with var",
+      source: 'for (var k in { a: 1 }) console.log("ran", k);\nconsole.log("after");\n',
+      kind: "in",
+      declaresVar: true,
+      without: { message: "Expected expression", line: 1, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that starts with ++",
+      source: 'let x = 0;\nfor (++x; x < 2; x++) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 2, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that starts with !",
+      source: 'let x = 0;\nfor (!x; x < 2; x++) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 2, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that starts with ! before a regular expression holding a semicolon",
+      source: 'let x = 0;\nfor (!/;/.test(";"); x < 1; x++) console.log("ran", x);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 2, column: 6 },
+    },
+    {
+      desc: "a for(;;) head that declares a binding named of with using",
+      source: 'for (using of = null; ; ) { console.log("ran", of); break; }\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: "Expected expression", line: 1, column: 15 },
+    },
+    {
+      desc: "a for(;;) head that starts with await, in module code",
+      source: 'export {};\nfor (await 1; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: traditionalDisabled, line: 2, column: 1 },
+    },
+    {
+      desc: "a for(;;) head that starts with await using, in module code",
+      source: 'export {};\nfor (await using r = { [Symbol.asyncDispose]() {} }; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+      kind: "loop",
+      declaresVar: false,
+      without: { message: traditionalDisabled, line: 2, column: 1 },
+    },
+  ] as const;
+
+  for (const { desc, source, kind, declaresVar, without } of headsReadWhole) {
+    assertRejected(source, desc, [], without.message, without.line, without.column);
+    const kindFlag = kind === "loop" ? traditionalLoops : kind === "in" ? forInLoops : undefined;
+    const kindWarning = kind === "loop" ? traditionalWarning : kind === "in" ? forInWarning : undefined;
+    for (const kindOn of kindFlag ? [false, true] : [true]) {
+      const flags = kindOn && kindFlag ? [kindFlag, warningRecovery] : [warningRecovery];
+      const warnings = [...(kindOn ? [] : [kindWarning!]), ...(declaresVar ? [varWarning] : [])];
+      if (warnings.length)
+        assertPrints(source, `${desc}, skipped`, flags, [...warnings, "after"]);
+    }
+  }
+  // The other module contexts of #2782: code that is a module by the option,
+  // an await of a name, and an async arrow in a module.
+  assertPrints('for (await 1; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+    "a for(;;) head that starts with await, in code that is a module by the option, skipped",
+    [moduleCode, warningRecovery], [traditionalWarning, "after"]);
+  assertPrints('export {};\nconst p = Promise.resolve(1);\nfor (await p; false; ) console.log("ran", 1);\nconsole.log("after");\n',
+    "a for(;;) head that starts with await of a name, in module code, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+  assertPrints('export {};\nconst f = async () => { for (await 1; false; ) console.log("ran", 1); console.log("after"); };\nf();\n',
+    "a for(;;) head that starts with await, in an async arrow in module code, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+  // Where the warnings point, and what the var warning suggests.
+  assertShows('for (var i = 0; i < 2; i++) {}\nconsole.log("after");\n', "a for(;;) loop with a var head, skipped, as shown",
+    [warningRecovery], 0, [
+      traditionalWarning,
+      "  Suggestion: Use for...of/array methods, or enable --compat-traditional-for-loop",
+      "  --> <stdin>:1:1",
+      varWarning,
+      "  Suggestion: Use 'let' or 'const' instead",
+      "  --> <stdin>:1:6",
+      "after",
+    ]);
+  // With --compat-var and the loop on, each var head runs.
+  assertPrints('for (var i = 0; i < 2; i++) console.log("ran", i);\nconsole.log("after");\n', "a for(;;) loop with a var head",
+    [varDeclarations, traditionalLoops, warningRecovery], ["ran 0", "ran 1", "after"]);
+  assertPrints('for (var x of [1]) console.log("ran", x);\nconsole.log("after");\n', "a for-of loop with a var head",
+    [varDeclarations, warningRecovery], ["ran 1", "after"]);
+  // A skipped head adds no warning for what it holds: the loop's stands for
+  // the function, the loop and the `==` in this one.
+  assertPrints(
+    'for (let f = () => { for (var q of [1]) {} return 1 == 1; }; f() < 0; ) {}\nconsole.log("after");\n',
+    "a for(;;) loop whose head holds a loop with a var head and ==, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+  // A head that the loop's reading refuses is refused, and not skipped.
+  assertRejected('for (let i = 0; i < ; i++) {}\nconsole.log("after");\n', "a for(;;) head with a test missing",
+    [warningRecovery], "Expected expression", 1, 21);
+  assertRejected('for (var i = 0; i < ; i++) {}\nconsole.log("after");\n', "a for(;;) head with a var binding and a test missing",
+    [warningRecovery], "Expected expression", 1, 21);
+  // A skipped body that is an expression statement ends at a line break it
+  // cannot go on across, with or without ASI, as ExpressionStatement ends it,
+  // and goes on across one before a `.` (#3584).
+  for (const flags of [[warningRecovery], [warningRecovery, "--compat-asi"]]) {
+    const asi = flags.length > 1 ? ", with ASI" : "";
+    assertPrints('for (; false; ) console.log("ran")\nconsole.log("after");\n',
+      `a skipped body that ends at its line break${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('for (; false; ) if (globalThis) console.log("ran")\nconsole.log("after");\n',
+      `a skipped if statement that ends at its line break${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('for (; false; ) console.log("ran")\n  .toString(); console.log("ran after the body");\nconsole.log("after");\n',
+      `a skipped body that goes on across a line break${asi}`, flags, [traditionalWarning, "ran after the body", "after"]);
+    // A body on the line after the head starts there: the line break after
+    // the head's `)` ends nothing.
+    assertPrints('for (; false; )\n  console.log("ran");\nconsole.log("after");\n',
+      `a skipped body on the line after its head${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('for (; false; )\n  if (globalThis)\n    console.log("ran");\n  else\n    console.log("ran");\nconsole.log("after");\n',
+      `a skipped if statement over several lines${asi}`, flags, [traditionalWarning, "after"]);
+    // After an arrow function's block body only a `,` or a `:` goes on.
+    assertPrints('let x;\nfor (; false; ) x = () => {}\n[1].forEach(() => console.log("ran", 1));\nconsole.log("after");\n',
+      `a skipped body that ends after an arrow function's block body${asi}`, flags,
+      [traditionalWarning, "ran 1", "after"]);
+    assertPrints('let x;\nfor (; false; ) x = 1\n  ? () => { }\n  : null;\nconsole.log("after");\n',
+      `a skipped body whose conditional goes on after an arrow function's block body${asi}`, flags,
+      [traditionalWarning, "after"]);
+    // A type assertion's type ends where a type does, and at a conditional's `:`.
+    assertPrints('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
+      `a skipped body that ends after a type assertion${asi}`, flags, [traditionalWarning, "after"]);
+    assertPrints('let x, a, b, c;\nfor (; false; ) x = c ? a as number : b\n(console.log("ran", 1));\nconsole.log("after");\n',
+      `a skipped body with an assertion in a conditional's first branch${asi}`, flags, [traditionalWarning, "after"]);
+    // The block body of an async arrow at the statement's own level reads
+    // `await` as the operator.
+    assertPrints('let x;\nconst f = () => { for (; false; ) x = async (s) => { await /{/; }; };\nconsole.log("after");\n',
+      `a skipped body with an async arrow's block body${asi}`, flags, [traditionalWarning, "after"]);
+    // A function declaration as an if statement's body ends at its `}`.
+    assertPrints('for (; false; ) if (globalThis) function g() {}\nconsole.log("after");\n',
+      `a skipped if statement whose body declares a function${asi}`, [...flags, nonStrictMode], [traditionalWarning, "after"]);
+  }
+  // With ASI, a skipped var initializer goes on across a line break before a
+  // conditional's `:` after an arrow function's block body.
+  assertPrints('var h = 1\n  ? () => { }\n  : null;\nconsole.log("after");\n',
+    "a skipped var initializer whose conditional goes on after an arrow function's block body, with ASI",
+    [warningRecovery, "--compat-asi"], [varWarning, "after"]);
+  // A head that starts with `yield` in a generator begins no target, so it
+  // is a for(;;) head, as with traditional loops on.
+  assertPrints('const g = { *m() { for (yield /re/.exec("s"); false; ) {} } };\nconsole.log("after");\n',
+    "a for(;;) head that starts with yield and a regular expression, in a generator method, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+
   // `await` begins no for-in or for-of head before a name, or before `using`
   // on another line than its binding (ES2027 §14.7.5). Module code refuses
   // `await` as a name before the head is read. A head that starts with
@@ -10358,20 +10904,15 @@ console.log("A for head with no ';' of its own...");
     else
       assertRejected(initializerHead, desc, flags, forInDisabled, 2, 1);
   }
-  // Its initializer is not read either: the loop is skipped unread, as any
-  // loop of a kind that is off is (ADR 0086), so what the initializer holds
-  // neither warns nor fails, and a nest of such heads is read once. Before
-  // this was so, the first row warned for its inner loop first, the second
-  // failed at the class's second field, and the third warned once per head,
-  // reading each initializer once for every head around it.
+  // Warning recovery reads its head as the for-in loop does and then skips
+  // the loop (#3530): what the initializer holds adds no warning of its own,
+  // and a nest of such heads is read once. The first row once warned for its
+  // inner loop first, and the second warned once per head, reading each
+  // initializer once for every head around it.
   const unreadInitializers = [
     {
       desc: "a for-in head with a var initializer inside the initializer",
       source: 'for (var x = (() => { for (var y = 2 in {}) {} }) in {}) {}\nconsole.log("after");\n',
-    },
-    {
-      desc: "a class with a duplicate private field in the initializer",
-      source: 'for (var x = class { #a; #a; } in {}) {}\nconsole.log("after");\n',
     },
     {
       desc: "200 nested for-in heads with var initializers",
@@ -10386,6 +10927,21 @@ console.log("A for head with no ';' of its own...");
         [forInWarning, "--> <stdin>:1:1", "after"], true);
       assertRejected(source, name, [...nonStrictVar, ...loops], forInDisabled, 1, 1);
     }
+  // An early error in the initializer is reported there under warning
+  // recovery, as with for-in loops on, and not skipped with the loop. Without
+  // either the loop is refused at `for`, as before (#3530).
+  {
+    const source = 'for (var x = class { #a; #a; } in {}) {}\nconsole.log("after");\n';
+    const desc = "a class with a duplicate private field in the initializer while for-in loops are off";
+    for (const loops of [[], [traditionalLoops]]) {
+      const name = `${desc}${loops.length ? " (traditional loops)" : ""}`;
+      assertRejected(source, name, [...nonStrictVar, ...loops], forInDisabled, 1, 1);
+      assertRejected(source, `${name}, under warning recovery`, [...nonStrictVar, ...loops, warningRecovery],
+        "Duplicate private field '#a'", 1, 27);
+    }
+    assertRejected(source, `${desc} (for-in loops on)`, [...nonStrictVar, forInLoops],
+      "Duplicate private field '#a'", 1, 27);
+  }
   // With them on it runs, whichever other options are set. Guards: it ran
   // before #3067 too, and these hold in place that a head with no `;` which
   // goes on with an initializer is still read as this statement.
@@ -10393,10 +10949,10 @@ console.log("A for head with no ';' of its own...");
     assertPrints(initializerHead, `a for-in head with a var initializer (${name})`, flags, ["ran a", "after"]);
 
   // While for-in loops are off a for-in head is reported as that loop at
-  // `for`, or skipped with that loop's warning, and nothing past its `in` is
-  // checked: the loop is syntax that is turned off, which warning recovery
-  // skips and does not parse (ADR 0086). What is wrong past the `in` is
-  // reported once for-in loops are on.
+  // `for`, and nothing past its `in` is checked: the loop is syntax that is
+  // turned off. What is wrong past the `in` is reported once for-in loops are
+  // on, and under warning recovery, which reads the head as that loop does
+  // before it skips the loop (#3530).
   const uncheckedPastIn = [
     {
       desc: "a name after the object of a for-in head",
@@ -10416,16 +10972,18 @@ console.log("A for head with no ';' of its own...");
     for (const loops of [[], [traditionalLoops]]) {
       const suffix = loops.length ? " (traditional loops)" : "";
       assertRejected(source, `${desc}${suffix}`, [...flags, ...loops], forInDisabled, 1, 1);
-      assertPrints(source, `${desc}${suffix}`, [...flags, ...loops, warningRecovery], [forInWarning, "after"]);
+      assertRejected(source, `${desc} (warning recovery)${suffix}`, [...flags, ...loops, warningRecovery],
+        'Expected ")" after for...in expression', 1, column);
       assertRejected(source, `${desc} (for-in loops)${suffix}`, [...flags, ...loops, forInLoops],
         'Expected ")" after for...in expression', 1, column);
     }
 
   // A head with a `;` of its own is still the for(init; test; update) loop: the
-  // loop form is the error at `for`, warning recovery skips it, and with
-  // traditional loops on the head gets its own error or runs. Guards, every
-  // row: each gave these three results before #3067, and they hold in place
-  // which heads the rule for a head with no `;` does not reach.
+  // loop form is the error at `for`, and with traditional loops on the head
+  // gets its own error or runs. Guards, every row: each gave these results
+  // before #3067, and they hold in place which heads the rule for a head with
+  // no `;` does not reach. Warning recovery reads the head as that loop does,
+  // so it gets the same error (#3530).
   const stillLoops = [
     { desc: "one semicolon", source: "for (a; b) {}\n", message: "Expected ';' after for-condition", column: 10 },
     { desc: "a semicolon alone", source: "for (;) {}\n", message: "Expected expression", column: 7 },
@@ -10524,7 +11082,7 @@ console.log("A for head with no ';' of its own...");
   for (const { desc, source, message, column } of stillLoops) {
     assertRejected(source, desc, [], traditionalDisabled, 1, 1);
     assertRejected(source, `${desc} (traditional loops)`, [traditionalLoops], message, 1, column);
-    assertPrints(`${source}console.log("after");\n`, `${desc}, skipped`, [warningRecovery], [traditionalWarning, "after"]);
+    assertRejected(source, `${desc} (warning recovery)`, [warningRecovery], message, 1, column);
   }
 
   // In an async function `await` is the operator and the `/` after it starts a
@@ -10537,35 +11095,25 @@ console.log("A for head with no ';' of its own...");
     assertRejected(source, desc, [], traditionalDisabled, 2, 3);
     assertRejected(source, `${desc} (traditional loops)`, [traditionalLoops],
       "Expected ';' after for-init expression", 2, 18);
-    assertPrints(source, `${desc}, skipped`, [warningRecovery], [traditionalWarning, "after"]);
+    assertRejected(source, `${desc} (warning recovery)`, [warningRecovery],
+      "Expected ';' after for-init expression", 2, 18);
   }
 
   // A token that does not scan before the `of` that would end the target
-  // leaves the head unread, and so to the loop's reading. Warning recovery,
-  // which reads on to skip the loop, reports the token where it starts. With
-  // traditional loops on, the loop's reading reports the second name, where
-  // the search for a `;` reported the token before #3067; the other two
-  // results are guards.
+  // leaves the head unread, and so to the loop's reading. With traditional
+  // loops on, and under warning recovery, which reads the head as that loop
+  // does (#3530), the loop's reading reports the second name, where the
+  // search for a `;` reported the token before #3067; the first result is a
+  // guard.
   const unscannable = [
-    {
-      desc: "a character that starts no token after two names",
-      source: "for (a b # of []) {}\n",
-      message: "Unexpected character: #",
-      column: 10,
-    },
-    {
-      desc: "a string that does not end after two names",
-      source: 'for (a b "abc\n of []) {}\n',
-      message: "String literals cannot contain unescaped line terminators",
-      column: 14,
-    },
+    { desc: "a character that starts no token after two names", source: "for (a b # of []) {}\n" },
+    { desc: "a string that does not end after two names", source: 'for (a b "abc\n of []) {}\n' },
   ] as const;
 
-  for (const { desc, source, message, column } of unscannable) {
+  for (const { desc, source } of unscannable) {
     assertRejected(source, desc, [], traditionalDisabled, 1, 1);
-    assertRejected(source, `${desc} (traditional loops)`, [traditionalLoops],
-      "Expected ';' after for-init expression", 1, 8);
-    assertRejected(source, `${desc} (warning recovery)`, [warningRecovery], message, 1, column);
+    for (const flags of [[traditionalLoops], [warningRecovery]])
+      assertRejected(source, `${desc} (${flags[0]})`, flags, "Expected ';' after for-init expression", 1, 8);
   }
 
   // A `var` head is no other: with a `/` in it the scan is not sure of it, in
@@ -10591,10 +11139,9 @@ console.log("A for head with no ';' of its own...");
       { name: "non-strict mode, var, for-in loops", flags: [nonStrictMode, varDeclarations, forInLoops] },
     ]) {
       assertRejected(source, `${desc} (${name})`, flags, traditionalDisabled, 1, 1);
-      assertRejected(source, `${desc} (${name}, traditional loops)`, [...flags, traditionalLoops],
-        "Expected ';' after for-init declaration", 1, column);
-      assertPrints(`${source}console.log("after");\n`, `${desc} (${name}), skipped`, [...flags, warningRecovery],
-        [traditionalWarning, "after"]);
+      for (const more of [[traditionalLoops], [warningRecovery]])
+        assertRejected(source, `${desc} (${name}, ${more[0]})`, [...flags, ...more],
+          "Expected ';' after for-init declaration", 1, column);
     }
 
   // The head of ES2026 B.3.5 with a `/` in its initializer runs while for-in
@@ -10602,6 +11149,8 @@ console.log("A for head with no ';' of its own...");
   // is reported as the for(init; test; update) loop it may be, and not as the
   // for-in loop it is. Guards: these are the results from before #3067, held in
   // place for the one for-in head whose initializer the scan gives up on.
+  // Warning recovery reads the head as for-in loops read it (#3530), and so
+  // skips it as the for-in loop it is.
   {
     const source = 'for (var x = 8 / 2 in { a: 1 }) console.log("ran", x);\nconsole.log("after");\n';
     const desc = "a for-in head with a var initializer that divides";
@@ -10616,7 +11165,7 @@ console.log("A for head with no ';' of its own...");
     assertRejected(source, `${desc}, while for-in loops are off (traditional loops)`,
       [...nonStrictVar, traditionalLoops], "Expected ';' after for-init declaration", 1, 20);
     assertPrints(source, `${desc}, while for-in loops are off`, [...nonStrictVar, warningRecovery],
-      [traditionalWarning, "after"]);
+      [forInWarning, "after"]);
   }
 
   // Loops that run once traditional loops are on: the body runs once and prints
@@ -10778,7 +11327,8 @@ console.log("A for head with no ';' of its own...");
   // are `var` heads while for-in loops are on, which are read as the for-in
   // statement of ES2026 B.3.5 first: a loop, and a head with `of` after its
   // initializer, which that reading has parsed when it turns to the scan. The
-  // third is a head with a number where its binding goes.
+  // third is a head with a number where its binding goes, which warning
+  // recovery reads as the loop does (#3530).
   assertRejected(afterLoop(`for (var x = ${functionWithRegExp}; x; ) {}`),
     "a loop with a var initializer that calls a function, before a statement no scan gets past (for-in loops)",
     [...nonStrictVar, forInLoops], traditionalDisabled, 2, 1);
@@ -10788,8 +11338,8 @@ console.log("A for head with no ';' of its own...");
   {
     const source = afterLoop(`for (let 1 = ${functionWithRegExp}; false; ) {}`);
     const desc = "a head with a number after let, before a statement no scan gets past";
-    assertRejected(source, `${desc} (traditional loops)`, [traditionalLoops], "Expected variable name in for-init", 2, 10);
-    assertPrints(source, `${desc}, skipped`, [warningRecovery], [traditionalWarning, "after"]);
+    for (const flags of [[traditionalLoops], [warningRecovery]])
+      assertRejected(source, `${desc} (${flags[0]})`, flags, "Expected variable name in for-init", 2, 10);
   }
 
   // The statement is what these rows take it for: alone it runs, and its
@@ -11059,8 +11609,7 @@ console.log("A for head with no ';' of its own...");
   // warning recovery, before #3067. The first two are the loops of the report
   // that found a scan refusing them: nothing but a call follows the first, and
   // the `/` of the second's update ends what the scan takes for a regular
-  // expression. In module code no head here starts with `await`: warning
-  // recovery refuses that `await` as an identifier (#2782).
+  // expression.
   const alsoRun = [
     {
       desc: "a let initializer that awaits a regular expression",

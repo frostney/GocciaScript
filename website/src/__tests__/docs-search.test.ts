@@ -168,6 +168,14 @@ describe("the first three places have the answer for", () => {
     ["call pascal from javascript", "embedding#injecting-a-native-function"],
     ["add a global", "embedding#injecting-custom-globals"],
     ["native function", "embedding#injecting-a-native-function"],
+    ["HeldCount", "embedding#holding-and-letting-go"],
+    [
+      "release a handle from another thread",
+      "embedding#handles-on-other-threads",
+    ],
+    ["EGocciaValueError", "embedding#when-a-use-fails"],
+    ["read a property in pascal", "embedding#making-reading-and-converting"],
+    ["root a value", "raw-values#rooting"],
     ["npm", "webassembly#the-npm-package"],
     ["source map", "language#source-maps"],
   ]) {

@@ -43,6 +43,21 @@ to a registered module: it fails with `Module not found` naming the specifier as
 written before any file is probed or opened
 ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
 
+Every other character of a specifier is part of the name it is resolved as:
+U+0001 and the other control characters, U+007F and U+2028 included, so
+`import("./data/key.txt\x01text")` looks for a file of that name and, with
+none there, fails with `Module not found` naming the specifier as written. An
+import's type comes only from its `type` import attribute; the engine keeps the
+two apart, so no text in a specifier is ever read as a type. A specifier with
+an unpaired surrogate has no UTF-8 spelling and so names no host file: it fails
+with `Module not found` naming it as written (an absolute one under
+`--hide-paths` as that option shows a host path), before any file is probed or any
+read is decided, unless a registered virtual module has that exact address. A
+sandbox file whose name has one cannot be imported either
+([ADR 0360](adr/0360-an-import-with-an-unpaired-surrogate-is-a-missing-module.md)). Node reads a specifier as
+a URL instead, which drops a tab, line feed or carriage return from it and
+spells an unpaired surrogate as U+FFFD.
+
 Within a realm, an on-disk module is loaded once per canonical file path and
 module type. Import attributes and implicit data and text formats can select
 different types for the same file. The resolver's spelling determines the
@@ -59,11 +74,21 @@ records use the canonical path too, and so do an imported module's stack frames
 and diagnostics, whichever spelling loaded it first: its error location, code
 frame, parse and link errors. The entry keeps the name it was run under
 ([ADR 0217](adr/0217-stack-traces-and-diagnostics-name-a-module-by-its-real-path.md)).
+A module read from standard input is named `<stdin>` in every report, and a
+`--multifile` section of it `<stdin>[partN]`: its run-time, parse and link
+errors, its code frame, `--output=json`'s `fileName`, its stack frames,
+coverage and profiles. Its `import.meta.url` and its relative
+imports resolve from the working directory, as `<cwd>/<stdin>`.
 The loader can reload an on-disk source
 module when it detects a newer version.
 
 Read permissions are checked for each import before the module cache is
 consulted. The check follows symlinks to the file being imported.
+A resolved path is looked up, checked and read by the UTF-8 bytes of its text
+in every locale, so under `C` or an ISO-8859-1 locale `./lib/é.js`, an import
+map's or an alias's target and the entry file name the same file as under a
+UTF-8 one, and a read deny covers the file that is read
+([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md)).
 
 ## Enabling `node_modules`
 

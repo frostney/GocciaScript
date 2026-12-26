@@ -438,7 +438,7 @@ test("user", () => {
 });
 ```
 
-The first object argument is a snapshot property shape. Matching happens before any write, and the stored value replaces
+The first object argument is a snapshot property shape. Matching happens before any write: a shape that does not match fails with `Snapshot properties mismatched` before the value is formatted, so no snapshot serializer runs, nothing is written and the snapshot still counts as checked, as in Vitest. The stored value replaces
 shaped fields with their asymmetric matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framework API](testing-api.md)), and under a key a value that is not an object, which a shape without keys matches, is stored as it is, as is an array an object shape describes there or at the top. Snapshot shapes support `expect.anything`, `expect.any`,
 `expect.closeTo`, `expect.arrayContaining`, `expect.objectContaining`,
 `expect.stringContaining`, `expect.stringMatching`, and
@@ -653,7 +653,7 @@ The `GocciaTestRunner` program:
    installed host, and collects results.
 6. Frees the file's engine (`TGocciaEngine.Destroy`), and its heap with it, on the thread that ran the file. Every file starts on a fresh heap; there is no collection between files.
 7. Aggregates pass/fail/skip counts across all files.
-8. Prints a summary with total statistics.
+8. Prints a summary with total statistics and a `Failed Tests:` line that names each failure, a test's or a file's, with the text of the JSON report's `failedTests`. A file that failed outside a test, such as a `describe` callback that threw or timed out (`Describe "broken": Error: in the describe`), a top-level throw or rejection, a parse error, a failed import or a spent limit, is named there whether or not any test ran. A file with no test and no failure adds nothing to the line.
 
 ## CLI Behavior Tests (CI Integration)
 

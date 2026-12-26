@@ -34,10 +34,10 @@ const
   SYSTEM_ZONE_DIR = '/usr/share/zoneinfo/';
 
 { GOCCIA_TZDIR ('' when unset), read before the system's zone directory for each file, as GocciaScript reads it: a
-  path in the locale's code page (LocaleEnvironmentVariable) }
+  path whose bytes are read as UTF-8, as every file name is (EnvironmentHostPath, ADR 0340) }
 function EnvZoneDir: string;
 begin
-  Result := LocaleEnvironmentVariable('GOCCIA_TZDIR');
+  Result := EnvironmentHostPath('GOCCIA_TZDIR');
   if Result <> '' then Result := IncludeTrailingPathDelimiter(Result);
 end;
 

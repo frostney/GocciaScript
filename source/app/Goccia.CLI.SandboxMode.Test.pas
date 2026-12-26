@@ -43,13 +43,14 @@ type
     procedure TestDiffFormatInference;
     procedure TestDiffFormatValues;
     procedure TestMergeReplacesSameTarget;
+    procedure TestMergeKeepsATargetWithAnUnpairedSurrogate;
     procedure TestHostModeByDefault;
     procedure TestSandboxOnlyOptionsNeedSandboxMode;
     procedure TestActivationReasons;
     procedure TestEntryRules;
     procedure TestHostCapabilitiesAndOptionsRejected;
     procedure TestConfigSectionNeedsAcceptance;
-    procedure TestConfigDirectoryNotUTF8IsRefusedWhereUsed;
+    procedure TestConfigInANonASCIIDirectoryNamesUTF8Paths;
     procedure TestConfigInputsMergeWithCommandLine;
     procedure TestConfigOutputPathsConfined;
     procedure TestDiffResolution;
@@ -82,6 +83,8 @@ begin
   Test('--diff accepts json and unified', TestDiffFormatValues);
   Test('A command-line input replaces the config input with its target',
     TestMergeReplacesSameTarget);
+  Test('A target with an unpaired surrogate is not the target with U+FFFD ' +
+    'in its place', TestMergeKeepsATargetWithAnUnpairedSurrogate);
   Test('No sandbox option and no section is host mode',
     TestHostModeByDefault);
   Test('Sandbox-only options need sandbox mode',
@@ -94,16 +97,9 @@ begin
     TestHostCapabilitiesAndOptionsRejected);
   Test('A config section counts only once accepted',
     TestConfigSectionNeedsAcceptance);
-  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-  Test('A config in a directory that is not UTF-8 is refused only where ' +
-    'sandbox mode uses its paths',
-    TestConfigDirectoryNotUTF8IsRefusedWhereUsed);
-  {$ELSE}
-  Skip('A config in a directory that is not UTF-8 is refused only where ' +
-    'sandbox mode uses its paths',
-    TestConfigDirectoryNotUTF8IsRefusedWhereUsed,
-    'this host passes a path to the system without the code page');
-  {$IFEND}
+  Test('A config in a directory with a non-ASCII name gives its sandbox ' +
+    'paths under that name in every locale',
+    TestConfigInANonASCIIDirectoryNamesUTF8Paths);
   Test('Config inputs resolve against the config and merge with the CLI',
     TestConfigInputsMergeWithCommandLine);
   Test('Config copy-rw and diff-file stay inside the config directory',
@@ -382,6 +378,35 @@ begin
   Expect<Boolean>(Merged[1].ReadWrite).ToBe(False);
 end;
 
+{ The targets /m<U+D800> and /m<U+FFFD> are two sandbox paths, so a
+  command-line input at one does not replace a config input at the other
+  (#2888): the comparison used to pass the path through a string list of
+  UTF-8, where the surrogate became U+FFFD. }
+procedure TSandboxModeTests.TestMergeKeepsATargetWithAnUnpairedSurrogate;
+var
+  ConfigInputs, CommandLineInputs, Merged: TGocciaSandboxInputs;
+  Surrogate, Replacement: string;
+begin
+  Surrogate := '/m' + Char($D800);
+  Replacement := '/m' + Char($FFFD);
+  SetLength(ConfigInputs, 1);
+  ConfigInputs[0] := ParseCopySpec('a=' + Surrogate, FRoot, 'config', True);
+  SetLength(CommandLineInputs, 1);
+  CommandLineInputs[0] := ParseCopySpec('b=' + Replacement, FRoot, '--copy',
+    False);
+  Merged := MergeSandboxInputs(ConfigInputs, CommandLineInputs);
+  Expect<Integer>(Length(Merged)).ToBe(2);
+  Expect<string>(Merged[0].SandboxPath).ToBe(Surrogate);
+  Expect<string>(Merged[1].SandboxPath).ToBe(Replacement);
+
+  { the same target, spelled with `.` and `..`, still replaces it }
+  CommandLineInputs[0] := ParseCopySpec('b=/x/../m' + Char($D800) + '/.',
+    FRoot, '--copy', False);
+  Merged := MergeSandboxInputs(ConfigInputs, CommandLineInputs);
+  Expect<Integer>(Length(Merged)).ToBe(1);
+  Expect<Boolean>(Merged[0].ReadWrite).ToBe(False);
+end;
+
 procedure TSandboxModeTests.TestHostModeByDefault;
 var
   Options: TGocciaSandboxOptions;
@@ -544,14 +569,20 @@ begin
   end;
 end;
 
-procedure TSandboxModeTests.TestConfigDirectoryNotUTF8IsRefusedWhereUsed;
+{ A config's relative sandbox paths are joined to its directory as text, and
+  that text's UTF-8 is what the host is sent in every locale (ADR 0340): under
+  ISO-8859-1 the directory c\u00E9 used to be read as the bytes 63 E9, which
+  are not UTF-8, and its entries refused. }
+procedure TSandboxModeTests.TestConfigInANonASCIIDirectoryNamesUTF8Paths;
 const
   CODE_PAGE_LATIN1 = 28591;
-  NOT_UTF8 = 'the config''s directory has a name that is not UTF-8';
+  CODE_PAGE_LATIN9 = 28605;
+  CODE_PAGES: array[0..3] of TSystemCodePage = (CP_UTF8, CP_ASCII,
+    CODE_PAGE_LATIN1, CODE_PAGE_LATIN9);
 
   { The request a config with ASection gives at ALocation. The text is read
     from a real file; the location is only a path, and no directory with that
-    name is needed, because the refusal is about the path's bytes. }
+    name is needed, because the paths are joined as text. }
   function RequestAt(const ARelativePath, ASection,
     ALocation: string): TGocciaSandboxRequest;
   var
@@ -566,51 +597,27 @@ const
 
 var
   Saved: TProcessCodePages;
-  Options: TGocciaSandboxOptions;
-  Request: TGocciaSandboxModeRequest;
   Config: TGocciaSandboxRequest;
-  Location, InputReason, DiffReason: string;
+  Directory: string;
+  I: Integer;
 begin
-  { Under ISO-8859-1 the directory's name is the bytes 63 E9, which are not
-    UTF-8. }
-  Location := FRoot + PathDelim + 'c' + Char($E9) + PathDelim + 'goccia.json';
-  InputReason := Location + ': "sandbox.copy" entry "tree": ' + NOT_UTF8;
-  DiffReason := Location + ': "sandbox.diff-file" "d.json": ' + NOT_UTF8;
-  Options := nil;
-  Saved := UseProcessCodePage(CODE_PAGE_LATIN1);
-  try
-    { Reading the section raises nothing: every program reads it, and one that
-      does not use it, or is told to ignore it, goes on. }
-    Config := RequestAt('not-utf8/both.json', '{"sandbox": {"copy": ' +
-      '["tree"], "diff-file": "d.json", "entry": "/tree/e.js"}}', Location);
-    Expect<Integer>(Length(Config.Inputs)).ToBe(1);
-    Expect<string>(Config.Inputs[0].HostPathProblem).ToBe(InputReason);
-    Expect<string>(Config.DiffFileProblem).ToBe(DiffReason);
-
-    { Not accepted: sandbox mode stays off and nothing is refused. }
-    Options := ParseSandboxOptions(['main.js']);
-    Request := ResolveSandboxMode(Options, Config, False, CommandLine);
-    Expect<Boolean>(Request.Active).ToBe(False);
-
-    { Accepted: the entry is refused where sandbox mode uses it. }
-    Expect<string>(ResolveError([], Config, CommandLine)).ToBe(
-      'EGocciaConfigPermissionError: ' + InputReason);
-
-    { The diff file likewise, and not when the command line names one. }
-    Config := RequestAt('not-utf8/diff.json', '{"sandbox": {"diff-file": ' +
-      '"d.json", "entry": "/e.js"}}', Location);
-    Expect<string>(ResolveError([], Config, CommandLine)).ToBe(
-      'EGocciaConfigPermissionError: ' + DiffReason);
-    Expect<string>(ResolveError(['--diff-file', FRoot + PathDelim +
-      'project' + PathDelim + 'd.json'], Config, CommandLine)).ToBe('');
-
-    { An absolute entry needs no reading of the config's directory. }
-    Config := RequestAt('not-utf8/absolute.json', '{"sandbox": {"copy": ["' +
-      FRoot + '/project"]}}', Location);
-    Expect<string>(Config.Inputs[0].HostPathProblem).ToBe('');
-  finally
-    RestoreProcessCodePages(Saved);
-    Options.Free;
+  Directory := FRoot + PathDelim + 'c' + Char($E9);
+  for I := 0 to High(CODE_PAGES) do
+  begin
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    try
+      Config := RequestAt('non-ascii/both.json', '{"sandbox": {"copy": ' +
+        '["tree"], "copy-rw": ["out"], "diff-file": "d.json", ' +
+        '"entry": "/tree/e.js"}}', Directory + PathDelim + 'goccia.json');
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Integer>(Length(Config.Inputs)).ToBe(2);
+    Expect<string>(Config.Inputs[0].HostPath).ToBe(Directory + PathDelim +
+      'tree');
+    Expect<string>(Config.Inputs[1].HostPath).ToBe(Directory + PathDelim +
+      'out');
+    Expect<string>(Config.DiffFile).ToBe(Directory + PathDelim + 'd.json');
   end;
 end;
 

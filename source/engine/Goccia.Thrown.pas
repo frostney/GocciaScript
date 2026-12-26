@@ -24,8 +24,10 @@ type
     Suggestion: UnicodeString;
   end;
 
-{ V as an uncaught exception prints: "Name: message" for an error, what String makes of a primitive, "[object Tag]" for
-  another object }
+{ a thrown value as text without running script: for a symbol or an object, made from strings the heap already holds
+  (an object with a string name or message as Error.prototype.toString joins them, any other object as
+  "[object Tag]"); for another primitive, its string ('' for a BigInt whose string an interrupt stopped, or during an
+  abort the abort error's text), and then clears Pending }
 function ThrownText(V: TValue): UnicodeString;
 { V's parts into R, whose other fields stay as they are: True when the engine recorded a location
   apart from the stack (a syntax or link error's) }
@@ -68,10 +70,12 @@ begin
   R.Column := StrToIntDef(string(Copy(Loc, C2 + 1, MaxInt)), 0);
 end;
 
-{ the uncaught value as text without running script (the report is made after the run; its string properties come
-  from Goccia.ObjModel's StringDataProperty, as GocciaRunner's TryGetStringDataProperty reads them): a primitive's
-  string, a symbol's descriptive string, an object with a string name or message as Error.prototype.toString joins
-  them (20.5.3.4), any other object as "[object Tag]" (GocciaRunner's ThrownValueFallbackText) }
+{ the uncaught value as text without running script, its string properties read with Goccia.ObjModel's
+  StringDataProperty (no getter or trap runs): a symbol's descriptive string, an object with a string name or message
+  as Error.prototype.toString joins them (20.5.3.4), any other object as "[object Tag]", and a primitive's string. For
+  a symbol or an object the text is made from strings the heap already holds, outside the collected heap; only a
+  BigInt's string can fail (an interrupt while it is made), which gives '', or during an abort the abort error's text.
+  A primitive's path clears Pending }
 function ThrownText(V: TValue): UnicodeString;
 const
   okDate = 18; { Goccia.Date's }

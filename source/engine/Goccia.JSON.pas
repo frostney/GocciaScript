@@ -658,7 +658,7 @@ begin
     '"':
       begin
         if not JString(J, T) then Exit(False);
-        Res := StrFromUnicode(T);
+        if not StrFromUnicodeChecked(T, Res) then Exit(False);
       end;
     't': begin if not JLiteral(J, 'true') then Exit(False); Res := VTrue; end;
     'f': begin if not JLiteral(J, 'false') then Exit(False); Res := VFalse; end;
@@ -690,7 +690,9 @@ begin
   begin
     if not IsObject(RootAt(TempTop - 2)) then
     begin
-      PushRoot(StrFromUnicode(Copy(JSrc, Rec.SrcStart, Rec.SrcLen)));
+      { the value's source text, as long as the script's (a string's with its quotes): reserved }
+      if not StrFromUnicodeChecked(Copy(JSrc, Rec.SrcStart, Rec.SrcLen), Val) then begin PopRoots(4); Exit(False); end;
+      PushRoot(Val);
       DefineOwn(RootAt(TempTop - 2), AtomOf('source'), RootAt(TempTop - 1), pfDefault);
       PopRoots(1);
     end;
@@ -1375,8 +1377,12 @@ begin
   O.Charge := Default(THeapExternalCharge);
   O.Charged := 0;
   SetLength(O.Buf, 64);
-  Result := StringifyTo(O, Args, Argc, Res);
-  O.Charge.Clear;
+  { an exception of the host's can leave through a getter or a toJSON }
+  try
+    Result := StringifyTo(O, Args, Argc, Res);
+  finally
+    O.Charge.Clear;
+  end;
 end;
 
 { ---------------- rawJSON / isRawJSON ---------------- }
@@ -1432,9 +1438,8 @@ function JSONText(const S: UnicodeString; var Res: TValue): Boolean;
 var A: array[0..1] of TValue;
 begin
   A[0] := VUndefined;
-  A[1] := StrFromUnicode(S);
+  if not StrFromUnicodeChecked(S, A[1]) then Exit(False);
   PushRoot(A[1]);
-  A[1] := RootAt(TempTop - 1);
   Result := JSON_Parse(@A[0], 1, Res);
   PopRoots(1);
 end;

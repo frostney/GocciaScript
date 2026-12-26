@@ -36,6 +36,9 @@ done
 printf '{ "experimental-js-module-source": true }\n' > "$D/module-source/goccia.json"
 printf '{}\n' > "$D/no-module-source/goccia.json"
 printf 'let y = 1; console.log(2 <!--y\n);\n' > "$D/annexb.js"
+# --test takes --compat-annex-b too: an HTML-like comment parses and escape is defined
+printf 'const x = 2 <!-- to the end of the line\n;\ntest("annex b", () => { expect(x).toBe(2); expect(escape("a b")).toBe("a%%20b"); });\n' \
+  > "$D/annexb-test.js"
 printf 'try { throw new Error("boom"); } catch (e) { console.log("caught"); }\n' > "$D/throw.js"
 printf 'print("t262-ok");\n' > "$D/t262.js"
 printf 'print("t262-b");\n' > "$D/t262-b.js"
@@ -241,6 +244,7 @@ check_ok guard-opt-test '"passed":1' -- --test t.js
 check_ok test-config-module-source '"passed":1' -- --test module-source/t.mjs
 check_ok test-config-no-module-source 'has no source phase representation' -- --test no-module-source/t.mjs
 check_ok guard-opt-compat-annex-b "2" -- --compat-annex-b annexb.js
+check_ok test-opt-compat-annex-b '"passed":1' -- --compat-annex-b --test annexb-test.js
 check_ok guard-opt-gc-stress "a-ran" -- --gc-stress a.js
 check_ok guard-opt-gc-verify "a-ran" -- --gc-verify a.js
 run_in_d --trace-throw throw.js

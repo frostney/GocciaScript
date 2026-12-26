@@ -368,6 +368,11 @@ begin
     FAllow[Capability].ConfigHint := PERMISSIONS_CONFIG_HINT;
     FDeny[Capability].CommandLineOnly := True;
     FDeny[Capability].ConfigHint := PERMISSIONS_CONFIG_HINT;
+    { a read or ffi scope is a host path, and so is an import scope's
+      node_modules=<dir> (its other forms are ASCII) }
+    FAllow[Capability].NamesHostPath :=
+      Capability in [gcRead, gcFFI, gcImport];
+    FDeny[Capability].NamesHostPath := Capability in [gcRead, gcFFI, gcImport];
   end;
 end;
 
@@ -796,8 +801,10 @@ begin
       SOURCE_COMPATIBILITY_FLAGS[Flag].HelpText, 'Engine');
   FImportMap := TStringOption.Create('import-map',
     'Path to import map JSON file', 'Engine');
+  FImportMap.NamesHostPath := True;
   FAliases := TRepeatableOption.Create('alias',
     'Import alias (e.g. @/=./src/)', 'Engine');
+  FAliases.NamesHostPath := True;
   FCachedOnly := TFlagOption.Create('cached-only',
     'Refuse the network for provider packages: every pinned file must ' +
     'already be in .goccia', 'Engine');
@@ -847,9 +854,13 @@ begin
     'Maximum object inspection depth for console output (default: 5)', 'Engine');
   FModule := TRepeatableOption.Create('module',
     'Virtual module definition (name=source or name={descriptor})', 'Engine');
+  { the name is matched against an import, and a relative one names a file
+    beside the working directory; the source is text }
+  FModule.ModuleNameBeforeEquals := True;
   FModules := TRepeatableOption.Create('modules',
     'Path to a virtual modules manifest (repeatable)', 'Engine');
   FModules.AcceptsObject := True;
+  FModules.NamesHostPath := True;
   FRemoved := TOptionList.Create;
   AddRemovedOptions(FRemoved);
 end;
@@ -1122,6 +1133,9 @@ constructor TGocciaSandboxOptions.Create;
   begin
     Result := TSandboxRepeatableOption.Create(AName, AHelp, SANDBOX_GROUP);
     Result.FPlaceholder := APlaceholder;
+    { `<host>[=<sandbox>]`: a sandbox path is read as a host name is, so
+      copy-in, the script and write-back spell it alike (ADR 0268) }
+    Result.NamesHostPath := True;
     Result.CommandLineOnly := True;
     Result.ConfigHint := SANDBOX_CONFIG_HINT;
   end;
@@ -1131,6 +1145,7 @@ constructor TGocciaSandboxOptions.Create;
   begin
     Result := TSandboxStringOption.Create(AName, AHelp, SANDBOX_GROUP);
     Result.FPlaceholder := APlaceholder;
+    Result.NamesHostPath := True;
     Result.CommandLineOnly := True;
     Result.ConfigHint := SANDBOX_CONFIG_HINT;
   end;
