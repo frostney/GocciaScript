@@ -2645,6 +2645,13 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "declare const { a = <|f|>() }: any", message: 'Unexpected "f" in an ambient initializer' },
     { decl: "declare class D { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
     { decl: "declare class D { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
+    // A reserved word names no variable, as in TypeScript's parser.
+    { decl: "declare class D { [<|enum|>]: number }", message: 'Unexpected "enum" in a computed property name' },
+    { decl: "declare const c = <|enum|>.A", message: 'Unexpected "enum" in an ambient initializer' },
+    // After a '*' only a method follows, as TypeScript's parser reads it.
+    { decl: "declare class D { *m<|:|> number }", message: `Expected "(" after a generator method's name, found ":"` },
+    { decl: "declare class D { *m<|;|> }", message: `Expected "(" after a generator method's name, found ";"` },
+    { decl: "declare class D { *m<|!|>(): any }", message: `Expected "(" after a generator method's name, found "!"` },
     { decl: "declare class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
     { decl: "declare class D extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
     { decl: "declare class D extends class { m() <|{|> return n } } { }", message: 'An ambient declaration has no body, found "{"' },
@@ -2792,6 +2799,15 @@ console.log("Code inside or after a skipped declaration...");
       { desc: "a member with no value after a string in an ambient enum", source: 'declare enum E { A = "x", B, C = `t`, D }' },
       { desc: "private names after modifiers in an ambient class", source: "declare class D { #p; static #q; readonly #r: number; static #m(): void; static accessor #a: number }" },
       { desc: "constant defaults in an ambient binding pattern", source: "declare const { a = 1, b: [c = -2] = K.a }: any;" },
+      { desc: "generator method signatures in an ambient class", source: "declare class D { *m(): any; *n<T>(): any; *o?(): any; *[Symbol.iterator](): Iterator<number>; static *p(): any }" },
+      // The contextual words that lex as tokens of their own name a variable
+      // as any identifier does.
+      ...["from", "as", "let", "static"].flatMap((word) => [
+        { desc: `"${word}" as an ambient computed name`, source: `declare class D { [${word}]: string; [${word}.a](): void; static readonly [${word}]: string; [${word}["b"]]: 1 }` },
+        { desc: `"${word}" naming an enum in an ambient initializer`, source: `declare const a = ${word}.A, b = ${word}["A"]; declare class E { static c = ${word}.B }` },
+        { desc: `a class body after "${word}" in a type's computed name`, source: `interface I { [(class extends ${word} { a = 1; b = 2 }, "k")]: string }` },
+      ]),
+      { desc: "an object type after \"as\" in a type's computed name", source: "interface I { [K as { b: 1; c: 2 }]: string }" },
     ];
     for (const { desc, source, flags = [] } of kept) {
       const path = join(tmp, "kept.ts");

@@ -1748,7 +1748,9 @@ begin
     Next;
     Next;
   end
-  else if TypeAt = gttIdentifier then
+  // A name, `[from]` among them: every binding identifier, as TypeScript's
+  // parser takes it; a reserved word, `[enum]`, stays refused.
+  else if TypeAt in BINDING_TOKENS then
   begin
     Next;
     while True do
@@ -1940,8 +1942,8 @@ begin
       gttLeftBrace:
         begin
           if (BodyDepth < 0) and (I > AFrom) and
-             ((FTokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
-               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
+             ((FTokens.At(I - 1).TokenType in BINDING_TOKENS +
+               [gttArrow, gttRightParen, gttClass, gttRightBracket, gttRightBrace,
                gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
                gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
                gttTemplate, gttTemplateTail]) or
@@ -2116,6 +2118,7 @@ procedure TTypeGrammarReader.ReadClassMember;
 var
   Start: TTypeGrammarMark;
   Name: Integer;
+  Generator: Boolean;
 begin
   if TypeAt = gttSemicolon then
   begin
@@ -2168,7 +2171,8 @@ begin
     Reset(Start);
   end;
   // A generator method, `*[Symbol.iterator](): Iterator<T>`.
-  if TypeAt = gttStar then
+  Generator := TypeAt = gttStar;
+  if Generator then
     Next;
   if not ((TypeAt in [gttLeftBracket, gttHash]) or
           IsLiteralPropertyName(TypeAt)) then
@@ -2180,13 +2184,17 @@ begin
   Name := CurrentIndex;
   ReadPropertyName;
   // `m?(): T`, `p?: T`, and a definite assignment's `p!: T`.
-  if TypeAt in [gttQuestion, gttNot] then
+  if (TypeAt = gttQuestion) or ((TypeAt = gttNot) and not Generator) then
     Next;
   if TypeAt in [gttLeftParen, gttLess] then
   begin
     ReadSignature(True);
     RefuseImplementation;
   end
+  // After a '*' only a method follows, as TypeScript's parser reads it
+  // (parsePropertyOrMethodDeclaration): `*m: T` and `*m;` are no property.
+  else if Generator then
+    FailExpected('"("', 'after a generator method''s name')
   else
   begin
     if TypeAt = gttColon then
@@ -2258,6 +2266,31 @@ end;
 // The value ReadAmbientInitializer describes, from its first token.
 procedure TTypeGrammarReader.ReadAmbientValue;
 begin
+  // An enum member, `E.A` or `E["A"]`, whose enum may have any binding
+  // identifier for its name, `from.A` among them.
+  if TypeAt in BINDING_TOKENS then
+  begin
+    // A name alone reads a variable.
+    if not (TypeAfter in [gttDot, gttLeftBracket]) then
+      RefuseAmbientInitializer;
+    Next;
+    while TypeAt = gttDot do
+    begin
+      Next;
+      if not (TypeAt in WORD_TOKENS) then
+        FailExpected('a name', 'after "."');
+      Next;
+    end;
+    if TypeAt = gttLeftBracket then
+    begin
+      Next;
+      if not (TypeAt in [gttString, gttNumber]) then
+        RefuseAmbientInitializer;
+      Next;
+      Expect(gttRightBracket, '"]"', 'after an enum member''s name');
+    end;
+    Exit;
+  end;
   case TypeAt of
     gttString, gttTemplate, gttNumber, gttBigInt, gttTrue, gttFalse:
       Next;
@@ -2267,28 +2300,6 @@ begin
           RefuseAmbientInitializer;
         Next;
         Next;
-      end;
-    gttIdentifier:
-      begin
-        // A name alone reads a variable.
-        if not (TypeAfter in [gttDot, gttLeftBracket]) then
-          RefuseAmbientInitializer;
-        Next;
-        while TypeAt = gttDot do
-        begin
-          Next;
-          if not (TypeAt in WORD_TOKENS) then
-            FailExpected('a name', 'after "."');
-          Next;
-        end;
-        if TypeAt = gttLeftBracket then
-        begin
-          Next;
-          if not (TypeAt in [gttString, gttNumber]) then
-            RefuseAmbientInitializer;
-          Next;
-          Expect(gttRightBracket, '"]"', 'after an enum member''s name');
-        end;
       end;
   else
     RefuseAmbientInitializer;
