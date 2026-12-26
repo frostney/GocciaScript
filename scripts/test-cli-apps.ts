@@ -7056,6 +7056,14 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
         module: true,
       },
       {
+        name: "a listener that throws beside a module's own error after it waited",
+        source: 'addEventListener("unhandledrejection", () => { console.log("told"); throw new Error("listener"); });\nawait Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value;\nconsole.log("end of wait");\nthrow new RangeError("late failure");\n',
+        exitCode: 1,
+        stdout: "end of wait",
+        error: "RangeError: late failure",
+        module: true,
+      },
+      {
         name: "older rejection than a module's last statement",
         source: 'Promise.reject(new Error("older"));\nconsole.log("end of module");\nPromise.reject(new Error("last statement"));\n',
         exitCode: 1,

@@ -4636,12 +4636,19 @@ end;
 
 { HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
   that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
-  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint). False, with its error, once the
+  entry module threw after it had waited at a top-level await: the run fails with that and ends there, as when a module
+  throws at once, before a listener hears of it or anything else runs }
 function Checkpoint: Boolean;
-var Ran: Boolean;
+var Ran: Boolean; Reason: TValue;
 begin
   repeat
     if not RunMicrotasks then Exit(False);
+    if EntryEvaluationFailed(Reason) then
+    begin
+      Pending := Reason;
+      Exit(False);
+    end;
     if not RunRejectionTask(Ran) then Exit(False);
   until not Ran;
   Result := True;
@@ -4978,17 +4985,10 @@ begin
   if Ran then Result := RunFetchTask else Result := True;
 end;
 
-function EntryFailed: Boolean;
-var Reason: TValue;
+{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
+function HostWorkOrFetchTaskPending: Boolean;
 begin
-  Result := EntryEvaluationFailed(Reason);
-end;
-
-{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one), and
-  once the entry module has failed, which ends the run }
-function LeavesAsyncWaits: Boolean;
-begin
-  Result := EmbedderWorkPending or FetchTaskPending or EntryFailed;
+  Result := EmbedderWorkPending or FetchTaskPending;
 end;
 
 threadvar
@@ -5033,13 +5033,6 @@ begin
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
     { the rejection tasks the checkpoint queued, after the interval counts as started again (ADR 0282) }
     if not Checkpoint then Exit(False);
-    { the entry module threw after it had waited at a top-level await: the run fails with that and ends there, as when
-      a module throws at once }
-    if EntryEvaluationFailed(R) then
-    begin
-      Pending := R;
-      Exit(False);
-    end;
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
@@ -5083,8 +5076,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@LeavesAsyncWaits) then Exit(False);
-      if LeavesAsyncWaits then Continue;
+      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }
