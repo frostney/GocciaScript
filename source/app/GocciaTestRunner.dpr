@@ -89,6 +89,8 @@ type
     ErrorInfoMessage: string;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
+    { a set-up failure's diagnostic in a parallel run, printed with the file's progress line once the files are done }
+    Diagnostic: string;
     CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
     { its engine's and the memory manager's counters over the file }
     Memory: TCLIJSONMemoryStats;
@@ -978,7 +980,10 @@ begin
         Res.HasErrorInfo := True;
         if not IsJsonOutput then
         begin
-          WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
+          if FParallel then
+            Res.Diagnostic := ELocatedSetupFailure(E).Report
+          else
+            WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
           Res.Reported := True;
         end;
       end;
@@ -1084,7 +1089,9 @@ begin
   begin
     if FParallel then
       Progress(I);
-    if (FResults[I].ErrorMessage <> '') and not FResults[I].Reported then
+    if FResults[I].Diagnostic <> '' then
+      WriteLn(ErrOutput, FResults[I].Diagnostic)
+    else if (FResults[I].ErrorMessage <> '') and not FResults[I].Reported then
       WriteLn(ErrOutput, FResults[I].ErrorMessage);
   end;
   { the files after the one that stopped the run never ran: no results row }

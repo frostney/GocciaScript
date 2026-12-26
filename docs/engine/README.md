@@ -109,16 +109,16 @@ interrupt at its back edges and checks the thread's frame bound at its calls ([A
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
 
-With `--test` the four limits come from the command line (a `goccia.json` gives only `max-memory`, and no timeout is
-set by default) and bound the test file as GocciaTestRunner's bound it: the host gives them to its engine
-(`TGocciaEngine`), whose `Run` arms them and whose `RunTests` keeps them to the end of the suites' report. They cover
-the file's mock hoisting, parse and compile, its top level, `describe` bodies, hooks and tests, an async test and the
-jobs and timers it waits for, and the report. The engine's and the testing library's set-up run before the other three
-but under the memory limit, which a set-up too big for fails with exit 1 (see below). A spent timeout, instruction
-budget or memory limit ends the file wherever it is spent, no `catch` or `finally` runs, and the host prints
-`__GOCCIATEST__ {"suiteError":"file timed out after Nms"}` (or `Execution exceeded instruction limit of N`, or the
-memory limit's message) and exits 0, the text GocciaTestRunner names the file with. `--max-stack` counts from each
-test function's own frame (`CallRebased`), so its `RangeError` is the test's to catch or fail with.
+With `--test` the four limits come from the command line (a `goccia.json` gives only `max-memory`, and no timeout is set
+by default) and bound the file as GocciaTestRunner's do: the host gives them to its engine, whose `Run` arms them and
+whose `RunTests` keeps them to the end of the suites' report. The timeout and the memory limit also cover the file's
+mock hoisting, parse and compile, which the instruction budget does not count; all four cover the code that runs: the
+top level, `describe` bodies, hooks and tests, a `vi.mock` factory, an async test and the jobs and timers it waits for,
+and the report. The engine's and the testing library's set-up run before the other three, under the memory limit (exit 1
+if it does not fit). A spent timeout, instruction budget or memory limit ends the file wherever it is spent, no `catch`
+or `finally` runs, and the host prints `__GOCCIATEST__ {"suiteError":"file timed out after Nms"}` (or `Execution
+exceeded instruction limit of N`, or the memory limit's message) and exits 0, in GocciaTestRunner's words. `--max-stack`
+counts from each test function's own frame (`CallRebased`), so a test may catch its `RangeError`.
 
 The frame bound stays 0 while the interrupt is set, also where the engine's own thread raises it. It does so in
 four places, each after a look at the interrupt: where a run sets its bound (`SetMaxFrames`), before and after the
