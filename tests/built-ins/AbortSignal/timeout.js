@@ -175,7 +175,9 @@ describe("AbortSignal.timeout past the timers' 32-bit range", () => {
     expect(signal.aborted).toBe(false);
   });
 
-  test("the largest timeout aborts when its test ends", () => {
+  // setup for the next test, which needs it to run first: this test ends with the timer pending, and the runner
+  // fires a test's pending timers when it ends, so the virtual clock moves to the largest timeout
+  test("the largest timeout starts unaborted, and its timer runs when this test ends", () => {
     expect(AbortSignal.timeout(Number.MAX_SAFE_INTEGER).aborted).toBe(false);
   });
 

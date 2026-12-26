@@ -62,4 +62,5 @@ file from another instruction set.
   strict functions, `f.arguments` read from a callee, an `arguments[0]` read, spread calls,
   `call`/`apply`/`bind`/`Reflect.apply`, construction, generators and async functions across a suspension, default
   parameters, a parameter or variable named `arguments`, writes and deletes, `with`, a direct eval call site and deep
-  tail calls.
+  tail calls. `tests/language/arguments-explicit/length/` runs the cases strict code allows with every function
+  strict, so each reaches the fast path or its turn-back to the object.

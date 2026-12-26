@@ -21717,6 +21717,35 @@ await section("Loader: a fetch whose arguments fail to convert sends nothing and
     const log = logOf(join(tmp, "conversion.jsonl"));
     if (log !== logOf(join(tmp, "alone.jsonl")))
       throw new Error(`Only the call that converted should be audited: ${log}`);
+    // The URL parses before the Request constructor's checks (#3646). A URL the net layer cannot read is refused with
+    // one audit line, also when a check would fail; a member that fails to convert comes first and writes none; a URL
+    // only the URL Standard refuses (a space in its host) writes none and is not sent
+    seen.length = 0;
+    const urlAudit = join(tmp, "url.jsonl");
+    const urls = await runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name + (e.message.startsWith(\"Invalid fetch URL\") ? \" URL\" : \"\")); });",
+        "await attempt(\"http://[bad\", { method: \"GET\", body: \"x\" });",
+        "await attempt(\"http://[bad\", { cache: \"bogus\" });",
+        `await attempt("http://127.0.0.1 :${server.port}/space");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${urlAudit}`],
+      { timeout: 10_000 },
+    );
+    if (urls.exitCode !== 0) throw new Error(`URL run should exit 0, got ${urls.exitCode}: ${urls.stderr}`);
+    if (urls.json.files?.[0]?.result !== "TypeError URL,TypeError,TypeError URL")
+      throw new Error(`Each bad URL should reject with the URL's error unless a conversion fails first, got ${urls.json.files?.[0]?.result}`);
+    if (seen.length !== 0) throw new Error(`No bad URL should reach the server, got ${JSON.stringify(seen)}`);
+    const fetchEvents = readCapabilityEvents(urlAudit).events
+      .filter((event) => event.kind === "net.fetch")
+      .map(({ decision, subject, reason }) => `${decision} ${subject} ${reason}`);
+    if (fetchEvents.join(",") !== "deny <invalid URL> fetch URL is invalid")
+      throw new Error(`Only the URL the net layer cannot read should be audited, once: ${JSON.stringify(fetchEvents)}`);
   } finally {
     server?.stop(true);
     clean(tmp);

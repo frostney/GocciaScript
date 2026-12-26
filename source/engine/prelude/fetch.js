@@ -656,8 +656,22 @@
       }
       return toDOMString(v);
     };
-    // Web IDL ResponseInit: headers (HeadersInit), status (unsigned short) and statusText (ByteString), in that order
-    const responseInit = dictionary('ResponseInit', { headers: headersInit, status: toUnsignedShort, statusText: byteString });
+    // Web IDL ResponseInit: headers (HeadersInit), status (unsigned short) and statusText (ByteString), in that order,
+    // each read once and converted before the next. Written out rather than made with shared.dictionary: every new
+    // Response converts one, and the generic loop's keyed reads and calls made a construction with an init run 2.5%
+    // more instructions
+    const NO_RESPONSE_INIT = { __proto__: null, headers: undefined, status: undefined, statusText: undefined };
+    const responseInit = (v, what) => {
+      if (v === undefined || v === null) return NO_RESPONSE_INIT;
+      if (!isObject(v)) throw new TypeError(`Failed to ${what}: The provided value is not of type 'ResponseInit'.`);
+      let headers = v.headers;
+      if (headers !== undefined) headers = headersInit(headers, what);
+      let status = v.status;
+      if (status !== undefined) status = toUnsignedShort(status);
+      let statusText = v.statusText;
+      if (statusText !== undefined) statusText = byteString(statusText, what);
+      return { __proto__: null, headers, status, statusText };
+    };
     let makeResponse;
     class Response {
       #status = 200;
@@ -999,13 +1013,15 @@
         return s;
       };
     };
-    // Web IDL RequestInit, every member in lexicographic order. Those GocciaScript has no use for (cache, credentials,
-    // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of
-    // the wrong type or outside an enumeration is a TypeError, and then left alone
     // the URL parses and has no credentials, as new Request(input, init) requires
     const requestURLParses = (u) => {
       try { return !urlCredentials(new URLCtor(u)); } catch { return false; }
     };
+    // Web IDL RequestInit, every member in lexicographic order. Those that change nothing else here (cache, credentials,
+    // duplex, integrity, keepalive, mode, priority, referrer, referrerPolicy and window) are converted, so a value of
+    // the wrong type or outside an enumeration is a TypeError; fetch then runs new Request(input, init)'s checks on
+    // cache, mode, referrer and window. redirect's enumeration is written out so that its message names its type in
+    // one literal, the text GocciaRunner's suggestion for it matches
     const requestInit = dictionary('RequestInit', {
       body: (v, what) => (v === null ? null : toBodyInit(v, what)),
       cache: enumeration('RequestCache', ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']),
@@ -1017,7 +1033,12 @@
       method: byteString,
       mode: enumeration('RequestMode', ['navigate', 'same-origin', 'no-cors', 'cors']),
       priority: enumeration('RequestPriority', ['high', 'low', 'auto']),
-      redirect: enumeration('RequestRedirect', ['follow', 'error', 'manual']),
+      redirect: (v, what) => {
+        const s = toDOMString(v, what);
+        if (REDIRECT_MODES[s] === undefined)
+          throw new TypeError(`Failed to ${what}: The provided value '${s}' is not a valid enum value of type RequestRedirect.`);
+        return s;
+      },
       referrer: (v) => toUSVString(v),
       referrerPolicy: enumeration('ReferrerPolicy', ['', 'no-referrer', 'no-referrer-when-downgrade', 'same-origin', 'origin',
         'strict-origin', 'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url']),
@@ -1031,7 +1052,7 @@
     // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
     // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
     const fetch = { fetch(input, init = undefined) {
-      let url, dataURL = null, converted = false, checked = false;
+      let url, dataURL = null;
       let method = 'GET';
       let redirect = 0;
       let signal = null;
@@ -1043,9 +1064,17 @@
         // Request), then init a RequestInit. The steps below are new Request(input, init)'s on what they give
         url = toUSVString(input);
         const o = requestInit(init, "execute 'fetch'");
-        converted = true;
         // a data: URL is answered here, without the network, so the net capability does not judge it
         dataURL = dataURLOf(url);
+        // new Request(input, init) parses the URL, and refuses one with credentials, before its other checks. The net
+        // layer refuses most such URLs itself, with its error and an audit line that refuses "<invalid URL>" or the
+        // host; it is asked without a method, which writes no line for a URL it would allow. A URL only the URL
+        // standard refuses (the net layer reads more loosely), or whose host the net layer refuses first, gives this
+        // TypeError. A host the net layer refuses still writes that refusal's line
+        if (dataURL === null && !requestURLParses(url)) {
+          try { n.fetchCheck(url); } catch (urlError) { if (urlError instanceof TypeError) throw urlError; }
+          throw new TypeError(`Invalid fetch URL: '${url}' is not a valid URL without credentials`);
+        }
         // new Request(input, init)'s checks on the members that change nothing else here, in its order: a non-null
         // window, a referrer that does not parse (there is no base URL), the mode "navigate", and "only-if-cached"
         // outside the mode "same-origin" (a string input's mode is "cors" by default)
@@ -1086,9 +1115,7 @@
         if (bodyInit !== null && (method === 'GET' || method === 'HEAD'))
           throw new TypeError(`fetch request with ${method} method cannot have a body`);
         // the net capability judges the request only now, every argument converted and checked: a call that fails a
-        // conversion or a check sends nothing and leaves no audit line. The net layer parses the URL and refuses one
-        // that does not parse or has credentials, audited as refused
-        checked = true;
+        // conversion or a check sends nothing and leaves no audit line
         if (dataURL === null) n.fetchCheck(url, method);
         if (bodyInit !== null) {
           const extracted = extractBody(bodyInit, true);
@@ -1100,12 +1127,6 @@
         }
         if (headerObj !== null) headers = combinedList(headersList(headerObj));
       } catch (error) {
-        // new Request(input, init) parses its URL, and refuses one with credentials, before the checks above: when one
-        // of them failed, a URL the net layer refuses gives that layer's error and audit line instead, as it comes
-        // first. A call whose checks pass pays nothing for this; a conversion's error wins over the URL's
-        if (converted && !checked && dataURL === null && !requestURLParses(url)) {
-          try { n.fetchCheck(url, 'GET'); } catch (urlError) { return apply(promiseReject, Promise, [urlError]); }
-        }
         return apply(promiseReject, Promise, [error]);
       }
       if (dataURL !== null) {
