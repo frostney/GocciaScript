@@ -15381,4 +15381,187 @@ console.log("Members and type arguments around a template inside new: refusals..
   }
 }
 
+// -- A value's type arguments without a call: refusals ----------------------------
+
+console.log("A value's type arguments without a call: refusals...");
+{
+  const tmp = mkdtemp("goccia-instantiation-refusals-");
+  try {
+    const preamble = "const tag = (...v) => v.length, f = tag, xs = [1], o = { a: 1 };\n";
+    // Each source with its error in a .ts file and in a .js file, where the
+    // list is a comparison and the error stays what it was before #3443.
+    type Expected = { message: string; line: number; column: number };
+    const cases: Array<[string, string, Expected, Expected]> = [
+      [
+        "an assignment to it",
+        "tag<string> = f;",
+        { message: "Invalid assignment target", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "a compound assignment to it",
+        "tag<string> += 1;",
+        { message: "Invalid assignment target", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "an assignment to it in parentheses",
+        "(tag<string>) = f;",
+        { message: "Invalid assignment target", line: 2, column: 2 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "a logical assignment to it",
+        "tag<string> &&= f;",
+        { message: "Invalid assignment target", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "a postfix increment of it in parentheses",
+        "(tag<string>)++;",
+        { message: "Invalid target for increment/decrement", line: 2, column: 14 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "it as a for-of loop's target",
+        "for (tag<string> of xs);",
+        { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 2, column: 9 },
+        { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 2, column: 9 },
+      ],
+      // A decorator reads type arguments only before its call's '('.
+      [
+        "a decorator's type arguments without a call",
+        "@tag<string> class C {}",
+        { message: "Decorators can only be applied to class declarations", line: 2, column: 5 },
+        { message: "Decorators can only be applied to class declarations", line: 2, column: 5 },
+      ],
+      [
+        "an increment of it",
+        "++tag<string>;",
+        { message: "Invalid target for increment/decrement", line: 2, column: 1 },
+        { message: "Expected expression", line: 2, column: 14 },
+      ],
+      [
+        "it as an array pattern's element",
+        "[tag<string>] = xs;",
+        { message: "Invalid destructuring target", line: 2, column: 2 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      [
+        "it as an object pattern's value",
+        "({ a: tag<string> } = o);",
+        { message: "Invalid destructuring target", line: 2, column: 7 },
+        { message: "Expected expression", line: 2, column: 19 },
+      ],
+      [
+        "it as an arrow function's parameter",
+        "(tag<string>) => 1;",
+        { message: 'Expected ";" between expressions', line: 2, column: 15 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+      // TypeScript reports a member access after the list (TS1477).
+      [
+        "a member access after it",
+        "tag<string>.length;",
+        { message: "Expected expression", line: 2, column: 12 },
+        { message: "Expected expression", line: 2, column: 12 },
+      ],
+      [
+        "an optional member access after it",
+        "tag<string>?.length;",
+        { message: "Expected expression", line: 2, column: 12 },
+        { message: "Expected expression", line: 2, column: 12 },
+      ],
+      [
+        "a non-null assertion after it",
+        "tag<string>!;",
+        { message: "Expected expression", line: 2, column: 13 },
+        { message: "Expected expression", line: 2, column: 13 },
+      ],
+    ];
+    for (const [index, [desc, source, inTs, inJs]] of cases.entries()) {
+      for (const [extension, expected] of [["ts", inTs], ["js", inJs]] as const) {
+        const file = join(tmp, `case-${index}.${extension}`);
+        writeFileSync(file, `${preamble}${source}\n`);
+        for (const flags of [[], ["--compat-asi"]]) {
+          assertSyntaxError("", `${desc} (.${extension}, ${mode(flags)})`, [...flags, file], expected);
+        }
+      }
+    }
+
+    // A for-in loop's target, where for-in loops are on.
+    for (const [extension, expected] of [
+      ["ts", { message: "Invalid destructuring target", line: 2, column: 6 }],
+      ["js", { message: 'Expected "of" or "in" after the left-hand side of a for loop', line: 2, column: 9 }],
+    ] as const) {
+      const file = join(tmp, `for-in.${extension}`);
+      writeFileSync(file, `${preamble}for (tag<string> in o);\n`);
+      assertSyntaxError("", `it as a for-in loop's target (.${extension})`, ["--compat-for-in-loop", file], expected);
+    }
+    // In JavaScript files a decorator's call keeps the error it had before #3523.
+    {
+      const file = join(tmp, "decorator-call.js");
+      writeFileSync(file, `${preamble}@tag<string>() class C {}\n`);
+      assertSyntaxError("", "a decorator's call with type arguments (.js)", [file], {
+        message: "Decorators can only be applied to class declarations",
+        line: 2,
+        column: 5,
+      });
+    }
+    // A return-typed arrow whose body holds type arguments with a comma takes
+    // the ':' of a case label as the conditional's, as TypeScript does and as
+    // with one type argument. Before #3475 the comma ended the body there.
+    for (const [extension, body, column] of [
+      ["ts", "f<string, number>(x)", 70],
+      ["tsx", "f<string, number>(x)", 70],
+      ["js", "new Map<string, number>(x)", 76],
+      ["jsx", "new Map<string, number>(x)", 76],
+      ["mjs", "new Map<string, number>(x)", 76],
+    ] as const) {
+      const file = join(tmp, `case-label-${extension}.${extension}`);
+      writeFileSync(file, `${preamble}switch (1) { case c ? (x): T => ${body} : console.log(1); }\n`);
+      assertSyntaxError("", `a case label holding such an arrow (.${extension})`, [file], {
+        message: 'Expected ":" after case value',
+        line: 2,
+        column,
+      });
+    }
+    // Before `as` or `satisfies` the list closes in a .ts file, and the word
+    // starts an assertion, as in TypeScript; .js and .tsx files compare.
+    for (const word of ["as", "satisfies"]) {
+      const source = `const ${word} = 1, a = 1, b = 2;\nconst t = a < b > ${word};\nconsole.log(t);\n`;
+      const file = join(tmp, `before-${word}.ts`);
+      writeFileSync(file, source);
+      assertSyntaxError("", `a list before ${word} (.ts)`, [file], {
+        message: `Expected type annotation after "${word}"`,
+        line: 2,
+        column: 19 + word.length,
+      });
+      for (const extension of ["js", "tsx"]) {
+        const other = join(tmp, `before-${word}.${extension}`);
+        writeFileSync(other, source);
+        const res = spawnSync([RUNNER, other], { stdout: "pipe", stderr: "pipe" });
+        const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+        if (res.exitCode !== 0 || !containsLine(out, "false"))
+          throw new Error(`a '<' list before ${word} should compare in a .${extension} file, got ${res.exitCode}: ${out}`);
+      }
+    }
+    // Without --compat-asi a list at the end of a line ends the expression
+    // and the next line has no ';' before it; under it, two statements run.
+    const file = join(tmp, "line-end.ts");
+    writeFileSync(file, `${preamble}const t = tag<string>\nconsole.log(t === tag)\n`);
+    assertSyntaxError("", "a list at the end of a line (.ts, no flags)", [file], {
+      message: 'Expected ";" after variable declaration',
+      line: 3,
+      column: 1,
+    });
+    const res = spawnSync([RUNNER, "--compat-asi", file], { stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+    if (res.exitCode !== 0 || !containsLine(out, "true"))
+      throw new Error(`a list at the end of a line should end the statement under --compat-asi, got ${res.exitCode}: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
