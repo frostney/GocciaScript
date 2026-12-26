@@ -64,3 +64,10 @@ describe("URL.prototype.hostname", () => {
     expect(() => { url.hostname = value; }).toThrow(RangeError);
   });
 });
+
+test("the hostname setter's value converts as a USVString: a Symbol is a TypeError and the URL stays", () => {
+  const u = new URL("https://user:pw@example.com:8080/a?q#h");
+  expect(() => { u.hostname = Symbol("v"); }).toThrow(TypeError);
+  expect(() => { u.hostname = Object(Symbol("v")); }).toThrow(TypeError);
+  expect(u.href).toBe("https://user:pw@example.com:8080/a?q#h");
+});

@@ -2581,7 +2581,11 @@ begin
         if (Sum >= -2147483648) and (Sum <= 2147483647) then R[A] := MkInt(Int32(Sum)) else R[A] := MkDouble(Sum);
       end
       else if IsNumber(VA) and IsNumber(VB) then R[A] := MkDouble(NumOf(VA) + NumOf(VB))
-      else if IsString(VA) and IsString(VB) then R[A] := ConcatStrings(StrOf(VA), StrOf(VB))
+      else if IsString(VA) and IsString(VB) then
+      begin
+        if not ConcatStringsValue(StrOf(VA), StrOf(VB), V) then Exit(False);
+        R[A] := V;
+      end
       else
       begin
         if not AddNumbersSlow(VA, VB, V) then Exit(False);
@@ -2834,12 +2838,11 @@ begin
   end;
   if not ToPropKey(VStack[Fr^.Base + Integer((I shr 24) and $FFFF)], Key) then Exit(False);
   case I shr 40 of
-    1: SetFnNameFromKey(VStack[A], Key, 'get');
-    2: SetFnNameFromKey(VStack[A], Key, 'set');
+    1: Result := SetFnNameFromKey(VStack[A], Key, 'get');
+    2: Result := SetFnNameFromKey(VStack[A], Key, 'set');
   else
-    SetFnNameFromKey(VStack[A], Key, '');
+    Result := SetFnNameFromKey(VStack[A], Key, '');
   end;
-  Result := True;
 end;
 
 { opDefPropC (the interpreter's case: a computed key's data property on the object literal in R[A], the key in

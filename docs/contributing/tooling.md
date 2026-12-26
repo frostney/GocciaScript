@@ -379,8 +379,8 @@ set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or -15
 for those codesets, and UTF-8 otherwise. The command line and the environment
 are in that code page too, which `ParamStr` and `GetEnvironmentVariable` miss:
 read text with `CLI.Parser`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
-and a path from its own bytes as UTF-8 with `CLI.Parser` (`NamesHostPath` and
-positional paths), `Goccia.FileUtils.ParamHostPath`, `EnvironmentHostPath` or
+and a path from its own bytes as UTF-8 with `CLI.Parser` (`NamesHostPath`,
+`ModuleNameBeforeEquals`, positionals), `ParamHostPath`, `EnvironmentHostPath` or
 `HostTempDirectory`. `TChildProcess` gives a child its program, directory,
 parameters and `AddEnvironmentPath` paths as UTF-8, other environment text in
 the locale's bytes, and inherited entries as they came (`InheritEnvironment`).

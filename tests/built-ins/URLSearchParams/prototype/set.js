@@ -78,3 +78,29 @@ describe("URLSearchParams.prototype.set", () => {
     expect(params.toString()).toBe("%EF%BF%BD=y%EF%BF%BD");
   });
 });
+
+describe("URLSearchParams.prototype.set's argument conversion (Web IDL USVString)", () => {
+  test("a Symbol name or value is a TypeError, and nothing changes", () => {
+    const p = new URLSearchParams("a=1");
+    expect(() => p.set(Symbol("k"), "v")).toThrow(TypeError);
+    expect(() => p.set("k", Symbol("v"))).toThrow(TypeError);
+    expect(() => p.set(Object(Symbol("k")), "v")).toThrow(TypeError);
+    expect(p.toString()).toBe("a=1");
+  });
+
+  test("name converts before value, once each", () => {
+    const log = [];
+    const arg = (s) => ({ toString() { log.push(s); return s; } });
+    const p = new URLSearchParams();
+    p.set(arg("k"), arg("v"));
+    expect(log).toEqual(["k", "v"]);
+    expect(p.toString()).toBe("k=v");
+  });
+
+  test("an error from name's conversion wins, and value is not converted", () => {
+    const log = [];
+    const p = new URLSearchParams();
+    expect(() => p.set({ toString() { throw new RangeError("name"); } }, { toString() { log.push("value"); return "v"; } })).toThrow(RangeError);
+    expect(log).toEqual([]);
+  });
+});

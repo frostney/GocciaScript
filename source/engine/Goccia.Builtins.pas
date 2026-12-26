@@ -919,19 +919,14 @@ begin
   begin
     T := PFuncTemplate(O^.Native);
     { the source a host reads too (Goccia.VM ScriptFunctionSource) }
-    if ScriptFunctionSource(Args[0], Src) then
-    begin
-      Res := StrFromUnicode(Src);
-      Exit(True);
-    end;
+    if ScriptFunctionSource(Args[0], Src) then Exit(StrFromUnicodeChecked(Src, Res));
     { a built-in written in a prelude: its name property (set by SetFunctionName: "[Symbol.match]", "get x") }
     if (ShapeLookup(O^.Shape, AtomName) = 1) and IsString(O^.Slots[1]) then Nm := StrToUnicode(StrOf(O^.Slots[1]))
     else if T^.Name <> nil then Nm := StrToUnicode(T^.Name);
   end
   else if (O^.OKind = okNative) and IsString(O^.Aux1) then Nm := StrToUnicode(StrOf(O^.Aux1))
   else if (O^.OKind = okProxy) and (O^.Native <> nil) then Nm := StrToUnicode(PStr(O^.Native));
-  Res := StrFromUnicode('function ' + NativeFunctionName(Nm) + '() { [native code] }');
-  Result := True;
+  Result := StrFromUnicodeChecked('function ' + NativeFunctionName(Nm) + '() { [native code] }', Res);
 end;
 
 { ---------------- Array ---------------- }
@@ -1619,7 +1614,10 @@ begin
   else if (CurNewTarget = VUndefined) and IsPtr(Args[1]) and (PCell(PtrOf(Args[1]))^.Kind = ckSymbol) then
   begin
     V := PValue(PByte(PtrOf(Args[1])) + 8)^;
-    if IsString(V) then V := StrFromUnicode('Symbol(' + StrToUnicode(StrOf(V)) + ')')
+    if IsString(V) then
+    begin
+      if not StrFromUnicodeChecked('Symbol(' + StrToUnicode(StrOf(V)) + ')', V) then Exit(False);
+    end
     else V := StrFromUnicode('Symbol()');
   end
   else if not ToStringV(Args[1], V) then Exit(False);
@@ -1647,7 +1645,8 @@ begin
       value past Int64 is the CPU's: x86 gives the low bits of 2^63, aarch64 saturates) }
     Codes[I - 1] := Word(DoubleToUint32Mod(D) and $FFFF);
   end;
-  S := NewString(Argc);
+  { a code unit for each argument, which a spread can make millions of: reserved }
+  if not NewStringChecked(Argc, S) then Exit(False);
   for I := 1 to Argc do StrChars(S)[I - 1] := WideChar(Codes[I - 1]);
   Res := MkPtr(S);
   Result := True;
@@ -2226,8 +2225,7 @@ begin
   begin
     if not Change then begin Res := V; Exit(True); end;
     PushRoot(V);
-    if (N > CASE_ASCII_POLL_UNITS) and not ReserveHeap(StringBytes(N)) then begin PopRoots(1); Exit(False); end;
-    OutS := NewString(N);
+    if not NewStringChecked(N, OutS) then begin PopRoots(1); Exit(False); end;
     S := StrOf(RootAt(TempTop - 1));
     PopRoots(1);
     P := StrChars(S);
@@ -2310,8 +2308,7 @@ begin
       Inc(I);
     end;
   end;
-  Res := StrFromUnicode(U);
-  Result := True;
+  Result := StrFromUnicodeChecked(U, Res);
 end;
 
 function StrProto_IsWellFormed(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -2762,7 +2759,7 @@ begin
     if Positions[I] > Last then Put(@T[Last + 1], Positions[I] - Last);
     if Functional then
     begin
-      M := StrFromUnicode(P);
+      if not StrFromUnicodeChecked(P, M) then Break;
       CallArgs[0] := M; CallArgs[1] := MkInt(Positions[I]); CallArgs[2] := RootAt(TempTop - 1);
       if not CallValue(RootAt(TempTop - 2), VUndefined, @CallArgs[0], 3, CR) then Break;
       if not ToStringV(CR, M) then Break;
@@ -2812,7 +2809,7 @@ begin
   begin
     PushRoot(Res);
     if not ToStringV(Args[I], V) then begin PopRoots(1); Exit(False); end;
-    Res := ConcatStrings(StrOf(RootAt(TempTop - 1)), StrOf(V));
+    if not ConcatStringsValue(StrOf(RootAt(TempTop - 1)), StrOf(V), Res) then begin PopRoots(1); Exit(False); end;
     PopRoots(1);
   end;
   Result := True;
@@ -3356,7 +3353,8 @@ begin
       DefineOwn(RootAt(TempTop - 1), AtomCause, M, pfHidden);
     end;
   end;
-  AttachStack(RootAt(TempTop - 1));
+  { the stack, as long as the message: reserved }
+  if not AttachStack(RootAt(TempTop - 1), True) then begin PopRoots(1); Exit(False); end;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
@@ -3431,7 +3429,7 @@ begin
   { ES2026 §20.5.3.4 steps 7-9: omit ": " when either string is empty }
   if StrOf(SN)^.Len = 0 then Res := SM
   else if StrOf(SM)^.Len = 0 then Res := SN
-  else Res := StrFromUnicode(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)));
+  else if not StrFromUnicodeChecked(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)), Res) then Exit(False);
   Result := True;
 end;
 
