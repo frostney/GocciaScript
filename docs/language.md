@@ -487,7 +487,7 @@ TC39 Stage 2.7 decorators ([proposal-decorators](https://github.com/tc39/proposa
 - Auto-accessors (`@decorator accessor prop = value;`)
 - Private elements (`@decorator #method() {}`)
 
-**Decorator context object properties:** `kind`, `name`, `access` (with `get`/`set`; a private method's has `get` and `has`, which check the class's brand and return the decorated method), `static`, `private`, `addInitializer`, `metadata`.
+**Decorator context object properties:** `kind`, `name` (a public member's property key, a string or a symbol; a private member's `#name` as a string; a class's name, or the binding's name or property key an anonymous class takes its name from), `access` (with `get`/`set`; a private method's has `get` and `has`, which check the class's brand and return the decorated method), `static`, `private`, `addInitializer`, `metadata`.
 
 **Decorator expressions:** A decorator is a name (`@log`), names and private names joined by `.` (`@decorators.log`, `@Registry.#log`), one call of that (`@factory(arg)`, `@decorators.factory(arg)`), or an expression in parentheses (`@(expr)`) ([tc39/ecma262#2417](https://github.com/tc39/ecma262/pull/2417), Decorators). Anything else is a `SyntaxError` at the token that cannot stand there, before the file runs: a literal or a keyword after the `@` (`@1`, `@new d()`, `@this`), and a token that goes on past the end of a decorator, such as `.`, `?.`, `(`, a template or a `[` outside a class body (`@d()()`, `@d().e`, `@(d)()`, `@d?.e`, ``@d`x` ``, `@d[0] class C {}`). In a class body a `[` after a decorator starts the member's computed name: `@d [key]() {}`. Put any other expression in parentheses: `@(d()())`.
 
