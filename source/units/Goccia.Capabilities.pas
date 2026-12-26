@@ -1007,10 +1007,13 @@ var
   LayerIndex: Integer;
 begin
   Normalized := '';
-  { No host name holds a NUL, so such a scope would cover nothing, or what
-    the text before the NUL names; it is never taken. Checked before the
-    emptiness test, which Trim would pass for a scope of NULs alone. }
-  if (ACapability in [gcRead, gcFFI]) and HostPathIsMalformed(AScope) then
+  { No host name holds a NUL or an unpaired surrogate, so such a scope would
+    cover nothing, or what the text before the NUL or without the surrogate
+    names; it is never taken (ADR 0296, ADR 0372). An import scope's
+    node_modules ceiling is a path too, and no provider name holds either.
+    Checked before the emptiness test, which Trim would pass for a scope of
+    NULs alone. }
+  if (ACapability in [gcRead, gcFFI, gcImport]) and HostPathIsMalformed(AScope) then
     raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   if Trim(AScope) <> '' then
     case ACapability of

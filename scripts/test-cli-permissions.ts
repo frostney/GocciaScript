@@ -3195,6 +3195,19 @@ console.log("Module specifiers and config paths with embedded NUL characters are
         config: { permissions: { "allow-read": ["./key.txt\u0000zzz"] } },
         expected: [`invalid scope in "permissions.allow-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
       },
+      {
+        // An import scope's node_modules ceiling is a path too (ADR 0372).
+        label: "allow-import scope",
+        files: {},
+        config: { permissions: { "allow-import": ["node_modules=./x\u0000zz"] } },
+        expected: [`invalid scope in "permissions.allow-import": "node_modules=./x\0zz" ${MALFORMED_PATH}`],
+      },
+      {
+        label: "deny-import scope",
+        files: {},
+        config: { permissions: { "allow-import": ["node_modules"], "deny-import": ["node_modules=./x\u0000"] } },
+        expected: [`invalid scope in "permissions.deny-import": "node_modules=./x\0" ${MALFORMED_PATH}`],
+      },
     ];
     for (const c of configCases) {
       const dir = join(tmp, `cfg-${c.label.replace(/[^a-z]+/g, "-")}`);
@@ -3377,7 +3390,7 @@ console.log("Module specifiers and config paths with an unpaired surrogate are r
         files: { ...twins("map.json", 3, JSON.stringify({ imports: { x: "./real.js" } })), "real.js": 'export const x = "LOADED";\n' },
         config: { "import-map": "./map\uD800.json" },
         script: 'import { x } from "x";\nconsole.log("R" + "AN " + x);\n',
-        expected: ["Import map not found"],
+        expected: ["Import map not found", MALFORMED_PATH],
       },
       {
         label: "imports target",
@@ -3454,6 +3467,19 @@ console.log("Module specifiers and config paths with an unpaired surrogate are r
         files: twins("key.txt", 3, "LOADED\n"),
         config: { permissions: { "allow-read": ["./key.txt\uDC00"] } },
         expected: ['invalid scope in "permissions.allow-read": "./key.txt', MALFORMED_PATH],
+      },
+      {
+        // An import scope's node_modules ceiling is a path too.
+        label: "allow-import scope",
+        files: { "x/node_modules/pkg/index.js": 'console.log("LOADED");\n' },
+        config: { permissions: { "allow-import": ["node_modules=./x\uD800"] } },
+        expected: ['invalid scope in "permissions.allow-import": "node_modules=./x', MALFORMED_PATH],
+      },
+      {
+        label: "deny-import scope",
+        files: { "x/node_modules/pkg/index.js": 'console.log("LOADED");\n' },
+        config: { permissions: { "allow-import": ["node_modules"], "deny-import": ["node_modules=./x\uDC00"] } },
+        expected: ['invalid scope in "permissions.deny-import": "node_modules=./x', MALFORMED_PATH],
       },
     ];
     for (const c of configCases) {

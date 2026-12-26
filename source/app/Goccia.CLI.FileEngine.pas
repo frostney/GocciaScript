@@ -475,10 +475,11 @@ var
   Lines: TStringList;
   Bytes: TBytesStream;
 begin
-  { A host call reads a name only up to an embedded NUL, so such a path would
-    read the file named before it. }
+  { A host call reads a name only up to an embedded NUL, and a conversion
+    drops an unpaired surrogate or puts U+FFFD in its place, so such a path
+    would read another file (ADR 0296, ADR 0372). }
   if HostPathIsMalformed(APath) then
-    raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
+    raise HostPathMalformedOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   Bytes := nil;
   try

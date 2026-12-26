@@ -2,6 +2,9 @@
 
 **Date:** 2026-12-26
 **Area:** `modules`, `permissions`, `cli`, `runtime`
+**Refines:** [ADR 0360](0360-an-import-with-an-unpaired-surrogate-is-a-missing-module.md), which makes an import
+with an unpaired surrogate a missing module; this record decides the same for every other path a script or config
+writes, and supersedes its consequence that `import.meta.resolve` answers for the specifier without the surrogate.
 **Related:** [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
 [ADR 0292](0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md),
 [ADR 0296](0296-a-path-with-an-embedded-nul-opens-nothing.md),
@@ -27,9 +30,9 @@ The import resolved and was judged as `./mod-e.js`, so `--deny-read=./mod-e.js` 
 converted spelling and not found. A `modules` manifest with one failed naming the shortened path. On Windows a name
 does reach the system as UTF-16, so NTFS would open a file whose name holds the lone surrogate itself.
 
-ADR 0262 and ADR 0292 already refuse such a path for `FFI.open`, `extends`, config outputs and sandbox paths, and
-ADR 0296 refuses an embedded NUL in every host call. The rest of the paths a script or config writes had no such
-rule.
+ADR 0262 and ADR 0292 already refuse such a path for `FFI.open`, `extends`, config outputs and sandbox paths,
+ADR 0296 refuses an embedded NUL in every host call, and ADR 0360 refuses such an import specifier. The rest of the
+paths a script or config writes, and the targets an import map, alias or package gives, had no such rule.
 
 ## Decision
 
@@ -39,32 +42,41 @@ rule.
    NUL or an unpaired surrogate`, a write `Unable to create file "<path>": ...`. `ResolveHostRealPath` answers that
    such a path is missing, on Windows too, so a capability judges it by its spelling below an existing ancestor, as
    it judges any name that is not there.
-2. **A module request with one is a missing module.** A specifier with an unpaired surrogate, or an alias, `imports`
-   entry or package target that gives one, fails with `Module not found: "<specifier>"` before any file is probed or
-   any registered module is looked up, as ADR 0296 has it for a NUL. The message holds the specifier code unit for
-   code unit. No read is decided or audited, so no scope grants or denies it.
-3. **A scope with one is an invalid value.** A `read` or `ffi` scope with an unpaired surrogate is refused as a scope
-   with a NUL is (ADR 0296, point 4): it names nothing a request could match.
+2. **A module request with one is a missing module.** As ADR 0360 decides for a specifier, an alias, `imports`
+   entry or package target that gives an unpaired surrogate fails with `Module not found: "<specifier>"` before any
+   file is probed. A host or virtual module registered under exactly those code units is still found, as ADR 0360
+   has it. The message holds the specifier code unit for code unit. No read is decided or audited, so no scope
+   grants or denies it. An import map whose path has one fails with `Import map not found: <path> (the path has an
+   embedded NUL or an unpaired surrogate)`.
+3. **A scope with one is an invalid value.** A `read`, `ffi` or `import` scope with an unpaired surrogate is refused
+   as a scope with a NUL is (ADR 0296, point 4): it names nothing a request could match. An `import` scope's
+   `node_modules=<dir>` ceiling is a path, and no provider name holds one either.
 4. **A path is never converted on the way.** The engine's module host passes paths, specifiers and referrers as
    UTF-16 to the resolver, the read policy and the file calls, without a round trip through `UTF8Encode`, so a
    permission is judged on the string that is opened.
 5. **A config value an option cannot hold is refused as the config is read.** A repeatable option (`globals`,
-   `modules`, `alias`, `global`, `module`) keeps its values as 8-bit text, which would put U+FFFD in a surrogate's
-   place. A config value for one with an unpaired surrogate fails the run as the config is read: `<config>: "<key>"
-   names <value> (the path has an embedded NUL or an unpaired surrogate)` for a path, and `<config>: "<key>" holds
-   an unpaired surrogate, which the option cannot keep: <value>` for text. A single-valued option keeps the value
-   as written, and the first point refuses it where it is read.
+   `modules`, `alias`, `global`) keeps its values as 8-bit text, which would put U+FFFD in a surrogate's place. A
+   config value for one with an unpaired surrogate fails the run as the config is read: `<config>: "<key>" names
+   <value> (the path has an embedded NUL or an unpaired surrogate)` for a path, and `<config>: "<key>" holds an
+   unpaired surrogate, which the option cannot keep: <value>` for text. A config's `module` definitions are read
+   again from the config as UTF-16 when the modules are registered, so they keep such a value, and a virtual module
+   is registered under its path as written (ADR 0360, point 1). A single-valued option keeps the value as written,
+   and the first point refuses it where it is read.
 6. **A file URL writes a lone surrogate as U+FFFD's bytes.** `PercentEncodePath` encodes an unpaired surrogate as
    `%EF%BF%BD`, as the WHATWG URL serializer and Node do, so `import.meta.resolve` of such a specifier gives a URL
-   that keeps the character's place instead of one naming the shorter file.
+   that keeps the character's place instead of one naming the shorter file. This supersedes ADR 0360's consequence
+   that it answers for the specifier without the surrogate. It still opens nothing.
 
 ## Consequences
 
-- An import, a `host-environment` module and an `imports` target with an unpaired surrogate fail as a missing module
-  does, and an import map with `Import map not found`. A config's `globals`, `modules` or `alias` entry with one, and
-  a read scope with one, fail the run at start, naming the entry. `--deny-read` and `--allow-read` neither deny nor
-  grant such a request, since none reaches a read decision.
+- A `host-environment` module and an `imports` target with an unpaired surrogate fail as a missing module does, and
+  an import map with `Import map not found`. A config's `globals`, `modules` or `alias` entry with one, and a read,
+  ffi or import scope with one, fail the run at start, naming the entry. `--deny-read` and `--allow-read` neither
+  deny nor grant such a request, since none reaches a read decision.
 - A surrogate pair is one character and is unaffected: a path with an astral character opens as before.
-- The command line cannot carry an unpaired surrogate: an argument is bytes, and its decoding gives U+FFFD for bytes
-  that are not UTF-8, so only a script, a config or an embedder can give one.
+- On Linux and macOS the command line cannot carry an unpaired surrogate: an argument is bytes, and its decoding
+  gives U+FFFD for bytes that are not UTF-8. On Windows an argument is UTF-16 and can hold one, but the
+  command-line parser keeps positional paths, repeatable values and permission scopes as 8-bit text, so such an
+  argument becomes the U+FFFD spelling and names that file. That parser is outside this record; refusing such an
+  argument is left to it ([#3657](https://github.com/frostney/GocciaScript/issues/3657)).
 - A message names the path as written; how the console prints its surrogate is unchanged ([Errors](../errors.md)).

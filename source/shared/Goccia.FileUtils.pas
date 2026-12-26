@@ -321,13 +321,14 @@ function HostPathRefusal(const APath, AResolvedPath: string): string;
   malformed path is refused. }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 
-{ The error a read of a path with an embedded NUL raises: the class and the
-  wording of a file that cannot be opened, with HOST_PATH_MALFORMED_REASON.
+{ The error a read of a path with an embedded NUL or an unpaired surrogate
+  (HostPathIsMalformed) raises: the class and the wording of a file that
+  cannot be opened, with HOST_PATH_MALFORMED_REASON.
   AShown is the path as the error names it. }
-function HostPathNulOpenError(const AShown: string): EFOpenError;
+function HostPathMalformedOpenError(const AShown: string): EFOpenError;
 
 { The same for a file that cannot be created. }
-function HostPathNulCreateError(const AShown: string): EFCreateError;
+function HostPathMalformedCreateError(const AShown: string): EFCreateError;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed
   UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
@@ -877,10 +878,17 @@ begin
   Result := Pos(#0, APath) > 0;
 end;
 
+{ One pass for both: TextSemantics' IsWellFormedUTF16 answers the surrogate
+  half, but this unit does not depend on that one. }
 function HostPathIsMalformed(const APath: string): Boolean;
+const
+  HIGH_SURROGATE_FIRST = $D800;
+  HIGH_SURROGATE_LAST = $DBFF;
+  LOW_SURROGATE_FIRST = $DC00;
+  LOW_SURROGATE_LAST = $DFFF;
 var
   Index, Count: Integer;
-  CodeUnit: Word;
+  CodeUnit, Next: Word;
 begin
   Count := Length(APath);
   Index := 1;
@@ -889,11 +897,13 @@ begin
     CodeUnit := Ord(APath[Index]);
     if CodeUnit = 0 then
       Exit(True);
-    if (CodeUnit >= $D800) and (CodeUnit <= $DFFF) then
+    if (CodeUnit >= HIGH_SURROGATE_FIRST) and (CodeUnit <= LOW_SURROGATE_LAST) then
     begin
       { a high surrogate followed by a low one is a pair }
-      if (CodeUnit > $DBFF) or (Index = Count) or
-         (Ord(APath[Index + 1]) < $DC00) or (Ord(APath[Index + 1]) > $DFFF) then
+      if (CodeUnit > HIGH_SURROGATE_LAST) or (Index = Count) then
+        Exit(True);
+      Next := Ord(APath[Index + 1]);
+      if (Next < LOW_SURROGATE_FIRST) or (Next > LOW_SURROGATE_LAST) then
         Exit(True);
       Inc(Index);
     end;
@@ -902,13 +912,13 @@ begin
   Result := False;
 end;
 
-function HostPathNulOpenError(const AShown: string): EFOpenError;
+function HostPathMalformedOpenError(const AShown: string): EFOpenError;
 begin
   Result := EFOpenError.CreateFmt('Unable to open file "%s": %s',
     [AShown, HOST_PATH_MALFORMED_REASON]);
 end;
 
-function HostPathNulCreateError(const AShown: string): EFCreateError;
+function HostPathMalformedCreateError(const AShown: string): EFCreateError;
 begin
   Result := EFCreateError.CreateFmt('Unable to create file "%s": %s',
     [AShown, HOST_PATH_MALFORMED_REASON]);
@@ -2213,7 +2223,7 @@ var
   ExceededLimit: Boolean;
 begin
   if HostPathIsMalformed(APath) then
-    raise HostPathNulOpenError(APath);
+    raise HostPathMalformedOpenError(APath);
   if HostDirectoryExists(APath) then
     raise EReadError.CreateFmt('Unable to read file "%s": Is a directory',
       [APath]);
@@ -2248,7 +2258,7 @@ var
   Stream: TFileStream;
 begin
   if HostPathIsMalformed(APath) then
-    raise HostPathNulCreateError(APath);
+    raise HostPathMalformedCreateError(APath);
   if not TryEncodeUTF8(AText, Bytes, ErrorOffset) then
     raise EConvertError.CreateFmt(
       'Cannot encode lone UTF-16 surrogate at code-unit %d in file "%s"',
@@ -3930,7 +3940,7 @@ var
   ReadError: string;
 begin
   if HostPathIsMalformed(APath) then
-    raise HostPathNulOpenError(APath);
+    raise HostPathMalformedOpenError(APath);
   Attempt := 0;
   repeat
     Handle := CreateFileW(PWideChar(UnicodeString(APath)), GENERIC_READ,

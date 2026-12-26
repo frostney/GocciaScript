@@ -108,7 +108,8 @@ begin
   Test('JSON: boolean false is omitted', TestJSONBooleanFalseOmitted);
   Test('JSON: array produces multiple entries', TestJSONArrayProducesMultipleEntries);
   Test('A repeatable option refuses a value with an unpaired surrogate, naming it, ' +
-    'and keeps a surrogate pair', TestRepeatableValueWithUnpairedSurrogateIsRefused);
+    'except a config''s module definitions, and keeps a surrogate pair',
+    TestRepeatableValueWithUnpairedSurrogateIsRefused);
   Test('JSON: nested object is skipped', TestJSONNestedObjectSkipped);
   Test('JSON: null for a known option is an error', TestJSONNullSkipped);
   Test('JSON: nested objects flatten one level', TestJSONNestedObjectFlattened);
@@ -401,6 +402,19 @@ begin
         Message := E.Message;
     end;
     Expect<Boolean>(Pos(': "global" holds an unpaired surrogate', Message) > 0).ToBe(True);
+  finally
+    Texts.Free;
+  end;
+
+  { a config's "module" definitions are read again from the config as UTF-16,
+    so a value with an unpaired surrogate is no error }
+  WriteTextFile(Path, '{"module": ["v:a\uD800b=export default 1;"]}');
+  Texts := TRepeatableOption.Create('module', 'Module');
+  try
+    SetLength(Options, 1);
+    Options[0] := Texts;
+    ApplyConfigFile(Path, Options);
+    Expect<Integer>(Texts.Values.Count).ToBe(1);
   finally
     Texts.Free;
   end;

@@ -151,6 +151,12 @@ uses
   Goccia.NumericText,
   Goccia.TextSemantics;
 
+const
+  { the repeatable key whose config values are read again from the config's
+    own text, as UTF-16, rather than from the option (Goccia.CLI.FileEngine's
+    DefineVirtualModules): a value with an unpaired surrogate loses nothing }
+  CONFIG_KEY_READ_AGAIN_FROM_CONFIG = 'module';
+
 { ── Parser registry ────────────────────────────────────────── }
 
 type
@@ -577,8 +583,11 @@ begin
         [ConfigEntryLocation(AEntry), AEntry.Key]);
     { A repeatable option holds its values as 8-bit text, which puts U+FFFD
       in place of an unpaired surrogate: such a value would name another
-      file, or be another text, than the one written (ADR 0372). }
-    if not IsWellFormedUTF16(AEntry.Value) then
+      file, or be another text, than the one written (ADR 0372). A config's
+      "module" definitions are read again from the config as UTF-16, never
+      from the option, so they keep every code unit. }
+    if not IsWellFormedUTF16(AEntry.Value) and
+       (AEntry.Key <> CONFIG_KEY_READ_AGAIN_FROM_CONFIG) then
     begin
       if AOption.NamesHostPath then
         raise TParseError.Create(ConfigEntryLocation(AEntry) + ': "' +

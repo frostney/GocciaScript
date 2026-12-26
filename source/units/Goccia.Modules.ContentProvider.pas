@@ -268,7 +268,7 @@ var
 begin
   CanonicalIdentity := '';
   if HostPathIsMalformed(APath) then
-    raise HostPathNulOpenError(APath);
+    raise HostPathMalformedOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
 {$IFDEF UNIX}
@@ -316,7 +316,7 @@ begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
   if HostPathIsMalformed(APath) then
-    raise HostPathNulOpenError(APath);
+    raise HostPathMalformedOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     if not ReadStreamHandleBytes(Stream.Handle, APath, AMaxBytes, Result,

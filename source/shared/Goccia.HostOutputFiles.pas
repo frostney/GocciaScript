@@ -400,13 +400,14 @@ var
   Entry: TConfinedOutput;
   Route, Canonical: string;
 begin
-  { A host call reads a name only up to an embedded NUL, so such a path
-    would write the file named before it. }
+  { A host call reads a name only up to an embedded NUL, and a conversion
+    drops an unpaired surrogate or puts U+FFFD in its place, so such a path
+    would write another file (ADR 0296, ADR 0372). }
   if HostPathIsMalformed(APath) then
   begin
     if IsConfinedHostOutput(APath) then
       Refuse(APath, HOST_PATH_MALFORMED_REASON);
-    raise HostPathNulCreateError(APath);
+    raise HostPathMalformedCreateError(APath);
   end;
   if not FindConfinedOutput(APath, Entry, Route, Canonical) then
     Exit(TFileStream.Create(APath, fmCreate));
@@ -426,7 +427,7 @@ begin
   begin
     if IsConfinedHostOutput(APath) then
       Refuse(APath, HOST_PATH_MALFORMED_REASON);
-    raise HostPathNulCreateError(APath);
+    raise HostPathMalformedCreateError(APath);
   end;
   if FindConfinedOutput(APath, Entry, Route, Canonical) then
   begin
