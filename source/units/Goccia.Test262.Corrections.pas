@@ -78,7 +78,6 @@ uses
 
   Goccia.ChildProcess,
   Goccia.FileUtils,
-  Goccia.ProcessEncoding,
 
   Goccia.Base64;
 
@@ -185,27 +184,17 @@ begin
     Result := False;
 end;
 
-function IsRedirectVariable(const AEntry: string): Boolean;
-var
-  K: Integer;
-begin
-  for K := 0 to High(GIT_REDIRECT_VARIABLES) do
-    if StartsStr(GIT_REDIRECT_VARIABLES[K] + '=', AEntry) then
-      Exit(True);
-  Result := False;
-end;
-
 { Runs git with AArguments in ASuiteDir, AInput on its standard input and
-  AEnvironment's NAME=value entries added to its environment, and returns its
-  exit status, or GIT_NOT_STARTED; AOutput is what it wrote to
-  standard output and standard error, or why it could not be started. }
+  AEnvironment's NAME=path entries, each a variable that holds a path, added
+  to its environment, and returns its exit status, or GIT_NOT_STARTED;
+  AOutput is what it wrote to standard output and standard error, or why it
+  could not be started. }
 function RunGit(const ASuiteDir: string; const AArguments: array of string;
   const AInput: RawByteString; const AEnvironment: array of string;
   out AOutput: string): Integer;
 var
   Git: TChildProcess;
-  K: Integer;
-  Entry: string;
+  K, Separator: Integer;
   Buffer: array[0..4095] of Byte;
   ReadCount: LongInt;
   Collected: TMemoryStream;
@@ -221,18 +210,18 @@ begin
     for K := 0 to High(AArguments) do
       Git.Parameters.Add(AArguments[K]);
     Git.CurrentDirectory := ASuiteDir;
-    for K := 1 to GetEnvironmentVariableCount do
-    begin
-      { the entry's bytes are in the locale's code page; TChildProcess gives
-        the child that code page's bytes again }
-      Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
-      if (Entry <> '') and not IsRedirectVariable(Entry) then
-        Git.Environment.Add(Entry);
-    end;
-    Git.Environment.Add(GIT_CEILING_VARIABLE + '=' +
+    { each entry as this process was given it, without the variables that
+      would point git at another repository; the paths git is given go out as
+      UTF-8, as git takes a path's bytes }
+    Git.InheritEnvironment(GIT_REDIRECT_VARIABLES);
+    Git.AddEnvironmentPath(GIT_CEILING_VARIABLE,
       ExtractFileDir(ExcludeTrailingPathDelimiter(ASuiteDir)));
     for K := 0 to High(AEnvironment) do
-      Git.Environment.Add(AEnvironment[K]);
+    begin
+      Separator := Pos('=', AEnvironment[K]);
+      Git.AddEnvironmentPath(Copy(AEnvironment[K], 1, Separator - 1),
+        Copy(AEnvironment[K], Separator + 1, MaxInt));
+    end;
     Git.Options := [poUsePipes, poStderrToOutPut];
     try
       Git.Execute;

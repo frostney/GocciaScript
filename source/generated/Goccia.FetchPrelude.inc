@@ -419,7 +419,7 @@ const
     '    };'#10 +
     '    const KEYS = 0, VALUES = 1, ENTRIES = 2;'#10 +
     '    let newHeadersIterator;'#10 +
-    '    let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, guardedHeaders, makeImmutable;'#10 +
+    '    let headersList, headersAppend, headersSet, headersGet, headersHas, headersCopy, guardedHeaders, makeImmutable, isHeadersObject;'#10 +
     '    class Headers {'#10 +
     '      #list = [];   // [lower-cased name, value], in insertion order'#10 +
     '      #guard = ''none'';   // WHATWG Fetch: "none", "response" or "immutable"'#10 +
@@ -554,6 +554,7 @@ const
     '      values() { Headers.#check(this, ''values''); return newHeadersIterator(this, VALUES); }'#10 +
     '      static {'#10 +
     '        headersList = (h) => h.#list;'#10 +
+    '        isHeadersObject = (v) => isObject(v) && #list in v;'#10 +
     '        headersAppend = (h, name, value) => h.#append(name, value, ''append'');'#10 +
     '        headersSet = (h, name, value) => h.#set(name, value);'#10 +
     '        headersGet = (h, name) => h.#get(name);'#10 +
@@ -603,6 +604,9 @@ const
     '    newHeadersIterator = (target, kind) => new HeadersIterator(target, kind);'#10 +
     '    defineProperty(Headers.prototype, SymToStringTag, { __proto__: null, value: ''Headers'', configurable: true });'#10 +
     '    webIDL(Headers, [''append'', ''delete'', ''get'', ''getSetCookie'', ''has'', ''set'', ''forEach'', ''entries'', ''keys'', ''values'']);'#10 +
+    '    // what console.js prints for a Headers: each name once, in the order it first came, with its values joined with'#10 +
+    '    // '', '', as Node''s util.inspect.custom of Headers prints them (console.js''s VIEW_HEADERS)'#10 +
+    '    if (shared.consoleView !== undefined) shared.consoleView(isHeadersObject, (h) => [2, combinedList(headersList(h))]);'#10 +
     ''#10 +
     '    // ---------------- Response ----------------'#10 +
     '    // a body: its bytes and the content type it implies. A response''s bytes are a copy of its own. A request''s (sent)'#10 +

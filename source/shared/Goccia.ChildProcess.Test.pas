@@ -12,6 +12,7 @@ uses
   SysUtils,
 
   Goccia.ChildProcess,
+  Goccia.ProcessEncoding,
   TestingPascalLibrary,
   Goccia.TimingUtils;
 
@@ -26,6 +27,9 @@ type
     procedure TestARunCommandChildDoesNotSeeAParentDescriptor;
     procedure TestOneByOneCloseReachesAboveALoweredLimit;
     procedure TestAChildGetsTheLocalesBytes;
+    procedure TestAChildGetsAPathEntryAsUTF8;
+    procedure TestAChildGetsTheInheritedBytes;
+    procedure TestAChildInheritsTheProcesssEnvironment;
     procedure TestAChildStartsInADirectoryTheLocaleNames;
     procedure TestAProgramTheLocaleNamesStarts;
     procedure TestAChildStartsByNameOrEndsWith127;
@@ -176,11 +180,16 @@ begin
     TestARunCommandChildDoesNotSeeAParentDescriptor);
   Test('Without close_range, a child closes a descriptor above a lowered limit',
     TestOneByOneCloseReachesAboveALoweredLimit);
-  Test('A child gets its parameters and environment in the locale''s code page',
+  Test('A child gets its parameters as UTF-8 and its environment in the locale''s code page',
     TestAChildGetsTheLocalesBytes);
-  Test('A child starts in a directory named in the locale''s code page, and the process keeps its text',
+  Test('A child gets a path entry as UTF-8 and a text entry in the locale''s code page under a Latin-1 locale',
+    TestAChildGetsAPathEntryAsUTF8);
+  Test('A child gets an inherited entry''s bytes under the C locale, without the left-out ones and with the ' +
+    'replaced one''s new value', TestAChildGetsTheInheritedBytes);
+  Test('A child inherits the process''s environment', TestAChildInheritsTheProcesssEnvironment);
+  Test('A child starts in a directory whose name is not ASCII under a Latin-1 locale, and the process keeps its text',
     TestAChildStartsInADirectoryTheLocaleNames);
-  Test('A program whose path is named in the locale''s code page starts, with and without an environment',
+  Test('A program whose path is not ASCII starts under a Latin-1 locale, with and without an environment',
     TestAProgramTheLocaleNamesStarts);
   Test('A child finds its program on PATH, ends with 127 without its directory, and a missing program raises',
     TestAChildStartsByNameOrEndsWith127);
@@ -380,9 +389,11 @@ begin
   end;
 end;
 
-{ The strings hold UTF-8 whatever the locale (ADR 0280); the child gets the
-  locale's bytes, as it gets them from a shell in that locale, and a character
-  the locale lacks as '?'. }
+{ The strings hold UTF-8 whatever the locale (ADR 0280). The child gets its
+  parameters as UTF-8, since a parameter may name a file and a file name is
+  UTF-8 in every locale (ADR 0340), and its environment in the locale's bytes,
+  as it gets them from a shell in that locale, a character the locale lacks
+  as '?'. }
 procedure TChildProcessTests.TestAChildGetsTheLocalesBytes;
 const
   CP_LATIN1 = 28591;
@@ -399,23 +410,129 @@ begin
   Saved := UseProcessCodePage(CP_LATIN1);
   try
     Expect<string>(ChildBytes('d' + Char($00E9) + Char($20AC))).ToBe(
-      '64 e9 3f 20 64 e9 3f');
+      '64 c3 a9 e2 82 ac 20 64 e9 3f');
   finally
     RestoreProcessCodePages(Saved);
   end;
   Saved := UseProcessCodePage(CP_ASCII);
   try
-    Expect<string>(ChildBytes('d' + Char($00E9))).ToBe('64 3f 20 64 3f');
+    Expect<string>(ChildBytes('d' + Char($00E9))).ToBe('64 c3 a9 20 64 3f');
   finally
     RestoreProcessCodePages(Saved);
   end;
 end;
 
-{ Under a Latin-1 locale the directory holds its name as Latin-1 bytes, so the
-  child can only start there when its working directory is converted too; and
-  the conversion is for the child alone, so the process still has its text.
-  The name ends in U+00C3 U+00A9, whose Latin-1 bytes C3 A9 are also UTF-8, since macOS
-  refuses a name that is not; sent as UTF-8 it would be C3 83 C2 A9. }
+{ A path is UTF-8 in every locale (ADR 0340), and a program reads a variable
+  that holds one so (EnvironmentHostPath): under a Latin-1 locale the child
+  gets the path's UTF-8, and text beside it the locale's bytes. }
+procedure TChildProcessTests.TestAChildGetsAPathEntryAsUTF8;
+const
+  CP_LATIN1 = 28591;
+var
+  Saved: TProcessCodePages;
+  Child: TChildProcess;
+  Name: string;
+begin
+  Name := 'd' + Char($00E9);
+  Saved := UseProcessCodePage(CP_LATIN1);
+  try
+    Child := TChildProcess.Create(nil);
+    try
+      Child.Executable := '/bin/sh';
+      Child.Parameters.Add('-c');
+      Child.Parameters.Add('printf "%s %s" "$GOCCIA_PATH" "$GOCCIA_TEXT" | od -An -tx1 | tr -s '' \n'' ''  ''');
+      Child.Environment.Add('PATH=/usr/bin:/bin');
+      Child.AddEnvironmentPath('GOCCIA_PATH', Name);
+      Child.Environment.Add('GOCCIA_TEXT=' + Name);
+      Expect<string>(RunForOutput(Child)).ToBe('64 c3 a9 20 64 e9');
+      Expect<string>(Child.Environment[1]).ToBe('GOCCIA_PATH=' + Name);
+    finally
+      Child.Free;
+    end;
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+type
+  { Inherits an environment the test makes, as if the process had been
+    started with it }
+  TGivenEnvironmentChildProcess = class(TChildProcess)
+  public
+    procedure Inherit(const AEntries: PPAnsiChar;
+      const ALeaveOut: array of string);
+  end;
+
+procedure TGivenEnvironmentChildProcess.Inherit(const AEntries: PPAnsiChar;
+  const ALeaveOut: array of string);
+begin
+  InheritEnvironmentFrom(AEntries, ALeaveOut);
+end;
+
+{ Under the C locale no character outside ASCII is text, so an inherited
+  entry read as text would lose a path's UTF-8 and a Latin-1 byte alike; the
+  child gets them as the process was given them. A left-out variable is not
+  there, and an entry Environment holds replaces the inherited one. }
+procedure TChildProcessTests.TestAChildGetsTheInheritedBytes;
+var
+  Saved: TProcessCodePages;
+  Child: TGivenEnvironmentChildProcess;
+  Entries: array[0..4] of RawByteString;
+  Pointers: array[0..5] of PAnsiChar;
+  I: Integer;
+begin
+  Entries[0] := 'PATH=/usr/bin:/bin';
+  Entries[1] := 'GOCCIA_PROBE=d'#$C3#$A9#$E9;
+  Entries[2] := 'GOCCIA_GONE=x';
+  Entries[3] := 'GOCCIA_SET=old';
+  Entries[4] := 'GOCCIA_KEPT=y';
+  for I := 0 to High(Entries) do
+    Pointers[I] := PAnsiChar(Entries[I]);
+  Pointers[High(Pointers)] := nil;
+  Saved := UseProcessCodePage(CP_ASCII);
+  try
+    Child := TGivenEnvironmentChildProcess.Create(nil);
+    try
+      Child.Executable := '/bin/sh';
+      Child.Parameters.Add('-c');
+      Child.Parameters.Add('printf "%s|%s|%s|%s" "$GOCCIA_PROBE" "${GOCCIA_GONE-unset}" "$GOCCIA_SET" ' +
+        '"$GOCCIA_KEPT" | od -An -tx1 | tr -s '' \n'' ''  ''');
+      Child.Inherit(@Pointers[0], ['GOCCIA_GONE']);
+      Child.Environment.Add('GOCCIA_SET=new');
+      Expect<string>(RunForOutput(Child)).ToBe(
+        '64 c3 a9 e9 7c 75 6e 73 65 74 7c 6e 65 77 7c 79');
+    finally
+      Child.Free;
+    end;
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ InheritEnvironment takes the entries the process was started with }
+procedure TChildProcessTests.TestAChildInheritsTheProcesssEnvironment;
+var
+  Child: TChildProcess;
+begin
+  Child := TChildProcess.Create(nil);
+  try
+    Child.Executable := '/bin/sh';
+    Child.Parameters.Add('-c');
+    Child.Parameters.Add('printf "%s|%s" "$PATH" "${GOCCIA_ADDED-unset}"');
+    Child.InheritEnvironment(['GOCCIA_ADDED']);
+    Child.Environment.Add('GOCCIA_ADDED=z');
+    Expect<string>(RunForOutput(Child)).ToBe(
+      string(EnvironmentVariableBytes('PATH')) + '|z');
+  finally
+    Child.Free;
+  end;
+end;
+
+{ Under a Latin-1 locale the directory is still made under the UTF-8 of its
+  name (ADR 0340), so the child starts there only when its working directory
+  is sent as UTF-8 too; and the conversion is for the child alone, so the
+  process still has its text. Sent as Latin-1, the name's last byte would be
+  E9, a directory that is not there. }
 procedure TChildProcessTests.TestAChildStartsInADirectoryTheLocaleNames;
 const
   CP_LATIN1 = 28591;
@@ -424,7 +541,7 @@ var
   Parent, Directory, Name: string;
   Child: TChildProcess;
 begin
-  Name := 'd' + Char($00C3) + Char($00A9);
+  Name := 'd' + Char($00E9);
   Parent := FPath + '-dir';
   Directory := IncludeTrailingPathDelimiter(Parent) + Name;
   Saved := UseProcessCodePage(CP_LATIN1);
@@ -455,9 +572,9 @@ begin
   end;
 end;
 
-{ The program's own path is found as text and exec'd as the locale's bytes,
-  through execve with an environment and without one alike. Its name ends in
-  U+00C3 U+00A9, as in the test above. }
+{ The program's own path is found as text and exec'd as its UTF-8, through
+  execve with an environment and without one alike, under a Latin-1 locale
+  as under any other. }
 procedure TChildProcessTests.TestAProgramTheLocaleNamesStarts;
 const
   CP_LATIN1 = 28591;
@@ -469,8 +586,7 @@ var
   WithEnvironment: Boolean;
 begin
   Parent := FPath + '-dir';
-  Program_ := IncludeTrailingPathDelimiter(Parent) + 'run-' + Char($00C3) +
-    Char($00A9);
+  Program_ := IncludeTrailingPathDelimiter(Parent) + 'run-' + Char($00E9);
   Saved := UseProcessCodePage(CP_LATIN1);
   try
     Expect<Boolean>(ForceDirectories(Parent)).ToBe(True);

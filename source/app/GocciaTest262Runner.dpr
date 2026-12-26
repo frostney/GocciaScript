@@ -538,6 +538,17 @@ var
   ParseError: string;
   FlagIndex: Integer;
 
+  { A file name is UTF-8 in every locale (ADR 0340), and a worker is given its paths as UTF-8 (TChildProcess): on
+    Unix an argument whose bytes are UTF-8 is read as that text; any other is read as before }
+  function ArgumentText(const AIndex: Integer): string;
+  begin
+    {$IFDEF UNIX}
+    if ParamHostPath(AIndex, Result) then
+      Exit;
+    {$ENDIF}
+    Result := LocaleParamStr(AIndex);
+  end;
+
   function ArgumentValue(const AName: string): string;
   begin
     if StartsStr(AName + '=', Argument) then
@@ -547,7 +558,7 @@ var
       Inc(I);
       if I > ParamCount then
         raise TCLIUsageError.Create(AName + ' requires a value');
-      Result := LocaleParamStr(I);
+      Result := ArgumentText(I);
     end;
     if Result = '' then
       raise TCLIUsageError.Create(AName + ' requires a value');
@@ -600,7 +611,7 @@ begin
   I := 1;
   while I <= ParamCount do
   begin
-    Argument := LocaleParamStr(I);
+    Argument := ArgumentText(I);
     RejectUnsupportedSettingArgument(Argument, TEST262_PROGRAM_NAME,
       [grsTimeout, grsMaxMemory]);
     for FlagIndex := Low(TEST262_BOOLEAN_FLAGS) to High(TEST262_BOOLEAN_FLAGS) do
@@ -1681,7 +1692,8 @@ var
   WaitMilliseconds, LeftMilliseconds: Int64;
   {$ENDIF}
 begin
-  Executable := ExpandFileName(LocaleParamStr(0));
+  { the program's own path, a file name: UTF-8 in every locale (ADR 0340) }
+  Executable := ExpandFileName(ParamStr(0));
   { one null device for every worker's output, opened here: TProcess's iotNull opens it per worker with a lock
     (FileOpen on POSIX takes an exclusive flock for reading) that each worker would hold for its whole life, so only
     one could start at a time }

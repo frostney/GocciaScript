@@ -49,6 +49,9 @@ function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boo
 { whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
   waits on what nothing settled }
 function EntryEvaluationPending: Boolean;
+{ whether that entry, or those imports, threw, Reason what: a module that waited at a top-level await may do so long
+  after RunModuleFile returned }
+function EntryEvaluationFailed(out Reason: TValue): Boolean;
 { the asynchronous module evaluations started so far, a mark for the next two }
 function ModuleEvaluationMark: Int64;
 { whether a module whose asynchronous evaluation started after Mark has not finished it }
@@ -1428,7 +1431,10 @@ begin
   else
   begin
     if not Address.VirtualKey and not ReadSource(Address, Src) then Exit(ModuleReadFailed(Address.Path));
-    if AType = 'text' then V := StrFromUnicode(Src)
+    if AType = 'text' then
+    begin
+      if not StrFromUnicodeChecked(Src, V) then Exit(False);
+    end
     else if not JSONTextHook(Src, V) then Exit(JSONModuleParseFailed(Address.Path));
   end;
   if (AType = 'json') and Assigned(JSONExportsHook) then
@@ -3456,6 +3462,12 @@ begin
   Result := IsObject(EntryEvalPromise) and (PromiseStatus(EntryEvalPromise, R) = 0);
 end;
 
+function EntryEvaluationFailed(out Reason: TValue): Boolean;
+begin
+  Reason := VUndefined;
+  Result := IsObject(EntryEvalPromise) and (PromiseStatus(EntryEvalPromise, Reason) = 2);
+end;
+
 function ModuleEvaluationMark: Int64;
 begin
   Result := AsyncEvalCount;
@@ -4001,8 +4013,13 @@ begin
     Exit(Reject);
   end;
   { the loading runs as a job: import() never evaluates synchronously. The record keeps the request as a static
-  import's is kept, its specifier and its type apart (ModuleRequestKey) }
-  S := StrFromUnicode(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType));
+    import's is kept, its specifier and its type apart (ModuleRequestKey). The key is as long as the script's
+    specifier: reserved, a refusal rejecting the import as any other error }
+  if not StrFromUnicodeChecked(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType), S) then
+  begin
+    PopRoots(1);
+    Exit(Reject);
+  end;
   PopRoots(1);
   PushRoot(S);
   Flags := 0;
@@ -4389,6 +4406,8 @@ procedure SetEntryModuleMark(Mark: Integer);
 begin
   EntryModuleMark := Mark;
   EntryStarted := True;
+  { the entry before it, which may have failed }
+  EntryEvalPromise := VUndefined;
 end;
 
 function HasModuleSource(M: TModRec): Boolean;

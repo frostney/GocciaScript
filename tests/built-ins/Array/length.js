@@ -493,6 +493,159 @@ test("assigning length stops at a non-configurable element after both conversion
   expect(array[2]).toBeUndefined();
 });
 
+// ES2026 §10.4.2.4 ArraySetLength: the value's conversions may make length
+// read-only (a valueOf that freezes the array); the length the array already
+// has is then accepted (§10.1.6.3 ValidateAndApplyPropertyDescriptor), any
+// other refused. An assignment and Reflect.set are the same [[Set]]
+const lengthActing = (result, act) => {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    valueOf() {
+      calls = calls + 1;
+      if (calls === 1) act();
+      return typeof result === "function" ? result(calls) : result;
+    },
+  };
+};
+
+test("assigning the current length succeeds when converting the value freezes the array", () => {
+  const array = [1, 2];
+  const value = lengthActing(2, () => Object.freeze(array));
+  array.length = value;
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+  expect(Object.isFrozen(array)).toBe(true);
+});
+
+test("assigning the current length succeeds when converting the value makes length read-only", () => {
+  const array = [1, 2];
+  const value = lengthActing(2, () => Object.defineProperty(array, "length", { writable: false }));
+  array.length = value;
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("Reflect.set of the current length returns true when converting the value freezes the array", () => {
+  const array = [1, 2];
+  const value = lengthActing(2, () => Object.freeze(array));
+  expect(Reflect.set(array, "length", value)).toBe(true);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning a larger length throws TypeError when converting the value freezes the array", () => {
+  const array = [1, 2];
+  const value = lengthActing(5, () => Object.freeze(array));
+  expect(() => {
+    array.length = value;
+  }).toThrow(TypeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning a smaller length throws TypeError when converting the value freezes the array", () => {
+  const array = [1, 2];
+  const value = lengthActing(0, () => Object.freeze(array));
+  expect(() => {
+    array.length = value;
+  }).toThrow(TypeError);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("Reflect.set of a smaller length returns false when converting the value freezes the array", () => {
+  const array = [1, 2];
+  const value = lengthActing(0, () => Object.freeze(array));
+  expect(Reflect.set(array, "length", value)).toBe(false);
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("defining the current length succeeds when converting the value freezes the array", () => {
+  const array = [1, 2];
+  const value = lengthActing(2, () => Object.freeze(array));
+  Object.defineProperty(array, "length", { value });
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("assigning the current length through a value that changes nothing keeps it", () => {
+  const array = [1, 2];
+  const value = lengthActing(2, () => {});
+  array.length = value;
+  expect(array.length).toBe(2);
+  expect(value.calls).toBe(2);
+});
+
+test("an Array subclass instance takes its current length when converting the value freezes it", () => {
+  class Sub extends Array {}
+  const array = Sub.from([1, 2]);
+  const value = lengthActing(2, () => Object.freeze(array));
+  array.length = value;
+  expect(array.length).toBe(2);
+});
+
+test("a Proxy around an array takes the array's current length when converting the value freezes it", () => {
+  const array = [1, 2];
+  const proxy = new Proxy(array, {});
+  const value = lengthActing(2, () => Object.freeze(array));
+  proxy.length = value;
+  expect(array.length).toBe(2);
+});
+
+test("an assignment through super takes the receiver's current length when converting the value freezes it", () => {
+  const array = [1, 2];
+  const base = {
+    set(v) {
+      super.length = v;
+    },
+  };
+  Object.setPrototypeOf(base, Array.prototype);
+  const value = lengthActing(2, () => Object.freeze(array));
+  base.set.call(array, value);
+  expect(array.length).toBe(2);
+});
+
+test("Reflect.set with another array as receiver takes the receiver's current length when converting freezes it", () => {
+  const target = [1, 2, 3];
+  const receiver = [7, 8];
+  const value = lengthActing(2, () => Object.freeze(receiver));
+  expect(Reflect.set(target, "length", value, receiver)).toBe(true);
+  expect(receiver.length).toBe(2);
+  expect(target.length).toBe(3);
+});
+
+test("Reflect.set with another array as receiver refuses another length when converting freezes the receiver", () => {
+  const target = [1, 2, 3];
+  const receiver = [7, 8];
+  const value = lengthActing(3, () => Object.freeze(receiver));
+  expect(Reflect.set(target, "length", value, receiver)).toBe(false);
+  expect(receiver.length).toBe(2);
+  expect(target.length).toBe(3);
+});
+
+test("assigning length throws RangeError when the conversions disagree after the first froze the array", () => {
+  const array = [1, 2];
+  const value = lengthActing((calls) => (calls === 1 ? 2 : 3), () => Object.freeze(array));
+  expect(() => {
+    array.length = value;
+  }).toThrow(RangeError);
+  expect(array.length).toBe(2);
+});
+
+test("an assignment repeated until it is compiled takes the current length each time", () => {
+  let done = 0;
+  for (const _ of Array.from({ length: 200 })) {
+    const array = [1, 2];
+    array.length = lengthActing(2, () => Object.freeze(array));
+    if (array.length === 2) done = done + 1;
+  }
+  expect(done).toBe(200);
+});
+
 test("an object that inherits a read-only length cannot assign it", () => {
   const lengthLocked = [1, 2, 3];
   Object.defineProperty(lengthLocked, "length", { writable: false });

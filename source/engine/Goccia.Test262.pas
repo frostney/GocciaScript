@@ -333,16 +333,8 @@ begin
   if not ErrorStackProvenance(E, Site) then Site := '';
   if IsObject(E) then
   begin
-    if DataProp(E, AtomConstructor, C) and IsObject(C) then
-    begin
-      { The engine keeps a function's own name outside its shape (read through GetV, no getter involved) }
-      if IsCallable(C) and (ShapeLookup(ObjOf(C)^.Shape, AtomName) < 0) then
-      begin
-        if GetV(C, AtomName, N) and IsString(N) then Name := StrToUnicode(StrOf(N));
-        Pending := VUndefined;
-      end
-      else if DataProp(C, AtomName, N) and IsString(N) then Name := StrToUnicode(StrOf(N));
-    end;
+    if DataProp(E, AtomConstructor, C) and IsObject(C) and DataProp(C, AtomName, N) and IsString(N) then
+      Name := StrToUnicode(StrOf(N));
     if DataProp(E, AtomMessage, M) and IsString(M) then Msg := StrToUnicode(StrOf(M));
   end
   else
@@ -351,6 +343,12 @@ begin
     if ToStringV(E, S) and IsString(S) then Msg := StrToUnicode(StrOf(S));
   end;
   Done(Kind, Name, Msg, '', Site);
+end;
+
+function EntryFailed: Boolean;
+var Reason: TValue;
+begin
+  Result := EntryEvaluationFailed(Reason);
 end;
 
 procedure RunCase(const Harness: array of string; const TestFile: string; Strict, IsModule: Boolean);
@@ -383,7 +381,9 @@ begin
       if Phase = 0 then Thrown(Pending, 'parse');
       Thrown(Pending, 'throw');
     end;
-    if not (RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+    { a module that threw after it had waited at a top-level await ends the case, whatever still waits }
+    if not (RunMicrotasks and (EntryFailed or RunHostLoop(@EntryFailed))) then Thrown(Pending, 'throw');
+    if EntryEvaluationFailed(H) then Thrown(H, 'throw');
     Done('ok', '', '', '');
   end;
   if not ReadTest262Source(TestFile, Src) then Done('harness', '', 'cannot read test', UnicodeString(TestFile));

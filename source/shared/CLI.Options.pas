@@ -53,7 +53,9 @@ type
     FAcceptsOutputModes: Boolean;
     FConfigIgnored: Boolean;
     FAcceptsObject: Boolean;
+    FNamesHostPath: Boolean;
     FConfigHint: string;
+    function GetNamesHostPath: Boolean;
   public
     constructor Create(const ALongName, AHelpText: string; const AGroup: string = '');
 
@@ -112,6 +114,14 @@ type
       set it to a path inside the config's own directory. }
     property WritesHostFile: Boolean read FWritesHostFile
       write FWritesHostFile;
+    { The value is a host path, or holds host paths (a list of scopes, a
+      `<host>=<sandbox>` pair); so is every value of a WritesHostFile option.
+      On the command line it is read from the argument's own bytes as UTF-8,
+      not as text in the locale's code page: a file name is UTF-8 in every
+      locale, so those are the bytes every file call sends for it
+      (docs/adr/0340-a-file-name-is-utf-8-in-every-locale.md). A config's
+      value is UTF-8 text already. }
+    property NamesHostPath: Boolean read GetNamesHostPath write FNamesHostPath;
     { With WritesHostFile: the values json and compact-json name an output
       mode, not a file. }
     property AcceptsOutputModes: Boolean read FAcceptsOutputModes
@@ -382,6 +392,11 @@ begin
   FConfigIgnored := False;
   FAcceptsObject := False;
   FConfigHint := '';
+end;
+
+function TOptionBase.GetNamesHostPath: Boolean;
+begin
+  Result := FNamesHostPath or FWritesHostFile;
 end;
 
 procedure TOptionBase.CheckValue(const AValue: string);

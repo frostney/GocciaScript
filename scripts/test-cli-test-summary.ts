@@ -46,8 +46,118 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
         throw new Error(`Finalization summary mismatch (attributed=${attributed}):\n${output}${proc.stderr.toString()}`);
       }
     }
+    verifyFailureReasons(binary, tmp);
+    verifyMemoryRefusalReasons(binary, tmp);
   } finally {
     clean(tmp);
+  }
+}
+
+/**
+ * A file that fails outside a test names its reason in the text summary as the JSON report's failedTests names it,
+ * whether or not any test ran (#3545): a describe that throws or times out, a rejected top-level await, a file that
+ * does not parse, an import that fails, alone, together and beside a passing file. A file with no test and no failure
+ * adds nothing.
+ */
+function verifyFailureReasons(binary: string, tmp: string): void {
+  const files: Record<string, string> = {
+    "throws.js": 'describe("broken", () => { throw new Error("in the describe"); });\n',
+    "slow.js": 'describe("slow", () => {\n' +
+      "  const end = Date.now() + 2000;\n" +
+      "  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() > end }) }) }) {}\n" +
+      '  test("never collected", () => {});\n' +
+      "});\n",
+    "rejects.js": 'await Promise.reject(new Error("at the top level"));\ntest("never collected", () => {});\n',
+    "unparsed.js": 'test("t", () => { expect(1).toBe(1);\n',
+    "imports.js": 'import { x } from "./missing.js";\ntest("t", () => { expect(x).toBe(1); });\n',
+    "empty.js": "const nothing = 1;\n",
+    "passes.js": 'test("passes", () => { expect(1).toBe(1); });\n',
+  };
+  for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
+  const cases: { files: string[]; reasons: string[] }[] = [
+    { files: ["throws.js"], reasons: ['Describe "broken": Error: in the describe'] },
+    { files: ["slow.js"], reasons: ['Describe "slow": describe timed out after 100ms'] },
+    { files: ["rejects.js"], reasons: ["rejects.js: Error: at the top level"] },
+    { files: ["unparsed.js"], reasons: ['unparsed.js: Expected "}" after function body'] },
+    { files: ["imports.js"], reasons: ['imports.js: Error: Module not found: "./missing.js"'] },
+    { files: ["empty.js"], reasons: [] },
+    { files: ["throws.js", "slow.js", "empty.js"],
+      reasons: ['Describe "broken": Error: in the describe', 'Describe "slow": describe timed out after 100ms'] },
+    { files: ["throws.js", "passes.js"], reasons: ['Describe "broken": Error: in the describe'] },
+    { files: ["rejects.js", "throws.js", "passes.js"],
+      reasons: ["rejects.js: Error: at the top level", 'Describe "broken": Error: in the describe'] },
+  ];
+  for (const { files: names, reasons } of cases) {
+    for (const jobs of [1, 2]) {
+      const args = [resolve(binary), "-P", "--no-progress", "--describe-timeout=100", `--jobs=${jobs}`, ...names];
+      const text = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const json = spawnSync([...args, "--output=compact-json"], { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const output = normalizeLineEndings(text.stdout.toString());
+      const report = JSON.parse(json.stdout.toString()) as { files: { failedTests: string[] }[] };
+      const named = report.files.flatMap(file => file.failedTests);
+      const summary = output.split("\n").filter(line => line.startsWith("Test Results Failed Tests:"));
+      const expectedExit = reasons.length > 0 ? 1 : 0;
+      const expectedSummary = reasons.length > 0 ? [`Test Results Failed Tests: ${reasons.join(",")}`] : [];
+      if (text.exitCode !== expectedExit || json.exitCode !== expectedExit ||
+          JSON.stringify(named) !== JSON.stringify(reasons) ||
+          JSON.stringify(summary) !== JSON.stringify(expectedSummary)) {
+        throw new Error(`Failure reasons mismatch (${names.join(" ")}, jobs=${jobs}, text exit=${text.exitCode}, ` +
+          `json exit=${json.exitCode}):\nJSON failedTests: ${JSON.stringify(named)}\n${output}${text.stderr.toString()}`);
+      }
+    }
+  }
+}
+
+/**
+ * Every --max-memory from the one the set-up does not fit under to the one the file runs under (#3557): a refused file
+ * names the limit's RangeError, never an empty reason or "the test suites did not finish", and a file the report
+ * counts ran whole. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the file
+ * reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 12 KB on Linux
+ * x86-64); a coarse pass whose first limit already reports starts above the refusals and fails. A refusal that came
+ * through Engine.RunTests (RunTestsEntered), in the suites, carries its text and no type, which tells it from one in
+ * the file's top level; a sweep that meets none has missed the suites and fails.
+ */
+function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
+  const refusal = "RangeError: Allocation failed: GC heap size exceeds the configured memory limit";
+  const files: { name: string; source: string; counts: string; failedTests: string[] }[] = [
+    { name: "memory-passes.js", source: 'test("t", () => { expect(1).toBe(1); });\n', counts: "1/1/0/0", failedTests: [] },
+    { name: "memory-describe.js", source: 'describe("broken", () => { throw new Error("in the describe"); });\n',
+      counts: "0/0/0/1", failedTests: ['Describe "broken": Error: in the describe'] },
+  ];
+  type Report = { ok: boolean; totalTests: number; passed: number; failed: number; suiteErrors: number;
+    files: { errorMessage: string; failedTests: string[]; error: { type: string } | null }[] };
+  const run = (name: string, limit: number) => {
+    const proc = spawnSync([resolve(binary), "-P", "--no-progress", `--max-memory=${limit}`, "--output=compact-json", name],
+      { stdout: "pipe", stderr: "pipe", cwd: tmp });
+    const report = JSON.parse(proc.stdout.toString()) as Report;
+    return { exitCode: proc.exitCode, report, counts: `${report.totalTests}/${report.passed}/${report.failed}/${report.suiteErrors}` };
+  };
+  for (const file of files) {
+    writeFileSync(join(tmp, file.name), file.source);
+    const ranWhole = (r: ReturnType<typeof run>) =>
+      r.counts === file.counts && r.report.files[0].errorMessage === "" &&
+      JSON.stringify(r.report.files[0].failedTests) === JSON.stringify(file.failedTests);
+    const coarseStart = 200_000;
+    let reports = 0;
+    for (let limit = coarseStart; limit <= 8_000_000 && reports === 0; limit += 10_000)
+      if (ranWhole(run(file.name, limit))) reports = limit;
+    if (reports === 0) throw new Error(`No --max-memory up to 8000000 runs ${file.name}`);
+    if (reports === coarseStart)
+      throw new Error(`--max-memory=${coarseStart} already runs ${file.name}: the sweep starts above the refusals`);
+    let refusedInSuites = 0;
+    for (let limit = reports - 20_000; limit <= reports + 2_500; limit += 250) {
+      const r = run(file.name, limit);
+      const entry = r.report.files[0];
+      const refused = r.report.ok === false && entry.errorMessage === refusal &&
+        JSON.stringify(entry.failedTests) === JSON.stringify([`${file.name}: ${refusal}`]);
+      if (refused && entry.error?.type === "") refusedInSuites++;
+      const expectedExit = file.counts === "1/1/0/0" && ranWhole(r) ? 0 : 1;
+      if (!(ranWhole(r) || refused) || r.exitCode !== expectedExit)
+        throw new Error(`--max-memory=${limit} ${file.name}: exit ${r.exitCode}, ${JSON.stringify(r.report.files[0])} ` +
+          `(counts ${r.counts}; want the whole file's report or the limit's ${refusal})`);
+    }
+    if (refusedInSuites === 0)
+      throw new Error(`No --max-memory from ${reports - 20_000} to ${reports + 2_500} refused ${file.name} in its suites`);
   }
 }
 

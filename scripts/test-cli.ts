@@ -2525,20 +2525,26 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     }
     // Retrying with fresh keys after each refusal: the keys live as long as
     // the engine, so a later refusal can come inside a catch handler, even the
-    // first, and end the run, but the process stays bounded instead of growing
-    // each round (8 rounds reached 1.65 GB at 16 MiB before #1173).
+    // first, and end the run; or each round is refused and caught, and the run
+    // ends. Either way the process stays bounded instead of growing each round
+    // (8 rounds reached 1.65 GB at 16 MiB before #1173).
     writeFileSync(path, [
       "let base = 1e8; let r = 0;",
       "while (r < 8) {",
-      "  try { const a = []; a.length = 4e9; let i = 0; while (i < 5e7) { a[base + i] = 0; i++; } } catch (e) { console.log('round', r, e.name); }",
+      "  try { const a = []; a.length = 4e9; let i = 0; while (i < 5e7) { a[base + i] = 0; i++; } } catch (e) { console.log('round', r, e.message); }",
       "  base += 5e7; r++;",
       "}",
       "console.log('done');",
       "",
     ].join("\n"));
     const retry = await runWithPeakRss([RUNNER, `--max-memory=${ceiling}`, "--compat-while-loops", "--timeout=60000", path]);
-    if (![0, 1].includes(retry.exitCode) ||
-        !retry.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
+    const everyRoundCaught = retry.exitCode === 0 && retry.output.includes("done") &&
+      [0, 1, 2, 3, 4, 5, 6, 7].every((r) =>
+        retry.output.includes(`round ${r} Allocation failed: GC heap size exceeds the configured memory limit`));
+    // (an uncaught refusal is reported with its name, which no caught round's line has)
+    const endedByRefusal = retry.exitCode === 1 &&
+      retry.output.includes("RangeError: Allocation failed: GC heap size exceeds the configured memory limit");
+    if (!everyRoundCaught && !endedByRefusal)
       throw new Error(`Retries with fresh sparse keys should each be refused: exit ${retry.exitCode}, ${retry.output}`);
     assertPeakRssBelow(retry, "retry with fresh sparse keys, above an idle run", bound);
     // Freezing a wide object changes each attribute in turn, a new shape each
@@ -5137,8 +5143,9 @@ console.log("Assertion failure text...");
       'Test "negzero -0 0" in suite "each": Expected 1 to be 2',
       'Test "in it" in suite "suite [Function save]": Expected 1 to be 2',
     ]);
-    // console.log prints in util.inspect's shapes: an object by its own
-    // enumerable properties, of which an asymmetric matcher has none. Only the
+    // console.log prints in util.inspect's shapes: an object by its class's
+    // name (#3493) and its own enumerable properties, of which an asymmetric
+    // matcher has none. Only the
     // test library's display, which messages and titles use, names a matcher,
     // also while a getter of a matcher's sample, which the matcher reads as
     // Vitest's message reads it, calls console.log. The message prints the
@@ -5163,9 +5170,10 @@ console.log("Assertion failure text...");
       stderr: "pipe",
     });
     const consoleMatcherOut = consoleMatcher.stdout.toString();
-    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: {} }") || !containsLine(consoleMatcherOut, "[ {} ]") ||
-        !containsLine(consoleMatcherOut, "{ s: {}, r: {}, a: {}, o: {}, b: {} }"))
-      throw new Error(`console.log should print a matcher as an object without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
+    if (consoleMatcher.exitCode !== 0 || !containsLine(consoleMatcherOut, "{ n: AsymmetricMatcher {} }") ||
+        !containsLine(consoleMatcherOut, "[ AsymmetricMatcher {} ]") ||
+        !containsLine(consoleMatcherOut, "{ s: AsymmetricMatcher {}, r: AsymmetricMatcher {}, a: AsymmetricMatcher {}, o: AsymmetricMatcher {}, b: AsymmetricMatcher {} }"))
+      throw new Error(`console.log should print a matcher as its class without properties, got exit ${consoleMatcher.exitCode}: ${consoleMatcherOut}`);
     // At the inspection depth an error keeps its name and message and drops the
     // braces, as an object there prints "[Object]".
     const errorDepthSrc = join(tmp, "error-depth.test.js");
@@ -6435,9 +6443,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // An object's own enumerable symbol keys follow its string keys, as Node
     // 24 prints them (#3432), wherever its own properties are printed; an
     // array's other own keys follow its elements. The expected lines follow
-    // Node's, without the class name Node puts in front of an instance and of
-    // an object without a prototype, and on one line where Node breaks the long
-    // line of escaped descriptions over several. A proxy prints as its target,
+    // Node's, on one line where Node breaks the long line of escaped
+    // descriptions over several. A proxy prints as its target,
     // read without calling a trap, as Node prints it (#2834).
     const symbols = join(tmp, "symbol-keys.js");
     writeFileSync(
@@ -6476,12 +6483,12 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "[ 1, Symbol(s): 2 ]",
       "[ 1, 2, x: 3, Symbol(s): 4 ]",
       "[ Symbol(s): 1 ]",
-      "{ a: 2, Symbol(s): 1 }",
+      "P { a: 2, Symbol(s): 1 }",
       "[Function: f] { Symbol(s): 1 }",
       "Map(1) { { Symbol(s): 1 } => 2 } Map(1) { 1 => { Symbol(s): 1 } } Set(1) { { Symbol(s): 1 } }",
       "[Error: m] { Symbol(s): 1 }",
       "Uint8Array(2) [ 0, 0, Symbol(s): 1 ]",
-      "{ a: 2, Symbol(s): 1 }",
+      "[Object: null prototype] { a: 2, Symbol(s): 1 }",
       "{}",
       "{ Symbol(): 1, Symbol(a\\nb): 2, Symbol(it\\'s): 3, Symbol(\\\\): 4, Symbol(\\x01\\x7F): 5, Symbol(Symbol.iterator): 6 }",
       "{ Symbol(a\\ud83db): 1, Symbol(\\ude00): 2, Symbol(\ud83d\ude00): 3 }",
@@ -6509,12 +6516,10 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // items>, a key that is not an identifier in quotes, and an object met
     // again inside itself as [Circular *N] with the outer one marked <ref *N>
     // (#3449); an accessor as [Getter], [Setter] or [Getter/Setter], and a
-    // proxy as its target, without calling a getter or a trap (#2834). The
-    // expected lines are Node's util.inspect output for the same script,
-    // without the class name Node puts in front of Object.create(Date.prototype)
-    // (Date {}), of Object.create(RegExp.prototype) (RegExp {}) and of a
-    // DOMException (DOMException [AbortError]), and each on
-    // one line where Node breaks a long one over several. The default depth
+    // proxy as its target, without calling a getter or a trap (#2834); an
+    // object by its class's name, as Date {} or DOMException [AbortError]
+    // (#3493). The expected lines are Node's util.inspect output for the same
+    // script, each on one line where Node breaks a long one over several. The default depth
     // here, 5, prints what Node prints at its depth 4.
     const forms = join(tmp, "node-forms.js");
     writeFileSync(
@@ -6551,7 +6556,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "1970-01-01T00:00:00.000Z Invalid Date /x/g [Number: 1] [Number: -0] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
       "{ d: 1970-01-01T00:00:00.000Z, r: /a/m, n: [Number: 1] }",
       "1970-01-01T00:00:00.000Z { x: 1 } /x/g { y: 1 } [String: 'ab'] { k: 1 }",
-      "{} {} {} {} {}",
+      "Date {} RegExp {} {} {} {}",
       "[ 1, <1 empty item>, 3 ]",
       "[ 1, <9 empty items>, 2 ]",
       "[ <1 empty item>, 1, <1 empty item>, k: 1 ] [ <1 empty item> ] { a: [ <1 empty item>, 1 ] }",
@@ -6568,7 +6573,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "{ a: 1 }",
       "<Revoked Proxy> { p: <Revoked Proxy> }",
       "<ref *1> { a: { b: { c: { d: { back: [Circular *1] } } } } }",
-      "[AbortError: m] { dx: [AbortError: m] } [NotFoundError: n]",
+      "[DOMException [AbortError]: m] { dx: [DOMException [AbortError]: m] } [DOMException [NotFoundError]: n]",
       "[AggregateError: a] { [errors]: [Getter] }",
       "",
     ].join("\n");
@@ -6588,6 +6593,269 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedSlotDepth = "{ a: { b: 1970-01-01T00:00:00.000Z, c: [Date], e: /x/, f: /x/, g: [Number: 1], h: [Number] } }";
     if (slotDepthRun.exitCode !== 0 || slotDepthOut !== expectedSlotDepth)
       throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
+    // Format specifiers (#3494) print what Node 24's util.format prints for the same script, run at
+    // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. These differ
+    // from Node on purpose (ADR 0342): the arrays of 2, 65,536 and 65,537 elements whose second is a symbol, an
+    // object with its own toString or a null-prototype object print NaN, as no specifier runs the value's code or
+    // raises, where Node throws or calls that toString; so do the array whose hole reads a symbol from its prototype,
+    // the arrays that lead back to themselves beside a symbol, and the arrays holding an object that borrows
+    // RegExp.prototype.toString with a source getter, which Node calls, and the array whose hole is still open at a
+    // proxy on its chain, whose trap Node calls; the array of 70,000 references to one array
+    // and the array nested 40 deep in itself twice over (each converted once) print 1|1.5 where Node runs out of
+    // string length; and the last line, %d of an object with a valueOf of its own, prints NaN where Node prints 4.
+    const specifiers = join(tmp, "specifiers.js");
+    writeFileSync(
+      specifiers,
+      [
+        "console.log(\"%s is %d years\", \"Ada\", 36);",
+        "console.log(\"%s|%s|%s|%s|%s|%s\", -0, 5n, Symbol(\"s\"), null, undefined, \"x\");",
+        "console.log(\"%s\", { a: { b: { c: 1 } } }, [1, [2, [3]]]);",
+        "console.log(\"%s|%s\", [[]], new Uint8Array([1, 2]));",
+        "console.log(\"%s\", new Float64Array([1.5, -0]), new BigInt64Array([1n, -2n]));",
+        "console.log(\"%s|%s\", new URL(\"https://a.example/p?q=1\"), new URLSearchParams(\"a=1&b=2\"));",
+        "console.log(\"%s|%s\", { f() { return 1; } }.f, (x) => x + 1);",
+        "console.log(\"%s\", new Date(0), /x/g, new Map([[1, 2]]));",
+        "console.log(\"%s\", { toString: Object.prototype.toString });",
+        "console.log(\"%d|%d|%d|%d|%d|%d|%d\", 42.9, \"42.5px\", -0, 5n, Symbol(), null, undefined);",
+        "console.log(\"%d|%d|%d|%d|%d\", [7], [\"3\"], [1, [2]], new Number(3.5), Object(2n));",
+        "console.log(\"%d|%d|%d\", new Date(5), true, {});",
+        "console.log(\"%i|%i|%i|%i|%i|%i\", 42.9, \"0x1f\", \" 12px\", -0, 5n, [\" 42abc\"]);",
+        "console.log(\"%i|%i\", new Uint8Array([7, 8]), new Proxy([9, 1], {}));",
+        "console.log(\"%f|%f|%f|%f|%f|%f\", \"1.5e3x\", \".5\", 5n, Symbol(), \"-0\", [\"1.5\", 2]);",
+        "console.log(\"%f|%f\", new Float64Array([2.5]), new String(\"4.5px\"));",
+        "const long = [\"1.5\"]; long.length = 65537; console.log(\"%i|%f|%d\", long, long, long);",
+        "const holed = Object.setPrototypeOf([, 1], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", holed, holed, holed);",
+        "const hole = Object.setPrototypeOf([,], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", hole, hole, hole);",
+        "const later = (second, length) => { const a = [\"1.5\", second]; a.length = length; return a; };",
+        "for (const length of [2, 65536, 65537]) for (const second of [Symbol(), { toString() { return \"2\"; } }, Object.create(null)]) { const a = later(second, length); console.log(\"%i|%f|%d\", a, a, a); }",
+        "const tail = Object.setPrototypeOf([\"1.5\"], Object.create(Array.prototype, { 70000: { value: Symbol() } })); tail.length = 80000; console.log(\"%i|%f\", tail, tail);",
+        "const dense = Array.from({ length: 70000 }, (_, i) => i + 0.5); console.log(\"%i|%f|%d\", dense, dense, dense);",
+        "const refs = Array(70000).fill(dense); refs[0] = \"1.5\"; console.log(\"%i|%f\", refs, refs);",
+        "for (const length of [7, 70000]) { const loop = Array(length).fill(0); loop[0] = \"3.5\"; loop[5] = loop; loop[6] = [loop, Symbol()]; console.log(\"%i|%f\", loop, loop); }",
+        "for (const length of [7, 70000]) { const loopOk = Array(length).fill(0); loopOk[0] = \"3.5\"; const back = [loopOk]; loopOk[5] = back; loopOk[6] = back; console.log(\"%i|%f\", loopOk, loopOk); }",
+        "let nested = \"1.5\"; for (const _ of Array(40).fill(0)) nested = [nested, nested]; console.log(\"%i|%f|%d\", nested, nested, nested);",
+        "const borrowed = { toString: RegExp.prototype.toString, get source() { return \"x\"; }, flags: \"\" }; for (const length of [2, 65537]) { const a = [\"1.5\", borrowed]; a.length = length; console.log(\"%i|%f\", a, a); }",
+        "console.log(\"%i|%f\", [\"1.5\", /x/g, { toString: RegExp.prototype.toString, source: \"x\", flags: \"g\" }], [\"1.5\", /x/g]);",
+        "const blocker = new Proxy({}, {}); const holedOver = (parent) => { const a = Object.assign([\"1.5\"], { [Symbol.toPrimitive]: undefined, toString: Array.prototype.toString, join: Array.prototype.join }); a.length = 2; return Object.setPrototypeOf(a, Object.setPrototypeOf(parent, blocker)); }; for (const parent of [{ 1: 2 }, {}]) { const a = holedOver(parent); console.log(\"%i|%f\", a, a); }",
+        "console.log(\"%o\", { a: [1, 2] });",
+        "console.log(\"%o\", [1, [2, [3, [4, [5, [6]]]]]]);",
+        "console.log(\"%o\", Object.defineProperty({ a: 1 }, \"hidden\", { value: 2 }));",
+        "console.log(\"%o\", new Uint8Array(2));",
+        "console.log(\"%o\", new Proxy({ a: 1 }, {}));",
+        "console.log(\"%o|%o\", \"str\", 5);",
+        "console.log(\"%O\", { a: { b: { c: { d: 1 } } } });",
+        "console.log(\"%O\", [1, 2], \"after\");",
+        "console.log(\"%c styled %c\", \"color: red\", \"font-weight: bold\", \"rest\");",
+        "console.log(\"%% %s %%\", \"x\");",
+        "console.log(\"100%\", 1);",
+        "console.log(\"%%\");",
+        "console.log(\"%s %s\", \"only one\");",
+        "console.log(\"%s\", \"a\", \"b\", { c: 1 }, 2);",
+        "console.log(\"%x %y %5d %\", 1);",
+        "console.log(\"a%s\", 1, \"%s\");",
+        "console.log(5, \"%s\", 1);",
+        "console.log({ a: 1 }, \"%d\", 2);",
+        "console.log(\"%s\");",
+        "console.log(\"%%s\", 1);",
+        "console.log(\"%s%%\", 1);",
+        "console.log(\"%s %%\");",
+        "console.log(\"%s:%s\", \"a\");",
+        "console.log(\"%c\", \"x\", \"y\");",
+        "console.log(\"%d\", { valueOf() { return 4; } });",
+        "",
+      ].join("\n"),
+    );
+    const expectedSpecifiers = [
+      "Ada is 36 years",
+      "-0|5n|Symbol(s)|null|undefined|x",
+      "{ a: [Object] } [ 1, [ 2, [ 3 ] ] ]",
+      "[ [] ]|1,2",
+      "1.5,0 BigInt64Array(2) [ 1n, -2n ]",
+      "https://a.example/p?q=1|a=1&b=2",
+      "f() { return 1; }|(x) => x + 1",
+      "1970-01-01T00:00:00.000Z /x/g Map(1) { 1 => 2 }",
+      "[object Object]",
+      "42.9|NaN|-0|5n|NaN|0|NaN",
+      "7|3|NaN|3.5|2",
+      "5|1|NaN",
+      "42|31|12|0|5n|42",
+      "7|9",
+      "1500|0.5|5|NaN|-0|1.5",
+      "2.5|4.5",
+      "1|1.5|NaN",
+      "NaN|7|7",
+      "7|7|7",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN",
+      "0|0.5|NaN",
+      "1|1.5",
+      "NaN|NaN",
+      "NaN|NaN",
+      "3|3.5",
+      "3|3.5",
+      "1|1.5|NaN",
+      "NaN|NaN",
+      "NaN|NaN",
+      "1|1.5",
+      "1|1.5",
+      "NaN|NaN",
+      "{ a: [ 1, 2, [length]: 2 ] }",
+      "[ 1, [ 2, [ 3, [ 4, [ 5, [Array], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ]",
+      "{ a: 1, [hidden]: 2 }",
+      "Uint8Array(2) [ 0, 0, [BYTES_PER_ELEMENT]: 1, [length]: 2, [byteLength]: 2, [byteOffset]: 0, [buffer]: ArrayBuffer { [byteLength]: 2 } ]",
+      "Proxy [ { a: 1 }, {} ]",
+      "'str'|5",
+      "{ a: { b: { c: [Object] } } }",
+      "[ 1, 2 ] after",
+      " styled  rest",
+      "% x %",
+      "100% 1",
+      "%%",
+      "only one %s",
+      "a b { c: 1 } 2",
+      "%x %y %5d % 1",
+      "a1 %s",
+      "5 %s 1",
+      "{ a: 1 } %d 2",
+      "%s",
+      "%s 1",
+      "1%",
+      "%s %%",
+      "a:%s",
+      " y",
+      "NaN",
+      "",
+    ].join("\n");
+    const specifiersRun = await $`${RUNNER} --inspect-depth=3 ${specifiers}`.nothrow().quiet();
+    const specifiersOut = scriptStdout(specifiersRun.stdout.toString());
+    if (specifiersRun.exitCode !== 0 || specifiersOut !== expectedSpecifiers)
+      throw new Error(`Format specifiers should print:\n${expectedSpecifiers}\ngot (exit ${specifiersRun.exitCode}):\n${specifiersOut}${specifiersRun.stderr.toString()}`);
+    // a script that replaces the globals and the prototype methods the formatting would use changes nothing about
+    // how it formats, and a replaced method is the script's code, so it is not called: %d of an array whose join was
+    // replaced prints NaN and %s of a function whose toString was replaced prints it as the console does, where
+    // Node calls the replaced toString and prints replaced
+    const replaced = join(tmp, "specifiers-replaced.js");
+    writeFileSync(
+      replaced,
+      [
+        "for (const p of [Array.prototype, Object.prototype, Number.prototype, String.prototype, Function.prototype, Error.prototype])",
+        "  for (const k of ['join', 'toString', 'valueOf', 'slice', 'indexOf', 'charCodeAt']) if (Object.hasOwn(p, k)) p[k] = () => 'replaced';",
+        "Number.parseInt = Number.parseFloat = () => 'replaced';",
+        "String = Number = parseInt = parseFloat = () => 'replaced';",
+        "console.log('%s|%d|%i|%f|%s|%d|%s|%s', 'a', '42.9', ' 12px', '1.5', new Uint8Array([1, 2]), [7], { f() {} }.f, -0);",
+        "",
+      ].join("\n"),
+    );
+    const replacedRun = await $`${RUNNER} ${replaced}`.nothrow().quiet();
+    const replacedOut = scriptStdout(replacedRun.stdout.toString()).trim();
+    const expectedReplaced = "a|42.9|12|1.5|1,2|NaN|[Function: f]|-0";
+    if (replacedRun.exitCode !== 0 || replacedOut !== expectedReplaced)
+      throw new Error(`Replaced globals should not change what a specifier prints (${expectedReplaced}), got (exit ${replacedRun.exitCode}): ${replacedOut}${replacedRun.stderr.toString()}`);
+    // An object prints after its class's name, as Node 24 names it (#3493): a class and a subclass, a null
+    // prototype, a Symbol.toStringTag, a promise and its state, weak collections, iterators with what is left in
+    // them, a proxy as its target, boxed values, binary data, subclasses of built-ins, namespaces such as Math,
+    // built-in prototypes, URL, URLSearchParams, Headers and Intl, an array whose prototype has no Symbol.iterator,
+    // a class that extends a proxy, a class whose chain leads back to itself through a proxy, built-in kinds whose
+    // prototype was replaced, a URL subclass past the depth, and an unnamed prototype printed inside itself. The
+    // expected lines are Node's for the same script
+    // at --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. One part
+    // differs from Node: an instance whose prototype was set to null prints as [Object: null prototype], where V8
+    // still names it by the class that made it ([A: null prototype]), which nothing left on the object records.
+    // A constructor that is an accessor is not called.
+    const names = join(tmp, "class-names.js");
+    writeFileSync(
+      names,
+      [
+        "class A { constructor() { this.x = 1; } }",
+        "class B extends A {}",
+        "const Anon = (() => class {})();",
+        "console.log(new A(), new B(), new Anon(), [new A()], { b: new B() });",
+        "console.log(Object.create(null), Object.assign(Object.create(null), { a: 1 }), Object.create(Object.create(null)));",
+        "console.log(Object.defineProperty(Object.create(null), Symbol.toStringTag, { value: \"NP\" }));",
+        "class T {} Object.defineProperty(T.prototype, Symbol.toStringTag, { value: \"Tag\" });",
+        "console.log(new T(), { t: new T() }, Object.defineProperty({}, Symbol.toStringTag, { value: \"Own\", enumerable: false }));",
+        "console.log(Promise.resolve(1), Promise.reject(new Error(\"r\")).catch(() => {}) && Promise.resolve([1]), new Promise(() => {}));",
+        "const rej = Promise.reject(3); rej.catch(() => {}); console.log(rej);",
+        "console.log(new WeakMap(), new WeakSet(), new WeakRef({}));",
+        "const m = new Map([[1, \"a\"], [2, \"b\"]]); const st = new Set([1, 2]);",
+        "console.log(m.entries(), m.keys(), m.values(), st.values(), st.entries());",
+        "const it = m.keys(); it.next(); console.log(it);",
+        "console.log([1, 2][Symbol.iterator](), \"ab\"[Symbol.iterator](), ({ *g() { yield 1; } }).g());",
+        "console.log(new Proxy(new A(), {}), new Proxy([1, 2], {}), new Proxy(class K {}, {}));",
+        "console.log(Object(1), Object(\"ab\"), Object(true), Object(1n), Object(Symbol(\"s\")));",
+        "class MyNum extends Number {} console.log(new MyNum(3));",
+        "console.log(new ArrayBuffer(2), new DataView(new ArrayBuffer(2)), new Uint8Array(2), new Float64Array(1));",
+        "class MyArr extends Uint8Array {} class MyMap extends Map {} class MySet extends Set {}",
+        "console.log(new MyArr(1), new MyMap([[1, 2]]), new MySet([1]));",
+        "console.log(Math, JSON, Reflect, Atomics, globalThis.Intl === undefined ? \"\" : Intl);",
+        "console.log(Map.prototype, Object.getPrototypeOf([].values()), Object.getPrototypeOf(({ *g() {} }).g()));",
+        "console.log({ a: { b: { c: new A() } } }, { a: { b: { c: Object.create(null) } } }, { a: { b: { c: new T() } } });",
+        "const ctorGetter = Object.create(Object.defineProperty({}, \"constructor\", { get() { throw new Error(\"ran\"); } }));",
+        "console.log(ctorGetter);",
+        "console.log(Object.setPrototypeOf(new Map(), null), Object.setPrototypeOf([1], null), Object.setPrototypeOf(new A(), null));",
+        "console.log(new URL(\"https://a.example/p?q=1#h\"), new URLSearchParams(\"a=1&b=2\"), { u: { v: { w: new URL(\"https://b.example/\") } } });",
+        "console.log(new Headers([[\"a\", \"1\"], [\"b\", \"2\"]]));",
+        "console.log(new Intl.Locale(\"en-GB\"), { l: new Intl.Locale(\"en\") });",
+        "class K {} const ka = Object.setPrototypeOf([3, , 5], K.prototype); console.log(ka, Object.setPrototypeOf(new Float32Array([1]), K.prototype), { a: { b: { ka } } });",
+        "console.log(Object.defineProperty(new WeakMap(), \"x\", { get() { return 1; }, enumerable: true }));",
+        "const s5 = new String(\"ab\"); s5[5] = 1; console.log({ a: { b: { s5 } } }, s5);",
+        "class PB extends new Proxy(class Base {}, {}) {} class MyH extends Headers {} console.log(new PB(), new MyH([[\"a\", \"1\"]]));",
+        "class Looped { constructor() { this.x = 1; } } Object.setPrototypeOf(Looped, new Proxy(Looped, {})); console.log(new Looped());",
+        "console.log(Object.setPrototypeOf(new WeakSet(), Object.create(null)), Object.setPrototypeOf(new Map([[1, 2]]).keys(), Object.create(null)));",
+        "console.log({ a: { b: { c: Object.setPrototypeOf(new WeakMap(), null), d: Object.setPrototypeOf(new Set([1]).values(), null) } } });",
+        "class SubU extends URL {} console.log({ a: { b: { c: new SubU(\"https://c.example/\") } } }); console.log(\"%s\", [new SubU(\"https://d.example/\")]);",
+        "const cp = Object.create(null); cp.child = Object.create(cp); console.log(cp);",
+        "",
+      ].join("\n"),
+    );
+    const expectedNames = [
+      "A { x: 1 } B { x: 1 } {} [ A { x: 1 } ] { b: B { x: 1 } }",
+      "[Object: null prototype] {} [Object: null prototype] { a: 1 } Object <[Object: null prototype] {}> {}",
+      "[Object: null prototype] [NP] {}",
+      "T [Tag] {} { t: T [Tag] {} } Object [Own] {}",
+      "Promise { 1 } Promise { [ 1 ] } Promise { <pending> }",
+      "Promise { <rejected> 3 }",
+      "WeakMap { <items unknown> } WeakSet { <items unknown> } WeakRef {}",
+      "[Map Entries] { [ 1, 'a' ], [ 2, 'b' ] } [Map Iterator] { 1, 2 } [Map Iterator] { 'a', 'b' } [Set Iterator] { 1, 2 } [Set Entries] { [ 1, 1 ], [ 2, 2 ] }",
+      "[Map Iterator] { 2 }",
+      "Object [Array Iterator] {} Object [String Iterator] {} Object [Generator] {}",
+      "A { x: 1 } [ 1, 2 ] [class K]",
+      "[Number: 1] [String: 'ab'] [Boolean: true] [BigInt: 1n] [Symbol: Symbol(s)]",
+      "[Number (MyNum): 3]",
+      "ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } } Uint8Array(2) [ 0, 0 ] Float64Array(1) [ 0 ]",
+      "MyArr(1) [Uint8Array] [ 0 ] MyMap(1) { 1 => 2 } MySet(1) { 1 }",
+      "Object [Math] {} Object [JSON] {} Object [Reflect] {} Object [Atomics] {} Object [Intl] {}",
+      "Object [Map] {} Object [Array Iterator] {} Object [Generator] {}",
+      "{ a: { b: { c: [A] } } } { a: { b: { c: [Object: null prototype] {} } } } { a: { b: { c: T [Tag] {} } } }",
+      "{}",
+      "[Map(0): null prototype] {} [Array(1): null prototype] [ 1 ] [Object: null prototype] { x: 1 }",
+      "URL { href: 'https://a.example/p?q=1#h', origin: 'https://a.example', protocol: 'https:', username: '', password: '', host: 'a.example', hostname: 'a.example', port: '', pathname: '/p', search: '?q=1', searchParams: URLSearchParams { 'q' => '1' }, hash: '#h' } URLSearchParams { 'a' => '1', 'b' => '2' } { u: { v: { w: URL {} } } }",
+      "Headers { a: '1', b: '2' }",
+      "Locale [Intl.Locale] {} { l: Locale [Intl.Locale] {} }",
+      "K { '0': 3, '2': 5 } K { '0': 1 } { a: { b: { ka: [K] } } }",
+      "WeakMap { <items unknown>, x: [Getter] }",
+      "{ a: { b: { s5: [String] } } } [String: 'ab'] { '5': 1 }",
+      "PB {} Headers { a: '1' }",
+      "{ x: 1 }",
+      "WeakSet <[Object: null prototype] {}> { <items unknown> } MapIterator <[Object: null prototype] {}> {}",
+      "{ a: { b: { c: [WeakMap: null prototype], d: [SetIterator: null prototype] } } }",
+      "{ a: { b: { c: SubU [URL] {} } } }",
+      "[ SubU [URL] {} ]",
+      "[Object: null prototype] { child: Object <[Object: null prototype]> {} }",
+      "",
+    ].join("\n");
+    const namesRun = await $`${RUNNER} --inspect-depth=3 ${names}`.nothrow().quiet();
+    const namesOut = scriptStdout(namesRun.stdout.toString());
+    if (namesRun.exitCode !== 0 || namesOut !== expectedNames)
+      throw new Error(`Class names should print:\n${expectedNames}\ngot (exit ${namesRun.exitCode}):\n${namesOut}${namesRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

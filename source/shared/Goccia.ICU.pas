@@ -327,7 +327,7 @@ begin
   // reachable only through an env override is still discovered — LoadLibrary then
   // resolves the chosen major by SONAME through the linker.
   Major := HighestICUMajorVersionInDirList(
-    LocaleEnvironmentVariable('LD_LIBRARY_PATH'), ':', ICU_I18N_BASE);
+    EnvironmentHostPath('LD_LIBRARY_PATH'), ':', ICU_I18N_BASE);
   if Major > Result then
     Result := Major;
 end;

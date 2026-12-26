@@ -12,7 +12,6 @@ uses
   SysUtils,
 
   Goccia.ChildProcess,
-  Goccia.ProcessEncoding,
   TestingPascalLibrary,
 
   Goccia.Base64,
@@ -88,6 +87,7 @@ type
     procedure TestTheCheckoutsIndexIsLeftAlone;
     {$IFDEF UNIX}
     procedure TestASuiteReachedThroughALinkIsCorrected;
+    procedure TestASuiteInsideARepositoryALatinLocaleNamesIsCorrected;
     {$ENDIF}
   protected
     procedure BeforeEach; override;
@@ -141,6 +141,9 @@ begin
   {$IFDEF UNIX}
   Test('a suite reached through a symbolic link is corrected',
     TestASuiteReachedThroughALinkIsCorrected);
+  Test('a suite inside a repository whose name is not ASCII is corrected ' +
+    'under a Latin-1 locale',
+    TestASuiteInsideARepositoryALatinLocaleNamesIsCorrected);
   {$ENDIF}
 end;
 
@@ -198,9 +201,10 @@ end;
 procedure TTest262CorrectionsTests.Git(const ADirectory: string;
   const AArguments: array of string);
 var
-  Process: TProcess;
+  Process: TChildProcess;
   K: Integer;
   Entry: string;
+  LeaveOut: array of string;
 begin
   Process := TChildProcess.Create(nil);
   try
@@ -215,13 +219,17 @@ begin
     for K := 0 to High(AArguments) do
       Process.Parameters.Add(AArguments[K]);
     Process.CurrentDirectory := ADirectory;
+    LeaveOut := nil;
     for K := 1 to GetEnvironmentVariableCount do
     begin
-      { as Goccia.Test262.Corrections reads them: in the locale's code page }
-      Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
-      if (Entry <> '') and (Copy(Entry, 1, 4) <> 'GIT_') then
-        Process.Environment.Add(Entry);
+      Entry := GetEnvironmentString(K);
+      if Copy(Entry, 1, 4) = 'GIT_' then
+      begin
+        SetLength(LeaveOut, Length(LeaveOut) + 1);
+        LeaveOut[High(LeaveOut)] := Copy(Entry, 1, Pos('=', Entry) - 1);
+      end;
     end;
+    Process.InheritEnvironment(LeaveOut);
     Process.Options := [poWaitOnExit];
     Process.Execute;
     if Process.ExitStatus <> 0 then
@@ -471,6 +479,34 @@ begin
 end;
 
 {$IFDEF UNIX}
+{ Under a Latin-1 locale the repository's directory is still made under the
+  UTF-8 of its name (ADR 0340), so the ceiling that keeps git out of it
+  matches only when git is given it as UTF-8 too. Given the locale's bytes,
+  git found the outer repository, read the patch's paths against its root
+  and applied nothing. }
+procedure TTest262CorrectionsTests.TestASuiteInsideARepositoryALatinLocaleNamesIsCorrected;
+const
+  CP_LATIN1 = 28591;
+var
+  Outer, Suite: string;
+  Saved: TProcessCodePages;
+  Outcome: TTest262CorrectionOutcome;
+begin
+  Outer := IncludeTrailingPathDelimiter(FRoot) + 'outer-d' + Char($00E9);
+  Suite := IncludeTrailingPathDelimiter(Outer) + 'suite';
+  Expect<Boolean>(ForceDirectories(Outer)).ToBe(True);
+  Git(Outer, ['init', '-q', '.']);
+  WriteSuiteFile(Suite, TEST_PATH, ORIGINAL_TEST);
+  Saved := UseProcessCodePage(CP_LATIN1);
+  try
+    Outcome := ApplyTest262Correction(Suite, Correction(CORRECTION_PATCH));
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+  Expect<Boolean>(Outcome = tcoApplied).ToBe(True);
+  Expect<string>(ReadSuiteFile(Suite, TEST_PATH)).ToBe(CORRECTED_TEST);
+end;
+
 procedure TTest262CorrectionsTests.TestASuiteReachedThroughALinkIsCorrected;
 var
   Outer, Suite, Link: string;

@@ -251,6 +251,7 @@ begin
   FUpdateSnapshotsAlias := AddFlag('update', 'Alias for --update-snapshots');
   FGlobalFiles := AddRepeatable('globals',
     'Inject globals from a JSON/JSON5/TOML/YAML file or a module with named exports');
+  FGlobalFiles.NamesHostPath := True;
   FInlineGlobals := AddRepeatable('global', 'Inject a single global; value is parsed as JSON or kept as a string');
   FHeapSnapshots := AddFlag('heap-snapshots',
     'Round-trip objects observed by expect() at file idle; runs files serially');
@@ -895,6 +896,13 @@ begin
       end
       else if not ReadSuiteReport(UTF8Encode(Json), Res) then
       begin
+        { what was read before the report broke off is dropped: the file's one failure is the report's }
+        Res.TotalTests := 0;
+        Res.Passed := 0;
+        Res.Failed := 0;
+        Res.Skipped := 0;
+        Res.TotalRunTests := 0;
+        Res.Assertions := 0;
         Res.ErrorMessage := 'the test report could not be read';
         Res.SuiteErrors := 1;
         SetLength(Res.FailedTests, 1);

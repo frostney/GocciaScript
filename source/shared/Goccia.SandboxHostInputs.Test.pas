@@ -333,8 +333,9 @@ begin
     TestCopiedRootMapsItsFilesBothWays);
   Test('A config pin at a filesystem root itself identifies the root',
     TestPinAtARootItselfIdentifiesTheRoot);
-  { The guard of HostPathSurvivesCodePage: only there does a write go
-    through the locale's code page. }
+  { The guard of HostPathSurvivesCodePage, against a file-system code page
+    other than UTF-8: only there would a write convert through one, and no
+    locale gives a process one since ADR 0340. }
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Write-back skips a name the code page cannot spell and writes no ' +
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell);
@@ -368,12 +369,12 @@ begin
   Test('Write-back plans paths in code point order with ASCII case folded',
     TestWriteBackPlanFoldsASCIICase);
   { Copy-in reads a host name as its UTF-8 bytes on POSIX hosts, the only
-    ones whose file-name code page follows the locale. }
+    ones whose file-name code page followed the locale before ADR 0340. }
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Copy-in reads a host name as its UTF-8 bytes under every code page',
     TestCopyInReadsANameAsItsUTF8Bytes);
   Test('Write-back writes a copied file''s edit to the host file it came ' +
-    'from, or skips it, and never to a second file',
+    'from in every locale, and never to a second file',
     TestWriteBackReachesTheFileACopiedNameCameFrom);
   Test('Write-back skips a file input whose own name the code page cannot ' +
     'spell', TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell);
@@ -385,7 +386,7 @@ begin
     TestCopyInReadsANameAsItsUTF8Bytes,
     'this host reads a name without converting it to the locale''s code page');
   Skip('Write-back writes a copied file''s edit to the host file it came ' +
-    'from, or skips it, and never to a second file',
+    'from in every locale, and never to a second file',
     TestWriteBackReachesTheFileACopiedNameCameFrom,
     'this host reads a name without converting it to the locale''s code page');
   Skip('Write-back skips a file input whose own name the code page cannot ' +
@@ -1909,8 +1910,9 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    { an ASCII locale }
-    Saved := UseProcessCodePage(CP_ASCII);
+    { an ASCII file-system code page, which no locale gives a process since
+      ADR 0340; the guard still refuses what it would mangle }
+    Saved := UseFileSystemCodePage(CP_ASCII);
     try
       FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
       FFs.WriteAllText('/rw/' + LATIN_SMALL_U_DIAERESIS + '.txt', 'bb');
@@ -2006,8 +2008,8 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    { a single-byte code page that has U+00E9 }
-    Saved := UseProcessCodePage(CP_LATIN1);
+    { a single-byte file-system code page that has U+00E9 }
+    Saved := UseFileSystemCodePage(CP_LATIN1);
     try
       FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
       Plan := FInputs.PlanWriteBack(Baseline);
@@ -2045,8 +2047,9 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    { an ASCII locale }
-    Saved := UseProcessCodePage(CP_ASCII);
+    { an ASCII file-system code page, which no locale gives a process since
+      ADR 0340; the guard still refuses what it would mangle }
+    Saved := UseFileSystemCodePage(CP_ASCII);
     try
       FFs.WriteAllText(Mount + '/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
       FFs.WriteAllText(Mount + '/plain.txt', 'bb');
@@ -2091,8 +2094,9 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    { an ASCII locale }
-    Saved := UseProcessCodePage(CP_ASCII);
+    { an ASCII file-system code page, which no locale gives a process since
+      ADR 0340; the guard still refuses what it would mangle }
+    Saved := UseFileSystemCodePage(CP_ASCII);
     try
       FFs.WriteAllText('/out/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
       FFs.WriteAllText('/other/g.txt', 'NEW');
@@ -2344,28 +2348,19 @@ begin
       end;
       Content := ReadHostTextByUTF8Name('tree/' + LATIN_SMALL_E_ACUTE +
         '.txt');
-      { one file on the host, the one copied in }
+      { one file on the host, the one copied in, written back in every
+        locale: a file name is UTF-8 in each (ADR 0340), where an ASCII
+        locale used to skip it }
       Expect<string>(HostEntries('tree')).ToBe('\xC3\xA9.txt');
       Expect<Integer>(Length(Plan)).ToBe(1);
-      if CODE_PAGES[I] = CP_ASCII then
-      begin
-        Expect<Boolean>(Plan[0].Action = swaSkipNameNotInCodePage).ToBe(True);
-        Expect<Boolean>(Written).ToBe(False);
-        Expect<string>(Content).ToBe('host');
-        Expect<string>(Report[Report.Count - 1]).ToBe(
-          'write-back: 0 file(s) written, 1 skipped');
-      end
-      else
-      begin
-        Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
-        Expect<Boolean>(Written).ToBe(True);
-        Expect<string>(Content).ToBe('host+edit');
-        { the report names the file that was written }
-        Expect<string>(Report[0]).ToBe('write-back: ' + HostPath('tree/' +
-          LATIN_SMALL_E_ACUTE + '.txt'));
-        Expect<string>(Report[Report.Count - 1]).ToBe(
-          'write-back: 1 file(s) written, 0 skipped');
-      end;
+      Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+      Expect<Boolean>(Written).ToBe(True);
+      Expect<string>(Content).ToBe('host+edit');
+      { the report names the file that was written }
+      Expect<string>(Report[0]).ToBe('write-back: ' + HostPath('tree/' +
+        LATIN_SMALL_E_ACUTE + '.txt'));
+      Expect<string>(Report[Report.Count - 1]).ToBe(
+        'write-back: 1 file(s) written, 0 skipped');
     finally
       Baseline.Free;
       Report.Free;
@@ -2421,8 +2416,9 @@ begin
   Report := TStringList.Create;
   Baseline := nil;
   try
-    { ISO-8859-1 has no euro sign }
-    Saved := UseProcessCodePage(CP_LATIN1);
+    { an ISO-8859-1 file-system code page, which no locale gives a process
+      since ADR 0340, has no euro sign }
+    Saved := UseFileSystemCodePage(CP_LATIN1);
     try
       FInputs.CopyIn(HostPath('in/f' + EURO_SIGN + '.txt'), '/x.txt', True);
       Baseline := FFs.Fork;
@@ -2461,7 +2457,9 @@ begin
   Report := TStringList.Create;
   Baseline := nil;
   try
-    Saved := UseProcessCodePage(CP_ASCII);
+    { an ASCII file-system code page, which no locale gives a process since
+      ADR 0340 }
+    Saved := UseFileSystemCodePage(CP_ASCII);
     try
       { a config beside dé names it in its copy-rw }
       Pinned := TryPinBeneath(FRoot, HostPath('d' + LATIN_SMALL_E_ACUTE), Pin,
