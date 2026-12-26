@@ -23,11 +23,11 @@ const
 procedure InitAtomics;
 { the host's event loop for Atomics.waitAsync: after a script and its jobs, resolves this engine's
   async waits as other threads notify them or their timeouts pass, running the jobs that follow, until none
-  is pending. Without AwaitsNotify, for a run no other thread notifies, the waits that have no timeout and were not
-  notified do not hold it. False if a job threw. }
+  is pending. AwaitsNotify: another thread may notify them (test262's agents); without it, the waits that have no
+  timeout and were not notified do not hold the run (ADR 0142). False if a job threw. }
 type
   THostLoopYield = function: Boolean;
-function RunHostLoop(ShouldYield: THostLoopYield = nil; AwaitsNotify: Boolean = True): Boolean;
+function RunHostLoop(AwaitsNotify: Boolean; ShouldYield: THostLoopYield = nil): Boolean;
 var
   { the microtask checkpoint after each turn of RunHostLoop: RunMicrotasks, or the host's own, which also runs the
     tasks the checkpoint queues for the global object's promise rejection events (Goccia.HostAPI Checkpoint,
@@ -598,25 +598,18 @@ begin
   ResolvePendingPromise(Pr, V);
 end;
 
-{ whether a pending async wait ends without another notify: one was notified, or has a timeout }
-function AsyncWaitsEnd: Boolean;
-begin
-  Result := (AsyncPending > 0) and (SharedAsyncNotified or (NextAsyncDeadline <> High(QWord)));
-end;
-
-function RunHostLoop(ShouldYield: THostLoopYield; AwaitsNotify: Boolean): Boolean;
+function RunHostLoop(AwaitsNotify: Boolean; ShouldYield: THostLoopYield): Boolean;
 var Done: TBoundArray; I: Integer; Now_, Next: QWord; Wait: Cardinal; Remaining: Int64;
 begin
   Result := True;
-  while (AsyncPending > 0) and (AwaitsNotify or AsyncWaitsEnd) do
+  while AsyncPending > 0 do
   begin
+    Next := NextAsyncDeadline;
+    if not AwaitsNotify and (Next = High(QWord)) and not SharedAsyncNotified then Exit;
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
     Now_ := GetTickCount64;
-    Next := High(QWord);
-    for I := 0 to AsyncCount - 1 do
-      if AsyncLive[I] and (AsyncDeadlines[I] < Next) then Next := AsyncDeadlines[I];
     if Next <= Now_ then Wait := 0
     else if Next - Now_ > 1000 then Wait := 1000
     else Wait := Next - Now_;

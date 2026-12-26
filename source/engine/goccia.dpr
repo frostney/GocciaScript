@@ -906,7 +906,8 @@ begin
   SetMaxFrames(MaxStack);
   Ok := RunScript(T);
   if Ok then Ok := RunMicrotasks;
-  if Ok then Ok := RunHostLoop;   { Atomics.waitAsync }
+  { Atomics.waitAsync: only with the agents does another thread notify }
+  if Ok then Ok := RunHostLoop(GetEnvironmentVariable('GOCCIA_AGENT') <> '');
   { FinalizationRegistry cleanup jobs, each followed by the microtasks it queued }
   while Ok and WeakCleanupPending do
   begin

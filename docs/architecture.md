@@ -212,7 +212,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 | `TGocciaEngine.Run` | After a Script's imports evaluated, and after the entry Script or module (`RunEventLoop`) |
 | `TGocciaEngine.RunTests` | After the test file's suites ran, including the work the tests left |
 | `TGocciaEngine.RunBenchmarks` | After the benchmarks were measured |
-| `EngineRunScript` (`Goccia.Engine`) | After the script: microtasks and `Atomics.waitAsync` only, no host timers |
+| `EngineRunScript` (`Goccia.Engine`) | After the script: microtasks and `Atomics.waitAsync` only, no host timers. An agent of test262 also waits for the waits without a timeout, which another agent notifies |
 
 ### Shared Semantic Helpers
 

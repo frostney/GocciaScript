@@ -96,7 +96,9 @@ uses
 function WaitDeadline(TimeoutMs: Double): QWord;
 const LongestWaitMs = 1e15;
 begin
-  if IsInfinite(TimeoutMs) or (TimeoutMs > LongestWaitMs) then Exit(High(QWord));
+  if IsInfinite(TimeoutMs) then Exit(High(QWord));
+  { so far away that it never comes, and still a deadline }
+  if TimeoutMs > LongestWaitMs then Exit(High(QWord) - 1);
   if TimeoutMs <= 0 then Exit(GetTickCount64);
   { Ceil64: Ceil is 32-bit and would wrap a wait of 2^32 ms or more }
   Result := GetTickCount64 + QWord(Ceil64(TimeoutMs));
@@ -353,6 +355,14 @@ begin
   if WaitTail = W then WaitTail := Prev;
 end;
 
+{ an async waiter taken off the list, under WaitLock }
+procedure FreeAsyncWaiter(W: PWaiter);
+begin
+  Unlink(W);
+  ReleaseBlock(W^.Block);
+  Dispose(W);
+end;
+
 function SharedWait(Block: PSharedBlock; ByteIndex: Int64; Check: TWaitCheck; CheckData: Pointer;
   TimeoutMs: Double; InterruptWord: PLongInt; AWait: TAsyncEventWait): TWaitResult;
 const InterruptCheckMs = 10;
@@ -415,6 +425,8 @@ begin
   New(W);
   W^.Block := Block; W^.ByteIndex := ByteIndex; W^.Event := nil; W^.Notified := False; W^.Next := nil;
   W^.Mailbox := M; W^.Token := Token;
+  { the script may drop the buffer while the wait goes on: the block's address stays its own }
+  RetainBlock(Block);
   if WaitTail = nil then WaitHead := W else WaitTail^.Next := W;
   WaitTail := W;
   LeaveCriticalSection(WaitLock);
@@ -432,8 +444,7 @@ begin
   begin
     if (P^.Mailbox = M) and (P^.Token = Token) then
     begin
-      Unlink(P);
-      Dispose(P);
+      FreeAsyncWaiter(P);
       Result := True;
       Break;
     end;
@@ -476,7 +487,6 @@ begin
     Nx := P^.Next;
     if (P^.Block = Block) and (P^.ByteIndex = ByteIndex) then
     begin
-      Unlink(P);
       if P^.Mailbox <> nil then
       begin
         { an async waiter: hand its token to the owning thread }
@@ -485,10 +495,11 @@ begin
         M^.Done[M^.DoneCount] := P^.Token;
         Inc(M^.DoneCount);
         RTLEventSetEvent(M^.Event);
-        Dispose(P);
+        FreeAsyncWaiter(P);
       end
       else
       begin
+        Unlink(P);
         P^.Notified := True;
         RTLEventSetEvent(P^.Event);
       end;
@@ -512,8 +523,7 @@ begin
     Nx := P^.Next;
     if P^.Mailbox = M then
     begin
-      Unlink(P);
-      Dispose(P);
+      FreeAsyncWaiter(P);
     end;
     P := Nx;
   end;

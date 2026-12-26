@@ -290,6 +290,20 @@ begin
     RunResult := Engine.Run('woken.js', 'woken;');
     Check(RunResult.Ok and (RunResult.ResultText = 'ok'), 'a wait of an earlier run did not end: ' + RunResult.ResultText +
       RunResult.ErrorMessage);
+    { one whose buffer the script dropped is not another buffer's, which may be made at its address }
+    RunResult := Engine.Run('dropped-buffer.js', 'woken = "no"; Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), ' +
+      '0, 0).value.then((state) => { woken = state; }); 1;');
+    Check(RunResult.Ok, 'a wait on a buffer that is dropped: ' + RunResult.ErrorMessage);
+    CollectMinor;
+    CollectMajor;
+    RunResult := Engine.Run('other-buffers.js', 'Array.from({ length: 100 }, () => ' +
+      'Atomics.notify(new Int32Array(new SharedArrayBuffer(4)), 0)).join("");');
+    Check(RunResult.Ok and (RunResult.ResultText = UnicodeString(StringOfChar('0', 100))),
+      'other buffers notified a wait: ' + RunResult.ResultText + RunResult.ErrorMessage);
+    { a finite timeout is waited for, however long it is }
+    Engine.TimeoutMs := 200;
+    RunResult := Engine.Run('longest-wait.js', 'Atomics.waitAsync(cells, 0, 0, Number.MAX_VALUE); 1;');
+    Check(RunResult.Aborted = gaTimeout, 'a run did not wait for its longest timeout: ' + RunResult.ResultText);
     Engine.TimeoutMs := 0;
 
     if not ABare and (ParamCount = 1) then

@@ -383,7 +383,7 @@ begin
       if Phase = 0 then Thrown(Pending, 'parse');
       Thrown(Pending, 'throw');
     end;
-    if not (RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+    if not (RunMicrotasks and RunHostLoop(True)) then Thrown(Pending, 'throw');
     Done('ok', '', '', '');
   end;
   if not ReadTest262Source(TestFile, Src) then Done('harness', '', 'cannot read test', UnicodeString(TestFile));
@@ -393,7 +393,7 @@ begin
     if CompileFailKind = 1 then Done('parse', ParseErrorName, Err, '');
     Done('compile', '', Err, '');
   end;
-  if not (RunScript(T) and RunMicrotasks and RunHostLoop) then Thrown(Pending, 'throw');
+  if not (RunScript(T) and RunMicrotasks and RunHostLoop(True)) then Thrown(Pending, 'throw');
   Done('ok', '', '', '');
 end;
 
