@@ -48,10 +48,10 @@ function TakeSandboxAuditFailure: Boolean;
 implementation
 
 uses
-  SysUtils, Math, SandboxVirtualFileSystem, SandboxGlob, SandboxFuzzy, SandboxShell, Goccia.Base64,
+  SysUtils, Math, Goccia.SandboxVirtualFileSystem, Goccia.SandboxGlob, Goccia.SandboxFuzzy, Goccia.SandboxShell, Goccia.Base64,
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel, Goccia.TypedArrays,
-  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, TextEncoding;
+  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, Goccia.TextEncoding;
 
 const
   { the largest integer a Number holds exactly }

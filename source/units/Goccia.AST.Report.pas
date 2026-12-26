@@ -205,8 +205,6 @@ implementation
 uses
   Classes,
 
-  TextSemantics,
-
   Goccia.AST.Expressions,
   Goccia.AST.Statements,
   Goccia.Error,
@@ -216,6 +214,7 @@ uses
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.SourceSpan,
+  Goccia.TextSemantics,
   Goccia.Token;
 
 const
@@ -231,7 +230,8 @@ const
   KIND_SWITCH_CASE = 'SwitchCase';
   KIND_PARENTHESIZED = 'ParenthesizedExpression';
   TYPE_ASSERTION_KINDS: array[TGocciaTypeAssertionKind] of string = (
-    'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression');
+    'TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression',
+    'TSInstantiationExpression');
   KIND_PROPERTY = 'Property';
   KIND_PARAMETER = 'Parameter';
   { Erased type syntax, by the names typescript-estree gives it (ADR 0172). }

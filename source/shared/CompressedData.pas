@@ -10,7 +10,7 @@ unit CompressedData;
   output stops at a limit the caller gives, and a check the caller may give
   runs once every COMPRESSED_DATA_WORK_SLICE units of work. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

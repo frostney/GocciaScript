@@ -225,11 +225,11 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
-  Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
+  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
-  Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
+  Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
   Goccia.ThreadState, Goccia.Compiler;
 
@@ -400,7 +400,7 @@ begin
 end;
 
 { Goccia.gc.suggestedMaxBytes, and the ceiling without --max-memory or goccia.json max-memory: half of the memory
-  available to the process (a Linux cgroup's limit, else physical memory; MemoryDetection), at most 8 GB (700 MB on a
+  available to the process (a Linux cgroup's limit, else physical memory; Goccia.MemoryDetection), at most 8 GB (700 MB on a
   32-bit build) (docs/built-ins.md) }
 var
   { DefaultHeapCeiling's value once the process has read it (0 not yet): the memory available is read once per process,
@@ -1971,7 +1971,7 @@ begin
   Result := True;
 end;
 
-{ writeLine(text, method): text and a line break on the method's stream (ConsoleStreams), or to the host's sink }
+{ writeLine(text, method): text and a line break on the method's stream (Goccia.ConsoleStreams), or to the host's sink }
 threadvar
   ConsoleSink: TConsoleSink;
 

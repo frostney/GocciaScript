@@ -8,9 +8,8 @@ uses
   Classes,
   SysUtils,
 
-  OrderedStringMap,
-
-  Goccia.Modules.ContentProvider;
+  Goccia.Modules.ContentProvider,
+  Goccia.OrderedStringMap;
 
 const
   { Provenance stamp for the virtual modules the vitest compatibility shim
@@ -110,10 +109,9 @@ function VirtualModuleContentTypeName(
 implementation
 
 uses
-  FileUtils,
-  StringIndex,
-
-  Goccia.Base64;
+  Goccia.Base64,
+  Goccia.FileUtils,
+  Goccia.StringIndex;
 
 function IsRelativeSpecifier(const AValue: string): Boolean;
 begin

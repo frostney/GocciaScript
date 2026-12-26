@@ -674,6 +674,15 @@
   // what the test library names a value by without calling its code: a data property on its prototype chain
   // (chainData), and an object's own string name as displayFunction reads it, a proxy's from its target
   shared.chainData = chainData;
+  // for the test library's message text, which prints a matcher's sample without calling its code too, and for its
+  // check that no read Vitest makes of a value can run code (ADR 0334): what ownKeyKinds says of an object, without
+  // and with the cost of its keys, and the bits it sets; a proxy's innermost target (null when revoked); and how many
+  // of an array's elements are held densely
+  shared.objectKinds = (o) => ownKeyKinds(o, KIND_ONLY);
+  shared.objectKeyKinds = (o) => ownKeyKinds(o);
+  shared.KINDS = { NAMED_KEYS, SYMBOL_KEYS, PROXY_KEYS, ACCESSORS, SLOT_SHIFT, SLOT_ARGUMENTS };
+  shared.inspectTarget = inspectTarget;
+  shared.denseLength = denseLength;
   shared.ownName = (o) => {
     if ((ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) o = inspectTarget(o);
     return o === null ? '' : ownName(o);

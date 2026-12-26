@@ -9,7 +9,7 @@ unit Goccia.Builtins;
 interface
 
 uses
-  SysUtils, Math, DateUtils, TextSemantics, Goccia.Core, Goccia.Instructions, Goccia.VM;
+  SysUtils, Math, DateUtils, Goccia.TextSemantics, Goccia.Core, Goccia.Instructions, Goccia.VM;
 
 procedure InitBuiltins;
 { Math.random's own stream from Seed (the engine's is fixed until a host seeds it: the conformance and benchmark
@@ -38,8 +38,8 @@ function CaseConvert(V: TValue; Upper: Boolean; var Res: TValue; Rules: TCaseMap
 implementation
 
 uses
-  NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, UnicodeNormalization, Goccia.Error.Messages
-  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, FdLibm, Goccia.NumberExponentiation,
+  Goccia.NumericText, Goccia.ObjModel, Goccia.BigInteger, Goccia.BigIntV, Goccia.UnicodeNormalization, Goccia.Error.Messages
+  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.FdLibm, Goccia.NumberExponentiation,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -2350,7 +2350,7 @@ begin
 end;
 
 { 22.1.3.15 String.prototype.normalize ( [ form ] ): NFC by default; an ASCII string is every form already. The
-  forms come from UnicodeNormalization's pinned Unicode data, not the host's ICU, so a result is the same on every
+  forms come from Goccia.UnicodeNormalization's pinned Unicode data, not the host's ICU, so a result is the same on every
   host, one without ICU included }
 function StrProto_Normalize(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 const

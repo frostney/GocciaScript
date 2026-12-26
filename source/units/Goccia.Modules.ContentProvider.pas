@@ -109,9 +109,9 @@ uses
   Windows,
 {$ENDIF}
 
-  FileUtils,
-  TextEncoding,
-  TextSemantics,
+  Goccia.FileUtils,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
 
   Goccia.NativeLimits,
   Goccia.TextFiles;

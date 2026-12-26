@@ -6,7 +6,7 @@
 
 - **Two ways to write it** — Native Pascal in a `source/engine` unit, or JavaScript in a prelude under `source/engine/prelude`. Use a prelude when the spec's steps matter more than speed; keep hot paths native.
 - **Registration** — A language built-in is created by an Init procedure that `InitIntrinsics` (`Goccia.Engine`) calls for every realm. A host API (console, URL, `goccia:` modules) is a host prelude that `InstallHostGlobals` (`Goccia.HostAPI`) runs.
-- **A new prelude file** — Add a row to `GOCCIA_PRELUDES` in `PreludeIncludes`, include the generated `.inc` in the unit that installs it, and compile it with `CompilePrelude` or `CallPrelude`.
+- **A new prelude file** — Add a row to `GOCCIA_PRELUDES` in `Goccia.PreludeIncludes`, include the generated `.inc` in the unit that installs it, and compile it with `CompilePrelude` or `CallPrelude`.
 - **Tests** — JavaScript tests under `tests/built-ins/<Type>/`, run with `GocciaTestRunner`; a GC stress run for native code that allocates; test262 for spec built-ins.
 - **Checklist included** — Complete checklist at the end of the document for verification
 
@@ -42,7 +42,7 @@ The two mix: a prelude can receive natives for what JavaScript cannot do (`Gocci
 |------|---------|---------|
 | 1 | `source/engine/Goccia.<Unit>.pas` or `source/engine/prelude/<name>.js` | The type |
 | 2 | `source/engine/Goccia.Engine.pas` or `source/engine/Goccia.HostAPI.pas` | Registration |
-| 3 | `source/shared/PreludeIncludes.pas` (`GOCCIA_PRELUDES`) | A new prelude file only |
+| 3 | `source/shared/Goccia.PreludeIncludes.pas` (`GOCCIA_PRELUDES`) | A new prelude file only |
 | 4 | `source/engine/prelude/web.js`, `source/engine/Goccia.HeapSnapshot.pas` | structuredClone and heap snapshots, if they apply |
 | 5 | `tests/built-ins/<Type>/` | JavaScript tests |
 | 6 | `benchmarks/<type>.js` | Benchmarks |
@@ -193,7 +193,7 @@ def(G, "WeakMap", WeakMap);
 - **A web interface's members.** Web IDL makes an interface's attributes and operations, static ones included, enumerable, where a class makes its methods and accessors not enumerable. The host preludes name them once the class exists with `webIDL(C, members, statics)` (`web.js`, which gives it to the others as `shared.webIDL`); this includes the attributes of the event classes (`Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `AbortSignal`, `AbortController`), which [ADR 0275](adr/0275-the-event-classes-attributes-are-enumerable-as-web-idl-defines-them.md) makes enumerable. `isTrusted`, the own accessor of each event (`[LegacyUnforgeable]`), is defined enumerable where the event is made, since the rule names prototype and static members only.
 - **Captured intrinsics.** Call only what the prelude captured when it ran, never a global or a prototype method a script can replace; see [Captured intrinsics](#captured-intrinsics).
 - **Native source.** A prelude's functions keep no source text: `Function.prototype.toString` gives them native-function syntax.
-- **UTF-8.** Each prelude is compiled from a committed Pascal string constant that the build writes (`PreludeIncludes`), with any non-ASCII character as its UTF-16 code units, so `§` in a comment or `é` in a string is fine. A prelude that is not valid UTF-8 stops the build with `<file>(<line>,<column>) Error: not valid UTF-8` on standard error. In a string literal, write a character that is invisible or easy to mistake, such as a no-break space, as a `\u` escape; between tokens, use an ordinary space, since an escape is not allowed there.
+- **UTF-8.** Each prelude is compiled from a committed Pascal string constant that the build writes (`Goccia.PreludeIncludes`), with any non-ASCII character as its UTF-16 code units, so `§` in a comment or `é` in a string is fine. A prelude that is not valid UTF-8 stops the build with `<file>(<line>,<column>) Error: not valid UTF-8` on standard error. In a string literal, write a character that is invisible or easy to mistake, such as a no-break space, as a `\u` escape; between tokens, use an ordinary space, since an escape is not allowed there.
 - **The whole language.** Preludes compile under the unrestricted language profile, whatever the host's compatibility flags.
 
 ### Captured intrinsics
@@ -310,7 +310,7 @@ none of them.
    })
    ```
 
-2. Add a row to `GOCCIA_PRELUDES` in `source/shared/PreludeIncludes.pas` and raise the array's upper bound by one: the file name, the include it becomes and the constant it defines.
+2. Add a row to `GOCCIA_PRELUDES` in `source/shared/Goccia.PreludeIncludes.pas` and raise the array's upper bound by one: the file name, the include it becomes and the constant it defines.
 
    ```pascal
    ('foo.js', 'Goccia.FooPrelude.inc', 'FooSrc'),
@@ -479,7 +479,7 @@ Use this checklist when adding a new built-in type:
 - [ ] Native on an ordinary object (`okPlain`): the internal key that brands it made with `kfInternal or kfBuiltinSlot` and read only on the object itself, so structuredClone refuses it
 - [ ] Prelude: internal slots as private fields (structuredClone recognizes an instance by them), `markIntrinsic` on the class, intrinsics captured, every function a script can reach that is not a constructor written as a method, or as an arrow function where it reads neither `this` nor `arguments`, UTF-8 text
 - [ ] A new constructor added to `CONSTRUCTORS` in `tests/built-ins/built-in-function-objects/helpers/walk.js`, and a function a script is only handed or returned added to its hidden roots
-- [ ] New prelude file: `GOCCIA_PRELUDES` row and bound in `source/shared/PreludeIncludes.pas`, its include in `source/generated` committed, `{$I}` of that include, installed by an Init procedure or `InstallHostGlobals`
+- [ ] New prelude file: `GOCCIA_PRELUDES` row and bound in `source/shared/Goccia.PreludeIncludes.pas`, its include in `source/generated` committed, `{$I}` of that include, installed by an Init procedure or `InstallHostGlobals`
 - [ ] `Symbol.toStringTag` on the prototype
 - [ ] structuredClone branch in `web.js` (if cloneable); `KindName` entry in `Goccia.HeapSnapshot` (native kinds)
 - [ ] JavaScript tests in `tests/built-ins/YourType/`

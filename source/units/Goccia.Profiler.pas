@@ -5,8 +5,8 @@ unit Goccia.Profiler;
 interface
 
 uses
-  HashMap,
-  OrderedStringMap;
+  Goccia.HashMap,
+  Goccia.OrderedStringMap;
 
 const
   MAX_OPCODE_ORDINAL = 255;
@@ -158,7 +158,7 @@ implementation
 uses
   SysUtils,
 
-  TimingUtils;
+  Goccia.TimingUtils;
 
 { TGocciaProfiler }
 

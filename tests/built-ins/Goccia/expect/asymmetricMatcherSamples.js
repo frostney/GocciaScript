@@ -172,17 +172,40 @@ describe("the depth a sample prints to", () => {
     );
   });
 
+  // Vitest's reads of each layer print its sample afresh, so they grow tenfold a layer from here: 30 ms for 8 layers,
+  // and 14 did not finish in 5 minutes (measured); the matcher makes the same reads, so the text is checked to 8
   test("expect.extend matchers nested in their own samples stop growing, as nested arrays do", () => {
     const texts = [];
     let m = { a: 1 };
-    for (const layers of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]) {
+    for (const layers of [1, 2, 3, 4, 5, 6, 7, 8]) {
       m = expect.wraps([m, m]);
-      if (layers === 4 || layers === 6 || layers === 10 || layers === 14) texts.push(messageOf(() => expect(1).toEqual(m)));
+      if (layers === 4 || layers === 6 || layers === 8) texts.push(messageOf(() => expect(1).toEqual(m)));
     }
     expect(texts[1]).toBe(texts[0]);
     expect(texts[2]).toBe(texts[0]);
-    expect(texts[3]).toBe(texts[0]);
     expect(texts[0].length).toBeLessThan(200);
+  });
+
+  // the reads themselves grow as Vitest's do, which pins their growth without timing anything
+  test("expect.extend matchers nested in their own samples read a getter in the innermost sample as often as Vitest", () => {
+    let reads = 0;
+    let m = {
+      get a() {
+        reads++;
+        return 1;
+      },
+    };
+    const counts = [];
+    for (const layers of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      m = expect.wraps([m, m]);
+      if (layers >= 6) {
+        reads = 0;
+        messageOf(() => expect(1).toEqual(m));
+        counts.push(reads);
+      }
+    }
+    // (Vitest 4.1.10, measured)
+    expect(counts).toEqual([64, 128, 2048]);
   });
 
   // a matcher nested in another's sample past the depth a plain value stops at prints its name in brackets, as
@@ -212,11 +235,15 @@ describe("the depth a sample prints to", () => {
   });
 });
 
+// A sample prints without calling its getters (ADR 0331); the matcher reads it as often as Vitest 4.1.10's message
+// does, and each count below is Vitest's, measured (ADR 0334)
 describe("reading a sample", () => {
   test("a getter that runs a failing assertion of its own leaves the message whole", () => {
-    // the getter's assertion makes an AssertionError, which starts a new message while this one is being printed
+    // the getter's assertion makes an AssertionError, which starts a new message while this one is being read
+    let reads = 0;
     const inner = {
       get g() {
+        reads++;
         try {
           expect(1).toBe(2);
         } catch {}
@@ -225,25 +252,28 @@ describe("reading a sample", () => {
     };
     const m = expect.objectContaining({ inner });
     expect(messageOf(() => expect([m, m]).toEqual(5))).toBe(
-      'Expected [ ObjectContaining {"inner": {"g": 1}}, ObjectContaining {"inner": {"g": 1}} ] to equal 5',
+      'Expected [ ObjectContaining {"inner": {"g": [Getter]}}, ObjectContaining {"inner": {"g": [Getter]}} ] to equal 5',
     );
+    expect(reads).toBe(2);
   });
 
   // an arrayContaining sample whose second item is a getter: a failing comparison stops at the first item, so only
-  // a message reads the second
+  // the message's reads read the second
   const withGetter = (get) => {
     const sample = [1];
     Object.defineProperty(sample, 1, { enumerable: true, get });
     return sample;
   };
 
-  test("a getter in a sample runs once when the message is built", () => {
+  test("a getter in a sample runs once while the message is built", () => {
     let reads = 0;
     const m = expect.arrayContaining(withGetter(() => {
       reads++;
       return 7;
     }));
-    expect(messageOf(() => expect({ s: [2] }).toEqual({ s: m }))).toBe("Expected { s: [ 2 ] } to equal { s: ArrayContaining [1, 7] }");
+    expect(messageOf(() => expect({ s: [2] }).toEqual({ s: m }))).toBe(
+      "Expected { s: [ 2 ] } to equal { s: ArrayContaining [1, [Getter]] }",
+    );
     expect(reads).toBe(1);
   });
 
@@ -257,17 +287,24 @@ describe("reading a sample", () => {
     expect(reads).toBe(0);
   });
 
-  test("a getter that throws while the message is built leaves the failure reported, the matcher by its name", () => {
+  test("a getter that throws while the message is built ends the assertion with a PrettyFormatPluginError", () => {
     let reads = 0;
     const m = expect.arrayContaining(withGetter(() => {
       reads++;
       throw new RangeError("unreadable");
     }));
-    expect(messageOf(() => expect({ s: [2] }).toEqual({ s: m }))).toBe("Expected { s: [ 2 ] } to equal { s: ArrayContaining }");
-    expect(reads).toBe(1);
+    let error;
+    try {
+      expect({ s: [2] }).toEqual({ s: m });
+    } catch (e) {
+      error = e;
+    }
+    // Vitest prints the matcher a second time without toJSON when the first printing throws
+    expect([error.name, error.message]).toEqual(["PrettyFormatPluginError", "unreadable"]);
+    expect(reads).toBe(2);
   });
 
-  test("a getter in a sample runs once when the message prints both sides a second time", () => {
+  test("a getter in a sample runs twice when the message prints both sides a second time", () => {
     // two errors that print alike make the message print each side again in full; the matcher is on both sides
     class Named extends Error {}
     Named.prototype.name = "Named";
@@ -279,9 +316,10 @@ describe("reading a sample", () => {
       return 7;
     }));
     expect(messageOf(() => expect({ e: own, m }).toEqual({ e: new Named("m"), m }))).toBe(
-      "Expected { e: Named: m { name: 'Named' }, m: ArrayContaining [1, 7] } to equal { e: Named: m, m: ArrayContaining [1, 7] }",
+      "Expected { e: Named: m { name: 'Named' }, m: ArrayContaining [1, [Getter]] } to equal " +
+        "{ e: Named: m, m: ArrayContaining [1, [Getter]] }",
     );
-    expect(reads).toBe(1);
+    expect(reads).toBe(2);
   });
 
   // a matcher whose sample's getter counts its runs in reads.n
@@ -291,32 +329,34 @@ describe("reading a sample", () => {
       return 7;
     }));
 
-  test("a getter in a sample runs once when the matcher is in two places, at two depths, of one side", () => {
+  test("a getter in a sample runs twice when the matcher is in two places, at two depths, of one side", () => {
     const reads = { n: 0 };
     const m = counted(reads);
     expect(messageOf(() => expect({ a: 1 }).toEqual({ a: m, b: { c: m } }))).toBe(
-      "Expected { a: 1 } to equal { a: ArrayContaining [1, 7], b: { c: ArrayContaining [1, 7] } }",
+      "Expected { a: 1 } to equal { a: ArrayContaining [1, [Getter]], b: { c: ArrayContaining [1, [Getter]] } }",
     );
-    expect(reads.n).toBe(1);
+    expect(reads.n).toBe(2);
   });
 
-  test("a getter in a sample runs once when the matcher is on both sides of the message", () => {
+  test("a getter in a sample runs twice when the matcher is on both sides of the message", () => {
     const reads = { n: 0 };
     const m = counted(reads);
-    expect(messageOf(() => expect([m]).toEqual(m))).toBe("Expected [ ArrayContaining [1, 7] ] to equal ArrayContaining [1, 7]");
-    expect(reads.n).toBe(1);
+    expect(messageOf(() => expect([m]).toEqual(m))).toBe(
+      "Expected [ ArrayContaining [1, [Getter]] ] to equal ArrayContaining [1, [Getter]]",
+    );
+    expect(reads.n).toBe(2);
   });
 
-  test("a getter in a sample runs once in a toMatchObject message that holds the matcher twice", () => {
+  test("a getter in a sample runs twice in a toMatchObject message that holds the matcher twice", () => {
     const reads = { n: 0 };
     const m = counted(reads);
     expect(messageOf(() => expect({ a: [2], b: [3] }).toMatchObject({ a: m, b: m }))).toBe(
-      "Expected { a: [ 2 ], b: [ 3 ] } to match object { a: ArrayContaining [1, 7], b: ArrayContaining [1, 7] }",
+      "Expected { a: [ 2 ], b: [ 3 ] } to match object { a: ArrayContaining [1, [Getter]], b: ArrayContaining [1, [Getter]] }",
     );
-    expect(reads.n).toBe(1);
+    expect(reads.n).toBe(2);
   });
 
-  test("a getter runs once when its matcher is in another matcher's sample twice", () => {
+  test("a getter runs twice when its matcher is in another matcher's sample twice", () => {
     let reads = 0;
     const inner = expect.objectContaining({
       get k() {
@@ -324,11 +364,13 @@ describe("reading a sample", () => {
         return 1;
       },
     });
-    expect(expectedText(0, expect.arrayContaining([inner, inner]))).toBe('ArrayContaining [ObjectContaining {"k": 1}, ObjectContaining {"k": 1}]');
-    expect(reads).toBe(1);
+    expect(expectedText(0, expect.arrayContaining([inner, inner]))).toBe(
+      'ArrayContaining [ObjectContaining {"k": [Getter]}, ObjectContaining {"k": [Getter]}]',
+    );
+    expect(reads).toBe(2);
   });
 
-  test("a getter that runs a failing assertion of its own runs once when its matcher is in two places", () => {
+  test("a getter that runs a failing assertion of its own runs twice when its matcher is in two places", () => {
     // the getter's assertion starts a message of its own; the one being printed goes on with what it printed
     let reads = 0;
     const m = expect.objectContaining({
@@ -341,9 +383,9 @@ describe("reading a sample", () => {
       },
     });
     expect(messageOf(() => expect([m, 5]).toEqual([m, 6]))).toBe(
-      'Expected [ ObjectContaining {"k": 1}, 5 ] to equal [ ObjectContaining {"k": 1}, 6 ]',
+      'Expected [ ObjectContaining {"k": [Getter]}, 5 ] to equal [ ObjectContaining {"k": [Getter]}, 6 ]',
     );
-    expect(reads).toBe(1);
+    expect(reads).toBe(2);
   });
 
   test("a sample's getter runs again in the next message", () => {
@@ -352,14 +394,16 @@ describe("reading a sample", () => {
       reads++;
       return reads;
     }));
-    expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 1]");
-    expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, 2]");
+    expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, [Getter]]");
+    expect(reads).toBe(1);
+    expect(messageOf(() => expect([2]).toEqual(m))).toBe("Expected [ 2 ] to equal ArrayContaining [1, [Getter]]");
+    expect(reads).toBe(2);
   });
 
-  test("a value whose traps throw is printed as its target, and the next message reads the sample again", () => {
+  test("a trap that throws while the message is built ends the assertion, and the next message prints the sample afresh", () => {
     const sample = [1];
     const m = expect.arrayContaining(sample);
-    // printing runs no trap (#2834), so this value no longer ends the message
+    // Vitest's message reads the value and calls its getPrototypeOf trap, whose error fails the assertion
     const unprintable = new Proxy({}, {
       ownKeys() {
         throw new Error("keys");
@@ -368,7 +412,7 @@ describe("reading a sample", () => {
         throw new Error("prototype");
       },
     });
-    expect(messageOf(() => expect({ a: m, b: unprintable }).toBe(1))).toBe("Expected { a: ArrayContaining [1], b: {} } to be 1");
+    expect(messageOf(() => expect({ a: m, b: unprintable }).toBe(1))).toBe("prototype");
     sample[0] = 2;
     expect(messageOf(() => expect(0).toEqual(m))).toBe("Expected 0 to equal ArrayContaining [2]");
   });
@@ -396,7 +440,8 @@ describe("a stringMatching sample", () => {
 
 describe("a matcher printed as data, not in a message", () => {
   // toContain on a string looks for the text of the value it is given, and a test.each title prints its arguments:
-  // a matcher there prints by its name, as a snapshot prints it, without reading its sample
+  // a matcher there prints by its name, as a snapshot prints it, without reading its sample. Apart from the text,
+  // toContain makes the reads Vitest's message makes, a pass included
 
   test("toContain on a string looks for a matcher's name", () => {
     expect("xStringContainingy").toContain(expect.stringContaining("q"));
@@ -406,7 +451,7 @@ describe("a matcher printed as data, not in a message", () => {
     );
   });
 
-  test("toContain on a string reads no sample while it passes", () => {
+  test("toContain on a string reads the sample twice while it passes, as Vitest's message does", () => {
     let reads = 0;
     const sample = [1];
     Object.defineProperty(sample, 1, {
@@ -417,7 +462,7 @@ describe("a matcher printed as data, not in a message", () => {
       },
     });
     expect("abc").not.toContain(expect.arrayContaining(sample));
-    expect(reads).toBe(0);
+    expect(reads).toBe(2);
   });
 });
 

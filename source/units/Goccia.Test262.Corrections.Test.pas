@@ -11,8 +11,8 @@ uses
   Process,
   SysUtils,
 
-  ChildProcess,
-  ProcessEncoding,
+  Goccia.ChildProcess,
+  Goccia.ProcessEncoding,
   TestingPascalLibrary,
 
   Goccia.Base64,

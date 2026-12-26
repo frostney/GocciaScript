@@ -36,7 +36,7 @@ function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
 implementation
 
 uses
-  Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
+  Math, Goccia.BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
   Goccia.ThreadState;
 
 const

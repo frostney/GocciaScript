@@ -1,7 +1,7 @@
 unit Goccia.Disposal;
 { Explicit resource management: SuppressedError, DisposableStack, AsyncDisposableStack, %AsyncIteratorPrototype%
   [@@asyncDispose] and the helpers the compiler calls for using / await using blocks, written in JS
-  (source/engine/prelude/disposal.js, turned into Goccia.Disposal.inc by PreludeIncludes) and snapshotted. The helpers
+  (source/engine/prelude/disposal.js, turned into Goccia.Disposal.inc by Goccia.PreludeIncludes) and snapshotted. The helpers
   live on the global object under internal keys (Goccia.Core UsingKey): no script can name them. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
