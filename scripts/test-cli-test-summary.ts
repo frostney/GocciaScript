@@ -48,6 +48,7 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     }
     verifyFailureReasons(binary, tmp);
     verifyMemoryRefusalReasons(binary, tmp);
+    verifyLimitReasons(binary, tmp);
   } finally {
     clean(tmp);
   }
@@ -103,6 +104,59 @@ function verifyFailureReasons(binary: string, tmp: string): void {
           JSON.stringify(summary) !== JSON.stringify(expectedSummary)) {
         throw new Error(`Failure reasons mismatch (${names.join(" ")}, jobs=${jobs}, text exit=${text.exitCode}, ` +
           `json exit=${json.exitCode}):\nJSON failedTests: ${JSON.stringify(named)}\n${output}${text.stderr.toString()}`);
+      }
+    }
+  }
+}
+
+/**
+ * A limit that ends a file is named by its own text wherever in the file it was spent (#3579): the file's top level, a
+ * describe body, a test, or the globals module the file is run with. The text summary, the JSON report's failedTests,
+ * the file's errorMessage and its error object's message agree, with no "Error: " or "RangeError: " that no script
+ * threw. The loop never ends, so the timeout cases do not depend on the machine's speed.
+ */
+function verifyLimitReasons(binary: string, tmp: string): void {
+  const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  const memory = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
+    "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+  const place = (body: string): Record<string, string> => ({
+    top: `${body}\ntest("never run", () => {});\n`,
+    describe: `describe("d", () => { ${body} test("never run", () => {}); });\n`,
+    test: `test("t", () => { ${body} });\n`,
+  });
+  writeFileSync(join(tmp, "limit-globals.js"), `${loop}\nexport const x = 1;\n`);
+  const limits: { flag: string; text: string; body: string; globals: boolean }[] = [
+    { flag: "--timeout=300", text: "file timed out after 300ms", body: loop, globals: true },
+    { flag: "--max-instructions=100000", text: "Execution exceeded instruction limit of 100000", body: loop, globals: true },
+    { flag: "--max-memory=16777216", body: memory, globals: false,
+      text: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes" },
+  ];
+  type Report = { files: { errorMessage: string; failedTests: string[]; error: { message: string } | null }[] };
+  for (const { flag, text, body, globals } of limits) {
+    const runs: { name: string; extra: string[] }[] = [];
+    for (const [where, source] of Object.entries(place(body))) {
+      const name = `limit-${where}.js`;
+      writeFileSync(join(tmp, name), source);
+      runs.push({ name, extra: [] });
+    }
+    if (globals) {
+      writeFileSync(join(tmp, "limit-passes.js"), 'test("passes", () => { expect(1).toBe(1); });\n');
+      runs.push({ name: "limit-passes.js", extra: ["--globals=limit-globals.js"] });
+    }
+    for (const { name, extra } of runs) {
+      const args = [resolve(binary), "-P", "--no-progress", flag, ...extra, name];
+      const textRun = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const jsonRun = spawnSync([...args, "--output=compact-json"], { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const output = normalizeLineEndings(textRun.stdout.toString());
+      const entry = (JSON.parse(jsonRun.stdout.toString()) as Report).files[0];
+      const reason = `${name}: ${text}`;
+      if (textRun.exitCode !== 1 || jsonRun.exitCode !== 1 ||
+          !containsLine(output, `Test Results Failed Tests: ${reason}`) ||
+          JSON.stringify(entry.failedTests) !== JSON.stringify([reason]) ||
+          entry.errorMessage !== text || entry.error?.message !== text) {
+        throw new Error(`Limit reason mismatch (${flag} ${extra.join(" ")} ${name}, text exit=${textRun.exitCode}, ` +
+          `json exit=${jsonRun.exitCode}; want ${JSON.stringify(text)}):\n${JSON.stringify(entry)}\n${output}` +
+          textRun.stderr.toString());
       }
     }
   }

@@ -661,6 +661,16 @@ begin
        RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
+    { a spent limit stopped a globals module: the file fails with the limit's own text and error object, as
+      GocciaRunner reports it }
+    if AEngine.SetupAborted <> gaNone then
+    begin
+      HostError := Default(TGocciaRunResult);
+      HostError.Aborted := AEngine.SetupAborted;
+      HostError.ErrorText := UnicodeString(SetupError);
+      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName,
+        AbortErrorInfoOf(C.FileName, HostError.Aborted, HostError.ErrorText, AEngine).Message, HostError);
+    end;
     if LocatedSetupFailure(AEngine, SetupError, HostError) then
       raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, SetupError, HostError);
     raise Exception.Create(SetupError);
@@ -846,8 +856,9 @@ begin
         Err := RunResult.ErrorMessage;
         Res.ErrorInfo := ErrorInfoOf(FileName, RunResult, Engine);
         Res.HasErrorInfo := True;
-        { a file its --timeout stopped is reported by the limit's text }
-        if RunResult.Aborted = gaTimeout then
+        { a file a limit stopped, in its top level or a describe body, is reported by the limit's own text, as a
+          limit spent in its suites is (AbortErrorInfoOf), not as an error the script threw }
+        if RunResult.Aborted <> gaNone then
           Err := Res.ErrorInfo.Message;
         { a file that threw is reported as GocciaRunner reports it: the error, its suggestion and a code frame }
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
@@ -868,8 +879,7 @@ begin
         begin
           Res.ErrorInfo := AbortErrorInfoOf(FileName, Aborted, Err, Engine);
           Res.HasErrorInfo := True;
-          if Aborted = gaTimeout then
-            Err := Res.ErrorInfo.Message;
+          Err := Res.ErrorInfo.Message;
         end;
       end
       else
