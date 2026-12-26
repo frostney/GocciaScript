@@ -68,7 +68,7 @@ the verifier must refuse it.
 Prints "OK <case>" or "BAD <case>: <what>" per case and exits 1 when one is BAD.
 
 Usage: artifact-tamper-tests.py <GocciaBundler> <GocciaRunner>   (run from the repository root)"""
-import os, re, struct, subprocess, sys, tempfile
+import concurrent.futures, os, re, struct, subprocess, sys, tempfile
 
 BUNDLER, RUNNER = sys.argv[1], sys.argv[2]
 FLAGS = ['--compat-traditional-for-loop']
@@ -843,15 +843,23 @@ def run_entries_case(tmp):
     out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
     if p.returncode != 0 or 'dep ran' not in out:
         return 'rc %d, expected the file to run as compiled, got %r' % (p.returncode, out[-300:])
-    for what, edit, refusal in ENTRY_CASES:
+    def refused(k):
+        # each edit in a file of its own, all run at once, so that the case adds little to the script's time
+        what, edit, refusal = ENTRY_CASES[k]
         m = module_part(data)[1]
         edit(m)
-        open(gbc, 'wb').write(head + write_module_part(m) + tail)
-        p = subprocess.run([RUNNER, gbc, '--allow-read=' + tmp], capture_output=True, timeout=120)
+        edited = os.path.join(tmp, 'entries-%d.gbc' % k)
+        open(edited, 'wb').write(head + write_module_part(m) + tail)
+        p = subprocess.run([RUNNER, edited, '--allow-read=' + tmp], capture_output=True, timeout=120)
         out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
         if p.returncode != 1 or 'invalid bytecode' not in out or refusal not in out:
             return '%s: rc %d, expected the verifier to refuse it with %r, got %r' % (what, p.returncode, refusal,
                                                                                     out[-300:])
+        return None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(ENTRY_CASES)) as pool:
+        for why in pool.map(refused, range(len(ENTRY_CASES))):
+            if why:
+                return why
     return None
 
 
