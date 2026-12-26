@@ -15885,7 +15885,8 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
   // An async function expression's '{' on a line of its own after its return
   // type opens its body, a class's superclass in parentheses is read as any
   // expression is, an asserted value divided in it too, and a function or
-  // class expression as a superclass is one operand, its body included. Each runs with
+  // class expression as a superclass is one operand, its body included, and
+  // a template's substitution is read as any expression is. Each runs with
   // automatic semicolon insertion off and on, as outside a conditional.
   const cases: ReadonlyArray<readonly [string, string, string, string[]]> = [
     ["an async function expression with its body on the next line", "ts",
@@ -15898,6 +15899,8 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
       "const c = true;\nconst f = c ? (p): T => class extends (c ? (q): T => class {} : 1) {} : 1;\nconsole.log(typeof f);\n", []],
     ["a class whose superclass is a function expression, its body on the next line", "ts",
       "const f = true ? (p): T => class extends function(): void {}\n{} : 1;\nconsole.log(typeof f(0));\n", ["--compat-function"]],
+    ["an asserted value divided in a template's substitution", "ts",
+      "const c = true, x = 4;\nconst f = c ? (p): T => `${x as Array<number> / 2}` : 1;\nconsole.log(typeof f);\n", []],
     ["a class whose superclass is a class expression, its body on the next line", "ts",
       "const f = true ? (p): T => class extends class { m() { return 1; } }\n{} : 1;\nconsole.log(typeof f(0));\n", []],
   ];

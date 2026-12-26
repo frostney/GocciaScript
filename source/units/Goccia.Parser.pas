@@ -15315,6 +15315,53 @@ var
 
   function SkipClassHead: Boolean; forward;
 
+  // A template with substitutions at the cursor, each substitution scanned
+  // as any expression is, so that its type syntax is read as the parse reads
+  // it and the ends of the scans in it are kept for the probes there. False
+  // with the cursor and the lexer back where they were when a substitution
+  // does not end at its '}'.
+  function SkipTemplateForProbe: Boolean;
+  var
+    StartIndex: Integer;
+    StartLexer: TGocciaLexerCheckpoint;
+  begin
+    StartIndex := FCurrent;
+    if Assigned(FLexer) then
+      StartLexer := FLexer.CreateCheckpoint;
+    Result := False;
+    EnterNesting;
+    try
+      try
+        Advance; // `...${
+        repeat
+          SkipAssignmentExpressionForProbe;
+          // A ':' the scan stops at is a conditional's whose '?' it could not
+          // pair, `${c ? (p): T => x : y}`: the scan after it reads on.
+          while MatchWithLexicalGoal(gttComma, glgInputElementDiv) or
+                MatchWithLexicalGoal(gttColon, glgInputElementDiv) do
+            SkipAssignmentExpressionForProbe;
+          if not CheckWithLexicalGoal(gttRightBrace, glgInputElementDiv) then
+            Exit;
+          Advance; // the '}' that closes the substitution
+        until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+        Result := True;
+      except
+        on E: TGocciaLexerError do
+          Result := False;
+        on E: TGocciaSyntaxError do
+          Result := False;
+      end;
+    finally
+      LeaveNesting;
+      if not Result then
+      begin
+        RewindTo(StartIndex);
+        if Assigned(FLexer) then
+          FLexer.RestoreCheckpoint(StartLexer);
+      end;
+    end;
+  end;
+
   // The superclass of a class expression, a LeftHandSideExpression, from the
   // token after `extends` up to the '{' of the class's body or its
   // `implements`, with the type arguments the parse reads after it: a call's
@@ -15716,7 +15763,17 @@ begin
 
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
-        SkipTemplateLiteral;
+        if (CurrentType = gttTemplateHead) and not SkipTemplateForProbe then
+        begin
+          // The tokens the skip steps over are this scan's work too.
+          SavedCurrent := FCurrent;
+          SkipTemplateLiteral;
+          if Assigned(FCompileProfile) then
+            FCompileProfile.Count(ccArrowProbeTokens,
+              FCurrent - SavedCurrent - 1);
+        end
+        else if CurrentType = gttTemplate then
+          Advance;
         FinishScanTemplate(ScanState);
         Continue;
       end;

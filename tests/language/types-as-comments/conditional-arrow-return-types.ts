@@ -378,6 +378,15 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
     expect(w).toBe(0);
   });
 
+  test("an asserted value divided in a template's substitution", () => {
+    const x = 4;
+    const v = a ? (y): string => `${x as Array<number> / 2}` : 0;
+    const w = a ? (y): unknown => `a${x as Array<number> / 2}b${a ? (z): number => x / 2 : 1}` : 0;
+
+    expect((v as () => string)()).toBe("2");
+    expect(((w as () => string)()).startsWith("a2b")).toBe(true);
+  });
+
   test("templates, regular expressions and generic calls in the body", () => {
     const v = a ? (x): unknown => [`${f<number>(1)}`, /a:b/.test("a:b"), f<string>("c")] : 0;
 

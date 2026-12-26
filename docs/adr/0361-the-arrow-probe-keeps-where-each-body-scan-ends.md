@@ -47,7 +47,9 @@ The scan reads each form a body holds, and keeps where every scan it would start
   function expression's head up to its body's `{` on any line, and a class expression's type parameters, superclass
   with its type arguments, and `implements` list up to its body. A function head's parameters, what a superclass holds
   in parentheses or square brackets, and the body of a class or function expression that is a superclass are each
-  scanned as one group by the same scan, so the ends of the scans inside them are kept too. A class head that cannot
+  scanned as one group by the same scan, so the ends of the scans inside them are kept too, and so is each substitution
+  of a template. A template whose substitution that scan cannot read to its `}` is walked as before, and the tokens
+  of that walk are counted as arrow probe tokens. A class head that cannot
   be read up to a body is kept as such (`FClassHeadFailures`, by the offset of its `class`), so the token-by-token
   stepping that follows does not try it again at every depth of a nest. Inside brackets, an asserted type that the collector refuses
   is read token by token, as the scan read it before. The candidate's return type must be accepted
