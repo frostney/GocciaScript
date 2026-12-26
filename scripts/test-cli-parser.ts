@@ -11,7 +11,7 @@ import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
-import { expectGrowsLinearly, parseWork } from "./test-cli/growth";
+import { expectGrowsLinearly, parseWork, type NestedText } from "./test-cli/growth";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -9771,32 +9771,29 @@ console.log("A for-in or for-of head whose binding is no name...");
     assertRejected("for (let yield of []) {}\n", `a for-of binding named yield (${name})`, flags,
       "Unexpected reserved word 'yield'", 1, 10);
 
-  // A head with a `;` of its own stays the for(init; test; update) loop it
-  // was: without the option the loop form is the error, at `for`, and with it
-  // the head's own. A head without one is that loop only where the scan for
-  // the `;` cannot be relied on (#3067, the next section).
+  // A let or const declaration named let in a head with a `;` of its own is
+  // the for(init; test; update) loop's own error in every profile, as the
+  // same name written with an escape is (#3087): the loop's option does not
+  // decide it, and warning recovery does not skip the loop.
+  const counterNamedLet = [
+    { desc: "a counter named let", source: "for (let let = 0; false; ) {}\n", column: 10 },
+    { desc: "a const counter named let", source: "for (const let = 0; false; ) {}\n", column: 12 },
+    { desc: "a declaration named let before the first semicolon", source: "for (let let; false; ) {}\n", column: 10 },
+  ] as const;
+  for (const { desc, source, column } of counterNamedLet)
+    for (const { name, flags } of [
+      { name: "no options", flags: [] },
+      { name: "ASI", flags: ["--compat-asi"] },
+      { name: "warning recovery", flags: ["--warning-unsupported-features"] },
+      { name: "traditional loops", flags: ["--compat-traditional-for-loop"] },
+      { name: "traditional loops, ASI", flags: ["--compat-traditional-for-loop", "--compat-asi"] },
+    ])
+      assertRejected(source, `${desc} (${name})`, flags, noNameInInit, 1, column);
+
+  // Any other head with a `;` of its own stays the for(init; test; update)
+  // loop it is: without the option the loop form is the error, at `for`, and
+  // with it the head's own.
   const stillTraditional = [
-    {
-      desc: "a counter named let",
-      source: "for (let let = 0; false; ) {}\n",
-      message: noNameInInit,
-      line: 1,
-      column: 10,
-    },
-    {
-      desc: "a const counter named let",
-      source: "for (const let = 0; false; ) {}\n",
-      message: noNameInInit,
-      line: 1,
-      column: 12,
-    },
-    {
-      desc: "a declaration named let before the first semicolon",
-      source: "for (let let; false; ) {}\n",
-      message: noNameInInit,
-      line: 1,
-      column: 10,
-    },
     {
       desc: "a using declaration named let before the first semicolon",
       source: "for (using let; false; ) {}\n",
@@ -9831,8 +9828,9 @@ console.log("A for-in or for-of head whose binding is no name...");
     'Expected ";" between expressions', 2, 15);
 
   // The token after the one that is no name may not scan at all. Looking at
-  // it never reports that: the head is the for(init; test; update) loop it
-  // was, and warning recovery reads it as that loop does (#3530).
+  // it never reports that. The head then has no `;` that can be found, so it
+  // is a malformed for-in or for-of head, and the `let` is the name it cannot
+  // be, in every profile (#3091).
   const unscannable = [
     {
       desc: "an unterminated string after a binding named let",
@@ -9845,9 +9843,9 @@ console.log("A for-in or for-of head whose binding is no name...");
   ] as const;
 
   for (const { desc, source } of unscannable) {
-    assertRejected(source, desc, [], traditionalDisabled, 1, 1);
-    assertRejected(source, `${desc} (traditional loops)`, ["--compat-traditional-for-loop"], noNameInInit, 1, 10);
-    assertRejected(source, `${desc} (warning recovery)`, ["--warning-unsupported-features"], noNameInInit, 1, 10);
+    assertRejected(source, desc, [], noName, 1, 10);
+    assertRejected(source, `${desc} (traditional loops)`, ["--compat-traditional-for-loop"], noName, 1, 10);
+    assertRejected(source, `${desc} (warning recovery)`, ["--warning-unsupported-features"], noName, 1, 10);
   }
 
   // A look at the token after the one that is no name is given back when the
@@ -9873,12 +9871,12 @@ console.log("A for head with no ';' of its own...");
   // where a declaration's binding goes is the name it cannot be, as in #3054;
   // any other token stands where `of` or `in` goes.
   //
-  // Three kinds of head are left to the loop's reading all the same, because
-  // the scan for the `;` cannot be relied on there: one whose brackets do not
-  // pair up, one with a token that does not scan, and one in which the scan
-  // meets a `/`, which it would take for a division or for the start of a
-  // regular expression by a guess. A loop that runs holds a `/` often enough,
-  // so the last part of this section runs such loops.
+  // #3067 left three kinds of head to the loop's reading, because a scan
+  // ahead of the parse could not be relied on there: one whose brackets do
+  // not pair up, one with a token that does not scan, and one in which the
+  // scan meets a `/`. The parse reads every head now, and those heads follow
+  // the same rule (#3091). A loop that runs holds a `/` often enough, so the
+  // last part of this section runs such loops.
   //
   // A block or a row marked as a guard gave the same result before #3067. It
   // fails on neither build, and its comment says what it holds in place.
@@ -10627,9 +10625,8 @@ console.log("A for head with no ';' of its own...");
   // A head with a `;` of its own is still the for(init; test; update) loop: the
   // loop form is the error at `for`, and with traditional loops on the head
   // gets its own error or runs. Guards, every row: each gave these results
-  // before #3067, and they hold in place which heads the rule for a head with
-  // no `;` does not reach. Warning recovery reads the head as that loop does,
-  // so it gets the same error (#3530).
+  // before #3067. Warning recovery reads the head as that loop does, so it
+  // gets the same error (#3530).
   const stillLoops = [
     { desc: "one semicolon", source: "for (a; b) {}\n", message: "Expected ';' after for-condition", column: 10 },
     { desc: "a semicolon alone", source: "for (;) {}\n", message: "Expected expression", column: 7 },
@@ -10641,88 +10638,6 @@ console.log("A for head with no ';' of its own...");
       column: 6,
     },
     { desc: "a number after let before a semicolon", source: "for (let 1; false; ) {}\n", message: "Expected variable name in for-init", column: 10 },
-    // Brackets that do not pair up leave the head to the loop's reading: an
-    // unclosed bracket may stand before the loop's own `;`.
-    {
-      desc: "a semicolon inside a bracket that is not closed",
-      source: "for (let i = [1; i < 2; i++) {}\n",
-      message: 'Expected "]" after array elements',
-      column: 16,
-    },
-    {
-      desc: "a negative number after const before a bracket that is not closed",
-      source: "for (const -1 of [1, 2) {}\n",
-      message: "Expected variable name in for-init",
-      column: 12,
-    },
-    // The scan would take a `/` for a division or for the start of a regular
-    // expression by the token before it. That is a guess, and a wrong one
-    // hides a `;` of the head inside what it takes for a regular expression. So
-    // a head in which the scan meets a `/`, a `/=` or a regular expression
-    // before it ends is not refused for having no `;`: it is left to the
-    // loop's reading as well.
-    { desc: "two names before in and a division", source: "for (a b in c / d) {}\n", message: "Expected ';' after for-init expression", column: 8 },
-    {
-      desc: "a binding and a name before in and a division",
-      source: "for (let x y in a / b) {}\n",
-      message: "Expected ';' after for-init declaration",
-      column: 12,
-    },
-    {
-      desc: "two names before in and a regular expression holding a semicolon",
-      source: "for (x y in /a;b/) {}\n",
-      message: "Expected ';' after for-init expression",
-      column: 8,
-    },
-    {
-      desc: "two names before in and a template that divides",
-      source: "for (a b in `${c / d}`) {}\n",
-      message: "Expected ';' after for-init expression",
-      column: 8,
-    },
-    { desc: "a division and a name before of", source: "for (a / b c of []) {}\n", message: "Expected ';' after for-init expression", column: 12 },
-    { desc: "a division assignment before of", source: "for (x /= 2 of []) {}\n", message: "Expected ';' after for-init expression", column: 13 },
-    {
-      desc: "an initializer that divides before of",
-      source: "for (const x = 1 / 2 of []) {}\n",
-      message: "Expected ';' after for-init declaration",
-      column: 22,
-    },
-    {
-      desc: "an initializer that is a regular expression before of",
-      source: "for (let x = /a/ of []) {}\n",
-      message: "Expected ';' after for-init declaration",
-      column: 18,
-    },
-    // After an initializer the `of` ends no target, so the scan reads on into
-    // the regular expression, whose `;` it counts as the head's own.
-    {
-      desc: "an initializer before of and a regular expression holding a semicolon",
-      source: "for (let x = 1 of /a;b/) {}\n",
-      message: "Expected ';' after for-init declaration",
-      column: 16,
-    },
-    {
-      desc: "a negative number after const before in and a division",
-      source: "for (const -1 in a / b) {}\n",
-      message: "Expected variable name in for-init",
-      column: 12,
-    },
-    {
-      desc: "a negative number after const before of and a division",
-      source: "for (const -1 of a / b) {}\n",
-      message: "Expected variable name in for-init",
-      column: 12,
-    },
-    // Every head that starts with `await /` holds a `/`. The loop's reading
-    // takes `await` for the operator here and the `/` for the start of a
-    // regular expression that never ends.
-    {
-      desc: "a division after await before of",
-      source: "for (await / 2 of []) {}\n",
-      message: "Unterminated regular expression literal",
-      column: 25,
-    },
   ] as const;
 
   for (const { desc, source, message, column } of stillLoops) {
@@ -10731,72 +10646,85 @@ console.log("A for head with no ';' of its own...");
     assertRejected(source, `${desc} (warning recovery)`, [warningRecovery], message, 1, column);
   }
 
+  // The heads that #3067 left to the loop's reading, because a scan ahead of
+  // the parse could not be relied on there (#3091). The parse reads the head
+  // now, each token with the goal its place gives it, so none of them is left
+  // over: a head with no `;` at its own depth is a malformed for-in or for-of
+  // head in every profile, refused at the first token that fits no head.
+  const readByTheParse = [
+    // A `;` inside a bracket that is not closed is not at the head's own
+    // depth, and neither is one at the head's depth after it: the head has
+    // none. A token that fits no head may come before the bracket.
+    {
+      desc: "a semicolon inside a bracket that is not closed",
+      source: "for (let i = [1; i < 2; i++) {}\n",
+      message: needsOfOrIn,
+      column: 12,
+    },
+    { desc: "a negative number after const before a bracket that is not closed", source: "for (const -1 of [1, 2) {}\n", message: noName, column: 12 },
+    // A `/`, a `/=` and a regular expression, which a scan would take for a
+    // division or for a regular expression by the token before them.
+    { desc: "two names before in and a division", source: "for (a b in c / d) {}\n", message: needsOfOrIn, column: 8 },
+    { desc: "a binding and a name before in and a division", source: "for (let x y in a / b) {}\n", message: needsOfOrIn, column: 12 },
+    {
+      desc: "two names before in and a regular expression holding a semicolon",
+      source: "for (x y in /a;b/) {}\n",
+      message: needsOfOrIn,
+      column: 8,
+    },
+    { desc: "two names before in and a template that divides", source: "for (a b in `${c / d}`) {}\n", message: needsOfOrIn, column: 8 },
+    { desc: "a division and a name before of", source: "for (a / b c of []) {}\n", message: needsOfOrIn, column: 8 },
+    { desc: "a division assignment before of", source: "for (x /= 2 of []) {}\n", message: needsOfOrIn, column: 8 },
+    { desc: "an initializer that divides before of", source: "for (const x = 1 / 2 of []) {}\n", message: needsOfOrIn, column: 14 },
+    { desc: "a division in an initializer before of", source: "for (let i = n / 2 of xs) {}\n", message: needsOfOrIn, column: 12 },
+    { desc: "an initializer that is a regular expression before of", source: "for (let x = /a/ of []) {}\n", message: needsOfOrIn, column: 12 },
+    {
+      desc: "an initializer before of and a regular expression holding a semicolon",
+      source: "for (let x = 1 of /a;b/) {}\n",
+      message: needsOfOrIn,
+      column: 12,
+    },
+    { desc: "a negative number after const before in and a division", source: "for (const -1 in a / b) {}\n", message: noName, column: 12 },
+    { desc: "a negative number after const before of and a division", source: "for (const -1 of a / b) {}\n", message: noName, column: 12 },
+    // A token that does not scan is reported where the parse meets it, so not
+    // when a token before it fits no head already. A head that starts with
+    // `await /` takes `await` for the operator, and the `/` starts a regular
+    // expression, which here never ends.
+    { desc: "a character that starts no token after two names", source: "for (a b # of []) {}\n", message: needsOfOrIn, column: 8 },
+    { desc: "a string that does not end after two names", source: 'for (a b "abc\n of []) {}\n', message: needsOfOrIn, column: 8 },
+    { desc: "a division after await before of", source: "for (await / 2 of []) {}\n", message: "Unterminated regular expression literal", column: 25 },
+  ] as const;
+
+  for (const { desc, source, message, column } of readByTheParse)
+    for (const { name, flags } of everyProfile)
+      assertRejected(source, `${desc} (${name})`, flags, message, 1, column);
+
   // In an async function `await` is the operator and the `/` after it starts a
-  // regular expression. That is no target, so the head is no for-of head; it
-  // holds a `/`, so it is the loop's all the same. A guard, like the rows
-  // above.
-  {
-    const source = 'const run = async () => {\n  for (await /x/ of []) {}\n};\nconsole.log("after");\n';
-    const desc = "a regular expression after await before of, in an async function";
-    assertRejected(source, desc, [], traditionalDisabled, 2, 3);
-    assertRejected(source, `${desc} (traditional loops)`, [traditionalLoops],
-      "Expected ';' after for-init expression", 2, 18);
-    assertRejected(source, `${desc} (warning recovery)`, [warningRecovery],
-      "Expected ';' after for-init expression", 2, 18);
-  }
+  // regular expression. That is no target, and the head has no `;`, so it is
+  // refused where `of` or `in` goes after the `await` it begins with.
+  for (const { name, flags } of [...strictProfiles, ...nonStrictProfiles])
+    assertRejected('const run = async () => {\n  for (await /x/ of []) {}\n};\nconsole.log("after");\n',
+      `a regular expression after await before of, in an async function (${name})`, flags, needsOfOrIn, 2, 14);
 
-  // A token that does not scan before the `of` that would end the target
-  // leaves the head unread, and so to the loop's reading. With traditional
-  // loops on, and under warning recovery, which reads the head as that loop
-  // does (#3530), the loop's reading reports the second name, where the
-  // search for a `;` reported the token before #3067; the first result is a
-  // guard.
-  const unscannable = [
-    { desc: "a character that starts no token after two names", source: "for (a b # of []) {}\n" },
-    { desc: "a string that does not end after two names", source: 'for (a b "abc\n of []) {}\n' },
+  // A `var` head is no other, in strict mode code or not and with for-in loops
+  // on or off: before `of` the `=` is where `of` or `in` goes.
+  const varHeadsWithDivisions = [
+    { desc: "a var initializer that divides before of", source: "for (var x = 1 / 2 of []) {}\n" },
+    { desc: "a var initializer before of and a division", source: "for (var x = 1 of a / b) {}\n" },
   ] as const;
 
-  for (const { desc, source } of unscannable) {
-    assertRejected(source, desc, [], traditionalDisabled, 1, 1);
-    for (const flags of [[traditionalLoops], [warningRecovery]])
-      assertRejected(source, `${desc} (${flags[0]})`, flags, "Expected ';' after for-init expression", 1, 8);
-  }
-
-  // A `var` head is no other: with a `/` in it the scan is not sure of it, in
-  // strict mode code or not and with for-in loops on or off, so it is the
-  // loop's and not refused at its `=`. Guards, as the rows of stillLoops are.
-  const stillLoopsVar = [
-    {
-      desc: "a var initializer that divides before of",
-      source: "for (var x = 1 / 2 of []) {}\n",
-      column: 20,
-    },
-    {
-      desc: "a var initializer before of and a division",
-      source: "for (var x = 1 of a / b) {}\n",
-      column: 16,
-    },
-  ] as const;
-
-  for (const { desc, source, column } of stillLoopsVar)
+  for (const { desc, source } of varHeadsWithDivisions)
     for (const { name, flags } of [
       { name: "var", flags: [varDeclarations] },
       { name: "non-strict mode, var", flags: [nonStrictMode, varDeclarations] },
       { name: "non-strict mode, var, for-in loops", flags: [nonStrictMode, varDeclarations, forInLoops] },
-    ]) {
-      assertRejected(source, `${desc} (${name})`, flags, traditionalDisabled, 1, 1);
-      for (const more of [[traditionalLoops], [warningRecovery]])
-        assertRejected(source, `${desc} (${name}, ${more[0]})`, [...flags, ...more],
-          "Expected ';' after for-init declaration", 1, column);
-    }
+    ])
+      for (const more of [[], [traditionalLoops], [warningRecovery]])
+        assertRejected(source, `${desc} (${[name, ...more].join(", ")})`, [...flags, ...more], needsOfOrIn, 1, 12);
 
   // The head of ES2026 B.3.5 with a `/` in its initializer runs while for-in
-  // loops are on. While they are off the scan is not sure of it either, so it
-  // is reported as the for(init; test; update) loop it may be, and not as the
-  // for-in loop it is. Guards: these are the results from before #3067, held in
-  // place for the one for-in head whose initializer the scan gives up on.
-  // Warning recovery reads the head as for-in loops read it (#3530), and so
-  // skips it as the for-in loop it is.
+  // loops are on. While they are off it is reported as the for-in loop it is,
+  // with or without traditional loops, and warning recovery skips it as one.
   {
     const source = 'for (var x = 8 / 2 in { a: 1 }) console.log("ran", x);\nconsole.log("after");\n';
     const desc = "a for-in head with a var initializer that divides";
@@ -10807,9 +10735,9 @@ console.log("A for head with no ';' of its own...");
       [forInLoops, warningRecovery, traditionalLoops],
     ])
       assertPrints(source, desc, [...nonStrictVar, ...flags], ["ran a", "after"]);
-    assertRejected(source, `${desc}, while for-in loops are off`, nonStrictVar, traditionalDisabled, 1, 1);
+    assertRejected(source, `${desc}, while for-in loops are off`, nonStrictVar, forInDisabled, 1, 1);
     assertRejected(source, `${desc}, while for-in loops are off (traditional loops)`,
-      [...nonStrictVar, traditionalLoops], "Expected ';' after for-init declaration", 1, 20);
+      [...nonStrictVar, traditionalLoops], forInDisabled, 1, 1);
     assertPrints(source, `${desc}, while for-in loops are off`, [...nonStrictVar, warningRecovery],
       [forInWarning, "after"]);
   }
@@ -10869,30 +10797,25 @@ console.log("A for head with no ';' of its own...");
       assertPrints(source, `a loop with ${desc}`, flags, [prints, "after"]);
   }
 
-  // -- A scan that reads no further than the head ---------------------------------
+  // -- A head read no further than its end ---------------------------------------
   //
-  // A head is scanned for a `;` of its own before it is parsed, and a scan
-  // that can refuse a head ends at the head's `)` or at the first `/` in it.
-  // Past a `/` it would go by a guess, and a wrong one leaves a bracket open:
-  // the scan then reads on to the end of the source, once for every loop, in
-  // time that grows with the square of the number of loops.
+  // The parse reads a head once, each token with the goal its place gives it
+  // (#3091). Before that a scan looked for a `;` of the head's own ahead of
+  // the parse, took a `/` for a division or a regular expression by the token
+  // before it, and where that guess was wrong it read on past the head, to
+  // the end of the source, once for every loop (#3085). A head that is a
+  // SyntaxError is still scanned for its `;`, to report it as the loop it
+  // was meant to be, and that scan stops at the head's end too.
   //
-  // Guards against the scans that #3067 added: each program gave this result
-  // before it, when nothing scanned these heads, and they hold in place that
-  // such a scan stays inside the head. Each is a loop with a regular
+  // Guards that nothing reads past a head. Each is a loop with a regular
   // expression in its head that the guess takes for a division, followed by a
-  // statement no such scan gets past: by the same guess its regular
-  // expression is a division by 1,100 templates, each inside the one before,
-  // which is more nesting than the parser takes. A scan that leaves the head
-  // therefore ends the program with that error, on any machine and under any
-  // load, where a time bound would only run long. The statement stands in the
-  // function the loop is in: a scan that has left a head stops at the closing
-  // brace of the function around it.
-  //
-  // With traditional loops on, a head that starts with no `const`, `let` or
-  // `var` is searched for its `;` past a `/`, as it was before #3067, and
-  // that search does leave the head (#3085). So those heads are run under
-  // warning recovery alone.
+  // statement nothing that reads by the guess gets past: by the same guess its
+  // regular expression is a division by 1,100 templates, each inside the one
+  // before, which is more nesting than the parser takes. A read that leaves
+  // the head therefore ends the program with that error, on any machine and
+  // under any load, where a time bound would only run long. The statement
+  // stands in the function the loop is in: a read that has left a head stops
+  // at the closing brace of the function around it.
   const tooDeep = "Nesting exceeds the supported limit";
   const nestedTemplates = "`${".repeat(1100);
   const noScanGetsPast = `if (c) /[${nestedTemplates}]/.test("");\n`;
@@ -10911,7 +10834,7 @@ console.log("A for head with no ';' of its own...");
     {
       desc: "an initializer that assigns a function",
       source: afterLoop('for (f = () => { if (c) /[(]/.test("("); }; false; ) {}', "let f;"),
-      runs: [],
+      runs: [[traditionalLoops]],
       skips: [[warningRecovery]],
     },
     {
@@ -10933,30 +10856,30 @@ console.log("A for head with no ';' of its own...");
       desc: "a let initializer that is a template",
       source: afterLoop('for (let s = `${(() => { if (c) /[{]/.test("{"); return 1; })()}`; false; ) {}'),
       runs: [[traditionalLoops]],
-      skips: [],
+      skips: [[warningRecovery]],
     },
     {
       desc: "a let initializer that is a template in a template",
       source: afterLoop('for (let s = `${`${(() => { if (c) /[{]/.test("{"); return 1; })()}`}`; false; ) {}'),
       runs: [[traditionalLoops]],
-      skips: [],
+      skips: [[warningRecovery]],
     },
     {
       desc: "a using declaration",
       source: afterLoop(`for (using x = ${functionWithRegExp}; false; ) {}`),
-      runs: [],
+      runs: [[traditionalLoops]],
       skips: [[warningRecovery]],
     },
     {
       desc: "an await using declaration, in an async function",
       source: afterLoopInAsyncFunction(`for (await using x = ${functionWithRegExp}; false; ) {}`),
-      runs: [],
+      runs: [[traditionalLoops]],
       skips: [[warningRecovery]],
     },
     {
       desc: "a head that awaits a difference of a variable named using, in an async function",
       source: afterLoopInAsyncFunction(`for (await using - ${functionWithRegExp}; false; ) {}`, "const using = 8;"),
-      runs: [],
+      runs: [[traditionalLoops]],
       skips: [[warningRecovery]],
     },
   ] as const;
@@ -10972,15 +10895,16 @@ console.log("A for head with no ';' of its own...");
   // Three heads that are refused, by their own error and not by that one. Two
   // are `var` heads while for-in loops are on, which are read as the for-in
   // statement of ES2026 B.3.5 first: a loop, and a head with `of` after its
-  // initializer, which that reading has parsed when it turns to the scan. The
-  // third is a head with a number where its binding goes, which warning
-  // recovery reads as the loop does (#3530).
+  // initializer, which has no `;` of its own and so is a malformed for-of
+  // head, refused where its `of` would go (#3091). The third is a head with a
+  // number where its binding goes, which warning recovery reads as the loop
+  // does (#3530).
   assertRejected(afterLoop(`for (var x = ${functionWithRegExp}; x; ) {}`),
     "a loop with a var initializer that calls a function, before a statement no scan gets past (for-in loops)",
     [...nonStrictVar, forInLoops], traditionalDisabled, 2, 1);
   assertRejected(afterLoop(`for (var x = 1 of ${functionWithRegExp}) {}`),
     "a head with a var initializer before of, before a statement no scan gets past (for-in loops)",
-    [...nonStrictVar, forInLoops], traditionalDisabled, 2, 1);
+    [...nonStrictVar, forInLoops], 'Expected "of" or "in" after the left-hand side of a for loop', 2, 12);
   {
     const source = afterLoop(`for (let 1 = ${functionWithRegExp}; false; ) {}`);
     const desc = "a head with a number after let, before a statement no scan gets past";
@@ -11004,16 +10928,14 @@ console.log("A for head with no ';' of its own...");
   // a loop. The regular expression holds an opening parenthesis, which leaves
   // a bracket open where it is taken for a division.
   //
-  // A scan that can refuse a head stops at the first `/`, so the token before
-  // the `/` decides nothing there. The one scan that reads on is the search
-  // for a `;` in a head that starts with its target, while traditional loops
-  // are on; it ends at an `of` after the target. So for a `/` that the guess
-  // gets right, one for-of and one for-in loop stand for the rest: each starts
-  // with its target and runs with traditional loops on. Where the guess goes
-  // wrong (`misread`) the `/` goes in each part of each kind of loop, which
-  // runs with the loop on and, where warning recovery skips that kind, is
-  // skipped: those are the heads a scan has refused, or has handed to another
-  // loop's reading.
+  // The parse reads every `/` with the goal its place gives it (#3091), so no
+  // token before a `/` decides anything. For a `/` that the guess gets right,
+  // one for-of and one for-in loop stand for the rest: each starts with its
+  // target and runs with traditional loops on. Where the guess goes wrong
+  // (`misread`) the `/` goes in each part of each kind of loop, which runs
+  // with the loop on and, where warning recovery skips that kind, is skipped:
+  // those are the heads a scan ahead of the parse refused, or handed to
+  // another loop's reading.
   //
   // The row that is no guard: before #3067 the for-in loop that starts with its
   // target and goes over a division after the `>` of a cast was refused with
@@ -11319,6 +11241,450 @@ console.log("A for head with no ';' of its own...");
     assertPrints(source, `a loop with ${desc}`, [...flags, traditionalLoops], prints);
     assertPrints(source, `a loop with ${desc}, skipped`, [...flags, warningRecovery],
       [traditionalWarning, ...("skipped" in row ? row.skipped : ["after"])]);
+  }
+}
+
+// -- A for head is read once, as the loop it is (#3091, #3084, #3085, #3595) -----
+
+console.log("A for head is read once, as the loop it is...");
+{
+  // The parse reads a head once, each token with the goal its place gives it,
+  // and the token after the head's first part, its first binding or its
+  // target, says which loop the head is: `of`, `in`, or anything else for a
+  // for(init; test; update) head (ADR 0365). The section before this one
+  // holds the heads that are refused; this one runs each kind of head in each
+  // kind of file, the heads of #3084 that a scan ahead of the parse misread,
+  // and the cost of reading heads in heads (#3085, #3595).
+  const needsOfOrIn = 'Expected "of" or "in" after the left-hand side of a for loop';
+  const needsOf = 'Expected "of" after the left-hand side of a for await loop';
+  const forInDisabled = "'for...in' loops are not supported by default in GocciaScript";
+  const traditionalDisabled = "Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  const forInWarning = `Warning: ${forInDisabled}`;
+  const traditionalWarning = `Warning: ${traditionalDisabled}`;
+  const warningRecovery = "--warning-unsupported-features";
+  const forInLoops = "--compat-for-in-loop";
+  const traditionalLoops = "--compat-traditional-for-loop";
+  const nonStrictMode = ["--compat-non-strict-mode", "--compat-var"];
+  const dir = mkdtemp("goccia-for-heads-");
+
+  // What a run that ends well printed, in order: the first line of each
+  // warning and the lines the sources print themselves ("ran ..." and
+  // "after").
+  const assertPrints = (source: string, desc: string, flags: readonly string[], expected: readonly string[]) => {
+    const run = spawnSync([RUNNER, ...flags, "-"], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const printed = normalizeLineEndings(run.stdout.toString() + run.stderr.toString());
+    const lines = printed.split("\n").filter((line) => /^(ran |after$|Warning: |\w*Error: )/.test(line));
+    if (run.exitCode !== 0 || JSON.stringify(lines) !== JSON.stringify(expected))
+      throw new Error(`${desc} should print ${JSON.stringify(expected)}, got exit=${run.exitCode} ${JSON.stringify(lines)}\n${printed}`);
+  };
+
+  // Runs a source as a file with the given extension, and returns what it
+  // printed: the lines its loops print themselves ("ran ...") and the first
+  // line of each warning, each in order.
+  const runAs = (ext: string, source: string, flags: readonly string[]) => {
+    const path = join(dir, `case${ext}`);
+    writeFileSync(path, source);
+    const run = spawnSync([RUNNER, ...flags, path], { stdout: "pipe", stderr: "pipe" });
+    const lines = (text: string, shown: RegExp) =>
+      normalizeLineEndings(text).split("\n").map((line) => line.trimStart()).filter((line) => shown.test(line));
+    return {
+      exitCode: run.exitCode,
+      ran: lines(run.stdout.toString(), /^ran /),
+      warnings: lines(run.stdout.toString() + run.stderr.toString(), /^Warning: /),
+      printed: run.stdout.toString() + run.stderr.toString(),
+      path,
+    };
+  };
+
+  try {
+    // -- Each kind of head, in each kind of file, with each loop option ------
+    //
+    // Every head below is valid ECMAScript, or TypeScript where `ts` says so,
+    // and its body prints one line. A for-of loop runs in every profile. A
+    // for-in or for(;;) loop runs with its option on, is skipped with its
+    // warning under warning recovery, and is that loop's SyntaxError at `for`
+    // otherwise, never another loop's. Strict and non-strict code read them
+    // the same. The async ones run in an async function after the rest.
+    type Kind = "of" | "in" | "loop";
+    // A head that starts with a token that begins no target is refused at
+    // that token while for(;;) loops are neither on nor skipped (offError).
+    type Head = {
+      kind: Kind; loop: string; ran: string; ts?: boolean; jsx?: boolean; async?: boolean;
+      offError?: { message: string; column: number };
+    };
+    const prelude = 'const createElement = () => ({});\nlet a, b, n, x, k1, m1 = 0, m2 = 0, c1 = 0, o = { k: 1 }, xs = [1];\n';
+    const heads: Head[] = [
+      // for-of heads: a target, a declaration, patterns with defaults.
+      { kind: "of", loop: 'for (x of xs) console.log("ran of a target", x);', ran: "ran of a target 1" },
+      { kind: "of", loop: 'for (const [p = 1, { q = 2 } = {}] of [[]]) console.log("ran of a pattern", p + q);', ran: "ran of a pattern 3" },
+      { kind: "of", loop: 'for ([a = 1, { b = 2 } = {}] of [[]]) console.log("ran of a target pattern", a + b);', ran: "ran of a target pattern 3" },
+      { kind: "of", loop: 'for (const r of [/[;)]/]) console.log("ran of a regular expression", r.source);', ran: "ran of a regular expression [;)]" },
+      { kind: "of", loop: 'for (using u of [null]) console.log("ran of using", u);', ran: "ran of using null" },
+      // for-in heads.
+      { kind: "in", loop: 'for (const k in o) console.log("ran in a declaration", k);', ran: "ran in a declaration k" },
+      { kind: "in", loop: 'for (k1 in o) console.log("ran in a target", k1);', ran: "ran in a target k" },
+      { kind: "in", loop: 'for ({ length: n = 0 } in { ab: 1 }) console.log("ran in a target pattern", n);', ran: "ran in a target pattern 2" },
+      { kind: "in", loop: 'for (o.p in { m: 1 }) console.log("ran in a member", o.p);', ran: "ran in a member m" },
+      // for(init; test; update) heads, with `in` inside parentheses, brackets,
+      // an arrow function's body and a template's substitution, where it is
+      // the operator.
+      { kind: "loop", loop: 'for (let i = ("k" in o) ? 0 : 1; i < 1; i++) console.log("ran loop with in in parentheses", i);', ran: "ran loop with in in parentheses 0" },
+      { kind: "loop", loop: 'for (let i = ["k" in o][0] ? 0 : 1; i < 1; i++) console.log("ran loop with in in brackets", i);', ran: "ran loop with in in brackets 0" },
+      { kind: "loop", loop: 'for (let f = () => { return "k" in o; }, i = 0; f() && i < 1; i++) console.log("ran loop with in in an arrow body", i);', ran: "ran loop with in in an arrow body 0" },
+      { kind: "loop", loop: 'for (let s = `${"k" in o}`, i = 0; i < 1; i++) console.log("ran loop with in in a template", s);', ran: "ran loop with in in a template true" },
+      // A target first, then the rest of the expression; no init; an
+      // operator first; a `/` after a `)`; a regular expression holding a
+      // `;` and a `)`; an async arrow with a parameter named `of`; a pattern
+      // with a default.
+      { kind: "loop", loop: 'for (m1 = 0; m1 < 1; m1++) console.log("ran loop with a target first", m1);', ran: "ran loop with a target first 0" },
+      { kind: "loop", loop: 'for (; m2 < 1; m2++) console.log("ran loop with no init", m2);', ran: "ran loop with no init 0" },
+      { kind: "loop", loop: 'for (++c1; c1 < 2; c1++) console.log("ran loop with an operator first", c1);', ran: "ran loop with an operator first 1", offError: { message: "Expected expression", column: 6 } },
+      { kind: "loop", loop: 'for (let i = (4) / 2; i < 3; i++) console.log("ran loop with a division after a parenthesis", i);', ran: "ran loop with a division after a parenthesis 2" },
+      { kind: "loop", loop: 'for (let r = /[;)]/, i = 0; i < 1; i++) console.log("ran loop with a regular expression", r.source);', ran: "ran loop with a regular expression [;)]" },
+      { kind: "loop", loop: 'for (async of => of; m2 < 2; m2++) console.log("ran loop with an async arrow", m2);', ran: "ran loop with an async arrow 1" },
+      { kind: "loop", loop: 'for (let [p = 2] = [], i = 0; i < 1; i++) console.log("ran loop with a pattern", p);', ran: "ran loop with a pattern 2" },
+      { kind: "loop", loop: 'for (using u = null; !u; ) { console.log("ran loop with using", u); break; }', ran: "ran loop with using null" },
+      // TypeScript: `as`, `satisfies` and `!` on a target, and annotations
+      // and assertions in a for(;;) head.
+      { kind: "of", ts: true, loop: 'for (x as any of xs) console.log("ran of a target with as", x);', ran: "ran of a target with as 1" },
+      { kind: "of", ts: true, loop: 'for (x satisfies unknown of xs) console.log("ran of a target with satisfies", x);', ran: "ran of a target with satisfies 1" },
+      { kind: "of", ts: true, loop: 'for (x! of xs) console.log("ran of a target with !", x);', ran: "ran of a target with ! 1" },
+      { kind: "in", ts: true, loop: 'for ((k1 as any) in { k: 1 }) console.log("ran in a target with as", k1);', ran: "ran in a target with as k" },
+      { kind: "loop", ts: true, loop: 'for (let i: number = 0; i < 1; i++) console.log("ran loop with an annotation", i);', ran: "ran loop with an annotation 0" },
+      { kind: "loop", ts: true, loop: 'for (let i = 0 as number; i < 1; i++) console.log("ran loop with as", i);', ran: "ran loop with as 0" },
+      { kind: "loop", ts: true, loop: 'for (let [p, q]: [number, number] = [1, 2]; p < 2; p++) console.log("ran loop with an annotated pattern", q);', ran: "ran loop with an annotated pattern 2" },
+      { kind: "loop", ts: true, loop: 'for (x! = 0; x! < 1; x!++) console.log("ran loop with !", x);', ran: "ran loop with ! 0" },
+      // JSX in a head.
+      { kind: "of", jsx: true, loop: 'for (const e of [<b />]) console.log("ran of an element", typeof e);', ran: "ran of an element object" },
+      { kind: "loop", jsx: true, loop: 'for (let e = <b />, i = 0; i < 1; i++) console.log("ran loop with an element", typeof e);', ran: "ran loop with an element object" },
+      // Async heads.
+      { kind: "of", async: true, loop: 'for await (const v of [1]) console.log("ran for await", v);', ran: "ran for await 1" },
+      { kind: "of", async: true, loop: 'for (await using u of [null]) console.log("ran of await using", u);', ran: "ran of await using null" },
+      { kind: "loop", async: true, loop: 'for (await using u = null; !u; ) { console.log("ran loop with await using", u); break; }', ran: "ran loop with await using null" },
+      { kind: "loop", async: true, loop: 'for (let i = await /[;)]/.source.length; i < 5; i++) console.log("ran loop with await", i);', ran: "ran loop with await 4" },
+      { kind: "in", async: true, loop: 'for (k1 in await /a;b/.exec("a;b")) { console.log("ran in after await", k1); break; }', ran: "ran in after await 0" },
+    ];
+    const extensions = [".js", ".jsx", ".ts", ".tsx"];
+    const sourceOf = (selected: Head[]) => {
+      const sync = selected.filter((head) => !head.async).map((head) => head.loop);
+      const later = selected.filter((head) => head.async).map((head) => `  ${head.loop}`);
+      return `${prelude}${sync.join("\n")}\nconst later = async () => {\n${later.join("\n")}\n};\nlater();\n`;
+    };
+    const loopProfiles = [
+      { name: "no options", flags: [] as string[] },
+      { name: "for-in loops", flags: [forInLoops] },
+      { name: "traditional loops", flags: [traditionalLoops] },
+      { name: "for-in and traditional loops", flags: [forInLoops, traditionalLoops] },
+      { name: "warning recovery", flags: [warningRecovery] },
+      { name: "warning recovery, for-in and traditional loops", flags: [warningRecovery, forInLoops, traditionalLoops] },
+    ];
+    for (const ext of extensions) {
+      const inFile = heads.filter((head) => (!head.ts || ext.startsWith(".ts")) && (!head.jsx || ext.endsWith("x")));
+      for (const strictness of [{ name: "strict", flags: [] as string[] }, { name: "non-strict", flags: nonStrictMode }])
+        for (const { name, flags } of loopProfiles) {
+          const on = (kind: Kind) => kind === "of" || flags.includes(kind === "in" ? forInLoops : traditionalLoops);
+          const warns = flags.includes(warningRecovery);
+          // A file of the heads that run or are skipped here. The others are
+          // their loop's SyntaxError, each run on its own below.
+          const selected = inFile.filter((head) => on(head.kind) || warns);
+          const run = runAs(ext, sourceOf(selected), [...strictness.flags, ...flags]);
+          const ordered = [...selected.filter((head) => !head.async), ...selected.filter((head) => head.async)];
+          const ran = ordered.filter((head) => on(head.kind)).map((head) => head.ran);
+          const warnings = selected.filter((head) => !on(head.kind))
+            .map((head) => (head.kind === "in" ? forInWarning : traditionalWarning));
+          if (run.exitCode !== 0 || JSON.stringify(run.ran) !== JSON.stringify(ran) ||
+              JSON.stringify(run.warnings) !== JSON.stringify(warnings))
+            throw new Error(`the heads in a ${ext} file (${strictness.name}, ${name}) should print ` +
+              `${JSON.stringify(ran)} with warnings ${JSON.stringify(warnings)}, got exit=${run.exitCode} ` +
+              `${JSON.stringify(run.ran)} ${JSON.stringify(run.warnings)}\n${run.printed}`);
+          if (warns) continue;
+          for (const head of inFile.filter((each) => !on(each.kind))) {
+            const source = sourceOf([head]);
+            // The prelude takes two lines, and the async ones run in a
+            // function after the line the sync ones would take.
+            const line = head.async ? 5 : 3;
+            const column = head.async ? 3 : (head.offError?.column ?? 1);
+            const path = join(dir, `case${ext}`);
+            writeFileSync(path, source);
+            assertSyntaxError("", `${JSON.stringify(head.loop)} in a ${ext} file (${strictness.name}, ${name})`,
+              [...strictness.flags, ...flags, path],
+              { message: head.offError?.message ?? (head.kind === "in" ? forInDisabled : traditionalDisabled), line, column });
+          }
+        }
+    }
+
+    // Heads that are refused in each kind of file, in strict and non-strict
+    // code, with every loop option on and off. `for (let of xs)` declares a
+    // binding named `of` in strict mode code, after which `xs` stands where
+    // `of` or `in` goes, and is a target that is only `let` in non-strict code
+    // (ES2026 §14.7.5 [lookahead ∉ { let, async of }]); `nonStrict` gives the
+    // error there. `let [` always starts a declaration (§14.7.4, §14.7.5), so
+    // `let[0]` is a pattern that is not one. In strict mode code `for (let in
+    // o)` declares a binding named `in`, which no binding may be.
+    const refusedEverywhere: {
+      desc: string; loop: string; message: string; column: number; async?: boolean; ts?: boolean;
+      nonStrict?: { message: string; column: number } | null;
+    }[] = [
+      {
+        desc: "let before of", loop: "for (let of xs) {}", message: needsOfOrIn, column: 13,
+        nonStrict: { message: "The left-hand side of a for-of loop may not be 'let' or 'async'", column: 10 },
+      },
+      { desc: "an element of let before in", loop: "for (let[0] in o) {}", message: "Expected destructuring pattern", column: 10 },
+      { desc: "an element of let before of", loop: "for (let[0] of xs) {}", message: "Expected destructuring pattern", column: 10 },
+      // In non-strict code it is the for-in loop whose target is `let`, run below.
+      { desc: "let before in", loop: "for (let in o) {}", message: "Expected variable name", column: 10, nonStrict: null },
+      { desc: "async before of", loop: "for (async of xs) {}", message: "The left-hand side of a for-of loop may not be 'let' or 'async'", column: 12 },
+      // A for await head with no `;` of its own is a malformed for-of head, as
+      // a for head is; one with a `;` is refused where its `of` goes.
+      { desc: "a for await head with a division", loop: "for await (x / y) {}", message: needsOfOrIn, column: 14, async: true },
+      { desc: "a for await head with an initializer", loop: "for await (let i = 0; ; ) {}", message: needsOf, column: 18, async: true },
+      { desc: "a for await head with a semicolon", loop: "for await (x; ; ) {}", message: needsOf, column: 13, async: true },
+      { desc: "a for await head with in", loop: "for await (x in o) {}", message: "'for await...in' is not valid JavaScript syntax", column: 1, async: true },
+      { desc: "a type annotation on a for-of binding", loop: "for (const y: number of xs) {}", message: needsOfOrIn, column: 13, ts: true },
+    ];
+    for (const ext of extensions)
+      for (const { desc, loop, message, column, async, ts, nonStrict } of refusedEverywhere) {
+        if (ts && !ext.startsWith(".ts")) continue;
+        const source = async ? `const run = async () => {\n  ${loop}\n};\n` : `${loop}\n`;
+        const line = async ? 2 : 1;
+        const at = async ? column + 2 : column;
+        const path = join(dir, `case${ext}`);
+        writeFileSync(path, source);
+        for (const strictness of [[], nonStrictMode]) {
+          const expected = strictness.length && nonStrict !== undefined ? nonStrict : { message, column: at };
+          if (!expected) continue;
+          for (const flags of [[], [warningRecovery], [forInLoops, traditionalLoops], [warningRecovery, forInLoops, traditionalLoops]])
+            assertSyntaxError("", `${desc} in a ${ext} file (${[...strictness, ...flags].join(" ") || "no options"})`,
+              [...strictness, ...flags, path],
+              { message: expected.message, line, column: async && expected.column === 1 ? 3 : expected.column });
+        }
+      }
+
+    // `for (let in o)` in non-strict code: a for-in loop whose target is a
+    // variable named `let`, as any for-in loop is with its option on and off.
+    for (const ext of extensions)
+      for (const flags of [[], [forInLoops], [warningRecovery], [warningRecovery, forInLoops], [traditionalLoops]]) {
+        const run = runAs(ext, 'var let;\nfor (let in { k: 1 }) console.log("ran in let", let);\n', [...nonStrictMode, ...flags]);
+        const desc = `for (let in o) in a non-strict ${ext} file (${flags.join(" ") || "no options"})`;
+        if (flags.includes(forInLoops)) {
+          if (run.exitCode !== 0 || JSON.stringify(run.ran) !== '["ran in let k"]' || run.warnings.length)
+            throw new Error(`${desc} should run once, got exit=${run.exitCode} ${JSON.stringify(run.ran)}\n${run.printed}`);
+        } else if (flags.includes(warningRecovery)) {
+          if (run.exitCode !== 0 || run.ran.length || JSON.stringify(run.warnings) !== JSON.stringify([forInWarning]))
+            throw new Error(`${desc} should be skipped with its warning, got exit=${run.exitCode}\n${run.printed}`);
+        } else
+          assertSyntaxError("", desc, [...nonStrictMode, ...flags, run.path], { message: forInDisabled, line: 2, column: 1 });
+      }
+
+    // -- The rows of #3091 -------------------------------------------------
+    //
+    // Each was read as a for(init; test; update) loop and skipped under
+    // warning recovery. The section before this one runs the first six in
+    // every profile; the last is a for await head in a module, which takes a
+    // for-of head only (ES2026 §14.7.5) and was read again from `await` as a
+    // for(;;) head. Without a `;` of its own it is a malformed for-of head.
+    // A for await head with one is refused where its `of` goes, in a module
+    // as in an async function: the head of a for(;;) loop is no for await
+    // head.
+    for (const flags of [[], [warningRecovery], [traditionalLoops], [warningRecovery, forInLoops, traditionalLoops]]) {
+      const path = join(dir, "entry.mjs");
+      writeFileSync(path, 'for await (x / y) {}\nconsole.log("after");\n');
+      assertSyntaxError("", `a for await head with a division in a module (${flags.join(" ") || "no options"})`,
+        [...flags, path], { message: needsOfOrIn, line: 1, column: 14 });
+      writeFileSync(path, 'let i;\nfor await (i = 0; i < 1; i++) {}\nconsole.log("after");\n');
+      assertSyntaxError("", `a for await head with a semicolon in a module (${flags.join(" ") || "no options"})`,
+        [...flags, path], { message: needsOf, line: 2, column: 14 });
+    }
+
+    // -- The rows of #3084 -------------------------------------------------
+    //
+    // A for-in head whose iterable holds a regular expression after `await` or
+    // after an `if (...)`, which a scan took for a division whose `;` it
+    // counted as the head's own. Each runs with for-in loops on, with and
+    // without traditional loops, and so does the same iterable in a for-of
+    // head; warning recovery skips the for-in loop as the for-in loop it is.
+    const afterAwait = 'let x; for (x in await /a;b/.exec("a;b")) { console.log("ran", x); }\nconsole.log("after");\n';
+    const afterIf = 'let x; const o = {a: 1}; for (x in (() => { if (true) /;/.test(""); return o; })()) { console.log("ran", x); }\nconsole.log("after");\n';
+    const afterAwaitOf = 'let x; for (x of Object.keys(await /a;b/.exec("a;b"))) { console.log("ran", x); }\nconsole.log("after");\n';
+    const afterIfOf = 'let x; const o = {a: 1}; for (x of Object.keys((() => { if (true) /;/.test(""); return o; })())) { console.log("ran", x); }\nconsole.log("after");\n';
+    const execKeys = ["ran 0", "ran index", "ran input", "ran groups", "after"];
+    const inModule = (flags: string[]) => ["--source-type=module", ...flags];
+    const named = (flags: string[]) => flags.join(" ") || "no options";
+    for (const flags of [[forInLoops], [forInLoops, traditionalLoops], [forInLoops, traditionalLoops, warningRecovery]]) {
+      assertPrints(afterAwait, `a for-in head with a regular expression after await (${named(flags)})`, inModule(flags), execKeys);
+      assertPrints(afterIf, `a for-in head with a regular expression after an if condition (${named(flags)})`, flags,
+        ["ran a", "after"]);
+    }
+    for (const flags of [[], [traditionalLoops], [warningRecovery], [warningRecovery, traditionalLoops]]) {
+      assertPrints(afterAwaitOf, `a for-of head with a regular expression after await (${named(flags)})`, inModule(flags), execKeys);
+      assertPrints(afterIfOf, `a for-of head with a regular expression after an if condition (${named(flags)})`, flags,
+        ["ran a", "after"]);
+    }
+    for (const flags of [[warningRecovery], [warningRecovery, traditionalLoops]]) {
+      assertPrints(afterAwait, `a for-in head with a regular expression after await, skipped (${named(flags)})`,
+        inModule(flags), [forInWarning, "after"]);
+      assertPrints(afterIf, `a for-in head with a regular expression after an if condition, skipped (${named(flags)})`,
+        flags, [forInWarning, "after"]);
+    }
+
+    // -- Heads the comparison with Node found --------------------------------
+    //
+    // `async of` is a for await head's target and `of` unless `=>` follows,
+    // so a `/` after it starts the iterable's regular expression; it was read
+    // as a division to look for that `=>`. Every profile reads it: for await
+    // loops are always on.
+    const asyncOfRegExp = 'let async = "a";\nconst run = async () => {\n  for await (async of /x/.exec("x")) console.log("ran", async);\n};\nrun();\n';
+    for (const flags of [[], [warningRecovery], [forInLoops, traditionalLoops], nonStrictMode])
+      assertPrints(asyncOfRegExp, `async of before a regular expression in a for await head (${named(flags)})`, flags, ["ran x"]);
+    // The init of a for(init; test; update) head takes no `in` operator
+    // (ES2026 §14.7.4 LexicalDeclaration[~In]), in a using declaration as in
+    // let and const: there the head would be a for-in head with an
+    // initializer, which no declaration but a non-strict var may have.
+    for (const flags of [[traditionalLoops], [traditionalLoops, forInLoops], [warningRecovery, traditionalLoops]])
+      for (const decl of ["using u = null in o", "using u = 'k' in o, v = null"]) {
+        const source = `const o = {};\nfor (${decl}; ; ) break;\n`;
+        assertSyntaxError(source, `${JSON.stringify(decl)} as a for(;;) head's init (${named(flags)})`, flags,
+          { message: 'Expected ";" after using declaration', line: 2, column: decl.indexOf(" in ") + 7 });
+      }
+    // A for(;;) head that holds a loop of a kind that is off, in an arrow
+    // function, is refused at that loop, as anywhere else, while for(;;) loops
+    // are read, and at its own `for` while they are not. It is no malformed
+    // head, though the search for a head's own `;` reads the regular
+    // expression after `if (true)` as a division, and a bracket in it as one
+    // that does not close.
+    const nestedForIn = 'let k; const o = { a: 1 };\nfor (let i = 0, f = () => { for (k in o) {} }, g = () => { if (true) /[}]/.test(""); }; i < 1; i++) console.log("ran", i);\n';
+    const innerFor = nestedForIn.split("\n")[1].indexOf("for (k") + 1;
+    for (const flags of [[traditionalLoops], [traditionalLoops, ...nonStrictMode]])
+      assertSyntaxError(nestedForIn, `a for-in loop in a for(;;) head (${named(flags)})`, flags,
+        { message: forInDisabled, line: 2, column: innerFor });
+    for (const flags of [[], [forInLoops]])
+      assertSyntaxError(nestedForIn, `a for-in loop in a for(;;) head (${named(flags)})`, flags,
+        { message: traditionalDisabled, line: 2, column: 1 });
+    assertPrints(nestedForIn, "a for-in loop in a for(;;) head (traditional and for-in loops)", [traditionalLoops, forInLoops], ["ran 0"]);
+    // An `await` or `yield` operator that begins a head without a `;` of its
+    // own, before `of` or `in`, is reported as the name it cannot be, where
+    // for(;;) loops are read as where they are not: the head is malformed,
+    // and warning recovery does not skip it. Before `in`, while for-in loops
+    // are off and warning recovery is not on, it is that loop's error, as a
+    // for-in head is not read past its `in` there.
+    const operatorTargets = [
+      { desc: "yield before of in a generator", source: 'const g = { *m() {\n  for (yield of (yield o)) {}\n} };\n', word: "yield" },
+      { desc: "yield before in in a generator", source: 'const g = { *m() {\n  for (yield in o) {}\n} };\n', word: "yield" },
+      { desc: "await before of in an async function", source: 'const run = async () => {\n  for (await of (x)) {}\n};\n', word: "await" },
+      { desc: "await before in in an async function", source: 'const run = async () => {\n  for (await in o) {}\n};\n', word: "await" },
+    ];
+    for (const { desc, source, word } of operatorTargets)
+      for (const flags of [[traditionalLoops], [warningRecovery], [traditionalLoops, forInLoops]]) {
+        const forInOff = source.includes(" in o)") && !flags.includes(forInLoops) && !flags.includes(warningRecovery);
+        assertSyntaxError(source, `${desc} (${named(flags)})`, flags, forInOff
+          ? { message: forInDisabled, line: 2, column: 3 }
+          : { message: `Unexpected reserved word '${word}'`, line: 2, column: 8 });
+      }
+
+    // A head that starts with an `await` or `yield` operator is a for(;;)
+    // head with every loop option, and that loop's own error while it is off,
+    // whatever its regular expressions hold. Read as a target, the word was a
+    // name, the head went on to the search for its `;`, and that search took
+    // the `/` after a block in a class body for a division and found none.
+    const operatorHeads = [
+      {
+        desc: "an await operator, in an async function",
+        source: 'const run = async () => {\n  for (await await class { m() { { } /[/]/.test("/"); } }; false; ) {}\n};\nrun().then(() => console.log("after"));\n',
+      },
+      {
+        desc: "a yield operator, in a generator",
+        source: 'const g = { *m() {\n  for (yield class { m() { { } /[/]/.test("/"); } }; false; ) {}\n} };\n[...g.m()];\nconsole.log("after");\n',
+      },
+    ];
+    for (const { desc, source } of operatorHeads) {
+      const name = `a for(;;) head that starts with ${desc}`;
+      assertPrints(source, `${name} (traditional loops)`, [traditionalLoops], ["after"]);
+      assertPrints(source, `${name}, skipped`, [warningRecovery], [traditionalWarning, "after"]);
+      assertSyntaxError(source, `${name} (no loop option)`, [], { message: traditionalDisabled, line: 2, column: 3 });
+    }
+  } finally {
+    clean(dir);
+  }
+
+  // -- The cost of reading heads (#3085, #3595) -----------------------------
+  //
+  // Each head is read once, whatever its loops hold, so a file of such loops,
+  // or a nest of loops in heads, parses in time that grows with its size:
+  // one parse of a source eight times as large takes about as long as eight of
+  // the smaller one, in one process (scripts/test-cli/growth.ts), with
+  // traditional loops on, under warning recovery and with no loop option.
+  // Function() parses with the run's options. Before #3091 a scan ahead of
+  // the parse read a head that holds a regular expression with a bracket
+  // after an `if (...)` on to the end of the source, once for every loop
+  // (#3085), and each loop around a head scanned it again (#3595).
+  const growthTmp = mkdtemp("goccia-for-head-growth-");
+  // The source `open` repeated `size` times between `before` and `inner`,
+  // then `close` as many times and `after`: a run of loops, or a nest.
+  const growthOf = (shape: NestedText, unit: string, flags: string[]) => ({
+    source: `const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => Function(text);`,
+    unit,
+    run: "parse",
+    runs: "parses",
+    args: [...flags, "--unsafe-function-constructor"],
+  });
+  try {
+    const ones = "1, ".repeat(40);
+    // Each shape as a for(init; test; update) or for-in loop, which runs with
+    // the loop options and is skipped under warning recovery, and as the
+    // for-of loop that runs with no option.
+    const shapes = [
+      {
+        desc: "loops whose init holds a regular expression with a bracket after an if condition",
+        unit: "loops",
+        small: 250,
+        loops: { before: "let c = false; let f;\n", open: 'for (f = () => { if (c) /[(]/.test("(") }; false; ) {}\n', inner: "", close: "", after: "" },
+        forOf: { before: "let c = false; let f;\n", open: 'for (f of [() => { if (c) /[(]/.test("(") }]) {}\n', inner: "", close: "", after: "" },
+      },
+      {
+        desc: "a nest of loops in arrow functions in loop heads",
+        unit: "levels",
+        small: 25,
+        loops: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0", close: "]; ;) {} }", after: ";\n" },
+        forOf: { before: "const f = ", open: `() => { for (const a of [${ones}`, inner: "0", close: "]) {} }", after: ";\n" },
+      },
+      {
+        desc: "a nest of loops with regular expressions in class bodies in templates in loop heads",
+        unit: "levels",
+        small: 12,
+        loops: { before: "let x = ", open: "`${class { m() { for (let r = /[(]/, a = ", inner: "0", close: "; ;) {} } }}`", after: ";\n" },
+        forOf: { before: "let x = ", open: "`${class { m() { for (const r of [/[(]/, ", inner: "0", close: "]) {} } }}`", after: ";\n" },
+      },
+      {
+        desc: "a nest of loops in arrow functions that hold for-in loops in loop heads",
+        unit: "levels",
+        small: 25,
+        loops: { before: "let c, k, o = {};\n", open: "for (let f = () => { if (c) /[(]/.test(''); for (k in o) ", inner: "{}", close: " }; ;) {}", after: "\n" },
+        forOf: { before: "let c, k, o = {};\n", open: "for (const f of [() => { if (c) /[(]/.test(''); for (k of []) ", inner: "{}", close: " }]) {}", after: "\n" },
+      },
+      {
+        desc: "for-in loops whose iterables hold loops after await",
+        unit: "loops",
+        small: 250,
+        loops: { before: "const g = async (k, o) => {\n", open: "for (k in await (async () => { for (const v of [/[(]/]) {} return o; })()) {}\n", inner: "", close: "", after: "};\n" },
+        forOf: { before: "const g = async (k, o) => {\n", open: "for (k of await (async () => { for (const v of [/[(]/]) {} return o; })()) {}\n", inner: "", close: "", after: "};\n" },
+      },
+    ];
+    for (const { desc, unit, small, loops, forOf } of shapes) {
+      expectGrowsLinearly(`${desc} (traditional and for-in loops)`, growthTmp,
+        growthOf(loops, unit, [traditionalLoops, forInLoops]), small, { bound: 2.5, timeout: 180_000 });
+      expectGrowsLinearly(`${desc} (warning recovery)`, growthTmp,
+        growthOf(loops, unit, [warningRecovery]), small, { bound: 2.5, timeout: 180_000 });
+      expectGrowsLinearly(`${desc}, as for-of loops (no options)`, growthTmp,
+        growthOf(forOf, unit, []), small, { bound: 2.5, timeout: 180_000 });
+    }
+  } finally {
+    clean(growthTmp);
   }
 }
 
