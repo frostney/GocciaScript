@@ -330,15 +330,8 @@ begin
     TestCopiedRootMapsItsFilesBothWays);
   Test('A config pin at a filesystem root itself identifies the root',
     TestPinAtARootItselfIdentifiesTheRoot);
-  { It reads back the host's names as the bytes a POSIX host stores. }
-  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Write-back judges only the names below the input, whatever the ' +
     'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput);
-  {$ELSE}
-  Skip('Write-back judges only the names below the input, whatever the ' +
-    'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput,
-    'the test compares the bytes a POSIX host stores for a name');
-  {$IFEND}
   Test('Write-back skips a name with an unpaired surrogate',
     TestWriteBackSkipsNamesWithAnUnpairedSurrogate);
   Test('A replaced input whose only change is a name with an unpaired ' +
@@ -1837,8 +1830,7 @@ const
 
 { The names in the host directory ARelativePath as the host has them, each
   byte above 7F written as \xHH, sorted and comma-separated: the bytes a
-  write sent, whatever the code page would make of them. The directory's
-  own path is ASCII. }
+  write sent, whatever the code page would make of them. }
 function TSandboxHostInputsTests.HostEntries(
   const ARelativePath: string): string;
 var

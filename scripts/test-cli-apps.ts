@@ -18210,8 +18210,9 @@ await section("A module name and an import-map key on the command line name the 
     }
 
     if (process.platform !== "win32") {
-      // a name or key whose bytes are not UTF-8 names no module: a usage error naming only those bytes, before any
-      // file is touched or fetched; a source in ISO-8859-1's bytes is text and runs
+      // a name or key whose bytes are not UTF-8 names no module: a usage error before any file is touched or fetched,
+      // showing only --module's name and the whole value of the other three; a source in ISO-8859-1's bytes is text
+      // and runs
       const shell = (command: string, env: Record<string, string>, cwd = mods) => {
         const proc = spawnSync(["/bin/sh", "-c", command, "sh", resolve(RUNNER)], {
           cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
@@ -18232,7 +18233,9 @@ await section("A module name and an import-map key on the command line name the 
         const held = JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } });
         writeFileSync(join(keys, "goccia.json"), held);
         for (const [what, args, shown] of [
-          ["--add d<E9>=github:o/r@v1.0.0", `--add "$(printf 'd\\351')=github:o/r@v1.0.0"`, "--add d\\xE9=github:o/r@v1.0.0:"],
+          // the deny stops a build that reads the key wrongly before it fetches anything
+          ["--add d<E9>=github:o/r@v1.0.0", `--add "$(printf 'd\\351')=github:o/r@v1.0.0" --deny-import=github:o`,
+            "--add d\\xE9=github:o/r@v1.0.0:"],
           ["--remove d<E9>", `--remove "$(printf 'd\\351')"`, "--remove d\\xE9:"],
           ["--update=d<E9>", `"--update=$(printf 'd\\351')"`, "--update d\\xE9:"],
         ] as const) {
