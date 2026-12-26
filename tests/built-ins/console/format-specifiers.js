@@ -133,7 +133,7 @@ test("an array's hole reads the data its prototype chain holds there and runs no
   expect(ran).toEqual([]);
 });
 
-test("an array over 65,536 long checks its later elements and runs none of their code", () => {
+test("an array checks its later elements, short or over 65,536 long, and runs none of their code", () => {
   // (this checks that none of their code runs; what the symbol, toString and null-prototype rows print, NaN where join
   // would throw or call the element's own code, is pinned in scripts/test-cli.ts)
   const ran = [];
@@ -143,7 +143,7 @@ test("an array over 65,536 long checks its later elements and runs none of their
     return a;
   };
   const values = [];
-  for (const length of [65536, 65537]) {
+  for (const length of [2, 65536, 65537]) {
     values.push(after(Symbol("s"), length));
     values.push(after({ toString() { ran.push("element toString"); return "2"; } }, length));
     values.push(after(Object.create(null), length));
@@ -157,6 +157,48 @@ test("an array over 65,536 long checks its later elements and runs none of their
   values.push(tailGetter, sparse);
   for (const spec of ["%d", "%i", "%f"]) for (const v of values) console.log(spec, v);
   expect(ran).toEqual([]);
+});
+
+test("a regular expression's toString, borrowed or not, runs none of the code its reads would reach", () => {
+  // (what each prints, NaN where a read would run a getter, convert an object or throw, is pinned in
+  // scripts/test-cli.ts)
+  const ran = [];
+  const borrowed = { toString: RegExp.prototype.toString, get source() { ran.push("source getter"); return "x"; }, flags: "" };
+  const objectSource = { toString: RegExp.prototype.toString, source: { toString() { ran.push("source toString"); return "x"; } } };
+  const objectFlags = { toString: RegExp.prototype.toString, source: "x", flags: { toString() { ran.push("flags toString"); return "g"; } } };
+  const flagGetter = /x/g;
+  Object.defineProperty(flagGetter, "global", { get() { ran.push("global getter"); return true; } });
+  const values = [];
+  for (const second of [borrowed, objectSource, objectFlags, flagGetter])
+    for (const length of [2, 65537]) {
+      const a = ["1.5", second];
+      a.length = length;
+      values.push(a, second);
+    }
+  for (const spec of ["%d", "%i", "%f"]) for (const v of values) console.log(spec, v);
+  expect(ran).toEqual([]);
+});
+
+test("a nested array met again is converted once, at a cost that follows the arrays held", () => {
+  // (t = [t, t] nested n deep holds n arrays and 2 ** n paths to its innermost: from 8 to 16 levels a walk of each
+  // path costs 256 times as much, a walk of each array twice as much; the fastest of five rounds is compared)
+  const nest = (n) => {
+    let t = "1.5";
+    for (const _ of Array(n).fill(0)) t = [t, t];
+    return t;
+  };
+  const round = (t) => {
+    const start = performance.now();
+    for (const _ of Array(20).fill(0)) for (const spec of ["%d", "%i", "%f"]) console.log(spec, t);
+    return performance.now() - start;
+  };
+  const small = nest(8), large = nest(16);
+  let fastestSmall = Infinity, fastestLarge = Infinity;
+  for (const _ of Array(5).fill(0)) {
+    fastestLarge = Math.min(fastestLarge, round(large));
+    fastestSmall = Math.min(fastestSmall, round(small));
+  }
+  expect(fastestLarge / fastestSmall).toBeLessThan(32);
 });
 
 test("a script's accessor on Symbol.prototype[Symbol.toPrimitive] is not read by a conversion", () => {

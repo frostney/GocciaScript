@@ -40,7 +40,9 @@ value's code.
   `String.prototype`'s, `Boolean.prototype`'s, `BigInt.prototype`'s, `Symbol.prototype`'s and `Date.prototype`'s
   `valueOf` and `toString`, `Object.prototype.toString`, `Error.prototype.toString`, `Array.prototype.toString` with
   the built-in `join` (an array's elements converted the same way, a hole read from a data property its prototype chain
-  holds there, a typed array's joined), `Function.prototype.toString`,
+  holds there, a typed array's joined), `Function.prototype.toString`, `RegExp.prototype.toString` while each read it
+  makes (`source`, `flags` and, through the built-in `flags` getter, each flag) finds a data property, a primitive
+  other than a symbol for `source` and `flags`, or the built-in getter of a regular expression,
   and the `toString` of `URL` and `URLSearchParams`. A proxy converts as its target would through the built-ins that
   need no internal slot of the receiver. Wherever the conversion would call anything else, `%s` prints the object as
   the console prints it one level deep, and `%d`, `%i` and `%f` print `NaN`. Node's choice between `String` and

@@ -47,7 +47,7 @@ const
     '  for (const [name, flag] of [[''hasIndices'', ''d''], [''global'', ''g''], [''ignoreCase'', ''i''], [''multiline'', ''m''], [''dotAll'', ''s''],'#10 +
     '    [''unicode'', ''u''], [''unicodeSets'', ''v''], [''sticky'', ''y'']]) {'#10 +
     '    const d = getOwnPropertyDescriptor(RegExp.prototype, name);'#10 +
-    '    if (d !== undefined && d.get !== undefined) append(REGEXP_FLAGS, [uncurryThis(d.get), flag]);'#10 +
+    '    if (d !== undefined && d.get !== undefined) append(REGEXP_FLAGS, [uncurryThis(d.get), flag, name, d.get]);'#10 +
     '  }'#10 +
     '  // the inspection depth, read from the host when a value''s rendering starts (formatArgs sets its own for %s and %o)'#10 +
     '  let DEPTH = 5;'#10 +
@@ -1424,7 +1424,7 @@ const
     '  // ToPrimitive(v, hint) (ECMA-262 7.1.1) as far as it calls built-in methods only, which each answer from the'#10 +
     '  // object''s internal slot: NO_PRIMITIVE when it would call script code (a method, getter or Proxy trap of the'#10 +
     '  // value''s own) or throw. seen, made by the first array joined, holds the arrays whose elements are being joined, as'#10 +
-    '  // V8 joins a cycle to '''', and what restConverts has found to convert'#10 +
+    '  // V8 joins a cycle to '''', and what the conversion has found so far (TEXTS, CONVERTED, REST_CONVERTED)'#10 +
     '  const NO_PRIMITIVE = { __proto__: null }, AN_OBJECT = { __proto__: null }, HINT_NUMBER = 0, HINT_STRING = 1;'#10 +
     '  // whether the conversion in progress is %s''s, which needs the text itself: a built-in whose text is no number'#10 +
     '  // (NOT_A_NUMBER) then answers NO_PRIMITIVE'#10 +
@@ -1464,12 +1464,40 @@ const
     '  // answers a text that is no number, which is all the number specifiers need of it. Put in a Map on first use, as'#10 +
     '  // WELL_KNOWN is'#10 +
     '  let CONVERSIONS;'#10 +
-    '  const NOT_A_NUMBER = ''/'', notANumber = () => (EXACT ? NO_PRIMITIVE : NOT_A_NUMBER);'#10 +
+    '  const NOT_A_NUMBER = ''/'';'#10 +
+    '  // RegExp.prototype.toString of v (perhaps borrowed by another object) for a number specifier: NOT_A_NUMBER, as its'#10 +
+    '  // text starts with ''/'', when its reads of source and flags call no script code and cannot throw; NO_PRIMITIVE where'#10 +
+    '  // one would. Each read finds none, a data property whose value is a primitive but a symbol, or the built-in getter'#10 +
+    '  // of a RegExp (or of RegExp.prototype, which answers for itself); the built-in flags getter, which works on any'#10 +
+    '  // object, reads each flag in turn, where any data value will do. Read when the console loads, so a script''s later'#10 +
+    '  // accessor is never taken for a built-in one'#10 +
+    '  const RegExpProto = RegExp.prototype;'#10 +
+    '  const RegExpSourceGetter = getOwnPropertyDescriptor(RegExpProto, ''source'').get;'#10 +
+    '  const RegExpFlagsGetter = getOwnPropertyDescriptor(RegExpProto, ''flags'').get;'#10 +
+    '  // (whether reading k from v calls no script code and cannot throw: none, a data property whose value, when'#10 +
+    '  // RegExp.prototype.toString converts it to a string, is a primitive but a symbol, an accessor without a getter, or'#10 +
+    '  // getter itself on a RegExp)'#10 +
+    '  function regexpReads(v, slot, k, getter, converted) {'#10 +
+    '    const d = chainLookup(v, k);'#10 +
+    '    if (d === undefined) return true;'#10 +
+    '    if (d === BLOCKED) return false;'#10 +
+    '    if (isData(d)) return !converted || primitiveText(d.value) !== NO_PRIMITIVE;'#10 +
+    '    if (d.get === undefined) return true;'#10 +
+    '    return getter !== undefined && d.get === getter && (slot === SLOT_REGEXP || v === RegExpProto);'#10 +
+    '  }'#10 +
+    '  function regexpString(v, slot) {'#10 +
+    '    if (EXACT || !regexpReads(v, slot, ''source'', RegExpSourceGetter, true)) return NO_PRIMITIVE;'#10 +
+    '    const f = chainLookup(v, ''flags'');'#10 +
+    '    if (f === BLOCKED || f === undefined || isData(f) || f.get !== RegExpFlagsGetter)'#10 +
+    '      return regexpReads(v, slot, ''flags'', undefined, true) ? NOT_A_NUMBER : NO_PRIMITIVE;'#10 +
+    '    for (let i = 0; i < REGEXP_FLAGS.length; i++) if (!regexpReads(v, slot, REGEXP_FLAGS[i][2], REGEXP_FLAGS[i][3], false)) return NO_PRIMITIVE;'#10 +
+    '    return NOT_A_NUMBER;'#10 +
+    '  }'#10 +
     '  const ObjectPrototypeToStringFn = Object.prototype.toString, TypedArrayPrototypeJoinFn = TypedArrayProto.join;'#10 +
     '  const CONVERSION_PAIRS = ['#10 +
     '    [Object.prototype.valueOf, () => AN_OBJECT],'#10 +
     '    [ObjectPrototypeToStringFn, objectString],'#10 +
-    '    [RegExp.prototype.toString, notANumber],'#10 +
+    '    [RegExp.prototype.toString, regexpString],'#10 +
     '    [Number.prototype.valueOf, (v, slot) => (slot === SLOT_NUMBER ? NumberPrototypeValueOf(v) : NO_PRIMITIVE)],'#10 +
     '    [Number.prototype.toString, (v, slot) => (slot === SLOT_NUMBER ? StringCtor(NumberPrototypeValueOf(v)) : NO_PRIMITIVE)],'#10 +
     '    [String.prototype.valueOf, (v, slot) => (slot === SLOT_STRING ? StringPrototypeValueOf(v) : NO_PRIMITIVE)],'#10 +
@@ -1526,32 +1554,51 @@ const
     '    }'#10 +
     '    if (join.value !== ArrayPrototypeJoinFn || !isArray(v) || (ownKeyKinds(v, KIND_ONLY) & ACCESSORS) !== 0) return NO_PRIMITIVE;'#10 +
     '    if (seen === undefined) seen = new MapCtor();'#10 +
-    '    else if (MapPrototypeHas(seen, v)) return '''';'#10 +
+    '    else if (MapPrototypeHas(seen, v)) { JOIN_CYCLES++; return ''''; }'#10 +
+    '    // (an array joined once is not joined again in the same conversion: its text is kept in seen (TEXTS) when the'#10 +
+    '    // join met no array still being joined, whose '''' would make the text depend on where the array was met)'#10 +
+    '    const texts = doneIn(seen, TEXTS);'#10 +
+    '    if (MapPrototypeHas(texts, v)) return MapPrototypeGet(texts, v);'#10 +
+    '    const cycles = JOIN_CYCLES;'#10 +
+    '    MapPrototypeSet(seen, v, true);'#10 +
+    '    const r = joinArray(v, seen);'#10 +
+    '    MapPrototypeDelete(seen, v);'#10 +
+    '    if (r !== NO_PRIMITIVE && JOIN_CYCLES === cycles) MapPrototypeSet(texts, v, r);'#10 +
+    '    return r;'#10 +
+    '  }'#10 +
+    '  // how many times a join has met an array still being joined (arrayString)'#10 +
+    '  let JOIN_CYCLES = 0;'#10 +
+    '  const TEXTS = { __proto__: null };'#10 +
+    '  // the join of v (an array without accessors of its own, in seen while it is joined), for arrayString'#10 +
+    '  function joinArray(v, seen) {'#10 +
     '    const len = v.length;'#10 +
     '    // (a number specifier reads no further than the first comma: Number finds none in a text with one, and parseInt'#10 +
-    '    // and parseFloat stop there, so an array longer than this is joined up to its first comma, and the elements after'#10 +
-    '    // it are only checked for whether join could convert them (restConverts), at a cost that follows the elements'#10 +
-    '    // the array holds: a sparse one 2 ** 32 - 1 long is not walked)'#10 +
-    '    const last = len > 65536 && !EXACT ? 1 : len;'#10 +
-    '    MapPrototypeSet(seen, v, true);'#10 +
+    '    // and parseFloat stop there, so an array of more than one element is joined up to its first comma, and the'#10 +
+    '    // elements after it are only checked for whether join could convert them (restConverts). %s needs the whole'#10 +
+    '    // text, as Node builds it)'#10 +
+    '    const last = len > 1 && !EXACT ? 1 : len;'#10 +
     '    let s = '''';'#10 +
     '    for (let i = 0; i < last; i++) {'#10 +
     '      if (i > 0) s += '','';'#10 +
     '      const e = elementOf(v, i);'#10 +
     '      if (e === undefined || e === null) continue;'#10 +
-    '      const p = e === NO_PRIMITIVE ? e : typeof e === ''object'' || typeof e === ''function'' ? primitiveOf(e, HINT_STRING, seen) : e;'#10 +
+    '      const object = e !== NO_PRIMITIVE && (typeof e === ''object'' || typeof e === ''function'');'#10 +
+    '      const p = e === NO_PRIMITIVE ? e : object ? primitiveOf(e, HINT_STRING, seen) : e;'#10 +
     '      const text = p === NO_PRIMITIVE ? p : primitiveText(p);'#10 +
-    '      if (text === NO_PRIMITIVE) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }'#10 +
+    '      if (text === NO_PRIMITIVE) return NO_PRIMITIVE;'#10 +
+    '      // (the first element, converted, is not walked again when the rest meet it)'#10 +
+    '      if (object && last < len) MapPrototypeSet(doneIn(seen, CONVERTED), e, true);'#10 +
     '      s += text;'#10 +
     '    }'#10 +
-    '    if (last < len && !restConverts(v, len, seen)) { MapPrototypeDelete(seen, v); return NO_PRIMITIVE; }'#10 +
-    '    MapPrototypeDelete(seen, v);'#10 +
+    '    if (last < len && !restConverts(v, len, seen)) return NO_PRIMITIVE;'#10 +
     '    return last < len ? s + '','' : s;'#10 +
     '  }'#10 +
     '  // the objects found to convert (CONVERTED) and the arrays whose elements after the first were (REST_CONVERTED), kept'#10 +
-    '  // in seen for the rest of the conversion so that an object met again is not walked again: the cost follows the'#10 +
-    '  // objects held, not how often they are met. (One that converted only because it led back to an array still being'#10 +
-    '  // converted is kept too: that array''s own answer decides, and a failure anywhere fails the whole conversion)'#10 +
+    '  // in seen for the rest of the conversion so that an object met again is not checked again, even where TEXTS keeps'#10 +
+    '  // no text: a number specifier''s cost follows the objects and elements held, not how often they are met, apart from'#10 +
+    '  // the first element of each array, whose text is made again where its join met a cycle. (One that converted only'#10 +
+    '  // because it led back to an array still being converted is kept too: that array''s own answer decides, and a'#10 +
+    '  // failure anywhere fails the whole conversion)'#10 +
     '  const CONVERTED = { __proto__: null }, REST_CONVERTED = { __proto__: null };'#10 +
     '  function doneIn(seen, kind) {'#10 +
     '    let done = MapPrototypeGet(seen, kind);'#10 +

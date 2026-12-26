@@ -6463,12 +6463,13 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       throw new Error(`Slots under --inspect-depth=2 should render ${expectedSlotDepth}, got (exit ${slotDepthRun.exitCode}): ${slotDepthOut}${slotDepthRun.stderr.toString()}`);
     // Format specifiers (#3494) print what Node 24's util.format prints for the same script, run at
     // --inspect-depth=3 (Node's depth 2), each on one line where Node breaks a long one over several. These differ
-    // from Node on purpose (ADR 0342): the arrays of 65,536 and 65,537 elements whose second is a symbol, an object
-    // with its own toString or a null-prototype object print NaN, as no specifier runs the value's code or raises,
-    // where Node throws or calls that toString; so do the array whose hole reads a symbol from its prototype and the
-    // array that leads back to itself beside a symbol; the array of 70,000 references to one array (each checked
-    // once) prints 1|1.5 where Node runs out of string length; and the last line, %d of an object with a valueOf of
-    // its own, prints NaN where Node prints 4.
+    // from Node on purpose (ADR 0342): the arrays of 2, 65,536 and 65,537 elements whose second is a symbol, an
+    // object with its own toString or a null-prototype object print NaN, as no specifier runs the value's code or
+    // raises, where Node throws or calls that toString; so do the array whose hole reads a symbol from its prototype,
+    // the arrays that lead back to themselves beside a symbol, and the arrays holding an object that borrows
+    // RegExp.prototype.toString with a source getter, which Node calls; the array of 70,000 references to one array
+    // and the array nested 40 deep in itself twice over (each converted once) print 1|1.5 where Node runs out of
+    // string length; and the last line, %d of an object with a valueOf of its own, prints NaN where Node prints 4.
     const specifiers = join(tmp, "specifiers.js");
     writeFileSync(
       specifiers,
@@ -6493,12 +6494,15 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "const holed = Object.setPrototypeOf([, 1], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", holed, holed, holed);",
         "const hole = Object.setPrototypeOf([,], Object.create(Array.prototype, { 0: { value: \"7\" } })); console.log(\"%d|%i|%f\", hole, hole, hole);",
         "const later = (second, length) => { const a = [\"1.5\", second]; a.length = length; return a; };",
-        "for (const length of [65536, 65537]) for (const second of [Symbol(), { toString() { return \"2\"; } }, Object.create(null)]) { const a = later(second, length); console.log(\"%i|%f|%d\", a, a, a); }",
+        "for (const length of [2, 65536, 65537]) for (const second of [Symbol(), { toString() { return \"2\"; } }, Object.create(null)]) { const a = later(second, length); console.log(\"%i|%f|%d\", a, a, a); }",
         "const tail = Object.setPrototypeOf([\"1.5\"], Object.create(Array.prototype, { 70000: { value: Symbol() } })); tail.length = 80000; console.log(\"%i|%f\", tail, tail);",
         "const dense = Array.from({ length: 70000 }, (_, i) => i + 0.5); console.log(\"%i|%f|%d\", dense, dense, dense);",
         "const refs = Array(70000).fill(dense); refs[0] = \"1.5\"; console.log(\"%i|%f\", refs, refs);",
-        "const loop = Array(70000).fill(0); loop[0] = \"3.5\"; loop[5] = loop; loop[6] = [loop, Symbol()]; console.log(\"%i|%f\", loop, loop);",
-        "const loopOk = Array(70000).fill(0); loopOk[0] = \"3.5\"; const back = [loopOk]; loopOk[5] = back; loopOk[6] = back; console.log(\"%i|%f\", loopOk, loopOk);",
+        "for (const length of [7, 70000]) { const loop = Array(length).fill(0); loop[0] = \"3.5\"; loop[5] = loop; loop[6] = [loop, Symbol()]; console.log(\"%i|%f\", loop, loop); }",
+        "for (const length of [7, 70000]) { const loopOk = Array(length).fill(0); loopOk[0] = \"3.5\"; const back = [loopOk]; loopOk[5] = back; loopOk[6] = back; console.log(\"%i|%f\", loopOk, loopOk); }",
+        "let nested = \"1.5\"; for (const _ of Array(40).fill(0)) nested = [nested, nested]; console.log(\"%i|%f|%d\", nested, nested, nested);",
+        "const borrowed = { toString: RegExp.prototype.toString, get source() { return \"x\"; }, flags: \"\" }; for (const length of [2, 65537]) { const a = [\"1.5\", borrowed]; a.length = length; console.log(\"%i|%f\", a, a); }",
+        "console.log(\"%i|%f\", [\"1.5\", /x/g, { toString: RegExp.prototype.toString, source: \"x\", flags: \"g\" }], [\"1.5\", /x/g]);",
         "console.log(\"%o\", { a: [1, 2] });",
         "console.log(\"%o\", [1, [2, [3, [4, [5, [6]]]]]]);",
         "console.log(\"%o\", Object.defineProperty({ a: 1 }, \"hidden\", { value: 2 }));",
@@ -6553,11 +6557,20 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "NaN|NaN|NaN",
       "NaN|NaN|NaN",
       "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
+      "NaN|NaN|NaN",
       "NaN|NaN",
       "0|0.5|NaN",
       "1|1.5",
       "NaN|NaN",
+      "NaN|NaN",
       "3|3.5",
+      "3|3.5",
+      "1|1.5|NaN",
+      "NaN|NaN",
+      "NaN|NaN",
+      "1|1.5",
       "{ a: [ 1, 2, [length]: 2 ] }",
       "[ 1, [ 2, [ 3, [ 4, [ 5, [Array], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ]",
       "{ a: 1, [hidden]: 2 }",
