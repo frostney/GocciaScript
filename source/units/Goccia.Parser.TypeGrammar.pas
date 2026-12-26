@@ -327,16 +327,56 @@ end;
 // would never run. Only a function's or a class's body holds statements: a
 // '{' after `=>`, `class`, a closing bracket, a name or the end of a return
 // type (a literal, `this`, or `void` after its ':') opens one, as no object
-// literal follows those, and a ';' anywhere inside it is its own. So does an
-// object type's '{' after `as`, `satisfies` or '<', whose members a ';' ends.
-// Any other '{' is taken for an object literal.
+// literal follows those, and a ';' anywhere inside it is its own. A '{' after
+// `as`, or after a '<' that its '}' shows to open type arguments, opens an
+// object type, where a ';' ends a member. Any other '{' is taken for an object
+// literal.
 function FindStatementEnd(const ATokens: TGocciaTokenList;
   const AFrom, ATo: Integer; out ADepth: Integer): Integer;
 var
-  BodyDepth, I: Integer;
+  BodyDepth, I, TypeEnd: Integer;
+
+  // Where the '}' of the object type at AOpen is, or -1 when AOpen opens none:
+  // a ';' in it stands in brackets that hold no members, or what follows it
+  // goes on after no type argument.
+  function ObjectTypeClose(const AOpen: Integer): Integer;
+  var
+    Brackets: array of TGocciaTokenType;
+    Depth: Integer;
+  begin
+    Result := AOpen;
+    Depth := 0;
+    Brackets := nil;
+    repeat
+      case ATokens.At(Result).TokenType of
+        gttLeftBrace, gttLeftParen, gttLeftBracket, gttTemplateHead,
+        gttTemplateMiddle:
+          begin
+            if Depth = Length(Brackets) then
+              SetLength(Brackets, Depth * 2 + 8);
+            Brackets[Depth] := ATokens.At(Result).TokenType;
+            Inc(Depth);
+          end;
+        gttRightBrace, gttRightParen, gttRightBracket:
+          Dec(Depth);
+        gttSemicolon:
+          if Brackets[Depth - 1] <> gttLeftBrace then
+            Exit(-1);
+      end;
+      Inc(Result);
+    until (Depth = 0) or (Result >= ATo);
+    if (Depth > 0) or ((ATokens.At(AOpen - 1).TokenType = gttLess) and
+       ((Result >= ATo) or not (ATokens.At(Result).TokenType in [gttGreater,
+         gttRightShift, gttUnsignedRightShift, gttComma, gttBitwiseOr,
+         gttBitwiseAnd, gttLeftBracket]))) then
+      Exit(-1);
+    Dec(Result);
+  end;
+
 begin
   Result := -1;
   ADepth := 0;
+  TypeEnd := -1;
   // The depth inside the outermost body, or -1 outside every body.
   BodyDepth := -1;
   for I := AFrom to ATo - 1 do
@@ -345,13 +385,16 @@ begin
         begin
           if (BodyDepth < 0) and (I > AFrom) and
              ((ATokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
-               gttClass, gttIdentifier, gttAs, gttLess, gttRightBracket,
-               gttRightBrace, gttGreater, gttRightShift,
-               gttUnsignedRightShift, gttString, gttNumber, gttBigInt, gttTrue,
-               gttFalse, gttNull, gttThis, gttTemplate, gttTemplateTail]) or
+               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
+               gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
+               gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
+               gttTemplate, gttTemplateTail]) or
               ((ATokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
                (ATokens.At(I - 2).TokenType = gttColon))) then
-            BodyDepth := ADepth;
+            BodyDepth := ADepth
+          else if (BodyDepth < 0) and (I > AFrom) and (I > TypeEnd) and
+             (ATokens.At(I - 1).TokenType in [gttAs, gttLess]) then
+            TypeEnd := ObjectTypeClose(I);
           Inc(ADepth);
         end;
       // A '}' that closes a template substitution is a gttRightBrace; the
@@ -365,7 +408,7 @@ begin
             BodyDepth := -1;
         end;
       gttSemicolon:
-        if BodyDepth < 0 then
+        if (BodyDepth < 0) and (I > TypeEnd) then
           Exit(I);
     else
       ;

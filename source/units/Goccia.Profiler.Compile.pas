@@ -77,8 +77,8 @@ type
     // only. Tokens inside a template's substitutions and inside a type
     // annotation are passed by routines other callers share and are not
     // counted. Type syntax inside a default is counted (ADR 0333), and so is
-    // the same stepping over a pattern's computed key that a type argument list
-    // meets again once its tokens are gone (ADR 0368).
+    // the reading of a pattern's computed key in a type argument list, and the
+    // stepping over it again once its tokens are gone (ADR 0368).
     ccArrowProbeTokens,
     // Parameters visited by the accumulating default-initializer proof.
     ccParameterInitializerVisits,

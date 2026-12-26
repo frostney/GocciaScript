@@ -403,9 +403,8 @@ export function verifyTypeArgumentProbeBound(): void {
     // open a type instead (ADR 0368). Neither may read each level twice, which
     // would double the cost with every level. A list that holds no types drops
     // the tokens it read, so comparisons nested in keys may cost the square of
-    // their depth: four times as much at twice the depth. Stepping over a key
-    // again counts as arrow probe tokens, so the two counters are taken
-    // together.
+    // their depth: four times as much at twice the depth. A key counts as arrow
+    // probe tokens, so the two counters are taken together.
     const nests: [string, (n: number) => string, number?][] = [
       ["keys in the lists of keys", (n) => `${"f<({ [".repeat(n)}a + b${"]: c }: T) => void>(1)".repeat(n)}`],
       ["keys in the lists of keys in a conditional", (n) => `${"f<({ [a ? (b) : ".repeat(n)}a + b${"]: c }: T) => void>(1)".repeat(n)}`],

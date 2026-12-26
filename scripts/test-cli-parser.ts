@@ -2522,6 +2522,11 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in a call's arguments in a default", source: "let a: (x = Math.max(1; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
       { desc: "a ';' in an object literal in a default", source: "let a: (x = { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 19 },
       { desc: "a ';' in parentheses in a computed key", source: "let a: { [(1; n++)]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 13 },
+      { desc: "a ';' in an object literal compared in a computed key", source: "let a: { [n < { x: 1; n++ }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 21 },
+      { desc: "a ';' in an object literal compared in a default", source: "let a: (x = n < { x: 1; n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in parentheses in an asserted object type in a computed key", source: "let a: { [n as { x: (1; n++) }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in a tuple in an asserted object type in a computed key", source: "let a: { [n as { x: [A; B] }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in parentheses in an object type among a computed key's type arguments", source: "let a: { [n<{ x: (1; n++) }>(1)]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 20 },
     ];
     for (const { desc, source, message, column } of refused) {
       const path = join(tmp, "refused.ts");
@@ -2538,6 +2543,7 @@ console.log("Code inside or beside a type...");
       { desc: "a class body in a default", source: "let f: (x = class { a = 1; b = 2; }) => void; let v = 'ok';" },
       { desc: "a for statement in a function body in a default", source: "let f: (cb = () => { for (;;) { break; } }) => void; let v = 'ok';" },
       { desc: "a ';' in a method's body in an object literal in a default", source: "let f: (x = { m() { return 1; } }) => void; let v = 'ok';" },
+      { desc: "a ';' between the members of an object type asserted or passed as a type argument in a computed key", source: "const f: any = () => 'k', a: any = {}; let g: { [(a as { k: { l: string; m: number }; n: number }).k]: string; [f<{ k: string; n: number }[]>(a)]: string }; let v = 'ok';" },
       { desc: "a ';' in the body of a function with an object return type in a default", source: "let f: (x = function (): { k: number } { return { k: 1 }; }) => void; let v = 'ok';" },
       { desc: "a ';' in the body of a function with a literal return type in a default", source: "let f: (x = function (): 'a' { return 'a'; }) => void; let v = 'ok';" },
     ];

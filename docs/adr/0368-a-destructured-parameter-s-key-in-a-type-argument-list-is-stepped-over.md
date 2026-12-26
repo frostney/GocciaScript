@@ -42,8 +42,13 @@ call there, and so did the reader for a key that is a name.
   generic function type straight after the list's `<`, is still not read.
 - In a list, `(({ [b + 1]: x }) => x)` is a type now where it was an arrow function, as `((x) => x)` already was.
 - The check of an expression among types takes a `{` for an object type, whose members a `;` can end, after `as`,
-  `satisfies` and `<`, in annotations too. Elsewhere it still takes it for an object literal, so a key such as
-  `(y: { a: A; b: B }) => y` is not read; with `,` between the members it is.
+  after `satisfies`, and after a `<` when a token that can go on in a type argument list follows the `}`. This holds in
+  annotations too. Elsewhere it still takes it for an object literal, so a key such as `(y: { a: A; b: B }) => y` is not
+  read; with `,` between the members it is. The members are not checked, so `[f<{ a: A; n++ }>(b)]` and
+  `[a < { b; c } > d]` are let through.
+- In brackets or a template in a key, a `/` after type arguments that no `(` follows starts a regular expression, in
+  annotations too. So `[new C<T> / 2]` is read and `[(new C<T> / 2)]` is not
+  ([#3643](https://github.com/frostney/GocciaScript/issues/3643)).
 - A list that turns out to hold no types drops the tokens it read, as before. Comparisons nested in such keys therefore
   cost the square of their depth, which the nesting limit bounds.
 - What the check lets through in an annotation it lets through here, such as a missing operand in `[a +]`

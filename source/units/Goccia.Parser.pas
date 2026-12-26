@@ -20456,12 +20456,13 @@ end;
 //
 // `a < b > (c)` is a call with type arguments or two comparisons, and what
 // tells them apart is whether everything between the angle brackets is a type:
-// the list is erased, so an expression in it would be erased too. This steps
-// over the list from its '<' as TypeScript's parser does (parser.ts,
-// parseTypeArgumentsInExpression) and answers what it can belong to, a call, a
-// constructor, a value that no call follows, or several of them, by the token
-// after it; at anything that is no type it answers none, which keeps the
-// comparison reading.
+// the list is erased, so an expression in it would be erased too. Only the
+// computed key of a destructured parameter may be one
+// (SkipPatternKeyExpression). This steps over the list from its '<' as
+// TypeScript's parser does (parser.ts, parseTypeArgumentsInExpression) and
+// answers what it can belong to, a call, a constructor, a value that no call
+// follows, or several of them, by the token after it; at anything that is no
+// type it answers none, which keeps the comparison reading.
 //
 // The types are names and qualified names with type arguments, literals,
 // template literal types, `keyof`, `typeof`, `readonly`, `unique` and `infer`,
