@@ -3487,24 +3487,27 @@ begin
 end;
 
 { expandPath(dir, rel): on Windows, rel under the directory dir expanded as GocciaScript's resolver spells the paths
-  it resolves (ExpandFileName: '\' separators, '.' and '..' folded); '' elsewhere, where the prelude joins with '/' }
+  it resolves (ExpandFileName: '\' separators, '.' and '..' folded); '' elsewhere, and for a rel with an unpaired
+  surrogate, which UTF-8 would drop (ADR 0360), where the prelude joins with '/' }
 function Host_ExpandPath(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-{$IFDEF MSWINDOWS}
-  Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-    UTF8Encode(ArgStr(Args, Argc, 1))) + UTF8Encode(ArgStr(Args, Argc, 2)))));
-{$ELSE}
   Res := StrFromUnicode('');
+{$IFDEF MSWINDOWS}
+  if IsWellFormedUTF16(ArgStr(Args, Argc, 2)) then
+    Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
+      UTF8Encode(ArgStr(Args, Argc, 1))) + UTF8Encode(ArgStr(Args, Argc, 2)))));
 {$ENDIF}
   Result := True;
 end;
 
-{ A virtual file can have no disk counterpart. Resolve its parent directory and keep its configured name. }
+{ A virtual file can have no disk counterpart. Resolve its parent directory and keep its configured name. An address
+  with an unpaired surrogate is its own key: UTF-8 would drop the surrogate, and the key would be another file's
+  (ADR 0360). }
 function Host_VirtualFileKey(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Key: UnicodeString; Directory, Path: string;
 begin
   Key := ArgStr(Args, Argc, 1);
-  if not SandboxActive and IsAbsoluteFilePath(Key) then
+  if not SandboxActive and IsAbsoluteFilePath(Key) and IsWellFormedUTF16(Key) then
   begin
     Path := ExpandFileName(UTF8Encode(Key));
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));

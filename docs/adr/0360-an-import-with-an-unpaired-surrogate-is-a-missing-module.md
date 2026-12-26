@@ -27,9 +27,11 @@ characters it holds.
 
 1. **A module request with an unpaired surrogate is a missing module.** A static import, `import()`,
    `import.defer` and a typed import with such a specifier fail with `Module not found: "<specifier>"`, the
-   specifier named with every code unit it has, before any file is probed. A host module or virtual module
-   registered under exactly those code units is still found: the host looks up a registered key, and a relative
-   address under a virtual referrer, first.
+   specifier named with every code unit it has, before any file is probed. Under `--hide-paths` an absolute one is
+   shown as that option shows any host path ([ADR 0225](0225-hidden-paths-show-files-relative-to-the-config.md)).
+   A host module or virtual module registered under exactly those code units is still found: the host looks up a
+   registered key, and a relative address under a virtual referrer, first. A virtual module whose configured path has
+   an unpaired surrogate is registered under that path as written, never under the path without it.
 2. **No read is decided.** As for a NUL (ADR 0296, point 3), the import never reaches a capability check: it is
    `Module not found` under a deny scope as without one, and no read is decided or audited.
 3. **The sandbox answers the same.** Its file names are UTF-16 and may hold an unpaired surrogate, but the
@@ -40,7 +42,7 @@ characters it holds.
 
 - An import that loaded the file named by the rest of its specifier, or was `PermissionDenied` for that file,
   is now `Module not found`.
-- `import.meta.resolve` of such a specifier still returns the URL of the file named without the surrogate, and opens
-  nothing.
+- `import.meta.resolve` of such a specifier still answers for the specifier without the surrogate: the URL of that
+  file, or the address of the virtual or host module that has that name. It opens nothing.
 - Importing a sandbox file whose name has an unpaired surrogate needs a resolver that keeps the name's code units
   as far as the sandbox; it has none today.

@@ -6532,6 +6532,48 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
           throw new Error(`${desc}: expected Module not found and no read, got exit=${res.exitCode} output=${combined}`);
       }
 
+      // A virtual module at a file path is registered, and looked up, by its exact code units: a lone surrogate in
+      // either path does not make it another file's module (ADR 0360).
+      const keyDir = join(permRoot, "virtual-keys");
+      mkdirSync(keyDir, { recursive: true });
+      const plainKey = join(keyDir, "plain.js");
+      const loneKey = JSON.stringify(join(keyDir, "lone")).slice(0, -1) + '\\ud800.js"';
+      writeFileSync(
+        join(keyDir, "goccia.json"),
+        `{"modules": {${JSON.stringify(plainKey)}: {"content": "export const v = 'plain';"}, ` +
+          `${loneKey}: {"content": "export const v = 'lone';"}, ` +
+          `"./near\\ud800.js": {"content": "export const v = 'near';"}}}\n`,
+      );
+      writeFileSync(
+        join(keyDir, "app.mjs"),
+        `const dir = ${JSON.stringify(keyDir)};
+for (const specifier of [dir + "/plain.js", dir + "/plain\\ud800.js", dir + "/\\udc00plain.js", "./plain\\ud800.js",
+  dir + "/lone\\ud800.js", dir + "/lone.js", dir + "/near.js", "./near.js"]) {
+  let got;
+  try { got = (await import(specifier)).v; } catch (error) { got = error.message; }
+  console.log(JSON.stringify(got.replace(dir, "DIR")));
+}
+`,
+      );
+      const keyRes = spawnSync([resolve(RUNNER), "app.mjs", "--allow-read=."], { cwd: keyDir, env: cEnv, stdout: "pipe", stderr: "pipe" });
+      const keyLines = keyRes.stdout.toString("utf8").split("\n").filter((line) => line.startsWith('"'));
+      const keyExpected = [
+        '"plain"',
+        '"Module not found: \\"DIR/plain\\ud800.js\\""',
+        '"Module not found: \\"DIR/\\udc00plain.js\\""',
+        '"Module not found: \\"./plain\\ud800.js\\""',
+        '"lone"',
+      ];
+      if (
+        keyRes.exitCode !== 0 ||
+        JSON.stringify(keyLines.slice(0, 5)) !== JSON.stringify(keyExpected) ||
+        keyLines.length !== 8 ||
+        keyLines.slice(5).some((line) => !line.includes("not found"))
+      )
+        throw new Error(
+          `virtual modules at paths with a lone surrogate: got exit=${keyRes.exitCode} output=${keyRes.stdout}${keyRes.stderr}`,
+        );
+
       for (const ext of ["json", "js"] as const) {
         const cfgDenyDir = join(permRoot, `cfg-deny-${ext}`);
         mkdirSync(cfgDenyDir, { recursive: true });

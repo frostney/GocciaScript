@@ -50,7 +50,8 @@ none there, fails with `Module not found` naming the specifier as written. An
 import's type comes only from its `type` import attribute; the engine keeps the
 two apart, so no text in a specifier is ever read as a type. A specifier with
 an unpaired surrogate has no UTF-8 spelling and so names no host file: it fails
-with `Module not found` naming it as written, before any file is probed or any
+with `Module not found` naming it as written (an absolute one under
+`--hide-paths` as that option shows a host path), before any file is probed or any
 read is decided, unless a registered virtual module has that exact address. A
 sandbox file whose name has one cannot be imported either
 ([ADR 0360](adr/0360-an-import-with-an-unpaired-surrogate-is-a-missing-module.md)). Node reads a specifier as
