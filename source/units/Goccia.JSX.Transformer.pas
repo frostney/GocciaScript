@@ -175,7 +175,8 @@ type
     FFunctionEnd: Integer;
     // The FLastSignificant at which the last head ends that a type parameter
     // list may follow, on the next line too (NoteDeclarationHead): a class's
-    // keyword or name, or an interface's or a type alias's name.
+    // or a function's keyword or name, or an interface's or a type alias's
+    // name.
     FTypeParametersMayFollow: Integer;
     // The keyword that a declaration's name may follow, and the
     // FLastSignificant at which it ends.
@@ -943,12 +944,12 @@ end;
 
 { Notes the head of a declaration or expression that a type parameter list
   may follow, which AWord, just copied at AStart after the FLastSignificant
-  ABefore, ends: the keyword `class`, or the name after it, or the name after
-  `interface` or `type` on the keyword's line. TypeScript reads a `<` after
-  such a head as the list's, wherever the line breaks (parseTypeParameters),
-  and an interface or a type alias only with its name on the keyword's line
-  (nextTokenIsIdentifierOnSameLine): a `type` or an `interface` before a line
-  break is a name. }
+  ABefore, ends: the keyword `class` or `function`, or the name after one, or
+  the name after `interface` or `type` on the keyword's line. TypeScript reads
+  a `<` after such a head as the list's, wherever the line breaks
+  (parseTypeParameters), and an interface or a type alias only with its name
+  on the keyword's line (nextTokenIsIdentifierOnSameLine): a `type` or an
+  `interface` before a line break is a name. }
 procedure TGocciaJSXTransformer.NoteDeclarationHead(const AWord: string;
   const AStart, ABefore: Integer);
 begin
@@ -957,6 +958,7 @@ begin
   if (FDeclarationKeywordEnd > 0) and (ABefore = FDeclarationKeywordEnd) and
      not IsReservedWord(AWord) and (AWord <> KEYWORD_IMPLEMENTS) and
      ((FDeclarationKeyword = KEYWORD_CLASS) or
+      (FDeclarationKeyword = KEYWORD_FUNCTION) or
       not HasLineBreakBetween(ABefore + 1, AStart)) then
   begin
     FTypeParametersMayFollow := FLastSignificant;
@@ -965,16 +967,15 @@ begin
     FDeclarationKeywordEnd := 0;
     Exit;
   end;
-  if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_INTERFACE) or
-     (AWord = KEYWORD_TYPE) then
+  if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_FUNCTION) or
+     (AWord = KEYWORD_INTERFACE) or (AWord = KEYWORD_TYPE) then
   begin
     FDeclarationKeyword := AWord;
     FDeclarationKeywordEnd := FLastSignificant;
-    if AWord = KEYWORD_CLASS then
-    begin
+    if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_FUNCTION) then
       FTypeParametersMayFollow := FLastSignificant;
+    if AWord = KEYWORD_CLASS then
       ExpectBody;
-    end;
   end;
 end;
 
@@ -1475,7 +1476,16 @@ begin
     FLastTokenKind := ltkOperator;
   end
   else if PostfixBang or IsGeneratorStar then
-    FLastTokenKind := ltkExpressionEnd
+  begin
+    FLastTokenKind := ltkExpressionEnd;
+    // `function*` is a function's keyword as `function` is.
+    if IsGeneratorStar then
+    begin
+      FTypeParametersMayFollow := FLastSignificant;
+      FDeclarationKeyword := KEYWORD_FUNCTION;
+      FDeclarationKeywordEnd := FLastSignificant;
+    end;
+  end
   else
     FLastTokenKind := ltkOperator;
 end;

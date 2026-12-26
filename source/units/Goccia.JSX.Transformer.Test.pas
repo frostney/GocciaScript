@@ -29,6 +29,7 @@ type
     procedure TestCommaExpressionStaysOneValue;
     procedure TestPragmaThatIsNotANameIsIgnored;
     procedure TestTypeParametersOnTheLineAfterAName;
+    procedure TestTypeParametersOnTheLineAfterFunction;
   public
     procedure SetupTests; override;
   end;
@@ -99,6 +100,8 @@ begin
     TestPragmaThatIsNotANameIsIgnored);
   Test('type parameters on the line after a declaration''s or method''s name',
     TestTypeParametersOnTheLineAfterAName);
+  Test('type parameters on the line after function or a function''s name',
+    TestTypeParametersOnTheLineAfterFunction);
 end;
 
 { The message of the syntax error that transforming ASource raises, and its
@@ -469,6 +472,27 @@ begin
   for FileName in FILE_NAMES do
     Expect<string>(TransformedSource(HEADS + 'class C {}' + #10 + '<b />;',
       FileName)).ToBe(HEADS + 'class C {}' + #10 + 'createElement("b", null);');
+end;
+
+{ The same for a function: TypeScript reads a `<` after `function`, `function*`
+  or a function's name as its type parameters, even on the next line. }
+procedure TJSXTransformerTests.TestTypeParametersOnTheLineAfterFunction;
+const
+  HEADS =
+    'const f = function' + #10 + '<T>(t: T): T { return t; };' + #10 +
+    'const g = function*' + #10 + '<T>(t: T) { yield t; };' + #10 +
+    'function h' + #10 + '<T>(t: T): T { return t; }' + #10 +
+    'async function i' + #10 + '<T>(t: T) { return t; }' + #10 +
+    'function* j' + #10 + '<T>(t: T) { yield t; }' + #10;
+  FILE_NAMES: array[0..3] of string = ('input.tsx', 'input.jsx', 'input.js',
+    'input.mjs');
+var
+  FileName: string;
+begin
+  for FileName in FILE_NAMES do
+    Expect<string>(TransformedSource(HEADS + 'function k() {}' + #10 +
+      '<b />;', FileName)).ToBe(HEADS + 'function k() {}' + #10 +
+      'createElement("b", null);');
 end;
 
 begin
