@@ -23145,32 +23145,32 @@ await section("Memory budget: a substring of a built string is reserved before i
 // must be printed and the peak live heap must stay within the limit. The count
 // before the refusal is expected too, so that a reservation that refuses a
 // result that fits is caught as well. A plain input and each result take 4 MB
-// of the 16 MiB, so two results fit beside the input and a third does not. A
+// of the 15 MiB, so two results fit beside the input and a third does not. A
 // concatenation's buffer is twice its result while that fits, so the first
 // result takes 8 MB and the second, made at its own size, does not fit; an
 // input made by concatenation holds such a buffer, so one result fits beside it.
 // `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
-// `btoa` keeps no result at 16 MiB, so it runs at 18 MiB, where one result
+// `btoa` keeps no result at 15 MiB, so it runs at 18 MiB, where one result
 // fits beside its input, the bytes it encodes and the string it appends to;
-// main passes that limit before its first result. The counts flip at a limit of
-// about 16,986,076 bytes, 1.2% above 16 MiB, the same margin as #2855's
-// section. An error message and its stack, a resolved specifier and a
-// response's URL are copied more than once on their way in: the TypeError runs
-// at 32 MiB, where main passes the limit and 16 MiB does not tell, and its
-// cases and the HEAD response check the refusal and the peak only.
-// `import.meta.resolve` keeps no result before its refusal at 16 MiB, where
-// main keeps one. `import()` with a type attribute copies its request key, a
-// 9 MB copy of the specifier that does not fit beside it. A denied import's
-// error quotes the path in its message, its scope and the host's suggestion;
-// main stays within the limit there too, so that case is a guard. A denied
-// fetch's error quotes the host, and runs at 32 MiB, where main passes the
-// limit. Both check the refusal and the peak only.
+// main passes that limit before its first result. On a 64-bit build every
+// count holds from 14.5 to 16 MiB; a 32-bit build's smaller heap moves the
+// upper end down by 0.2 to 0.5 MiB, so 15 MiB keeps about half a MiB on each
+// side. An error message and its stack, a resolved specifier and a response's
+// URL are copied more than once on their way in: the TypeError runs at 32 MiB,
+// where main passes the limit, and its cases and the HEAD response check the
+// refusal and the peak only. `import.meta.resolve` keeps no result before its
+// refusal at 15 MiB, where main keeps one. `import()` with a type attribute
+// copies its request key, a 9 MB copy of the specifier that does not fit
+// beside it. A denied import's error quotes the path in its message, its scope
+// and the host's suggestion. A denied fetch's error quotes the host, and runs
+// at 32 MiB, where main passes the limit. Both check the refusal and the peak
+// only.
 await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
   const tmp = makeTmp();
   try {
     const plain = '"a".repeat(2000000)';
     // made: the results kept before the refusal, or null where only the refusal and the peak are checked; module:
-    // the program is a module (import.meta, top-level await); limit: --max-memory, 16MiB unless given; args: more
+    // the program is a module (import.meta, top-level await); limit: --max-memory, 15MiB unless given; args: more
     // runner options
     type Options = { module?: boolean; limit?: string; args?: string[] };
     const typeError =
@@ -23207,7 +23207,7 @@ await section("Memory budget: a string result is reserved before it is made (#28
         null, { module: true, limit: "32MiB" }],
     };
     const failures: string[] = [];
-    for (const [label, [input, expression, made, { module, limit = "16MiB", args = [] } = {}]] of Object.entries(cases)) {
+    for (const [label, [input, expression, made, { module, limit = "15MiB", args = [] } = {}]] of Object.entries(cases)) {
       const file = join(tmp, "string-result.js");
       writeFileSync(
         file,

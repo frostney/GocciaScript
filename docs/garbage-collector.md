@@ -278,8 +278,9 @@ throws it itself once `lastIndex` is set), the new buffer a concatenation of mor
 shorter result's buffer has the least capacity, 1,024 code units, and is made at once, as a short string is), and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
 `toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
-`Object.prototype.toString`, and the host functions' results (`StrFromUnicodeChecked` in `Goccia.VM`, which
-throws its refusal), and an engine error's message of more than 4,096 code units, such as one that quotes a
+`Object.prototype.toString`, the host functions' results, and the copy of a specifier that an import or
+`import.meta.resolve` hands to the host-module lookup (`StrFromUnicodeChecked` in `Goccia.VM`, which throws its
+refusal), and an engine error's message of more than 4,096 code units, such as one that quotes a
 property key the script made, with the stack that repeats it (`ThrowError`, which throws the limit's `RangeError`
 in its place). A string cell small enough to start in the nursery (no larger than a sixteenth of the
 nursery's bound) is not reserved: the string reservations (`HeapReserveString`, `HeapReserveCell`) succeed for it at

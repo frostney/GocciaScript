@@ -2796,7 +2796,9 @@ begin
   if not IsObject(Lookup) then Exit;
   PushRoot(Lookup);
   try
-    A[0] := StrFromUnicode(Key);
+    { the specifier is the script's, as long as it made it: reserved first, so that the copy the lookup takes does
+      not pass the limit beside the string the script holds }
+    if not StrFromUnicodeChecked(Key, A[0]) then Exit(-1);
     if not CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) then Result := -1
     else if IsString(R) then
     begin
@@ -3958,9 +3960,12 @@ begin
   if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
   else Resolver := ResolverUnder(lrEngine);
   Result := True;
-  { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address }
-  if FindHostModuleKey(UnicodeString(Spec), Registered) then
-    Exit(StrFromUnicodeChecked(Registered, Res));
+  { a host module (a virtual one too) by its key; a relative specifier in a virtual module against its address. A
+    refusal of the lookup's copy of the specifier is the script's error, as an import's is (HostResolveSpec) }
+  case LookupHostModuleKey(UnicodeString(Spec), Registered) of
+    1: Exit(StrFromUnicodeChecked(Registered, Res));
+    -1: Exit(False);
+  end;
   if IsVirtualKey(Ref) and IsRelativeSpecifier(Spec) then
     Exit(StrFromUnicodeChecked(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref), Res));
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
