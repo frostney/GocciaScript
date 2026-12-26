@@ -284,6 +284,58 @@ describe("URLSearchParams constructor's argument conversion (Web IDL)", () => {
     expect(calls).toBe(6);
   });
 
+  test("a URLSearchParams init goes through Array.prototype's @@iterator for its pairs when a script replaces it", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const own = Array.prototype[Symbol.iterator];
+    let calls = 0;
+    let q;
+    try {
+      Array.prototype[Symbol.iterator] = { values() { calls++; return own.call(this); } }.values;
+      q = new URLSearchParams(p);
+    } finally {
+      Array.prototype[Symbol.iterator] = own;
+    }
+    expect(q.toString()).toBe("a=1&b=2");
+    expect(calls).toBe(2);
+  });
+
+  test("an array init with an @@iterator of its own goes through it", () => {
+    const init = [["a", "1"]];
+    init[Symbol.iterator] = { *pairs() { yield ["x", "y"]; } }.pairs;
+    expect(new URLSearchParams(init).toString()).toBe("x=y");
+  });
+
+  test("an array iterator next made a getter is called, not a value Object.prototype gives", () => {
+    const proto = Object.getPrototypeOf([][Symbol.iterator]());
+    const own = Object.getOwnPropertyDescriptor(proto, "next");
+    let p;
+    try {
+      Object.defineProperty(proto, "next", { get() { return () => ({ done: true }); }, configurable: true });
+      Object.prototype.value = own.value;
+      p = new URLSearchParams([["a", "1"]]);
+    } finally {
+      delete Object.prototype.value;
+      Object.defineProperty(proto, "next", own);
+    }
+    expect(p.toString()).toBe("");
+  });
+
+  test("a URLSearchParams init's iterator next made a getter is called, not a value Object.prototype gives", () => {
+    const p = new URLSearchParams("a=1");
+    const proto = Object.getPrototypeOf(p.entries());
+    const own = Object.getOwnPropertyDescriptor(proto, "next");
+    let q;
+    try {
+      Object.defineProperty(proto, "next", { get() { return () => ({ done: true }); }, configurable: true });
+      Object.prototype.value = own.value;
+      q = new URLSearchParams(p);
+    } finally {
+      delete Object.prototype.value;
+      Object.defineProperty(proto, "next", own);
+    }
+    expect(q.toString()).toBe("");
+  });
+
   test("a URLSearchParams made from another has pairs of its own", () => {
     const p = new URLSearchParams("a=1&b=2");
     const q = new URLSearchParams(p);

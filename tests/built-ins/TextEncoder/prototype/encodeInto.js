@@ -214,6 +214,8 @@ describe("TextEncoder.prototype.encodeInto's argument conversion (Web IDL)", () 
     expect(log).toEqual(["source"]);
   });
 
+  // Web IDL first checks that both arguments are given; GocciaScript leaves that check out (#3629), and this test
+  // changes when it is added
   test("a missing or undefined destination converts the source, then fails the destination check", () => {
     const log = [];
     const source = { toString() { log.push("source"); return "a"; } };

@@ -6,14 +6,15 @@ const
     '// Goccia.Modules asks Goccia.HostAPI''s hook, which calls shared.loadHostModule(key, filePath): undefined for no host'#10 +
     '// module, the source text, or the export names and values interleaved. Called first, with the global object, the'#10 +
     '// host''s natives (n) and the preludes'' shared internals; gives the other preludes Web IDL''s conversions of a string'#10 +
-    '// argument and of a sequence (shared.toDOMString, toUSVString and sequenceOf).'#10 +
+    '// argument and of a sequence (shared.toDOMString, toUSVString and sequenceOf), and the check that an array''s iteration'#10 +
+    '// and another built-in''s are still the built-in ones (shared.iterationIntact).'#10 +
     '(function (G, n, shared) {'#10 +
     '  ''use strict'';'#10 +
     '  // what the functions below call, captured before any script runs: a module imported after a script changed a'#10 +
     '  // prototype method or a global loads as it would have before'#10 +
     '  const { TypeError, SyntaxError, Uint8Array } = G;'#10 +
     '  const ObjectKeys = Object.keys, ObjectFreeze = Object.freeze, ObjectHasOwn = Object.hasOwn;'#10 +
-    '  const ArrayIsArray = Array.isArray, JSONParse = JSON.parse, MathMax = Math.max, defineProperty = Object.defineProperty;'#10 +
+    '  const ArrayIsArray = Array.isArray, JSONParse = JSON.parse, MathMax = Math.max;'#10 +
     '  const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);'#10 +
     '  const StringPrototypeLastIndexOf = uncurryThis(String.prototype.lastIndexOf), StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);'#10 +
     '  const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);'#10 +
@@ -35,7 +36,7 @@ const
     '  // so a script that replaces String, String.prototype.toWellFormed or a Symbol''s methods does not reach them.'#10 +
     '  const StringCtor = String, StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed), ReflectApply = Reflect.apply;'#10 +
     '  const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, MathTrunc = Math.trunc;'#10 +
-    '  const ArrayPrototype = Array.prototype, SymIterator = Symbol.iterator;'#10 +
+    '  const ArrayPrototype = Array.prototype, ObjectPrototype = Object.prototype, SymIterator = Symbol.iterator;'#10 +
     '  const ArrayValues = ArrayPrototype[SymIterator], ArrayIteratorProto = getPrototypeOf([][SymIterator]());'#10 +
     '  const ArrayIteratorNext = ArrayIteratorProto.next;'#10 +
     '  // Web IDL DOMString: ToString, which throws a TypeError for a Symbol, and for an object whose ToPrimitive gives one'#10 +
@@ -48,37 +49,44 @@ const
     '    return StringCtor(v);'#10 +
     '  };'#10 +
     '  // Web IDL USVString: the DOMString with each lone surrogate replaced by U+FFFD'#10 +
-    '  const toUSVString = (v, what) => StringPrototypeToWellFormed(typeof v === ''string'' ? v : toDOMString(v, what));'#10 +
+    '  const toUSVString = (v) => StringPrototypeToWellFormed(typeof v === ''string'' ? v : toDOMString(v));'#10 +
     '  // (IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object, B.3.6)'#10 +
     '  const isCallable = (f) => typeof f === ''function'' || (typeof f === ''undefined'' && f !== undefined);'#10 +
     '  const isObject = (v) => v !== null && (typeof v === ''object'' || typeof v === ''function'');'#10 +
-    '  // whether an array''s iteration is still the built-in one: Array.prototype''s @@iterator and %ArrayIteratorPrototype%''s'#10 +
-    '  // next as data properties holding the originals (read as descriptors, so no getter a script put there runs)'#10 +
-    '  const arrayIterationIntact = () => {'#10 +
-    '    const d = getOwnPropertyDescriptor(ArrayIteratorProto, ''next''), m = getOwnPropertyDescriptor(ArrayPrototype, SymIterator);'#10 +
-    '    return d !== undefined && d.value === ArrayIteratorNext && m !== undefined && m.value === ArrayValues;'#10 +
+    '  // whether an array''s iteration is still the built-in one (Array.prototype''s @@iterator and %ArrayIteratorPrototype%''s'#10 +
+    '  // next hold the originals) and, when o is given, o''s own k holds v. Each is read as a descriptor, so no getter a'#10 +
+    '  // script put there runs, and a descriptor''s value only once Object.prototype has no value property: an accessor''s'#10 +
+    '  // descriptor has no value of its own, so its value is then undefined rather than one a script put on Object.prototype'#10 +
+    '  const iterationIntact = (o, k, v) => {'#10 +
+    '    if (ObjectHasOwn(ObjectPrototype, ''value'')) return false;'#10 +
+    '    const d = getOwnPropertyDescriptor(ArrayIteratorProto, ''next'');'#10 +
+    '    if (d === undefined || d.value !== ArrayIteratorNext) return false;'#10 +
+    '    const m = getOwnPropertyDescriptor(ArrayPrototype, SymIterator);'#10 +
+    '    if (m === undefined || m.value !== ArrayValues) return false;'#10 +
+    '    if (o === undefined) return true;'#10 +
+    '    const e = getOwnPropertyDescriptor(o, k);'#10 +
+    '    return e !== undefined && e.value === v;'#10 +
     '  };'#10 +
     '  // Web IDL "create a sequence from an iterable": the iterator made with method (the @@iterator the caller read once),'#10 +
     '  // its next read once, and each value converted as it arrives; a conversion that throws ends it without closing the'#10 +
-    '  // iterator. what names the call in the messages ("construct ''Headers''"). An array whose method is the built-in'#10 +
-    '  // values, while %ArrayIteratorPrototype%.next is the original, is read by index instead: the same reads of its length'#10 +
-    '  // and elements, in the same order, without an iterator object or a result object for each element'#10 +
+    '  // iterator. what names the call in the messages ("construct ''Headers''"). When method is the built-in values, the'#10 +
+    '  // iterable an array, and the next read from its iterator the built-in one, the array is read by index instead: the'#10 +
+    '  // same reads of its length and elements, in the same order, without a call and a result object for each element.'#10 +
+    '  // The read of next is the standard''s own, so a getter a script put there runs once, as it would anyway'#10 +
     '  const sequenceOf = (iterable, method, convert, what) => {'#10 +
     '    const items = [];'#10 +
-    '    if (method === ArrayValues && ArrayIsArray(iterable)) {'#10 +
-    '      const d = getOwnPropertyDescriptor(ArrayIteratorProto, ''next'');'#10 +
-    '      if (d !== undefined && d.value === ArrayIteratorNext) {'#10 +
-    '        // %ArrayIteratorPrototype%.next reads the length (LengthOfArrayLike) before each element'#10 +
-    '        for (let i = 0; ; i++) {'#10 +
-    '          const len = MathTrunc(+iterable.length);'#10 +
-    '          if (!(i < len)) return items;'#10 +
-    '          append(items, convert(iterable[i]));'#10 +
-    '        }'#10 +
-    '      }'#10 +
-    '    }'#10 +
     '    const it = ReflectApply(method, iterable, []);'#10 +
     '    if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);'#10 +
     '    const next = it.next;'#10 +
+    '    // (IsArray last: it throws for a revoked Proxy, as the built-in next''s read of the length would)'#10 +
+    '    if (next === ArrayIteratorNext && method === ArrayValues && ArrayIsArray(iterable)) {'#10 +
+    '      // %ArrayIteratorPrototype%.next reads the length (LengthOfArrayLike) before each element'#10 +
+    '      for (let i = 0; ; i++) {'#10 +
+    '        const len = MathTrunc(+iterable.length);'#10 +
+    '        if (!(i < len)) return items;'#10 +
+    '        append(items, convert(iterable[i]));'#10 +
+    '      }'#10 +
+    '    }'#10 +
     '    for (;;) {'#10 +
     '      if (!isCallable(next)) throw new TypeError(`Failed to ${what}: iterator.next is not a function`);'#10 +
     '      const r = ReflectApply(next, it, []);'#10 +
@@ -90,7 +98,7 @@ const
     '  shared.toDOMString = toDOMString;'#10 +
     '  shared.toUSVString = toUSVString;'#10 +
     '  shared.sequenceOf = sequenceOf;'#10 +
-    '  shared.arrayIterationIntact = arrayIterationIntact;'#10 +
+    '  shared.iterationIntact = iterationIntact;'#10 +
     ''#10 +
     '  const registry = Object.create(null);'#10 +
     '  shared.hostModules = registry;'#10 +

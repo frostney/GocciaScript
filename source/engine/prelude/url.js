@@ -19,7 +19,7 @@
   // %IteratorPrototype%, the URLSearchParams iterators' prototype's prototype
   const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
   // modules.js's Web IDL conversions: USVString (a Symbol is a TypeError), and a sequence from an iterable
-  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf, arrayIterationIntact = shared.arrayIterationIntact;
+  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf, iterationIntact = shared.iterationIntact;
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   // urlSet's setter kinds: Goccia.URL.Parser's TGocciaURLStateOverride ordinals
   const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;
@@ -50,6 +50,7 @@
     // ---------------- URLSearchParams ----------------
     let paramsList, listOf, isParams;   // set by URLSearchParams's static block
 
+    // the built-in entries and the iterators' next, which the constructor's copy of another URLSearchParams checks for:
     // set once the class and its iterator prototype below are built
     let ParamsEntries, ParamsIteratorNext;
     class URLSearchParams {
@@ -70,14 +71,11 @@
             // another URLSearchParams read through the built-in entries iterator, whose next and the arrays' iteration
             // are still the originals (read as descriptors): the sequence it gives is its pairs as they are, already
             // well-formed strings, so they are copied without an iterator and a conversion for each
-            if (method === ParamsEntries && #list in init && arrayIterationIntact()) {
-              const d = getOwnPropertyDescriptor(ParamsIteratorProto, 'next');
-              if (d !== undefined && d.value === ParamsIteratorNext) {
-                const l = init.#list, copy = [];
-                for (let i = 0; i < l.length; i++) append(copy, [l[i][0], l[i][1]]);
-                this.#list = copy;
-                return;
-              }
+            if (method === ParamsEntries && #list in init && iterationIntact(ParamsIteratorProto, 'next', ParamsIteratorNext)) {
+              const l = init.#list, copy = [];
+              for (let i = 0; i < l.length; i++) append(copy, [l[i][0], l[i][1]]);
+              this.#list = copy;
+              return;
             }
             const pairs = sequenceOf(init, method, (pair) => {
               const inner = isObject(pair) ? pair[SymIterator] : undefined;
@@ -212,7 +210,6 @@
     }
     // the iterators see the list as it changes (an index into the owner's current pairs)
     const ParamsIteratorProto = ObjectCreate(IteratorProto);
-    // the built-in entries and the iterators' next, which the constructor's copy of another URLSearchParams checks for
     // an iterator's state is its internal slot, a private field that only this class adds (the return of its base
     // hands it the object to add it to): next and structuredClone (which refuses an iterator) see it whatever prototype
     // the iterator has, and an object that only inherits from the iterator prototype lacks it

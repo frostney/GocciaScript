@@ -604,8 +604,9 @@
       encodeInto(source, destination) {
         TextEncoder.#check(this, 'encodeInto');
         // Web IDL's check that both arguments are given is left out: reading arguments here makes every call build an
-        // arguments object, about a quarter of the call's time for a short string (#3629). A missing destination
-        // fails the destination check below instead
+        // arguments object, about a fifth of the call's time for a short string (#3629). A missing destination
+        // fails the destination check below instead.
+        //
         // Web IDL converts the arguments in order: the source (a USVString, as encode's input) before the destination is
         // checked
         const s = typeof source === 'string' ? source : toDOMString(source);
