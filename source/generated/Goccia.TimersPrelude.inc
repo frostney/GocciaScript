@@ -7,8 +7,8 @@ const
     '//'#10 +
     '// Real timers: the clock jumps to the next due timer whenever the engine runs out of work (Goccia.HostAPI''s event loop'#10 +
     '// calls shared.timers.fireNext once the microtasks drain), and the test runner drains a test''s timers when its body'#10 +
-    '// ends. Fake timers: the clock moves only when the suite moves it (advanceTimersByTime and the rest), with the'#10 +
-    '// semantics probed against Vitest 4.1.10''s fake timers that the ADR tabulates.'#10 +
+    '// and its hooks end. Fake timers: the clock moves only when the suite moves it (advanceTimersByTime and the rest),'#10 +
+    '// with the semantics probed against Vitest 4.1.10''s fake timers that the ADR tabulates.'#10 +
     '//'#10 +
     '// Called once per realm with the global object, the host''s natives (n) and the preludes'' shared internals'#10 +
     '// (reads shared.webGlobal and shared.exposeTimers; sets shared.timers and shared.hostModules[''goccia:timers'']).'#10 +
@@ -47,8 +47,9 @@ const
     '  const NOT_MOCKED = ''A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.'';'#10 +
     ''#10 +
     '  // ---------------- the queue ----------------'#10 +
-    '  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting, armed }. A host timer (AbortSignal.timeout''s) is'#10 +
-    '  // not one of the timers fake timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)'#10 +
+    '  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting, armed, root }. root is its own id, or the'#10 +
+    '  // root of the timer whose callback started it. A host timer (AbortSignal.timeout''s) is not one of the timers fake'#10 +
+    '  // timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)'#10 +
     '  const queue = new Map();'#10 +
     '  let nextId = 1;'#10 +
     '  // real timers: the order timers were started in. An interval is started again once its callback and the'#10 +
@@ -126,7 +127,12 @@ const
     '  // running task, so a microtask the callback queued, like a host task, is not a timer''s task'#10 +
     '  let taskNesting = 0;'#10 +
     '  const active = [];         // real timers: those whose callbacks run now, an outer one first'#10 +
-    '  let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it'#10 +
+    '  // real timers, while a test runner attributes what a callback throws: a unit of the test file (its load, a hook list,'#10 +
+    '  // a test) starts with begin, and owns the timers started while it runs and those their callbacks start, except those'#10 +
+    '  // an earlier unit''s timer starts (ADR 0353)'#10 +
+    '  let unitFrom = 1;          // the first timer id of the unit that runs now'#10 +
+    '  let parked = null;         // the first exception a timer of that unit threw'#10 +
+    '  const strays = [];         // the first exception each timer of a unit that has ended threw: { error, root }'#10 +
     '  let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved'#10 +
     '  const hostTasks = [];      // resolvers of the async advances'' yields, run once the microtasks drain'#10 +
     ''#10 +
@@ -155,7 +161,8 @@ const
     '    const at = host && fake ? realNow : now;'#10 +
     '    if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;'#10 +
     '    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,'#10 +
-    '      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true };'#10 +
+    '      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true,'#10 +
+    '      root: active.length > 0 ? active[active.length - 1].root : id };'#10 +
     '    MapPrototypeSet(queue, id, t);'#10 +
     '    if (!fake && heaped) place(t);'#10 +
     '    return id;'#10 +
@@ -256,7 +263,7 @@ const
     '  // which stays queued: Goccia.HostAPI''s TimerBudgetSpent decides what follows.'#10 +
     '  // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.'#10 +
     '  // park: a test runner attributes the work''s errors to the unit that left it (Goccia.Promise''s JobErrorsToHost), so'#10 +
-    '  // a callback''s exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as'#10 +
+    '  // a callback''s exception is kept; otherwise it propagates out of the event loop and fails the run as'#10 +
     '  // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.'#10 +
     '  // final: the test report is done, so the intervals wait while other timers run (ADR 0259)'#10 +
     '  // starts: the first call of a run, which has its whole budget'#10 +
@@ -269,14 +276,22 @@ const
     '    if (t === undefined) return false;'#10 +
     '    if (!spend(t)) return LOOP_LIMIT;'#10 +
     '    if (!park) { run(t); return true; }'#10 +
-    '    try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }'#10 +
+    '    try { run(t); } catch (e) { keep(t, e); }'#10 +
     '    return true;'#10 +
     '  }'#10 +
-    '  // the test runner, after a test body: its fetch tasks (a data: URL''s response, ADR 0284) and timers, the fetch tasks'#10 +
-    '  // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers'#10 +
-    '  // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,'#10 +
-    '  // which the fake members do not reach: the faked ones are the fake timers'' API''s to run. It has a budget of its'#10 +
-    '  // own, and so have the hooks that run after it'#10 +
+    '  function begin() { unitFrom = nextId; }'#10 +
+    '  function keep(t, error) {'#10 +
+    '    if (t.root >= unitFrom) { if (parked === null) parked = { error }; return; }'#10 +
+    '    for (let i = 0; i < strays.length; i++) if (strays[i].root === t.root) return;'#10 +
+    '    append(strays, { error, root: t.root });'#10 +
+    '  }'#10 +
+    '  // what a timer of the unit that ends threw, or null'#10 +
+    '  function takeError() { const p = parked; parked = null; return p; }'#10 +
+    '  // the test runner, after a test body, its hooks and a nested suite''s afterAll: the fetch tasks (a data: URL''s'#10 +
+    '  // response, ADR 0284) and timers, the fetch tasks first as the event loop runs them, its intervals with the timers'#10 +
+    '  // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its'#10 +
+    '  // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'''#10 +
+    '  // API''s to run. It has a budget of its own, and so have the hooks that run after it'#10 +
     '  async function drainTest() {'#10 +
     '    refill();'#10 +
     '    for (let waits = 0; ;) {'#10 +
@@ -288,10 +303,10 @@ const
     '      }'#10 +
     '      const t = earliest(Infinity, fake || oneShotPending(), fake);'#10 +
     '      if (t === undefined || !spend(t)) break;'#10 +
-    '      try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }'#10 +
+    '      try { run(t); } catch (e) { keep(t, e); }'#10 +
     '      await yieldTask();'#10 +
     '    }'#10 +
-    '    const p = parked;'#10 +
+    '    const p = takeError();'#10 +
     '    discard();'#10 +
     '    refill();'#10 +
     '    return p;'#10 +
@@ -507,7 +522,7 @@ const
     '    MapPrototypeForEach(queue, (t) => { t.armed = true; });'#10 +
     '    for (let i = 0; i < active.length; i++) active[i].armed = false;'#10 +
     '  }'#10 +
-    '  shared.timers = { fireNext, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;
