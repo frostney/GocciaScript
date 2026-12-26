@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 1010 -->
+<!-- doc-length-limit: 985 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -587,7 +587,7 @@ scripts/library/library-test.sh            # use it from C; needs cc, or the com
 ```
 
 - **lwpt.** [lwpt](https://github.com/frostney/lwpt) reads [`lwpt.toml`](../lwpt.toml). No release of it builds libraries yet, so `install-lwpt.sh` compiles the exact commit in `scripts/library/lwpt-commit.txt`. The script and `lwpt build` run the `fpc` on `PATH`, and the script stops when that is not the build `toolchain.lock` pins ([Prerequisites](#prerequisites)). After a change to `[package]` in `lwpt.toml`, run `build/lwpt install` and commit `lwpt.cfg` and `lwpt.lock`.
-- **Same options as the programs.** Use `--mode release`: with the entry's flags it gives the options `build.pas --prod` compiles the engine's programs with. One thing differs: the library compiles the preludes each time it makes an engine, because only `build.pas` embeds their snapshot so far.
+- **Compared with the programs.** Use `--mode release`: with the entry's flags it optimizes as `build.pas --prod` does for the engine's programs, with the same defines and floating-point rules. Three things differ: the code is position-independent, as a library's has to be; lwpt also passes `-CX -XX`, which leave out unused code when linking; and the library compiles the preludes each time it makes an engine, because only `build.pas` embeds their snapshot so far.
 - **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for `build.pas`.
 - **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread.
 - **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.

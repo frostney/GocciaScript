@@ -11,7 +11,7 @@ directory=$PWD/build/library
 compile=("${CC:-cc}" -std=gnu11 -O1 -Wall -Wextra -Werror)
 suffix=
 case "$(uname -s)" in
-  Darwin) library=libgoccia.dylib; link=(-L"$directory" -lgoccia -Wl,-rpath,"$directory"); system=() ;;
+  Darwin) library=libgoccia.dylib; link=(-L"$directory" -lgoccia -Wl,-rpath,"$directory"); system=(-lpthread) ;;
   Linux) library=libgoccia.so; link=(-L"$directory" -lgoccia -Wl,-rpath,"$directory"); system=(-pthread -ldl) ;;
   # the compiler's thread library goes into the program, which then needs nothing beside it but the library
   *) library=goccia.dll; link=("$directory/goccia.dll"); system=(-static -pthread -lpsapi); suffix=.exe ;;

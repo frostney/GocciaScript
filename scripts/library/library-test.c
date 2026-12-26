@@ -2,14 +2,15 @@
 
    One source, built twice by library-test.sh: with LINKED the system loads the library as the program starts, without
    it the program loads it with dlopen or LoadLibrary, and then unloads it too. Each case in CASES runs in both
-   builds, except the one that unloads the library. A failed check ends the program at once with status 1 and one line that names
-   the case and says what was expected and what came instead.
+   builds, except the one that unloads the library. A failed check ends the program at once with status 1 and a message
+   that names the case and says what was expected and what came instead.
 
    To add a case: write a `static void name(void)` that uses `lib` and the helpers below, and put it in CASES. */
 
 #define _GNU_SOURCE
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,15 +50,16 @@ static struct library lib;
 
 /* ---- checks ---- */
 
-static const char *current_case = "start";
+/* the main thread sets it while the watchdog may read it */
+static _Atomic(const char *) current_case = "start";
 
-static void fail(const char *format, ...) {
+__attribute__((noreturn)) static void fail(const char *format, ...) {
   char text[4096];
   va_list arguments;
   va_start(arguments, format);
   vsnprintf(text, sizeof text, format, arguments);
   va_end(arguments);
-  fprintf(stderr, "library-test: FAILED in \"%s\": %s\n", current_case, text);
+  fprintf(stderr, "library-test: FAILED in \"%s\": %s\n", atomic_load(&current_case), text);
   fflush(stderr);
   _exit(1);
 }
@@ -135,6 +137,12 @@ static void expect(void *engine, int status, const char *source, const char *tex
 
 /* ---- threads ---- */
 
+/* every pthread call goes through here: a lock or a wait that failed would let the case pass without testing anything */
+#define THREADS(call) check_threads(#call, call)
+static void check_threads(const char *call, int error) {
+  if (error) fail("%s: %s", call, strerror(error));
+}
+
 enum { TOGETHER = 4 };
 
 struct barrier {
@@ -148,20 +156,19 @@ static struct barrier meeting = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIAL
 /* returns once all TOGETHER threads are here */
 static void meet(void) {
   int round;
-  pthread_mutex_lock(&meeting.lock);
+  THREADS(pthread_mutex_lock(&meeting.lock));
   round = meeting.round;
   if (++meeting.waiting == TOGETHER) {
     meeting.waiting = 0;
     meeting.round++;
-    pthread_cond_broadcast(&meeting.open);
+    THREADS(pthread_cond_broadcast(&meeting.open));
   }
-  while (round == meeting.round) pthread_cond_wait(&meeting.open, &meeting.lock);
-  pthread_mutex_unlock(&meeting.lock);
+  while (round == meeting.round) THREADS(pthread_cond_wait(&meeting.open, &meeting.lock));
+  THREADS(pthread_mutex_unlock(&meeting.lock));
 }
 
 static void start(pthread_t *thread, void *(*body)(void *), void *argument) {
-  int error = pthread_create(thread, NULL, body, argument);
-  if (error) fail("pthread_create: %s", strerror(error));
+  THREADS(pthread_create(thread, NULL, body, argument));
 }
 
 /* runs body on `count` threads at a time, with its number in the group as argument, and waits for them */
@@ -169,7 +176,7 @@ static void run_threads(int count, void *(*body)(void *)) {
   pthread_t threads[TOGETHER];
   int i;
   for (i = 0; i < count; i++) start(&threads[i], body, (void *)(intptr_t)i);
-  for (i = 0; i < count; i++) pthread_join(threads[i], NULL);
+  for (i = 0; i < count; i++) THREADS(pthread_join(threads[i], NULL));
 }
 
 /* the memory the process holds, in KiB: what grows when a thread or a load leaves something behind */
@@ -334,8 +341,13 @@ static void *use_foreign_engine(void *engine) {
 static void engine_stays_on_its_thread(void) {
   pthread_t thread;
   void *engine = create();
+  const char *text;
+  expect(engine, COMPLETED, "'the owner\\'s result'", "the owner's result");
+  text = lib.goccia_engine_text(engine);
   start(&thread, use_foreign_engine, engine);
-  pthread_join(thread, NULL);
+  THREADS(pthread_join(thread, NULL));
+  if (lib.goccia_engine_text(engine) != text || strcmp(text, "the owner's result") != 0)
+    fail("calls from another thread changed the result to: %s", lib.goccia_engine_text(engine));
   expect(engine, COMPLETED, "2 + 2", "4");
   destroy(engine);
 }
@@ -364,30 +376,43 @@ static void *work(void *number) {
 
 static void threads_at_the_same_time(void) { run_threads(TOGETHER, work); }
 
-static void *arithmetic_on_a_thread(void *unusual) {
-  struct settings original = read_settings(), host = original;
-  void *engine;
-  if (unusual) host = unusual_settings(original);
+/* one run while the thread has the settings `host`, checked under the C program's own, which printing needs */
+static void run_under(struct settings host, struct settings original, void *engine, int status, const char *source,
+                      const char *text) {
+  const char *got_text;
+  int got;
   write_settings(host);
-  engine = lib.goccia_engine_create(NULL, 0);
-  expect_settings("creating an engine", host);
-  lib.goccia_engine_run(engine, ARITHMETIC, sizeof ARITHMETIC - 1);
+  got = lib.goccia_engine_run(engine, source, strlen(source));
   expect_settings("a run", host);
-  lib.goccia_engine_run(engine, "throw 1 / 3", 11);
-  expect_settings("a run that threw", host);
+  got_text = lib.goccia_engine_text(engine);
+  expect_settings("reading the result", host);
   write_settings(original);
-  expect(engine, COMPLETED, ARITHMETIC, ARITHMETIC_RESULT);
+  if (got != status || strcmp(got_text, text) != 0)
+    fail("under the host's settings %llx/%x %s\n  expected status %d and: %s\n  got status %d and: %s", host.vector,
+         host.x87, source, status, text, got, got_text);
+}
+
+static void *arithmetic_on_a_thread(void *unusual) {
+  struct settings original = read_settings(), host = unusual ? unusual_settings(original) : original;
+  char message[512] = "no reason given";
+  void *engine;
+  int status;
   write_settings(host);
-  lib.goccia_engine_run(engine, ARITHMETIC, sizeof ARITHMETIC - 1);
-  lib.goccia_engine_text(engine);
+  engine = lib.goccia_engine_create(message, sizeof message);
+  expect_settings("creating an engine", host);
   write_settings(original);
-  if (strcmp(lib.goccia_engine_text(engine), ARITHMETIC_RESULT) != 0)
-    fail("under the host's settings %llx/%x the arithmetic gave\n  %s\n  and not\n  %s", host.vector, host.x87,
-         lib.goccia_engine_text(engine), ARITHMETIC_RESULT);
+  if (!engine) fail("no engine under the host's settings %llx/%x: %s", host.vector, host.x87, message);
+  run_under(host, original, engine, COMPLETED, ARITHMETIC, ARITHMETIC_RESULT);
+  run_under(host, original, engine, THREW, "throw new Error(1 / 3)", "Error: 0.3333333333333333");
+  run_under(original, original, engine, COMPLETED, ARITHMETIC, ARITHMETIC_RESULT);
+  run_under(host, original, engine, COMPLETED, ARITHMETIC, ARITHMETIC_RESULT);
   write_settings(host);
-  lib.goccia_engine_free(engine);
+  lib.goccia_engine_jit(engine);
+  expect_settings("asking for the JIT", host);
+  status = lib.goccia_engine_free(engine);
   expect_settings("freeing the engine", host);
   write_settings(original);
+  if (status != COMPLETED) fail("freeing the engine gave %d", status);
   return NULL;
 }
 
@@ -396,9 +421,9 @@ static void floating_point_settings(void) {
   arithmetic_on_a_thread(NULL);
   arithmetic_on_a_thread(&thread);
   start(&thread, arithmetic_on_a_thread, NULL);
-  pthread_join(thread, NULL);
+  THREADS(pthread_join(thread, NULL));
   start(&thread, arithmetic_on_a_thread, &thread);
-  pthread_join(thread, NULL);
+  THREADS(pthread_join(thread, NULL));
 }
 
 static void *use_engine_once(void *unused) {
@@ -422,11 +447,11 @@ static struct {
 
 static void *use_engine_and_stay(void *unused) {
   use_engine_once(unused);
-  pthread_mutex_lock(&pool.lock);
+  THREADS(pthread_mutex_lock(&pool.lock));
   pool.idle++;
-  pthread_cond_broadcast(&pool.changed);
-  while (!pool.over) pthread_cond_wait(&pool.changed, &pool.lock);
-  pthread_mutex_unlock(&pool.lock);
+  THREADS(pthread_cond_broadcast(&pool.changed));
+  while (!pool.over) THREADS(pthread_cond_wait(&pool.changed, &pool.lock));
+  THREADS(pthread_mutex_unlock(&pool.lock));
   return NULL;
 }
 
@@ -436,17 +461,17 @@ static int pool_size;
 
 static void engine_on_a_pool_thread(void) {
   start(&pool_threads[pool_size++], use_engine_and_stay, NULL);
-  pthread_mutex_lock(&pool.lock);
-  while (pool.idle < pool_size) pthread_cond_wait(&pool.changed, &pool.lock);
-  pthread_mutex_unlock(&pool.lock);
+  THREADS(pthread_mutex_lock(&pool.lock));
+  while (pool.idle < pool_size) THREADS(pthread_cond_wait(&pool.changed, &pool.lock));
+  THREADS(pthread_mutex_unlock(&pool.lock));
 }
 
 static void end_pool(void) {
-  pthread_mutex_lock(&pool.lock);
+  THREADS(pthread_mutex_lock(&pool.lock));
   pool.over = 1;
-  pthread_cond_broadcast(&pool.changed);
-  pthread_mutex_unlock(&pool.lock);
-  while (pool_size > 0) pthread_join(pool_threads[--pool_size], NULL);
+  THREADS(pthread_cond_broadcast(&pool.changed));
+  THREADS(pthread_mutex_unlock(&pool.lock));
+  while (pool_size > 0) THREADS(pthread_join(pool_threads[--pool_size], NULL));
   pool.over = pool.idle = 0;
 }
 
@@ -504,7 +529,6 @@ static const struct {
 static void *watch(void *seconds) {
   sleep((unsigned)(intptr_t)seconds);
   fail("still running after %d seconds", (int)(intptr_t)seconds);
-  return NULL;
 }
 
 static void report_jit(void) {
@@ -543,8 +567,8 @@ int main(int argc, char **argv) {
 #endif
   report_jit();
   for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
-    current_case = CASES[i].name;
-    printf("%s\n", current_case);
+    atomic_store(&current_case, CASES[i].name);
+    printf("%s\n", CASES[i].name);
     CASES[i].run();
   }
   printf("all %d cases passed\n", (int)(sizeof CASES / sizeof CASES[0]));

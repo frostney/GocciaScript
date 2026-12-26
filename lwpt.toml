@@ -8,8 +8,8 @@ name = "gocciascript"
 # the directories the engine compiles from; the first one that has a unit wins, as in build.pas
 units = ["source/engine", "source/units", "source/shared", "source/generated"]
 
-# The flags are those build.pas gives the engine's programs (GocciaArgs) that `--mode release` does not already set,
-# so the library's code is the same as theirs.
+# With `--mode release`, these flags give the optimization, defines and floating-point rules that build.pas gives the
+# engine's programs (GocciaArgs), so that the library's speed can be compared with theirs.
 [build.goccia]
 source = "source/library/GocciaLibrary.dpr"
 output = "build/library/goccia"

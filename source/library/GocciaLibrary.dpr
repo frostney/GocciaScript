@@ -12,7 +12,8 @@ library GocciaLibrary;
   - Each function runs under the engine's floating-point settings and gives the host its own back, whichever way it
     returns (Goccia.FloatingPoint). The scope opens before anything else and closes after everything else, so nothing
     of the runtime runs under the host's settings and nothing the runtime sets stays.
-  - No exception leaves the library: each comes back as a status or a nil and a message.
+  - No exception leaves the library: each comes back as a status or a nil and a message. An engine fault, after which
+    the engine's memory cannot be trusted, ends the process with its diagnostic as in every application (ADR 0201).
   - An engine belongs to the thread that created it, which has one at a time (#3513). Freeing it gives back all that
     the engine and Free Pascal's runtime keep for that thread, because a host's thread can live on without calling
     the library again, and the library can only give its memory back when it is unloaded if no thread holds any. }
@@ -25,6 +26,7 @@ uses
 
   Goccia.Core,
   Goccia.Embed,
+  Goccia.EngineFault,
   Goccia.FloatingPoint,
   Goccia.ThreadCleanupRegistry,
   Goccia.VM;
@@ -36,6 +38,8 @@ const
   RUN_REFUSED = 2;
 
   SOURCE_NAME = 'library-test.js';
+  { where an engine fault's diagnostic says that it surfaced }
+  FAULT_SITE = '<shared library>';
 
 type
   { what a host holds as its engine }
@@ -50,11 +54,6 @@ type
     destructor Destroy; override;
     function Run(const ASource: PAnsiChar; const ALength: SizeUInt): LongInt;
   end;
-
-function ThreadHasEngine: Boolean;
-begin
-  Result := NurseryStart <> nil;
-end;
 
 constructor TGocciaLibraryEngine.Create;
 var
@@ -84,9 +83,10 @@ var
   Bytes: UTF8String;
   Outcome: TGocciaRunResult;
 begin
+  { FText is the owner's, who may be reading it }
+  if GetCurrentThreadId <> FThread then
+    Exit(RUN_REFUSED);
   try
-    if GetCurrentThreadId <> FThread then
-      raise Exception.Create('the engine belongs to another thread');
     SetString(Bytes, ASource, ALength);
     Outcome := FEngine.Run(SOURCE_NAME, UTF8Decode(Bytes));
     if Outcome.Ok then
@@ -102,6 +102,8 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then
+        AbortOnEngineFault(FAULT_SITE, E);
       FText := UTF8Encode(E.ClassName + ': ' + E.Message);
       Result := RUN_REFUSED;
     end;
@@ -116,9 +118,13 @@ begin
     Result := TGocciaLibraryEngine.Create;
   except
     on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        AbortOnEngineFault(FAULT_SITE, E);
       if ASize > 0 then
         StrPLCopy(AMessage, UTF8Encode(E.ClassName + ': ' + E.Message),
           ASize - 1);
+    end;
   end;
 end;
 
@@ -135,12 +141,16 @@ begin
     RunThreadvarCleanups;
     Result := RUN_COMPLETED;
   except
+    on E: Exception do
+      if IsEngineFault(E) then
+        AbortOnEngineFault(FAULT_SITE, E);
   end;
 end;
 
 { An engine for the calling thread, or nil with the reason in AMessage, a
   buffer of ASize bytes. }
-function EngineCreate(AMessage: PAnsiChar; ASize: SizeUInt): Pointer; cdecl;
+function EngineCreate(const AMessage: PAnsiChar;
+  const ASize: SizeUInt): Pointer; cdecl;
 var
   Host: TGocciaFloatingPointState;
 begin
@@ -153,9 +163,10 @@ end;
 
 { Runs ALength bytes of UTF-8 source to the end of its jobs and timers: 0 when
   it completed, 1 when it did not compile or threw, 2 when the library could
-  not run it. }
-function EngineRun(AEngine: Pointer; ASource: PAnsiChar;
-  ALength: SizeUInt): LongInt; cdecl;
+  not run it. On another thread than the engine's it is 2, and nothing else
+  changes. }
+function EngineRun(const AEngine: Pointer; const ASource: PAnsiChar;
+  const ALength: SizeUInt): LongInt; cdecl;
 var
   Host: TGocciaFloatingPointState;
 begin
@@ -166,21 +177,21 @@ end;
 
 { The last run's result or error as UTF-8 text. It stays until the engine's
   next run or its end. }
-function EngineText(AEngine: Pointer): PAnsiChar; cdecl;
+function EngineText(const AEngine: Pointer): PAnsiChar; cdecl;
 begin
   Result := PAnsiChar(TGocciaLibraryEngine(AEngine).FText);
 end;
 
 { 1 when the JIT compiles the engine's hot code, 0 when the interpreter runs
   all of it. }
-function EngineJit(AEngine: Pointer): LongInt; cdecl;
+function EngineJit(const AEngine: Pointer): LongInt; cdecl;
 begin
   Result := Ord(JitRunsHere);
 end;
 
 { Frees the engine on its own thread, with everything the library keeps for
   that thread: 0, or 2 when another thread asked. }
-function EngineFree(AEngine: Pointer): LongInt; cdecl;
+function EngineFree(const AEngine: Pointer): LongInt; cdecl;
 var
   Host: TGocciaFloatingPointState;
 begin
