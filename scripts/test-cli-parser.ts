@@ -3500,6 +3500,14 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a `!` after a generic method's name", "class C { m!<T>() {} }\n", [], MEMBER, 1, 12],
     ["a `!` after an optional field's `?`", "class C { x?!: number; }\n", [], MEMBER, 1, 13],
     ["a `!` after a getter's name", "class C { get x!() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    // No accessor takes a `?` (#3567): TypeScript refuses each at the `?`
+    // (TS1005); a field or method named get or set keeps its `?`.
+    ["a `?` after a getter's name", "class C { get x?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `?` after a setter's name", "class C { set x?(v) {} }\n", [], 'Expected "(" after setter name', 1, 16],
+    ["a `?` after a static private getter's name", "class C { static get #x?() { return 3; } }\n", [], 'Expected "(" after getter name', 1, 24],
+    ["a `?` after a computed getter's name", "class C { get [1]?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 18],
+    ["a `?` after a static computed setter's name", "class C { static set [1]?(v) {} }\n", [], 'Expected "(" after setter name', 1, 25],
+    ["a `?` after a getter's name under ASI", "class C { get x?() { return 1; } }\n", ASI, 'Expected "(" after getter name', 1, 16],
     ["a `!` on the line after a field's name", "class C {\nx\n!: number;\n}\n", [], MEMBER, 3, 1],
     ["a `!` on the line after a field's name under ASI", "class C {\nx\n!: number;\n}\n", ASI,
       "Expected method or property name", 3, 1],
@@ -3633,6 +3641,12 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
     ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
     ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+    // An accessor's `?` (#3567), in a TypeScript file too, and on an
+    // abstract accessor's signature.
+    ["a `?` after a getter's name (.ts)", "class C { get x?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `?` after a setter's name under ASI (.ts)", "class C { set x?(v) {} }\n", ASI, 'Expected "(" after setter name', 1, 16],
+    ["a `?` after a static private getter's name (.ts)", "class C { static get #x?() { return 3; } }\n", [], 'Expected "(" after getter name', 1, 24],
+    ["a `?` after an abstract getter's name (.ts)", "abstract class C { abstract get x?(): number }\n", [], 'Expected "(" after getter name', 1, 34],
     // The class body's `}` ends a field's type in a TypeScript file, so a
     // conditional type without its `?` or `:` is refused there (#2732).
     ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
@@ -5537,8 +5551,9 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "slash after bigint member name", source: `class C { 1n / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
     { desc: "slash after computed member name", source: `const k = "m";\nclass C { [k] / 2 () {} }\n${after}`, message: memberTail, line: 2, column: 15 },
     { desc: "slash after optional member marker", source: `class C { m? / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
-    { desc: "slash after optional getter marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 18 },
-    { desc: "slash after optional setter marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 18 },
+    // An accessor takes no `?` (#3567): the error stands at the `?`.
+    { desc: "slash after a getter's refused optional marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 16 },
+    { desc: "slash after a setter's refused optional marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 16 },
     { desc: "slash after object-literal async method name", source: `const o = { async m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 21 },
     { desc: "slash after object-literal generator method name", source: `const o = { *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 16 },
     { desc: "slash after object-literal async generator method name", source: `const o = { async *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 22 },
@@ -8206,6 +8221,41 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
     if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
       throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+
+    // A function expression's return type ends where a complete type does:
+    // `void` there is the type, not the operator waiting for its operand, and
+    // `keyof` waits for its own (#3542), but after `typeof` or written with an
+    // escape it is a name. The forms run with --compat-function
+    // (tests/language/types-as-comments/function-keyword/).
+    const completeReturnTypes = [
+      "let f: (x = function (): void {}) => void;",
+      "let f: (x = function (): void { String(1); }) => void;",
+      "let f: { [function (): void {}.name]: number } = {} as any;",
+      "let f: new (x = function (): void {}) => void;",
+      "let f: (x = function (): void {} ? 1 : 2) => void;",
+      "let f: (x = function (): keyof { k: 1 } {}) => void;",
+      "let f: (x = function (): typeof readonly {}) => void;",
+      "let f: (x = function (): typeof unique {}) => void;",
+      "let f: (x = function (): typeof keyof {}) => void;",
+      "let f: (x = function (): r\\u0065adonly {}) => void;",
+      "let f: { [function (): typeof keyof {}.name]: number } = {} as any;",
+      "let f: (x = void 0) => void;",
+    ];
+    for (const line of completeReturnTypes) {
+      const path = join(tmp, "complete-return-type.ts");
+      writeFileSync(path, `${line}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", ["--compat-function", path]);
+      if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "ok\n")
+        throw new Error(`${line} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+    // As in TypeScript, `keyof {}` is an object type with no body after it.
+    const keyofPath = join(tmp, "keyof-without-body.ts");
+    writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
+    assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
+      message: 'Expected "{" before function body',
+      line: 1,
+      column: 34,
+    });
   } finally {
     clean(tmp);
   }
@@ -15972,6 +16022,94 @@ console.log("A value's type arguments without a call: refusals...");
     const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
     if (res.exitCode !== 0 || !containsLine(out, "true"))
       throw new Error(`a list at the end of a line should end the statement under --compat-asi, got ${res.exitCode}: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Only a name written bare before => is an arrow's one parameter (#3543)...");
+{
+  // A name in parentheses, or with an assertion, is no parameter: the group
+  // covers no ArrowFormalParameters (ES2026 15.3.1) and TypeScript refuses
+  // each (TS1005), so the `=>` is refused where it stands, as after any
+  // other expression. `([a]) => 1` and `(x) => 1` keep running
+  // (tests/language/expressions/arrow-function/).
+  const DECL = 'Expected ";" after variable declaration';
+  const every: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["a name in two parentheses", "const g = ((x)) => 1;\n", DECL, 17],
+    ["a name in three parentheses", "const g = (((x))) => 1;\n", DECL, 19],
+    ["a parenthesized name as the first parameter", "const g = ((x), y) => 1;\n", DECL, 20],
+    ["a parenthesized name as the second parameter", "const g = (x, (y)) => 1;\n", DECL, 20],
+    ["an async arrow with a name in two parentheses", "const g = async ((x)) => 1;\n", DECL, 23],
+    ["a pattern in two parentheses", "const g = (([a])) => 1;\n", DECL, 19],
+    ["a default in two parentheses", "const g = ((x = 1)) => 1;\n", DECL, 21],
+    ["a name in two parentheses as an argument", "f(((x)) => 1);\n", 'Expected ")" after arguments', 9],
+    ["a name with a non-null assertion in parentheses", "const g = (x!) => 1;\n", DECL, 16],
+    ["a name with a non-null assertion", "const g = x! => 1;\n", DECL, 14],
+  ];
+  const typeScriptOnly: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["a name with type arguments in parentheses", "const g = (f<T>) => 1;\n", DECL, 18],
+    ["a name asserted with as", "const g = (x as any) => 1;\n", DECL, 22],
+    ["an async arrow's name asserted with as", "const g = async (x as any) => 1;\n", DECL, 28],
+    ["a name asserted with satisfies", "const g = (x satisfies any) => 1;\n", DECL, 29],
+  ];
+  const tmp = mkdtemp("goccia-arrow-parameter-");
+  try {
+    for (const extension of ["js", "jsx", "ts", "tsx"]) {
+      const rows = extension.startsWith("ts") ? [...every, ...typeScriptOnly] : every;
+      for (const flags of [[], ["--compat-asi"]]) {
+        for (const [desc, source, message, column] of rows) {
+          const path = join(tmp, `case.${extension}`);
+          writeFileSync(path, source);
+          assertSyntaxError("", `${desc} (.${extension} ${flags.join(" ")})`, [...flags, path], {
+            message,
+            line: 1,
+            column,
+          });
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Function and class heads in a return-typed arrow's body in a consequent ---
+{
+  console.log("A return-typed arrow in a consequent finds the end of a function or class head in its body...");
+  // An async function expression's '{' on a line of its own after its return
+  // type opens its body, a class's superclass in parentheses is read as any
+  // expression is, an asserted value divided in it too, and a function or
+  // class expression as a superclass is one operand, its body included, and
+  // a template's substitution is read as any expression is. Each runs with
+  // automatic semicolon insertion off and on, as outside a conditional.
+  const cases: ReadonlyArray<readonly [string, string, string, string[]]> = [
+    ["an async function expression with its body on the next line", "ts",
+      "const f = true ? (p): T => async function(): void\n{} : 1;\nconsole.log(typeof f);\n", ["--compat-function"]],
+    ["a generic class dividing an asserted value in its superclass", "ts",
+      "const c = true, x = 2;\nconst f = c ? (p): T =>\n  class<A, B> extends (x as Array<number> / 2) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class dividing a value in its superclass", "js",
+      "const c = true, x = 2;\nconst f = c ? (p) =>\n  class extends (x / 2) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass holds such a conditional", "ts",
+      "const c = true;\nconst f = c ? (p): T => class extends (c ? (q): T => class {} : 1) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass is a function expression, its body on the next line", "ts",
+      "const f = true ? (p): T => class extends function(): void {}\n{} : 1;\nconsole.log(typeof f(0));\n", ["--compat-function"]],
+    ["an asserted value divided in a template's substitution", "ts",
+      "const c = true, x = 4;\nconst f = c ? (p): T => `${x as Array<number> / 2}` : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass is a class expression, its body on the next line", "ts",
+      "const f = true ? (p): T => class extends class { m() { return 1; } }\n{} : 1;\nconsole.log(typeof f(0));\n", []],
+  ];
+  const tmp = mkdtemp("goccia-consequent-heads-");
+  try {
+    for (const [desc, extension, source, flags] of cases) {
+      for (const asi of [[], ["--compat-asi"]]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, source);
+        const res = runLoaderJson("", [...flags, ...asi, path]);
+        if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "function\n")
+          throw new Error(`${desc} (${asi.join(" ")}) should print function, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+      }
+    }
   } finally {
     clean(tmp);
   }

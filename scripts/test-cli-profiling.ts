@@ -336,11 +336,11 @@ export function verifyCompileCounterGrowth(): void {
  * and returns the counters of its compile profile. `what` names the source in
  * the error for a run that fails. */
 function compileCounters(tmp: string, base: string, extension: string, text: string,
-  what: string): Record<string, number> {
+  what: string, flags: string[] = []): Record<string, number> {
   const source = join(tmp, `${base}.${extension}`);
   const output = join(tmp, `${base}.json`);
   writeFileSync(source, text);
-  const proc = spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
+  const proc = spawnSync([resolve(RUNNER), source, ...flags, "--profile=compile", `--profile-output=${output}`],
     { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
   if (proc.exitCode !== 0)
     throw new Error(`${what} exited ${proc.exitCode}: ${proc.stderr.toString()}`);
@@ -778,29 +778,92 @@ export function verifyArrowProbeBound(): void {
     // parse does (#3475, ADR 0351): its type argument lists count as
     // type-argument probe tokens, an asserted type and a generic arrow's type
     // parameters are not counted, as a type annotation is not, and the rest
-    // counts as arrow probe tokens. Each counter
-    // stays in proportion to the size of a chain of such conditionals and of a
-    // nest of them, in arguments and in parameter defaults. (A nest in each
-    // other's consequents, and a line of comparisons in one body, cost the
-    // square of their size before this reading too: #3553.)
+    // counts as arrow probe tokens. Each counter stays in proportion to the
+    // size of a chain of such conditionals and of a nest of them, in
+    // arguments and in parameter defaults. A line of comparisons in one body
+    // and a nest in each other's consequents, alone and mixed with what else
+    // a body holds, stay in proportion too: each scan's end is kept, and the
+    // parse reads a body's `<` from the record it leaves (#3553).
     const prelude = "const c = 0, a = 1, b = 2, x = 3;\nconst f = (v) => v;\nclass Box { constructor(v) {} }\n";
-    const bodies: [string, (n: number) => string, number][] = [
-      ["a chain of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
-      ["a chain of bodies asserting a type with two arguments", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
-      ["a chain of bodies constructing with two type arguments", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
-      ["a chain of bodies that are generic arrows", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
-      ["a nest of bodies calling with two type arguments", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
-      ["a nest of parameter defaults whose bodies assert a type with two arguments", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
+    const tick = "`";
+    // The file extension, the source at size n, the smaller size, and the
+    // runner's flags.
+    const bodies: [string, string, (n: number) => string, number, string[]?][] = [
+      ["a chain of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies asserting a type with two arguments", "ts", (n) => `${"c ? (p): T => x as Map<string, number> : ".repeat(n)}1`, 150],
+      ["a chain of bodies constructing with two type arguments", "ts", (n) => `${"c ? (p): T => new Box<string, number>(1) : ".repeat(n)}1`, 150],
+      ["a chain of bodies that are generic arrows", "ts", (n) => `${"c ? (p): T => <U,>(y: U): U => y : ".repeat(n)}1`, 150],
+      ["a nest of bodies calling with two type arguments", "ts", (n) => `${"c ? (p): T => f<string, number>(".repeat(n)}1${") : 1".repeat(n)}`, 150],
+      ["a nest of parameter defaults whose bodies assert a type with two arguments", "ts", (n) => `${"(a = c ? (b): T => x as Map<string, number> : ".repeat(n)}1${") => a".repeat(n)}`, 150],
+      // #3553's two shapes.
+      ["a line of comparisons in one body", "ts", (n) => `c ? (p): T => ${"a < ".repeat(n)}b : 1`, 500],
+      ["a nest in each other's consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}x${" : 1".repeat(n)}`, 75],
+      // Mixtures: each level of the nest holds something else as well.
+      ["a nest whose levels test comparisons", "ts", (n) => `${"c ? (p): T => a < b < ".repeat(n)}x${" : 1".repeat(n)}`, 75],
+      ["a nest whose levels compare inside nested conditionals", "ts", (n) => `${"c ? (p): T => (a < b ? a < x : b) ? ".repeat(n)}x${" : 1 : 1".repeat(n)}`, 75],
+      ["a nest through class expressions with type parameters", "ts", (n) => `${"c ? (p): T => class<A, B> extends Box { m() { return ".repeat(n)}x${"; } } : 1".repeat(n)}`, 75],
+      ["a nest through templates", "ts", (n) => `${`c ? (p): T => ${tick}\${`.repeat(n)}x${`}${tick} : 1`.repeat(n)}`, 75],
+      ["a nest through regular expressions", "ts", (n) => `${"c ? (p): T => /a:b/.test(".repeat(n)}x${") : 1".repeat(n)}`, 75],
+      ["a nest through generic calls", "ts", (n) => `${"c ? (p): T => f<number>(a < b, ".repeat(n)}x${") : 1".repeat(n)}`, 75],
+      ["a nest through JSX elements", "tsx", (n) => `${"c ? (p): T => <i>{".repeat(n)}x${"}</i> : 1".repeat(n)}`, 75],
+      ["a nest through superclasses in parentheses", "ts", (n) => `${"c ? (p): T => class extends (".repeat(n)}x${") {} : 1".repeat(n)}`, 75],
+      ["a nest through generic classes whose superclasses divide an asserted value", "ts", (n) => `${"c ? (p): T => class<A, B> extends (x as Array<number> / ".repeat(n)}2${") {} : 1".repeat(n)}`, 75],
+      ["a nest through superclasses that are class expressions", "ts", (n) => `${"c ? (p): T => class extends class { m() { return ".repeat(n)}x${"; } } {} : 1".repeat(n)}`, 75],
+      ["a nest through function expressions' parameter defaults", "ts", (n) => `${"c ? (p): T => function (a = ".repeat(n)}x${") {} : 1".repeat(n)}`, 75, ["--compat-function"]],
+      ["a nest through superclasses that are function expressions", "ts", (n) => `${"c ? (p): T => class extends function (a = ".repeat(n)}x${") {} {} : 1".repeat(n)}`, 75, ["--compat-function"]],
+      ["a line of comparisons in a nest of consequents", "ts", (n) => `${"c ? (p): T => ".repeat(n)}${"a < ".repeat(n)}b${" : 1".repeat(n)}`, 75],
+      // A function head with no body, an overload signature in a block, fails
+      // in the probe, which reads its tokens once, whatever nests in them.
+      ["a nest of overload signatures in parameter defaults", "ts", (n) => `c ? (p): T => ${"() => { function g(q = ".repeat(n)}x${"): void; return 1; }".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of generic overload signatures with type arguments in their return types", "ts", (n) => `c ? (p): T => ${"() => { function* g<Q>(q = ".repeat(n)}x${"): Map<string, number>; return 1; }".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures ended by a line break", "ts", (n) => `c ? (p): T => ${"() => {\nfunction g(q = ".repeat(n)}x${"): void\nreturn 1; }".repeat(n)} : 1`, 75, ["--compat-function", "--compat-asi"]],
+      ["a nest of overload signatures in superclass calls", "ts", (n) => `c ? (p): T => ${"class extends (() => { function g(q = ".repeat(n)}x${"): void; return Box; })() {}".repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures in templates", "ts", (n) => `c ? (p): T => ${`${tick}\${(() => { function g(q = `.repeat(n)}x${`): void; return 1; })()}${tick}`.repeat(n)} : 1`, 75, ["--compat-function"]],
+      ["a nest of overload signatures in function expressions' parameter defaults", "ts", (n) => `c ? (p): T => ${"function (a = () => { function g(q = ".repeat(n)}x${"): void; return 1; }) {}".repeat(n)} : 1`, 75, ["--compat-function"]],
     ];
-    for (const [what, text, size] of bodies) {
+    for (const [what, extension, text, size, flags] of bodies) {
       const [short, long] = [size, size * 2].map((n) =>
-        compileCounters(tmp, `body-${n}`, "ts", `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.ts)`));
+        compileCounters(tmp, `body-${n}`, extension, `${prelude}const nest = ${text(n)};\n`, `${what} at ${n} (.${extension})`, flags));
       for (const counter of ["arrowProbeTokens", "typeArgumentProbeTokens"]) {
         if (long[counter] > Math.max(short[counter], 1) * 2.5)
-          throw new Error(`${what} (.ts) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
+          throw new Error(`${what} (.${extension}) must cost ${counter} in proportion to its size: ${short[counter]} at ${size}, ${long[counter]} at ${size * 2}`);
       }
       if (!(short.arrowProbeTokens > 0))
-        throw new Error(`${what} (.ts) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
+        throw new Error(`${what} (.${extension}) must pass the arrow probe: ${short.arrowProbeTokens} arrow probe tokens at ${size}`);
+    }
+
+    // What the parse refuses costs its tokens once too: a function or class
+    // head that cannot be read up to a body, type parameters it cannot read
+    // or that no '(' follows, nested in each other and mixed. Each body is
+    // compiled by the Function constructor, which hands the SyntaxError to
+    // the program, so the run ends and writes its compile profile.
+    const refused: [string, (n: number) => string][] = [
+      ["function heads with no body in parameter defaults", (n) => `${"function (a = ".repeat(n)}x${") 1".repeat(n)}`],
+      ["function heads in parameter defaults whose return types open an object type", (n) => `${"function (a = ".repeat(n)}x${"): T | {".repeat(n)}`],
+      ["function heads with no body in generic functions' type parameters", (n) => `${"function <P = (q = ".repeat(n)}x${") => 1>(z) 1".repeat(n)}`],
+      ["function heads with no body in return types", (n) => `${"function (): T<".repeat(n)}x${"> 1".repeat(n)}`],
+      ["function heads in return types that close the wrong bracket", (n) => `${"function (): T<(".repeat(n)}x${"] 1".repeat(n)}`],
+      ["generic function heads whose type parameters do not close", (n) => `${"function <P = (q = ".repeat(n)}x${") 1".repeat(n)}`],
+      ["class heads with no body in type parameters", (n) => `${"class C<P = ".repeat(n)}x${"> 1".repeat(n)}`],
+      ["class heads with no body whose superclasses take two type arguments and a call", (n) => `${"class extends B<C, D>(".repeat(n)}x${") 1".repeat(n)}`],
+      ["type parameters that no '(' follows", (n) => `${"<P = ".repeat(n)}x${"> 1".repeat(n)}`],
+      ["type parameters whose brackets do not pair", (n) => `${"<P = (q = ".repeat(n)}x${"]".repeat(n)}`],
+      // Mixtures.
+      ["class heads in generic functions' type parameters", (n) => `${"function <P = class C<Q = ".repeat(n)}x${"> 1>(z) 1".repeat(n)}`],
+      ["generic function heads in classes' type parameters", (n) => `${"class C<P = function <Q = ".repeat(n)}x${">(z) 1> 1".repeat(n)}`],
+      ["function heads with no body in superclasses in parentheses", (n) => `${"class extends (function (a = ".repeat(n)}x${") 1) 1".repeat(n)}`],
+      ["function heads with no body in templates", (n) => `${`${tick}\${function (a = `.repeat(n)}x${`) 1}${tick}`.repeat(n)}`],
+    ];
+    for (const [what, text] of refused) {
+      const [short, long] = [100, 200].map((n) => {
+        const body = `const c = 0, x = 3;\nconst v = c ? (p): T => ${text(n)} : 1;\n`;
+        const program = `let name = "none";\ntry { new Function(${JSON.stringify(body)}); } catch (e) { name = e.name; }\n` +
+          `if (name !== "SyntaxError") throw new Error("expected a SyntaxError, got " + name);\n`;
+        return compileCounters(tmp, `refused-${n}`, "js", program, `${what} at ${n}`,
+          ["--compat-function", "--unsafe-function-constructor"]).arrowProbeTokens;
+      });
+      if (!(short > 0) || long > short * 2.5)
+        throw new Error(`${what} must cost arrow probe tokens in proportion to their size: ${short} at 100, ${long} at 200`);
     }
   } finally {
     clean(tmp);
