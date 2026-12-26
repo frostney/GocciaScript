@@ -564,6 +564,12 @@ begin
   if T = 0 then begin Res := ResultObject(False, StrFromUnicode('timed-out')); Exit(True); end;
   Pr := NewPendingPromise;
   PushRoot(Pr);
+  { every earlier wait ended: their tokens are free }
+  if AsyncPending = 0 then
+  begin
+    ArraySetLength(ObjOf(AsyncPromises), 0);
+    AsyncCount := 0;
+  end;
   Token := AsyncCount;
   if SharedWaitAsyncAdd(SharedBlockOf(ObjOf(Args[1])^.Aux1), ByteIdx, @CellStillHolds, @Cell, Token) = wrNotEqual then
   begin
@@ -598,12 +604,30 @@ begin
   ResolvePendingPromise(Pr, V);
 end;
 
+{ lets go of the waits without a timeout whose memory nothing can reach any more: their promises stay pending, and what
+  waits for them is garbage unless something else keeps it }
+procedure DropUnreachableWaits;
+var Tokens: TBoundArray; I, Token: Integer;
+begin
+  Tokens := SharedAsyncUnreachable;
+  for I := 0 to High(Tokens) do
+  begin
+    Token := Tokens[I];
+    if (AsyncDeadlines[Token] < High(QWord)) or not SharedAsyncCancel(Token) then Continue;
+    AsyncLive[Token] := False;
+    Dec(AsyncPending);
+    ObjOf(AsyncPromises)^.Elements^.Data[Token] := VUndefined;
+  end;
+end;
+
 function RunHostLoop(AwaitsNotify: Boolean; ShouldYield: THostLoopYield): Boolean;
 var Done: TBoundArray; I: Integer; Now_, Next: QWord; Wait: Cardinal; Remaining: Int64;
 begin
   Result := True;
   while AsyncPending > 0 do
   begin
+    DropUnreachableWaits;
+    if AsyncPending = 0 then Exit;
     Next := NextAsyncDeadline;
     if not AwaitsNotify and (Next = High(QWord)) and not SharedAsyncNotified then Exit;
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }

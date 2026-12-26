@@ -82,6 +82,9 @@ function SharedAsyncCancel(Token: Integer): Boolean;
 function SharedAsyncPoll(TimeoutMs: Cardinal; AWait: TAsyncEventWait): TBoundArray;
 { whether an async waiter of this thread was notified and not yet polled for }
 function SharedAsyncNotified: Boolean;
+{ the tokens of this thread's async waiters on blocks that no buffer and no message uses any more: nothing can notify
+  them }
+function SharedAsyncUnreachable: TBoundArray;
 { drops this thread's async waiters and notifications without settling their promises }
 procedure SharedAsyncDiscard;
 { Atomics.notify: wakes up to Count (negative: all) waiters on (Block, ByteIndex), oldest first, sync and
@@ -479,6 +482,28 @@ begin
   EnterCriticalSection(WaitLock);
   Result := MyMailbox^.DoneCount > 0;
   LeaveCriticalSection(WaitLock);
+end;
+
+function SharedAsyncUnreachable: TBoundArray;
+var P: PWaiter; N: Integer;
+begin
+  Result := nil;
+  if MyMailbox = nil then Exit;
+  N := 0;
+  EnterCriticalSection(WaitLock);
+  P := WaitHead;
+  while P <> nil do
+  begin
+    if (P^.Mailbox = MyMailbox) and (InterlockedCompareExchange(P^.Block^.RefCount, 0, 0) = 0) then
+    begin
+      if N = Length(Result) then SetLength(Result, N * 2 + 8);
+      Result[N] := P^.Token;
+      Inc(N);
+    end;
+    P := P^.Next;
+  end;
+  LeaveCriticalSection(WaitLock);
+  SetLength(Result, N);
 end;
 
 function SharedNotify(Block: PSharedBlock; ByteIndex: Int64; Count: Int64): Int64;
