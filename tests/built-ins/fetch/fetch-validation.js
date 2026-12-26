@@ -76,7 +76,9 @@ describe("fetch", () => {
 
   // U+017F, the long s, is S in upper case; a method's case changes for ASCII letters only
   test("rejects with TypeError for a method that is POST only in Unicode's upper case", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "po\u017Ft" }), TypeError, /does not support method 'po\u017Ft'/);
+    // U+017F, whose upper case is S, is beyond U+00FF, so the ByteString conversion refuses it first
+    await rejectsWith(fetch("http://example.com", { method: "po\u017Ft" }), TypeError, /greater than 255/);
+    await rejectsWith(fetch("http://example.com", { method: "po\u00DFt" }), TypeError, /does not support method 'po\u00DFt'/);
   });
 
   test("rejects with TypeError for OPTIONS method", async () => {
@@ -254,5 +256,31 @@ describe("fetch", () => {
     accepted.catch(() => {});
     await rejectsWith(refused, TypeError, /greater than 255/);
     expect(seen).toEqual(["keep", "keep", "xkeepx"]);
+  });
+});
+
+describe("fetch's string arguments convert as Web IDL does", () => {
+  test("a Symbol input rejects with the conversion's TypeError", async () => {
+    await rejectsWith(fetch(Symbol("u")), TypeError, "Cannot convert a Symbol value to a string");
+    await rejectsWith(fetch(Object(Symbol("u"))), TypeError, /Symbol/);
+  });
+
+  test("a Symbol method rejects as a ByteString conversion, not as an unsupported method", async () => {
+    await rejectsWith(fetch("data:,x", { method: Symbol("m") }), TypeError, /a Symbol cannot be converted to a ByteString/);
+  });
+
+  test("a method with a character beyond U+00FF rejects as a ByteString conversion", async () => {
+    await rejectsWith(fetch("data:,x", { method: "G\u0100T" }), TypeError, /greater than 255/);
+  });
+
+  test("a Symbol redirect rejects with the conversion's TypeError, not as an unknown mode", async () => {
+    await rejectsWith(fetch("data:,x", { redirect: Symbol("r") }), TypeError, "Cannot convert a Symbol value to a string");
+  });
+
+  test("an input object converts through its toString, once", async () => {
+    let calls = 0;
+    const r = await fetch({ toString() { calls++; return "data:,hi"; } });
+    expect(calls).toBe(1);
+    expect(await r.text()).toBe("hi");
   });
 });

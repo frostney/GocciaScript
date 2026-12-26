@@ -1677,7 +1677,10 @@
     if (d === undefined) return undefined;
     return d === BLOCKED || !isData(d) ? NO_PRIMITIVE : d.value;
   }
-  const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? StringCtor(args[0]) : 'default');
+  // the Console Standard's optional DOMString label = "default", converted by modules.js's helper (a Symbol is a
+  // TypeError, and nothing is counted, timed or printed)
+  const toDOMString = shared.toDOMString;
+  const labelOf = (args) => (args.length >= 1 && args[0] !== undefined ? toDOMString(args[0]) : 'default');
   const elapsed = (start) => {
     const ms = n.performanceNow() - start;
     return StringCtor(MathRound(ms * 1000) / 1000);
