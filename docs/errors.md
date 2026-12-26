@@ -183,7 +183,7 @@ Before it becomes the run's uncaught error, such an exception, like an event lis
 
 ### The timer limit
 
-No time passes between virtual timers, so timers that keep starting timers would never let a run end. A run may therefore fire 10,000 of the timers started, or repeated by an interval, since its first timer fired. When another one is due, the run fails with an uncaught error, and the work still pending goes with it:
+No time passes between the virtual timers of a run (a host that [runs the engine in steps](running-in-steps.md) has real ones, without this limit), so timers that keep starting timers would never let a run end. A run may therefore fire 10,000 of the timers started, or repeated by an interval, since its first timer fired. When another one is due, the run fails with an uncaught error, and the work still pending goes with it:
 
 ```text
 Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have run, and another is due. No real time passes between timers, so timers that keep starting timers would never let the run end

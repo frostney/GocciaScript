@@ -49,6 +49,9 @@ function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boo
 { whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
   waits on what nothing settled }
 function EntryEvaluationPending: Boolean;
+{ that entry's or those imports' evaluation promise, undefined when they did not load, for a host that runs them in steps
+  and reports how they end: the event loop no longer looks at it, and the caller roots it }
+function TakeEntryEvaluation: TValue;
 { whether that entry, or those imports, threw, Reason what: a module that waited at a top-level await may do so long
   after RunModuleFile returned }
 function EntryEvaluationFailed(out Reason: TValue): Boolean;
@@ -71,14 +74,14 @@ function ModuleRecordExists(const Key: UnicodeString): Boolean;
   failures are located at ScriptName, the name the Script was run under, as the Script's other errors are; EntryPath
   stays what identifies the module and the site a capability audit is given (#3614). Start loads and
   links it as one graph (a link error evaluates no module), then evaluates it, its microtasks run: Evaluation its
-  promise, which the host settles through its event loop when a top-level await waits on more. Finish, once it
-  fulfilled, binds each name it imports as a const global lexical binding on the binding it imports, for the Script
-  to run against; False with the error pending. }
+  promise, which the host settles through its event loop when a top-level await waits on more, and Imports the record
+  Finish takes. Finish, once the promise fulfilled, binds each name the Script imports as a const global lexical
+  binding on the binding it imports, for the Script to run against; False with the error pending. }
 const ScriptImportsSuffix = '#script-imports';
 
 function StartScriptImports(const EntryPath, ScriptName: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
-  var Evaluation: TValue): Boolean;
-function FinishScriptImports(const EntryPath: UnicodeString; Evaluation: TValue): Boolean;
+  var Evaluation: TValue; out Imports: TObject): Boolean;
+function FinishScriptImports(Evaluation: TValue; Imports: TObject): Boolean;
 
 type
   { a host's modules: for a request key, try only the host registry when FilePath is empty and only the
@@ -371,7 +374,6 @@ const
 threadvar
   { A Script's imports form their own module for each entry. A REPL can reuse the same entry name. }
   ScriptImportRuns: Integer;
-  ScriptImportsRecord: TModRec;
   Mods: TList<TModRec>;
   { (SetEntryModuleMark) and, while a host-owned module's import loads, True: the records it makes are the host's }
   EntryModuleMark: Integer;
@@ -3440,11 +3442,12 @@ begin
 end;
 
 function StartScriptImports(const EntryPath, ScriptName: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
-  var Evaluation: TValue): Boolean;
+  var Evaluation: TValue; out Imports: TObject): Boolean;
 var M: TModRec; R: TValue; Address: TModuleAddress;
 begin
   Evaluation := VUndefined;
-  ScriptImportsRecord := nil;
+  EntryEvalPromise := VUndefined;
+  Imports := nil;
   Inc(ScriptImportRuns);
   Address := Default(TModuleAddress);
   Address.Path := EntryPath + ScriptImportsSuffix;
@@ -3454,17 +3457,17 @@ begin
   { its requests resolve from the entry's real file (NewScriptReferrer) }
   Address.ImportBase := ScriptBaseOf(ScriptId);
   if not LoadAndLink(Address, M, Source) then Exit(False);
-  ScriptImportsRecord := M;
+  Imports := M;
   PushRoot(EvaluateModule(M));
+  EntryEvalPromise := RootAt(TempTop - 1);
   if PromiseStatus(RootAt(TempTop - 1), R) = 0 then
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
   Evaluation := RootAt(TempTop - 1);
-  EntryEvalPromise := Evaluation;
   PopRoots(1);
   Result := True;
 end;
 
-function FinishScriptImports(const EntryPath: UnicodeString; Evaluation: TValue): Boolean;
+function FinishScriptImports(Evaluation: TValue; Imports: TObject): Boolean;
 var M: TModRec; R: TValue; I: Integer;
 begin
   case PromiseStatus(Evaluation, R) of
@@ -3473,7 +3476,7 @@ begin
   else
     Exit(ThrowTypeError('await: Promise did not settle'));
   end;
-  M := ScriptImportsRecord;
+  M := TModRec(Imports);
   if (M = nil) or (M.Info = nil) then Exit(ThrowTypeError('The Script entry''s imports did not load'));
   for I := 0 to High(M.Info.Imports) do
     if M.Info.Imports[I].LocalName <> '' then
@@ -3485,6 +3488,12 @@ end;
 procedure SetResolveError(V: TValue);
 begin
   ResolveErrorV := V;
+end;
+
+function TakeEntryEvaluation: TValue;
+begin
+  Result := EntryEvalPromise;
+  EntryEvalPromise := VUndefined;
 end;
 
 function EntryEvaluationPending: Boolean;
@@ -3548,7 +3557,13 @@ begin
   PopRoots(1);
   case PromiseStatus(P, R) of
     1: ;
-    2: begin Pending := R; Exit(False); end;
+    2:
+      begin
+        { the caller reports it, so it is not a rejection without a handler too }
+        Pending := R;
+        MarkRejectionHandled(P);
+        Exit(False);
+      end;
   else
     Exit(ThrowTypeError('The module ' + StackSourceForDisplay(Path) + ' did not finish evaluating'));
   end;
@@ -4517,7 +4532,6 @@ begin
   SitePath := '';
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';
-  ScriptImportsRecord := nil;
 end;
 
 initialization
