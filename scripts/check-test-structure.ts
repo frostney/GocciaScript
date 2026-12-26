@@ -348,6 +348,20 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
         "one contract that no built-in function other than the constructors the standards name is a constructor or has an own prototype, checked by one walk from the global object and the hidden roots its helper lists, in the main realm and in a ShadowRealm",
     },
   ],
+  [
+    "tests/built-ins/console/format-specifiers.js",
+    {
+      reason:
+        "one contract that every console method taking the Console Standard's data applies the format specifiers without running the value's code, checked across those methods as one matrix",
+    },
+  ],
+  [
+    "tests/built-ins/console/class-names.js",
+    {
+      reason:
+        "one contract that naming a printed object's class runs none of its code, checked across every console method and specifier that names a value as one matrix",
+    },
+  ],
 ]);
 
 // Dynamic rejection assertions are limited to the API contract and the two
