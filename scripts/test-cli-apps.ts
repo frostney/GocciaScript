@@ -507,6 +507,13 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
           throw new Error(`--output=${form} error should name <stdin>: ${JSON.stringify(json.files?.[0]?.error)}`);
       }
     }
+    // a recovered parse warning is reported once, at <stdin>, as for a module file
+    const warned = run(RUNNER, "export const a = 1;\nfunction f() {}\nconsole.log(a);\n",
+      ["-", "--warning-unsupported-features"]);
+    const warnedOutput = normalizeLineEndings(warned.stdout + warned.stderr);
+    const warnings = warnedOutput.split("\n").filter((line) => line.startsWith("Warning: 'function' declarations"));
+    if (warned.exitCode !== 0 || warnings.length !== 1 || !warnedOutput.includes("  --> <stdin>:2:1"))
+      throw new Error(`a stdin module's warning should be reported once at <stdin>:2:1: ${warnedOutput}`);
     const hiddenRun = run(RUNNER, throwing, ["-", "--hide-paths"]);
     const hidden = normalizeLineEndings(hiddenRun.stdout + hiddenRun.stderr);
     if (!hidden.includes("  --> <stdin>:2:6")) throw new Error(`--hide-paths should frame <stdin>:2:6: ${hidden}`);

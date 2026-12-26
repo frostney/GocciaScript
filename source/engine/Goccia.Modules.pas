@@ -156,6 +156,9 @@ function HostRealFilePath(const Path: UnicodeString): UnicodeString;
   under: one that names no host file, in angle brackets as <stdin> is, is the name the module's code reports in stack
   frames and diagnostics, as a Script's does, while Path stays the address its import.meta and relative imports use }
 procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString = '');
+{ the path the code of an entry provided at Path under RunName reports, as SetProvidedSource gives it: RunName when it
+  names no host file (<stdin>), else Path }
+function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
 { GocciaScript's experimental JavaScript module source objects (--experimental-js-module-source): a source text
   module's source phase import gives one }
 procedure SetJSModuleSources(On: Boolean);
@@ -1044,11 +1047,16 @@ begin
   Result := CompletionWanted and (P <> '') and (M.Address.Path = P);
 end;
 
+function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
+begin
+  if (Path <> '') and (RunName <> '') and (RunName[1] = '<') then Result := RunName else Result := Path;
+end;
+
 procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString);
 begin
   ProvidedPath := Path;
   ProvidedSrc := Source;
-  if (Path <> '') and (RunName <> '') and (RunName[1] = '<') then ProvidedName := RunName else ProvidedName := '';
+  if ProvidedEntryName(Path, RunName) <> Path then ProvidedName := RunName else ProvidedName := '';
 end;
 
 function ReadSource(const Address: TModuleAddress; var Src: UnicodeString): Boolean;
