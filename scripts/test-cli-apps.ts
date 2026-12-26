@@ -8969,6 +8969,57 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
   }
 });
 
+await section("TestRunner: a snapshot whose property shape does not match runs no serializer, and its external and inline entries stay (#3045)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "shape.test.js");
+    const snapshot = join(tmp, "__snapshots__", "shape.test.js.snap");
+    // a serializer that counts its calls, both matchers, and a test after theirs that checks the count
+    const source = (shape: string, calls: string) => [
+      "let calls = 0;",
+      'expect.addSnapshotSerializer({ test: (v) => { calls++; return v !== null && typeof v === "object" && "id" in v; }, serialize: () => "Record" });',
+      `test("record", () => { expect({ id: 1, name: "Ada" }).toMatchSnapshot(${shape}); });`,
+      `test("inline", () => { expect({ id: 1, name: "Ada" }).toMatchInlineSnapshot(${shape}, \`Record\`); });`,
+      `test("serializer calls", () => { expect(calls ${calls}).toBe(true); });`,
+      "",
+    ].join("\n");
+    const run = (extra: string[], env = localEnv) => {
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra],
+        { stdout: "pipe", stderr: "pipe", env },
+      );
+      return { proc, json: JSON.parse(proc.stdout.toString()) };
+    };
+
+    writeFileSync(file, source("{ id: expect.any(Number) }", "> 0"));
+    const first = run([]);
+    if (first.proc.exitCode !== 0 || !existsSync(snapshot))
+      throw new Error(`matching shape did not write its snapshot (exit ${first.proc.exitCode}): ${first.proc.stdout.toString()}${first.proc.stderr.toString()}`);
+    const written = readFileSync(snapshot, "utf8");
+
+    const mismatched = source("{ id: expect.any(String) }", "=== 0");
+    writeFileSync(file, mismatched);
+    for (const [label, extra, env] of [
+      ["local", [], localEnv],
+      ["CI", [], { ...localEnv, CI: "1" }],
+      ["update", ["-u"], localEnv],
+    ] as const) {
+      const { proc, json } = run([...extra], env);
+      const failed: string[] = json.files[0].failedTests;
+      // only the two snapshots fail, with the mismatch; neither entry is rewritten, obsolete or pruned
+      if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || failed.length !== 2 ||
+          !failed[0].startsWith('Test "record": Snapshot properties mismatched') ||
+          !failed[1].startsWith('Test "inline": Snapshot properties mismatched') ||
+          readFileSync(snapshot, "utf8") !== written || readFileSync(file, "utf8") !== mismatched)
+        throw new Error(`${label}: property mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };
@@ -9708,6 +9759,146 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
     if (json.passed !== 1 || json.failed !== 0)
       throw new Error(`TestRunner --output=json pass/fail mismatch: ${json.passed}/${json.failed}`);
     assertCommonJsonFile(json.files[0], "TestRunner --output=json file", file);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: expect.assertions counts expect calls, a thrown error still fails, and the report adds up the calls (#3611)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "assertion-count.js");
+    writeFileSync(
+      file,
+      [
+        // the count is met, and the error the test throws is still its failure
+        'test("throws after its one expect", () => { expect.assertions(1); expect(1).toBe(1); throw new Error("boom"); });',
+        // an expect call without a matcher counts
+        'test("two calls without a matcher", () => { expect.hasAssertions(); expect(1); expect(2); });',
+        'test("one call too few", () => { expect.assertions(2); expect(1); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    const expected = [
+      'Test "throws after its one expect": Error: boom',
+      'Test "one call too few": Expected 2 assertions, got 1',
+    ];
+    // each test's calls of expect, and one more for each failure no assertion made: 1 + 1, 2, 1 + 1
+    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || json.assertions !== 6 ||
+        failed.length !== 2 || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`assertion count mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, one after its test ended too, one after the file's result throws, and .for titles its cases, as in Vitest (#3486)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "soft.js");
+    writeFileSync(
+      file,
+      [
+        'expect.extend({ toBeEven: (r) => ({ pass: r % 2 === 0, message: () => `expected ${r} to be even` }) });',
+        'expect.extend({ toThrowOwn: () => { throw new TypeError("own"); } });',
+        'test("two soft failures, then one that ends the test", () => {',
+        '  expect.soft(1).toBe(2);',
+        '  expect.soft("a").not.toBe("a");',
+        '  expect(3).toBe(4);',
+        '  expect.soft(5).toBe(6);',
+        '});',
+        'test("a soft failure leaves the count to be checked", () => {',
+        '  expect.assertions(3);',
+        '  expect.soft(1).toBe(2);',
+        '  expect(1).toBe(1);',
+        '});',
+        'test("a soft rejection and an extend matcher", async () => {',
+        '  await expect.soft(Promise.resolve(1)).resolves.toBe(2);',
+        '  expect.soft(3).toBeEven();',
+        '});',
+        'describe("hooks", () => {',
+        '  beforeEach(() => { expect.soft("before").toBe("b"); });',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("each hook\'s soft failure", () => {',
+        '    onTestFinished(() => { expect.soft("finished").toBe("f"); });',
+        '  });',
+        '});',
+        'test("passes", () => { expect.soft(1).toBe(1); });',
+        'test("a soft matcher\'s own error does not count", () => { expect.assertions(1); expect.soft(1).toThrowOwn(); });',
+        'test("nor does it fill the count", () => { expect.assertions(2); expect.soft(1).toThrowOwn(); });',
+        'describe("after", () => {',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("a soft failure in afterEach after one that ends the test", () => { throw new Error("hard"); });',
+        '});',
+        'test.for([[1, 2]])("for %i and %i", () => { throw new Error("for"); });',
+        'describe.for([["x"]])("suite %s", () => { test("in a for suite", () => { throw new Error("suite"); }); });',
+        // an expectation kept for a later test fails its own test there, though that test already passed
+        'let kept;',
+        'test("kept for later", () => { kept = expect.soft(1); });',
+        'test("fails it later", () => { kept.toBe(2); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    // Vitest 4.1.10's JSON report lists 3, 2, 2, 3, 1, 2, 2, 1, 1 and 1 errors for the failed tests, in this order
+    const expected = [
+      'Test "two soft failures, then one that ends the test": Expected 1 to be 2',
+      'Test "two soft failures, then one that ends the test": Expected a not to be a',
+      'Test "two soft failures, then one that ends the test": Expected 3 to be 4',
+      'Test "a soft failure leaves the count to be checked": Expected 1 to be 2',
+      'Test "a soft failure leaves the count to be checked": Expected 3 assertions, got 2',
+      'Test "a soft rejection and an extend matcher": Expected 1 to be 2',
+      'Test "a soft rejection and an extend matcher": expected 3 to be even',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected before to be b',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected after to be a',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected finished to be f',
+      'Test "a soft matcher\'s own error does not count": TypeError: own',
+      'Test "nor does it fill the count": TypeError: own',
+      'Test "nor does it fill the count": Expected 2 assertions, got 1',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Error: hard',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Expected after to be a',
+      'Test "for 1 and 2": Error: for',
+      'Test "in a for suite" in suite "suite x": Error: suite',
+      'Test "kept for later": Expected 1 to be 2',
+    ];
+    // the calls of expect, soft ones included, and one for each failure no assertion made (a count's, a thrown
+    // error): 3, 2 + 1, 2, 3, 1, then 1 + 1, 1 + 2, 1 + 1, 1, 1, 1 and 0
+    if (proc.exitCode !== 1 || json.passed !== 2 || json.failed !== 10 || json.assertions !== 22 ||
+        failed.length !== expected.length || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`soft failures mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const text = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+    const lines = normalizeLineEndings(text.stdout.toString()).split("\n").filter((l) => l.includes("\u274C"));
+    if (lines.length !== expected.length)
+      throw new Error(`soft failures print ${lines.length} lines, not ${expected.length}: ${text.stdout.toString()}`);
+    // once the file's result is returned, a soft failure throws as a plain matcher's does and fails the file
+    const late = join(tmp, "late.js");
+    writeFileSync(
+      late,
+      [
+        "let k;",
+        'test("passes", () => { k = expect.soft(1); });',
+        "afterAll(() => { setTimeout(() => k.toBe(2), 0); });",
+        "",
+      ].join("\n"),
+    );
+    const lateProc = spawnSync(
+      [resolve(TESTRUNNER), late, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const lateFailed: string[] = JSON.parse(lateProc.stdout.toString()).files[0].failedTests;
+    if (lateProc.exitCode !== 1 || !lateFailed.some((f) => f.endsWith("AssertionError: Expected 1 to be 2")))
+      throw new Error(`a late soft failure passed (exit ${lateProc.exitCode}): ${lateProc.stdout.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -18133,6 +18324,121 @@ await section("A path names the same file in every locale: imports, config outpu
       const expected = '["m\\\\ufffd","m\\\\ud800","t.js"]';
       check(`config a=/m\\ud800 and --copy b=/m\\ufffd with ${label}`, proc.exitCode === 0 && proc.stdout.trim() === expected,
         `expected both inputs ${expected} and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
+});
+
+await section("A module name and an import-map key on the command line name the same module in every locale (#3627)...", async () => {
+  // Each row is its own check; every failing row is reported, not only the first. `--module`'s name and the values of
+  // `--add`, `--remove` and `--update` are read from the argument's bytes as UTF-8 in every locale (ADR 0366), so each
+  // locale expects what a UTF-8 locale gives. Bun passes arguments as UTF-8, as a script or a UTF-8 terminal does.
+  // Windows takes no code page from a locale variable, so only the default runs there.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  const locales: [string, Record<string, string>][] = [["no locale variable", {}]];
+  if (process.platform !== "win32") {
+    locales.push(
+      ["LANG=en_US.UTF-8", { LANG: "en_US.UTF-8" }],
+      ["LANG=de_DE.ISO8859-1", { LANG: "de_DE.ISO8859-1" }],
+      ["LANG=de_DE.ISO8859-15", { LANG: "de_DE.ISO8859-15" }],
+      ["LC_ALL=C", ASCII_LOCALE],
+      ["LC_ALL=POSIX", { LC_ALL: "POSIX" }],
+    );
+  }
+  const run = (program: string, cwd: string, args: string[], env: Record<string, string>) => {
+    const proc = spawnSync([resolve(program), ...args], {
+      cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
+  };
+  const tmp = makeNativeTmp();
+  try {
+    const mods = join(tmp, "modules");
+    mkdirSync(mods);
+    writeFileSync(join(mods, "rel.js"), 'import { v } from "./é.js";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "bare.js"), 'import { v } from "host:é";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "rel.test.js"), 'import { v } from "./é.js";\ntest("v", () => { expect(v).toBe("found"); });\n');
+    const source = 'export const v = "found";';
+    const descriptor = JSON.stringify({ content: source });
+    // the guard: a config's module entry, UTF-8 text, which already worked in every locale
+    mkdirSync(join(mods, "cfg"));
+    writeFileSync(join(mods, "cfg", "rel.js"), 'import { v } from "./é.js";\nconsole.log(v);\n');
+    writeFileSync(join(mods, "cfg", "goccia.json"), JSON.stringify({ module: `./é.js=${source}` }));
+    for (const [label, env] of locales) {
+      for (const [what, dir, args] of [
+        ["--module=./é.js=<source>", mods, ["rel.js", `--module=./é.js=${source}`]],
+        ["--module ./é.js=<descriptor>", mods, ["rel.js", "--module", `./é.js=${descriptor}`]],
+        ["--module=host:é=<source>", mods, ["bare.js", `--module=host:é=${source}`]],
+        ["config module ./é.js", join(mods, "cfg"), ["rel.js"]],
+      ] as const) {
+        const proc = run(RUNNER, dir, [...args], env);
+        check(`${what} with ${label}`, proc.exitCode === 0 && proc.stdout.split(/\r?\n/)[0] === "found",
+          `expected found and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+      }
+      const tested = run(TESTRUNNER, mods, ["rel.test.js", "-P", "--no-progress", `--module=./é.js=${source}`], env);
+      check(`GocciaTestRunner --module=./é.js with ${label}`, tested.exitCode === 0,
+        `expected the test to pass, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
+
+      // --remove and --update name the key goccia.json holds; neither reaches the network here
+      const packages = join(tmp, `packages-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+      mkdirSync(packages);
+      writeFileSync(join(packages, "goccia.json"), JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } }));
+      const removed = run(RUNNER, packages, ["--remove", "é"], env);
+      check(`--remove é with ${label}`,
+        removed.exitCode === 0 && JSON.stringify(JSON.parse(readFileSync(join(packages, "goccia.json"), "utf-8"))) ===
+          '{"imports":{}}',
+        `expected the entry removed and exit 0, got exit=${removed.exitCode} stdout=${removed.stdout} stderr=${removed.stderr}`);
+      writeFileSync(join(packages, "goccia.json"), JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } }));
+      // the key is found, so the update asks for the package's import grant before any fetch
+      const updated = run(RUNNER, packages, ["--update=é"], env);
+      check(`--update=é with ${label}`,
+        updated.exitCode === 1 && updated.stderr.includes("import: github:o/r@v1.0.0") &&
+          !updated.stderr.includes("to update"),
+        `expected the entry found and its grant asked for, exit 1, got exit=${updated.exitCode} stderr=${updated.stderr}`);
+    }
+
+    if (process.platform !== "win32") {
+      // a name or key whose bytes are not UTF-8 names no module: a usage error before any file is touched or fetched,
+      // showing only --module's name and the whole value of the other three; a source in ISO-8859-1's bytes is text
+      // and runs
+      const shell = (command: string, env: Record<string, string>, cwd = mods) => {
+        const proc = spawnSync(["/bin/sh", "-c", command, "sh", resolve(RUNNER)], {
+          cwd, env: localeEnv(env), stdout: "pipe", stderr: "pipe", timeout: 60_000,
+        });
+        return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: Buffer.from(proc.stderr).toString("latin1") };
+      };
+      for (const [label, env] of locales) {
+        const refused = shell(`exec "$1" rel.js "--module=./$(printf 'd\\351').js=export const v = 1;"`, env);
+        check(`--module=./d<E9>.js with ${label}`,
+          refused.exitCode === 2 && refused.stderr.includes("--module ./d\\xE9.js: the path's bytes are not UTF-8") &&
+            !refused.stderr.includes("export const"),
+          `expected the name refused and exit 2, got exit=${refused.exitCode} stderr=${refused.stderr}`);
+        const text = shell(`exec "$1" rel.js "--module=./é.js=export const v = \\"found$(printf '\\351')\\";"`, env);
+        check(`--module=./é.js=<source with E9> with ${label}`, text.exitCode === 0 && text.stdout.startsWith("found"),
+          `expected the source run and exit 0, got exit=${text.exitCode} stdout=${text.stdout} stderr=${text.stderr}`);
+        const keys = join(tmp, `keys-${label.replace(/[^A-Za-z0-9]/g, "_")}`);
+        mkdirSync(keys);
+        const held = JSON.stringify({ imports: { "é": "github:o/r@v1.0.0" } });
+        writeFileSync(join(keys, "goccia.json"), held);
+        for (const [what, args, shown] of [
+          // the deny stops a build that reads the key wrongly before it fetches anything
+          ["--add d<E9>=github:o/r@v1.0.0", `--add "$(printf 'd\\351')=github:o/r@v1.0.0" --deny-import=github:o`,
+            "--add d\\xE9=github:o/r@v1.0.0:"],
+          ["--remove d<E9>", `--remove "$(printf 'd\\351')"`, "--remove d\\xE9:"],
+          ["--update=d<E9>", `"--update=$(printf 'd\\351')"`, "--update d\\xE9:"],
+        ] as const) {
+          const key = shell(`exec "$1" ${args}`, env, keys);
+          check(`${what} with ${label}`,
+            key.exitCode === 2 && key.stderr.includes(`${shown} the path's bytes are not UTF-8`) &&
+              readFileSync(join(keys, "goccia.json"), "utf-8") === held,
+            `expected the key refused, goccia.json untouched and exit 2, got exit=${key.exitCode} stderr=${key.stderr}`);
+        }
+      }
     }
   } finally {
     clean(tmp);
