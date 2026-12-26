@@ -281,6 +281,27 @@ describe("static class members across a line break under ASI", () => {
 });
 
 describe("class members named static or accessor under ASI", () => {
+  test("accessor before static and a field on the next line is an accessor named static", () => {
+    class C {
+      accessor static
+      x = 1
+    }
+    const instance = new C();
+    expect(Object.keys(instance)).toEqual(["x"]);
+    expect(Object.getOwnPropertyNames(C.prototype)).toContain("static");
+    expect(instance.static).toBeUndefined();
+  });
+
+  test("accessor before get and a method on the next line is an accessor named get", () => {
+    class C {
+      accessor get
+      x() { return 2; }
+    }
+    const instance = new C();
+    expect(instance.x()).toBe(2);
+    expect(Object.getOwnPropertyNames(C.prototype)).toContain("get");
+  });
+
   test("field named static before closing brace on same line", () => {
     class C { static }
     const instance = new C();
