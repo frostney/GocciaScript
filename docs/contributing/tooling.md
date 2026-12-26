@@ -310,10 +310,11 @@ with assembler listings and fails when `scripts/engine/flagscan.py` finds an
 add or subtract on memory followed directly by a conditional jump whose
 condition, read from the source, has an `and`: however the mask is spelled or
 broken over lines. A logical `and` in such a condition is reported too; test
-the counter in a statement of its own. The Engine workflow runs it for each target; with
-`FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32` it checks that build locally
-without a Windows toolchain, since it neither assembles nor links. The same
-listings go through the check of the next section.
+the counter in a statement of its own. The end of a `for` loop that counts down
+on the stack has no condition in the source and passes. The Engine workflow
+runs it for each target; with `FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32` it
+checks that build without a Windows toolchain, as it neither assembles nor
+links. The same listings go through the check of the next section.
 
 ### FPC Returns a Moved Result From Its Old Register After an Early Exit
 

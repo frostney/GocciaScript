@@ -66,10 +66,10 @@ FPC-SAFESEH 2
 # Win32 exception handling): each of the 142 objects below hashes the same as
 # in 3.3.1+14, so the 3.3.1+10 audit holds.
 #
-# 3.3.1+21 (patches 0172 to 0233, over two builds; 0217, 0218, 0228 to 0230
-# change the Win32 start of threads, the stack check and the guard page after
-# a stack overflow): 24 of the 142 objects changed, and each was audited again
-# with objdump -dr -Mintel against 3.3.1+19.
+# 3.3.1+21 (patches 0169, 0170 and 0172 to 0233, over two builds; 0217, 0218,
+# 0222, 0228 and 0229 change the Win32 start of threads, the stack check and
+# the guard page after a stack overflow): 24 of the 142 objects changed, and
+# each was audited again with objdump -dr -Mintel against 3.3.1+19.
 # - Outside system.o, every changed object has the same sections and refers to
 #   the same handlers. The only changed FS access is the register that receives
 #   the saved chain pointer when a frame is removed (rtti, classes, sysutils,
@@ -78,9 +78,9 @@ FPC-SAFESEH 2
 #   the 20 new routines does. The same six symbols write FS outside a
 #   compiler-generated frame: fpc_longjmp, _FPC_leave, main_wrapper, exe_entry,
 #   fpc_safecallhandler and fpc_doneexception. The last two now call
-#   SysGuardStack before they return, which sets the guard page of the stack
-#   again and touches neither FS nor a frame. The new ThreadBlock reads FS:[18h]
-#   and writes nothing.
+#   SysGuardStack before they return. In a program it returns at once; in a
+#   library it sets the guard page of the stack again, and touches neither FS
+#   nor a frame. The new ThreadBlock reads FS:[18h] and writes nothing.
 # - No new handler is defined or installed.
 version 3.3.1+21
 target i386-win32
