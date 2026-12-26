@@ -1,3 +1,4 @@
+<!-- doc-length-limit: 812 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -107,6 +108,17 @@ instructions per block as the interpreter would, so the count is the same with t
 interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
+
+With `--test` the four limits come from the command line (a `goccia.json` gives only `max-memory`, and no timeout is set
+by default) and bound the file as GocciaTestRunner's do: the host gives them to its engine, whose `Run` arms them and
+whose `RunTests` keeps them to the end of the suites' report. The timeout and the memory limit also cover the file's
+mock hoisting, parse and compile, which the instruction budget does not count; all four cover the code that runs: the
+top level, `describe` bodies, hooks and tests, a `vi.mock` factory, an async test and the jobs and timers it waits for,
+and the report. The engine's and the testing library's set-up run before the other three, under the memory limit (exit 1
+if it does not fit). A spent timeout, instruction budget or memory limit ends the file wherever it is spent, no `catch`
+or `finally` runs, and the host prints `__GOCCIATEST__ {"suiteError":"file timed out after Nms"}` (or `Execution
+exceeded instruction limit of N`, or the memory limit's message) and exits 0, in GocciaTestRunner's words. `--max-stack`
+counts from each test function's own frame (`CallRebased`), so a test may catch its `RangeError`.
 
 The frame bound stays 0 while the interrupt is set, also where the engine's own thread raises it. It does so in
 four places, each after a look at the interrupt: where a run sets its bound (`SetMaxFrames`), before and after the
@@ -312,7 +324,8 @@ The `goccia` host runs the whole language (an unrestricted profile), but reads H
 ([Annex B](../language.md#annex-b-web-browser-legacy-features)) only under `--compat-annex-b`, which sets the profile's
 `AnnexB` switch (`ProfileHTMLComments` in `Goccia.Core`). The pre-parse lexes as the parse does, and `BuildLazySource`
 keeps its setting for the lazy compiles, which run under a default profile. The test262 host (`InitTest262Engine`)
-turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
+turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration, or
+takes `--compat-annex-b` as GocciaTestRunner does.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
 An embedder's unrestricted profile reads HTML-like comments only under `AnnexB` too, on every entry path

@@ -89,6 +89,8 @@ type
     ErrorInfoMessage: string;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
+    { a set-up failure's diagnostic in a parallel run, printed with the file's progress line once the files are done }
+    Diagnostic: string;
     CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
     { its engine's and the memory manager's counters over the file }
     Memory: TCLIJSONMemoryStats;
@@ -662,6 +664,16 @@ begin
        RootConfigText) or
      not InjectGlobals(AEngine, ConfigNamedEntries(FGlobalFiles), FGlobalFiles, FInlineGlobals, SetupError) then
   begin
+    { a spent limit stopped a globals module: the file fails with the limit's own text and error object, and a text
+      run prints it as a set-up failure's fatal line, as GocciaRunner does }
+    if AEngine.SetupAborted <> gaNone then
+    begin
+      HostError := Default(TGocciaRunResult);
+      HostError.Aborted := AEngine.SetupAborted;
+      HostError.ErrorText := UnicodeString(SetupError);
+      raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, ErrorInfoOf(C.FileName, HostError, AEngine).Message,
+        HostError);
+    end;
     if LocatedSetupFailure(AEngine, SetupError, HostError) then
       raise ELocatedSetupFailure.CreateFor(AEngine, C.FileName, SetupError, HostError);
     raise Exception.Create(SetupError);
@@ -847,8 +859,9 @@ begin
         Err := RunResult.ErrorMessage;
         Res.ErrorInfo := ErrorInfoOf(FileName, RunResult, Engine);
         Res.HasErrorInfo := True;
-        { a file its --timeout stopped is reported by the limit's text }
-        if RunResult.Aborted = gaTimeout then
+        { a file a limit stopped, in its top level or a describe body, is reported by the limit's own text, as a
+          limit spent in its suites is (AbortErrorInfoOf), not as an error the script threw }
+        if RunResult.Aborted <> gaNone then
           Err := Res.ErrorInfo.Message;
         { a file that threw is reported as GocciaRunner reports it: the error, its suggestion and a code frame }
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
@@ -869,8 +882,7 @@ begin
         begin
           Res.ErrorInfo := AbortErrorInfoOf(FileName, Aborted, Err, Engine);
           Res.HasErrorInfo := True;
-          if Aborted = gaTimeout then
-            Err := Res.ErrorInfo.Message;
+          Err := Res.ErrorInfo.Message;
         end;
       end
       else
@@ -969,7 +981,10 @@ begin
         Res.HasErrorInfo := True;
         if not IsJsonOutput then
         begin
-          WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
+          if FParallel then
+            Res.Diagnostic := ELocatedSetupFailure(E).Report
+          else
+            WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
           Res.Reported := True;
         end;
       end;
@@ -996,7 +1011,7 @@ var
   Workers: array of TGocciaTestThread;
   ErrorClass: ExceptClass;
   ErrorMessage: string;
-  Stop: Boolean;
+  Stop, Completed: Boolean;
 
   function Failing(AIndex: Integer): Boolean;
   begin
@@ -1007,6 +1022,17 @@ var
   begin
     if not FNoProgress.Present and not IsJsonOutput then
       WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, ShownPathFor(AFiles[AIndex])]));
+  end;
+
+  { a parallel run that stops early (a file it cannot read, a worker's usage error) still prints the set-up failures
+    its files found, in file order, before the error that stops it }
+  procedure PrintStoredDiagnostics;
+  var
+    J: Integer;
+  begin
+    for J := 0 to Started - 1 do
+      if FResults[J].Diagnostic <> '' then
+        WriteLn(ErrOutput, FResults[J].Diagnostic);
   end;
 
 begin
@@ -1023,6 +1049,7 @@ begin
   Oldest := 0;
   Started := 0;
   Stop := False;
+  Completed := False;
   try
     for Next := 0 to AFiles.Count - 1 do
     begin
@@ -1054,6 +1081,7 @@ begin
       Inc(Started);
       Inc(Running);
     end;
+    Completed := True;
   finally
     for I := 0 to Started - 1 do
     begin
@@ -1067,15 +1095,22 @@ begin
       end;
       Workers[I].Free;
     end;
+    if not Completed then
+      PrintStoredDiagnostics;
   end;
   if ErrorClass <> nil then
+  begin
+    PrintStoredDiagnostics;
     raise ErrorClass.Create(ErrorMessage);
+  end;
   { a parallel run prints the files' progress and errors in file order once they are done }
   for I := 0 to Started - 1 do
   begin
     if FParallel then
       Progress(I);
-    if (FResults[I].ErrorMessage <> '') and not FResults[I].Reported then
+    if FResults[I].Diagnostic <> '' then
+      WriteLn(ErrOutput, FResults[I].Diagnostic)
+    else if (FResults[I].ErrorMessage <> '') and not FResults[I].Reported then
       WriteLn(ErrOutput, FResults[I].ErrorMessage);
   end;
   { the files after the one that stopped the run never ran: no results row }

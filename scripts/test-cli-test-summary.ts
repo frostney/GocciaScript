@@ -48,6 +48,8 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     }
     verifyFailureReasons(binary, tmp);
     verifyMemoryRefusalReasons(binary, tmp);
+    verifyLimitReasons(binary, tmp);
+    verifyStoppedRunDiagnostics(binary, tmp);
   } finally {
     clean(tmp);
   }
@@ -105,6 +107,88 @@ function verifyFailureReasons(binary: string, tmp: string): void {
           `json exit=${json.exitCode}):\nJSON failedTests: ${JSON.stringify(named)}\n${output}${text.stderr.toString()}`);
       }
     }
+  }
+}
+
+/**
+ * A limit that ends a file is named by its own text wherever in the file it was spent (#3579): the file's top level, a
+ * describe body, a test, or (for a time or instruction limit) the globals module the file is run with. The text
+ * summary, the JSON report's failedTests, the file's errorMessage and its error object's message agree, with no
+ * "Error: " or "RangeError: " that no script threw, and the error object carries the limit's type and names the file.
+ * The loop never ends, so the timeout cases do not depend on the machine's speed.
+ */
+function verifyLimitReasons(binary: string, tmp: string): void {
+  const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  const memory = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
+    "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+  const place = (body: string): Record<string, string> => ({
+    top: `${body}\ntest("never run", () => {});\n`,
+    describe: `describe("d", () => { ${body} test("never run", () => {}); });\n`,
+    test: `test("t", () => { ${body} });\n`,
+  });
+  writeFileSync(join(tmp, "limit-globals.js"), `${loop}\nexport const x = 1;\n`);
+  const limits: { flag: string; type: string; text: string; body: string; globals: boolean }[] = [
+    { flag: "--timeout=300", type: "TimeoutError", text: "file timed out after 300ms", body: loop, globals: true },
+    { flag: "--max-instructions=100000", type: "InstructionLimitError",
+      text: "Execution exceeded instruction limit of 100000", body: loop, globals: true },
+    { flag: "--max-memory=16777216", type: "MemoryLimitError", body: memory, globals: false,
+      text: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes" },
+  ];
+  type Report = { files: { errorMessage: string; failedTests: string[];
+    error: { type: string; message: string; fileName: string | null } | null }[] };
+  for (const { flag, type, text, body, globals } of limits) {
+    const runs: { name: string; extra: string[] }[] = [];
+    for (const [where, source] of Object.entries(place(body))) {
+      const name = `limit-${where}.js`;
+      writeFileSync(join(tmp, name), source);
+      runs.push({ name, extra: [] });
+    }
+    if (globals) {
+      writeFileSync(join(tmp, "limit-passes.js"), 'test("passes", () => { expect(1).toBe(1); });\n');
+      runs.push({ name: "limit-passes.js", extra: ["--globals=limit-globals.js"] });
+    }
+    for (const { name, extra } of runs) {
+      const args = [resolve(binary), "-P", "--no-progress", flag, ...extra, name];
+      const textRun = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const jsonRun = spawnSync([...args, "--output=compact-json"], { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      const output = normalizeLineEndings(textRun.stdout.toString());
+      const entry = (JSON.parse(jsonRun.stdout.toString()) as Report).files[0];
+      const reason = `${name}: ${text}`;
+      if (textRun.exitCode !== 1 || jsonRun.exitCode !== 1 ||
+          !containsLine(output, `Test Results Failed Tests: ${reason}`) ||
+          JSON.stringify(entry.failedTests) !== JSON.stringify([reason]) ||
+          entry.errorMessage !== text || entry.error?.message !== text || entry.error.type !== type ||
+          !(entry.error.fileName ?? "").endsWith(name)) {
+        throw new Error(`Limit reason mismatch (${flag} ${extra.join(" ")} ${name}, text exit=${textRun.exitCode}, ` +
+          `json exit=${jsonRun.exitCode}; want ${type} ${JSON.stringify(text)}):\n${JSON.stringify(entry)}\n${output}` +
+          textRun.stderr.toString());
+      }
+    }
+  }
+}
+
+/**
+ * A parallel text run keeps each file's set-up failure to print in file order once the files are done; a run that a
+ * file it cannot read stops early prints the failures its files found on stderr all the same, beside the read error
+ * on stdout. With two jobs the first two files finish before the third is read, so each names the instruction limit
+ * its globals module spent.
+ */
+function verifyStoppedRunDiagnostics(binary: string, tmp: string): void {
+  const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  writeFileSync(join(tmp, "stopped-globals.js"), `${loop}\nexport const x = 1;\n`);
+  for (const name of ["stopped-a.js", "stopped-b.js"])
+    writeFileSync(join(tmp, name), 'test("t", () => {});\n');
+  writeFileSync(join(tmp, "stopped-unreadable.js"), Buffer.from([0xff, 0xfe, 0x41, 0x0a]));
+  const proc = spawnSync([resolve(binary), "-P", "--no-progress", "--jobs=2", "--max-instructions=100000",
+    "--globals=stopped-globals.js", "stopped-a.js", "stopped-b.js", "stopped-unreadable.js"],
+    { stdout: "pipe", stderr: "pipe", cwd: tmp });
+  const stderr = normalizeLineEndings(proc.stderr.toString());
+  const limit = "Fatal error: Execution exceeded instruction limit of 100000";
+  const reports = stderr.split(limit).length - 1;
+  const stdout = proc.stdout.toString();
+  if (proc.exitCode !== 1 || reports !== 2 || !stdout.includes('Invalid UTF-8 at byte 0 in file "stopped-unreadable.js"')) {
+    throw new Error(`Stopped run diagnostics mismatch (exit=${proc.exitCode}, ${reports} limit reports on stderr; ` +
+      `want 2, and the read error on stdout):\nstderr: ${stderr}\nstdout: ${stdout}`);
   }
 }
 

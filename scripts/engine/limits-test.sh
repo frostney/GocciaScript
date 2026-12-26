@@ -428,6 +428,120 @@ if [ "$got" != '__GOCCIATEST__ {"suiteError":"the test suites did not finish"}' 
   echo "FAIL test-pending-reason (--test): exit $rc, output: $got"; fails=$((fails + 1))
 fi
 
+# --test bounds the test file by --timeout, --max-instructions and --max-stack, as GocciaTestRunner bounds a file
+# (#3578). A time or instruction limit spent anywhere in the file, from its top level to an afterAll hook and an async
+# test after an await, ends it with the suite error GocciaTestRunner names the file with, and no catch or finally of a
+# test runs. The loop never ends, so a --timeout case does not depend on the machine's speed: the outer timeout is far
+# above the limit
+TLOOP='for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}'
+TPASS='test("p", () => { expect(1).toBe(1); });'
+# test_at PLACE BODY: a test file that runs BODY at PLACE; a test's own BODY runs in a try with a finally that prints
+test_at() {
+  case $1 in
+    top) printf '%s\n%s\n' "$2" "$TPASS" ;;
+    describe) printf 'describe("d", () => { %s test("p", () => {}); });\n' "$2" ;;
+    beforeAll | beforeEach | afterEach | afterAll) printf '%s(() => { %s });\n%s\n' "$1" "$2" "$TPASS" ;;
+    test) printf 'test("t", () => { try { %s } finally { console.log("finally ran"); } });\n' "$2" ;;
+    async) printf 'test("t", async () => { await null; await new Promise((r) => setTimeout(r, 1)); try { %s } finally { console.log("finally ran"); } });\n' "$2" ;;
+  esac
+}
+# a report without its assertion count, which these checks leave to the testing library's own tests
+no_assertions() { printf '%s' "$1" | sed 's/"assertions":[0-9]*,//'; }
+# check_test NAME FLAGS FILE EXPECTED-LINE: the whole output of goccia FLAGS --test FILE (its assertion count left out)
+# and exit 0
+check_test() {
+  local got rc
+  got=$(timeout 20 "$ENGINE" $2 --test "$3" 2>&1); rc=$?
+  got=$(no_assertions "$got")
+  if [ "$got" != "__GOCCIATEST__ $4" ] || [ $rc -ne 0 ]; then
+    echo "FAIL $1 ($2 --test): exit $rc, output: $got (want exit 0: __GOCCIATEST__ $4)"; fails=$((fails + 1))
+  fi
+}
+TEST_PLACES='top describe beforeAll beforeEach test async afterEach afterAll'
+for place in $TEST_PLACES; do
+  test_at $place "$TLOOP" > "$D/limit-$place.test.js"
+  check_test "test-timeout-$place" --timeout=300 "$D/limit-$place.test.js" '{"suiteError":"file timed out after 300ms"}'
+  check_test "test-instructions-$place" --max-instructions=100000 "$D/limit-$place.test.js" \
+    '{"suiteError":"Execution exceeded instruction limit of 100000"}'
+done
+# a test that waits on the clock (Atomics.wait: the test host's timers are virtual and take no time) ends at the deadline
+printf '%s\n' 'test("t", () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100000000); });' \
+  > "$D/limit-wait.test.js"
+check_test test-timeout-wait --timeout=300 "$D/limit-wait.test.js" '{"suiteError":"file timed out after 300ms"}'
+# the memory limit's end (eight refusals that free nothing) by its own text, with no "RangeError: " in the top level and
+# no "undefined" in the suites
+TMEM='const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }'
+for place in top describe beforeEach test afterAll; do
+  test_at $place "$TMEM" > "$D/limit-mem-$place.test.js"
+  check_test "test-memory-$place" --max-memory=16777216 "$D/limit-mem-$place.test.js" \
+    '{"suiteError":"An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes"}'
+done
+# --max-stack counts from each test function's frame: its RangeError is the test's, to fail with or to catch, and the
+# testing library's own calls fit under the bound
+printf '%s\n' 'const f = (n) => n === 0 ? 0 : 1 + f(n - 1);' 'test("deep", () => { expect(f(5000)).toBe(5000); });' \
+  'test("shallow", () => { expect(f(50)).toBe(50); });' > "$D/limit-deep.test.js"
+got=$(timeout 20 "$ENGINE" --max-stack=100 --test "$D/limit-deep.test.js" 2>&1); rc=$?
+got=$(no_assertions "$got")
+case "$rc $got" in
+  '0 __GOCCIATEST__ {"totalTests":2,"passed":1,"failed":1,"skipped":0,"totalRunTests":2,"suiteErrors":0,"failedTests":[{"name":"Test \"deep\": RangeError: Maximum call stack size exceeded'*) ;;
+  *) echo "FAIL test-stack-deep (--max-stack=100 --test): exit $rc, output: ${got:0:400}"; fails=$((fails + 1)) ;;
+esac
+printf '%s\n' 'const f = (n) => n === 0 ? 0 : 1 + f(n - 1);' \
+  'test("caught", () => { let caught = null; try { f(5000); } catch (e) { caught = e; } expect(caught).toBeInstanceOf(RangeError); });' \
+  > "$D/limit-deep-caught.test.js"
+check_test test-stack-caught --max-stack=100 "$D/limit-deep-caught.test.js" \
+  '{"totalTests":1,"passed":1,"failed":0,"skipped":0,"totalRunTests":1,"suiteErrors":0,"failedTests":[]}'
+# --max-instructions from 1 past the budget the file fits in, and --timeout from 1 ms: each run ends with the limit's
+# suite error or with the whole file's report, never a crash, a hang, a report with no reason or one of a file cut
+# short, and once a budget runs the whole file every larger one does. Where the file fits depends on the build, so a
+# doubling pass finds the first budget that runs it, which a budget of 1 never does (the limit would be ignored), and
+# the sweep runs the budgets 1 to 10 and 100 steps over the half below that budget
+printf '%s\n' 'describe("d", () => { beforeEach(() => {}); test("a", () => { expect(1).toBe(1); }); test("b", async () => { await null; expect(2).toBe(2); }); });' \
+  > "$D/sweep.test.js"
+SWEEP_REPORT='{"totalTests":2,"passed":2,"failed":0,"skipped":0,"totalRunTests":2,"suiteErrors":0,"failedTests":[]}'
+# sweep_one FLAG VALUE: 0 the whole report, 1 the limit's suite error, 2 anything else (printed)
+sweep_one() {
+  local got rc text
+  case $1 in
+    --max-instructions) text="Execution exceeded instruction limit of $2" ;;
+    --timeout) text="file timed out after ${2}ms" ;;
+  esac
+  got=$(timeout 20 "$ENGINE" $1=$2 --test "$D/sweep.test.js" 2>&1); rc=$?
+  got=$(no_assertions "$got")
+  case "$rc $got" in
+    "0 __GOCCIATEST__ $SWEEP_REPORT") return 0 ;;
+    "0 __GOCCIATEST__ {\"suiteError\":\"$text\"}") return 1 ;;
+  esac
+  echo "FAIL test-sweep ($1=$2 --test): exit $rc, output: $got"; fails=$((fails + 1)); return 2
+}
+fits=
+for ((n = 1; n <= 1073741824; n *= 2)); do
+  sweep_one --max-instructions $n; r=$?
+  [ $r -eq 0 ] && { fits=$n; break; }
+  [ $r -eq 2 ] && break
+done
+if [ -z "$fits" ]; then
+  echo "FAIL test-sweep-instructions: no --max-instructions up to 2^30 runs the file"; fails=$((fails + 1))
+elif [ "$fits" -eq 1 ]; then
+  echo "FAIL test-sweep-instructions: --max-instructions=1 runs the whole file, so the budget is not applied"
+  fails=$((fails + 1))
+else
+  step=$(( fits / 200 )); [ $step -lt 1 ] && step=1
+  ran=
+  for ((n = 1; n <= 10; n++)); do sweep_one --max-instructions $n; done
+  for ((n = fits / 2; n <= fits + 4 * step; n += step)); do
+    sweep_one --max-instructions $n; r=$?
+    [ $r -eq 0 ] && ran=$n
+    if [ $r -eq 1 ] && [ -n "$ran" ]; then
+      echo "FAIL test-sweep-instructions: --max-instructions=$n is spent where $ran ran the whole file"; fails=$((fails + 1))
+    fi
+  done
+fi
+for ms in 1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597; do
+  sweep_one --timeout $ms
+  check_test "test-sweep-timeout-loop-$ms" --timeout=$ms "$D/limit-test.test.js" "{\"suiteError\":\"file timed out after ${ms}ms\"}"
+done
+
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 
 # native stack guard in JSON.stringify and JSON.parse on a 1.5 MiB stack (GocciaTestRunner's 64 MiB worker threads hide
