@@ -30,7 +30,7 @@ uses
   Classes,
   SysUtils,
 
-  NativeStackBounds,
+  Goccia.NativeStackBounds,
 
   Goccia.Core,
   Goccia.Embed,

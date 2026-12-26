@@ -795,7 +795,7 @@ function TimeOriginInit: Boolean;
 implementation
 
 uses
-  {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry,
+  {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
   Goccia.EngineFault,
   Goccia.ThreadState;
 
@@ -4315,7 +4315,7 @@ end;
 
 function NumberToStr(D: Double): TValue;
 begin
-  Result := StrFromUnicode(NumericText.NumberToString(D));
+  Result := StrFromUnicode(Goccia.NumericText.NumberToString(D));
 end;
 
 { cold: the RTL string of the conversion stays out of PrimitiveToNumber's frame }
@@ -4323,7 +4323,7 @@ function StringToNumberV(V: TValue): Double; noinline;
 var S: PStr;
 begin
   S := StrOf(V);
-  if not NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
+  if not Goccia.NumericText.TryStringToNumberChars(StrChars(S), S^.Len, @InterruptPending, Result) then
     Result := NaN;
 end;
 

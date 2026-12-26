@@ -12,7 +12,7 @@ unit Goccia.VM;
 interface
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed;
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -958,7 +958,7 @@ function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeStr
 implementation
 
 uses
-  {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
+  {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
   Goccia.ThreadState;
@@ -5723,7 +5723,7 @@ begin
   if StrToUnicode(Key) = '-0' then Exit(True);
   { CanonicalNumericIndexString: ToString(ToNumber(Key)) = Key, through a Pascal string: nothing here allocates
     on the heap, so the callers' object pointers stay valid across it }
-  Result := UnicodeString(NumericText.NumberToString(PrimitiveToNumber(MkPtr(Key)))) = StrToUnicode(Key);
+  Result := UnicodeString(Goccia.NumericText.NumberToString(PrimitiveToNumber(MkPtr(Key)))) = StrToUnicode(Key);
 end;
 
 function TAStoreValue(O: TValue; Idx: Int64; V: TValue): Boolean;
@@ -7970,7 +7970,7 @@ const
   before it overflows }
 procedure SetReentryFloor;
 begin
-  { Goccia.Core's guard, not NativeStackBounds' NativeStackLimit (a smaller reserve): a re-entry is refused above the
+  { Goccia.Core's guard, not Goccia.NativeStackBounds' NativeStackLimit (a smaller reserve): a re-entry is refused above the
     point where a built-in's call is }
   ReentryFloor := NativeGuardLimit;
   if ReentryFloor <> 0 then ReentryFloor := ReentryFloor + NativeStackShare(REENTRY_HEADROOM);

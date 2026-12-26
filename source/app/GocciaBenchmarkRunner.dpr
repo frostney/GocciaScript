@@ -16,13 +16,13 @@ uses
   Classes,
   SysUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
-  ConsoleStreams,
-  FileUtils,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.FileUtils,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
   Goccia.Application,
   Goccia.Benchmark.Reporter,
@@ -163,7 +163,7 @@ procedure TGocciaBenchThread.Execute;
 var
   OwnsJit: Boolean;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;

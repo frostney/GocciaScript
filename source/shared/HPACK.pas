@@ -5,7 +5,7 @@ unit HPACK;
   length is checked before it is used, and both the decoder's table and a
   block's decoded size are bounded. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 

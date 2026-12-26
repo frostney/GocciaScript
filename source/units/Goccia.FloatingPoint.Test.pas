@@ -5,10 +5,10 @@ program Goccia.FloatingPoint.Test;
 uses
   Math,
 
-  NumberBits,
   TestingPascalLibrary,
 
-  Goccia.FloatingPoint;
+  Goccia.FloatingPoint,
+  Goccia.NumberBits;
 
 type
   TFloatingPointTests = class(TTestSuite)

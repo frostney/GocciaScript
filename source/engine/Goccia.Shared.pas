@@ -88,7 +88,7 @@ function SharedNotify(Block: PSharedBlock; ByteIndex: Int64; Count: Int64): Int6
 implementation
 
 uses
-  Math, CriticalSections, Goccia.ThreadCleanupRegistry,
+  Math, Goccia.CriticalSections, Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 
 function WaitDeadline(TimeoutMs: Double): QWord;

@@ -97,11 +97,10 @@ procedure ClearRegExpInputMemo;
 implementation
 
 uses
-  TextSemantics,
-
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.RegExp.UnicodeData,
+  Goccia.TextSemantics,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 
