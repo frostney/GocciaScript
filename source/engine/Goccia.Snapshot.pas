@@ -152,12 +152,12 @@ end;
 
 var SnapshotStarted: Boolean = False;
 
-{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include), a path in the
-  locale's code page (LocaleEnvironmentVariable) }
+{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include), a path whose
+  bytes are read as UTF-8, as every file name is (EnvironmentHostPath, ADR 0340) }
 procedure AppendEntry(const Name, Source: UnicodeString; T: PFuncTemplate);
 var Path: string; F: TFileStream; M: TMemoryStream;
 begin
-  Path := LocaleEnvironmentVariable('GOCCIA_SNAPSHOT_OUT');
+  Path := EnvironmentHostPath('GOCCIA_SNAPSHOT_OUT');
   if Path = '' then Exit;
   M := TMemoryStream.Create;
   try

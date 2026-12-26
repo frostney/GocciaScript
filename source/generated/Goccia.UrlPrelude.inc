@@ -17,16 +17,17 @@ const
     '  const ObjectCreate = Object.create, ownKeys = Reflect.ownKeys, ReflectApply = Reflect.apply;'#10 +
     '  const SymIterator = Symbol.iterator, SymToStringTag = Symbol.toStringTag;'#10 +
     '  const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);'#10 +
-    '  const toWellFormed = uncurryThis(String.prototype.toWellFormed);'#10 +
     '  const StringPrototypeSlice = uncurryThis(String.prototype.slice), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);'#10 +
     '  const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);'#10 +
     '  // %IteratorPrototype%, the URLSearchParams iterators'' prototype''s prototype'#10 +
     '  const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));'#10 +
-    '  const usv = v => toWellFormed(String(v));'#10 +
+    '  // modules.js''s Web IDL conversions: USVString (a Symbol is a TypeError), and a sequence from an iterable'#10 +
+    '  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf, iterationIntact = shared.iterationIntact;'#10 +
+    '  const isObject = (v) => v !== null && (typeof v === ''object'' || typeof v === ''function'');'#10 +
     '  // urlSet''s setter kinds: Goccia.URL.Parser''s TGocciaURLStateOverride ordinals'#10 +
     '  const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;'#10 +
     '  // a list append that defines the index (a setter on Array.prototype must not see it)'#10 +
-    '  const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };'#10 +
+    '  const append = (list, v) => { CreateDataPropertyOrThrow(list, list.length, v); };'#10 +
     '  // the pairs'' index of name, or -1'#10 +
     '  const findPair = (list, k) => { for (let i = 0; i < list.length; i++) if (list[i][0] === k) return i; return -1; };'#10 +
     '  // the pairs that keep(pair, index) accepts'#10 +
@@ -39,6 +40,8 @@ const
     '  // whether an object holds a URL record: set by URL''s static block when the deferred set-up runs (ADR 0269). Until'#10 +
     '  // then no URL exists, so testing.js recognises a URL without forcing the set-up and no instance carries a brand'#10 +
     '  let hasURLRecord = null;'#10 +
+    '  // (the searchParams console.js shows for a URL: set by URL''s static block)'#10 +
+    '  let urlParamsView = null;'#10 +
     ''#10 +
     '  // The rest builds URL and URLSearchParams on the first use of either (deferred set-up, ADR 0269): the global'#10 +
     '  // properties are placeholders until then, and the build reads nothing a script can change, only what the lines'#10 +
@@ -50,34 +53,50 @@ const
     '    // ---------------- URLSearchParams ----------------'#10 +
     '    let paramsList, listOf, isParams;   // set by URLSearchParams''s static block'#10 +
     ''#10 +
+    '    // the built-in entries and the iterators'' next, which the constructor''s copy of another URLSearchParams checks for:'#10 +
+    '    // set once the class and its iterator prototype below are built'#10 +
+    '    let ParamsEntries, ParamsIteratorNext;'#10 +
     '    class URLSearchParams {'#10 +
     '      #list = [];   // [name, value] pairs'#10 +
     '      #url = null;  // the URL whose query this is, if any'#10 +
     ''#10 +
+    '      // Web IDL converts init, a (sequence<sequence<USVString>> or record<USVString, USVString> or USVString), whole'#10 +
+    '      // before the constructor''s steps check any pair''s length: an object with an @@iterator (read once) is a sequence,'#10 +
+    '      // any other object a record, anything else a USVString'#10 +
     '      constructor(init = undefined) {'#10 +
     '        if (init === undefined) return;'#10 +
-    '        if (init !== null && typeof init === ''object'' && #list in init) {'#10 +
-    '          const l = init.#list;'#10 +
-    '          for (let i = 0; i < l.length; i++) append(this.#list, [l[i][0], l[i][1]]);'#10 +
-    '        } else if (init !== null && (typeof init === ''object'' || typeof init === ''function'')) {'#10 +
-    '          const iter = init[SymIterator];'#10 +
-    '          if (iter !== undefined && iter !== null) {'#10 +
-    '            if (typeof iter !== ''function'')'#10 +
+    '        if (isObject(init)) {'#10 +
+    '          const what = ''construct URLSearchParams'';'#10 +
+    '          const method = init[SymIterator];'#10 +
+    '          if (method !== undefined && method !== null) {'#10 +
+    '            if (typeof method !== ''function'')'#10 +
     '              throw new TypeError(''Failed to construct URLSearchParams: The provided value cannot be converted to a sequence'');'#10 +
-    '            // Web IDL sequence<sequence<USVString>>: the argument''s and each pair''s own iterator'#10 +
-    '            for (const pair of init) {'#10 +
-    '              if (pair === null || (typeof pair !== ''object'' && typeof pair !== ''function'') || typeof pair[SymIterator] !== ''function'')'#10 +
-    '                throw new TypeError(''Failed to construct URLSearchParams: The provided value cannot be converted to a sequence'');'#10 +
-    '              const items = [...pair];'#10 +
-    '              if (items.length !== 2)'#10 +
-    '                throw new TypeError(''Failed to construct URLSearchParams: Sequence initializer must contain pairs with exactly two items'');'#10 +
-    '              append(this.#list, [usv(items[0]), usv(items[1])]);'#10 +
+    '            // another URLSearchParams read through the built-in entries iterator, whose next and the arrays'' iteration'#10 +
+    '            // are still the originals (read as descriptors): the sequence it gives is its pairs as they are, already'#10 +
+    '            // well-formed strings, so they are copied without an iterator and a conversion for each'#10 +
+    '            if (method === ParamsEntries && #list in init && iterationIntact(ParamsIteratorProto, ''next'', ParamsIteratorNext)) {'#10 +
+    '              const l = init.#list, copy = [];'#10 +
+    '              for (let i = 0; i < l.length; i++) append(copy, [l[i][0], l[i][1]]);'#10 +
+    '              this.#list = copy;'#10 +
+    '              return;'#10 +
     '            }'#10 +
+    '            const pairs = sequenceOf(init, method, (pair) => {'#10 +
+    '              const inner = isObject(pair) ? pair[SymIterator] : undefined;'#10 +
+    '              if (typeof inner !== ''function'')'#10 +
+    '                throw new TypeError(''Failed to construct URLSearchParams: The provided value cannot be converted to a sequence'');'#10 +
+    '              return sequenceOf(pair, inner, usv, what);'#10 +
+    '            }, what);'#10 +
+    '            for (let i = 0; i < pairs.length; i++)'#10 +
+    '              if (pairs[i].length !== 2)'#10 +
+    '                throw new TypeError(''Failed to construct URLSearchParams: Sequence initializer must contain pairs with exactly two items'');'#10 +
+    '            // each pair is a list of two that sequenceOf made, so the pairs become the list as they are'#10 +
+    '            this.#list = pairs;'#10 +
     '          } else {'#10 +
+    '            // record: each own enumerable key in property order, a Symbol key among them a TypeError; two keys that'#10 +
+    '            // convert to one name keep the first one''s place and the last one''s value'#10 +
     '            const keys = ownKeys(init);'#10 +
     '            for (let i = 0; i < keys.length; i++) {'#10 +
     '              const key = keys[i];'#10 +
-    '              if (typeof key !== ''string'') continue;'#10 +
     '              const d = getOwnPropertyDescriptor(init, key);'#10 +
     '              if (d === undefined || !d.enumerable) continue;'#10 +
     '              const name = usv(key), value = usv(init[key]);'#10 +
@@ -113,7 +132,8 @@ const
     '      append(name, value) {'#10 +
     '        URLSearchParams.#check(this, ''append'');'#10 +
     '        if (arguments.length < 2) throw new TypeError("Failed to execute ''append'' on ''URLSearchParams'': 2 arguments required");'#10 +
-    '        append(this.#list, [usv(name), usv(value)]);'#10 +
+    '        const k = usv(name), v = usv(value);'#10 +
+    '        append(this.#list, [k, v]);'#10 +
     '        this.#update();'#10 +
     '      }'#10 +
     '      delete(name, value = undefined) {'#10 +
@@ -204,19 +224,21 @@ const
     '      static { iterState = (o) => (o !== null && typeof o === ''object'' && #state in o ? o.#state : undefined); }'#10 +
     '    }'#10 +
     '    // Web IDL: the iterator prototype object''s next is writable, enumerable and configurable'#10 +
-    '    defineProperty(ParamsIteratorProto, ''next'', { __proto__: null, value: { next() {'#10 +
+    '    ParamsIteratorNext = { next() {'#10 +
     '      const st = iterState(this);'#10 +
     '      if (st === undefined) throw new TypeError(''next method called on incompatible receiver'');'#10 +
     '      const list = listOf(st.owner);'#10 +
     '      if (st.i >= list.length) return { value: undefined, done: true };'#10 +
     '      const p = list[st.i++];'#10 +
     '      return { value: st.kind === 0 ? p[0] : st.kind === 1 ? p[1] : [p[0], p[1]], done: false };'#10 +
-    '    } }.next, writable: true, enumerable: true, configurable: true });'#10 +
+    '    } }.next;'#10 +
+    '    defineProperty(ParamsIteratorProto, ''next'', { __proto__: null, value: ParamsIteratorNext, writable: true, enumerable: true, configurable: true });'#10 +
     '    defineProperty(ParamsIteratorProto, SymToStringTag, { __proto__: null, value: ''URLSearchParams Iterator'', configurable: true });'#10 +
     '    function makeIterator(owner, kind) {'#10 +
     '      return new ParamsIteratorSlots(ObjectCreate(ParamsIteratorProto), { i: 0, kind, owner });'#10 +
     '    }'#10 +
-    '    hidden(URLSearchParams.prototype, SymIterator, URLSearchParams.prototype.entries);'#10 +
+    '    ParamsEntries = URLSearchParams.prototype.entries;'#10 +
+    '    hidden(URLSearchParams.prototype, SymIterator, ParamsEntries);'#10 +
     '    defineProperty(URLSearchParams.prototype, SymToStringTag, { __proto__: null, value: ''URLSearchParams'', configurable: true });'#10 +
     '    webIDL(URLSearchParams, [''size'', ''append'', ''delete'', ''get'', ''getAll'', ''has'', ''set'', ''sort'', ''entries'', ''keys'', ''values'','#10 +
     '      ''forEach'', ''toString'']);'#10 +
@@ -271,9 +293,11 @@ const
     '        const r = arguments.length >= 2 && base !== undefined ? n.urlParse(usv(url), usv(base)) : n.urlParse(usv(url));'#10 +
     '        return r !== null && r !== -1;'#10 +
     '      }'#10 +
+    '      // converts both arguments first, so an error from either reaches the caller; only a URL that does not parse is null'#10 +
     '      static parse(url, base = undefined) {'#10 +
     '        if (arguments.length === 0) throw new TypeError(''URL.parse: 1 argument required'');'#10 +
-    '        try { return arguments.length >= 2 && base !== undefined ? new URL(url, base) : new URL(url); }'#10 +
+    '        const s = usv(url), hasBase = arguments.length >= 2 && base !== undefined, b = hasBase ? usv(base) : undefined;'#10 +
+    '        try { return hasBase ? new URL(s, b) : new URL(s); }'#10 +
     '        catch { return null; }'#10 +
     '      }'#10 +
     ''#10 +
@@ -387,6 +411,14 @@ const
     ''#10 +
     '      static {'#10 +
     '        hasURLRecord = (o) => #r in o;'#10 +
+    '        // (a URL''s own searchParams once a script has read it, else one parsed from its query and tied to nothing, so'#10 +
+    '        // that printing a URL leaves it as it was: its getter would make and keep the URL''s own)'#10 +
+    '        urlParamsView = (u) => {'#10 +
+    '          if (u.#params !== null) return u.#params;'#10 +
+    '          const p = new URLSearchParams();'#10 +
+    '          paramsList(p, u.#r[9] ? '''' : u.#r[8]);'#10 +
+    '          return p;'#10 +
+    '        };'#10 +
     '        urlSetQueryFromParams = (u, s) => {'#10 +
     '          if (s === '''') { u.#r[9] = true; u.#r[8] = ''''; } else { u.#r[9] = false; u.#r[8] = s; }'#10 +
     '        };'#10 +
@@ -406,6 +438,23 @@ const
     '    const hrefGet = getOwnPropertyDescriptor(URL.prototype, ''href'').get;'#10 +
     '    const protocolGet = getOwnPropertyDescriptor(URL.prototype, ''protocol'').get;'#10 +
     '    const paramsToString = URLSearchParams.prototype.toString;'#10 +
+    '    // (the two toString methods, which console.js''s %s calls for a URL or URLSearchParams, as Node''s String does)'#10 +
+    '    shared.urlStrings = [URL.prototype.toString, paramsToString];'#10 +
+    '    // what console.js prints for a URL (its parts, through the getters taken here) and a URLSearchParams (its pairs), as'#10 +
+    '    // Node''s util.inspect.custom of each prints them (console.js''s VIEW_URL and VIEW_PARAMS)'#10 +
+    '    if (shared.consoleView !== undefined) {'#10 +
+    '      // (a script may have replaced Array.prototype''s iterator before the build runs, so no for...of)'#10 +
+    '      const names = [''href'', ''origin'', ''protocol'', ''username'', ''password'', ''host'', ''hostname'', ''port'', ''pathname'', ''search'','#10 +
+    '        ''searchParams'', ''hash''], parts = [];'#10 +
+    '      for (let i = 0; i < names.length; i++)'#10 +
+    '        append(parts, [names[i], names[i] === ''searchParams'' ? null : getOwnPropertyDescriptor(URL.prototype, names[i]).get]);'#10 +
+    '      shared.consoleView(shared.isURL, (u) => {'#10 +
+    '        const list = [];'#10 +
+    '        for (let i = 0; i < parts.length; i++) append(list, [parts[i][0], parts[i][1] === null ? urlParamsView(u) : ReflectApply(parts[i][1], u, [])]);'#10 +
+    '        return [0, list];'#10 +
+    '      });'#10 +
+    '      shared.consoleView(isParams, (p) => [1, listOf(p)]);'#10 +
+    '    }'#10 +
     '    return {'#10 +
     '      __proto__: null, URL, isURLSearchParams: isParams,'#10 +
     '      href: (u) => ReflectApply(hrefGet, u, []),'#10 +

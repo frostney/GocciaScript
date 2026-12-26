@@ -57,7 +57,7 @@ test("waits for the answer", async () => {
 
 The assertion returns a Promise. It resolves when the matcher's answer passes, and rejects with the matcher's `message` when it fails, so the `await` fails the test. `.not`, `.resolves` and `.rejects` work too: `await expect(Promise.resolve(4)).resolves.toBeEvenLater()`. If the async matcher throws, the assertion rejects with that error.
 
-Always `await` it. The assertion counts for `expect.assertions()` and `expect.hasAssertions()` when you make it, so one you forget to await still counts for its own test, and never for a later one. If it then fails, the failure is an unhandled rejection: it fails that test, or the file when the test has already ended.
+Always `await` it. Its `expect` call counts for `expect.assertions()` and `expect.hasAssertions()` when you make it ([Counting assertions](testing-api.md#counting-assertions)), so one you forget to await still counts for its own test, and never for a later one. If it then fails, the failure is an unhandled rejection: it fails that test, or the file when the test has already ended.
 
 This works for any object with a `then` method, not only a Promise. The assertion calls `then` with a function that checks the answer, and returns what `then` returned; for a Promise whose `then` is the built-in one, it returns a Promise of its own that settles the same way. A function with a `then` is not settled this way, in Vitest either.
 
@@ -151,7 +151,7 @@ The fourth argument, `strictCheck`, makes the comparison count a key that holds 
 - **Assertions return less.** A matcher whose result has no `then` returns `undefined` from the assertion, where Vitest returns its chai assertion; so does a thenable whose `then` returns `undefined`. With `.resolves` and `.rejects` the assertion returns a Promise, where Vitest returns a thenable of its own. A failed assertion throws an `AssertionError`, where Vitest throws an `Error`.
 - **An unawaited failure fails the test or the file.** It fails the test when it comes before the test ends, and the file when it comes later. In Vitest the test passes and the run fails with an unhandled rejection.
 - **Two matchers under `.toMatchObject()` compare their arguments in full.** Vitest compares them as a subset, so `expect({ k: expect.objectContaining({ a: 1, b: 2 }) }).toMatchObject({ k: expect.objectContaining({ a: 1 }) })` passes there and fails here. When the arguments lead back to the matchers, a pair met again beside a different partner is unequal here, as under `.toEqual()`, where Vitest's subset comparison can still pass it.
-- **Some shapes are not special-cased.** An object of your own with an `asymmetricMatch` method is compared as a plain object ([#3044](https://github.com/frostney/GocciaScript/issues/3044)). Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
+- **Some shapes are not special-cased.** Immutable.js collections and DOM nodes get no case of their own. A matcher you add never equals a built-in matcher such as `expect.arrayContaining()` when the two are compared with each other.
 
 ## Related documents
 

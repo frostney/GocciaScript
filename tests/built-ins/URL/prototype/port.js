@@ -102,3 +102,10 @@ describe("URL.prototype.port", () => {
     expect(url.port).toBe("8080");
   });
 });
+
+test("the port setter's value converts as a USVString: a Symbol is a TypeError and the URL stays", () => {
+  const u = new URL("https://user:pw@example.com:8080/a?q#h");
+  expect(() => { u.port = Symbol("v"); }).toThrow(TypeError);
+  expect(() => { u.port = Object(Symbol("v")); }).toThrow(TypeError);
+  expect(u.href).toBe("https://user:pw@example.com:8080/a?q#h");
+});

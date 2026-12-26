@@ -33,6 +33,12 @@ FFI is not part of the default runtime. It needs the engine's `ffi` capability: 
 
 The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CLIRealmInit` in `Goccia.HostAPI` for later realms); only the conformance runner's own host leaves it in place. It removes the Annex B globals `escape` and `unescape` the same way unless `--compat-annex-b` is passed or `"compat-annex-b": true` is set in config ([Annex B](language.md#annex-b-web-browser-legacy-features)).
 
+### Web API string arguments
+
+A web API's string argument converts as Web IDL converts a `DOMString` or `USVString`: through ECMAScript's `ToString`, so `null` is `"null"`, a number or BigInt its digits and an object what its `toString` or `Symbol.toPrimitive` gives, while a Symbol, and an object that gives one (`Object(Symbol())`), is a `TypeError`, and the call adds, deletes, encodes or prints nothing. A `USVString` then has each lone surrogate replaced by U+FFFD. This holds for `URL`, its setters, `URL.parse` and `URL.canParse`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`'s label, `Blob`, `File`, `Headers`, `Response`, `fetch`, `Event`, `EventTarget`'s listener methods, `DOMException` and the console's labels. The host preludes share one conversion (`shared.toDOMString` and `toUSVString`, from `modules.js`), captured before any script runs, so a script that replaces `String`, `String.prototype.toWellFormed` or `Symbol.prototype.toString` does not change it. A `ByteString` (a header's name and value, `Response`'s `statusText` and `fetch`'s method) converts through `fetch.js`'s own `byteString`, which then refuses a code unit above U+00FF.
+
+A call's arguments convert in order, once each, so the first that fails to convert gives the error. `Response` and `fetch` do not yet follow it ([#3628](https://github.com/frostney/GocciaScript/issues/3628)): `new Response` reads `status` and `statusText` twice and converts its init before its body, `Response.redirect` parses its URL before it converts its status, and `fetch` checks its URL against the `net` capability before it reads its init, whose members it reads in another order.
+
 ### Where the built-ins live
 
 | Built-ins | Implementation |
@@ -70,30 +76,49 @@ Implements the [WHATWG Console Standard](https://developer.mozilla.org/en-US/doc
 
 | Method | Description |
 |--------|-------------|
-| `console.log(...args)` | Output to stdout with space-separated values |
+| `console.log(...args)` | Output to stdout with space-separated values, after [format specifiers](#format-specifiers) in a first argument that is a string |
 | `console.warn(...args)` | Output with "Warning:" prefix ([stderr](#console-streams)) |
 | `console.error(...args)` | Output with "Error:" prefix ([stderr](#console-streams)) |
 | `console.info(...args)` | Output with "Info:" prefix |
 | `console.debug(...args)` | Output with "Debug:" prefix |
 | `console.dir(obj)` | Display object properties |
-| `console.assert(condition, ...args)` | Print if assertion fails ([stderr](#console-streams)) |
+| `console.assert(condition, ...args)` | Print if assertion fails: `Assertion failed:` and a space joined to a first argument that is a string, which is then formatted (`console.assert(false, "%s!", "a")` prints `Assertion failed: a!`), or `Assertion failed` before any other argument ([stderr](#console-streams)) |
 | `console.count(label?)` | Increment and print named counter |
 | `console.countReset(label?)` | Reset named counter |
 | `console.time(label?)` | Start a named timer on `performance.now()`'s clock, which stands still in a [deterministic run](host-environment.md#deterministic-profile) |
 | `console.timeEnd(label?)` | Stop timer and print elapsed time, to a thousandth of a millisecond |
-| `console.timeLog(label?)` | Print elapsed time without stopping timer |
+| `console.timeLog(label?, ...args)` | Print elapsed time and then `args`, as `console.log` prints them but without format specifiers, without stopping timer |
 | `console.clear()` | No-op (placeholder for terminal clearing) |
-| `console.group(label?)` | Increase indentation level |
-| `console.groupCollapsed(label?)` | Same as `console.group` |
+| `console.group(...label)` | Print `label` as `console.log` does, then increase indentation level |
+| `console.groupCollapsed(...label)` | Same as `console.group` |
 | `console.groupEnd()` | Decrease indentation level |
 | `console.trace(...args)` | Print with "Trace:" prefix ([stderr](#console-streams)) |
 | `console.table(data)` | Print data as `console.log` does |
 
-**Value formatting:** Arguments are rendered the way Node's `util.inspect` renders them, and rendering runs none of their code: an accessor prints as `[Getter]`, `[Setter]` or `[Getter/Setter]` without being called, a proxy as its target without a trap, and a revoked one as `<Revoked Proxy>` ([ADR 0331](adr/0331-printing-a-value-runs-none-of-its-code.md)). Strings print as they are at the top level and quoted and escaped inside containers, as Node quotes them (`'a\nb'`, `"it's"`), and so does a key that is not an identifier of ASCII letters, digits and underscores (`{ 'a b': 1 }`, `['__proto__']` for an own `__proto__`). A `Date` prints as its ISO text or `Invalid Date`, a `RegExp` as its pattern, a boxed primitive as `[Number: 1]`, `[String: 'ab']` and the like, each by its internal slot, followed by its own enumerable properties in braces. An array prints a run of holes as `<2 empty items>`. An object met again inside itself prints `[Circular *1]`, and the outer object `<ref *1>`; that check comes before the depth's. Typed arrays print as `Uint8Array(2) [ 1, 2 ]` (and `Uint8Array(0) []` when empty, truncating after 100 items with `... N more items`), `ArrayBuffer` and `SharedArrayBuffer` print their hex bytes and `[byteLength]` (`(detached)` when detached, truncating after 100 bytes), and `DataView` prints `[byteLength]`, `[byteOffset]` and `[buffer]`. A function prints as `[Function: name]`, or `[Function (anonymous)]` when its name is empty, with `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` in place of `Function` for those kinds. A class prints as `[class K]` or `[class K extends B]`. An `Error` prints its `stack`, or `[name: message]` when the stack lists no frames; `[cause]` and an `AggregateError`'s `[errors]` follow it. A function, class or error then lists its own enumerable properties in braces: `[Function: f] { a: 1 }`, and an array lists them after its elements, as Node does: `[ 1, x: 2 ]`. Own enumerable symbol keys follow the string keys wherever own properties are printed, as `Symbol(description): value` with a control character, a single quote, a backslash or half of a surrogate pair in the description escaped: `{ a: 2, Symbol(s): 1 }`. A container or error holding a multi-line entry, such as another error's stack, puts each entry on its own line, indented by two spaces. Inside `console.group`, every line of a multi-line value is indented. Depth beyond `inspect-depth` levels (5 by default, at most 64) reads `[Object]`, `[Array]`, `[Set]`, `[Map]`, `[<TypedArray>]`, `[ArrayBuffer]`, `[SharedArrayBuffer]` or `[DataView]`, and `[Date]` or `[Number]` for one with own properties. Test-assertion messages print a function or class as `[Function name]` ([Functions in failure messages](testing-api.md#functions-in-failure-messages)), and an error as its name and message without its stack ([Errors in failure messages](testing-api.md#errors-in-failure-messages)); they print accessors and proxies as above and keep their other forms.
+**Value formatting:** Arguments are rendered the way Node's `util.inspect` renders them, and rendering runs none of their code: an accessor prints as `[Getter]`, `[Setter]` or `[Getter/Setter]` without being called, a proxy as its target without a trap, and a revoked one as `<Revoked Proxy>` ([ADR 0331](adr/0331-printing-a-value-runs-none-of-its-code.md)). An object prints after its class's name, as Node 24 names it, and naming it runs none of its code either ([ADR 0342](adr/0342-console-format-specifiers-and-class-names-run-none-of-the-values-code.md)): `A { x: 1 }`, `[Object: null prototype] {}`, a `Symbol.toStringTag` the name does not already hold in brackets after it (`T [Tag] {}`, `Object [Math] {}`, `MyArr(1) [Uint8Array] [ 0 ]`), and `Object <[Object: null prototype] {}> {}` for an object whose prototype has no class. The name is that of the first `constructor` data property up the object's chain holding a function whose `prototype` the object inherits from, read without calling an accessor, a script's own `Symbol.hasInstance` or a Proxy trap; a `Symbol.toStringTag` getter is not called, so the tag it would give is left out where Node prints it. A promise prints its state (`Promise { 1 }`, `Promise { <pending> }`, `Promise { <rejected> 3 }`), a `WeakMap` or `WeakSet` `{ <items unknown> }`, and a Map or Set iterator what is left in it, without stepping it (`[Map Iterator] { 2 }`, `[Map Entries] { [ 1, 'a' ] }`). A `URL` prints its parts, a `URLSearchParams` its pairs and a `Headers` its headers, as Node's own inspectors print them; a `Headers` prints each name lowercased, as it stores them, where Node keeps the case the name was first given in. Strings print as they are at the top level and quoted and escaped inside containers, as Node quotes them (`'a\nb'`, `"it's"`), and so does a key that is not an identifier of ASCII letters, digits and underscores (`{ 'a b': 1 }`, `['__proto__']` for an own `__proto__`). A `Date` prints as its ISO text or `Invalid Date`, a `RegExp` as its pattern, a boxed primitive as `[Number: 1]`, `[String: 'ab']` and the like, each by its internal slot, followed by its own enumerable properties in braces. An array prints a run of holes as `<2 empty items>`. An object met again inside itself prints `[Circular *1]`, and the outer object `<ref *1>`; that check comes before the depth's. Typed arrays print as `Uint8Array(2) [ 1, 2 ]` (and `Uint8Array(0) []` when empty, truncating after 100 items with `... N more items`), `ArrayBuffer` and `SharedArrayBuffer` print their hex bytes and `[byteLength]` (`(detached)` when detached, truncating after 100 bytes), and `DataView` prints `[byteLength]`, `[byteOffset]` and `[buffer]`. A function prints as `[Function: name]`, or `[Function (anonymous)]` when its name is empty, with `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` in place of `Function` for those kinds. A class prints as `[class K]` or `[class K extends B]`. An `Error` prints its `stack`, or `[name: message]` when the stack lists no frames; `[cause]` and an `AggregateError`'s `[errors]` follow it. A function, class or error then lists its own enumerable properties in braces: `[Function: f] { a: 1 }`, and an array lists them after its elements, as Node does: `[ 1, x: 2 ]`. Own enumerable symbol keys follow the string keys wherever own properties are printed, as `Symbol(description): value` with a control character, a single quote, a backslash or half of a surrogate pair in the description escaped: `{ a: 2, Symbol(s): 1 }`. A container or error holding a multi-line entry, such as another error's stack, puts each entry on its own line, indented by two spaces. Inside `console.group`, every line of a multi-line value is indented. Depth beyond `inspect-depth` levels (5 by default, at most 64) reads `[Object]`, `[Array]`, `[Set]`, `[Map]`, `[<TypedArray>]`, `[ArrayBuffer]`, `[SharedArrayBuffer]` or `[DataView]`, `[Date]` or `[Number]` for one with own properties, and an object's class and tag in brackets for any other with keys (`[A]`, `[Object: null prototype]`), as Node prints them. Test-assertion messages print a function or class as `[Function name]` ([Functions in failure messages](testing-api.md#functions-in-failure-messages)), and an error as its name and message without its stack ([Errors in failure messages](testing-api.md#errors-in-failure-messages)); they print accessors and proxies as above and keep their other forms.
 
 **Output capture:** An embedder captures console lines through `TGocciaEngine.OnConsole` (see [Embedding — Console Output Capture](embedding.md#console-output-capture)).
 
 Separately, the CLI hosts take `--log=<file>`, which writes every console call to the specified file in `[method] line` format while preserving normal stdout output.
+
+#### Format specifiers
+
+`log`, `info`, `debug`, `warn`, `error`, `trace`, `assert`, `group` and `groupCollapsed` apply the [Console Standard's format specifiers](https://console.spec.whatwg.org/#formatter) as Node 24's `util.format` does: a first argument that is a string and has more arguments after it has each specifier replaced by the next argument, and the arguments left over follow, each after a space. `dir`, `table` and `timeLog` print their arguments without specifiers.
+
+| Specifier | Prints | Example | Output |
+|-----------|--------|---------|--------|
+| `%s` | a string as it is, a number with `-0` kept, a BigInt with its `n`, a function by its source text, an object as the console prints it one level deep | `console.log("%s:%s", "a", { b: { c: 1 } })` | `a:{ b: [Object] }` |
+| `%d` | `Number` of the argument, a BigInt with its `n`, a symbol as `NaN` | `console.log("%d", "42")` | `42` |
+| `%i` | `parseInt` of the argument, a BigInt with its `n` | `console.log("%i", "42.5px")` | `42` |
+| `%f` | `parseFloat` of the argument | `console.log("%f", "1.5e3x")` | `1500` |
+| `%o` | the argument as `util.inspect` prints it with `showHidden`, `showProxy` and depth 4: non-enumerable keys in brackets, a proxy as `Proxy [ target, handler ]` | `console.log("%o", [1])` | `[ 1, [length]: 1 ]` |
+| `%O` | the argument as the console prints it | `console.log("%O", { a: 1 })` | `{ a: 1 }` |
+| `%c` | nothing: it takes its argument, a CSS text a terminal does not apply | `console.log("%cred", "color: red")` | `red` |
+| `%%` | one `%` | `console.log("100%% %s", "done")` | `100% done` |
+
+The Console Standard defines `%s`, `%d`, `%i`, `%f`, `%o`, `%O` and `%c`; `%%` is Node's, and `%d` converts with `Number` as Node does, where the standard uses `parseInt`. A specifier without an argument left, a `%` at the end and a `%` before any other letter print as written: `console.log("%s %x %")` prints `%s %x %`. A first argument that is not a string prints as any other argument does, and its specifiers are not applied: `console.log(5, "%s", 1)` prints `5 %s 1`. Node's `%j` (JSON) is not supported, because `JSON.stringify` calls a value's `toJSON` and getters: `%j` prints as written.
+
+No specifier runs the value's code ([ADR 0342](adr/0342-console-format-specifiers-and-class-names-run-none-of-the-values-code.md)). Where Node calls an object's own `toString` for `%s`, `%s` prints the object as the console prints it one level deep; where Node calls its own `valueOf`, `toString` or `Symbol.toPrimitive` for `%d`, `%i` or `%f`, the specifier prints `NaN`. A built-in conversion that answers from the value's internal slot is applied as Node applies it: `%d` of `new Number(3)` is `3`, `%s` of a typed array joins its elements (`1,2`) and `%s` of a `URL` prints its `href`. A conversion that would throw prints `NaN` or the console form instead of raising.
 
 #### Console streams
 
@@ -746,7 +771,7 @@ callback, and promise forms, `Stats`, and Node-shaped errors while keeping every
 path inside the sandbox namespace; it never reads from or writes to the host
 filesystem. This covers the listed `fs` surface, not the entire Node.js host or every Node `fs` method.
 A relative path starts at the sandbox's working directory: `/`, or the one `GocciaRunner --cwd` names, until a `cd` in `$` moves it for `fs`, `$` and the searches alike. A nested `runScript` sandbox starts at its own `/`.
-A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). What write-back does with a name the host's locale cannot spell is in [Permissions — Write-back](permissions.md#write-back).
+A file's name is the string the script gave, whatever the host's locale: names that differ in any character, an unpaired surrogate included, are two files, and `readdirSync` lists them in code point order (an unpaired surrogate after every character up to U+FFFF). Write-back writes a name as its UTF-8 bytes in every locale and skips one with an unpaired surrogate, which no host name can hold ([Permissions — Write-back](permissions.md#write-back)).
 
 | Method / Property | Description |
 |-------------------|-------------|
@@ -915,7 +940,7 @@ describe("group name", () => {
 });
 ```
 
-**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
+**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `describe.for`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.for`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
 
 **Vitest-style structure helpers:**
 
@@ -923,6 +948,7 @@ describe("group name", () => {
 - `beforeEach(fn)` / `afterEach(fn)` are suite-scoped and inherited by nested suites
 - `test.each(table)(name, fn)` expands one test per table row and passes row values as callback arguments
 - `describe.each(table)(name, fn)` expands one suite per table row and passes row values as callback arguments
+- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` expand the table the same way but pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
 - `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
 
@@ -946,12 +972,13 @@ describe("group name", () => {
 | `.toMatch(stringOrRegExp)` | String substring or regular expression match |
 | `.toMatchObject(obj)` | Partial recursive object/subset match |
 | `.toBeInstanceOf(class)` | instanceof check |
+| `.toBeTypeOf(type)` | `typeof` check |
 | `.toHaveLength(n)` | Length check |
 | `.toHaveProperty(name)` | Property exists on an object. Non-object values always fail; negated (`not.toHaveProperty`) on non-objects passes. |
 | `.toThrow(ErrorType?)` | Throws an error (optionally checks error constructor) |
 | `.toBeCloseTo(n, digits?)` | Approximate equality |
 
-All matchers support `.not` negation: `expect(value).not.toBe(wrong)`.
+All matchers support `.not` negation: `expect(value).not.toBe(wrong)`. `expect.soft(value)` has the same matchers, and one that fails lets the test go on ([Soft assertions](testing-api.md#soft-assertions)).
 
 `.toMatch()` accepts either a string substring or a `RegExp` object. Regex matches ignore the regex's current `lastIndex`, matching Jest/Vitest-style assertion ergonomics.
 
@@ -1002,9 +1029,9 @@ Implements the [ECMAScript Reflect](https://developer.mozilla.org/en-US/docs/Web
 
 Implements the [Encoding Standard TextEncoder](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder). See [MDN TextEncoder reference](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder) for the full API.
 
-**GocciaScript differences:** None -- full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
+**GocciaScript differences:** `encodeInto` does not check that it was given two arguments (below); otherwise full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
 
-`encodeInto`'s destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
+`encodeInto` converts its source before it checks its destination. It does not check its argument count first, as Web IDL does, so a missing destination fails the destination check after the source converts ([#3629](https://github.com/frostney/GocciaScript/issues/3629)). The destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
 
 ### TextDecoder
 
@@ -1034,6 +1061,8 @@ Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/We
 
 A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
 
+`URL.parse` and `URL.canParse` convert both arguments before they parse, so an argument whose `toString` throws throws from them too; only text that does not parse gives `null` or `false`.
+
 The `protocol`, `host`, `hostname`, `port`, `pathname`, `search` and `hash` setters run the standard's parser on the value with the URL given and the setter's state override, as its API section says: tabs and newlines are removed, leading and trailing spaces are kept, and the parse stops where that state ends. So `url.port = "8080stuff"` sets port 8080, `url.pathname = "/a?b"` gives the path `/a%3Fb`, and `url.hostname = "h:1"` leaves the URL as it was. What the parse changed before it failed stays, as in the standard: `url.host = "h:99999"` sets the host and keeps the port.
 
 web-platform-tests' URL parsing, origin, setter and IDNA data run as generated suites in `tests/built-ins/URL/wpt-*.js`, at the WPT revision in `tests/compliance/wpt-url.pin`; [Testing](testing.md) lists what each one checks.
@@ -1043,6 +1072,8 @@ web-platform-tests' URL parsing, origin, setter and IDNA data run as generated s
 Implements the [WHATWG URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams). See [MDN URLSearchParams reference](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) for the full API.
 
 **GocciaScript differences:** None -- full standard compliance.
+
+The constructor's `init` converts as Web IDL's `(sequence<sequence<USVString>> or record<USVString, USVString> or USVString)`. An object with a `Symbol.iterator` method, read once, is a sequence: every pair is converted before any pair's length is checked, so a `toString` that throws in a later pair wins over an earlier pair of three items, and a `URLSearchParams` is read through its iterator like any other sequence. Any other object is a record of its own enumerable keys, in property order, where a Symbol key is a `TypeError`. Anything else converts as a string, without one leading `?`.
 
 ### Fetch runtime APIs
 

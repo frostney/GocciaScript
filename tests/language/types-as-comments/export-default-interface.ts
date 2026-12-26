@@ -17,8 +17,9 @@ import interfaceValue from "./helpers/default-interface-named-value.ts";
 // TypeScript's parser takes every form here. Its checker merges the
 // default-exported interfaces of one module into one declaration, and so
 // reports the type parameter lists that differ between them (TS2428); it also
-// refuses `let` and `static` as names in a module (TS1214) and an empty type
-// argument list (TS1099), which GocciaScript, checking no types, erases.
+// refuses `let` and `static` as names in a module (TS1214), which
+// GocciaScript, checking no types, erases. An empty type argument list
+// (TS1099) is read by the type grammar and refused (ADR 0356).
 interface Base { value: number }
 
 export default interface EmptyBody {}
@@ -117,6 +118,8 @@ export default interface static extends Base {}
 
 const afterNameStatic = 21;
 
+// TypeScript reports an interface's empty type parameter list nowhere, so it
+// is taken (ADR 0356).
 export default interface EmptyTypeParameters<> {}
 
 const afterEmptyTypeParameters = 16;
@@ -132,10 +135,6 @@ const afterQualifiedNames = 17;
 export default interface StrictModeWordEntry extends let {}
 
 const afterStrictModeWordEntry = 18;
-
-export default interface EmptyTypeArguments extends Base<> {}
-
-const afterEmptyTypeArguments = 19;
 
 // The code after each of these forms counts when it runs, and the counter is
 // read before the form and after that code, so each test sees only what
@@ -246,10 +245,6 @@ describe("export default interface", () => {
 
   test("a word reserved only in strict code as an entry of the extends list", () => {
     expect(afterStrictModeWordEntry).toBe(18);
-  });
-
-  test("an empty type argument list in the extends list, which is not checked (#2828)", () => {
-    expect(afterEmptyTypeArguments).toBe(19);
   });
 
   test("a statement on the line of the closing brace runs", () => {

@@ -109,6 +109,18 @@ type
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
+  // A destructuring pattern's computed key that a type argument list has read
+  // (SkipPatternKeyExpression).
+  TGocciaPatternKey = record
+    // The source offset of its ']', or -1 when the brackets hold no expression.
+    CloseOffset: Integer;
+    // Its regular expressions and the parts of its templates after a
+    // substitution, in order: each by the offset where the token before it ends.
+    // Any other token in it lexes under the goal of a division.
+    RegExpAfter, TemplateAfter: TArray<Integer>;
+  end;
+  // The same by the source offset of its '['.
+  TGocciaPatternKeys = THashMap<Integer, TGocciaPatternKey>;
 
   { A host that compiles function bodies on demand (lazy compilation): given
     the 0-based source offset of a function body's opening brace, whether the
@@ -227,14 +239,12 @@ type
       // What SkipUntilSemicolon is skipping, so ASI applies the type-continuation
       // rule only to real type positions inside skipped declarations and `var`.
       // ssmTypeAlias is a type alias's type, from the token after its '='
-      // (SkipTypeAliasDeclaration), ssmTypeDeclaration the rest of an
-      // `import type`. ssmStatement is a statement that a skipped body holds,
-      // and ssmExpressionStatement one that starts as an expression statement,
-      // which ends at a line break it cannot go on across with or without ASI,
-      // as ExpressionStatement ends it.
+      // (SkipTypeAliasDeclaration). ssmStatement is a statement that a skipped
+      // body holds, and ssmExpressionStatement one that starts as an
+      // expression statement, which ends at a line break it cannot go on
+      // across with or without ASI, as ExpressionStatement ends it.
       TSkipSemicolonMode = (
         ssmTypeAlias,
-        ssmTypeDeclaration,
         ssmAmbientDeclaration,
         ssmVarDeclaration,
         ssmStatement,
@@ -334,6 +344,9 @@ type
     // ReadTraditionalForHead goes on with as the first operand of the head's
     // init (ForStatement).
     FSeededOperand: TGocciaExpression;
+    // What the type argument lists have read as computed keys of destructuring
+    // patterns (SkipPatternKeyExpression).
+    FPatternKeys: TGocciaPatternKeys;
     // The token index just past the last `new X` parsed with no argument
     // list, or -1: a call's type arguments read there could be X's tag's.
     FBareNewEnd: Integer;
@@ -847,11 +860,17 @@ type
     function IsFunctionTypeParameterList(const AStartIndex,
       AEndIndex: Integer): Boolean;
     procedure ValidateTypeSyntaxTokens(const AStartIndex, AEndIndex: Integer;
-      const AInExpression: Boolean = False);
+      const AInExpression: Boolean = False;
+      const AExpressionsOnly: Boolean = False);
     procedure RecordTypeDefault(const AStartIndex, AEndIndex: Integer);
     procedure RaiseCallAfterFieldType;
     procedure CheckTypeGrammar(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
+    procedure CheckSkippedTypeGrammar(const AStartIndex, AEndIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext);
+    procedure RaiseSkippedTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
+      const AContext: TGocciaTypeGrammarContext; const ADefaultCount: Integer);
+    function SkippedRunEnd(const AStartIndex: Integer): Integer;
     procedure RaiseTypeGrammarFault(const AStartIndex, AEndIndex: Integer;
       const AContext: TGocciaTypeGrammarContext);
     procedure RaiseEarlierTypeGrammarFault(const AStartIndex,
@@ -933,8 +952,7 @@ type
     function ParseDefiniteAssignmentAssertion(
       const AIsConst: Boolean): Boolean;
     procedure RejectDefiniteAssignmentWithoutAnnotation;
-    procedure SkipUntilSemicolon(
-      const AMode: TSkipSemicolonMode = ssmTypeDeclaration);
+    procedure SkipUntilSemicolon(const AMode: TSkipSemicolonMode);
     procedure SkipToGroupClose(const AOpenType, ACloseType: TGocciaTokenType;
       const ABlock, AKindFollowsAsync: Boolean);
     procedure SkipBlock;
@@ -942,6 +960,11 @@ type
     procedure SkipStatementOrBlock;
     procedure SkipTemplateLiteral;
     procedure SkipTemplateAsGroups;
+    function ScannedBracketClose(const AIndex: Integer): Integer;
+    function DescribePatternKey(const AStart: Integer;
+      out AKey: TGocciaPatternKey): Boolean;
+    procedure SkipKnownPatternKey(const AKey: TGocciaPatternKey);
+    function SkipPatternKeyExpression(const ADepth: Integer): Boolean;
     function SkipTypeArgumentList(
       const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
     function CanFollowConstructorTypeArguments(const AGreater,
@@ -964,7 +987,7 @@ type
     procedure RaiseSlashNotTypeSyntax;
     procedure RaiseOperatorAfterType(const AStartIndex, APreviousIndex: Integer);
     procedure SkipDeclarationTypeList(var ABracketStack: TTypeBracketStack;
-      const AStartIndex: Integer);
+      const AStartIndex: Integer; const AContext: TGocciaTypeGrammarContext);
     procedure SkipHeritageNameList(var ABracketStack: TTypeBracketStack;
       const AStartIndex: Integer; const AAfterKeywordMessage,
       ANameSuggestion, AEndMessage, AEndSuggestion,
@@ -975,6 +998,7 @@ type
       const AAfterExportDefault: Boolean = False): Boolean;
     function StartsTypeAliasStatement: Boolean;
     procedure SkipTypeAliasDeclaration;
+    procedure SkipAmbientVariables;
     function StartTypeAliasAngleWalk(
       const AFirstIndex: Integer): TTypeAliasAngleWalk;
     procedure WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
@@ -1128,7 +1152,11 @@ type
     function ParseDecoratorExpression(
       const AInClassBody: Boolean): TGocciaExpression;
     function EnumDeclaration: TGocciaStatement;
+    function ParseEnumBody(const AAmbient: Boolean = False;
+      const AConst: Boolean = False): TArray<TGocciaEnumMember>;
     function ImportDeclaration: TGocciaStatement;
+    function ImportClause(const ATypeOnly: Boolean): TGocciaStatement;
+    function ParseImportAttributesIfPresent(const ATypeOnly: Boolean): string;
     function ExportDeclaration(
       const ALeadingDecorators: TGocciaDecoratorList;
       const ALeadingStart: TGocciaToken): TGocciaStatement;
@@ -1177,6 +1205,16 @@ type
       parse: it asks a parser of its own, on a lexer over its input, which
       moves to AOffset. }
     function NewTypeArgumentsEnd(const AOffset: Integer): Integer;
+    { Reads the Expression that the bytes AStartOffset ..< AEndOffset (0-based)
+      of the lexer's input start with, for a preprocessor that copies them
+      into source it writes and has to know first that they hold one
+      expression, the JSX transformer's expression container: True when it
+      holds nothing after the expression. ANextStart and ANextEnd are where
+      the token after it starts and ends, AEndOffset at the end;
+      AIsSequence, whether the expression is a comma expression. Raises the
+      TGocciaSyntaxError of bytes that do not start with an expression. }
+    function ReadsOneExpression(const AStartOffset, AEndOffset: Integer;
+      out ANextStart, ANextEnd: Integer; out AIsSequence: Boolean): Boolean;
     function Expression: TGocciaExpression;
     function AtEnd: Boolean;
     function GetWarning(const AIndex: Integer): TGocciaParserWarning; {$IFDEF FPC}inline;{$ENDIF}
@@ -1642,6 +1680,7 @@ end;
 destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
+  FPatternKeys.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
   FPrivateClassContexts.Free;
@@ -6184,6 +6223,8 @@ begin
     parameter list and never revisits the list, so this is the only place it
     can be checked. }
   ValidateTypeSyntaxTokens(SavedCurrent, GenericParametersEnd);
+  CheckSkippedTypeGrammar(SavedCurrent, GenericParametersEnd,
+    tgcTypeParameters);
 
   if Assigned(AAsyncToken) then
   begin
@@ -10168,8 +10209,14 @@ begin
      Check(gttLet) then
     Advance;
 
+  // The list is a function's, which the head has committed to, as a
+  // function that is not skipped has (ADR 0356).
   if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+  begin
+    StartIndex := FCurrent;
     CollectGenericParameters;
+    CheckSkippedTypeGrammar(StartIndex, FCurrent, tgcTypeParameters);
+  end;
 
   // The head reads as a function's head that is not skipped does: no
   // expression starts after the name or the type parameters, and a token there
@@ -12960,13 +13007,9 @@ end;
 // TC39 proposal-enum
 function TGocciaParser.EnumDeclaration: TGocciaStatement;
 var
-  Name, MemberName: string;
+  Name: string;
   Members: TArray<TGocciaEnumMember>;
-  MemberCount: Integer;
-  Initializer: TGocciaExpression;
-  Line, Column, NameOffset, MemberLine, MemberColumn, MemberNameOffset: Integer;
-  IsBinding: Boolean;
-  MemberNames: TOrderedStringMap<Boolean>;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -12974,6 +13017,26 @@ begin
   Name := ConsumeIdentifierBinding('Expected enum name',
     SSuggestEnumName).Lexeme;
   NameOffset := Previous.Span.StartOffset;
+  Members := ParseEnumBody;
+
+  Result := TGocciaEnumDeclaration.Create(Name, Members, SourceSpanAtPosition(Line, Column));
+  TGocciaEnumDeclaration(Result).NameOffset := NameOffset;
+end;
+
+// An enum's body, from its '{' to its '}': its members, each with its
+// initializer, an expression.
+function TGocciaParser.ParseEnumBody(const AAmbient,
+  AConst: Boolean): TArray<TGocciaEnumMember>;
+var
+  MemberName: string;
+  Computed: Boolean;
+  Members: TArray<TGocciaEnumMember>;
+  MemberCount: Integer;
+  Initializer: TGocciaExpression;
+  MemberLine, MemberColumn, MemberNameOffset: Integer;
+  IsBinding: Boolean;
+  MemberNames: TOrderedStringMap<Boolean>;
+begin
   EnsureToken(FCurrent, glgInputElementDiv);
   Consume(gttLeftBrace, 'Expected "{" after enum name',
     SSuggestOpenBraceEnumBody);
@@ -12985,6 +13048,12 @@ begin
   try
     while not Check(gttRightBrace) and not IsAtEnd do
     begin
+      // An ambient enum's member may be named by a string in brackets,
+      // `["x"] = 1`, which TypeScript takes (TS1164 refuses any other
+      // computed name). It is erased with the enum, so it names nothing.
+      Computed := AAmbient and Check(gttLeftBracket) and CheckNext(gttString);
+      if Computed then
+        Advance;
       // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
       // word or an escaped one included, or a StringLiteral.
       if not (Check(gttString) or IsIdentifierNameToken(AskedTokenType)) then
@@ -13005,6 +13074,9 @@ begin
       MemberNameOffset := Peek.Span.StartOffset;
       MemberName := ConsumeLiteralPropertyName('Expected enum member name',
         SSuggestEnumMemberName);
+      if Computed then
+        Consume(gttRightBracket, 'Expected "]" after an enum member''s name',
+          SSuggestEnumMemberName);
 
       // A member without an initializer is auto-initialized, as in
       // TypeScript (proposal-enum leaves auto-initializers to a future
@@ -13015,13 +13087,15 @@ begin
       // is a SyntaxError here, at the member, as TypeScript's "Enum member
       // must have initializer" is; any other previous value is checked when
       // the declaration runs (TCompiler.CompileEnum). A repeated name is the
-      // duplicate-member error below instead.
+      // duplicate-member error below instead. In an ambient enum that is not
+      // `const` such a member is a computed one, which TypeScript takes and
+      // which is erased with the enum.
       if Match(gttAssign) then
         Initializer := Assignment
       else
       begin
         Initializer := nil;
-        if (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
+        if (not AAmbient or AConst) and (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
            EnumInitializerIsNonNumberLiteral(Members[MemberCount - 1].Initializer) then
           raise TGocciaSyntaxError.Create(
             Format(SErrorEnumMemberAutoNotNumber,
@@ -13060,62 +13134,66 @@ begin
 
   Consume(gttRightBrace, 'Expected "}" after enum members',
     SSuggestCloseEnum);
-
-  Result := TGocciaEnumDeclaration.Create(Name, Members, SourceSpanAtPosition(Line, Column));
-  TGocciaEnumDeclaration(Result).NameOffset := NameOffset;
+  Result := Members;
 end;
 
-function TGocciaParser.ImportDeclaration: TGocciaStatement;
+// The attributes after an import's or a re-export's module path, and the
+// value of their `type` key. ATypeOnly marks those of a type-only import or
+// export, which loads nothing: they are read for their shape alone, so a
+// key the loader does not read is not refused, and neither is a key written
+// twice. TypeScript writes
+// `with { "resolution-mode": "import" }` there, and on the module path's
+// line it still reads `assert`, the word `with` replaced, before the same
+// braces. After `assert` a `/` divides, so the token after it is scanned
+// under the division goal, where it cannot raise an unterminated-regex
+// error.
+function TGocciaParser.ParseImportAttributesIfPresent(
+  const ATypeOnly: Boolean): string;
 var
-  Imports: TStringStringMap;
-  AttributeType, DuplicateBinding, ImportedName, LocalName, ModulePath,
-    NamespaceName: string;
-  ImportedNameToken: TGocciaToken;
-  Line, Column: Integer;
-  IsTypeOnlyBinding: Boolean;
-  SpecifierStart, ErasedFirstToken: Integer;
+  AttributeKey: string;
+  AttributeKeyColumn: Integer;
+  AttributeKeyLine: Integer;
+  AttributeKeyToken: TGocciaToken;
+  AttributeValueToken: TGocciaToken;
+  SeenTypeAttribute: Boolean;
+begin
+  Result := '';
+  SeenTypeAttribute := False;
+  if ATypeOnly and CheckUnescapedIdentifierKeyword(KEYWORD_ASSERT) and
+     not HasLineTerminatorBeforePeek and
+     CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+    Advance
+  else if not Match(gttWith) then
+    Exit;
 
-  { Imports keys on the local name, so a second binding of one name would
-    replace the first unseen: note it for the Module early error. }
-  procedure AddNamedImport(const ALocalName, AImportedName: string);
+  Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
+    SSuggestOpenBraceImportList);
+  while not Check(gttRightBrace) and not IsAtEnd do
   begin
-    if (DuplicateBinding = '') and Imports.ContainsKey(ALocalName) then
-      DuplicateBinding := ALocalName;
-    Imports.Add(ALocalName, AImportedName);
-  end;
-
-  function ParseImportAttributeTypeIfPresent: string;
-  var
-    AttributeKey: string;
-    AttributeKeyColumn: Integer;
-    AttributeKeyLine: Integer;
-    AttributeKeyToken: TGocciaToken;
-    AttributeValueToken: TGocciaToken;
-    SeenTypeAttribute: Boolean;
-  begin
-    Result := '';
-    SeenTypeAttribute := False;
-    if not Match(gttWith) then
-      Exit;
-
-    Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
-      SSuggestOpenBraceImportList);
-
-    while not Check(gttRightBrace) and not IsAtEnd do
+    AttributeKey := ConsumeLiteralPropertyName('Expected import attribute key',
+      'Use an identifier or string key in the import attribute bag');
+    AttributeKeyToken := Previous;
+    AttributeKeyLine := Previous.StartLine;
+    AttributeKeyColumn := Previous.Column;
+    Consume(gttColon, 'Expected ":" after import attribute key',
+      'Add ":" between the attribute key and value');
+    AttributeValueToken := ConsumeStringLiteral(
+      'Expected string import attribute value',
+      'Import attribute values must be string literals');
+    RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
+    // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
+    // type-only export's key of that shape is held neither to what the
+    // loader reads nor to being written once (ES2026 §16.2.2.1): both
+    // rules are about the attributes of a module request, and a type-only
+    // export requests no module. So `with { type: "json", type: "json" }`
+    // is accepted there, as TypeScript's parser accepts it; its checker
+    // reports every type-only export whose attributes are not one
+    // `resolution-mode` key. Any other key is refused as a value export's
+    // is.
+    if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
+       IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
     begin
-      AttributeKey := ConsumeLiteralPropertyName(
-        'Expected import attribute key',
-        'Use an identifier or string key in the import attribute bag');
-      AttributeKeyToken := Previous;
-      AttributeKeyLine := Previous.StartLine;
-      AttributeKeyColumn := Previous.Column;
-      Consume(gttColon, 'Expected ":" after import attribute key',
-        'Add ":" between the attribute key and value');
-      AttributeValueToken := ConsumeStringLiteral(
-        'Expected string import attribute value',
-        'Import attribute values must be string literals');
-      RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
-      // ES2026 16.2.1.1: WithClauseToAttributes may not list a key twice
+      // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
       if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
         raise TGocciaSyntaxError.Create(
           Format('Duplicate import attribute "%s"', [AttributeKey]),
@@ -13127,13 +13205,26 @@ var
           AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
           'GocciaScript currently supports only the "type" import attribute.');
       Result := AttributeValueToken.Lexeme;
-      if not Match(gttComma) then
-        Break;
     end;
-
-    Consume(gttRightBrace, 'Expected "}" after import attributes',
-      SSuggestCloseImportList);
+    if not Match(gttComma) then
+      Break;
   end;
+  Consume(gttRightBrace, 'Expected "}" after import attributes',
+    SSuggestCloseImportList);
+end;
+
+// After `import`: an import declaration, or a type-only one, which binds and
+// loads nothing (TGocciaEmptyStatement). `import type` is type-only only when
+// what follows `type` is no default binding named `type` (#1932). A type-only
+// import is read as a value import is (ImportClause) and ends where one ends:
+// at its ';', or under ASI at a line break, so a statement after it is never
+// erased with it (#3070). Its other form is TypeScript's import alias,
+// `import type A = require("m")` or `import type A = B.C`, which here only
+// names a type.
+function TGocciaParser.ImportDeclaration: TGocciaStatement;
+var
+  Line, Column, ErasedFirstToken: Integer;
+  Clause: TGocciaStatement;
 
   { `type` is a legal ImportedDefaultBinding (ECMA-262 §16.2.2), so `import
     type` is type-only only when a binding, "{" or "*" follows. One token of
@@ -13153,8 +13244,111 @@ var
        (FTokens[FCurrent + 2].TokenType = gttString));
   end;
 
+  // At the name after `import type`: whether an '=' follows it, on its line
+  // or a later one, as TypeScript reads an import alias.
+  function IsImportAliasStart: Boolean;
+  begin
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
+    Result := IsIdentifierBindingToken(Peek.TokenType) and
+      (FCurrent + 1 < FTokens.Count) and
+      (FTokens[FCurrent + 1].TokenType = gttAssign);
+  end;
+
+  // `A = require("m")` or `A = B.C`, then the end of the statement.
+  procedure SkipImportAlias;
+  begin
+    Advance;
+    Advance;
+    if CheckUnescapedIdentifierKeyword(KEYWORD_REQUIRE) and
+       CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    begin
+      Advance;
+      Advance;
+      ConsumeModuleSpecifier('Expected module path');
+      Consume(gttRightParen, 'Expected ")" after module path',
+        SSuggestCloseParenExpression);
+    end
+    else
+    begin
+      if not IsIdentifierNameToken(
+         PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+        RaiseSyntaxErrorAtCursor('Expected a name after "="',
+          SSuggestQualifiedTypeNameIdentifier);
+      Advance;
+      while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
+      begin
+        if not IsIdentifierNameToken(
+           PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+          RaiseSyntaxErrorAtCursor('Expected a name after "."',
+            SSuggestQualifiedTypeNameIdentifier);
+        Advance;
+      end;
+    end;
+    ConsumeSemicolonOrASI('Expected ";" after import declaration',
+      SSuggestAddSemicolon);
+  end;
+
+begin
+  if not CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) or
+     IsTypeDefaultBindingStart then
+    Exit(ImportClause(False));
+  Line := Previous.StartLine;
+  Column := Previous.Column;
+  Advance;
+  ErasedFirstToken := FCurrent;
+  if IsImportAliasStart then
+    SkipImportAlias
+  else
+  begin
+    Clause := ImportClause(True);
+    Clause.Free;
+  end;
+  Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
+    etkImport);
+  RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedFirstToken);
+end;
+
+// The rest of an import declaration after `import`, or after `import type`
+// with ATypeOnly. A type-only import binds nothing, so its names are not
+// held to the rules for a binding of `eval` or `arguments`, as a type-only
+// specifier's are not, and `source` and `defer` are bindings in it, not
+// phases.
+function TGocciaParser.ImportClause(const ATypeOnly: Boolean): TGocciaStatement;
+var
+  Imports: TStringStringMap;
+  AttributeType, DuplicateBinding, ImportedName, LocalName, ModulePath,
+    NamespaceName: string;
+  ImportedNameToken: TGocciaToken;
+  Line, Column: Integer;
+  IsTypeOnlyBinding: Boolean;
+  SpecifierStart: Integer;
+
+  { Imports keys on the local name, so a second binding of one name would
+    replace the first unseen: note it for the Module early error. }
+  procedure AddNamedImport(const ALocalName, AImportedName: string);
+  begin
+    if (DuplicateBinding = '') and Imports.ContainsKey(ALocalName) then
+      DuplicateBinding := ALocalName;
+    Imports.Add(ALocalName, AImportedName);
+  end;
+
+  // A name the import binds: in a type-only import `eval` and `arguments`
+  // too (IsErasedEvalOrArgumentsSpecifier).
+  function ConsumeLocalBinding(const AMessage, ASuggestion: string):
+    TGocciaToken;
+  begin
+    // a name follows here (AsksAsOperator)
+    EnsureToken(FCurrent, glgInputElementDiv);
+    if IsErasedEvalOrArgumentsSpecifier(ATypeOnly, Peek) then
+      Result := Advance
+    else
+      Result := ConsumeImportBinding(AMessage, ASuggestion);
+  end;
+
   function IsSourcePhaseImportStart: Boolean;
   begin
+    if ATypeOnly then
+      Exit(False);
     if not CheckUnescapedIdentifierKeyword(KEYWORD_SOURCE) then
       Exit(False);
     // No expression starts after `source` here, nor after the token after
@@ -13172,24 +13366,12 @@ begin
   Line := Previous.StartLine;
   Column := Previous.Column;
 
-  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-     not IsTypeDefaultBindingStart then
-  begin
-    Advance;
-    ErasedFirstToken := FCurrent;
-    SkipUntilSemicolon;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
-      etkImport);
-    RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedFirstToken);
-    Exit;
-  end;
-
   if IsSourcePhaseImportStart then
   begin
     Advance;
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeImportBinding('Expected local name after "import source"',
+      LocalName := ConsumeLocalBinding('Expected local name after "import source"',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False, LocalName, '',
@@ -13198,7 +13380,7 @@ begin
       Consume(gttFrom, 'Expected "from" after source import binding',
         SSuggestAddFromAfterImport);
       ModulePath := ConsumeModuleSpecifier('Expected module path');
-      AttributeType := ParseImportAttributeTypeIfPresent;
+      AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
       ConsumeSemicolonOrASI('Expected ";" after import declaration',
         SSuggestAddSemicolon);
     except
@@ -13210,15 +13392,15 @@ begin
     Exit;
   end;
 
-  if Check(gttIdentifier) and (Peek.Lexeme = KEYWORD_DEFER) and
-     CheckNext(gttStar) then
+  if not ATypeOnly and Check(gttIdentifier) and
+     (Peek.Lexeme = KEYWORD_DEFER) and CheckNext(gttStar) then
   begin
     Advance;
     SpecifierStart := Peek.Span.StartOffset;
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := ConsumeImportBinding(
+    NamespaceName := ConsumeLocalBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -13227,7 +13409,7 @@ begin
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
-    AttributeType := ParseImportAttributeTypeIfPresent;
+    AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
     ConsumeSemicolonOrASI('Expected ";" after import declaration',
       SSuggestAddSemicolon);
     Result := TGocciaImportDeclaration.Create(TStringStringMap.Create,
@@ -13242,7 +13424,7 @@ begin
     Advance;
     Consume(gttAs, 'Expected "as" after "*" in namespace import',
       SSuggestNamespaceImportAs);
-    NamespaceName := ConsumeImportBinding(
+    NamespaceName := ConsumeLocalBinding(
       'Expected local name after "as"',
       SSuggestProvideLocalName).Lexeme;
     AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -13251,7 +13433,7 @@ begin
     Consume(gttFrom, 'Expected "from" after namespace import',
       SSuggestAddFromAfterImport);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
-    AttributeType := ParseImportAttributeTypeIfPresent;
+    AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
     ConsumeSemicolonOrASI('Expected ";" after import declaration',
       SSuggestAddSemicolon);
     Result := TGocciaImportDeclaration.Create(TStringStringMap.Create,
@@ -13264,7 +13446,7 @@ begin
   begin
     Imports := TStringStringMap.Create;
     try
-      LocalName := ConsumeImportBinding('Expected import binding',
+      LocalName := ConsumeLocalBinding('Expected import binding',
         SSuggestProvideLocalName).Lexeme;
       AddSpecifierRange(apkImportDefaultSpecifier, Previous.Span.StartOffset,
         Previous.Span.EndOffset, False, LocalName, '',
@@ -13279,7 +13461,7 @@ begin
           Advance;
           Consume(gttAs, 'Expected "as" after "*" in namespace import',
             SSuggestNamespaceImportAs);
-          NamespaceName := ConsumeImportBinding(
+          NamespaceName := ConsumeLocalBinding(
             'Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
           AddSpecifierRange(apkImportNamespaceSpecifier, SpecifierStart,
@@ -13288,7 +13470,7 @@ begin
           Consume(gttFrom, 'Expected "from" after namespace import',
             SSuggestAddFromAfterImport);
           ModulePath := ConsumeModuleSpecifier('Expected module path');
-          AttributeType := ParseImportAttributeTypeIfPresent;
+          AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
           ConsumeSemicolonOrASI('Expected ";" after import declaration',
             SSuggestAddSemicolon);
           Result := TGocciaImportDeclaration.Create(Imports, ModulePath, SourceSpanAtPosition(Line, Column), NamespaceName, icpEvaluation, AttributeType);
@@ -13315,10 +13497,10 @@ begin
           begin
             // a name follows `as` (AsksAsOperator)
             EnsureToken(FCurrent, glgInputElementDiv);
-            if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+            if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, Peek) then
               LocalName := Advance.Lexeme
             else
-              LocalName := ConsumeImportBinding('Expected local name after "as"',
+              LocalName := ConsumeLocalBinding('Expected local name after "as"',
                 SSuggestProvideLocalName).Lexeme;
           end
           else if ImportedNameToken.TokenType = gttString then
@@ -13329,7 +13511,7 @@ begin
               SSuggestStringImportAs)
           else
           begin
-            if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+            if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, ImportedNameToken) then
               ValidateShorthandImportBinding(ImportedNameToken);
             LocalName := ImportedName;
           end;
@@ -13351,7 +13533,7 @@ begin
       Consume(gttFrom, 'Expected "from" after import binding',
         SSuggestAddFromAfterImport);
       ModulePath := ConsumeModuleSpecifier('Expected module path');
-      AttributeType := ParseImportAttributeTypeIfPresent;
+      AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
       ConsumeSemicolonOrASI('Expected ";" after import declaration',
         SSuggestAddSemicolon);
     except
@@ -13365,6 +13547,15 @@ begin
     Exit;
   end;
 
+  // A type-only import loads nothing, so it has no form that names only a
+  // module: TypeScript reads `import type "m"` as an import alias named
+  // `type` and asks for its '='. Erasing it would drop the load that
+  // `import "m"` asks for.
+  if ATypeOnly and Check(gttString) then
+    RaiseSyntaxErrorAtCursor(
+      'Expected a binding, "{" or "*" after "import type"',
+      SSuggestTypeOnlySideEffectImport);
+
   if Check(gttString) then
   begin
     Imports := TStringStringMap.Create;
@@ -13372,7 +13563,7 @@ begin
       ModulePath := AdvanceStringLiteral.Lexeme;
       FModuleSpecifierStart := Previous.Span.StartOffset;
       FModuleSpecifierEnd := Previous.Span.EndOffset;
-      AttributeType := ParseImportAttributeTypeIfPresent;
+      AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
       ConsumeSemicolonOrASI('Expected ";" after import declaration',
         SSuggestAddSemicolon);
     except
@@ -13406,10 +13597,10 @@ begin
       begin
         // a name follows `as` (AsksAsOperator)
         EnsureToken(FCurrent, glgInputElementDiv);
-        if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, Peek) then
+        if IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, Peek) then
           LocalName := Advance.Lexeme
         else
-          LocalName := ConsumeImportBinding('Expected local name after "as"',
+          LocalName := ConsumeLocalBinding('Expected local name after "as"',
             SSuggestProvideLocalName).Lexeme;
       end
       else if ImportedNameToken.TokenType = gttString then
@@ -13420,7 +13611,7 @@ begin
           SSuggestStringImportAs)
       else
       begin
-        if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding, ImportedNameToken) then
+        if not IsErasedEvalOrArgumentsSpecifier(IsTypeOnlyBinding or ATypeOnly, ImportedNameToken) then
           ValidateShorthandImportBinding(ImportedNameToken);
         LocalName := ImportedName;
       end;
@@ -13440,7 +13631,7 @@ begin
     Consume(gttFrom, 'Expected "from" after imports',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path');
-    AttributeType := ParseImportAttributeTypeIfPresent;
+    AttributeType := ParseImportAttributesIfPresent(ATypeOnly);
     ConsumeSemicolonOrASI('Expected ";" after import declaration',
       SSuggestAddSemicolon);
 
@@ -13542,80 +13733,6 @@ var
       (FTokens[ScanIndex + 1].TokenType = gttFrom);
   end;
 
-  // The attributes after a re-export's module path. ATypeOnly marks those of
-  // a type-only export, which loads nothing: they are read for their shape
-  // alone, so a key the loader does not read is not refused, and neither is
-  // a key written twice. TypeScript writes
-  // `with { "resolution-mode": "import" }` there, and on the module path's
-  // line it still reads `assert`, the word `with` replaced, before the same
-  // braces. After `assert` a `/` divides, so the token after it is scanned
-  // under the division goal, where it cannot raise an unterminated-regex
-  // error.
-  function ParseReExportAttributeTypeIfPresent(
-    const ATypeOnly: Boolean): string;
-  var
-    AttributeKey: string;
-    AttributeKeyColumn: Integer;
-    AttributeKeyLine: Integer;
-    AttributeKeyToken: TGocciaToken;
-    AttributeValueToken: TGocciaToken;
-    SeenTypeAttribute: Boolean;
-  begin
-    Result := '';
-    SeenTypeAttribute := False;
-    if ATypeOnly and CheckUnescapedIdentifierKeyword(KEYWORD_ASSERT) and
-       not HasLineTerminatorBeforePeek and
-       CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
-      Advance
-    else if not Match(gttWith) then
-      Exit;
-
-    Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
-      SSuggestOpenBraceImportList);
-    while not Check(gttRightBrace) and not IsAtEnd do
-    begin
-      AttributeKey := ConsumeLiteralPropertyName('Expected import attribute key',
-        'Use an identifier or string key in the import attribute bag');
-      AttributeKeyToken := Previous;
-      AttributeKeyLine := Previous.StartLine;
-      AttributeKeyColumn := Previous.Column;
-      Consume(gttColon, 'Expected ":" after import attribute key',
-        'Add ":" between the attribute key and value');
-      AttributeValueToken := ConsumeStringLiteral(
-        'Expected string import attribute value',
-        'Import attribute values must be string literals');
-      RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
-      // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
-      // type-only export's key of that shape is held neither to what the
-      // loader reads nor to being written once (ES2026 §16.2.2.1): both
-      // rules are about the attributes of a module request, and a type-only
-      // export requests no module. So `with { type: "json", type: "json" }`
-      // is accepted there, as TypeScript's parser accepts it; its checker
-      // reports every type-only export whose attributes are not one
-      // `resolution-mode` key. Any other key is refused as a value export's
-      // is.
-      if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
-         IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
-      begin
-        // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
-        if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
-          raise TGocciaSyntaxError.Create(
-            Format('Duplicate import attribute "%s"', [AttributeKey]),
-            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines);
-        SeenTypeAttribute := SeenTypeAttribute or (AttributeKey = KEYWORD_TYPE);
-        if AttributeKey <> KEYWORD_TYPE then
-          raise TGocciaSyntaxError.Create(
-            Format('Unsupported import attribute "%s"', [AttributeKey]),
-            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
-            'GocciaScript currently supports only the "type" import attribute.');
-        Result := AttributeValueToken.Lexeme;
-      end;
-      if not Match(gttComma) then
-        Break;
-    end;
-    Consume(gttRightBrace, 'Expected "}" after import attributes',
-      SSuggestCloseImportList);
-  end;
 begin
   FSpecifiers := nil;
   FImportAttributes := nil;
@@ -13924,7 +14041,7 @@ begin
     Consume(gttFrom, 'Expected "from" after wildcard export',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-    AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
+    AttributeType := ParseImportAttributesIfPresent(IsTypeOnlyExport);
     ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
       SSuggestAddSemicolon);
     if IsTypeOnlyExport then
@@ -14015,7 +14132,7 @@ begin
     if Match(gttFrom) then
     begin
       ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-      AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
+      AttributeType := ParseImportAttributesIfPresent(IsTypeOnlyExport);
       ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
         SSuggestAddSemicolon);
       if IsTypeOnlyExport then
@@ -14466,6 +14583,7 @@ begin
       begin
         TypeStart := FCurrent;
         CollectGenericParameters;
+        CheckSkippedTypeGrammar(TypeStart, FCurrent, tgcTypeArguments);
         AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
           TypeStart, FCurrent));
       end;
@@ -17266,7 +17384,9 @@ end;
 //   adjacent operands, unparenthesized arrows after binary/unary operators,
 //   assignments after unparenthesized assertions, and stray top-level ':').
 // - tecmProbeKey: speculative computed-key check for IsFunctionTypeParameterList
-//   (returns False on any of those conditions; never raises).
+//   and SkipPatternKeyExpression (returns False on any of those conditions).
+//   With AUseLexer it can raise a lexer error, or the syntax error of a template
+//   literal that nests past the limit.
 // Stages of a top-level function or constructor type header inside
 // CollectTypeAnnotationTokens and SkipTypeExpression, used to distinguish a
 // function or constructor type's own `=>` from an enclosing arrow function's
@@ -19478,9 +19598,17 @@ end;
   runs correctly.
 
   AInExpression marks the type of an `as` or `satisfies` assertion, whose
-  collector counts every '<<' as the two lists it opens. }
+  collector counts every '<<' as the two lists it opens.
+
+  AExpressionsOnly reads only the expressions a type holds, its computed
+  property names and its parameters' defaults, and records where each
+  default ends: the tokens of a declaration that is erased whole, which no
+  collector took and the type grammar reads whole (ADR 0356). A '<<' there
+  opens two lists wherever it stands, and what is not type syntax is left
+  to the grammar. }
 procedure TGocciaParser.ValidateTypeSyntaxTokens(const AStartIndex,
-  AEndIndex: Integer; const AInExpression: Boolean);
+  AEndIndex: Integer; const AInExpression: Boolean;
+  const AExpressionsOnly: Boolean);
 var
   I: Integer;
   PreviousMeaningful: TGocciaToken;
@@ -19579,6 +19707,20 @@ begin
       BracketStack.LastClosedParenCloseIndex,
       BracketStack.LastClosedParenOpenIndex);
 
+    if AExpressionsOnly then
+    begin
+      // A bracket that does not match is the grammar's to report.
+      if not BracketStack.StepToken(Token.TokenType, I,
+           Token.TokenType = gttLeftShift, PreviousEndsType and
+           not (BracketStack.InObjectType and not BracketStack.InMemberType))
+        then
+        Exit;
+      ClosedTypeArguments := BracketStack.LastClosedTypeArguments;
+      PreviousMeaningful := Token;
+      Inc(I);
+      Continue;
+    end;
+
     // A '<<' is type syntax where it opens two lists. An asserted type's
     // collector counts every one as two, `x as Array<<T>() => T>`; the other
     // collectors count the one that starts a generic function type after a
@@ -19674,7 +19816,8 @@ begin
     PreviousMeaningful := Token;
     Inc(I);
   end;
-  CheckUnclosedTypeBracket(BracketStack);
+  if not AExpressionsOnly then
+    CheckUnclosedTypeBracket(BracketStack);
 end;
 
 { Tokens that can only continue a type from the left: a union or intersection
@@ -19820,6 +19963,139 @@ begin
   if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
        FTypeDefaults, FTypeDefaultCount, FTypeGrammarScratch) then
     RaiseTypeGrammarFault(AStartIndex, AEndIndex, AContext);
+end;
+
+// A run of tokens a declaration that is erased whole holds, held to the type
+// grammar (ADR 0356). A type alias's type, a type parameter or type argument
+// list and an interface's body are types, read as an annotation is (ADR
+// 0344): the token-level check reads a parameter's default and a computed
+// property name as expressions first, and records where each default ends
+// for the reader to step over. An ambient declaration runs nothing, and no
+// token-level check reads it: the reader is told so by a default count of
+// -1, so a parameter's default there is refused, as TypeScript's checker
+// refuses it (TS2371), and a computed property name is read as a literal or
+// a name and its members, what its checker takes there (TS1166).
+procedure TGocciaParser.CheckSkippedTypeGrammar(const AStartIndex,
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext);
+begin
+  if AContext in [tgcAmbientClassBody, tgcAmbientFunction,
+     tgcAmbientVariables] then
+  begin
+    if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
+         FTypeDefaults, -1, FTypeGrammarScratch) then
+      RaiseSkippedTypeGrammarFault(AStartIndex, AEndIndex, AContext, -1);
+    Exit;
+  end;
+  // No default of an earlier type stands for this one when the check
+  // refuses it before it records any.
+  FTypeDefaultCount := 0;
+  try
+    ValidateTypeSyntaxTokens(AStartIndex, AEndIndex, False, True);
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      RaiseEarlierTypeGrammarFault(AStartIndex, AEndIndex, AContext, E.Line,
+        E.Column);
+      raise;
+    end;
+  end;
+  if not TypeGrammarAccepts(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, FTypeDefaultCount, FTypeGrammarScratch) then
+    RaiseSkippedTypeGrammarFault(AStartIndex, AEndIndex, AContext,
+      FTypeDefaultCount);
+end;
+
+procedure TGocciaParser.RaiseSkippedTypeGrammarFault(const AStartIndex,
+  AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext;
+  const ADefaultCount: Integer);
+var
+  Error: TGocciaTypeGrammarError;
+  Index: Integer;
+  Token: TGocciaToken;
+
+  // Whether a '(' stands at AIndex and a '=>' follows its ')'. The tokens up
+  // to there may not be scanned yet; they are scanned as after an operand,
+  // which only this error path reads them as.
+  function HeadContinuesPastList(const AIndex: Integer): Boolean;
+  var
+    I, Depth: Integer;
+  begin
+    Result := False;
+    if FGenericFunctionTypeHeadLimitFor >= AStartIndex then
+      if FGenericFunctionTypeHeadLimitFor < AEndIndex then
+        Exit(True);
+    EnsureToken(AIndex, glgInputElementDiv);
+    if (AIndex >= FTokens.Count) or
+       (FTokens[AIndex].TokenType <> gttLeftParen) then
+      Exit;
+    Depth := 0;
+    I := AIndex;
+    while True do
+    begin
+      EnsureToken(I, glgInputElementDiv);
+      if I >= FTokens.Count then
+        Exit;
+      case FTokens[I].TokenType of
+        gttEOF:
+          Exit;
+        gttLeftParen, gttLeftBracket, gttLeftBrace:
+          Inc(Depth);
+        gttRightParen, gttRightBracket, gttRightBrace:
+          begin
+            Dec(Depth);
+            if Depth = 0 then
+              Break;
+          end;
+      else
+        ;
+      end;
+      Inc(I);
+    end;
+    EnsureToken(I + 1, glgInputElementDiv);
+    Result := (I + 1 < FTokens.Count) and
+      (FTokens[I + 1].TokenType = gttArrow);
+  end;
+
+begin
+  if ReadTypeGrammar(FTokens, AContext, AStartIndex, AEndIndex,
+       FTypeDefaults, ADefaultCount, FTypeGrammarScratch, Error) then
+    Exit;
+  // A type parameter or type argument list's run ends at the '>' its
+  // collector closed it with, and only a '<<' the grammar reads as opening a
+  // generic function type's head, `A << B>`, takes it past that '>'. Where
+  // the collector's look for that head stopped short of it, at its limit on
+  // nesting or at a token the lexer refuses, the head does go on past the
+  // list: a '(' after the '>' whose ')' a '=>' follows, `<<T>(x: T) => T`.
+  // What stands there is then the caller's to report, as it reports what
+  // follows a list, and scanning to the ')' reports a token the lexer
+  // refuses. Anywhere else the '<<' is what goes wrong, and is reported as in
+  // an annotation: `class K<X = A << B> {}`, `m<X = A << B>() {}`.
+  if (Error.TokenIndex >= AEndIndex) and
+     (AContext in [tgcTypeParameters, tgcDeclarationTypeParameters,
+       tgcTypeArguments]) then
+  begin
+    if HeadContinuesPastList(AEndIndex) then
+      Exit;
+    for Index := AStartIndex to AEndIndex - 1 do
+      if FTokens[Index].TokenType = gttLeftShift then
+        RaiseLeftShiftNotTypeSyntax(FTokens[Index], Index);
+  end;
+  Index := Error.TokenIndex;
+  if Index >= FTokens.Count then
+    Index := FTokens.Count - 1;
+  Token := FTokens[Index];
+  raise TGocciaSyntaxError.Create(Error.Message, Token.StartLine,
+    Token.Column, FFileName, FSourceLines, Error.Suggestion);
+end;
+
+// Where the run that SkipUntilSemicolon skipped from AStartIndex ends: before
+// the ';' it took, or where it stopped.
+function TGocciaParser.SkippedRunEnd(const AStartIndex: Integer): Integer;
+begin
+  Result := FCurrent;
+  if (Result > AStartIndex) and
+     (FTokens[Result - 1].TokenType = gttSemicolon) then
+    Dec(Result);
 end;
 
 procedure TGocciaParser.RaiseTypeGrammarFault(const AStartIndex,
@@ -20717,6 +20993,9 @@ begin
   ATypeRanges := TypeRangesBetween(tsAnnotation, StartIndex, FCurrent);
 end;
 
+// The type parameter list of a class, a function or a method at the cursor,
+// if it has one, held to the type grammar (ADR 0356): every caller has
+// committed to the declaration, and the list is erased with its types.
 function TGocciaParser.CollectGenericParameters(
   out ATypeRanges: TGocciaTypeRangeArray): string;
 var
@@ -20724,6 +21003,8 @@ var
 begin
   StartIndex := FCurrent;
   Result := CollectGenericParameters;
+  if FCurrent > StartIndex then
+    CheckSkippedTypeGrammar(StartIndex, FCurrent, tgcTypeParameters);
   ATypeRanges := TypeRangesBetween(tsTypeParameters, StartIndex, FCurrent);
 end;
 
@@ -20836,16 +21117,218 @@ begin
   Result := Trim(Buffer.ToString);
 end;
 
+// Where the ']' is that closes the '[' at AIndex, among the tokens that are
+// scanned already; -1 when it is not one of them.
+function TGocciaParser.ScannedBracketClose(const AIndex: Integer): Integer;
+var
+  Depth, CloseIndex: Integer;
+begin
+  Depth := 0;
+  Result := AIndex;
+  while Result < FTokens.Count do
+  begin
+    CloseIndex := FTokens.GroupClose(Result);
+    if CloseIndex > Result then
+      Result := CloseIndex
+    else
+      case FTokens.At(Result).TokenType of
+        // A '}' that closes a template substitution is a gttRightBrace; the
+        // span after it is the gttTemplateMiddle or gttTemplateTail.
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttTemplateHead,
+        gttTemplateMiddle:
+          Inc(Depth);
+        gttRightParen, gttRightBracket, gttRightBrace:
+          Dec(Depth);
+      end;
+    if Depth = 0 then
+      Exit;
+    Inc(Result);
+  end;
+  Result := -1;
+end;
+
+// Whether the tokens from AStart up to the ']' at the cursor are an expression
+// that can stand between a key's brackets, and how they were lexed. The scan
+// that found the ']' steps over a template by its braces alone, so the brackets
+// in the key are paired here.
+function TGocciaParser.DescribePatternKey(const AStart: Integer;
+  out AKey: TGocciaPatternKey): Boolean;
+var
+  I, StatementDepth, Depth: Integer;
+  Closers: array of TGocciaTokenType;
+
+  procedure Open(const ACloser: TGocciaTokenType);
+  begin
+    if Depth = Length(Closers) then
+      SetLength(Closers, Depth * 2 + 8);
+    Closers[Depth] := ACloser;
+    Inc(Depth);
+  end;
+
+  procedure Append(var AOffsets: TArray<Integer>);
+  begin
+    SetLength(AOffsets, Length(AOffsets) + 1);
+    AOffsets[High(AOffsets)] := FTokens[I - 1].Span.EndOffset;
+  end;
+
+begin
+  AKey.CloseOffset := -1;
+  AKey.RegExpAfter := nil;
+  AKey.TemplateAfter := nil;
+  Result := (FCurrent > AStart) and
+    CheckWithLexicalGoal(gttRightBracket, glgInputElementDiv) and
+    (FindStatementEnd(FTokens, AStart, FCurrent, StatementDepth) < 0);
+  if not Result then
+    Exit;
+  Depth := 0;
+  Closers := nil;
+  for I := AStart to FCurrent - 1 do
+    case FTokens[I].TokenType of
+      gttLeftParen:
+        Open(gttRightParen);
+      gttLeftBracket:
+        Open(gttRightBracket);
+      gttLeftBrace, gttTemplateHead:
+        Open(gttRightBrace);
+      gttRightParen, gttRightBracket, gttRightBrace:
+        begin
+          if (Depth = 0) or (Closers[Depth - 1] <> FTokens[I].TokenType) then
+            Exit(False);
+          Dec(Depth);
+        end;
+      gttRegex:
+        Append(AKey.RegExpAfter);
+      // Each follows the '}' that closed a substitution.
+      gttTemplateMiddle:
+        begin
+          Append(AKey.TemplateAfter);
+          Open(gttRightBrace);
+        end;
+      gttTemplateTail:
+        Append(AKey.TemplateAfter);
+    end;
+  Result := Depth = 0;
+  if Result then
+    AKey.CloseOffset := Peek.Span.StartOffset;
+end;
+
+// Steps over a key that was read before, from its '[' past its ']', and lexes
+// its tokens as they were lexed then.
+procedure TGocciaParser.SkipKnownPatternKey(const AKey: TGocciaPatternKey);
+var
+  CloseIndex, OpenIndex, RegExps, Templates: Integer;
+
+  function IsNext(const AOffsets: TArray<Integer>; var AIndex: Integer): Boolean;
+  begin
+    Result := (AIndex < Length(AOffsets)) and
+      (AOffsets[AIndex] = Previous.Span.EndOffset);
+    if Result then
+      Inc(AIndex);
+  end;
+
+  function NextGoal: TGocciaLexicalGoal;
+  begin
+    if IsNext(AKey.TemplateAfter, Templates) then
+      Result := glgInputElementTemplateTail
+    else if IsNext(AKey.RegExpAfter, RegExps) then
+      Result := glgInputElementRegExp
+    else
+      Result := glgInputElementDiv;
+  end;
+
+begin
+  CloseIndex := ScannedBracketClose(FCurrent);
+  if CloseIndex >= 0 then
+  begin
+    FCurrent := CloseIndex + 1;
+    Exit;
+  end;
+  OpenIndex := FCurrent;
+  RegExps := 0;
+  Templates := 0;
+  Advance;
+  while PeekWithLexicalGoal(NextGoal).Span.StartOffset < AKey.CloseOffset do
+  begin
+    CountArrowProbeToken;
+    Advance;
+  end;
+  FTokens.RecordGroup(OpenIndex, FCurrent);
+  Advance;
+end;
+
+// Steps over a computed key of a destructuring pattern in a type argument
+// list, `[a + b]`, from its '[' past its ']'. False when the brackets do not
+// hold one expression, by the check that a type annotation's keys get.
+//
+// The key is ADepth levels deep in the list, and a list inside the key goes on
+// counting from there. That list can hold a pattern with such a key again, and
+// a list may be read more than once, so what a key was read as is remembered,
+// and keys inside keys do not multiply the work. As in SkipTypeArgumentList, a
+// key is none until it is read, so one that a lexer error or the nesting limit
+// ends stays none.
+//
+// An outer pass may be reading the same tokens, as the check of an annotation
+// does. Then the key is read from them as they are: scanning them again, or
+// splitting a '>' off one, would move them under that pass.
+function TGocciaParser.SkipPatternKeyExpression(const ADepth: Integer): Boolean;
+var
+  Offset, Start, Index, CloseIndex, SavedDepth: Integer;
+  Key: TGocciaPatternKey;
+begin
+  Offset := Peek.Span.StartOffset;
+  if not Assigned(FPatternKeys) then
+    FPatternKeys := TGocciaPatternKeys.Create;
+  if FPatternKeys.TryGetValue(Offset, Key) then
+  begin
+    Result := Key.CloseOffset >= 0;
+    if Result then
+      SkipKnownPatternKey(Key);
+    Exit;
+  end;
+  Key.CloseOffset := -1;
+  FPatternKeys.AddOrSetValue(Offset, Key);
+
+  Start := FCurrent + 1;
+  CloseIndex := ScannedBracketClose(FCurrent);
+  SavedDepth := FNestingDepth;
+  Inc(FNestingDepth, ADepth + 1);
+  try
+    if CloseIndex >= 0 then
+    begin
+      Index := Start;
+      Result := SkipTypeExpression(Index, CloseIndex - 1, [gttRightBracket],
+        False, tecmProbeKey) and (Index = CloseIndex);
+      FCurrent := CloseIndex;
+    end
+    else
+    begin
+      Advance;
+      Result := SkipTypeExpression(FCurrent, -1, [gttRightBracket], True,
+        tecmProbeKey, False, True);
+    end;
+  finally
+    FNestingDepth := SavedDepth;
+  end;
+  Result := Result and DescribePatternKey(Start, Key);
+  if Result then
+  begin
+    FTokens.RecordGroup(Start - 1, FCurrent);
+    Advance;
+    FPatternKeys.AddOrSetValue(Offset, Key);
+  end;
+end;
+
 // The type argument list of a call or a `new` expression, read as types.
 //
 // `a < b > (c)` is a call with type arguments or two comparisons, and what
 // tells them apart is whether everything between the angle brackets is a type:
-// the list is erased, so an expression in it would be erased too. This steps
-// over the list from its '<' as TypeScript's parser does (parser.ts,
-// parseTypeArgumentsInExpression) and answers what it can belong to, a call, a
-// constructor, a value that no call follows, or several of them, by the token
-// after it; at anything that is no type it answers none, which keeps the
-// comparison reading.
+// the list is erased, so an expression in it would be erased too. Only the
+// computed key of a destructured parameter may be one
+// (SkipPatternKeyExpression). This steps over the list from its '<' as
+// TypeScript's parser does (parser.ts, parseTypeArgumentsInExpression) and
+// answers what it can belong to, a call, a constructor, a value that no call
+// follows, or several of them, by the token after it; at anything that is no
+// type it answers none, which keeps the comparison reading.
 //
 // The types are names and qualified names with type arguments, literals,
 // template literal types, `keyof`, `typeof`, `readonly`, `unique` and `infer`,
@@ -20863,7 +21346,8 @@ end;
 // That holds for a list too deep to read as well: the lists inside it are not
 // tried on their own.
 //
-// It lexes under the probes' goal and raises nothing but a lexer error.
+// It lexes under the probes' goal. It raises a lexer error, or the syntax error
+// of a template literal in a pattern's key that nests past the limit.
 function TGocciaParser.SkipTypeArgumentList(
   const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
 const
@@ -21012,6 +21496,9 @@ var
     NameLexeme: string;
     SavedCurrent: Integer;
     SavedLexer: TGocciaLexerCheckpoint;
+    // Whether what follows the first name or pattern after a '(' has shown that
+    // the parentheses hold parameters.
+    HoldsParameters: Boolean;
 
     // Type arguments after a name, `Map<K, V>`, if any. As in TypeScript,
     // a '<' after a line break or after a primitive type such as `string`
@@ -21129,27 +21616,43 @@ var
       Result := SkipType(ADepth + 1, True) and SkipToken(gttRightBracket);
     end;
 
-    // The key of a property in a destructuring pattern. A computed one is a
-    // literal or a name, `[Symbol.iterator]`: the pattern is read again as a
-    // type when it opens no parameter, so nothing that nests is read here.
-    function SkipPatternKey: Boolean;
+    // The key of a property in a destructuring pattern, ANameDepth levels
+    // deep. A computed one is most often a literal or a name,
+    // `[Symbol.iterator]`, which is read here, and else an expression,
+    // `[a + b]`. The pattern is read again as a type when it is no parameter,
+    // `({ [K in T]: V })`.
+    function SkipPatternKey(const ANameDepth: Integer): Boolean;
+    var
+      BeforeKey: Integer;
+      BeforeKeyLexer: TGocciaLexerCheckpoint;
     begin
-      if not SkipToken(gttLeftBracket) then
+      if PeekType <> gttLeftBracket then
       begin
         Result := PeekIsPropertyName;
         if Result then
           AdvanceType;
         Exit;
       end;
+      BeforeKey := FCurrent;
+      if Assigned(FLexer) then
+        BeforeKeyLexer := FLexer.CreateCheckpoint;
+      AdvanceType;
       if SkipToken(gttMinus) then
         Result := PeekType in [gttNumber, gttBigInt]
       else
         Result := PeekIsName or
           (PeekType in [gttString, gttNumber, gttBigInt, gttTemplate]);
-      if not Result then
+      if Result then
+      begin
+        AdvanceType;
+        Result := SkipMembers and SkipToken(gttRightBracket);
+      end;
+      if Result then
         Exit;
-      AdvanceType;
-      Result := SkipMembers and SkipToken(gttRightBracket);
+      FCurrent := BeforeKey;
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(BeforeKeyLexer);
+      Result := SkipPatternKeyExpression(ANameDepth);
     end;
 
     // A parameter's name: an identifier, `this` or a destructuring pattern
@@ -21184,7 +21687,7 @@ var
             begin
               SkipToken(gttSpread);
               IsShorthand := PeekIsName;
-              if not SkipPatternKey then
+              if not SkipPatternKey(ANameDepth) then
                 Exit;
               if SkipToken(gttColon) then
               begin
@@ -21209,12 +21712,15 @@ var
     function SkipParameters: Boolean;
     begin
       Result := False;
+      HoldsParameters := False;
       AdvanceType;
       while PeekType <> gttRightParen do
       begin
         SkipToken(gttSpread);
         if not SkipParameterName(ADepth + 1) then
           Exit;
+        if PeekType in [gttColon, gttComma, gttQuestion, gttAssign] then
+          HoldsParameters := True;
         SkipToken(gttQuestion);
         if SkipToken(gttColon) and not SkipType(ADepth + 1, True) then
           Exit;
@@ -21297,17 +21803,20 @@ var
     function SkipFunctionType(out AIsFunctionType: Boolean): Boolean;
     var
       BeforeParen: Integer;
-      BeforeParenLexer: TGocciaLexerCheckpoint;
     begin
       BeforeParen := FCurrent;
-      if Assigned(FLexer) then
-        BeforeParenLexer := FLexer.CreateCheckpoint;
       AIsFunctionType := SkipParameters and SkipToken(gttArrow);
       if AIsFunctionType then
         Exit(SkipReturnType);
+      if HoldsParameters then
+      begin
+        AIsFunctionType := True;
+        Exit(False);
+      end;
+      // The tokens stay scanned, so that a key is stepped over at once in the
+      // second reading. A '/' that lexes apart in a key and in a type stands in
+      // no type, and a template literal lexes the same in both.
       FCurrent := BeforeParen;
-      if Assigned(FLexer) then
-        FLexer.RestoreCheckpoint(BeforeParenLexer);
       // A '(' is only peeked with nothing owed, so nothing was owed here.
       OwedGreater := 0;
       OwedAssign := False;
@@ -21734,11 +22243,13 @@ var
   Starts: TGocciaTypeArgumentStarts;
   Known, Found: TGocciaTypeArgumentUses;
   Use: TGocciaTypeArgumentUse;
+  SavedDepth: Integer;
 begin
   Result := False;
   ATypeArguments := nil;
   AUse := Low(TGocciaTypeArgumentUse);
   SavedCurrent := FCurrent;
+  SavedDepth := FNestingDepth;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
@@ -21767,8 +22278,13 @@ begin
       end;
     end;
   except
-    on E: TGocciaLexerError do
+    // A lexer error, or a template literal past the nesting limit, which leaves
+    // the levels it entered open.
+    on E: TGocciaSyntaxError do
+    begin
+      FNestingDepth := SavedDepth;
       Result := False;
+    end;
   end;
   if Result then
     ATypeArguments := TypeRangesBetween(tsTypeArguments, SavedCurrent, FCurrent)
@@ -21807,6 +22323,34 @@ begin
     Result := Previous.Span.EndOffset
   else
     Result := -1;
+end;
+
+// The tree is read only for its kind, so it is built in an arena of its own
+// and freed with it, whatever else is parsing on this thread.
+function TGocciaParser.ReadsOneExpression(const AStartOffset,
+  AEndOffset: Integer; out ANextStart, ANextEnd: Integer;
+  out AIsSequence: Boolean): Boolean;
+var
+  Arena, PreviousArena: TGocciaASTArena;
+  Next: TGocciaToken;
+begin
+  FLexer.Restart(AStartOffset, AEndOffset);
+  FCurrent := 0;
+  Arena := TGocciaASTArena.Create;
+  try
+    PreviousArena := ActivateASTArena(Arena);
+    try
+      AIsSequence := ParseExpressionUnchecked is TGocciaSequenceExpression;
+      Next := PeekWithLexicalGoal(glgInputElementDiv);
+      Result := Next.TokenType = gttEOF;
+      ANextStart := Next.Span.StartOffset;
+      ANextEnd := Next.Span.EndOffset;
+    finally
+      RestoreASTArena(PreviousArena);
+    end;
+  finally
+    Arena.Free;
+  end;
 end;
 
 // Call-site type arguments (`fn<T>(x)`, `obj.fn<T>(x)`, `tag<T>`...``), and
@@ -22064,36 +22608,6 @@ var
       TokenContinuesBinaryExpression(Peek.TokenType);
   end;
 
-  function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
-  var
-    Token: TGocciaToken;
-  begin
-    Token := FTokens[AIndex];
-    Result := (Token.TokenType = gttIdentifier) and
-      (Token.Lexeme = KEYWORD_TYPE) and not Token.ContainsEscape;
-  end;
-
-  // Whether the '=' at Peek, the first token of its line, is the one the name
-  // of an `import type` is waiting for, directly after the name:
-  //
-  //   import type Shapes
-  //     = require("./shapes.js")
-  //
-  // TypeScript's declaration takes its '=' there on any line, so the '=' is
-  // not a token the grammar refuses, and rule 1 of ES2026 §12.10.1 Rules of
-  // Automatic Semicolon Insertion inserts a semicolon at a line break only
-  // before one that is. The skip starts at the name, after the `type`
-  // (ssmTypeDeclaration). A type alias reads its head, and an '=' on a later
-  // line, before its skip (SkipTypeAliasDeclaration).
-  function AssignContinuesImportTypeName: Boolean;
-  begin
-    Result := (AMode = ssmTypeDeclaration) and
-      (Peek.TokenType = gttAssign) and (StartIndex >= 1) and
-      (FCurrent - 1 = StartIndex) and
-      IsUnescapedTypeKeywordAt(StartIndex - 1) and
-      IsIdentifierNameToken(FTokens[StartIndex].TokenType);
-  end;
-
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
   // depth-counted below, that carve-out is what keeps a type argument list
@@ -22128,8 +22642,7 @@ var
   //
   // An alias's '=' may start a line as well as end one: `type GroupId` /
   // newline / `= 'names'` is one alias. SkipTypeAliasDeclaration reads that
-  // '=' before the skip of the type starts, and AssignContinuesImportTypeName
-  // the one of an `import type`.
+  // '=' before the skip of the type starts.
   //
   // The '.' of a qualified name is the same on both sides: `typeof shapes.` /
   // newline / `unit` and `typeof shapes` / newline / `.unit` are one type,
@@ -22152,11 +22665,15 @@ var
        (FCurrent = StartIndex) then
       Exit(False);
     PreviousToken := FTokens[FCurrent - 1];
-    if (PreviousToken.TokenType in [gttLess, gttComma, gttAssign]) or
+    // A '<<' leaves the line waiting as a '<' does: in a type it opens a
+    // type argument list and a generic function type's head, `Array<<` and
+    // then `T>(x: T) => T>`, and in an expression it is an operator.
+    if (PreviousToken.TokenType in [gttLess, gttLeftShift, gttComma,
+         gttAssign]) or
        (Peek.TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift]) then
       Exit(False);
-    if AMode in [ssmTypeAlias, ssmTypeDeclaration] then
+    if AMode = ssmTypeAlias then
     begin
       // A '>=', '>>=' or '>>>=' holds an '=' after the angle brackets it
       // closes. In an alias's type a break after one leaves the alias waiting
@@ -22175,18 +22692,32 @@ var
         if (AliasWalk.FaultIndex < 0) and (AliasWalk.TopAngleDepth > 0) then
           Exit(False);
       end;
-      Exit(not AssignContinuesImportTypeName and
-        ((FCurrent = StartIndex) or
-         not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
-           OpenerFollowsImport, DefaultLexicalGoal)));
+      Exit((FCurrent = StartIndex) or
+        not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+          OpenerFollowsImport, DefaultLexicalGoal));
     end;
     if AMode = ssmAmbientDeclaration then
     begin
+      // No statement starts with a ',': on the next line it adds a binding
+      // to an ambient variable list, as TypeScript reads it
+      // (`declare let a: number` and then `, b: string`).
+      if Peek.TokenType = gttComma then
+        Exit(False);
+      // The skip starts at a token of the declaration: the '(' of an
+      // ambient function's parameters may start the line after its name or
+      // its type parameters, as in TypeScript.
+      if FCurrent = StartIndex then
+        Exit(False);
       if TypeKind <> stkNone then
         Result := not ((TypeKind = stkAnnotation) and
             (Peek.TokenType = gttAssign)) and
           not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
             OpenerFollowsImport, DefaultLexicalGoal)
+      else if InInitializer then
+        // An initializer is an expression, which a line break ends where it
+        // ends one: `= -` and then `1` is one initializer, as TypeScript
+        // reads it, and the type grammar then reads what it holds.
+        Result := not StatementContinuesAcrossLineBreak(True)
       else
         // The name of an ambient declaration may follow the keyword, or a
         // generator's `*`, on a later line (RequireAmbientDeclarationName).
@@ -22588,11 +23119,12 @@ end;
 // list there (see DeclarationHeadLeftShiftReading).
 //
 // A type parameter list or a type argument list is stepped as the type
-// scanners step one, from its '<' to the '>' that closes it, and what it holds
-// is not checked. An object type in a type parameter's default or constraint,
-// `interface Box<T = {}>`, or in a type argument,
-// `interface Box extends Base<{ id: string }>`, is therefore not taken for the
-// body. Template literal types are skipped whole: the '}' that closes a
+// scanners step one, from its '<' to the '>' that closes it, and then read by
+// the type grammar (ADR 0356), as the body is from its '{'. An object type in
+// a type parameter's default or constraint, `interface Box<T = {}>`, or in a
+// type argument, `interface Box extends Base<{ id: string }>`, is therefore
+// not taken for the body, and code inside either, `Base<f()>`, is a
+// SyntaxError where it stands (#2828). Template literal types are skipped whole: the '}' that closes a
 // substitution would otherwise count as a brace (see SkipTemplateLiteral).
 // The head is read in one pass, so the skip takes time in proportion to the
 // declaration's length.
@@ -22604,8 +23136,7 @@ end;
 //
 // Two other readers walk a heritage list. CollectImplementsClause reads a
 // class's `implements` list with the same grammar and messages, but keeps the
-// clause's text, checks its type arguments (`implements A<>` is refused there
-// and erased here, #2828) and checks each first name as strict code's binding,
+// clause's text and checks each first name as strict code's binding,
 // since a class is strict code; an interface's name binds nothing, so only
 // `debugger` and escaped reserved words are refused here, as in an ambient
 // declaration's name. An ambient class's `implements` list
@@ -22615,7 +23146,7 @@ end;
 procedure TGocciaParser.SkipInterfaceDeclaration;
 var
   BracketStack: TTypeBracketStack;
-  StartIndex: Integer;
+  StartIndex, BodyIndex: Integer;
 begin
   // IsTypeDeclaration has found a name here. `debugger`, and a reserved word
   // written with an escape, reach here as identifiers and name nothing.
@@ -22625,7 +23156,8 @@ begin
   StartIndex := FCurrent;
 
   if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-    SkipDeclarationTypeList(BracketStack, StartIndex);
+    SkipDeclarationTypeList(BracketStack, StartIndex,
+      tgcDeclarationTypeParameters);
 
   if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
     SkipHeritageNameList(BracketStack, StartIndex,
@@ -22636,7 +23168,9 @@ begin
     RaiseSyntaxErrorAtCursor('Expected "{" before interface body',
       SSuggestOpenBraceInterfaceBody);
 
+  BodyIndex := FCurrent;
   SkipBracedBody;
+  CheckSkippedTypeGrammar(BodyIndex, FCurrent, tgcInterfaceBody);
 end;
 
 // The token at the cursor is none the declaration being read can go on with.
@@ -22661,14 +23195,16 @@ begin
 end;
 
 // Steps over the type parameter or type argument list whose '<' is at the
-// cursor, to the token after the '>' that closes it, without checking what it
-// holds (#2828). ABracketStack and AStartIndex are the head's, as
-// StepTypeScannerToken takes them.
+// cursor, to the token after the '>' that closes it, and reads what it holds
+// by the type grammar in AContext (ADR 0356, #2828). ABracketStack and
+// AStartIndex are the head's, as StepTypeScannerToken takes them.
 procedure TGocciaParser.SkipDeclarationTypeList(
-  var ABracketStack: TTypeBracketStack; const AStartIndex: Integer);
+  var ABracketStack: TTypeBracketStack; const AStartIndex: Integer;
+  const AContext: TGocciaTypeGrammarContext);
 var
-  SkippedStart: Integer;
+  SkippedStart, ListIndex: Integer;
 begin
+  ListIndex := FCurrent;
   repeat
     // Excess `>` in `interface I<T>>= 2 {}` or `interface I<T>> {}` closes
     // the list so the head reports the leftover token (#3137).
@@ -22681,6 +23217,7 @@ begin
       Advance;
   until ABracketStack.Count = 0;
   CheckUnclosedTypeBracket(ABracketStack);
+  CheckSkippedTypeGrammar(ListIndex, FCurrent, AContext);
 end;
 
 // Reads a heritage list that is erased, from the token after its keyword to
@@ -22725,7 +23262,7 @@ begin
       Advance;
     end;
     if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-      SkipDeclarationTypeList(ABracketStack, AStartIndex);
+      SkipDeclarationTypeList(ABracketStack, AStartIndex, tgcTypeArguments);
     AfterComma := MatchWithLexicalGoal(gttComma, glgInputElementDiv);
   until not AfterComma;
   if Check(gttExtends) then
@@ -22935,6 +23472,7 @@ end;
 // class that is not ambient: `extends A<B>.C` stops at the `.` (#3115).
 procedure TGocciaParser.SkipAmbientClassExtendsExpression;
 var
+  ListIndex: Integer;
   HasPrimary: Boolean;
   CurrentType: TGocciaTokenType;
   OpenToken: TGocciaToken;
@@ -23068,7 +23606,9 @@ begin
           SkipTemplateLiteral;
         gttLess:
           begin
+            ListIndex := FCurrent;
             CollectGenericParameters;
+            CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeArguments);
             // Type arguments end the expression unless a call or a tagged
             // template follows them, which is where a class that is not
             // ambient reads them as part of its `extends` expression
@@ -23118,6 +23658,7 @@ end;
 procedure TGocciaParser.SkipAmbientClass(const AAllowAnonymous: Boolean);
 var
   BracketStack: TTypeBracketStack;
+  ListIndex: Integer;
   ConsumeName: Boolean;
   NextToken: TGocciaToken;
 begin
@@ -23165,7 +23706,11 @@ begin
       Advance;
 
     if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    begin
+      ListIndex := FCurrent;
       CollectGenericParameters;
+      CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeParameters);
+    end;
 
     if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
       SkipAmbientClassExtendsExpression;
@@ -23183,7 +23728,9 @@ begin
     else if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
       RaiseSyntaxErrorAtCursor('Expected "{" before class body',
         SSuggestOpenBraceClassBody);
+    ListIndex := FCurrent;
     SkipBracedBody;
+    CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcAmbientClassBody);
   finally
     LeaveNesting;
   end;
@@ -23210,11 +23757,93 @@ end;
 // token is read as a statement's first token is and a regular expression there
 // stays one, as after `global`; without ASI only a '{', a ';', a '}' or the end
 // may follow, and a '/' is refused at its position.
+//
+// What a variable, a function or a class declares is then read by the type
+// grammar (ADR 0356): its types, an initializer that is a literal or an enum
+// member, and members and signatures without bodies. An enum's body is
+// parsed as a running enum's is, and a member's value has to be a constant.
+// Anything else in them is code that would be erased with the declaration,
+// and a SyntaxError where it stands (#2693). A namespace's or a module's body
+// is only stepped over.
 procedure TGocciaParser.SkipAmbientDeclaration;
 var
-  NameIndex: Integer;
+  NameIndex, SignatureIndex, I: Integer;
+  IsConstEnum: Boolean;
+  Members: TArray<TGocciaEnumMember>;
+  Fault: TGocciaExpression;
   Keyword, QualifiedNameSuggestion, BodySuggestion: string;
   Goal: TGocciaLexicalGoal;
+
+  // The first part of an ambient enum member's value that is no constant,
+  // or nil. A constant is what TypeScript's checker computes an ambient enum
+  // member's value from (TS1066 for anything else): a number or a string, a
+  // template whose substitutions are constants, a name or a member of one
+  // (another member), and the unary + - ~ and the arithmetic and bitwise
+  // operators between constants. None of them runs code, so erasing the
+  // value erases nothing that would have run.
+  function ConstantFault(const AValue: TGocciaExpression): TGocciaExpression;
+  var
+    J: Integer;
+    Member: TGocciaMemberExpression;
+  begin
+    Result := nil;
+    if AValue is TGocciaLiteralExpression then
+    begin
+      if not (TGocciaLiteralExpression(AValue).Kind in [lkNumber, lkString]) then
+        Result := AValue;
+    end
+    else if (AValue is TGocciaTemplateLiteralExpression) or
+      (AValue is TGocciaIdentifierExpression) then
+      Result := nil
+    else if AValue is TGocciaTemplateWithInterpolationExpression then
+    begin
+      for J := 0 to TGocciaTemplateWithInterpolationExpression(AValue).Parts.Count - 1 do
+      begin
+        Result := ConstantFault(TGocciaTemplateWithInterpolationExpression(AValue).Parts[J]);
+        if Assigned(Result) then
+          Exit;
+      end;
+    end
+    else if AValue is TGocciaUnaryExpression then
+    begin
+      if TGocciaUnaryExpression(AValue).Operator in [gttPlus, gttMinus, gttBitwiseNot] then
+        Result := ConstantFault(TGocciaUnaryExpression(AValue).Operand)
+      else
+        Result := AValue;
+    end
+    else if AValue is TGocciaBinaryExpression then
+    begin
+      if TGocciaBinaryExpression(AValue).Operator in [gttPlus, gttMinus, gttStar,
+        gttSlash, gttPercent, gttPower, gttBitwiseAnd, gttBitwiseOr,
+        gttBitwiseXor, gttLeftShift, gttRightShift, gttUnsignedRightShift] then
+      begin
+        Result := ConstantFault(TGocciaBinaryExpression(AValue).Left);
+        if not Assigned(Result) then
+          Result := ConstantFault(TGocciaBinaryExpression(AValue).Right);
+      end
+      else
+        Result := AValue;
+    end
+    else if AValue is TGocciaMemberExpression then
+    begin
+      // E.A and E["A"]: a member of a name, as TypeScript's entity name
+      // expressions are.
+      Member := TGocciaMemberExpression(AValue);
+      if Member.Optional or not ((Member.ObjectExpr is TGocciaIdentifierExpression) or
+        (Member.ObjectExpr is TGocciaMemberExpression)) then
+        Result := AValue
+      else if Member.Computed and Assigned(Member.PropertyExpression) and
+        not ((Member.PropertyExpression is TGocciaLiteralExpression) and
+          (TGocciaLiteralExpression(Member.PropertyExpression).Kind in [lkNumber, lkString])) and
+        not (Member.PropertyExpression is TGocciaTemplateLiteralExpression) then
+        Result := Member.PropertyExpression
+      else
+        Result := ConstantFault(Member.ObjectExpr);
+    end
+    else
+      Result := AValue;
+  end;
+
 begin
   Advance;
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) then
@@ -23317,7 +23946,7 @@ begin
     Advance;
     if not Check(gttEnum) then
     begin
-      SkipUntilSemicolon(ssmAmbientDeclaration);
+      SkipAmbientVariables;
       Exit;
     end;
   end;
@@ -23338,16 +23967,31 @@ begin
       // nothing of it and took `declare function f + 2 (): void;`.
       while FCurrent <= NameIndex do
         Advance;
+      SignatureIndex := FCurrent;
       if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
         CollectGenericParameters;
       if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
         RaiseSyntaxErrorAtCursor('Expected "(" before function parameters',
           SSuggestOpenParenMethodParameterList);
       SkipUntilSemicolon(ssmAmbientDeclaration);
+      // Its type parameters, parameters and return type, with no body.
+      CheckSkippedTypeGrammar(SignatureIndex, SkippedRunEnd(SignatureIndex),
+        tgcAmbientFunction);
+      // Under ASI the skip ends at the line break after the signature, but a
+      // function's body may start the next line: TypeScript reads a '{'
+      // there as the body, not as a block (parseFunctionBlockOrSemicolon),
+      // so it is refused as a body on the signature's line is.
+      if (Previous.TokenType <> gttSemicolon) and
+         CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+        RaiseSyntaxErrorAtCursor(Format(SErrorAmbientImplementation,
+          ['"{"']), SSuggestAmbientImplementation);
       Exit;
     end;
     if Check(gttLet) or Check(gttVar) then
-      SkipUntilSemicolon(ssmAmbientDeclaration)
+    begin
+      Advance;
+      SkipAmbientVariables;
+    end
     else
     begin
       // `declare type`: the alias is asked for its '=' and its type as a
@@ -23359,6 +24003,8 @@ begin
   end;
 
   // An enum: its name, then its body.
+  IsConstEnum := (FCurrent > 0) and
+    (FTokens[FCurrent - 1].TokenType = gttConst);
   RequireAmbientDeclarationName(FCurrent + 1, 'Expected enum name',
     SSuggestEnumName);
   Advance;
@@ -23366,7 +24012,23 @@ begin
   if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
     RaiseSyntaxErrorAtCursor('Expected "{" after enum name',
       SSuggestOpenBraceEnumBody);
-  SkipBracedBody;
+  // Its body is read as an enum's that runs (ADR 0356). A member's value is
+  // erased with the declaration, so it can only be a constant: anything else
+  // is a SyntaxError where it starts.
+  Members := ParseEnumBody(True, IsConstEnum);
+  try
+    for I := 0 to High(Members) do
+      if Assigned(Members[I].Initializer) then
+      begin
+        Fault := ConstantFault(Members[I].Initializer);
+        if Assigned(Fault) then
+          raise TGocciaSyntaxError.Create(SErrorAmbientEnumValue, Fault.Line,
+            Fault.Column, FFileName, FSourceLines, SSuggestAmbientEnumValue);
+      end;
+  finally
+    for I := 0 to High(Members) do
+      Members[I].Initializer.Free;
+  end;
 end;
 
 { An exported overload signature is erased as one, from its `export`. }
@@ -23529,8 +24191,10 @@ end;
 // `let big = 5 >= limit;`. A ';' or a statement's first token in it is a
 // SyntaxError at that token instead.
 //
-// The type is skipped from the token after the '=' (SkipUntilSemicolon), and
-// only its presence is asked for: what it holds is not read (#2693).
+// The type is skipped from the token after the '=' (SkipUntilSemicolon), which
+// decides where the alias ends, and is then read by the type grammar
+// (ADR 0356): code inside it or after it on its line is a SyntaxError where
+// it stands, not erased with the alias (#2693).
 //
 // A part that is missing is a SyntaxError at the token that stands where it
 // belongs: `Expected "=" after type alias name` (after a list, `... or its
@@ -23567,6 +24231,8 @@ begin
     ListIndex := FCurrent;
     CollectGenericParameters(True);
     ValidateTypeSyntaxTokens(ListIndex, FCurrent);
+    CheckSkippedTypeGrammar(ListIndex, FCurrent,
+      tgcDeclarationTypeParameters);
   end;
   if not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
   begin
@@ -23584,6 +24250,22 @@ begin
     RaiseAt(Peek, 'Expected a type after "="');
   if FTokens[TypeIndex].TokenType = gttSemicolon then
     RaiseAt(FTokens[TypeIndex], 'Expected a type after "="');
+  CheckSkippedTypeGrammar(TypeIndex, SkippedRunEnd(TypeIndex), tgcType);
+end;
+
+// `declare let`, `declare const` or `declare var`, from the token after its
+// keyword to its end, which is where a `type` alias's would be
+// (SkipUntilSemicolon), held to the declarations TypeScript reads there
+// (ADR 0356): `x: T`, `y = 1`, `{ a }: U`, with no expression but a literal or
+// an enum member in an initializer.
+procedure TGocciaParser.SkipAmbientVariables;
+var
+  StartIndex: Integer;
+begin
+  StartIndex := FCurrent;
+  SkipUntilSemicolon(ssmAmbientDeclaration);
+  CheckSkippedTypeGrammar(StartIndex, SkippedRunEnd(StartIndex),
+    tgcAmbientVariables);
 end;
 
 // Starts a walk over the angle brackets of a type alias's type, whose first

@@ -87,3 +87,9 @@ describe("EventTarget.prototype.removeEventListener", () => {
     ).toThrow(TypeError);
   });
 });
+
+test("removeEventListener's type converts as a DOMString: a Symbol is a TypeError", () => {
+  const target = new EventTarget();
+  expect(() => target.removeEventListener(Symbol("ping"), () => {})).toThrow(TypeError);
+  expect(() => target.removeEventListener(Object(Symbol("ping")), () => {})).toThrow(TypeError);
+});

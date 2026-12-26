@@ -862,8 +862,7 @@ begin
     if Args[0] = RegExpProto then begin Res := StrFromUnicode('(?:)'); Exit(True); end;
     Exit(ThrowTypeError('RegExp.prototype.source getter called on an incompatible receiver'));
   end;
-  Res := StrFromUnicode(EscapePattern(CompiledOf(Args[0])^.Pattern));
-  Result := True;
+  Result := StrFromUnicodeChecked(EscapePattern(CompiledOf(Args[0])^.Pattern), Res);
 end;
 
 { 22.2.6.4.1 RegExpHasFlag }
@@ -1057,8 +1056,7 @@ end;
 
 function N_Source(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := StrFromUnicode(CompiledOf(Args[1])^.Pattern);
-  Result := True;
+  Result := StrFromUnicodeChecked(CompiledOf(Args[1])^.Pattern, Res);
 end;
 
 function N_Flags(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -1417,7 +1415,15 @@ begin
       for G := 0 to N do
       begin
         K := Caps[I * (N + 1) * 2 + G * 2];
-        if K >= 0 then SV := StrFromUnicode(Copy(Subject, K + 1, Caps[I * (N + 1) * 2 + G * 2 + 1] - K))
+        { a capture, as long as the subject: reserved (the captures before it are rooted) }
+        if K >= 0 then
+        begin
+          if not StrFromUnicodeChecked(Copy(Subject, K + 1, Caps[I * (N + 1) * 2 + G * 2 + 1] - K), SV) then
+          begin
+            PopRoots(Rooted);
+            Exit(False);
+          end;
+        end
         else SV := VUndefined;
         PushRoot(SV);
         Inc(Rooted);
@@ -1455,8 +1461,7 @@ begin
     Pos_ := En;
   end;
   Out_ := Out_ + Copy(Subject, Pos_ + 1, MaxInt);
-  Res := StrFromUnicode(Out_);
-  Result := True;
+  Result := StrFromUnicodeChecked(Out_, Res);
 end;
 
 { the replace value is a string or a function: converting it runs no code }

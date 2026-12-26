@@ -72,3 +72,9 @@ describe("URLSearchParams.prototype.get", () => {
     expect(params.get("�")).toBe("x");
   });
 });
+
+test("get's name converts as a USVString: a Symbol is a TypeError", () => {
+  const p = new URLSearchParams("Symbol(k)=1");
+  expect(() => p.get(Symbol("k"))).toThrow(TypeError);
+  expect(() => p.get(Object(Symbol("k")))).toThrow(TypeError);
+});

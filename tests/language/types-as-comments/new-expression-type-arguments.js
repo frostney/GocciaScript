@@ -129,6 +129,18 @@ describe("type arguments after new", () => {
     expect(new Box<-1>().value).toBe(42);
   });
 
+  test("a function type whose parameter is destructured by a computed key", () => {
+    expect(new Box<({ [a + b]: [c] }: T) => void>().value).toBe(42);
+    expect(new Box<new ({ [`k-${a}`]: c }: T) => void>(1).value).toBe(42);
+  });
+
+  test("a list in a computed key of an annotation whose last '>' stands before the '='", () => {
+    // prettier-ignore
+    const boxes: Map<{ [new Box<(A)[]>()]: number }, string>=new Map();
+
+    expect(boxes.size).toBe(0);
+  });
+
   test("after a member of what a template's tag returns", () => {
     const tag = () => ({ Box });
 

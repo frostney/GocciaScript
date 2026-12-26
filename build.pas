@@ -975,7 +975,7 @@ end;
 function GocciaArgs(const ASource, AUnitDirectory, AOutput, ATarget: string; AHost: Boolean = False): TStringArray;
 var
   Args: TStringList;
-  Extra, Word, Cpu: string;
+  Extra, Word: string;
   J: Integer;
   WasmOptRequired: Boolean;
 begin
@@ -993,16 +993,7 @@ begin
         Args.Add('-CTwasmexceptions');
       end;
     end;
-    { i386 (win32): -O1. FPC 3.3.1's -O3 and -O4 address an inlined field read through a register they never
-      loaded in Goccia.VM's iterator step (an access violation on every typed array iteration), and with -O2 a
-      describe.each inside a describe throws a TypeError that -O1 does not (the miscompile not yet isolated) }
-    Cpu := LowerCase(LocaleEnvironmentVariable('FPC_TARGET_CPU'));
-    if AHost or (Cpu = '') then
-      Cpu := LowerCase({$I %FPCTARGETCPU%});
-    if Cpu = 'i386' then
-      Args.Add('-O1')
-    else
-      Args.Add('-O4');
+    Args.Add('-O4');
     Args.Add('-OoNOFASTMATH');
     Args.Add('-dPRODUCTION');
     if BuildMode = bmProd then
@@ -1128,32 +1119,6 @@ begin
   end;
 end;
 
-{ Gives AProc the caller's environment without the variables ALeaveOut names (in upper case; a name is compared
-  without regard to case, as Windows reads it). GetEnvironmentString counts from 1: index 0 answers the first entry
-  again and a loop to Count - 1 never reaches the last. }
-procedure AddCallerEnvironment(const AProc: TProcess; const ALeaveOut: array of string);
-var
-  Entry, Name: string;
-  K, J: Integer;
-  LeftOut: Boolean;
-begin
-  for K := 1 to GetEnvironmentVariableCount do
-  begin
-    {$IFDEF UNIX}
-    Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
-    {$ELSE}
-    Entry := GetEnvironmentString(K);
-    {$ENDIF}
-    Name := UpperCase(Copy(Entry, 1, Pos('=', Entry) - 1));
-    LeftOut := False;
-    for J := Low(ALeaveOut) to High(ALeaveOut) do
-      if Name = ALeaveOut[J] then
-        LeftOut := True;
-    if not LeftOut then
-      AProc.Environment.Add(Entry);
-  end;
-end;
-
 const
   { the preludes that not every host uses, whose missing entry would show only as a slower start }
   RUNNER_SNAPSHOT_PRELUDES: array[0..1] of string = ('<goccia:sandbox>', '<goccia:vitest>');
@@ -1162,7 +1127,7 @@ const
   the snapshot changed, so the engine is compiled again with it }
 function SnapshotEnginePreludes(const AExecutable, ATarget: string): Boolean;
 var
-  Proc: TProcess;
+  Proc: TChildProcess;
   Snap, Empty, Required: string;
   F: TFileStream;
   Bytes: array of Byte;
@@ -1191,8 +1156,8 @@ begin
       Proc.Parameters.Add('--output=build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap-empty' +
         GocciaVariantSuffix + '.gbc');
     Proc.Parameters.Add(Empty);
-    AddCallerEnvironment(Proc, []);
-    Proc.Environment.Add('GOCCIA_SNAPSHOT_OUT=' + Snap);
+    Proc.InheritEnvironment([]);
+    Proc.AddEnvironmentPath('GOCCIA_SNAPSHOT_OUT', Snap);
     if ATarget = 'benchmarkrunner' then
     begin
       Proc.Parameters.Add('--no-progress');
@@ -1750,13 +1715,16 @@ end;
   the programs the same way. }
 function RunTestProgram(const AExecutable, ATempDir: string; out AOutput: string): Integer;
 var
-  Proc: TProcess;
+  Proc: TChildProcess;
   ErrorOutput: string;
   K: Integer;
   {$IFDEF MSWINDOWS}
   Name: UnicodeString;
   Saved: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of UnicodeString;
   WasSet: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of Boolean;
+  {$ELSE}
+  { TChildProcess's units hold their text as UnicodeString }
+  LeaveOut: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of UnicodeString;
   {$ENDIF}
 begin
   Proc := TChildProcess.Create(nil);
@@ -1773,9 +1741,11 @@ begin
       SetEnvironmentVariableW(PWideChar(Name), PWideChar(UnicodeString(ATempDir)));
     end;
     {$ELSE}
-    AddCallerEnvironment(Proc, TEST_TEMP_VARIABLES);
     for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
-      Proc.Environment.Add(TEST_TEMP_VARIABLES[K] + '=' + ATempDir);
+      LeaveOut[K] := UnicodeString(TEST_TEMP_VARIABLES[K]);
+    Proc.InheritEnvironment(LeaveOut);
+    for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+      Proc.AddEnvironmentPath(TEST_TEMP_VARIABLES[K], ATempDir);
     {$ENDIF}
     Proc.Options := [poRunIdle, poStderrToOutPut];
     try
