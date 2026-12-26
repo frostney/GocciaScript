@@ -49,7 +49,10 @@ The scan reads each form a body holds, and keeps where every scan it would start
   in parentheses or square brackets, and the body of a class or function expression that is a superclass are each
   scanned as one group by the same scan, so the ends of the scans inside them are kept too, and so is each substitution
   of a template. A template whose substitution that scan cannot read to its `}` is walked as before, and the tokens
-  of that walk are counted as arrow probe tokens.
+  of that walk are counted as arrow probe tokens. A function or class head is read by calls into the scan, so each
+  is a level of the parse's nesting while it is read, as each substitution is: past the limit, or with the native
+  stack nearly spent, the probe reads no more heads (`FProbeRefused`), and the parse, which reads the same heads at
+  least as deep, raises the nesting error.
 - **What fails is read once.** A function or class head that cannot be read up to a body, and type parameters that
   no `(` follows, keep the tokens they lexed, with the groups their scans recorded. When the tokens a head read pair
   their brackets, the scan goes on from the token where the head stopped; otherwise it steps over them one by one,
@@ -98,3 +101,6 @@ The scan reads each form a body holds, and keeps where every scan it would start
   before, costs 608,215 counted the same way.
 - A probe that met type parameters the parse refuses can give another answer than it would without them. The parse
   refuses the source either way, though its message can name another place.
+- A nest of 100,000 function heads or superclasses in a return-typed arrow's body is refused where the same body in
+  an arrow with no return type, which is not probed, is refused. Without the level, the probe's own calls exhaust the
+  native stack first and crash the process.

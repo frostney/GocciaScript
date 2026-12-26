@@ -15802,6 +15802,21 @@ var
   // FHeadFailures, so no scan tries it again, with whether the probe met
   // what the parse refuses while it read the head. A head that ran to the
   // end of the source (ReachedEnd) leaves the cursor there.
+  // A head's parameters and superclass, and a function's body in a
+  // superclass, are scanned by calls into this scan, so a function or class
+  // head is a level of the parse's nesting (FNestingDepth) while it is read;
+  // the caller leaves it. Past the nesting limit, or with the native stack
+  // nearly spent, the head is not read and the probe is refused
+  // (FProbeRefused), so it reads no deeper: the parse reads the same heads at
+  // least as deep and raises the nesting error itself.
+  function EnterHeadLevel: Boolean;
+  begin
+    Inc(FNestingDepth);
+    Result := not NestingDepthExceeded(FNestingDepth);
+    if not Result then
+      FProbeRefused := True;
+  end;
+
   procedure FailHead(const AStartIndex, AStartOffset: Integer;
     const AStartLexer: TGocciaLexerCheckpoint; const AKeepTokens: Boolean);
   var
@@ -15931,6 +15946,8 @@ var
     ReadTokens := 0;
     try
       try
+        if not EnterHeadLevel then
+          Exit;
         KeepTokens := True;
         Advance; // `function`
         if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
@@ -15982,6 +15999,7 @@ var
           Result := False;
       end;
     finally
+      Dec(FNestingDepth);
       if not Result then
       begin
         // A return type the collector left inside a bracket is one the parse
@@ -16240,6 +16258,8 @@ var
     ReadTokens := 0;
     try
       try
+        if not EnterHeadLevel then
+          Exit;
         KeepTokens := True;
         Advance; // `class`
         NameToken := PeekWithLexicalGoal(glgInputElementDiv);
@@ -16283,6 +16303,7 @@ var
           Result := False;
       end;
     finally
+      Dec(FNestingDepth);
       if not Result then
       begin
         if CollectStart >= 0 then

@@ -11520,6 +11520,29 @@ console.log("Nesting limit...");
     assertSyntaxError(`const f = ${open.repeat(deep)}${inner}${close.repeat(deep)};\n`,
       `${desc} nested ${deep} deep`, [], { messageIncludes: message, line: 1, column, timeout: 60_000 });
 
+  // A return-typed arrow in a conditional's consequent is probed for where its
+  // body ends, and the probe reads a function or class head by calls into its
+  // own scan: each head is a level of nesting there too (ADR 0361). Without
+  // that level these crash the process at 100,000 levels; with it the parse
+  // refuses them where it refuses the same body in an arrow with no return
+  // type, which is not probed.
+  const headShapes: Array<[string, string, string, string]> = [
+    ["function parameter defaults", "function (a = ", "1", ") {}"],
+    ["superclass groups", "class extends (", "Object", ") {}"],
+    ["function heads in superclasses", "class extends (function (a = ", "1", ") {}) {}"],
+  ];
+  const returnType = ": number";
+  for (const [desc, open, inner, close] of headShapes) {
+    const nest = `${open.repeat(100_000)}${inner}${close.repeat(100_000)}`;
+    const untyped = runLoaderJson(`const c = true;\nconst r = c ? (p) => ${nest} : 0;\n`, ["--compat-function"],
+      { timeout: 60_000 });
+    if (untyped.json?.error?.type !== "SyntaxError" || !String(untyped.json.error.message).includes(NESTING))
+      throw new Error(`${desc} nested 100,000 deep in an untyped arrow's body should be refused for its nesting`);
+    assertSyntaxError(`const c = true;\nconst r = c ? (p)${returnType} => ${nest} : 0;\n`,
+      `${desc} nested 100,000 deep in a return-typed arrow's body`, ["--compat-function"],
+      { messageIncludes: NESTING, line: 2, column: untyped.json.error.column + returnType.length, timeout: 60_000 });
+  }
+
   // A malformed group deep inside nested defaults: the probe's verdict at each
   // enclosing "(" and the parser's error position stay what they were.
   const malformed: Array<[string, string, string, string, number, string]> = [
