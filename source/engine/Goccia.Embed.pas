@@ -945,7 +945,7 @@ begin
   if FDeterministic then
     Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
-  if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS) then Exit;
+  if not EvaluateModuleNamespace(ExpandFileName(FHostEnvironment), NS) then Exit;
   PushRoot(NS);
   try
     for I := 0 to 3 do

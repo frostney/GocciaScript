@@ -2026,6 +2026,15 @@ threadvar
 
 { a native factory's or a module provider's key: a host module with no source phase (a provider's answer is not
   asked for a source or typed lookup) }
+{ the index of Key's vi.mock module, -1 for none. MockModules holds its addresses as AnsiStrings, where an unpaired
+  surrogate is U+FFFD, so a key with one would match the mock of a module whose name has U+FFFD in its place: such a
+  key, which no resolved address holds, matches none }
+function MockModuleIndex(const Key: UnicodeString): Integer;
+begin
+  if (MockModules = nil) or HostPathIsMalformed(Key) then Exit(-1);
+  Result := MockModules.IndexOfName(string(Key));
+end;
+
 function NativeModuleRegistered(const Key: UnicodeString): Boolean;
 var Factories: TNativeModuleFactories; Providers: TModuleProviders;
 begin
@@ -2036,7 +2045,7 @@ end;
 
 function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
 begin
-  Result := NativeModuleRegistered(Key) and ((MockModules = nil) or (MockModules.IndexOfName(string(Key)) < 0));
+  Result := NativeModuleRegistered(Key) and (MockModuleIndex(Key) < 0);
 end;
 
 { Goccia.Modules's host hook: native factories and shared.loadHostModule(Key, FilePath) }
@@ -2047,7 +2056,7 @@ var A: array[0..1] of TValue; I: Integer; Factory: TNativeModuleFactory; Factori
 begin
   if (FilePath = '') and Assigned(MockModules) then
   begin
-    I := MockModules.IndexOfName(string(Key));
+    I := MockModuleIndex(Key);
     if I >= 0 then
     begin
       Exp := StrFromUnicode(UnicodeString(MockModules.ValueFromIndex[I]));
@@ -2431,7 +2440,7 @@ begin
     { Resolve the declaring directory before folding '..' in a relative address. }
     if not SandboxActive and IsAbsoluteFilePath(Base) then
     begin
-      Directory := CanonicalCapabilityPath(UTF8Encode(Base));
+      Directory := CanonicalCapabilityPath(Base);
       { an address base, not a grant: a directory whose real path is unknown keeps its spelling }
       if Directory = '' then Directory := Base;
     end;
@@ -2449,19 +2458,19 @@ function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err
 var Text, Path: UnicodeString; V: TValue;
 begin
   Result := False;
-  Path := UnicodeString(ExpandFileName(UTF8Encode(ManifestPath)));
+  Path := UnicodeString(ExpandFileName(ManifestPath));
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
     Err := 'Cannot read the module manifest ' + ShownSpecifier(Path);
     Exit;
   end;
-  if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ManifestPath))), V) then
+  if not DataValue(Text, UnicodeString(ExtractFileExt(ManifestPath)), V) then
   begin
     DataParseFailed('the module manifest "' + ShownSpecifier(Path) + '"');
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(UTF8Encode(Path))), Err);
+  Result := DefineVirtualModuleMap(V, UnicodeString(ExtractFileDir(Path)), Err);
 end;
 
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
@@ -2588,7 +2597,7 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 var NS, Keys, V: TValue; I, N: Integer; Name, What, Where: UnicodeString;
 begin
   Result := False;
-  if not EvaluateHostModule(UnicodeString(ExpandFileName(UTF8Encode(Path))), NS) then
+  if not EvaluateHostModule(UnicodeString(ExpandFileName(Path)), NS) then
   begin
     Err := TakePendingText;
     Exit;
@@ -2639,13 +2648,13 @@ function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: 
 var NS, Map: TValue; Abs: UnicodeString;
 begin
   Result := False;
-  Abs := UnicodeString(ExpandFileName(UTF8Encode(Path)));
+  Abs := UnicodeString(ExpandFileName(Path));
   if not EvaluateHostModule(Abs, NS) or not GetV(NS, AtomOf('default'), Map) then
   begin
     Err := TakePendingText;
     Exit;
   end;
-  Result := DefineVirtualModuleMap(Map, UnicodeString(ExtractFileDir(UTF8Encode(Abs))), Err);
+  Result := DefineVirtualModuleMap(Map, UnicodeString(ExtractFileDir(Abs)), Err);
 end;
 
 { a config's manifest: a JavaScript or TypeScript module's default export, or a data file's map }
@@ -2663,10 +2672,10 @@ end;
 function DefineManifestPath(const P, Written: UnicodeString; var Err: UnicodeString): Boolean;
 var Ext: string;
 begin
-  Ext := LowerCase(ExtractFileExt(UTF8Encode(P)));
+  Ext := LowerCase(ExtractFileExt(P));
   { spelled as the loader is asked for it (DefineModuleManifestVirtualModules expands it): a config joins a relative
     manifest with '/', which Windows spells '\' once expanded }
-  ManifestPath := UnicodeString(ExpandFileName(UTF8Encode(P)));
+  ManifestPath := UnicodeString(ExpandFileName(P));
   ManifestWritten := Written;
   try
     if (Ext = '.js') or (Ext = '.mjs') or (Ext = '.ts') or (Ext = '.mts') or (Ext = '.jsx') or (Ext = '.tsx') then
@@ -2708,7 +2717,7 @@ begin
   begin
     P := StrToUnicode(StrOf(X));
     if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(UTF8Encode(P))), Depth + 1, Err));
+    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(P)), Depth + 1, Err));
   end;
   if not IsObject(X) or (ObjOf(X)^.OKind <> okArray) then Exit;
   PushRoot(X);
@@ -2720,7 +2729,7 @@ begin
       if not IsString(E) then Continue;
       P := StrToUnicode(StrOf(E));
       if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(UTF8Encode(P))), Depth + 1, Err) then Exit(False);
+      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(P)), Depth + 1, Err) then Exit(False);
     end;
   finally
     PopRoots(1);
@@ -2748,20 +2757,20 @@ begin
   if Held then
     Text := DecodeFileUnicode(HeldBytes)
   else if not ReadFileUnicode(ConfigPath, Text) then begin Err := 'Cannot read ' + ShownSpecifier(ConfigPath); Exit; end;
-  if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
+  if not DataValue(Text, UnicodeString(ExtractFileExt(ConfigPath)), Cfg) then
   begin
     Err := TakePendingText;
     Exit;
   end;
   if not IsObject(Cfg) then Exit(True);
-  Dir := UnicodeString(ExtractFileDir(ExpandFileName(UTF8Encode(ConfigPath))));
+  Dir := UnicodeString(ExtractFileDir(ExpandFileName(ConfigPath)));
   PushRoot(Cfg);
   SavedScope := GuestScopeDir;
   try
     { what it extends first: its own definitions override them }
     if not DefineExtendedConfigs(RootAt(TempTop - 1), Dir, Depth, Err) then Exit;
     { judged against the config that names them }
-    GuestScopeDir := CanonicalCapabilityPath(UTF8Encode(Dir));
+    GuestScopeDir := CanonicalCapabilityPath(Dir);
     { "modules": a module map, a manifest path, or an array of manifest paths; each key read as the config's own }
     if OwnDataValue(RootAt(TempTop - 1), 'modules', M) and (M <> VUndefined) then
     begin
@@ -2841,7 +2850,7 @@ function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeSt
   IncludeBareRegistry: Boolean = False): Integer;
 var A: array[0..0] of TValue; R, Lookup: TValue;
 begin
-  if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
+  if MockModuleIndex(Key) >= 0 then
   begin
     Registered := Key;
     Exit(1);
@@ -3063,11 +3072,11 @@ var Canonical: string; Denial: TReadDenial;
 begin
   Result := True;
   if not GuestLoads or (ReadPolicy = nil) or SandboxActive then Exit;
-  Canonical := CanonicalCapabilityPath(UTF8Encode(Path));
+  Canonical := CanonicalCapabilityPath(Path);
   ReadPolicy.PackageDir := '';
   if ReadPolicy.Verdict(Canonical, True, True, Denial) then Exit;
   if Assigned(ReadPolicy.Audit) then
-    ReadPolicy.Audit(False, ReadSubject(Canonical, UTF8Encode(Path)), READ_DENIAL_REASONS[Denial]);
+    ReadPolicy.Audit(False, ReadSubject(Canonical, Path), READ_DENIAL_REASONS[Denial]);
   Pending := VUndefined;
   Err := 'PermissionDenied: read: ' + ShownSpecifier(Path);
   Result := False;
@@ -3200,10 +3209,10 @@ end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
 begin
-  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(Path) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
-  if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
-  ShadowWarned.Add(UTF8Encode(Key));
+  if ShadowWarned.IndexOf(Key) >= 0 then Exit;
+  ShadowWarned.Add(Key);
   WriteLn(ErrOutput, 'Warning: virtual module "', UTF8Encode(Key), '" shadows module "',
     UTF8Encode(StackSourceForDisplay(Path)), '".');
 end;
@@ -3246,6 +3255,16 @@ begin
   Result := -2;
 end;
 
+{ -1 with Resolved the message of a missing module, for a specifier that names no file (HostPathIsMalformed). The
+  message keeps the specifier's every code unit: Format would put U+FFFD in place of a lone surrogate }
+function MalformedSpecifierNotFound(const Spec: UnicodeString; out Resolved: UnicodeString): Integer;
+begin
+  Resolved := StringReplace(MODULE_NOT_FOUND_MESSAGE_FORMAT, '%s', Spec, []);
+  if IsAbsoluteFilePath(Spec) then
+    Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+  Result := -1;
+end;
+
 function HostResolveSpec(const Spec, Referrer: UnicodeString; out Resolved, RealPath: UnicodeString;
   out VirtualKey: Boolean): Integer;
 var Ref: string; Resolver: TModuleResolver; Candidate: UnicodeString; Guard: Boolean; Policy: TReadPolicy;
@@ -3259,15 +3278,10 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
-  { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
-    its directories by the text before the NUL, so it would match another module's (ADR 0296) }
-  if Pos(#0, Spec) > 0 then
-  begin
-    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
-    if IsAbsoluteFilePath(Spec) then
-      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
-    Exit(-1);
-  end;
+  { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path
+    judges its directories by the text before the NUL, so it would match another module's (ADR 0296) }
+  if HostPathHasNul(Spec) then
+    Exit(MalformedSpecifierNotFound(Spec, Resolved));
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
     module of that name }
   case LookupHostModuleKey(Spec, Resolved) of
@@ -3292,7 +3306,7 @@ begin
      not SandboxActive then
   begin
     Candidate := UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-      ExpandFileName(UTF8Encode(Referrer)))) + UTF8Encode(Spec)));
+      ExpandFileName(Referrer))) + Spec));
     case LookupHostModuleKey(Candidate, Resolved) of
       1:
       begin
@@ -3302,11 +3316,15 @@ begin
       -1: Exit(ResolveLookupFailed);
     end;
   end;
+  { past the registry, whose keys are compared code unit for code unit, a specifier with an unpaired surrogate names
+    no module: no file name holds one (ADR 0372) }
+  if HostPathIsMalformed(Spec) then
+    Exit(MalformedSpecifierNotFound(Spec, Resolved));
   Resolver := CurrentResolver;
   if (Referrer = '') or (Referrer[1] = '<') or IsVirtualKey(Referrer) then Ref := ''
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
-  else if SandboxActive then Ref := UTF8Encode(Referrer)
-  else Ref := ExpandFileName(UTF8Encode(Referrer));
+  else if SandboxActive then Ref := Referrer
+  else Ref := ExpandFileName(Referrer);
   { a sandbox's files are its own, and never judged }
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
@@ -3314,7 +3332,7 @@ begin
   Guard := (Policy <> nil) and not SandboxActive and LoadIsJudged;
   if Guard then
   begin
-    Policy.Spec := UTF8Encode(Spec);
+    Policy.Spec := Spec;
     Policy.Literal := Literal;
     Policy.PackageDir := '';
     Policy.Importer := Ref;
@@ -3328,7 +3346,7 @@ begin
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := Resolver.Resolve(UTF8Encode(Spec), Ref);
+      Resolved := Resolver.Resolve(Spec, Ref);
     finally
       Resolver.RunDeadline := SavedDeadline;
       if Guard then Resolver.ProbeGuard := SavedGuard;
@@ -3339,7 +3357,7 @@ begin
     if ResolveCutShort then Exit(ResolveTimedOut);
     { a .gbc companion (--prefer-bytecode) is held to its source's package policy: a CommonJS file's companion is
       refused as the file would be }
-    if SameText(ExtractFileExt(UTF8Encode(Resolved)), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
+    if SameText(ExtractFileExt(Resolved), '.gbc') and (Resolver.LastCompanionSourcePath <> '') then
       Resolver.ValidateCompanionSourcePath(Resolver.LastCompanionSourcePath);
     if FindHostModuleKey(Resolved, Candidate) then
     begin
@@ -3353,18 +3371,18 @@ begin
     if Guard and not VirtualKey then
     begin
       Canonical := RealPath;
-      if Canonical = '' then Canonical := CanonicalCapabilityPath(UTF8Encode(Resolved));
+      if Canonical = '' then Canonical := CanonicalCapabilityPath(Resolved);
       { a literal bare import's package (the directory it resolved in) is part of the graph }
       Policy.PackageDir := '';
       if Literal and (Resolver.ProbePackageDirectory <> '') then
         Policy.PackageDir := CanonicalCapabilityPath(Resolver.ProbePackageDirectory);
-      ProviderAllowed := InProviderPackage(UTF8Encode(Resolved), Ref, Resolver.LastPackageDirectory) and
+      ProviderAllowed := InProviderPackage(Resolved, Ref, Resolver.LastPackageDirectory) and
         not Policy.Caps.DeniesCanonicalPath(gcRead, Canonical);
       if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, IsConfigLoad, Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
-          Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
-        Exit(DenyRead(UTF8Encode(Spec), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
+          Exit(DenyRead(ManifestWritten, ReadSubject(Canonical, Resolved), Denial));
+        Exit(DenyRead(Spec, ReadSubject(Canonical, Resolved), Denial));
       end;
       if Assigned(Policy.Audit) and not ProviderAllowed and not (Literal and Policy.IsProjectGraph(Canonical)) and
          not Policy.Audit(True, Canonical, 'a read grant covers the path') then
@@ -3379,9 +3397,9 @@ begin
       referrer, is a Script (ADR 0212) }
     if not VirtualKey and (Referrer <> '') and not ResolvingTypedImport then
     begin
-      if RealPath <> '' then Canonical := UTF8Encode(RealPath) else Canonical := UTF8Encode(Resolved);
+      if RealPath <> '' then Canonical := RealPath else Canonical := Resolved;
       if IsCommonJSFileName(Canonical) then
-        raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
+        raise EModuleIsCommonJS.CreateCommonJSFile(Spec, Resolved);
     end;
     { the first specifier a module is imported by names it in its load errors (specifierOf) }
     if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
@@ -3391,7 +3409,7 @@ begin
   except
     on E: EReadRefused do
       if (ManifestPath <> '') and (Spec = ManifestPath) then
-        Result := DenyRead(UTF8Encode(ManifestWritten), E.Canonical, E.Denial)
+        Result := DenyRead(ManifestWritten, E.Canonical, E.Denial)
       else Result := DenyRead(E.Message, E.Canonical, E.Denial);
     on E: EGocciaPermissionDenied do
       Result := DenyResolution(E.Capability, E.Scope, E.Suggestion);
@@ -3565,7 +3583,7 @@ function Host_ExpandPath(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
 {$IFDEF MSWINDOWS}
   Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-    UTF8Encode(ArgStr(Args, Argc, 1))) + UTF8Encode(ArgStr(Args, Argc, 2)))));
+    ArgStr(Args, Argc, 1)) + ArgStr(Args, Argc, 2))));
 {$ELSE}
   Res := StrFromUnicode('');
 {$ENDIF}
@@ -3579,7 +3597,7 @@ begin
   Key := ArgStr(Args, Argc, 1);
   if not SandboxActive and IsAbsoluteFilePath(Key) then
   begin
-    Path := ExpandFileName(UTF8Encode(Key));
+    Path := ExpandFileName(Key);
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
     { a key, not a grant: a directory whose real path is unknown keeps its spelling }
     if Directory = '' then Directory := ExtractFileDir(Path);
@@ -3599,7 +3617,8 @@ begin
     if ReadFileBytes(ArgStr(Args, Argc, 1), B) then Res := MkNumber(Length(B));
     Exit;
   end;
-  Path := UTF8Encode(ArgStr(Args, Argc, 1));
+  Path := ArgStr(Args, Argc, 1);
+  if HostPathIsMalformed(Path) then Exit;
   if FindFirst(Path, faAnyFile, SR) = 0 then
   begin
     Res := MkNumber(SR.Size);
@@ -4174,7 +4193,7 @@ begin
   if (Argc < 2) or (PrimitiveToNumber(Args[2]) < 1) then
     Exit(ThrowTypeError('import.meta.resolve requires a specifier argument'));
   if (Argc < 3) or not ToStringV(Args[3], S) then Exit(False);
-  Spec := UTF8Encode(StrToUnicode(StrOf(S)));
+  Spec := StrToUnicode(StrOf(S));
   Ref := ArgStr(Args, Argc, 1);
   { as an import of this module resolves }
   if (Argc >= 4) and IsInt(Args[4]) then Resolver := ResolverUnder(LoadRulesOf(IntOf(Args[4])))
@@ -4190,8 +4209,8 @@ begin
     Exit(StrFromUnicodeChecked(ResolveRelativeVirtualAddress(UnicodeString(Spec), Ref), Res));
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
   { a sandbox's paths are its own, as HostResolveSpec has them }
-  else if SandboxActive then RefPath := UTF8Encode(Ref)
-  else RefPath := ExpandFileName(UTF8Encode(Ref));
+  else if SandboxActive then RefPath := Ref
+  else RefPath := ExpandFileName(Ref);
   { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
     resolving it would grant, download and audit a package the script only asked the name of
     (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
@@ -4199,7 +4218,7 @@ begin
   try
     if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-       ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
+       ExtractFileDir(ExpandFileName(Ref))) + Spec)), Registered)) and
        Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
       Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
@@ -4222,13 +4241,13 @@ begin
     end;
   end;
   if SandboxActive and not IsVirtualKey(Ref) then
-    Path := SandboxPathOf(Spec, ModuleDirOf(UTF8Encode(Ref)))
+    Path := SandboxPathOf(Spec, ModuleDirOf(Ref))
   else if (Spec <> '') and ((Spec[1] = '/') or (Spec[1] = '\') or ((Length(Spec) >= 2) and (Spec[2] = ':'))) then
     Path := ExpandFileName(Spec)
   else if IsVirtualKey(Ref) then
     Path := ExpandFileName(Spec)
   else
-    Path := ExpandFileName(ModuleDirOf(UTF8Encode(Ref)) + Spec);
+    Path := ExpandFileName(ModuleDirOf(Ref) + Spec);
   Result := StrFromUnicodeChecked(ModuleFileURL(Path), Res);
 end;
 

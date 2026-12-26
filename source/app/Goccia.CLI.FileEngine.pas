@@ -444,7 +444,7 @@ var
 begin
   if not Assigned(Resolver) then
     Exit;
-  HostPath := UTF8Encode(APath);
+  HostPath := APath;
   if not Resolver.IsProviderPackagePath(HostPath) then
     Exit;
   SetLength(Bytes, Length(B));
@@ -477,7 +477,7 @@ var
 begin
   { A host call reads a name only up to an embedded NUL, so such a path would
     read the file named before it. }
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   Bytes := nil;

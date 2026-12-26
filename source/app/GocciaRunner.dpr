@@ -1271,7 +1271,7 @@ begin
       end;
       if not RunResult.Ok then
       begin
-        ReportFailure(AFileName, RunResult, ASource, Engine, UTF8Encode(Engine.HostEnvironment));
+        ReportFailure(AFileName, RunResult, ASource, Engine, Engine.HostEnvironment);
         ExitCode := 1;
         Exit;
       end;

@@ -270,16 +270,15 @@ function HostPathIsWellFormed(const APath: string): Boolean;
 
 { True when APath has an embedded NUL. No host name can hold one, and a host
   call reads a name only up to it, so a call handed such a path would reach
-  the file named by the text before the NUL: every host file call refuses
-  it, answering as for a file that is not there or failing with
-  HOST_PATH_MALFORMED_REASON. }
+  the file named by the text before the NUL (HostPathIsMalformed). }
 function HostPathHasNul(const APath: string): Boolean;
 
 { True when APath has an embedded NUL (HostPathHasNul) or an unpaired UTF-16
   surrogate, and so names no file: no host name holds a NUL, and a lone
   surrogate has no UTF-8 bytes, so a conversion would drop it or put U+FFFD
-  in its place and reach a file whose name lacks it. Scans APath without
-  allocating. }
+  in its place and reach a file whose name lacks it. Every host file call
+  refuses such a path, answering as for a file that is not there or failing
+  with HOST_PATH_MALFORMED_REASON. Scans APath without allocating. }
 function HostPathIsMalformed(const APath: string): Boolean;
 
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
@@ -929,7 +928,7 @@ end;
 
 function HostDirectoryExists(const APath: string): Boolean;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(False);
   {$IFDEF WASI}
   { FreePascal's runtime finds nothing at the very name a directory is preopened under, with or without a delimiter
@@ -942,7 +941,7 @@ end;
 
 function HostFileExists(const APath: string): Boolean;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(False);
   Result := FileExists(APath);
 end;
@@ -959,14 +958,14 @@ begin
   if HostDirectoryExists(ADirectory) then
     Exit(True);
   Parent := ExtractFileDir(ExcludeTrailingPathDelimiter(ADirectory));
-  Result := not HostPathHasNul(ADirectory) and (Parent <> ADirectory) and ForceHostDirectories(Parent) and
+  Result := not HostPathIsMalformed(ADirectory) and (Parent <> ADirectory) and ForceHostDirectories(Parent) and
     (CreateDir(ADirectory) or HostDirectoryExists(ADirectory));
 end;
 {$ELSE}
 var
   Attempt, I, Levels: Integer;
 begin
-  if HostPathHasNul(ADirectory) then
+  if HostPathIsMalformed(ADirectory) then
     Exit(False);
   if ADirectory = '' then
     Exit(DirectoryExists(HostCurrentDirectory));
@@ -1001,7 +1000,7 @@ end;
 var
   Attr: LongInt;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(False);
   Attr := FileGetAttr(APath);
   Result := (Attr <> -1) and ((Attr and faSymLink) <> 0);
@@ -1023,7 +1022,7 @@ end;
 var
   Attributes: LongInt;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(False);
   Attributes := FileGetAttr(APath);
   Result := (Attributes <> -1) and
@@ -1036,13 +1035,13 @@ function HostPathNamesRegularFile(const APath: string): Boolean;
 var
   Info: Stat;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(False);
   Result := (fpStat(APath, Info) = 0) and fpS_ISREG(Info.st_mode);
 end;
 {$ELSE}
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     Exit(False);
   Result := FileExists(APath) and not HostDirectoryExists(APath);
 end;
@@ -1146,7 +1145,7 @@ var
   WidePath: UnicodeString;
 begin
   AFinalPath := '';
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     AHandle := INVALID_HANDLE_VALUE;
     Exit(False);
@@ -1275,7 +1274,7 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -1302,7 +1301,7 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -1432,6 +1431,11 @@ begin
   { As on POSIX: a host call reads a name only up to an embedded NUL. }
   if HostPathHasNul(APath) then
     Exit(hrpUnresolved);
+  { As on POSIX, a name with an unpaired surrogate names nothing, although
+    NTFS would open one: every host file call refuses it (HostPathIsMalformed),
+    so the path is judged as one that is not there. }
+  if HostPathIsMalformed(APath) then
+    Exit(hrpMissing);
   { FILE_FLAG_BACKUP_SEMANTICS is what lets a *directory* be opened at all, and
     zero desired access asks only for the metadata this needs — no read rights,
     so an unreadable file still canonicalizes. Every share mode is granted so
@@ -1537,10 +1541,8 @@ begin
 end;
 
 function HostPathIsWellFormed(const APath: string): Boolean;
-var
-  UTF8Bytes: TBytes;
 begin
-  Result := TryEncodeWellFormedHostPath(APath, UTF8Bytes);
+  Result := not HostPathIsMalformed(APath);
 end;
 
 function HostPathSurvivesEncoding(const APath: string): Boolean;
@@ -1770,7 +1772,7 @@ begin
   Result := False;
   AError := '';
   Created := False;
-  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  if HostPathIsMalformed(ATemporaryPath) or HostPathIsMalformed(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -1849,7 +1851,7 @@ var
 begin
   Result := False;
   AError := '';
-  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  if HostPathIsMalformed(ATemporaryPath) or HostPathIsMalformed(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -1947,7 +1949,7 @@ var
 begin
   Result := False;
   AError := '';
-  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  if HostPathIsMalformed(ATemporaryPath) or HostPathIsMalformed(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -2210,7 +2212,7 @@ var
   Stream: TFileStream;
   ExceededLimit: Boolean;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     raise HostPathNulOpenError(APath);
   if HostDirectoryExists(APath) then
     raise EReadError.CreateFmt('Unable to read file "%s": Is a directory',
@@ -2245,7 +2247,7 @@ var
   ErrorOffset: Integer;
   Stream: TFileStream;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     raise HostPathNulCreateError(APath);
   if not TryEncodeUTF8(AText, Bytes, ErrorOffset) then
     raise EConvertError.CreateFmt(
@@ -2938,7 +2940,7 @@ begin
   AHold.Handle := INVALID_HANDLE_VALUE;
   AHold.FinalPath := '';
   AError := '';
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit(hdoFailed);
@@ -3032,7 +3034,7 @@ var
 begin
   ABytes := nil;
   AError := '';
-  if not IsSingleHostName(AName) or HostPathHasNul(AName) then
+  if not IsSingleHostName(AName) or HostPathIsMalformed(AName) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit(rhfFailed);
@@ -3197,7 +3199,7 @@ var
 begin
   AEntries := nil;
   AError := '';
-  if HostPathHasNul(AHold.Path) then
+  if HostPathIsMalformed(AHold.Path) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit(False);
@@ -3257,7 +3259,7 @@ var
   Error: string;
 begin
   AEntries := nil;
-  if HostPathHasNul(ADirectory) or
+  if HostPathIsMalformed(ADirectory) or
      (OpenHostDirectory(ADirectory, Hold, Error) <> hdoOpened) then
     Exit(False);
   try
@@ -3312,7 +3314,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if HostPathHasNul(APath) or not DirectoryExists(APath) then
+  if HostPathIsMalformed(APath) or not DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is; backup
     semantics lets a directory be opened. }
@@ -3390,7 +3392,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if HostPathHasNul(APath) or not FileExists(APath) or DirectoryExists(APath) then
+  if HostPathIsMalformed(APath) or not FileExists(APath) or DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is. }
   Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0,
@@ -3535,7 +3537,7 @@ begin
   AError := '';
   Created := False;
   { The relative path is checked by TrySplitRelativeHostPath. }
-  if HostPathHasNul(ARoot) or HostPathHasNul(ATemporarySuffix) then
+  if HostPathIsMalformed(ARoot) or HostPathIsMalformed(ATemporarySuffix) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -3714,7 +3716,7 @@ begin
   Result := False;
   AError := '';
   { The relative path is checked by TrySplitRelativeHostPath. }
-  if HostPathHasNul(ARoot) or HostPathHasNul(ATemporarySuffix) then
+  if HostPathIsMalformed(ARoot) or HostPathIsMalformed(ATemporarySuffix) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -3806,7 +3808,7 @@ begin
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
   { The route is checked by TrySplitRelativeHostPath. }
-  if HostPathHasNul(ARoot) then
+  if HostPathIsMalformed(ARoot) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -3876,7 +3878,7 @@ begin
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
   { The route is checked by TrySplitRelativeHostPath. }
-  if HostPathHasNul(ARoot) then
+  if HostPathIsMalformed(ARoot) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -3927,7 +3929,7 @@ var
   Attempt: Integer;
   ReadError: string;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     raise HostPathNulOpenError(APath);
   Attempt := 0;
   repeat
@@ -4063,7 +4065,7 @@ begin
   Result := False;
   AError := '';
   { The relative path is checked by TrySplitRelativeHostPath. }
-  if HostPathHasNul(ARoot) then
+  if HostPathIsMalformed(ARoot) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;
@@ -4252,7 +4254,7 @@ begin
   AError := '';
   Held := nil;
   { The relative path is checked by TrySplitRelativeHostPath. }
-  if HostPathHasNul(ARoot) then
+  if HostPathIsMalformed(ARoot) then
   begin
     AError := HOST_PATH_MALFORMED_REASON;
     Exit;

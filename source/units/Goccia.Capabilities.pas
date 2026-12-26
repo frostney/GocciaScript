@@ -1010,7 +1010,7 @@ begin
   { No host name holds a NUL, so such a scope would cover nothing, or what
     the text before the NUL names; it is never taken. Checked before the
     emptiness test, which Trim would pass for a scope of NULs alone. }
-  if (ACapability in [gcRead, gcFFI]) and HostPathHasNul(AScope) then
+  if (ACapability in [gcRead, gcFFI]) and HostPathIsMalformed(AScope) then
     raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   if Trim(AScope) <> '' then
     case ACapability of

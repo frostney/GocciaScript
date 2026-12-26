@@ -402,7 +402,7 @@ var
 begin
   { A host call reads a name only up to an embedded NUL, so such a path
     would write the file named before it. }
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     if IsConfinedHostOutput(APath) then
       Refuse(APath, HOST_PATH_MALFORMED_REASON);
@@ -422,7 +422,7 @@ var
   Entry: TConfinedOutput;
   Route, Canonical, Parent: string;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     if IsConfinedHostOutput(APath) then
       Refuse(APath, HOST_PATH_MALFORMED_REASON);

@@ -87,7 +87,7 @@ accept ([ADR 0302](adr/0302-goccia-ast-parse-accepts-per-call-language-modes.md)
 
 | Property | Description |
 |----------|-------------|
-| `source` | The text that was passed, with each CRLF and lone CR normalized to LF and otherwise unchanged. Every offset and position in the result indexes it |
+| `source` | The text that was passed, with each CRLF and lone CR normalized to LF and otherwise unchanged, code unit for code unit (astral characters and unpaired surrogates included) in every locale. Every offset and position in the result indexes it |
 | `root` | The `Program` node |
 | `comments` | Every comment, in source order |
 | `tokens` | Only with `tokens: true`: every token and comment, in source order |

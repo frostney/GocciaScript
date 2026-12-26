@@ -121,7 +121,7 @@ function TryGetFileLastModified(const APath: string;
 var
   FileAgeValue: LongInt;
 begin
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
   begin
     ALastModified := 0;
     Exit(False);
@@ -267,7 +267,7 @@ var
   Stream: TFileStream;
 begin
   CanonicalIdentity := '';
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
@@ -315,7 +315,7 @@ var
 begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
-  if HostPathHasNul(APath) then
+  if HostPathIsMalformed(APath) then
     raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try

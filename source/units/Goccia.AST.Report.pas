@@ -1460,11 +1460,11 @@ end;
 
 function JSONString(const AText: string): string;
 var
-  Buffer: TStringBuilder;
+  Buffer: TUnicodeStringBuilder;
   I: Integer;
   C: Char;
 begin
-  Buffer := TStringBuilder.Create(Length(AText) + 2);
+  Buffer := TUnicodeStringBuilder.Create(Length(AText) + 2);
   try
     Buffer.Append('"');
     for I := 1 to Length(AText) do
@@ -1484,7 +1484,7 @@ begin
         if Ord(C) < 32 then
           Buffer.Append('\u' + IntToHex(Ord(C), 4))
         else
-          Buffer.Append(string(C));
+          Buffer.Append(C);
       end;
     end;
     Buffer.Append('"');
@@ -1510,7 +1510,7 @@ begin
     [StartLine, StartColumn, EndLine, EndColumn]);
 end;
 
-procedure AppendNodeJSON(const ABuffer: TStringBuilder;
+procedure AppendNodeJSON(const ABuffer: TUnicodeStringBuilder;
   const AFlattener: TASTFlattener; const ACoordinates: IGocciaSourceCoordinates;
   const AIndex: Integer);
 var
@@ -1563,7 +1563,7 @@ var
   Flattener: TASTFlattener;
   Coordinates: IGocciaSourceCoordinates;
   CommentSpans: TGocciaCommentSpanArray;
-  Buffer: TStringBuilder;
+  Buffer: TUnicodeStringBuilder;
   TokenCollector: TASTTokenCollector;
   FlatTokens: TASTFlatTokenArray;
   I, StartOffset, EndOffset: Integer;
@@ -1603,7 +1603,7 @@ begin
     SourceLines.Free;
   end;
 
-  Buffer := TStringBuilder.Create(Length(SourceText) * 4 + 64);
+  Buffer := TUnicodeStringBuilder.Create(Length(SourceText) * 4 + 64);
   try
     Coordinates := TGocciaSourceCoordinates.Create(SourceText);
     Buffer.Append('{"source":').Append(JSONString(SourceText));

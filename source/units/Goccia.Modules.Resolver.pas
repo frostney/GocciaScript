@@ -332,7 +332,7 @@ var
   Package: TGocciaMaterializedPackage;
 begin
   ResetCompanionResolution;
-  if HostPathHasNul(AModulePath) then
+  if HostPathIsMalformed(AModulePath) then
     raise EModuleNotFound.CreateNotFound(AModulePath, '');
   { A package names its own files by relative specifier. An absolute path
     is let through to CheckPathCandidate, which keeps it inside the package:

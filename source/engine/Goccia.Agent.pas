@@ -25,7 +25,7 @@ implementation
 
 uses
   Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.UnicodeStringList;
 
 type
   TArgs = PValue;
@@ -49,7 +49,7 @@ type
 var
   AgentLock: TRTLCriticalSection;
   Agents: TList;              { of TAgentThread, guarded by AgentLock }
-  Reports: TStringList;       { guarded by AgentLock }
+  Reports: TUnicodeStringList; { guarded by AgentLock; UTF-16, so a report comes back code unit for code unit }
   StartTicks: QWord;
 
 threadvar
@@ -135,7 +135,7 @@ var S: UnicodeString; Have: Boolean;
 begin
   EnterCriticalSection(AgentLock);
   Have := Reports.Count > 0;
-  if Have then begin S := UnicodeString(Reports[0]); Reports.Delete(0); end;
+  if Have then begin S := Reports[0]; Reports.Delete(0); end;
   LeaveCriticalSection(AgentLock);
   if Have then Res := StrFromUnicode(S) else Res := VNull;
   Result := True;
@@ -156,7 +156,7 @@ var S: TValue;
 begin
   if not ToStringV(Arg(Args, Argc, 1), S) then Exit(False);
   EnterCriticalSection(AgentLock);
-  Reports.Add(UTF8Encode(StrToUnicode(StrOf(S))));
+  Reports.Add(StrToUnicode(StrOf(S)));
   LeaveCriticalSection(AgentLock);
   Res := VUndefined;
   Result := True;
@@ -282,7 +282,7 @@ initialization
   {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
   Agents := TList.Create;
-  Reports := TStringList.Create;
+  Reports := TUnicodeStringList.Create;
   StartTicks := GetTickCount64;
 
 finalization

@@ -68,6 +68,8 @@ UTF-8), or `realpath` fails for a reason other than a missing name (a link loop,
 
 A path with an embedded NUL that reaches a capability check, as from `FFI.open` or a config `globals` data file, is judged by the text before the NUL, the file a host call reading the name would reach, so a deny scope on that file covers it; a call allowed to go on then refuses the path itself. An import with a NUL is `Module not found` before any check, so it is never `PermissionDenied` and no read is audited. A scope with an embedded NUL is an invalid value and ends the run at start ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
 
+A path with an unpaired surrogate names no file on any platform: no host call opens it, and a capability judges it as written, as a name that is not there. An import with one is `Module not found` before any check, so neither a `--deny-read` nor an `--allow-read` of the file named without it decides it, and no read is audited. A scope with one is an invalid value and ends the run at start ([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
+
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the
 load is pinned to what was judged as far as the platform allows. On Linux the
