@@ -1182,10 +1182,11 @@ end;
 
 (* Notes the `:` just copied, after the FLastSignificant ABefore, when it ends
   a `case` clause's expression, a `default` or a label (`done:`, a name
-  right after a `{`, `}`, `;`, `:`, an `if`'s or a loop's `)`, an `else`, a
-  `do`, or an operand on the line before) where statements stand: the block after
-  it holds statements, where a property's, a type annotation's or a
-  conditional's `:` comes before an object (OpenBrace). *)
+  right after a `{`, `}`, `;`, `:`, a `)` such as an `if`'s or a loop's, a
+  `]`, the end of a string or a template, an `else` or a `do`) where
+  statements stand: the block after it holds statements, where a property's,
+  a type annotation's or a conditional's `:` comes before an object
+  (OpenBrace). *)
 procedure TGocciaJSXTransformer.NoteColon(const ABefore: Integer);
 begin
   if not InStatements then
