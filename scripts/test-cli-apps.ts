@@ -11565,7 +11565,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedMessage: "Execution exceeded instruction limit of 50000",
         expectedLine: null,
         expectedColumn: null,
-        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
       },
       {
         name: "top-level uncatchable --max-memory",
@@ -11581,7 +11581,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         expectedMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
         expectedLine: null,
         expectedColumn: null,
-        expectedErrorMessage: "RangeError: An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
+        expectedErrorMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
       },
     ];
 
@@ -11614,7 +11614,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
     }
 
     // Limits hit in a test, a hook or a describe body, which GocciaRunner cannot run, produce the same structured
-    // error object. A describe body runs while the file loads, so its errorMessage carries that phase's prefix.
+    // error object, and errorMessage names the limit by its own text there as at the top level (#3579).
     const suiteLimitCases: Array<{
       name: string;
       relPath: string;
@@ -11678,7 +11678,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
         expectedType: "InstructionLimitError",
         expectedMessage: "Execution exceeded instruction limit of 50000",
-        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
       },
       {
         name: "in-test uncatchable --max-memory",
