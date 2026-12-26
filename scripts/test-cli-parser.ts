@@ -790,12 +790,12 @@ console.log("A body that warning mode skips...");
   // tests/language/asi/unsupported-features check. The step stays linear: one
   // parse of a body eight times as long takes about as long as eight of the
   // shorter one, in one process (scripts/test-cli/growth.ts). Function()
-  // parses with the warning policy of the run and skips the body of a
-  // `for (;;)` loop there, through the same step as a function's body; a
-  // function declaration it reads instead. On x86_64 Linux one parse of
-  // 4,000 lines took 1.16 times as long as eight of 500, and with a copy
-  // that looks back over every earlier token at each `(` 7.85 times;
-  // neither was measured on the macOS Intel runner.
+  // parses with the warning policy of the run and skips a `for (;;)` or
+  // `while` loop there; a function declaration it reads instead, so the nest
+  // of skipped functions is read through a ShadowRealm, which skips it. On
+  // x86_64 Linux the four checks below gave ratios from 0.50 to 1.15 (#3585);
+  // a read that grows with the square of its size gives about 8. None was
+  // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-skipped-body-");
   try {
     expectGrowsLinearly("a body that warning mode skips", tmp, {
@@ -828,11 +828,12 @@ const work = (text) => Function(text);`,
     // skipped at its outermost statement.
     expectGrowsLinearly("a nest of skipped function declarations", tmp, {
       source: `const prepare = (size) => "function g() { ".repeat(size) + "}".repeat(size);
-const work = (text) => Function(text);`,
+const realm = new ShadowRealm();
+const work = (text) => realm.evaluate(text);`,
       unit: "functions",
       run: "parse",
       runs: "parses",
-      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+      args: ["--warning-unsupported-features", "--unsafe-shadowrealm"],
     }, 50, { bound: 2.5, timeout: 180_000 });
     expectGrowsLinearly("a nest of skipped while loops", tmp, {
       source: `const prepare = (size) => "while (a) ".repeat(size) + "a--;";
@@ -962,8 +963,10 @@ console.log("A skipped statement is read as the parser reads it...");
       "A: for (const x of [1]) B: for (const y of [1]) { continue A; }\n", "continue A", 1, 60],
   ] as const) {
     const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const [keyword, label] = jump.split(" ");
+    const innermost = keyword === "break" ? "loop or switch" : "loop";
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.output?.length ||
-        !String(json.error?.message).startsWith(`'${jump}' needs labeled statements (--compat-label)`) ||
+        json.error?.message !== `'${jump}' needs labeled statements (--compat-label): '${label}' is not a label of the innermost ${innermost} around it` ||
         json.error?.line !== line || json.error?.column !== column)
       throw new Error(`${desc} should be refused at ${line}:${column} with an error that names labels and --compat-label, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
     const labelled = runLoaderJson(source, ["--compat-label"]);
@@ -976,8 +979,10 @@ console.log("A skipped statement is read as the parser reads it...");
     const source = "L: for (const x of [1, 2]) { console.log(x); break\nL; }\n";
     const warned = runLoaderJson(source, ["--warning-unsupported-features", ...args]);
     const labelled = runLoaderJson(source, ["--compat-label", ...args]);
-    if (JSON.stringify([warned.exitCode, warned.json.output, warned.json.error?.message, warned.json.error?.line]) !==
-        JSON.stringify([labelled.exitCode, labelled.json.output, labelled.json.error?.message, labelled.json.error?.line]))
+    if (JSON.stringify([warned.exitCode, warned.json.output, warned.json.error?.message, warned.json.error?.line,
+      warned.json.error?.column]) !==
+        JSON.stringify([labelled.exitCode, labelled.json.output, labelled.json.error?.message, labelled.json.error?.line,
+          labelled.json.error?.column]))
       throw new Error(`break at the end of a line (${args.join(" ") || "no ASI"}) should read as --compat-label reads it, got ${JSON.stringify(warned.json)} and ${JSON.stringify(labelled.json)}`);
   }
 
@@ -1007,6 +1012,19 @@ console.log("A skipped statement is read as the parser reads it...");
     if (b.exitCode !== 1 || shown(a) !== shown(b))
       throw new Error(`${desc}: warning recovery should give the SyntaxError the options give, got ${shown(a)} and ${shown(b)}`);
   }
+  // An overload signature, which has no body, declares no function, so it may
+  // stand where a function declaration may not, as with --compat-function.
+  for (const [desc, source] of [
+    ["a loop body", 'for (const k of [1]) function f(a);\nconsole.log("after");\n'],
+    ["an unbraced if body", 'if (1) function f(a);\nconsole.log("after");\n'],
+    ["a labelled statement", 'L: function f(a);\nconsole.log("after");\n'],
+  ] as const) {
+    const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const compatible = runLoaderJson(source, ["--compat-function", "--compat-label"]);
+    if (warned.exitCode !== 0 || normalizeLineEndings(warned.json.output) !== "after\n" ||
+        compatible.exitCode !== 0 || normalizeLineEndings(compatible.json.output) !== "after\n")
+      throw new Error(`an overload signature as ${desc} should run on as with --compat-function, got ${JSON.stringify(warned.json.error)} and ${JSON.stringify(compatible.json.error)}`);
+  }
   // A skipped statement is not compiled and declares nothing, so these
   // exceptions to the options' result are skipped (ADR 0373).
   for (const [desc, source] of [
@@ -1018,9 +1036,38 @@ console.log("A skipped statement is read as the parser reads it...");
     if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
       throw new Error(`${desc} should be skipped, got exit=${exitCode} json=${JSON.stringify(json)}`);
   }
+  // A skipped `for` loop's head is read before the loop is known to be
+  // skipped, as warning recovery reads code that runs (ADR 0373): a label in
+  // a function there is stripped, and a `var` there is skipped.
+  {
+    const refused = runLoaderJson("for (const k in (() => { a: { break a; } return {}; })()) {}\n",
+      ["--warning-unsupported-features"]);
+    if (refused.exitCode !== 1 || !String(refused.json.error?.message).startsWith("'break a' needs labeled statements") ||
+        refused.json.error?.line !== 1 || refused.json.error?.column !== 37)
+      throw new Error(`a stripped label in a skipped for-in head should be refused at 1:37, got ${JSON.stringify(refused.json.error)}`);
+    const skipped = runLoaderJson('for (let i = (() => { let a; var a; })(); false;) {}\nconsole.log("after");\n',
+      ["--warning-unsupported-features"]);
+    if (skipped.exitCode !== 0 || normalizeLineEndings(skipped.json.output) !== "after\n")
+      throw new Error(`a var in a skipped for(;;) head should be skipped, got ${JSON.stringify(skipped.json)}`);
+  }
+  // A skipped statement meets the parser's nesting limit as code that runs
+  // does: 3,000 nested functions are the nesting error under both.
+  {
+    const source = "function g() { ".repeat(3000) + "}".repeat(3000) + "\n";
+    const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const compatible = runLoaderJson(source, ["--compat-function"]);
+    const shown = (r: typeof warned) => JSON.stringify([r.exitCode, r.json.error?.message, r.json.error?.line,
+      r.json.error?.column]);
+    if (warned.exitCode !== 1 || !String(warned.json.error?.message).startsWith("Nesting exceeds") ||
+        shown(warned) !== shown(compatible))
+      throw new Error(`3,000 nested skipped functions should be the nesting error --compat-function gives, got ${shown(warned)} and ${shown(compatible)}`);
+  }
   // Without warning recovery a source with a `with` statement is refused for
-  // it, whatever its body holds, while the goal is detected.
-  for (const source of ["with ({}) ]\n", "with ({}) { return; }\n", "with ({}) { let a = ; }\n"]) {
+  // it while the goal is detected, and what its body holds does not change
+  // that goal: a body that does not parse, a top-level `await` or an
+  // `import.meta` in it.
+  for (const source of ["with ({}) ]\n", "with ({}) { return; }\n", "with ({}) { let a = ; }\n",
+    "with ({}) { await 1; }\n", "with ({}) { import.meta; }\n"]) {
     const { exitCode, json } = runLoaderJson(source, []);
     if (exitCode !== 1 || json.error?.message !== "'with' statements require --compat-non-strict-mode" ||
         json.error?.line !== 1 || json.error?.column !== 1)

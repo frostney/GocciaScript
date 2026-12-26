@@ -8485,6 +8485,8 @@ var
   DeclarationToken: TGocciaToken;
   DroppedGoalSensitiveAfterAwait: Boolean;
   SkippedRead: TSkippedReadState;
+  SkippedFunction: TGocciaStatement;
+  SkippedIsDeclaration: Boolean;
 
   // ES2026 §16.2: an ImportDeclaration or ExportDeclaration is a ModuleItem,
   // so one inside a block, a function body or another statement is a
@@ -8717,17 +8719,23 @@ begin
       end;
       afcDisabled:
       begin
+        SkippedIsDeclaration := False;
         BeginSkippedRead(SkippedRead);
         try
-          FunctionStatement(True,
-            CheckWithLexicalGoal(gttStar, glgInputElementDiv), Line,
-            Column).Free;
+          SkippedFunction := FunctionStatement(True,
+            CheckWithLexicalGoal(gttStar, glgInputElementDiv), Line, Column);
+          SkippedIsDeclaration := SkippedFunction is TGocciaFunctionDeclaration;
+          SkippedFunction.Free;
         finally
           EndSkippedRead(SkippedRead);
         end;
         Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
-        FSkippedFunctionDeclaration := Result;
-        FSkippedFunctionIsPlain := False;
+        // An overload signature, which has no body, declares no function.
+        if SkippedIsDeclaration then
+        begin
+          FSkippedFunctionDeclaration := Result;
+          FSkippedFunctionIsPlain := False;
+        end;
       end;
       afcReady:
       begin
@@ -11960,6 +11968,11 @@ var
   ObjectExpr: TGocciaExpression;
   BodyStmt: TGocciaStatement;
   SkippedRead: TSkippedReadState;
+  SavedTopLevelAwaitExpression, SavedTopLevelAwaitStatement,
+    SavedAmbiguousTopLevelAwait: Boolean;
+  SavedDeferredAwaitIdentifier: TGocciaToken;
+  SavedDeferredImportMetaLine, SavedDeferredImportMetaColumn,
+    SavedDeferredLetNameLine, SavedDeferredLetNameColumn: Integer;
 begin
   Line := Previous.StartLine;
   Column := Previous.Column;
@@ -11984,15 +11997,37 @@ begin
         SSuggestWithStatementNonStrictMode, Line, Column);
     // Read on as non-strict code reads it, under warning recovery and while
     // the goal of the source is not known yet, whose Script refuses it later.
+    // Outside warning recovery the source is refused for the `with` itself,
+    // so what its body holds leaves no mark on the goal the source is given.
+    SavedTopLevelAwaitExpression := FTopLevelAwaitExpression;
+    SavedTopLevelAwaitStatement := FTopLevelAwaitStatement;
+    SavedAmbiguousTopLevelAwait := FAmbiguousTopLevelAwait;
+    SavedDeferredAwaitIdentifier := FDeferredAwaitIdentifier;
+    SavedDeferredImportMetaLine := FDeferredImportMetaLine;
+    SavedDeferredImportMetaColumn := FDeferredImportMetaColumn;
+    SavedDeferredLetNameLine := FDeferredLetNameLine;
+    SavedDeferredLetNameColumn := FDeferredLetNameColumn;
     BeginSkippedRead(SkippedRead, True);
     try
       try
         WithStatement().Free;
+        if not FWarningUnsupportedFeatures then
+        begin
+          FTopLevelAwaitExpression := SavedTopLevelAwaitExpression;
+          FTopLevelAwaitStatement := SavedTopLevelAwaitStatement;
+          FAmbiguousTopLevelAwait := SavedAmbiguousTopLevelAwait;
+          FDeferredAwaitIdentifier := SavedDeferredAwaitIdentifier;
+          FDeferredImportMetaLine := SavedDeferredImportMetaLine;
+          FDeferredImportMetaColumn := SavedDeferredImportMetaColumn;
+          FDeferredLetNameLine := SavedDeferredLetNameLine;
+          FDeferredLetNameColumn := SavedDeferredLetNameColumn;
+        end;
       except
         on E: TGocciaSyntaxError do
         begin
-          // Outside warning recovery the source is refused for its `with`
-          // whatever its body holds, so that error is the one reported.
+          // Outside warning recovery a body that does not parse is reported
+          // as the `with` error, for the goal known so far: module syntax
+          // after it is not reached.
           if not FWarningUnsupportedFeatures then
           begin
             if FModuleSyntaxDetected then
@@ -12032,6 +12067,8 @@ var
   NameToken: TGocciaToken;
   FunctionExpr: TGocciaFunctionExpression;
   SkippedRead: TSkippedReadState;
+  SkippedFunction: TGocciaStatement;
+  SkippedIsDeclaration: Boolean;
 begin
   if AStartLine > 0 then
   begin
@@ -12049,15 +12086,23 @@ begin
     AddUnsupportedFeatureWarning('''function'' declarations are not supported in GocciaScript',
       'Use arrow functions: const name = (...) => { ... }; for this binding, use method shorthand: ({ name(...) {} }).name',
       Line, Column);
+    SkippedIsDeclaration := False;
     BeginSkippedRead(SkippedRead);
     try
-      FunctionStatement(AIsAsync, AIsGenerator, AStartLine, AStartColumn).Free;
+      SkippedFunction := FunctionStatement(AIsAsync, AIsGenerator, AStartLine,
+        AStartColumn);
+      SkippedIsDeclaration := SkippedFunction is TGocciaFunctionDeclaration;
+      SkippedFunction.Free;
     finally
       EndSkippedRead(SkippedRead);
     end;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
-    FSkippedFunctionDeclaration := Result;
-    FSkippedFunctionIsPlain := not AIsAsync and not AIsGenerator;
+    // An overload signature, which has no body, declares no function.
+    if SkippedIsDeclaration then
+    begin
+      FSkippedFunctionDeclaration := Result;
+      FSkippedFunctionIsPlain := not AIsAsync and not AIsGenerator;
+    end;
     Exit;
   end;
 
@@ -22146,9 +22191,9 @@ var
   //
   // The line breaks there follow a '<' or a ',' (neither can end a statement)
   // or precede a '>' (which cannot start one), so none of them is an ASI point.
-  // A relational expression like `var x = 1 < 2` followed by a new statement
-  // still breaks at the newline, because its break sits after a complete
-  // operand.
+  // A relational initializer like `declare const x = 1 < 2` followed by a new
+  // statement still breaks at the newline, because its break sits after a
+  // complete operand.
   //
   // The same reasoning covers the rest of a type body. A break after the '='
   // of a type alias, or after a type operator that is still waiting for its

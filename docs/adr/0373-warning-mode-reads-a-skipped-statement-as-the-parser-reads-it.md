@@ -54,22 +54,31 @@ defect of its own, and each fix taught the walk one more of the parser's rules, 
   The checks the compiler gives a label are given for a stripped one, as it is no longer in the tree the compiler
   reads: a reserved word as a label, `await` included in a source detected as a module, and a labelled async or
   generator function.
-- **Without the switch nothing changes.**
+- **Without the switch nothing changes** but for a `with` statement while the goal of a source is detected, which is
+  refused for the `with` as before: a body that does not parse is reported as the `with` error for the goal known so
+  far, so a module whose `import` or `export` comes after it, or a body with an unterminated string, is reported as
+  a Script's `with` error, where `main`, which stepped over the body, reached the module syntax or the string.
 
 The stated exceptions, where a skipped statement still differs from the same code run with its option on:
 
 - An early error that only the compiler finds is not given, since a skipped statement is not compiled, such as
   `new.target` outside a function, `super` outside a method, `arguments` in a class field, `break` outside a loop, two
-  constructors in a class, a regular expression that does not compile and a reserved word used as a name in a
-  function's code. ADR 0358 left the same to a skipped loop's head.
+  constructors in a class, a regular expression that does not compile, a class declaration as a loop's body
+  (`while (0) class X {}`) and a reserved word used as a name in a function's code. ADR 0358 left the same to a skipped
+  loop's head.
 - A skipped `for` loop's head is read as ADR 0358 reads it, before the loop is known to be skipped, so what it holds
   is read as warning mode reads code that runs: a label in a function in the head is stripped and a `var` there is a
   skipped statement of its own. `for (const k in (() => { a: { break a; } return {}; })()) {}` is refused at the
   `break`, and `for (let i = (() => { let a; var a; })(); false;) {}` is skipped, where the loop options accept the
   first and refuse the second. Reading the head again once the loop is known to be skipped would read each skipped
   head twice.
-- A skipped statement declares nothing, so a name it declares that clashes with a `let`, `const` or class of the
-  statement list around it is not refused.
+- A skipped statement declares nothing, so a name it declares that another declaration or export declares too is not
+  refused (`let x; var x = 1;`, `export var x = 1; export var x = 2;`, a `var` in a nested loop's head named as the
+  outer loop's binding), and `export { x }` of a name that only a skipped statement declares is refused as an export of
+  a name the module does not define, as on `main`.
+- A stripped label's own checks are made when its statement has been read, so in a source with a later parse error
+  the label's error is the one reported: `if (0) yield: ; const q = ) ;` is `Unexpected reserved word 'yield'`, where
+  the options report the `)`.
 - A `with` statement inside a skipped statement is read as non-strict code, as its own option reads it.
 - A top-level `await` or a direct `eval` inside a skipped statement does not mark the program, as neither runs;
   deciding whether a file is a module still sees them.
@@ -93,6 +102,8 @@ which the walk avoided, and the label checks, and removes the walk.
 - A skipped `while` or `do...while` loop's body, which the parser read in warning mode, adds no warning of its own:
   a `var`, a loop, a `==` or a label in it was a warning of its own and is now covered by the loop's, as in the body of
   a skipped `for` loop or function.
+- A stripped label is checked as `--compat-label` checks it, so `a: let x = 1;` (`Invalid labeled declaration`) and
+  `a: { a: {} }` (`Duplicate statement label`), which ran before, are refused.
 - `a: for (const x of xs) { break a; }` runs as `for (const x of xs) { break; }`; `a: { break a; }` and
   `a: for (const x of xs) { for (const y of ys) { break a; } }` are refused.
 - Code in a skipped statement needs its semicolons as code outside one does: without `--compat-asi`, a
