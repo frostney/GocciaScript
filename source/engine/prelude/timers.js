@@ -4,8 +4,8 @@
 //
 // Real timers: the clock jumps to the next due timer whenever the engine runs out of work (Goccia.HostAPI's event loop
 // calls shared.timers.fireNext once the microtasks drain), and the test runner drains a test's timers when its body
-// ends. Fake timers: the clock moves only when the suite moves it (advanceTimersByTime and the rest), with the
-// semantics probed against Vitest 4.1.10's fake timers that the ADR tabulates.
+// and its hooks end. Fake timers: the clock moves only when the suite moves it (advanceTimersByTime and the rest),
+// with the semantics probed against Vitest 4.1.10's fake timers that the ADR tabulates.
 //
 // Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
 // (reads shared.webGlobal and shared.exposeTimers; sets shared.timers and shared.hostModules['goccia:timers']).
@@ -44,8 +44,9 @@
   const NOT_MOCKED = 'A function to advance timers was called but the timers APIs are not mocked. Call `vi.useFakeTimers()` in the test file first.';
 
   // ---------------- the queue ----------------
-  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting, armed }. A host timer (AbortSignal.timeout's) is
-  // not one of the timers fake timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)
+  // id -> { id, callAt, createdAt, order, fn, args, interval, host, nesting, armed, root }. root is its own id, or the
+  // root of the timer whose callback started it. A host timer (AbortSignal.timeout's) is not one of the timers fake
+  // timers replace, as in Vitest: it stays on the real clock while they are installed (ADR 0258)
   const queue = new Map();
   let nextId = 1;
   // real timers: the order timers were started in. An interval is started again once its callback and the
@@ -123,7 +124,12 @@
   // running task, so a microtask the callback queued, like a host task, is not a timer's task
   let taskNesting = 0;
   const active = [];         // real timers: those whose callbacks run now, an outer one first
-  let parked = null;         // real timers: the first exception a callback threw while a test runner attributes it
+  // real timers, while a test runner attributes what a callback throws: a unit of the test file (its load, a hook list,
+  // a test) starts with begin, and owns the timers started while it runs and those their callbacks start, except those
+  // an earlier unit's timer starts (ADR 0353)
+  let unitFrom = 1;          // the first timer id of the unit that runs now
+  let parked = null;         // the first exception a timer of that unit threw
+  const strays = [];         // the first exception each timer of a unit that has ended threw: { error, root }
   let banked = 0;            // fake timers: the fraction of a millisecond the advances have not yet moved
   const hostTasks = [];      // resolvers of the async advances' yields, run once the microtasks drain
 
@@ -152,7 +158,8 @@
     const at = host && fake ? realNow : now;
     if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;
     const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,
-      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true };
+      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true,
+      root: active.length > 0 ? active[active.length - 1].root : id };
     MapPrototypeSet(queue, id, t);
     if (!fake && heaped) place(t);
     return id;
@@ -253,7 +260,7 @@
   // which stays queued: Goccia.HostAPI's TimerBudgetSpent decides what follows.
   // dueOnly: only a timer due at the current virtual time, so the clock does not jump while real work is pending.
   // park: a test runner attributes the work's errors to the unit that left it (Goccia.Promise's JobErrorsToHost), so
-  // a callback's exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as
+  // a callback's exception is kept; otherwise it propagates out of the event loop and fails the run as
   // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.
   // final: the test report is done, so the intervals wait while other timers run (ADR 0259)
   // starts: the first call of a run, which has its whole budget
@@ -266,14 +273,22 @@
     if (t === undefined) return false;
     if (!spend(t)) return LOOP_LIMIT;
     if (!park) { run(t); return true; }
-    try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
+    try { run(t); } catch (e) { keep(t, e); }
     return true;
   }
-  // the test runner, after a test body: its fetch tasks (a data: URL's response, ADR 0284) and timers, the fetch tasks
-  // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers
-  // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,
-  // which the fake members do not reach: the faked ones are the fake timers' API's to run. It has a budget of its
-  // own, and so have the hooks that run after it
+  function begin() { unitFrom = nextId; }
+  function keep(t, error) {
+    if (t.root >= unitFrom) { if (parked === null) parked = { error }; return; }
+    for (let i = 0; i < strays.length; i++) if (strays[i].root === t.root) return;
+    append(strays, { error, root: t.root });
+  }
+  // what a timer of the unit that ends threw, or null
+  function takeError() { const p = parked; parked = null; return p; }
+  // the test runner, after a test body, its hooks and a nested suite's afterAll: the fetch tasks (a data: URL's
+  // response, ADR 0284) and timers, the fetch tasks first as the event loop runs them, its intervals with the timers
+  // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its
+  // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'
+  // API's to run. It has a budget of its own, and so have the hooks that run after it
   async function drainTest() {
     refill();
     for (let waits = 0; ;) {
@@ -285,10 +300,10 @@
       }
       const t = earliest(Infinity, fake || oneShotPending(), fake);
       if (t === undefined || !spend(t)) break;
-      try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
+      try { run(t); } catch (e) { keep(t, e); }
       await yieldTask();
     }
-    const p = parked;
+    const p = takeError();
     discard();
     refill();
     return p;
@@ -504,7 +519,7 @@
     MapPrototypeForEach(queue, (t) => { t.armed = true; });
     for (let i = 0; i < active.length; i++) active[i].armed = false;
   }
-  shared.timers = { fireNext, drainTest, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })
