@@ -109,9 +109,10 @@ which the walk avoided, and the label checks, and removes the walk.
 - Code in a skipped statement needs its semicolons as code outside one does: without `--compat-asi`, a
   `do { … } while (…)` inside a skipped function with another statement after it and no `;` between them is refused,
   where the walk stepped over it.
-- The parser's walk for a skipped statement, about 550 lines, is removed; a skipped statement's tokens are the ones
-  the parser read. The steps for TypeScript's ambient declarations stay.
+- The parser's walk for a skipped statement, about 430 lines, is removed; a skipped statement's tokens are the ones
+  the parser read. The steps for TypeScript's ambient declarations stay, the group walk for an ambient class's
+  `extends` among them.
 - Reading time grows with the size of what is skipped as the parse does, and statements skipped inside each other are
   read once, as the options of each are on inside the outermost one. A file with no skipped statement reads as fast as
-  before; one that is nearly all skipped, such as a bundle wrapped in a function, takes about a third longer to read
-  than the walk took.
+  before; one that is nearly all skipped takes from about 1.4 times as long to read as the walk took, for
+  TypeScript's `typescript.js`, to about 1.8 times as long, for 20,000 dense lines in one skipped function.

@@ -8,7 +8,9 @@ description: >
 features: [parser-warnings, unsupported-features]
 ---*/
 
-describe("a jump whose label warning mode stripped", () => {
+const hasGoccia = typeof Goccia !== "undefined";
+
+describe.runIf(hasGoccia)("a jump whose label warning mode stripped", () => {
   test("break and continue to the innermost loop", () => {
     const seen = [];
     L: for (const x of [1, 2, 3, 4]) {

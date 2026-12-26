@@ -7,7 +7,9 @@ description: >
 features: [parser-warnings, unsupported-features]
 ---*/
 
-describe("a skipped statement's types are read as the parser reads them", () => {
+const hasGoccia = typeof Goccia !== "undefined";
+
+describe.runIf(hasGoccia)("a skipped statement's types are read as the parser reads them", () => {
   test("a division after a type in a skipped loop", () => {
     const a: any = 8;
     const seen: number[] = [];

@@ -9,7 +9,9 @@ description: >
 features: [parser-warnings, unsupported-features]
 ---*/
 
-describe("a skipped statement is read as the parser reads it", () => {
+const hasGoccia = typeof Goccia !== "undefined";
+
+describe.runIf(hasGoccia)("a skipped statement is read as the parser reads it", () => {
   test("a regular expression after a block in a skipped function's default", () => {
     function f(p = () => { if (p) {} /[/]/.test("x"); }) {}
     function g(p = () => { if (p) {} /}/.test("x"); }) {}

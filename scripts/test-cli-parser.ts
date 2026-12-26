@@ -1073,6 +1073,29 @@ console.log("A skipped statement is read as the parser reads it...");
         json.error?.line !== 1 || json.error?.column !== 1)
       throw new Error(`${JSON.stringify(source)} without flags should be refused for its with statement at 1:1, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
   }
+  // The refusal names the source's first `with`, when a later one's body
+  // does not parse.
+  for (const [source, message] of [
+    ["with ({}) {}\nwith ({}) { ) }\n", "'with' statements require --compat-non-strict-mode"],
+    ["with ({}) {}\nexport const z = 1;\nwith ({}) { ) }\n", "'with' statements are not allowed in strict mode"],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, []);
+    if (exitCode !== 1 || json.error?.message !== message || json.error?.line !== 1 || json.error?.column !== 1)
+      throw new Error(`${JSON.stringify(source)} without flags should be refused at its first with, 1:1, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
+  }
+  // A stripped label and a skipped function are checked as their options
+  // check them, so a source those refuse is refused, where main ran it.
+  for (const [source, flags] of [
+    ["a: { a: {} }\nconsole.log(\"after\");\n", ["--compat-label"]],
+    ["function f() { do { } while (0) f(); }\nconsole.log(\"after\");\n", ["--compat-function", "--compat-while-loops"]],
+  ] as const) {
+    const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const compatible = runLoaderJson(source, [...flags]);
+    const shown = (r: typeof warned) => JSON.stringify([r.exitCode, r.json.error?.message, r.json.error?.line,
+      r.json.error?.column]);
+    if (warned.exitCode !== 1 || shown(warned) !== shown(compatible))
+      throw new Error(`${JSON.stringify(source)} should be refused as ${flags.join(" ")} refuses it, got ${shown(warned)} and ${shown(compatible)}`);
+  }
 
   // One warning stands for each skipped statement, at its first token, in
   // source order: what is inside a skipped statement adds none.
@@ -8801,8 +8824,8 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       throw new Error(`bracket suggestion: should not mention assertions: ${JSON.stringify(bracketSuggText)}`);
 
     // Under --warning-unsupported-features, an unbalanced bracket in a skipped
-    // function signature is a SyntaxError, while an unclosed body still ends
-    // with the block-skipper's `Expected "}"` message.
+    // function signature is a SyntaxError, and an unclosed body is the
+    // parser's `Expected "}"` after the function body.
     const warnSigPath = join(tmp, "warn-sig-unbalanced.ts");
     writeFileSync(warnSigPath, 'function foo(h: [) { return 1; }\nconsole.log("after");\n');
     assertSyntaxError(

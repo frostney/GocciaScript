@@ -12027,13 +12027,16 @@ begin
         begin
           // Outside warning recovery a body that does not parse is reported
           // as the `with` error, for the goal known so far: module syntax
-          // after it is not reached.
+          // after it is not reached. The error names the source's first
+          // `with`, which goal detection recorded, as the settled goal does.
           if not FWarningUnsupportedFeatures then
           begin
             if FModuleSyntaxDetected then
-              RaiseModuleWithStatementError(Line, Column);
+              RaiseModuleWithStatementError(FDeferredWithLine,
+                FDeferredWithColumn);
             AddUnsupportedFeatureWarning(SWithStatementNeedsNonStrictMode,
-              SSuggestWithStatementNonStrictMode, Line, Column);
+              SSuggestWithStatementNonStrictMode, FDeferredWithLine,
+              FDeferredWithColumn);
           end;
           raise;
         end;
