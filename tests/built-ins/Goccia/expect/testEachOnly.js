@@ -12,12 +12,16 @@ test.only.each([[1], 2])("only test %s", (row) => {
 describe.only.each([["a", 1]])("only suite %s", (...args) => {
   test("runs", () => {
     ran.push(["suite", args]);
-    expect(ran).toEqual([
-      ["test", [1]],
-      ["test", 2],
-      ["suite", ["a", 1]],
-    ]);
   });
+});
+
+// outside the suite: a suite that lost its focus runs no test of its own
+afterAll(() => {
+  expect(ran).toEqual([
+    ["test", [1]],
+    ["test", 2],
+    ["suite", ["a", 1]],
+  ]);
 });
 
 test("a test outside them is skipped", () => {

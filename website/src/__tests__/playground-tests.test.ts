@@ -256,6 +256,32 @@ describe("sourceTestLines", () => {
     ]);
   });
 
+  test("names a failed test in a suite with an empty name as the runner does", () => {
+    expect(
+      linesFor(
+        `describe("", () => { test("f", () => { ${X}; }); }); describe("O", () => { describe("", () => { test("g", () => { ${X}; }); }); });`,
+        {
+          ok: false,
+          totalTests: 2,
+          skipped: 0,
+          failed: 2,
+          files: [
+            {
+              errorMessage: "",
+              failedTests: [
+                'Test "f": Expected 1 to be 2',
+                'Test "g" in suite "O > ": Expected 1 to be 2',
+              ],
+            },
+          ],
+        },
+      ),
+    ).toEqual([
+      { kind: "err", text: "FAIL f (1 assertions)" },
+      { kind: "err", text: "FAIL O >  > g (1 assertions)" },
+    ]);
+  });
+
   test("gives no verdict after a failure that names no one declared test", () => {
     const source =
       'test("x", () => {});\nconst = 1;\ntest.skip("s", () => {});';

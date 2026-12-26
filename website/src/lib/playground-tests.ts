@@ -8,7 +8,10 @@
  * inside a `${…}`, can hide the tests after it; a test registered some other
  * way (a helper that calls `test`, `const t = test`) is not seen at all. The
  * counts `sourceTestLines` compares with the run catch most such files, and
- * one that hides a test as another goes unlisted can still pass them.
+ * one that hides a test as another goes unlisted can still pass them. The
+ * runner does not escape a title in a failure's text, so a failing test whose
+ * title is made when the file runs and holds another test's `a": ` is taken
+ * for a failure of that test.
  */
 
 export type SourceTestCase = {
@@ -510,10 +513,12 @@ export type TestRunReport = {
   failedTests?: unknown[];
 };
 
-/** How the runner begins a failure of the test: `Test "a" in suite "S": `. */
+/** How the runner begins a failure of the test: `Test "a" in suite "S": `,
+ *  and `Test "a": ` at the top level or when the suites' joined name is
+ *  empty, as in `describe("", …)`. */
 function failurePrefix(test: SourceTestCase) {
   return `Test "${test.name}"${
-    test.suite === null ? "" : ` in suite "${test.suite}"`
+    test.suite ? ` in suite "${test.suite}"` : ""
   }: `;
 }
 
