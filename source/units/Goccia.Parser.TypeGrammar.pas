@@ -118,6 +118,13 @@ function ReadTypeGrammar(const ATokens: TGocciaTokenList;
   var AScratch: TGocciaTypeGrammarScratch;
   out AError: TGocciaTypeGrammarError): Boolean;
 
+// The first ';' from ATokens[AFrom] up to, not including, ATokens[ATo] that
+// would end a statement, in a default or a computed property name, which hold
+// one expression; -1 when there is none. ADepth is how many brackets of the
+// expression are open around it.
+function FindStatementEnd(const ATokens: TGocciaTokenList;
+  const AFrom, ATo: Integer; out ADepth: Integer): Integer;
+
 implementation
 
 uses
@@ -311,6 +318,57 @@ begin
     if ALexeme[I] <> AText[I] then
       Exit(False);
   Result := True;
+end;
+
+// The expression of a default or a computed property name, from AFrom up to,
+// not including, ATo, is one expression: a ';' in it, which the token-level
+// check steps over, would end a statement and start another,
+// `(x = 1; n++) => void` or `(x = (1; n++)) => void`, that erasing the type
+// would never run. Only a function's or a class's body holds statements: a
+// '{' after `=>`, `class`, a closing bracket, a name or the end of a return
+// type (a literal, `this`, or `void` after its ':') opens one, as no object
+// literal follows those, and a ';' anywhere inside it is its own. Any other
+// '{' is an object literal.
+function FindStatementEnd(const ATokens: TGocciaTokenList;
+  const AFrom, ATo: Integer; out ADepth: Integer): Integer;
+var
+  BodyDepth, I: Integer;
+begin
+  Result := -1;
+  ADepth := 0;
+  // The depth inside the outermost body, or -1 outside every body.
+  BodyDepth := -1;
+  for I := AFrom to ATo - 1 do
+    case ATokens.At(I).TokenType of
+      gttLeftBrace:
+        begin
+          if (BodyDepth < 0) and (I > AFrom) and
+             ((ATokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
+               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
+               gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
+               gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
+               gttTemplate, gttTemplateTail]) or
+              ((ATokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
+               (ATokens.At(I - 2).TokenType = gttColon))) then
+            BodyDepth := ADepth;
+          Inc(ADepth);
+        end;
+      // A '}' that closes a template substitution is a gttRightBrace; the
+      // span after it is the gttTemplateMiddle or gttTemplateTail.
+      gttLeftParen, gttLeftBracket, gttTemplateHead, gttTemplateMiddle:
+        Inc(ADepth);
+      gttRightParen, gttRightBracket, gttRightBrace:
+        begin
+          Dec(ADepth);
+          if ADepth <= BodyDepth then
+            BodyDepth := -1;
+        end;
+      gttSemicolon:
+        if BodyDepth < 0 then
+          Exit(I);
+    else
+      ;
+    end;
 end;
 
 // TTypeGrammarReader
@@ -1757,61 +1815,22 @@ begin
   end;
 end;
 
-// The expression of a default or a computed property name, from AFrom up to,
-// not including, ATo, is one expression: a ';' in it, which the token-level
-// check steps over, would end a statement and start another,
-// `(x = 1; n++) => void` or `(x = (1; n++)) => void`, that erasing the type
-// would never run. Only a function's or a class's body holds statements: a
-// '{' after `=>`, `class`, a closing bracket, a name or the end of a return
-// type (a literal, `this`, or `void` after its ':') opens one, as no object
-// literal follows those, and a ';' anywhere inside it is its own. Any other
-// '{' is an object literal.
+// Refuses a ';' that would end a statement in the expression of a default or a
+// computed property name, from AFrom up to, not including, ATo.
 procedure TTypeGrammarReader.RefuseStatementEnd(const AFrom, ATo: Integer;
   const AWhat, AWhere: string);
 var
-  Depth, BodyDepth, I: Integer;
+  Index, Depth: Integer;
 begin
-  Depth := 0;
-  // The depth inside the outermost body, or -1 outside every body.
-  BodyDepth := -1;
-  for I := AFrom to ATo - 1 do
-    case FTokens.At(I).TokenType of
-      gttLeftBrace:
-        begin
-          if (BodyDepth < 0) and (I > AFrom) and
-             ((FTokens.At(I - 1).TokenType in [gttArrow, gttRightParen,
-               gttClass, gttIdentifier, gttRightBracket, gttRightBrace,
-               gttGreater, gttRightShift, gttUnsignedRightShift, gttString,
-               gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
-               gttTemplate, gttTemplateTail]) or
-              ((FTokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
-               (FTokens.At(I - 2).TokenType = gttColon))) then
-            BodyDepth := Depth;
-          Inc(Depth);
-        end;
-      // A '}' that closes a template substitution is a gttRightBrace; the
-      // span after it is the gttTemplateMiddle or gttTemplateTail.
-      gttLeftParen, gttLeftBracket, gttTemplateHead, gttTemplateMiddle:
-        Inc(Depth);
-      gttRightParen, gttRightBracket, gttRightBrace:
-        begin
-          Dec(Depth);
-          if Depth <= BodyDepth then
-            BodyDepth := -1;
-        end;
-      gttSemicolon:
-        if BodyDepth < 0 then
-        begin
-          FPosition := I;
-          Sync;
-          if Depth <= 0 then
-            FailExpected(AWhat, AWhere);
-          Fail('Unexpected ";" in an expression inside a type',
-            SSuggestNotTypeSyntax);
-        end;
-    else
-      ;
-    end;
+  Index := FindStatementEnd(FTokens, AFrom, ATo, Depth);
+  if Index < 0 then
+    Exit;
+  FPosition := Index;
+  Sync;
+  if Depth <= 0 then
+    FailExpected(AWhat, AWhere);
+  Fail('Unexpected ";" in an expression inside a type',
+    SSuggestNotTypeSyntax);
 end;
 
 // parseIdentifierOrPattern.

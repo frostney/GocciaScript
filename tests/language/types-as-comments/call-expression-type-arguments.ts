@@ -488,6 +488,39 @@ describe("type arguments of each type form", () => {
     expect(id<({ [key]: a, ["b"]: [c], [Symbol.iterator]: d, [-1]: e }: Pair) => void>(1)).toBe(1);
   });
 
+  test("a destructured parameter with a key that an expression computes", () => {
+    expect(id<({ [a + b]: [c] }: Pair) => void>(1)).toBe(1);
+    expect(id<({ [-a]: c, [f(a, b)]: d, [a ? b : c]: { [a[b + 1]]: e } }: Pair) => void>(2)).toBe(2);
+    expect(id<({ [`k-${a / 2}`]: c, [/[}\]]/.source]: d }: Pair) => void>(3)).toBe(3);
+    expect(id<({ [key as Map<string, number>]: c, [f<string, number>(a)]: d }: Pair) => void>(4)).toBe(4);
+    expect(id<({ [(() => { a; return b; })()]: c }: Pair) => void>(5)).toBe(5);
+  });
+
+  test("a destructured parameter with a computed key and no annotation, a '?' or another parameter after it", () => {
+    expect(id<({ [a + b]: c }) => void>(1)).toBe(1);
+    expect(id<({ [a + b]: c }?: Pair) => void>(2)).toBe(2);
+    expect(id<({ [a + b]: c }, { [a - b]: d }: Pair) => void>(3)).toBe(3);
+    expect(id<(first: Pair, ...[{ [a + b]: c }]: Pair[]) => void>(4)).toBe(4);
+  });
+
+  test("a computed key in a parameter of a constructor type, a generic function type or an object type's method", () => {
+    expect(id<new ({ [a + b]: c }: Pair) => void>(1)).toBe(1);
+    expect(id<string & (<T>({ [a + b]: c }: T) => void)>(2)).toBe(2);
+    expect(id<{ read({ [a + b]: c }: Pair): void; ({ [a + b]: c }: Pair): void }>(3)).toBe(3);
+    expect(id<string | (({ [a + b]: c }: Pair) => void)>(4)).toBe(4);
+  });
+
+  test("a computed key that holds type arguments with a computed key of their own", () => {
+    expect(id<({ [f<({ [a + b]: c }: Pair) => void>(a)]: d }: Pair) => void>(1)).toBe(1);
+  });
+
+  test("a mapped type or an index signature in parentheses, beside a parameter with a key like it", () => {
+    expect(id<({ [K in keyof Pair]: string })>(1)).toBe(1);
+    expect(id<({ [key: string]: number })[]>(2)).toBe(2);
+    expect(id<({ [K in Pair]: ({ [L in K]: string }) })>(3)).toBe(3);
+    expect(id<({ [key in holder]: c }: Pair) => void>(4)).toBe(4);
+  });
+
   test("a predicate on a parameter named asserts", () => {
     expect(id<(asserts: unknown) => asserts is string>(1)).toBe(1);
     expect(id<(asserts: unknown) => asserts asserts is string>(2)).toBe(2);

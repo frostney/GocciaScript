@@ -109,6 +109,7 @@ type
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
+  TGocciaPatternKeyReads = THashMap<Integer, Boolean>;
   // The `for` loops, by the source offset of their `for`, whose head the
   // for-in and for-of readings have once declined (ForStatement).
   TGocciaForHeadsReadAsLoop = THashMap<Integer, Boolean>;
@@ -340,6 +341,10 @@ type
     // By its source offset, what a '<' that a type argument probe has read
     // from can open (SkipTypeArgumentList).
     FTypeArgumentStarts: TGocciaTypeArgumentStarts;
+    // By the source offset of its '[', whether a destructuring pattern's
+    // computed key in a type argument list holds one expression
+    // (SkipPatternKeyExpression).
+    FPatternKeyReads: TGocciaPatternKeyReads;
     // By the source offset of its `for`, a loop whose head the for-in and
     // for-of readings have declined once, so that a later parse of the same
     // loop reads its head as a for(init; test; update) head straight away.
@@ -949,6 +954,8 @@ type
     procedure SkipTemplateLiteral;
     procedure SkipTemplateAsGroups;
     function TrySkipTemplateLiteral(const AStopAtSlash: Boolean): Boolean;
+    function PatternOpensParameters(const AStart: Integer): Boolean;
+    function SkipPatternKeyExpression(const ADepth: Integer): Boolean;
     function SkipTypeArgumentList(
       const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
     function CanFollowConstructorTypeArguments(const AGreater,
@@ -1618,6 +1625,7 @@ end;
 destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
+  FPatternKeyReads.Free;
   FForHeadsReadAsLoop.Free;
   FActiveIterationLabels.Free;
   FActiveLabels.Free;
@@ -20261,6 +20269,94 @@ begin
   Result := Trim(Buffer.ToString);
 end;
 
+// Whether the '(' before AStart, where a destructuring pattern stands, opens a
+// parameter list and not a parenthesized type. As in TypeScript
+// (isUnambiguouslyStartOfFunctionType), what follows the pattern says so. Only
+// the pattern's brackets are paired here, and each group in it is recorded, so
+// that the same look from a pattern inside it steps over the groups it holds.
+// The cursor does not move.
+function TGocciaParser.PatternOpensParameters(const AStart: Integer): Boolean;
+var
+  SavedCurrent: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+  LexError: Boolean;
+begin
+  Result := False;
+  LexError := False;
+  SavedCurrent := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    FCurrent := AStart;
+    Advance;
+    SkipDestructuringPattern;
+    case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
+      gttColon, gttComma, gttQuestion, gttAssign:
+        Result := True;
+      gttRightParen:
+        begin
+          Advance;
+          Result := CheckWithLexicalGoal(gttArrow, glgInputElementDiv);
+        end;
+    end;
+  except
+    on E: TGocciaLexerError do
+      LexError := True;
+  end;
+  RewindTo(SavedCurrent);
+  // The tokens are kept for the reading that follows, unless one of them can
+  // lex apart there (see IsArrowFunction).
+  if Assigned(FLexer) and
+     (LexError or FLexer.HasGoalSensitiveTokenSince(SavedLexer.TokenCount)) then
+    FLexer.RestoreCheckpoint(SavedLexer);
+end;
+
+// Steps over a computed key of a destructuring pattern in a type argument
+// list, `[a + b]`, from its '[' past its ']'. False when the brackets do not
+// hold one expression, by the check that a type annotation's keys get.
+//
+// The key is ADepth levels deep in the list, and a list inside the key goes on
+// counting from there. That list can hold a pattern with such a key again, and
+// the check may read a list more than once, so what a key was found to hold is
+// remembered: a key that is met again has only its brackets paired, and keys
+// inside keys do not multiply the work.
+function TGocciaParser.SkipPatternKeyExpression(const ADepth: Integer): Boolean;
+var
+  Offset, Start, StatementDepth, SavedDepth: Integer;
+begin
+  Offset := Peek.Span.StartOffset;
+  if Assigned(FPatternKeyReads) and
+     FPatternKeyReads.TryGetValue(Offset, Result) then
+  begin
+    if Result then
+    begin
+      Advance;
+      SkipDestructuringPattern;
+    end;
+    Exit;
+  end;
+
+  Advance;
+  Start := FCurrent;
+  SavedDepth := FNestingDepth;
+  Inc(FNestingDepth, ADepth + 1);
+  try
+    Result := SkipTypeExpression(FCurrent, -1, [gttRightBracket], True,
+      tecmProbeKey, False, True);
+  finally
+    FNestingDepth := SavedDepth;
+  end;
+  Result := Result and (FCurrent > Start) and
+    CheckWithLexicalGoal(gttRightBracket, glgInputElementDiv) and
+    (FindStatementEnd(FTokens, Start, FCurrent, StatementDepth) < 0);
+  if Result then
+    Advance;
+
+  if not Assigned(FPatternKeyReads) then
+    FPatternKeyReads := TGocciaPatternKeyReads.Create;
+  FPatternKeyReads.AddOrSetValue(Offset, Result);
+end;
+
 // The type argument list of a call or a `new` expression, read as types.
 //
 // `a < b > (c)` is a call with type arguments or two comparisons, and what
@@ -20288,7 +20384,8 @@ end;
 // That holds for a list too deep to read as well: the lists inside it are not
 // tried on their own.
 //
-// It lexes under the probes' goal and raises nothing but a lexer error.
+// It lexes under the probes' goal. It raises a lexer error, or the syntax error
+// of a template literal in a pattern's key that nests past the limit.
 function TGocciaParser.SkipTypeArgumentList(
   const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
 const
@@ -20437,6 +20534,10 @@ var
     NameLexeme: string;
     SavedCurrent: Integer;
     SavedLexer: TGocciaLexerCheckpoint;
+    // The pattern after a '(' that can open a type as well as parameters, while
+    // that is open, else -1; and whether PatternOpensParameters settled it.
+    UndecidedPattern: Integer;
+    HoldsParameters: Boolean;
 
     // Type arguments after a name, `Map<K, V>`, if any. As in TypeScript,
     // a '<' after a line break or after a primitive type such as `string`
@@ -20554,27 +20655,51 @@ var
       Result := SkipType(ADepth + 1, True) and SkipToken(gttRightBracket);
     end;
 
-    // The key of a property in a destructuring pattern. A computed one is a
-    // literal or a name, `[Symbol.iterator]`: the pattern is read again as a
-    // type when it opens no parameter, so nothing that nests is read here.
-    function SkipPatternKey: Boolean;
+    // The key of a property in a destructuring pattern, ANameDepth levels
+    // deep. A computed one that is a literal or a name, `[Symbol.iterator]`,
+    // is read here, and the pattern is read again as a type when it opens no
+    // parameter. Any other is an expression, `[a + b]`, or the start of a type,
+    // `[K in T]`: then the pattern is read further only once it is known to be
+    // a parameter, so that no expression is read before a second reading.
+    function SkipPatternKey(const ANameDepth: Integer): Boolean;
+    var
+      BeforeKey: Integer;
+      BeforeKeyLexer: TGocciaLexerCheckpoint;
     begin
-      if not SkipToken(gttLeftBracket) then
+      if PeekType <> gttLeftBracket then
       begin
         Result := PeekIsPropertyName;
         if Result then
           AdvanceType;
         Exit;
       end;
+      BeforeKey := FCurrent;
+      if Assigned(FLexer) then
+        BeforeKeyLexer := FLexer.CreateCheckpoint;
+      AdvanceType;
       if SkipToken(gttMinus) then
         Result := PeekType in [gttNumber, gttBigInt]
       else
         Result := PeekIsName or
           (PeekType in [gttString, gttNumber, gttBigInt, gttTemplate]);
-      if not Result then
+      if Result then
+      begin
+        AdvanceType;
+        Result := SkipMembers and SkipToken(gttRightBracket);
+      end;
+      if Result then
         Exit;
-      AdvanceType;
-      Result := SkipMembers and SkipToken(gttRightBracket);
+      FCurrent := BeforeKey;
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(BeforeKeyLexer);
+      if UndecidedPattern >= 0 then
+      begin
+        HoldsParameters := PatternOpensParameters(UndecidedPattern);
+        if not HoldsParameters then
+          Exit;
+        UndecidedPattern := -1;
+      end;
+      Result := SkipPatternKeyExpression(ANameDepth);
     end;
 
     // A parameter's name: an identifier, `this` or a destructuring pattern
@@ -20609,7 +20734,7 @@ var
             begin
               SkipToken(gttSpread);
               IsShorthand := PeekIsName;
-              if not SkipPatternKey then
+              if not SkipPatternKey(ANameDepth) then
                 Exit;
               if SkipToken(gttColon) then
               begin
@@ -20630,16 +20755,23 @@ var
       Result := True;
     end;
 
-    // A parameter list, `(name: T, ...rest: U[])`, from its '('.
-    function SkipParameters: Boolean;
+    // A parameter list, `(name: T, ...rest: U[])`, from its '('. With
+    // AMayBeType the '(' may open a parenthesized type instead.
+    function SkipParameters(const AMayBeType: Boolean): Boolean;
     begin
       Result := False;
+      HoldsParameters := False;
       AdvanceType;
+      if AMayBeType and (PeekType in [gttLeftBracket, gttLeftBrace]) then
+        UndecidedPattern := FCurrent
+      else
+        UndecidedPattern := -1;
       while PeekType <> gttRightParen do
       begin
         SkipToken(gttSpread);
         if not SkipParameterName(ADepth + 1) then
           Exit;
+        UndecidedPattern := -1;
         SkipToken(gttQuestion);
         if SkipToken(gttColon) and not SkipType(ADepth + 1, True) then
           Exit;
@@ -20718,8 +20850,9 @@ var
     // A function type, `(name: T, ...rest: U[]) => R`, from its '('. When
     // the parentheses do not hold a parameter list followed by '=>',
     // AIsFunctionType is False and the cursor is back at the '(', which then
-    // opens a parenthesized type.
-    function SkipFunctionType(out AIsFunctionType: Boolean): Boolean;
+    // opens a parenthesized type, if AMayBeType lets it.
+    function SkipFunctionType(const AMayBeType: Boolean;
+      out AIsFunctionType: Boolean): Boolean;
     var
       BeforeParen: Integer;
       BeforeParenLexer: TGocciaLexerCheckpoint;
@@ -20727,11 +20860,19 @@ var
       BeforeParen := FCurrent;
       if Assigned(FLexer) then
         BeforeParenLexer := FLexer.CreateCheckpoint;
-      AIsFunctionType := SkipParameters and SkipToken(gttArrow);
+      AIsFunctionType := SkipParameters(AMayBeType) and SkipToken(gttArrow);
       if AIsFunctionType then
         Exit(SkipReturnType);
-      FCurrent := BeforeParen;
-      if Assigned(FLexer) then
+      if HoldsParameters then
+      begin
+        AIsFunctionType := True;
+        Exit(False);
+      end;
+      // The tokens a look at the pattern has read are kept, with the groups it
+      // recorded, unless one of them can lex apart (PatternOpensParameters).
+      RewindTo(BeforeParen);
+      if Assigned(FLexer) and
+         FLexer.HasGoalSensitiveTokenSince(BeforeParenLexer.TokenCount) then
         FLexer.RestoreCheckpoint(BeforeParenLexer);
       // A '(' is only peeked with nothing owed, so nothing was owed here.
       OwedGreater := 0;
@@ -20833,7 +20974,7 @@ var
          (not SkipTypeParameters or (PeekType <> gttLeftParen)) then
         Exit;
       if PeekType = gttLeftParen then
-        Result := SkipParameters and
+        Result := SkipParameters(False) and
           (not SkipToken(gttColon) or SkipReturnType)
       else
         // A property without a type is `any`.
@@ -20948,7 +21089,7 @@ var
               if (PeekType = gttLess) and not SkipTypeParameters then
                 Exit;
               if (PeekType <> gttLeftParen) or
-                 not SkipFunctionType(IsFunctionType) then
+                 not SkipFunctionType(False, IsFunctionType) then
                 Exit;
             end;
           gttImport:
@@ -20966,7 +21107,7 @@ var
             if not FAllowsTypeScriptOnlySyntax or not SkipTemplateType then
               Exit;
           gttLeftParen:
-            if not SkipFunctionType(IsFunctionType) then
+            if not SkipFunctionType(True, IsFunctionType) then
             begin
               if IsFunctionType then
                 Exit;
@@ -21159,11 +21300,13 @@ var
   Starts: TGocciaTypeArgumentStarts;
   Known, Found: TGocciaTypeArgumentUses;
   Use: TGocciaTypeArgumentUse;
+  SavedDepth: Integer;
 begin
   Result := False;
   ATypeArguments := nil;
   AUse := Low(TGocciaTypeArgumentUse);
   SavedCurrent := FCurrent;
+  SavedDepth := FNestingDepth;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
@@ -21192,8 +21335,13 @@ begin
       end;
     end;
   except
-    on E: TGocciaLexerError do
+    // A lexer error, or a template literal past the nesting limit, which leaves
+    // the levels it entered open.
+    on E: TGocciaSyntaxError do
+    begin
+      FNestingDepth := SavedDepth;
       Result := False;
+    end;
   end;
   if Result then
     ATypeArguments := TypeRangesBetween(tsTypeArguments, SavedCurrent, FCurrent)

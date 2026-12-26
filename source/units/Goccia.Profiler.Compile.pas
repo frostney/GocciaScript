@@ -76,7 +76,9 @@ type
     // calls). A group the probe steps over whole costs its closing bracket
     // only. Tokens inside a template's substitutions and inside a type
     // annotation are passed by routines other callers share and are not
-    // counted. Type syntax inside a default is counted (ADR 0333).
+    // counted. Type syntax inside a default is counted (ADR 0333), and so is
+    // the same stepping over a destructured parameter whose computed key is an
+    // expression in a type argument list (ADR 0368).
     ccArrowProbeTokens,
     // Parameters visited by the accumulating default-initializer proof.
     ccParameterInitializerVisits,

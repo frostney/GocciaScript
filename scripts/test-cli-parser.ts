@@ -15736,7 +15736,12 @@ console.log("Type argument lists with a form that is not read...");
     const cases: [string, string, string, string, number][] = [
       ["ts", "a parameter with a default in a call's list", "f<(q = 1) => void>(1);", "Expected expression", 18],
       ["js", "a parameter with a default in a new expression's list", "new F<(q = 1) => void>(1);", "Expected expression", 22],
-      ["ts", "a destructured key computed by an operator", "f<({ [a + b]: [c] }: T) => void>(1);", "Expected expression", 32],
+      ["ts", "a destructured key of two expressions", "f<({ [a b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 9],
+      ["ts", "a destructured key that ends a statement", "f<({ [a; b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 8],
+      ["ts", "a destructured key with an annotation", "f<({ [a: b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 8],
+      ["ts", "an empty destructured key", "f<({ []: [c] }: T) => void>(1);", "Expected expression", 7],
+      ["ts", "a destructured key of two expressions inside another key", "f<({ [f<({ [a b]: c }: T) => void>(1)]: d }: T) => void>(1);", 'Expected "]" after computed property key', 15],
+      ["js", "a destructured key of two expressions in a new expression's list", "new F<({ [a b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 13],
       ["ts", "a generic function type right after the '<'", "f<<T>(x: T) => T>(1);", "An arrow function or yield expression must be parenthesized to be an operand", 6],
     ];
     for (const [extension, desc, source, message, column] of cases) {
