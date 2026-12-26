@@ -27935,7 +27935,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
       throw new Error(`Runner --timeout=300 in a host environment module, JSON: expected a TimeoutError at env.js, got ${JSON.stringify(envJson)}`);
     // a --global value has no file: a refusal of its parse ends the step with no file line, and JSON names the entry;
     // its text is not let stand in place of the value the parse refused
-    const globalValue = `--global=q=[${Array(20000).fill("[]").join(",")},1]`;
+    const globalValue = `--global=q=[${Array(10000).fill("[]").join(",")},1]`;
     const inline = run([RUNNER, "--max-memory=2000000", globalValue, "main.js"], case0);
     // a live heap the message names is over the limit; a refusal with no collection's figure names none
     const liveFigure = (text: string, limit: number) => {

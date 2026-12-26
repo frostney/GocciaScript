@@ -30,6 +30,9 @@ deadline of their own, of the same length as the entry's, armed when they start.
   `EndSetUpStep`; `Run` arms the host environment module's load with the same limits itself. A step called from
   inside an entry, or from a callback of another step (a module provider that defines a module), runs under the
   limits in force, arms nothing of its own and leaves the outer step's record of a spent limit alone.
+  `InjectModuleGlobals` stays refused inside an entry and is allowed from another step's callback. A step called
+  between a test or benchmark file's entry and its suites also runs under the limits in force, the ones the entry
+  left armed for the suites. Every step puts back the audit hook it found.
 - **Time and instructions: one window per step.** Each step gets a deadline and an instruction budget of its own, of
   the run's length, armed when it starts and disarmed when it ends, as ADR 0277 gave the host environment module and
   a globals module. The entry's own window starts when it is handed to the engine. A run whose set-up has three steps

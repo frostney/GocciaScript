@@ -146,8 +146,9 @@ definitions and the `host-environment` module
 
 A step that spends a limit ends the file before its entry runs, with exit
 status 1. The report gives the limit's own text, followed by the file that
-spent it: `Fatal error: file timed out after 300ms` and then an indented `--> m.js`. In
-a JSON report the error has the limit's own `type` (`TimeoutError`,
+spent it: `Fatal error: file timed out after 300ms` and then an indented `-->`
+line with the file's full path, or `--> m.js` under `--hide-paths`. In a JSON
+report the error has the limit's own `type` (`TimeoutError`,
 `InstructionLimitError`, `MemoryLimitError`) and that file as its `fileName`.
 A `--global` or `--module` value has no file of its own: its report has no
 `-->` line, and its JSON error names the entry. Under `--sandbox` the run ends

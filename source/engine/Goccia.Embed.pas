@@ -54,6 +54,8 @@ type
       a callback of an entry does not, the entry's being in force; DiscardOnError: an error it ends with discards its
       work as a spent limit does }
     Sources, Loads, Armed, DiscardOnError: Boolean;
+    { the audit hook in place when the step began (one a run left between runs), which it puts back }
+    AuditHook: TAuditHook;
   end;
 
   { the engine's heap now (Memory): what a CLI's JSON report shows under memory.gc }
@@ -141,6 +143,9 @@ type
     { the set-up steps running now (BeginSetUpStep): one a callback of a step's code starts runs under that step's
       limits }
     FSetUpDepth: Integer;
+    { Run left its limits armed for the suites (a test or benchmark file whose entry ran to its end) until RunTests or
+      RunBenchmarks ends: a step called in between runs under them }
+    FSuiteLimitsHeld: Boolean;
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
@@ -1114,9 +1119,10 @@ begin
   Step := Default(TGocciaSetUpStep);
   Step.Loads := Loads;
   Step.DiscardOnError := DiscardOnError;
-  { a step from a callback of an entry or of another step (a module provider that defines a module) runs under the
-    limits in force, and leaves the outer step's record of a spent limit alone }
-  Step.Armed := (FEntryDepth = 0) and (FSetUpDepth = 0);
+  { a step from a callback of an entry or of another step (a module provider that defines a module), or one between
+    an entry and its suites, runs under the limits in force, and leaves the outer step's record of a spent limit
+    alone }
+  Step.Armed := (FEntryDepth = 0) and (FSetUpDepth = 0) and not FSuiteLimitsHeld;
   if Step.Armed then
   begin
     FSetupAborted := gaNone;
@@ -1133,6 +1139,7 @@ begin
     LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
     SetMaxFrames(FMaxFrames);
     { the decisions a step's code makes reach the audit log, located where it made them, as an entry's do }
+    Step.AuditHook := AuditHook;
     if Assigned(FAuditSink) then AuditHook := AuditFromScript;
   end;
   if Loads then
@@ -1154,7 +1161,14 @@ begin
     SetHostLoadRules(Step.Rules);
     SetJSModuleSources(Step.Sources);
   end;
-  if not Step.Armed then Exit;
+  { a step under the limits in force leaves their record to the step or run that armed them: what it marked, a data
+    parse the memory limit refused that its caller handled, goes with it }
+  if not Step.Armed then
+  begin
+    TakeDataRefused;
+    if LimitAbortKind = 0 then TakeAbortedSetUpFile;
+    Exit;
+  end;
   { the host's own parse of a data file that the memory limit refused (a --global value then falls back to its text,
     which the step does not let stand), or a refusal still waiting for a back edge or call when the step's code is
     done: no script can catch either any more, and disarming would drop the second, so the step ends as the spent
@@ -1186,7 +1200,7 @@ begin
       { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
       if FSetupAborted <> gaNone then SupersedeAbortedModules(Step.RecordMark, Step.EvaluationMark);
     finally
-      AuditHook := nil;
+      AuditHook := Step.AuditHook;
       SetMaxFrames(0);
       LimitsDisarm;
     end;
@@ -1988,6 +2002,7 @@ begin
   CoverageOn := FCoverage;
   FRunFile := FileName;
   if Assigned(FAuditSink) then AuditHook := AuditFromScript else AuditHook := nil;
+  FSuiteLimitsHeld := False;
   TakeResolveCandidate;
   { the JavaScript host environment, before the entry: a provider that does not load fails the run with its error. The
     read policy judges a config's as the script's reads, not the command line's }
@@ -2291,7 +2306,8 @@ begin
         { a test or benchmark file whose entry ran to its end keeps its limits for its suites (RunTests and
           RunBenchmarks disarm them); every other end disarms them here, an exception a host callback raised
           included }
-        if not Finished or (AbortKind <> 0) or (not FTestMode and not FBenchMode) then LimitsDisarm
+        FSuiteLimitsHeld := Finished and (AbortKind = 0) and (FTestMode or FBenchMode);
+        if not FSuiteLimitsHeld then LimitsDisarm
         else StopInstructionMeasurement;
       end;
     end;
@@ -2332,6 +2348,7 @@ begin
       { the module evaluations the abort cut short load again on a later run, as an entry's do }
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
     finally
+      FSuiteLimitsHeld := False;
       LimitsDisarm;
     end;
   end;
@@ -2344,6 +2361,7 @@ begin
     DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined);
     SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
   end;
+  FSuiteLimitsHeld := False;
   LimitsDisarm;
 end;
 
@@ -2394,6 +2412,7 @@ begin
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
       ProfileStop;
     finally
+      FSuiteLimitsHeld := False;
       LimitsDisarm;
     end;
   end;

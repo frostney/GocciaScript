@@ -38,6 +38,7 @@ type
     function InjectsGlobals(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function Slow(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function DefinesInStep(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+    function InjectsValues(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
   end;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -135,6 +136,27 @@ begin
   Inc(Calls);
   if not Engine.DefineInlineVirtualModule('host:in-step=export const inner = 2;', '', Err) then
     SetupError := Err;
+  AAnswer.Kind := mpaSource;
+  AAnswer.Source := 'export const x = 1;';
+  Result := True;
+end;
+
+{ injects a value the memory limit refuses to parse, then a plain text one, during a run, recording what each call
+  answered in SetupError }
+function TProvider.InjectsValues(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Big, Err: UnicodeString;
+  I: Integer;
+begin
+  Inc(Calls);
+  Big := '[';
+  for I := 1 to 300000 do Big := Big + '[1],';
+  Big := Big + '1]';
+  Err := '';
+  if Engine.InjectInlineGlobal('big', Big, Err) then SetupError := 'big accepted;'
+  else if Pos('memory limit', Err) = 0 then SetupError := 'big: ' + Err + ';';
+  Err := '';
+  if not Engine.InjectInlineGlobal('plain', 'plain text', Err) then SetupError := SetupError + 'plain: ' + Err;
   AAnswer.Kind := mpaSource;
   AAnswer.Source := 'export const x = 1;';
   Result := True;
@@ -547,6 +569,59 @@ begin
     Provider.Free;
     Lines.Free;
     DeleteFile(Path);
+  end;
+end;
+
+{ a value the memory limit refused to parse inside a run (a set-up step under the run's limits) fails that call
+  alone: the next value the provider injects is text again, not refused with it }
+procedure CheckRefusedValueInRun;
+var
+  Engine: TGocciaEngine;
+  Provider: TProvider;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+begin
+  Provider := TProvider.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Provider.Engine := Engine;
+    Engine.ResultForm := grfString;
+    Engine.SourceKind := gskModule;
+    Engine.MaxMemory := 8 * 1024 * 1024;
+    Check(Engine.DefineModuleProvider('host:values', Provider.InjectsValues, ErrorText), ErrorText);
+    RunResult := Engine.Run('/values.mjs', 'import { x } from "host:values"; typeof globalThis.big + ":" + plain;');
+    Check((Provider.Calls = 1) and (Provider.SetupError = ''), 'a refused value inside a run: ' + Provider.SetupError);
+    Check(RunResult.Ok and (RunResult.ResultText = 'undefined:plain text'),
+      'the run after a refused value: ' + RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+    Provider.Free;
+  end;
+end;
+
+{ a set-up step between a test file's entry and its suites runs under the suites' limits: it does not disarm them,
+  so the endless test still ends at the timeout }
+procedure CheckStepBeforeSuites;
+var
+  Engine: TGocciaEngine;
+  ErrorText, Report: UnicodeString;
+  RunResult: TGocciaRunResult;
+  Aborted: TGocciaAbort;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskModule;
+    Engine.TestMode := True;
+    Engine.TimeoutMs := 1000;
+    Check(Engine.PrepareHost(ErrorText), ErrorText);
+    Check(InstallTestingAPI(ErrorText), ErrorText);
+    RunResult := Engine.Run('/endless.test.mjs', 'test("ends", () => { for (;;) {} });');
+    Check(RunResult.Ok, 'the test file: ' + RunResult.ErrorMessage);
+    Check(Engine.InjectInlineGlobal('between', '1', ErrorText), 'the step between: ' + ErrorText);
+    Check(not Engine.RunTests(Report, ErrorText, Aborted) and (Aborted = gaTimeout),
+      'a step between a test file and its suites dropped their timeout: ' + ErrorText + Report);
+  finally
+    Engine.Free;
   end;
 end;
 
@@ -1274,6 +1349,8 @@ begin
   CheckConfigSetupImport;
   CheckNestedSetup;
   CheckSetUpStepInStep;
+  CheckRefusedValueInRun;
+  CheckStepBeforeSuites;
   CheckRecordHash;
   CheckTransitiveLoad;
   CheckGlobalsInsideRun;
