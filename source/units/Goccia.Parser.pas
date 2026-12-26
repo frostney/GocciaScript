@@ -631,6 +631,7 @@ type
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
       const ALine, AColumn: Integer);
+    procedure RejectStrictLetBinding(const AName: string; const ALine, AColumn: Integer);
     procedure RaiseLetAsLexicalBinding(const ALine, AColumn: Integer);
     procedure RejectLetAsLexicalBinding(const AName: string;
       const ALine, AColumn: Integer);
@@ -655,6 +656,8 @@ type
     function ConsumeClassBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
     function ConsumeVarBindingName(const AMessage,
+      ASuggestion: string): TGocciaToken;
+    function ConsumeLoopVarBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
     function ConsumeLexicalBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
@@ -3931,6 +3934,24 @@ begin
       ALine, AColumn, FFileName, FSourceLines);
 end;
 
+// ES2026 §13.1.1: in strict mode code no BindingIdentifier has the
+// StringValue "let", in which an escape is resolved (§13.1.2). Written plainly
+// `let` is a token that no binding takes, so only `l\u0065t` and the like get
+// here. The compiler reports such a name in a declaration that it compiles;
+// the parser reports it in a declaration of a loop's head, which a loop of a
+// kind that is off never reaches the compiler with (#3087). A function's name
+// and its parameters keep the compiler's error.
+procedure TGocciaParser.RejectStrictLetBinding(const AName: string;
+  const ALine, AColumn: Integer);
+begin
+  if FEarlyErrorsChecked or EffectiveNonStrictModeEnabled or
+     (AName <> KEYWORD_LET) then
+    Exit;
+  raise TGocciaSyntaxError.Create(
+    'Unexpected strict mode reserved word ''let''', ALine, AColumn,
+    FFileName, FSourceLines);
+end;
+
 procedure TGocciaParser.RaiseLetAsLexicalBinding(const ALine,
   AColumn: Integer);
 begin
@@ -3949,12 +3970,16 @@ end;
 // as strict code, which reports the name as that reserved word (TGocciaSourcePipeline.Parse). So during detection
 // the error is held: SettleDetectedModuleGoal raises it for a Script, and ParseProgram when the parse stops on
 // another error before the goal is known.
+// Strict code reports the name here as the reserved word, as the compiler
+// reports it in a declaration that it compiles (RejectStrictLetBinding), so
+// that a loop head's binding is reported while the loop is off too (#3087).
 procedure TGocciaParser.RejectLetAsLexicalBinding(const AName: string;
   const ALine, AColumn: Integer);
 begin
-  if FEarlyErrorsChecked or not EffectiveNonStrictModeEnabled or
-     (AName <> KEYWORD_LET) then
+  if FEarlyErrorsChecked or (AName <> KEYWORD_LET) then
     Exit;
+  if not EffectiveNonStrictModeEnabled then
+    RejectStrictLetBinding(AName, ALine, AColumn);
   if not FDetectModuleGoal then
     RaiseLetAsLexicalBinding(ALine, AColumn)
   // Only the first error a Script would report is held: an import.meta held already comes before this name.
@@ -4125,6 +4150,14 @@ begin
   Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
 end;
 
+// The name of a var binding in a loop's head, which strict code may not name
+// `let` through an escape (RejectStrictLetBinding).
+function TGocciaParser.ConsumeLoopVarBindingName(const AMessage,
+  ASuggestion: string): TGocciaToken;
+begin
+  Result := ConsumeVarBindingName(AMessage, ASuggestion);
+  RejectStrictLetBinding(Result.Lexeme, Result.StartLine, Result.Column);
+end;
 
 // The name of a let, const, using or await using binding, or of a let, const or as binding in a match pattern.
 function TGocciaParser.ConsumeLexicalBindingName(const AMessage,
@@ -10648,7 +10681,9 @@ begin
     begin
       BindingPattern := ParsePattern;
       if not IsVar then
-        CheckPatternBindingNames(BindingPattern, RejectLetAsLexicalBinding);
+        CheckPatternBindingNames(BindingPattern, RejectLetAsLexicalBinding)
+      else
+        CheckPatternBindingNames(BindingPattern, RejectStrictLetBinding);
       BindingName := '';
     end
     // ES2026 §14.7.5 ForDeclaration : LetOrConst ForBinding
@@ -10669,7 +10704,7 @@ begin
             (Check(gttHash) and ForInOfFollowsBindingAt(FCurrent + 2)) then
     begin
       if IsVar then
-        Token := ConsumeVarBindingName('Expected variable name',
+        Token := ConsumeLoopVarBindingName('Expected variable name',
           SSuggestProvideVariableName)
       else
         Token := ConsumeLexicalBindingName('Expected variable name',
@@ -11759,9 +11794,10 @@ var
   InExpr: TGocciaExpression;
   HeadExprs: TObjectList<TGocciaExpression>;
   BodyStmt: TGocciaStatement;
-  IsForIn: Boolean;
+  IsForIn, CheckingName: Boolean;
 begin
   IsForIn := False;
+  CheckingName := False;
   VarCount := 0;
   try
     repeat
@@ -11782,21 +11818,28 @@ begin
       else if Check(gttLeftBracket) or Check(gttLeftBrace) then
       begin
         Variables[VarCount].Pattern := ParsePattern;
+        CheckingName := True;
         if not AIsVar then
           CheckPatternBindingNames(Variables[VarCount].Pattern,
-            RejectLetAsLexicalBinding);
+            RejectLetAsLexicalBinding)
+        else
+          CheckPatternBindingNames(Variables[VarCount].Pattern,
+            RejectStrictLetBinding);
+        CheckingName := False;
         Variables[VarCount].IsPattern := True;
       end
       else
       begin
+        CheckingName := IsIdentifierBindingToken(Peek.TokenType);
         if AIsVar then
           Variables[VarCount].Name :=
-            ConsumeVarBindingName('Expected variable name in for-init',
+            ConsumeLoopVarBindingName('Expected variable name in for-init',
               SSuggestProvideVariableName).Lexeme
         else
           Variables[VarCount].Name :=
             ConsumeLexicalBindingName('Expected variable name in for-init',
               SSuggestProvideVariableName).Lexeme;
+        CheckingName := False;
         Variables[VarCount].NameOffset := Previous.Span.StartOffset;
       end;
 
@@ -11877,8 +11920,11 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
-      // A token that does not scan is reported as itself.
-      if E is TGocciaLexerError then
+      // A token that does not scan is reported as itself, and so is a name
+      // that a later declarator may not bind, as the first one is: it is no
+      // error of the head's grammar, and is the same whether the loop is on
+      // or off (#3087).
+      if (E is TGocciaLexerError) or CheckingName then
         raise;
       // A `var x = init in obj` head of ES2026 B.3.5 without a `;` of its
       // own, whose initializer could not be read: that loop while for-in

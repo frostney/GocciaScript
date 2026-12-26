@@ -64,6 +64,11 @@ search past a `/` for heads that start with no declaration, so it read those hea
 - **A declaration named `let` in a `for(;;)` head is that loop's error in every profile.** `for (let let = 0; ; )` is
   `Expected variable name in for-init` at its second `let` with the loop's option on or off, and warning recovery does
   not skip it, as the same name written `l\u0065t` is refused at the name (#3087).
+- **A name that a declaration in a head may not bind is reported at the name, in any of its declarators**, whether the
+  loop's option is on or off: `l\u0065t` in strict code, and a strict mode reserved word written with an escape such as
+  `st\u0061tic`. It is no error of the head's grammar, so the malformed-head rule above does not turn it into the loop's
+  `SyntaxError`. `yield` used as a name in strict code is still found by the compiler, so a loop that is not compiled
+  does not report it (ADR 0358).
 
 The alternative was to keep the search and make it better: remember its result for each head, so that a loop around a
 head does not search it again, and stop it at the head's end. That settles the cost of #3595, but not #3084 and #3091,

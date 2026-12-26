@@ -11688,6 +11688,117 @@ const work = (text) => Function(text);`,
   }
 }
 
+// -- A binding named let through an escape, in strict code (#3087) -------------
+
+console.log("A binding named let through an escape, in strict code...");
+{
+  // ES2026 §13.1.1: in strict mode code no BindingIdentifier has the
+  // StringValue "let", in which an escape is resolved (§13.1.2), so
+  // `l\u0065t` is refused wherever strict code binds a name. The compiler
+  // reported it in the loops it compiled, so a loop of a kind that is off,
+  // reported or skipped before its head reached the compiler, let it through
+  // (#3087).
+  const reservedLet = "Unexpected strict mode reserved word 'let'";
+  const escaped = "l\\u0065t";
+  const inAsync = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
+  const place = (template: string, name: string) => {
+    const at = template.indexOf("@");
+    return {
+      source: template.replace("@", name),
+      line: template.slice(0, at).split("\n").length,
+      column: at - template.lastIndexOf("\n", at),
+    };
+  };
+  const profiles = [
+    { name: "no options", flags: [] as string[] },
+    { name: "warning recovery", flags: ["--warning-unsupported-features"] },
+    { name: "for-in loops", flags: ["--compat-for-in-loop"] },
+    { name: "traditional loops", flags: ["--compat-traditional-for-loop"] },
+    {
+      name: "warning recovery, for-in and traditional loops",
+      flags: ["--warning-unsupported-features", "--compat-for-in-loop", "--compat-traditional-for-loop"],
+    },
+    { name: "ASI", flags: ["--compat-asi"] },
+  ];
+
+  // Every binding a loop head has, in every profile: the loop's option does
+  // not decide it, and warning recovery does not skip the loop. The for-of
+  // rows are guards: for-of loops are always on.
+  const loopHeads = [
+    { desc: "a const binding in a for-of head", template: "for (const @ of []) {}\n" },
+    { desc: "a using binding in a for-of head", template: "for (using @ of []) {}\n" },
+    { desc: "a const binding in a for-in head", template: "for (const @ in {}) {}\n" },
+    { desc: "a name in a let pattern in a for-in head", template: "for (let [@] in {}) {}\n" },
+    { desc: "the first binding of a for(;;) head", template: "for (let @ = 0; false; ) {}\n" },
+    { desc: "a const binding in a for(;;) head", template: "for (const @ = 0; false; ) {}\n" },
+    { desc: "a name in a pattern in a for(;;) head", template: "for (let { a: @ } = {}; false; ) {}\n" },
+    { desc: "the second declarator of a for(;;) head", template: "for (let a = 0, @ = 1; false; ) {}\n" },
+    { desc: "a using binding in a for(;;) head", template: "for (using @ = null; false; ) {}\n" },
+    { desc: "an await using binding in a for(;;) head", template: inAsync("for (await using @ = null; false; ) {}") },
+    { desc: "a var binding in a for(;;) head", template: "for (var @ = 0; false; ) {}\n", flags: ["--compat-var"] },
+    { desc: "a var binding in a for-in head", template: "for (var @ in {}) {}\n", flags: ["--compat-var"] },
+    { desc: "a name in a var pattern in a for-in head", template: "for (var [@] in {}) {}\n", flags: ["--compat-var"] },
+    { desc: "a var binding in a for-of head", template: "for (var @ of []) {}\n", flags: ["--compat-var"] },
+  ];
+  for (const { desc, template, flags: extra } of loopHeads) {
+    const { source, line, column } = place(template, escaped);
+    for (const { name, flags } of profiles)
+      assertSyntaxError(source, `${desc} (${name})`, [...(extra ?? []), ...flags], { message: reservedLet, line, column });
+  }
+
+  // The rows of #3087.
+  for (const { name, flags } of profiles) {
+    assertSyntaxError(`for (let ${escaped} = 0; false; ) {}\nconsole.log("after");\n`, `#3087's for(;;) row (${name})`,
+      flags, { message: reservedLet, line: 1, column: 10 });
+    assertSyntaxError(`for (const ${escaped} in {}) {}\nconsole.log("after");\n`, `#3087's for-in row (${name})`,
+      flags, { message: reservedLet, line: 1, column: 12 });
+  }
+
+  // The other strict mode reserved words written with an escape, at the same
+  // places: refused in every profile at a loop head (guards: each was refused
+  // before #3087 as well, except in a for(;;) head's second declarator, which
+  // was that loop's error while it was off, and is reported at the name as
+  // the first is). `yield` in the head of a loop of a kind that is off is the
+  // compiler's early error and so that loop's, as ADR 0358 decides.
+  {
+    const otherWords = ["st\\u0061tic", "impl\\u0065ments", "interf\\u0061ce", "p\\u0061ckage", "priv\\u0061te",
+      "prot\\u0065cted", "publ\\u0069c"];
+    const unescape = (word: string) => word.replace(/\\u(\w{4})/, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    for (const word of otherWords) {
+      const message = `Strict mode code must not bind reserved word '${unescape(word)}'`;
+      for (const template of ["for (const @ in {}) {}\n", "for (let @ = 0; false; ) {}\n", "for (let [@] = []; false; ) {}\n",
+        "for (let a = 0, @ = 1; false; ) {}\n"]) {
+        const { source, line, column } = place(template, word);
+        for (const { name, flags } of profiles)
+          assertSyntaxError(source, `${JSON.stringify(source)} (${name})`, flags, { message, line, column });
+      }
+    }
+  }
+
+  // Guards: the other places strict code binds a name refused `l\u0065t`
+  // before, each with the error it keeps.
+  const elsewhere = [
+    { desc: "a function's name", template: "function @() {}\n", flags: ["--compat-function"], message: `${reservedLet} as a function name` },
+    { desc: "a function expression's name", template: "(function @() {});\n", flags: ["--compat-function"], message: `${reservedLet} as a function name` },
+    { desc: "a parameter", template: "const f = (@) => 0;\n", message: reservedLet },
+    { desc: "a rest parameter", template: "const f = (...@) => 0;\n", message: reservedLet, at: 12 },
+    { desc: "a name in a parameter's pattern", template: "const f = ({ a: @ }) => 0;\n", message: reservedLet },
+    { desc: "a method's parameter", template: "({ m(@) {} });\n", message: `${reservedLet} in parameters`, at: 4 },
+    { desc: "a catch parameter", template: "try {} catch (@) {}\n", message: reservedLet },
+    { desc: "a name in a catch parameter's pattern", template: "try {} catch ({ a: @ }) {}\n", message: reservedLet },
+    { desc: "a class's name", template: "class @ {}\n", message: reservedLet },
+    { desc: "a class expression's name", template: "(class @ {});\n", message: reservedLet },
+    { desc: "a let declaration", template: "let @ = 1;\n", message: reservedLet },
+    { desc: "a var declaration", template: "var @ = 1;\n", flags: ["--compat-var"], message: reservedLet },
+    { desc: "a shorthand property in a const pattern", template: "const { @ } = {};\n", message: reservedLet },
+    { desc: "an assignment target", template: "[@] = [1];\n", message: reservedLet },
+  ];
+  for (const { desc, template, flags, message, at } of elsewhere) {
+    const { source, line, column } = place(template, escaped);
+    assertSyntaxError(source, `${desc} written ${escaped}`, flags ?? [], { message, line, column: at ?? column });
+  }
+}
+
 // -- Invalid private member destructuring targets (#2697) ------------------------
 
 console.log("Invalid private member destructuring targets...");
