@@ -56,10 +56,7 @@ import {
   WASM_EXNREF_MIN_BROWSERS,
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
-import {
-  extractSourceTests,
-  type SourceTestCase,
-} from "@/lib/playground-tests";
+import { extractSourceTests, sourceTestLines } from "@/lib/playground-tests";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
 import {
   runnerBinaryKind,
@@ -116,42 +113,6 @@ function matchVendoredVersion(
     if (canonicalVersion(v) === target) return v;
   }
   return null;
-}
-
-function testStatusKey(test: Pick<SourceTestCase, "name" | "suite">) {
-  return `${test.suite ?? ""}\u0000${test.name}`;
-}
-
-function failedTestNames(data: {
-  files?: unknown[];
-  results?: unknown[];
-  failedTests?: unknown[];
-}) {
-  const names = new Set<string>();
-  const rows = Array.isArray(data.files)
-    ? data.files
-    : Array.isArray(data.results)
-      ? data.results
-      : [];
-  const addFailedTest = (failed: unknown) => {
-    if (typeof failed !== "string") return;
-    const quoted = failed.match(/Test "([^"]+)"(?: in suite "([^"]+)")?/);
-    names.add(
-      quoted
-        ? testStatusKey({ name: quoted[1], suite: quoted[2] ?? null })
-        : failed,
-    );
-  };
-  if (Array.isArray(data.failedTests)) {
-    for (const failed of data.failedTests) addFailedTest(failed);
-  }
-  for (const row of rows) {
-    if (!row || typeof row !== "object") continue;
-    const failedTests = (row as { failedTests?: unknown }).failedTests;
-    if (!Array.isArray(failedTests)) continue;
-    for (const failed of failedTests) addFailedTest(failed);
-  }
-  return names;
 }
 
 type PlaygroundProps = {
@@ -657,40 +618,7 @@ export function Playground({
         });
       }
       if (runner === "test" && typeof data.totalTests === "number") {
-        const failures = failedTestNames(data);
-        const sourceTests = extractSourceTests(code);
-        const statusKeyCounts = new Map<string, number>();
-        const hasOnly = sourceTests.some(
-          (sourceTest) => sourceTest.status === "only",
-        );
-        for (const sourceTest of sourceTests) {
-          const key = testStatusKey(sourceTest);
-          statusKeyCounts.set(key, (statusKeyCounts.get(key) ?? 0) + 1);
-        }
-        for (const sourceTest of sourceTests) {
-          const key = testStatusKey(sourceTest);
-          if ((statusKeyCounts.get(key) ?? 0) > 1) continue;
-          const failed = failures.has(key);
-          const focusedOut = hasOnly && sourceTest.status !== "only";
-          const statusText =
-            sourceTest.status === "skip"
-              ? "SKIP"
-              : sourceTest.status === "todo"
-                ? "TODO"
-                : focusedOut
-                  ? "SKIP"
-                  : failed
-                    ? "FAIL"
-                    : "PASS";
-          lines.push({
-            kind: failed && !focusedOut ? "err" : "log",
-            text: `${statusText} ${
-              sourceTest.suite ? `${sourceTest.suite} > ` : ""
-            }${sourceTest.name}${
-              sourceTest.status === "only" ? " [only]" : ""
-            } (${sourceTest.assertions} assertions)`,
-          });
-        }
+        lines.push(...sourceTestLines(extractSourceTests(code), data));
         lines.push({
           kind: data.ok === false || data.failed ? "err" : "log",
           text: `${data.passed ?? 0}/${data.totalTests} tests passed${
