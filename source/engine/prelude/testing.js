@@ -3614,6 +3614,31 @@
       if (!snapshotNatives || !snapshotNatives.available())
         throw new Error(`${name} is only available when a snapshot host is installed`);
     }
+    // the snapshot text a toMatchSnapshot or toMatchInlineSnapshot compares, reached as Vitest 4.1.10's
+    // SnapshotClient.match and SnapshotState.match reach it. A step that ends the match early first counts the
+    // snapshot's key and marks it checked, so its stored entry is neither obsolete nor removed by -u: a received value
+    // that is no object under a property shape, a comparison of the shape that throws or does not match (the
+    // snapshot.check natives, before Vitest's markAsChecked), and a serializer that throws (as SnapshotState.match has
+    // counted and checked the key by then, but for an inline matcher leaves an external entry of that key unchecked).
+    // The shape is put over the value between them, where an error counts nothing, as in Vitest
+    function snapshotText(actual, properties, hasProperties, hint, inline) {
+      const check = (keepExternal) => snapshotNatives.check(snapshotTestName, hint, keepExternal);
+      let value = actual;
+      if (hasProperties) {
+        if (!isPropertyShape(actual)) {
+          check(false);
+          throw new Error('Received value must be an object when the matcher has properties');
+        }
+        let matched;
+        try { matched = partialMatch(actual, properties); } catch (e) { check(false); throw e; }
+        if (!matched) {
+          check(false);
+          failed('Snapshot properties mismatched');
+        }
+        value = mergePropertyShape(actual, properties);
+      }
+      try { return addSnapshotLineBreaks(formatSnapshot(value)); } catch (e) { check(inline); throw e; }
+    }
 
     let addCustomMatcher, runPromiseMatcher, forwardPromiseMatcher;
     // the promise of a Promise of the realm's (a subclass's included) settled by p's own state: the handlers' result,
@@ -3688,14 +3713,8 @@
           else if (typeof arg(args, 0) === 'string') hint = arg(args, 0);
         }
         if (args.length > 1 && typeof arg(args, 0) !== 'string' && arg(args, 1)) hint = String(arg(args, 1));
-        const actual = this.#actual;
-        if (hasProperties && !isPropertyShape(actual))
-          throw new Error('Received value must be an object when the matcher has properties');
-        const matched = !hasProperties || partialMatch(actual, properties);
-        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest
-        const received = matched ?
-          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '';
-        const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received, matched), ok = outcome[0], message = outcome[1];
+        const received = snapshotText(this.#actual, properties, hasProperties, hint, false);
+        const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received), ok = outcome[0], message = outcome[1];
         if (!ok) failed(message);
       }
       toMatchInlineSnapshot(...args) {
@@ -3715,15 +3734,8 @@
           } else if (a) throw new Error('toMatchInlineSnapshot inline snapshot must be a string');
         }
         if (args.length > 2 && arg(args, 2)) hint = String(arg(args, 2));
-        const actual = this.#actual;
-        if (hasProperties && !isPropertyShape(actual))
-          throw new Error('Received value must be an object when the matcher has properties');
-        const matched = !hasProperties || partialMatch(actual, properties);
-        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest
-        const received = matched ?
-          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '';
-        const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, matched,
-          argumentIndex);
+        const received = snapshotText(this.#actual, properties, hasProperties, hint, true);
+        const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, argumentIndex);
         const ok = outcome[0], message = outcome[1];
         if (!ok) failed(message);
       }
