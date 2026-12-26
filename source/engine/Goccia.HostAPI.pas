@@ -144,6 +144,57 @@ type
   end;
 procedure SetEmbedderWork(Work: TEmbedderWork);
 procedure DiscardEmbedderWork;
+type
+  { a host's wake-up (TGocciaEngine.WakeHandle): Wake ends the engine's wait for pending work, the one under way or,
+    when none is, the next. It may be called from any thread, and after the engine is freed }
+  IGocciaWakeHandle = interface
+    ['{5F0B6C0E-6E0B-4C0A-9E52-3C1B3B0B7A15}']
+    procedure Wake;
+  end;
+  TWakeSignal = class(TInterfacedObject, IGocciaWakeHandle)
+  private
+    FEvent: PRTLEvent;
+    FRequested: LongInt;
+  public
+    constructor Create;
+    destructor Destroy; override;
+    procedure Wake;
+    { whether it was asked for since the last Take, on the engine's thread }
+    function Take: Boolean;
+    property Event: PRTLEvent read FEvent;
+  end;
+  { the work an engine has left, for a host that runs it in steps (ADR 0359) }
+  TPendingWork = record
+    { whether something is left that a turn will run once its time or its answer comes }
+    Any: Boolean;
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time, as in a run: a
+      fetch, the embedder's host work or an Atomics.waitAsync wait with a timeout. A wait without one may be a timer's
+      to notify, and an import's module is the host's to supply }
+    HoldsClock: Boolean;
+    { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
+      timers', on their own clock, OutsideMs the rest's }
+    TimerMs, OutsideMs: Double;
+  end;
+{ what is left; False when the look at the timers failed, as an entry that is being stopped does, which counts them as
+  due }
+function ReadPendingWork(out Work: TPendingWork): Boolean;
+{ the timers follow the monotonic clock from here on (a host runs pending work in steps), or wait for a run, which moves
+  their clock from one to the next }
+function SetTimersPaced(On: Boolean): Boolean;
+{ an entry that a limit or a stop request ended may have stopped inside a timer's callback: what that left half done in
+  the timers is put right }
+procedure RecoverTimers;
+{ the promise callbacks that are ready, with the rejection events they bring and what those queue, until none is }
+function RunReadyJobs: Boolean;
+{ waits until a turn has something to run, Signal is set, TimeoutMs passed (negative: no bound) or the run's abort handle
+  asks to stop; it does not wait when nothing is left. The run's time limit stands still meanwhile. ClockStands: the
+  timers' clock is not paced (a deterministic engine), so no time passes unless Work.HoldsClock, and the clock moves by
+  the wait instead. Signal is taken only by a wait, so a wake that came while there was none ends the next. False with an error pending: a limit, a stop request or the embedder's Pump }
+function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
+{ one turn: the finished fetches, async waits, embedder work, promise callbacks, fetch tasks, FinalizationRegistry
+  cleanups and timers that are ready when it starts, with the promise callbacks each brings. It waits for nothing, and
+  what it starts waits for the next turn. False with an uncaught error pending; the work it had not come to stays }
+function RunTurn: Boolean;
 { drops the work a run that failed or aborted left pending, while its limits are still in force: its jobs, the
   rejections it left, its timers and intervals, fetch completions, the embedder's host work, Atomics.waitAsync waits
   and the FinalizationRegistry cleanup and registrations since WeakMark, so none of it runs in the engine's next run. The module evaluations it
@@ -225,7 +276,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
@@ -1981,6 +2032,13 @@ var Ms: Double;
 begin
   Result := PerformanceNowMs(Ms);
   if Result then Res := MkDouble(Ms);
+end;
+
+{ monotonicNow(): the same clock with its fractions, which paced timers follow (prelude/timers.js) }
+function Host_MonotonicNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(GetNanoseconds / 1000000);
+  Result := True;
 end;
 
 { hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
@@ -4128,6 +4186,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
+  DefineNative(RootAt(TempTop - 1), 'monotonicNow', Host_MonotonicNow, 0);
   DefineNative(RootAt(TempTop - 1), 'performanceNow', Host_PerformanceNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
@@ -4932,17 +4991,22 @@ begin
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;
-var Work: TEmbedderWork; Queued: Integer; Waiting: TValue; Stops: Boolean;
+var Work: TEmbedderWork; Queued, Base: Integer; Waiting: TValue; Stops: Boolean;
 begin
   Work := EmbedderWork;
   { the deadline is read here too, not only from the timer thread's flag, which it sets once it is scheduled }
   if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
   Queued := PendingJobCount;
   Waiting := WaitingImportList;
+  Base := TempTop;
   PushRoot(Waiting);
-  Result := Work.Pump(TimeoutMs);
-  Waiting := RootAt(TempTop - 1);
-  PopRoots(1);
+  { the pump is the embedder's, and may raise }
+  try
+    Result := Work.Pump(TimeoutMs);
+  finally
+    Waiting := RootAt(Base);
+    PopRoots(TempTop - Base);
+  end;
   { a pump that failed, or during which the deadline passed, delivered nothing the run goes on with: the reactions
     its results queued do not run, as a job taken after an abort does not (a timed-out test's continuation stays
     stopped, and the next run on the engine does not see them) }
@@ -4956,11 +5020,14 @@ begin
   if Stops then Result := AbortInterrupted;
 end;
 
+const
+  { how long the embedder's Pump may wait before the engine looks at its other work }
+  MAX_PUMP_WAIT_MS = 10;
+
 function EmbedderWorkWait: Cardinal;
-const MaxWaitMs = 10;
 var Remaining: Int64; Due, Now_: QWord;
 begin
-  Result := MaxWaitMs;
+  Result := MAX_PUMP_WAIT_MS;
   Remaining := LimitRemainingMs;
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
   if not AsyncWaitsPending then Exit;
@@ -5142,6 +5209,247 @@ begin
   Result := RunEventLoopIn(False);
 end;
 
+{ ---------------- pending work in steps (ADR 0359) ---------------- }
+
+constructor TWakeSignal.Create;
+begin
+  inherited Create;
+  FEvent := RTLEventCreate;
+  { on Windows a system without room for another handle gives none, and a wait on none would not wait }
+  if FEvent = nil then raise EOSError.Create('The engine could not make the event that wakes it');
+end;
+
+destructor TWakeSignal.Destroy;
+begin
+  if FEvent <> nil then RTLEventDestroy(FEvent);
+  inherited Destroy;
+end;
+
+procedure TWakeSignal.Wake;
+begin
+  InterlockedExchange(FRequested, 1);
+  RTLEventSetEvent(FEvent);
+end;
+
+function TWakeSignal.Take: Boolean;
+begin
+  Result := InterlockedExchange(FRequested, 0) <> 0;
+end;
+
+{ shared.timers[Name](Arg), in Res; True with Res undefined in a host without timers }
+function CallTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
+var T, F: TValue; Timers, Key: PStr;
+begin
+  Res := VUndefined;
+  if not IsObject(FireNextV) then Exit(True);
+  { both atoms first: making one may collect, and then nothing allocates before the call }
+  Timers := AtomOf('timers');
+  Key := AtomOf(Name);
+  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and CallValue(F, VUndefined, @Arg, 1, Res);
+end;
+
+{ shared.timers[Name](Arg), a call that runs nothing of the script's: outside the entry's limits, so that it is not
+  charged and a low frame limit does not refuse it }
+function AskTimers(const Name: UnicodeString; Arg: TValue; out Res: TValue): Boolean;
+var T, F: TValue; Timers, Key: PStr; Ran: Boolean;
+begin
+  Res := VUndefined;
+  Timers := AtomOf('timers');
+  Key := AtomOf(Name);
+  Result := GetV(SharedV, Timers, T) and GetV(T, Key, F) and RunSetup(F, Res, Ran, @Arg, 1);
+end;
+
+function TimersWaiting: Boolean;
+begin
+  Result := (IsObject(TimerQueue) and (MapCount(TimerQueue) > 0)) or
+    (IsObject(TimerHostTasks) and (ArrayLen(ObjOf(TimerHostTasks)) > 0));
+end;
+
+function SetTimersPaced(On: Boolean): Boolean;
+var R: TValue;
+begin
+  Result := CallTimers('setPaced', MkBool(On), R);
+end;
+
+procedure RecoverTimers;
+var R: TValue;
+begin
+  if IsObject(FireNextV) and not AskTimers('stopped', VUndefined, R) then Pending := VUndefined;
+end;
+
+function RunReadyJobs: Boolean;
+begin
+  Result := Checkpoint;
+end;
+
+function ReadPendingWork(out Work: TPendingWork): Boolean;
+var R: TValue; Fetches, Waits, Now_: QWord; FetchesReady, WaitsReady, Outside: Boolean;
+begin
+  Result := True;
+  FetchesReady := FetchReady(Fetches);
+  WaitsReady := AsyncWaitsReady(Waits);
+  { a wait without a timeout is work once it is notified (WaitsReady): nothing says that it will be }
+  Outside := FetchPending or (Waits <> High(QWord)) or EmbedderWorkPending or ImportsWaiting;
+  Work.HoldsClock := FetchPending or EmbedderWorkPending or (Waits <> High(QWord));
+  Work.OutsideMs := -1;
+  if FetchesReady or WaitsReady or (PendingJobCount > 0) or JobErrorHeld or RejectionsPending or FetchTaskPending or
+    WeakCleanupPending then
+    Work.OutsideMs := 0
+  else
+  begin
+    if Waits < Fetches then Fetches := Waits;
+    if Fetches <> High(QWord) then
+    begin
+      Now_ := GetTickCount64;
+      if Fetches > Now_ then Work.OutsideMs := Fetches - Now_ else Work.OutsideMs := 0;
+    end;
+  end;
+  Work.TimerMs := -1;
+  if TimersWaiting then
+  begin
+    Result := AskTimers('untilDue', VUndefined, R);
+    { timers are there whatever kept the look from them }
+    if not Result then Work.TimerMs := 0
+    else if IsNumber(R) then Work.TimerMs := NumOf(R);
+  end;
+  Work.Any := Outside or (Work.OutsideMs >= 0) or (Work.TimerMs >= 0);
+end;
+
+{ the embedder's work waits for its own wake, for at most Ms, on time of its own: the run's limit gets that time back.
+  Its code that runs past Ms is on the run's time, and so is the whole wait when it called the script (the getter of a
+  result it delivers), which nothing tells apart from the waiting }
+function PumpWait(Ms: Cardinal): Boolean;
+var Left, Now_: Int64;
+begin
+  Left := LimitsSuspend;
+  if Left > 0 then LimitsResume(Left + Ms);
+  MarkCalls;
+  try
+    Result := PumpEmbedderWork(Ms);
+  finally
+    if Left > 0 then
+    begin
+      Now_ := LimitsSuspend;
+      if CallsSinceMark then Left := Max(1, Now_ - Ms)
+      else if Now_ < Left then Left := Now_;
+      LimitsResume(Left);
+    end;
+  end;
+end;
+
+procedure EventWait(E: PRTLEvent; Ms: Cardinal);
+var Left: Int64;
+begin
+  Left := LimitsSuspend;
+  try
+    WaitForRunEvent(E, Ms);
+  finally
+    LimitsResume(Left);
+  end;
+end;
+
+function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
+const
+  LONGEST_WAIT_MS = 3600000;
+  LONGEST_TIMEOUT_MS = 1000000000000;   { some 30 years: in nanoseconds it is within an Int64 }
+var Work: TPendingWork; Until_, Left: Int64; Slice: Cardinal; Ms: Double; R: TValue; Woken: Boolean;
+begin
+  Until_ := 0;
+  Woken := False;
+  if TimeoutMs > LONGEST_TIMEOUT_MS then TimeoutMs := LONGEST_TIMEOUT_MS;
+  if TimeoutMs > 0 then Until_ := GetNanoseconds + TimeoutMs * 1000000;
+  try
+    while True do
+    begin
+      { before the looks below: what comes after them sets it again }
+      RTLEventResetEvent(Signal.Event);
+      { each time: a pump below may have started the first fetch or wait there is }
+      FetchAlsoWakes(Signal.Event);
+      SharedAsyncAlsoWakes(Signal.Event);
+      if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
+      if Woken then Exit(True);
+      if not ReadPendingWork(Work) then Exit(False);
+      if not Work.Any or (Work.OutsideMs = 0) or (Work.TimerMs = 0) or (TimeoutMs = 0) then Exit(True);
+      if ClockStands and not Work.HoldsClock and (Work.TimerMs > 0) then
+      begin
+        { nothing but a timer comes by itself, at a time that comes when it is asked for }
+        if (TimeoutMs < 0) or (Work.TimerMs < TimeoutMs) then Ms := Work.TimerMs else Ms := TimeoutMs;
+        Exit(AskTimers('pass', MkNumber(Ms), R));
+      end;
+      { from here on it waits, which a wake that came before ends }
+      if Signal.Take then Exit(True);
+      Ms := LONGEST_WAIT_MS;
+      if TimeoutMs > 0 then
+      begin
+        Left := Until_ - GetNanoseconds;
+        if Left <= 0 then Exit(True);
+        if Left / 1000000 < Ms then Ms := Left / 1000000;
+      end;
+      if (Work.OutsideMs > 0) and (Work.OutsideMs < Ms) then Ms := Work.OutsideMs;
+      if not ClockStands and (Work.TimerMs > 0) and (Work.TimerMs < Ms) then Ms := Work.TimerMs;
+      Slice := Ceil(Ms);
+      try
+        if EmbedderWorkPending then
+        begin
+          { its Pump waits for the embedder's own wake, and the engine's other work is looked at between its waits }
+          if Slice > MAX_PUMP_WAIT_MS then Slice := MAX_PUMP_WAIT_MS;
+          if not PumpWait(Slice) then Exit(False);
+        end
+        else EventWait(Signal.Event, Slice);
+      finally
+        { a wake that came meanwhile ends this wait, however the wait ends, and no other }
+        Woken := Signal.Take;
+      end;
+    end;
+  finally
+    FetchAlsoWakes(nil);
+    SharedAsyncAlsoWakes(nil);
+  end;
+end;
+
+function RunTurn: Boolean;
+const
+  { a cleanup may leave the next cell dead: a turn takes a finite number of them }
+  MAX_CLEANUPS = 100;
+var R: TValue; Tasks: Int64; Due: QWord; I: Integer; Fires: Boolean;
+begin
+  Result := False;
+  { what it runs is settled before the first promise callback, whose code may start more: which fetch tasks and timers,
+    and the answers that came from outside, whose promise callbacks run with those that are ready }
+  Tasks := FetchTaskMark;
+  Fires := TimersWaiting;
+  if Fires then
+  begin
+    if not AskTimers('startTurn', VUndefined, R) then Exit;
+    Fires := R = VTrue;
+  end;
+  ClearKeptObjects;
+  if AsyncWaitsPending then PumpAsyncWaits;
+  { ready without one pending: a cancelled request that has ended, to be let go of }
+  if (FetchPending or FetchReady(Due)) and not FetchSettleReady then Exit;
+  if EmbedderWorkPending and not PumpEmbedderWork(0) then Exit;
+  if not Checkpoint then Exit;
+  while FetchTaskPendingBefore(Tasks) do
+    if not RunFetchTask or not Checkpoint then Exit;
+  for I := 1 to MAX_CLEANUPS do
+  begin
+    if not WeakCleanupPending then Break;
+    ClearKeptObjects;
+    if not RunWeakCleanup or not Checkpoint then Exit;
+  end;
+  while Fires do
+  begin
+    ClearKeptObjects;
+    if not CallTimers('fireDue', VUndefined, R) then Exit;
+    if R <> VTrue then Break;
+    if not Checkpoint then Exit;
+    { an interval counts as started again once the microtasks of its callback have run }
+    if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and
+      not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit;
+  end;
+  Result := True;
+end;
+
 procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; const FailText: UnicodeString;
   HasThrown: Boolean);
 begin
@@ -5174,6 +5482,7 @@ begin
       if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
       if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
     end;
+    if AbortKind <> 0 then RestoreAsyncContext;
     DiscardFetches;
     DiscardAsyncWaits;
     DiscardWeakCleanup(WeakMark);

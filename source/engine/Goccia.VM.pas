@@ -928,7 +928,19 @@ function CreateRealm(var R: Integer): Boolean;
   registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack holds, so a first use at
   a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
   the exception pending when F did not run (Ran False) or threw. }
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue = nil; ArgCount: Integer = 0): Boolean;
+type
+  { what runs on this thread's engine as a host's entry begins (ActivationNow), for UnwindActivation }
+  TActivation = record
+    Frames, Handlers, Stack, Roots, Realm, Nesting: Integer;
+  end;
+function ActivationNow: TActivation;
+{ an exception of the host's (its console, a native function of its) left the engine through the script that called it:
+  the calls it cut short end here, as those an uncaught error leaves do, with no handler or finally block run }
+procedure UnwindActivation(const Kept: TActivation);
+{ whether a function of a script's was called since MarkCalls, by code of the host's }
+procedure MarkCalls;
+function CallsSinceMark: Boolean;
 { Top past the register bound every call checks (STACK_MAX, more while RunSetup runs F) }
 function ValueStackFull(Top: Integer): Boolean; noinline;
 { V appended to the running realm's list of the intrinsics preludes register (MapIntrinsic maps one realm's to
@@ -3041,7 +3053,7 @@ threadvar
   { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
   SetupDepth: Integer;
 
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
 var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
@@ -3058,7 +3070,7 @@ begin
     Result := False;
     Inc(SetupDepth);
     try
-      Result := CallValue(F, VUndefined, nil, 0, Res);
+      Result := CallValue(F, VUndefined, Args, ArgCount, Res);
     finally
       Dec(SetupDepth);
       if Result then Pending := RootAt(TempTop - 1);
@@ -3131,7 +3143,7 @@ begin
   Inc(SetupDepth);
   NativeStackLend(Loan, True);
   try
-    Result := CallValue(F, VUndefined, nil, 0, Res);
+    Result := CallValue(F, VUndefined, Args, ArgCount, Res);
   finally
     NativeStackReturn(Loan);
     Dec(SetupDepth);
@@ -9194,6 +9206,53 @@ procedure GenDone(G: PObj); inline;
 begin
   SetKindFlags(G, 3);
   if G^.OKind = okGenerator then G^.Aux2 := VUndefined;
+end;
+
+function ActivationNow: TActivation;
+begin
+  Result.Frames := FrameTop;
+  Result.Handlers := HandlerTop;
+  Result.Stack := StackTop;
+  Result.Roots := TempTop;
+  Result.Realm := CurRealm;
+  Result.Nesting := {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth{$ELSE}0{$ENDIF};
+end;
+
+procedure UnwindActivation(const Kept: TActivation);
+var Fr: PFrame;
+begin
+  while FrameTop > Kept.Frames do
+  begin
+    Fr := FrameAt(FrameTop - 1);
+    CloseUpvals(Fr^.Base);
+    { a generator's frame (GeneratorResume, for-of) }
+    if Fr^.Kind in [3, 4] then GenDone(ObjOf(Fr^.NewTarget));
+    Dec(FrameTop);
+  end;
+  if HandlerTop > Kept.Handlers then HandlerTop := Kept.Handlers;
+  StackTop := Kept.Stack;
+  InjectThrow := False;
+  GenYielded := False;
+  Pending := VUndefined;
+  CurNewTarget := VUndefined;
+  ConstructNT := VUndefined;
+  if CurRealm <> Kept.Realm then SwitchRealm(Kept.Realm);
+  if TempTop > Kept.Roots then PopRoots(TempTop - Kept.Roots);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  NativeDepth := Kept.Nesting;
+  {$ENDIF}
+end;
+
+{ the slot that the next call's frame takes }
+procedure MarkCalls;
+begin
+  EnsureFrameSlot;
+  FrameAt(FrameTop)^.Tpl := nil;
+end;
+
+function CallsSinceMark: Boolean;
+begin
+  Result := FrameAt(FrameTop)^.Tpl <> nil;
 end;
 
 { Mode: 0 next, 1 throw, 2 return }

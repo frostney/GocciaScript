@@ -38,6 +38,8 @@ procedure PumpAsyncWaits;
 { whether an async wait is pending, and the tick the earliest of their timeouts falls due (High(QWord): none) }
 function AsyncWaitsPending: Boolean;
 function NextAsyncDeadline: QWord;
+{ whether PumpAsyncWaits would settle one now; Due is NextAsyncDeadline }
+function AsyncWaitsReady(out Due: QWord): Boolean;
 { unregisters the aborted run's waits and drops their promises }
 procedure DiscardAsyncWaits;
 { a SharedArrayBuffer object of this engine for B; takes a reference to B }
@@ -652,6 +654,14 @@ begin
   Result := High(QWord);
   for I := 0 to AsyncCount - 1 do
     if AsyncLive[I] and (AsyncDeadlines[I] < Result) then Result := AsyncDeadlines[I];
+end;
+
+function AsyncWaitsReady(out Due: QWord): Boolean;
+begin
+  Due := High(QWord);
+  if AsyncPending <= 0 then Exit(False);
+  Due := NextAsyncDeadline;
+  Result := SharedAsyncNotified or (Due <= GetTickCount64);
 end;
 
 procedure PumpAsyncWaits;
