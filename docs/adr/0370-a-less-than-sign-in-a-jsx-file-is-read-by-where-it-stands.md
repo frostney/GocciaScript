@@ -35,9 +35,9 @@ Three places could make the decision. Their costs were measured on this change's
 
 **(a) More rules in the pass.** The pass tracks what holds each position and marks the end of each type, so a `<` inside
 a type is never an element. Cost in code: about 670 lines added to the transformer, 90 removed, and 220 added to its
-unit tests. Cost in time: PERF_A. Risk: the rules are a second reading of the grammar's contexts, which can drift from
-the parser's; an element always holds a `/` and no type does, so a type marked too long can hide no valid element, only
-a type marked too short can still show one.
+unit tests. Cost in time: within the spread between runs on the files `main` also reads (see Evidence). Risk: the rules
+are a second reading of the grammar's contexts, which can drift from the parser's; an element always holds a `/` and no
+type does, so a type marked too long can hide no valid element, only a type marked too short can still show one.
 
 **(b) The pass asks the parser's readers.** ADR 0307 does this for a `new` expression's type arguments, and ADR 0364 for
 each container. For a type the parser's reader (`TypeGrammarAccepts`, `CollectTypeAnnotation`) needs to be told where a
@@ -54,9 +54,10 @@ regular expression), so the parser could ask for JSX text, an attribute's string
 build the call where it meets `<` in a primary expression. The decision would then be the parser's by construction, and
 ADR 0307's probe and ADR 0364's container check would go. Cost in code: the transformer's 5,046 lines replaced by new
 lexer goals and parser productions, plus the source map, the origin map, goccia:ast's token stream (ADR 0163) and its
-comments (ADR 0232), which the pass now produces, rebuilt from the parser. Cost in time: it saves the pass, which is
-PERF_C of a run of a file that is nearly all elements, and nothing on a file without them. Risk: every JSX test, every
-source position in a file with JSX, and the token stream that goccia:ast reports change at once.
+comments (ADR 0232), which the pass now produces, rebuilt from the parser. Cost in time: it saves the pass and its
+checks of containers, 40 to 50% of a run of a file that is nearly all elements (see Evidence), and nothing on a file
+without them. Risk: every JSX test, every source position in a file with JSX, and the token stream that goccia:ast
+reports change at once.
 
 ## Decision
 
@@ -97,12 +98,34 @@ this ADR records the measurements above for when it is taken up.
   198; the other 4 use class index signatures (#3644) and constructor parameter properties, which `main` refuses in a
   `.ts` file too.
 - A real corpus of 777 files with JSX (this repository's website, Excalidraw and the `.tsx` files of TypeScript's own
-  test data), read with `goccia:ast`: 762 give the same tree as on `main`, and 15 differ. Each of the 15 failed on
-  `main` and now reads further: dashed and namespaced tag names, comments in tag names, return types before `=>`, a
-  namespaced tag after a `declare global` body; the 4 with namespaced attribute names, which are not supported, fail at
-  those instead.
-- Time, best of five, alternating production builds of `main` and this change on a Linux sandbox, each input at two
-  sizes four times apart: PERF_TABLE
+  test data), read with `goccia:ast`: 760 give the same tree as on `main`, and 17 differ. Each of the 17 failed on
+  `main`. Ten now read whole: dashed and namespaced tag names, comments in tag names, return types before `=>`, a
+  namespaced tag after a `declare global` body. Two stop at a tag name that TypeScript refuses at the same place, an
+  escape in it or a namespaced name with a member, with a message that says so. The other five fail later: four at
+  namespaced attribute names and one at `export =`, neither of which is supported.
+- Time, best of eleven, alternating production builds of `main` and this change on a Linux sandbox, each input at two
+  sizes four times apart:
+
+| Input | Size | `main` | This change |
+|---|---|---|---|
+| a class and an interface of generic methods | 176 KB | 68 ms | 69 ms |
+| the same | 721 KB | 263 ms | 315 ms |
+| elements in conditionals, each after a block | 356 KB | 260 ms | 286 ms |
+| the same | 1,451 KB | 963 ms | 979 ms |
+| elements 60 deep, conditionals and object types | 147 KB | 66 ms | 67 ms |
+| the same, 240 deep | 568 KB | 227 ms | 223 ms |
+| the elements' input with dashed and member tags, after a `}` on the same line | 360 KB | refused | 275 ms |
+| the same | 1,467 KB | refused | 1,049 ms |
+| that input already rewritten into calls, in a `.ts` file | 649 KB | 147 ms | 137 ms |
+| the same | 2,623 KB | 603 ms | 628 ms |
+| the methods' input with optional generic methods and generic function types | 171 KB | refused | 79 ms |
+| the same | 701 KB | refused | 349 ms |
+
+  Each input takes about four times as long at four times the size. The 721 KB row varies most between runs: two earlier
+  runs gave 292 and 286 ms on `main` against 335 and 289 ms, and the same input at 3 MB, best of three on another
+  machine, took 2,049 ms on `main` and 2,106 ms here. The pass and ADR 0364's check of each container, which (c) would
+  both remove, are the difference between the elements' input and its rewritten form: 275 against 137 ms, and 1,049
+  against 628 ms.
 
 ## Consequences
 

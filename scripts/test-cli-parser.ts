@@ -2391,9 +2391,18 @@ console.log("JSX preprocessor termination...");
   }
 
   // The attribute-list stall is extension-sensitive, so it is pinned to real
-  // files instead of extensionless stdin. `: <T>` looks like a JSX opening tag,
-  // so the children scan runs on the rest of the file and reaches `<T,`, where
-  // no attribute branch consumes the ','.
+  // files instead of extensionless stdin. Among an element's children `<T,`
+  // opens a child, and no attribute branch consumes the ','.
+  const stallSource = [
+    "const e = <a>",
+    "<T,>(v: T): T => v;",
+    "</a>;",
+    "console.log(e);",
+    "",
+  ].join("\n");
+
+  // A type annotation holds no element, so `: <T>` is type syntax in every
+  // extension and the generic arrow after it runs.
   const angleBracketSource = [
     "const g: <T>(x: T) => T = (x) => x;",
     "const w = <T,>(v: T): T => v;",
@@ -2407,7 +2416,7 @@ console.log("JSX preprocessor termination...");
     // zero-progress guard must still turn the stall into a clean error rather
     // than spinning.
     const jsxFile = join(tmp, "stall.jsx");
-    writeFileSync(jsxFile, angleBracketSource);
+    writeFileSync(jsxFile, stallSource);
 
     {
       const label = "attribute list stall in .jsx";
@@ -2420,6 +2429,22 @@ console.log("JSX preprocessor termination...");
         throw new Error(`${label}: expected SyntaxError, got ${JSON.stringify(res.json.error)}`);
       if (!String(res.json.error?.message ?? "").includes("attribute list"))
         throw new Error(`${label}: expected an attribute-list stall, got ${res.json.error?.message}`);
+    }
+
+    // In a '.jsx' file the transformer reads `: <T>` as an annotation's type,
+    // and `<T,>` where an expression starts as no element.
+    const annotationsJsxFile = join(tmp, "annotations.jsx");
+    writeFileSync(annotationsJsxFile, angleBracketSource);
+
+    {
+      const label = "angle-bracket type syntax in .jsx";
+      const res = runLoaderJson("", [annotationsJsxFile], {
+        timeout: JSX_SCAN_TIMEOUT_MS,
+      });
+      if (res.exitCode !== 0)
+        throw new Error(`${label}: should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== "ab\n")
+        throw new Error(`${label}: expected "ab", got ${JSON.stringify(res.json.output)}`);
     }
 
     // The same source in a '.ts' file is never handed to the transformer, so
