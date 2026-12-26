@@ -1389,7 +1389,7 @@ end;
   at its fetch() call }
 function SettleAnswer(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
   const AHops: array of THop; const P: TPendingFetch): Boolean;
-var I, Base: Integer; B: PObj; HasBody: Boolean; Len, Need: Int64; E, Pair: TValue; URL: string;
+var I, Base: Integer; B: PObj; HasBody: Boolean; Len, Need, Report: Int64; E, Pair: TValue; URL: string;
 begin
   for I := 0 to High(AHops) do
   begin
@@ -1406,7 +1406,12 @@ begin
     begin
       if AScope <> '' then
       begin
-        if not NewPermissionDenied('net', AScope, '', E) then Exit(False);
+        { a PermissionDenied that does not fit rejects the fetch with the limit's RangeError, as any other error }
+        if not NewPermissionDenied('net', AScope, '', E) then
+        begin
+          E := Pending;
+          Pending := VUndefined;
+        end;
       end
       else
         E := MakeError(TypeErrorProto, AError);
@@ -1418,17 +1423,22 @@ begin
     Len := Length(AResponse.Body);
     URL := AResponse.FinalURL;
     if URL = '' then URL := P.URL;
-    Need := 0;
+    { the URL, the status text and the headers are reserved with or without a body: the URL is as long as the script
+      made it }
+    Need := ValueArrayBytes(Length(AResponse.Headers)) + ObjectCellBytes +
+      StringBytes(Length(AResponse.StatusText)) + StringBytes(Length(URL));
+    for I := 0 to High(AResponse.Headers) do
+      Inc(Need, ValueArrayBytes(2) + ObjectCellBytes +
+        StringBytes(Length(AResponse.Headers[I].Name)) + StringBytes(Length(AResponse.Headers[I].Value)));
     if HasBody then
     begin
       RootShapeFor(RealmArrayBufferProto);
-      Need := BufferBytes(Len) + ValueArrayBytes(Length(AResponse.Headers)) + ObjectCellBytes +
-        StringBytes(Length(AResponse.StatusText)) + StringBytes(Length(URL));
-      for I := 0 to High(AResponse.Headers) do
-        Inc(Need, ValueArrayBytes(2) + ObjectCellBytes +
-          StringBytes(Length(AResponse.Headers[I].Name)) + StringBytes(Length(AResponse.Headers[I].Value)));
-    end;
-    if HasBody and not HeapReserve(Need, Len) then
+      Inc(Need, BufferBytes(Len));
+      Report := Len;
+    end
+    else
+      Report := Need;
+    if not HeapReserve(Need, Report) then
     begin
       { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
       NoteReserveRefusal;

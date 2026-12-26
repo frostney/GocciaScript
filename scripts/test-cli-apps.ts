@@ -23353,6 +23353,199 @@ await section("Memory budget: a substring of a built string is reserved before i
   }
 });
 
+// A string result whose length the script chose is reserved before it is made,
+// as `repeat` is (ADR 0202): the buffer a concatenation grows into (#2890) and
+// the copy a built-in makes of the text it built outside the heap (#2891).
+// Before, the result that did not fit was made and kept, the live heap passed
+// the limit, and the refusal that followed came again inside the script's catch
+// block. Each program keeps results until one is refused: the handler's line
+// must be printed and the peak live heap must stay within the limit. The count
+// before the refusal is expected too, so that a reservation that refuses a
+// result that fits is caught as well. A plain input and each result take 4 MB
+// of the 15 MiB, so two results fit beside the input and a third does not. A
+// concatenation's buffer is twice its result while that fits, so the first
+// result takes 8 MB and the second, made at its own size, does not fit; an
+// input made by concatenation holds such a buffer, so one result fits beside it.
+// `normalize("NFD")` doubles a 2 MB input, so three of its results fit.
+// `btoa` keeps no result at 15 MiB, so it runs at 18 MiB, where one result
+// fits beside its input, the bytes it encodes and the string it appends to;
+// main passes that limit before its first result. On a 64-bit build every
+// count holds from 14.5 to 16 MiB; a 32-bit build's smaller heap moves the
+// upper end down by 0.2 to 0.5 MiB, so 15 MiB keeps about half a MiB on each
+// side. An error message and its stack, a resolved specifier and a response's
+// URL are copied more than once on their way in: the TypeError runs at 32 MiB,
+// where main passes the limit, and its cases and the HEAD response check the
+// refusal and the peak only. `import.meta.resolve` keeps no result before its
+// refusal at 15 MiB, where main keeps one. `import()` with a type attribute
+// copies its request key, a 9 MB copy of the specifier that does not fit
+// beside it. A denied import's error quotes the path in its message, its scope
+// and the host's suggestion. A denied fetch's error quotes the host, and runs
+// at 32 MiB, where main passes the limit. Both check the refusal and the peak
+// only.
+await section("Memory budget: a string result is reserved before it is made (#2890, #2891)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const plain = '"a".repeat(2000000)';
+    // made: the results kept before the refusal, or null where only the refusal and the peak are checked; module:
+    // the program is a module (import.meta, top-level await); limit: --max-memory, 15MiB unless given; args: more
+    // runner options
+    type Options = { module?: boolean; limit?: string; args?: string[] };
+    const typeError =
+      "(() => { try { return null[s]; } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()";
+    const cases: Record<string, [input: string, expression: string, made: number | null, options?: Options]> = {
+      "+": [plain, 's + "y"', 1],
+      "+ with the string on the right": [plain, '"y" + s', 1],
+      "concat": [plain, 's.concat("y")', 1],
+      "a template literal": [plain, "`${s}y`", 1],
+      "toUpperCase": [plain, "s.toUpperCase()", 2],
+      "toLowerCase": ['"A".repeat(2000000)', "s.toLowerCase()", 2],
+      "toLocaleUpperCase": [plain, "s.toLocaleUpperCase()", 2],
+      "toWellFormed": ['"\\ud800" + "a".repeat(1999999)', "s.toWellFormed()", 1],
+      "normalize": ['"\\u00e9".repeat(1000000)', 's.normalize("NFD")', 3],
+      "encodeURIComponent": [plain, "encodeURIComponent(s)", 2],
+      "decodeURIComponent": ['"%41" + "a".repeat(1999999)', "decodeURIComponent(s)", 1],
+      "replace with a RegExp": [plain, 's.replace(/a/, "b")', 2],
+      "Error.prototype.toString": [plain, 'Error.prototype.toString.call({ name: "E", message: s })', 2],
+      "Object.prototype.toString": [plain, "Object.prototype.toString.call({ [Symbol.toStringTag]: s })", 2],
+      "btoa": [plain, "btoa(s)", 1, { limit: "18MiB" }],
+      "a TypeError that quotes a property key": [plain, typeError, null, { limit: "32MiB" }],
+      "a TypeError that quotes a property key, with --hide-paths": [plain, typeError, null,
+        { limit: "32MiB", args: ["--hide-paths"] }],
+      "import.meta.resolve": [plain, 'import.meta.resolve("./" + s)', 0, { module: true }],
+      "import() with a type attribute": ['"./x".repeat(1500000)', 'await import(s, { with: { type: "text" } })', 0,
+        { module: true }],
+      "a HEAD response's URL": ['"data:," + "a".repeat(2000000)', 'await fetch(s, { method: "HEAD" })', null,
+        { module: true }],
+      "a denied import's error, which quotes the path": [plain,
+        'await (async () => { try { return await import("/zz/" + s + ".js"); } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()',
+        null, { module: true }],
+      "a denied fetch's error, which quotes the host": [plain,
+        'await (async () => { try { return await fetch("http://" + s + ".example/"); } catch (e) { if (e instanceof RangeError) throw e; return e.message; } })()',
+        null, { module: true, limit: "32MiB" }],
+    };
+    const failures: string[] = [];
+    for (const [label, [input, expression, made, { module, limit = "15MiB", args = [] } = {}]] of Object.entries(cases)) {
+      const file = join(tmp, "string-result.js");
+      writeFileSync(
+        file,
+        [
+          ...(module ? ["export {};"] : []),
+          `const s = ${input};`,
+          "const kept = [];",
+          "let made = 0;",
+          "try {",
+          `  for (const _ of Array.from({ length: 12 })) { kept.push(${expression}); made++; }`,
+          '  console.log("made=" + made + ", no refusal");',
+          "} catch (e) {",
+          '  console.log("made=" + made + ", caught " + e.name);',
+          "}",
+          "",
+        ].join("\n"),
+      );
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, ...args, "--output=json", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const output = run.stdout.toString() + run.stderr.toString();
+      let json;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}:\n${output}`);
+        continue;
+      }
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const expected = made === null ? /^made=\d+, caught RangeError$/.test(said) : said === `made=${made}, caught RangeError`;
+      if (run.exitCode !== 0 || !expected)
+        failures.push(`${label}: the refusal should reach the script's catch block` +
+          (made === null ? "" : ` after ${made} kept ${made === 1 ? "result" : "results"}`) +
+          `, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A run of appends near the limit regrows the string's buffer a few times
+// before the limit refuses one, rather than copying the string, and
+// collecting, at every append. A buffer that grew by what one append needs
+// once twice the result no longer fitted made each later append reserve a new
+// buffer, run a major collection and copy the whole string: at 9 MiB the
+// 4-character appends took 48 s, 5 s of it on the CPU, where main takes
+// 0.06 s. The work is counted, not timed: the collections, and the bytes
+// allocated during the run, which count every copy. One copy per append gives
+// tens of thousands of collections and gigabytes of copies; these runs make at
+// most 41 collections and allocate under 9 times the limit. The string reaches
+// at least 40% of the limit (45% to 48% here), so a rule that refuses early
+// fails too, and the peak stays within the limit. 9 MiB and 24 MiB took that
+// path for the appends, 9 MiB and 16 MiB for btoa, which builds its result by
+// appending.
+await section("Memory budget: appends near the limit regrow a few times, not at every append (#2890)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const loop = (append: string) =>
+      [
+        'let s = "a".repeat(1000);',
+        "let n = 0;",
+        `try { while (true) { s += ${append}; n++; } } catch (e) { console.log(e.name + " len=" + s.length); }`,
+        "",
+      ].join("\n");
+    const btoa = 'try { console.log("ok len=" + btoa("a".repeat(2000000)).length); } catch (e) { console.log(e.name); }\n';
+    // source, limit, whether the string's length is checked
+    const cases: [label: string, source: string, limit: string, grows: boolean][] = [
+      ["1-character appends at 9 MiB", loop('"b"'), "9MiB", true],
+      ["1-character appends at 24 MiB", loop('"b"'), "24MiB", true],
+      ["4-character appends at 9 MiB", loop('"bcde"'), "9MiB", true],
+      ["4-character appends at 24 MiB", loop('"bcde"'), "24MiB", true],
+      ["btoa at 9 MiB", btoa, "9MiB", false],
+      ["btoa at 16 MiB", btoa, "16MiB", false],
+    ];
+    const failures: string[] = [];
+    for (const [label, source, limit, grows] of cases) {
+      const file = join(tmp, "appends.js");
+      writeFileSync(file, source);
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", "--output=json", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const output = run.stdout.toString() + run.stderr.toString();
+      let json;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${output}`);
+        continue;
+      }
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const len = Number(/^RangeError len=(\d+)$/.exec(said)?.[1] ?? NaN);
+      if (run.exitCode !== 0 || !(grows ? Number.isFinite(len) : /^(RangeError|ok len=2666668)$/.test(said)))
+        failures.push(`${label}: the refusal should reach the script's catch block, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.collections > 200)
+        failures.push(`${label}: ${gc.collections} collections, more than 200: the buffer regrows at every append`);
+      if (gc.allocatedDuringRunBytes > 16 * gc.limitBytes)
+        failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 16 times the limit: the string is copied at every append`);
+      if (grows && Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
+        failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // With --max-stack=0 nothing bounds a bytecode recursion but the memory
 // ceiling, so the VM stacks are charged to it (ADR 0130). They were neither
 // charged nor gated before, and this script grew until the kernel's OOM
