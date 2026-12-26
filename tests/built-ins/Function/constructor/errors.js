@@ -12,6 +12,16 @@ describe("Function constructor errors", () => {
     expect(() => new Function("@bad", "return 1")).toThrow(SyntaxError);
   });
 
+  test("an empty parameter string before another leaves an empty parameter and throws SyntaxError", () => {
+    expect(() => new Function("", "a", "return 1")).toThrow(SyntaxError);
+    expect(() => new Function("", "", "return 1")).toThrow(SyntaxError);
+  });
+
+  test("an empty parameter string alone or last joins as written", () => {
+    expect(new Function("", "return 1").toString()).toBe("function anonymous(\n) {\nreturn 1\n}");
+    expect(new Function("a", "", "return a").toString()).toBe("function anonymous(a,\n) {\nreturn a\n}");
+  });
+
   test("AsyncFunction constructor rejects await in its parameter list", () => {
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
     expect(() => AsyncFunction("x = await 1", "return x;")).toThrow(SyntaxError);
