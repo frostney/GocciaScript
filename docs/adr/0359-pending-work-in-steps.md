@@ -36,7 +36,8 @@ stays; and `Run` keeps what it does.
 - **One way in.** Runs, calls and steps enter through one scope (`TGocciaEngine.Enter`). It refuses an entry inside
   another one, takes the abort handle, arms the limits and applies the engine's settings, and puts the host's
   floating-point settings back whatever happens. `Create` still masks the exceptions on the thread that makes the
-  engine, because a host's own natives may calculate outside an entry.
+  engine, because a host's own natives may calculate outside an entry. An exception that a host's callback lets out
+  goes on to the host through the same scope, which ends the calls it left, so no later entry goes on with them.
 - **Two clocks, one queue.** The timers keep one queue and one time in it. During a run that time jumps to the next
   timer, as before. From the first step on, it is the monotonic clock plus an offset, so it goes on from where a run
   left it, and it stands still again for the next run. It is the system's clock even when a host environment supplies
@@ -67,7 +68,9 @@ stays; and `Run` keeps what it does.
   `FailOnUnhandledRejection` each entry ends by forgetting the rejections it left, `Run` included, so that an engine
   that is kept does not collect them.
 - **Limits.** They hold for each entry anew. The time limit stands still while a step waits, because it bounds the
-  script and not the host's idle time, and looking at the timers is not charged to the instruction limit. A native
+  script and not the host's idle time, and looking at the timers is not charged to the instruction limit. A wait in
+  which the embedder's `Pump` runs script, as the `then` getter of a result it delivers, is on the limit as a whole,
+  because nothing tells the script's part of it from the rest. A native
   function that a step calls last is measured too, because nothing of the script runs after it to notice the time. A
   request that a step started has no deadline from it, so a `fetch` can outlive the call that made it.
 

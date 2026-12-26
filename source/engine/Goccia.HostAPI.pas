@@ -5315,31 +5315,47 @@ begin
   Work.Any := Outside or (Work.OutsideMs >= 0) or (Work.TimerMs >= 0);
 end;
 
-{ the run's time limit stands still for the wait of at most Ms that follows, which TimeStarts ends with what this
-  returns. Pumped: the embedder's Pump makes it, whose own code may run past it, on the run's time }
-function TimeStands(Ms: Cardinal; Pumped: Boolean): Int64;
+{ the embedder's work waits for its own wake, for at most Ms, on time of its own: the run's limit gets that time back.
+  Its code that runs past Ms is on the run's time, and so is the whole wait when it called the script (the getter of a
+  result it delivers), which nothing tells apart from the waiting }
+function PumpWait(Ms: Cardinal): Boolean;
+var Left, Now_: Int64;
 begin
-  Result := LimitsSuspend;
-  if Pumped and (Result > 0) then LimitsResume(Result + Ms);
+  Left := LimitsSuspend;
+  if Left > 0 then LimitsResume(Left + Ms);
+  MarkCalls;
+  try
+    Result := PumpEmbedderWork(Ms);
+  finally
+    if Left > 0 then
+    begin
+      Now_ := LimitsSuspend;
+      if CallsSinceMark then Left := Max(1, Now_ - Ms)
+      else if Now_ < Left then Left := Now_;
+      LimitsResume(Left);
+    end;
+  end;
 end;
 
-procedure TimeStarts(Left: Int64);
-var Now_: Int64;
+procedure EventWait(E: PRTLEvent; Ms: Cardinal);
+var Left: Int64;
 begin
-  if Left <= 0 then Exit;
-  Now_ := LimitsSuspend;
-  if Now_ < Left then Left := Now_;
-  LimitsResume(Left);
+  Left := LimitsSuspend;
+  try
+    WaitForRunEvent(E, Ms);
+  finally
+    LimitsResume(Left);
+  end;
 end;
 
 function WaitForPendingWork(TimeoutMs: Int64; Signal: TWakeSignal; ClockStands: Boolean): Boolean;
 const
   LONGEST_WAIT_MS = 3600000;
   LONGEST_TIMEOUT_MS = 1000000000000;   { some 30 years: in nanoseconds it is within an Int64 }
-var Work: TPendingWork; Until_, Left, Limit: Int64; Slice: Cardinal; Ms: Double; R: TValue; Ok, Waited: Boolean;
+var Work: TPendingWork; Until_, Left: Int64; Slice: Cardinal; Ms: Double; R: TValue; Woken: Boolean;
 begin
   Until_ := 0;
-  Waited := False;
+  Woken := False;
   if TimeoutMs > LONGEST_TIMEOUT_MS then TimeoutMs := LONGEST_TIMEOUT_MS;
   if TimeoutMs > 0 then Until_ := GetNanoseconds + TimeoutMs * 1000000;
   try
@@ -5351,8 +5367,7 @@ begin
       FetchAlsoWakes(Signal.Event);
       SharedAsyncAlsoWakes(Signal.Event);
       if (Interrupt <> 0) or LimitDeadlinePassed then Exit(AbortInterrupted);
-      { a wake that came during the wait has ended it, also when something else is ready by now: it ends no other }
-      if Waited and Signal.Take then Exit(True);
+      if Woken then Exit(True);
       if not ReadPendingWork(Work) then Exit(False);
       if not Work.Any or (Work.OutsideMs = 0) or (Work.TimerMs = 0) or (TimeoutMs = 0) then Exit(True);
       if ClockStands and not Work.HoldsClock and (Work.TimerMs > 0) then
@@ -5373,27 +5388,17 @@ begin
       if (Work.OutsideMs > 0) and (Work.OutsideMs < Ms) then Ms := Work.OutsideMs;
       if not ClockStands and (Work.TimerMs > 0) and (Work.TimerMs < Ms) then Ms := Work.TimerMs;
       Slice := Ceil(Ms);
-      Waited := True;
-      if EmbedderWorkPending then
-      begin
-        { its Pump waits for the embedder's own wake, and the engine's other work is looked at between its waits }
-        if Slice > MAX_PUMP_WAIT_MS then Slice := MAX_PUMP_WAIT_MS;
-        Limit := TimeStands(Slice, True);
-        try
-          Ok := PumpEmbedderWork(Slice);
-        finally
-          TimeStarts(Limit);
-        end;
-        if not Ok then Exit(False);
-      end
-      else
-      begin
-        Limit := TimeStands(Slice, False);
-        try
-          WaitForRunEvent(Signal.Event, Slice);
-        finally
-          TimeStarts(Limit);
-        end;
+      try
+        if EmbedderWorkPending then
+        begin
+          { its Pump waits for the embedder's own wake, and the engine's other work is looked at between its waits }
+          if Slice > MAX_PUMP_WAIT_MS then Slice := MAX_PUMP_WAIT_MS;
+          if not PumpWait(Slice) then Exit(False);
+        end
+        else EventWait(Signal.Event, Slice);
+      finally
+        { a wake that came meanwhile ends this wait, however the wait ends, and no other }
+        Woken := Signal.Take;
       end;
     end;
   finally
@@ -5421,7 +5426,7 @@ begin
   ClearKeptObjects;
   if AsyncWaitsPending then PumpAsyncWaits;
   { ready without one pending: a cancelled request that has ended, to be let go of }
-  if (FetchPending or FetchReady(Due)) and not FetchPump(True, GetTickCount64) then Exit;
+  if (FetchPending or FetchReady(Due)) and not FetchSettleReady then Exit;
   if EmbedderWorkPending and not PumpEmbedderWork(0) then Exit;
   if not Checkpoint then Exit;
   while FetchTaskPendingBefore(Tasks) do

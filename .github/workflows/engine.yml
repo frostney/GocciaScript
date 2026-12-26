@@ -844,7 +844,7 @@ jobs:
 
       - name: A host runs an engine in steps, with timers in real time and limits on direct calls
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
             -obuild/pending-steps-test scripts/engine/pending-steps-test.pas
           timeout 120 build/pending-steps-test
           # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
@@ -1018,7 +1018,8 @@ jobs:
           set -euo pipefail
           SDK_ROOT="$(xcrun --show-sdk-path)"
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
-            -Fubuild/compiled/targets/testrunner -obuild/pending-steps-test scripts/engine/pending-steps-test.pas
+            -Fubuild/compiled/targets/testrunner -Fusource/shared -obuild/pending-steps-test \
+            scripts/engine/pending-steps-test.pas
 
       # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
       # runs it
@@ -1035,7 +1036,7 @@ jobs:
           fi
           for t in limit-timer-kept-test pending-steps-test; do
             scripts/engine/unit-fpc.sh "$units" -P${{ matrix.cpu }} -T${{ matrix.os }} -vw-n-h-i-l-d-u-t-p-c-x- \
-              "${flags[@]}" "-Fu$units" "-obuild/$t$suffix" scripts/engine/$t.pas
+              "${flags[@]}" "-Fu$units" -Fusource/shared "-obuild/$t$suffix" scripts/engine/$t.pas
           done
 
       # For the heap-verification step of the JavaScript suite job below:

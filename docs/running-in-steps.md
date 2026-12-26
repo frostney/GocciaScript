@@ -91,7 +91,7 @@ With `FailOnUnhandledRejection`, a promise rejected with no handler is returned 
 
 ## Limits
 
-[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions. A globals module, a config and a JavaScript manifest that the host loads between steps are held to them too, because the promise callbacks that are left run with them.
+[The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions. A wait in which the host's own `Pump` runs script, such as the `then` getter of a result it delivers, is counted as a whole. A globals module, a config and a JavaScript manifest that the host loads between steps are held to them too, because the promise callbacks that are left run with them.
 
 When a limit or a stop request ends an entry, `Aborted` says which, and the engine drops all the work that is left, that of earlier steps included, as [after a run](embedding.md#execution-limits). The engine itself stays usable. An entry that was stopped before it began made nothing, so it leaves the work as it was.
 

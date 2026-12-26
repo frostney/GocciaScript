@@ -62,6 +62,9 @@ procedure DiscardFetches;
   (whose signals are then observed), for the run's interrupt, or until the tick Until_ (0: none). False when script
   failed or the run ended }
 function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
+{ settles every request whose answer is there or whose signal's deadline passed, and waits for nothing. False with an
+  exception pending }
+function FetchSettleReady: Boolean;
 { whether FetchPump would do something without waiting (a request that finished, one that waits for its turn and has a
   slot since others were cancelled, a signal deadline that passed); otherwise Due is the tick of the next signal deadline, High(QWord) for none }
 function FetchReady(out Due: QWord): Boolean;
@@ -1528,20 +1531,38 @@ begin
       Pendings[I].Deadline := Now_ + SIGNAL_RECHECK_MS;
 end;
 
+function AnswersThere: Boolean;
+begin
+  if Owner = nil then Exit(False);
+  EnterCriticalSection(Owner.Lock);
+  Result := Owner.Done.Count > 0;
+  LeaveCriticalSection(Owner.Lock);
+end;
+
 function FetchReady(out Due: QWord): Boolean;
 var I: Integer;
 begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
-  EnterCriticalSection(Owner.Lock);
-  Result := Owner.Done.Count > 0;
-  LeaveCriticalSection(Owner.Lock);
+  Result := AnswersThere;
   for I := 0 to High(Pendings) do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
   if Due <= GetTickCount64 then Result := True;
   if not Result and (RunningCount < MAX_FETCH_WORKERS) then
     for I := 0 to High(Pendings) do
       if not Started(Pendings[I]) then Exit(True);
+end;
+
+function FetchSettleReady: Boolean;
+var Passes: Integer;
+begin
+  { a pump that observes a signal leaves the answers to the next one }
+  for Passes := 0 to Length(Pendings) do
+  begin
+    if not FetchPump(True, GetTickCount64) then Exit(False);
+    if not AnswersThere then Break;
+  end;
+  Result := True;
 end;
 
 procedure FetchAlsoWakes(E: PRTLEvent);
@@ -1558,7 +1579,7 @@ begin
 end;
 
 function FetchPump(Block: Boolean; Until_: QWord): Boolean;
-var Taken: TList; I, K, Waits: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
+var Taken: TList; I, K: Integer; W: TFetchWorker; X: TFetchExchange; P: TPendingFetch; Now_, Earliest: QWord;
   Refused: array of THop;
   Settled: Boolean;
   Slice: Cardinal;
@@ -1570,10 +1591,7 @@ begin
   if Block then
     while True do
     begin
-      EnterCriticalSection(Owner.Lock);
-      Waits := Owner.Done.Count;
-      LeaveCriticalSection(Owner.Lock);
-      if Waits > 0 then Break;
+      if AnswersThere then Break;
       if not FetchPending then Exit;
       { the run's deadline passed (InterruptPending looks at it where no timer thread sets the interrupt): a call into
         script ends the run }
