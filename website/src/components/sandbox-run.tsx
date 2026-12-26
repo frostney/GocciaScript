@@ -1,244 +1,55 @@
 "use client";
 
-import { Button } from "@astryxdesign/core/Button";
-import { Divider } from "@astryxdesign/core/Divider";
-import { HStack } from "@astryxdesign/core/HStack";
-import { Text } from "@astryxdesign/core/Text";
 import { VStack } from "@astryxdesign/core/VStack";
-import dynamic from "next/dynamic";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ChoiceRows } from "@/components/choice-rows";
-import {
-  CodePanel,
-  PanelCode,
-  PanelFrame,
-  PanelOutput,
-} from "@/components/code-panel";
+import { CodePanel } from "@/components/code-panel";
 import { TextLink } from "@/components/page-section";
-import { codeLoaded } from "@/lib/code-loaded";
-import { formatBytes } from "@/lib/format-memory";
-import type { OutputLine } from "@/lib/home";
+import { type PanelHost, RunPanel } from "@/components/run-panel";
+import { formatDownload } from "@/lib/format-memory";
+import type { RunSample } from "@/lib/run-sample";
 import {
+  type CommandOption,
   commandLine,
   LIMITS,
   LIMITS_LINK,
   LIMITS_TITLE,
-  outputLines,
   PROGRAMS,
-  type RunOutput,
-  type RunSample,
   sandboxRequest,
 } from "@/lib/sandbox";
 import type { SandboxEngine } from "@/lib/sandbox-engine";
 
-/** Loaded for a visitor who edits. */
-const TextArea = dynamic(() =>
-  import("@astryxdesign/core/TextArea").then((one) => one.TextArea),
-);
-
-/** What the panel shows of the last run asked for here. */
-type Run =
-  | { state: "none" }
-  | { state: "loading" | "running" }
-  | { state: "ended"; output: RunOutput; ms: number }
-  | { state: "failed"; reason: string };
-
-const NONE: Run = { state: "none" };
-
 const engineCode = () => import("@/lib/sandbox-engine");
 
-/** A script to run, change and run again. It starts with what the script
- *  printed for us, so the engine is downloaded only for a visitor who runs it.
- *  Without an `engine`, there is nothing to run and the panel only shows. */
-export function RunPanel({
+/** GocciaRunner on the command line, whose sandbox mode the page runs. */
+const commandHost = (
+  engine: SandboxEngine | null,
+): PanelHost<CommandOption> => ({
+  call: (sample, option) => `$ ${commandLine(sample, option)}`,
+  ...(engine && {
+    code: engineCode,
+    run: async (sample, option, textOf, signal, onStarted) => {
+      const { runSandbox } = await engineCode();
+      return runSandbox(
+        engine,
+        sandboxRequest(sample, option, textOf),
+        signal,
+        onStarted,
+      );
+    },
+    download: engine.bytes ? formatDownload(engine.bytes) : undefined,
+  }),
+});
+
+/** A script and the command that runs it. */
+export function CommandPanel({
   sample,
   engine,
 }: {
-  sample: RunSample;
+  sample: RunSample<CommandOption>;
   engine: SandboxEngine | null;
 }) {
-  const { files, options, choice } = sample;
-  const [name, setName] = useState(files[0].name);
-  const [label, setLabel] = useState(options[0].label);
-  const [edits, setEdits] = useState<Record<string, string>>({});
-  const [isEditing, setIsEditing] = useState(false);
-  const [run, setRun] = useState<Run>(NONE);
-  const latestRun = useRef<AbortController>(null);
-
-  const file = files.find((one) => one.name === name) ?? files[0];
-  const option = options.find((one) => one.label === label) ?? options[0];
-  const textOf = (one: { name: string; text: string }) =>
-    edits[one.name] ?? one.text;
-  const isEdited = files.some((one) => textOf(one) !== one.text);
-  const isBusy = run.state === "loading" || run.state === "running";
-
-  /** Ends the last run: its code or its limit is no longer the one shown. */
-  const forgetRun = () => {
-    latestRun.current?.abort();
-    setRun(NONE);
-  };
-  useEffect(() => () => latestRun.current?.abort(), []);
-  // Before Run is pressed, so that Run waits only for the engine.
-  useEffect(() => {
-    if (engine) engineCode().catch(() => {});
-  }, [engine]);
-
-  const start = async () => {
-    if (!engine) return;
-    latestRun.current?.abort();
-    const controller = new AbortController();
-    latestRun.current = controller;
-    const show = (next: Run) => {
-      if (!controller.signal.aborted) setRun(next);
-    };
-    show({ state: "loading" });
-    try {
-      const { runSandbox } = await codeLoaded(engineCode());
-      let startedAt = performance.now();
-      const output = await runSandbox(
-        engine,
-        sandboxRequest(sample, option, textOf),
-        controller.signal,
-        () => {
-          startedAt = performance.now();
-          show({ state: "running" });
-        },
-      );
-      show(
-        output
-          ? { state: "ended", output, ms: performance.now() - startedAt }
-          : NONE,
-      );
-    } catch (error) {
-      show({
-        state: "failed",
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
-  };
-
-  const output = (): readonly OutputLine[] => {
-    if (run.state === "failed")
-      return [{ text: `Not run: ${run.reason}.`, tone: "failed" }];
-    if (run.state === "ended") return outputLines(run.output);
-    if (isBusy) return [];
-    if (isEdited) return [{ text: "Press Run to see its output." }];
-    return outputLines(option.output);
-  };
-
-  const status = () => {
-    switch (run.state) {
-      case "loading":
-        return "Loading the engine…";
-      case "running":
-        return "Running…";
-      case "ended":
-        return `Ran in this page in ${
-          run.ms < 1000
-            ? `${Math.max(1, Math.round(run.ms))} ms`
-            : `${(run.ms / 1000).toFixed(1)} s`
-        }`;
-      case "failed":
-        return "";
-      default:
-        return engine?.bytes
-          ? `Runs in this page, after a download of ${formatBytes(engine.bytes)}`
-          : "Runs in this page";
-    }
-  };
-
-  const choices = options.length > 1 && (
-    <>
-      <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
-        <Text color="dimmed">{choice}</Text>
-        <HStack role="group" aria-label={choice} gap={1} wrap="wrap">
-          {options.map((one) => (
-            <Button
-              key={one.label}
-              size="sm"
-              label={one.label}
-              variant={one === option ? "choice-on" : "choice"}
-              aria-pressed={one === option}
-              onClick={() => {
-                setLabel(one.label);
-                forgetRun();
-              }}
-            />
-          ))}
-        </HStack>
-      </HStack>
-      <Divider />
-    </>
-  );
-  const controls = engine && (
-    <>
-      <HStack padding={3} gap={3} wrap="wrap" vAlign="center">
-        <Button
-          variant="primary"
-          label="Run"
-          isLoading={isBusy}
-          onClick={start}
-        />
-        <Button
-          variant="secondary"
-          label={isEditing ? "Reset" : "Edit"}
-          onClick={() => {
-            if (isEditing) {
-              setEdits({});
-              forgetRun();
-            }
-            setIsEditing(!isEditing);
-          }}
-        />
-        <Text color="dimmed">{status()}</Text>
-      </HStack>
-      <Divider />
-    </>
-  );
-
-  return (
-    <PanelFrame
-      tabs={files.map(({ name }) => ({ id: name, label: name }))}
-      tabsLabel="File"
-      value={file.name}
-      onChange={setName}
-      label={file.name}
-      footer={
-        <>
-          <Divider />
-          {choices}
-          {controls}
-          <PanelOutput
-            isLive
-            lines={[
-              { text: `$ ${commandLine(sample, option)}`, tone: "dimmed" },
-              ...output(),
-            ]}
-          />
-        </>
-      }
-    >
-      {isEditing ? (
-        <TextArea
-          label={`Edit ${file.name}`}
-          isLabelHidden
-          value={textOf(file)}
-          onChange={(text) => {
-            setEdits({ ...edits, [file.name]: text });
-            forgetRun();
-          }}
-          rows={file.text.trimEnd().split("\n").length + 1}
-          hasSpellCheck={false}
-          hasAutoCorrect={false}
-          autoCapitalize="off"
-          hasAutoFocus
-          width="100%"
-        />
-      ) : (
-        <PanelCode code={file.text.trimEnd()} language={file.language} />
-      )}
-    </PanelFrame>
-  );
+  return <RunPanel sample={sample} host={commandHost(engine)} />;
 }
 
 /** Each limit of a run, with a script that runs into it. */
@@ -263,7 +74,7 @@ export function LimitControls({
         />
         <TextLink href={LIMITS_LINK.href}>{LIMITS_LINK.label}</TextLink>
       </VStack>
-      <RunPanel key={id} sample={limit} engine={engine} />
+      <CommandPanel key={id} sample={limit} engine={engine} />
     </>
   );
 }

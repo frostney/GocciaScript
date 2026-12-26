@@ -4,6 +4,7 @@ import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Install } from "@/components/install";
 import type { ReleaseInfo } from "@/lib/github";
+import { NPM_INSTALL } from "@/lib/install-commands";
 import {
   downloads,
   installWays,
@@ -80,10 +81,11 @@ describe.each([
     expect(html.match(/<div[^>]* hidden=""/g)).toHaveLength(hidden);
   });
 
-  test("tells nobody to install a package that npm does not have", () => {
-    expect(`${html}${renderInstallationMarkdown(release)}`).not.toMatch(
-      /\bnpm\b|\bnpx\b|\bbunx\b/,
-    );
+  test("names one npm package, and no other way through npm", () => {
+    for (const page of [html, renderInstallationMarkdown(release)])
+      expect(page.match(/\bnpm install [\w-]+|\bnpx\b|\bbunx\b/g)).toEqual([
+        NPM_INSTALL,
+      ]);
   });
 });
 

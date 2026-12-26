@@ -533,7 +533,7 @@ jobs:
 
       # The website's browser runner (website/README.md#running-in-the-browser)
       # on these modules: its WASI host, worker and response body, end to end, and
-      # the outputs the Sandbox page shows.
+      # the outputs the Sandbox and WebAssembly pages show.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: matrix.shard == 1
 
@@ -551,7 +551,7 @@ jobs:
           cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
           cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
           GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
-            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts src/__tests__/sandbox-samples.test.ts
+            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts src/__tests__/sandbox-samples.test.ts src/__tests__/webassembly-samples.test.ts
 
       # what the npm package is built from, for the npm-package job
       - name: Package the modules as a release does

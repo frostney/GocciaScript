@@ -12,7 +12,11 @@ import {
   SectionHeading,
   TextLink,
 } from "@/components/page-section";
-import { LimitControls, ProgramTabs, RunPanel } from "@/components/sandbox-run";
+import {
+  CommandPanel,
+  LimitControls,
+  ProgramTabs,
+} from "@/components/sandbox-run";
 import {
   ADD,
   ADD_TITLE,
@@ -23,6 +27,7 @@ import {
   LIMITS_TEXT,
   LIMITS_TITLE,
   ONE_CALL,
+  PACKAGE_LINK,
   SANDBOX_INTRO,
   SANDBOX_TITLE,
   TASK,
@@ -50,7 +55,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
             <TextLink href="#virtual-filesystem">Try the limits</TextLink>
           </HStack>
         </VStack>
-        <RunPanel sample={TASK} engine={engine} />
+        <CommandPanel sample={TASK} engine={engine} />
       </Section>
 
       <Section variant="page-split">
@@ -68,6 +73,7 @@ export function Sandbox({ engine }: { engine: SandboxEngine | null }) {
         <VStack gap={6}>
           <SectionHeading id="integration">{HOSTS_TITLE}</SectionHeading>
           <Prose>{HOSTS_TEXT}</Prose>
+          <TextLink href={PACKAGE_LINK.href}>{PACKAGE_LINK.label}</TextLink>
           <TextLink href={HOSTS_LINK.href}>{HOSTS_LINK.label}</TextLink>
         </VStack>
         <ProgramTabs />

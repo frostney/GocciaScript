@@ -19,6 +19,7 @@ import {
   mkdtempSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -76,9 +77,42 @@ function install(name: string): string {
   return project;
 }
 
+/** The code and the outputs of the website's WebAssembly page. */
+async function pageSamples() {
+  const lib = path.resolve(import.meta.dirname, "../../../website/src/lib");
+  // not a literal, or the type-check here would read the website too
+  const page = await import(path.join(lib, "webassembly.ts"));
+  type Framework = { id: string; steps: { code: string }[] };
+  type Sample = { id: string; code: string; output: { text: string }[] };
+  const sample = ({ code, output }: Sample) => ({
+    code,
+    output: output.map(({ text }) => text).join("\n"),
+  });
+  const named = <T extends { id: string }>(items: T[], id: string) => {
+    const item = items.find((one) => one.id === id);
+    if (!item) throw new Error(`the page has no ${id}`);
+    return item;
+  };
+  return {
+    files: Object.fromEntries(
+      page.FIRST_RUN.files.map(({ name, text }: Record<string, string>) => [
+        name,
+        text,
+      ]),
+    ),
+    justBash: named(page.FRAMEWORKS as Framework[], "just-bash").steps[1].code,
+    node: sample(named(page.HOSTS as Sample[], "node")),
+    session: page.SESSION.map(sample),
+  };
+}
+
 const groups: Record<string, () => Promise<void> | void> = {
-  node() {
+  async node() {
     const project = install("node");
+    writeFileSync(
+      path.join(project, "page.json"),
+      JSON.stringify(await pageSamples()),
+    );
     const files = readdirSync(project).filter((file) =>
       file.endsWith(".test.mjs"),
     );

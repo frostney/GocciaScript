@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Sandbox } from "@/components/sandbox";
-import { outputLines, PROGRAMS, TASK } from "@/lib/sandbox";
+import { outputLines } from "@/lib/run-sample";
+import { PROGRAMS, TASK } from "@/lib/sandbox";
 import { LLM_CALL_TOKENS, TOOL_CALL_FLOWS } from "@/lib/tool-call-comparison";
 
 const WEBSITE = path.join(import.meta.dir, "../..");

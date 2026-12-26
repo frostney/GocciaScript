@@ -1,7 +1,7 @@
 /**
  * The runner of a page: the module and ICU's data come over HTTP, and each run
- * has a Web Worker. The caller says where they are, as `browser.ts` does for
- * the files of the package.
+ * has a Web Worker. The package's own entry (`browser.ts`) and the website,
+ * which serves the modules of several versions, say where they are.
  */
 
 import { loadModule as load } from "./load-module";
@@ -46,7 +46,7 @@ export function createBrowserRunner(page: {
     return handle;
   };
 
-  return createRunner({
+  const { run, runFile } = createRunner({
     maxWorkers: Math.max(2, globalThis.navigator?.hardwareConcurrency ?? 2),
     startWorker,
     loadModule,
@@ -60,4 +60,5 @@ export function createBrowserRunner(page: {
     // the worker answers its own questions
     answer: async () => null,
   });
+  return { run, runFile, loadModule };
 }

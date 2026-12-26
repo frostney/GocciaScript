@@ -226,7 +226,8 @@ const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
 export const WASM = {
   title: "Run it as WebAssembly",
   text: "The runner is also a WebAssembly module. It reaches only the directories you give it. This is with Wasmtime, 47 or later.",
-  link: { href: "/docs/webassembly", label: "Browsers and other runtimes" },
+  npm: "In Node.js, Bun, a browser or an agent, install the npm package instead.",
+  link: { href: "/webassembly", label: "Browsers, agents and other hosts" },
   samples: (release: ReleaseInfo | null) => {
     const { commands, directory } = wasmDownload(tagOf(release));
     const run = `wasmtime run --dir . ${directory}/GocciaRunner.wasm hello.ts`;

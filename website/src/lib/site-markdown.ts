@@ -39,6 +39,7 @@ import {
   versionText,
 } from "@/lib/home";
 import { type Figure, homeFigures } from "@/lib/home-figures";
+import { NPM_INSTALL } from "@/lib/install-commands";
 import {
   DOWNLOADS,
   downloads,
@@ -51,6 +52,7 @@ import {
   SOURCE,
   WASM,
 } from "@/lib/installation";
+import { fetchNpmVersion } from "@/lib/npm";
 import { PERFORMANCE_SUITE_LABELS } from "@/lib/performance-engines";
 import {
   HOW_MEASURED,
@@ -80,9 +82,11 @@ import {
   RESULTS_READING,
   RESULTS_TITLE,
 } from "@/lib/results-text";
+import { outputLines, type RunOption, type RunSample } from "@/lib/run-sample";
 import {
   ADD,
   ADD_TITLE,
+  type CommandOption,
   commandLine,
   HOSTS_LINK,
   HOSTS_TEXT,
@@ -92,9 +96,8 @@ import {
   LIMITS_LINK,
   LIMITS_TITLE,
   ONE_CALL,
-  outputLines,
+  PACKAGE_LINK,
   PROGRAMS,
-  type RunSample,
   SANDBOX_DESCRIPTION,
   SANDBOX_INTRO,
   SANDBOX_TITLE,
@@ -114,6 +117,35 @@ import {
   type Test262DashboardData,
 } from "@/lib/test262-dashboard";
 import { dayAndTime } from "@/lib/utc-date";
+import { packageModules } from "@/lib/vendor-manifest";
+import {
+  AGENT_LINK,
+  AGENT_TITLE,
+  DIFFERENCES,
+  DIFFERENCES_LINK,
+  DIFFERENCES_TITLE,
+  FRAMEWORKS,
+  type ModuleSizes,
+  moduleDownload,
+  moduleSizes,
+  NEEDS,
+  NEEDS_LINK,
+  NEEDS_TITLE,
+  npmVersionText,
+  packageCall,
+  SESSION,
+  SESSION_TEXT,
+  SESSION_TITLE,
+  SIZE_TITLE,
+  sizeFigures,
+  sizeText,
+  WASM_DESCRIPTION,
+  FIRST_RUN as WASM_FIRST_RUN,
+  HOSTS as WASM_HOSTS,
+  HOSTS_TITLE as WASM_HOSTS_TITLE,
+  WASM_INTRO,
+  WASM_TITLE,
+} from "@/lib/webassembly";
 
 export type MarkdownRoute =
   | { kind: "home" }
@@ -124,7 +156,8 @@ export type MarkdownRoute =
   | { kind: "performance" }
   | { kind: "results" }
   | { kind: "playground" }
-  | { kind: "sandbox" };
+  | { kind: "sandbox" }
+  | { kind: "webassembly" };
 
 const EMPTY_EXAMPLE: Example = {
   id: "",
@@ -192,6 +225,7 @@ export function resolveMarkdownRoute(
   if (section === "results") return { kind: "results" };
   if (section === "playground") return { kind: "playground" };
   if (section === "sandbox") return { kind: "sandbox" };
+  if (section === "webassembly") return { kind: "webassembly" };
   return null;
 }
 
@@ -245,11 +279,17 @@ async function homeMarkdown(): Promise<string> {
 }
 
 /** A code sample, and what it printed. */
-function sampleLines({ code, language, output }: CodeSample): string[] {
+function sampleLines({
+  code,
+  language,
+  output,
+  link: more,
+}: Pick<CodeSample, "code" | "language" | "output" | "link">): string[] {
   const lines = [fence(code, language === "bash" ? "sh" : language)];
   if (output) {
     lines.push("", fence(output.map(({ text }) => text).join("\n"), "text"));
   }
+  if (more) lines.push("", link(more));
   return lines;
 }
 
@@ -380,6 +420,10 @@ export function renderInstallationMarkdown(
     WASM.text,
     "",
     ...samples(WASM.samples(release)),
+    WASM.npm,
+    "",
+    fence(NPM_INSTALL, "sh"),
+    "",
     link(WASM.link),
     "",
     `## ${SOURCE.title}`,
@@ -606,8 +650,12 @@ function playgroundMarkdown(searchParams: URLSearchParams): string {
   ].join("\n");
 }
 
-function sandboxMarkdown(): string {
-  const sample = (one: RunSample) => [
+/** A script with its files, and what each choice for it prints. */
+function runSampleLines<Option extends RunOption>(
+  one: RunSample<Option>,
+  call: (sample: RunSample<Option>, option: Option) => string,
+): string[] {
+  return [
     ...one.files.flatMap(({ name, language, text }) => [
       `\`${name}\`:`,
       "",
@@ -617,7 +665,7 @@ function sandboxMarkdown(): string {
     ...one.options.flatMap((option) => [
       fence(
         [
-          `$ ${commandLine(one, option)}`,
+          call(one, option),
           ...outputLines(option.output).map(({ text }) => text),
         ].join("\n"),
         "text",
@@ -625,6 +673,11 @@ function sandboxMarkdown(): string {
       "",
     ]),
   ];
+}
+
+function sandboxMarkdown(): string {
+  const sample = (one: RunSample<CommandOption>) =>
+    runSampleLines(one, (...run) => `$ ${commandLine(...run)}`);
   return [
     frontmatter("Sandbox - GocciaScript", SANDBOX_DESCRIPTION),
     "",
@@ -658,7 +711,7 @@ function sandboxMarkdown(): string {
       ...sampleLines(program),
       "",
     ]),
-    link(HOSTS_LINK),
+    list([link(PACKAGE_LINK), link(HOSTS_LINK)]),
     "",
     `## ${ONE_CALL.title}`,
     "",
@@ -673,6 +726,89 @@ function sandboxMarkdown(): string {
     list(
       ADD.map((item) => `**${item.title}.** ${item.text} ${link(item.link)}`),
     ),
+  ].join("\n");
+}
+
+export function renderWebAssemblyMarkdown(
+  release: ReleaseInfo | null,
+  npmVersion: string | null,
+  sizes: ModuleSizes | null,
+): string {
+  const download = moduleDownload(release);
+  return [
+    frontmatter("WebAssembly - GocciaScript", WASM_DESCRIPTION),
+    "",
+    `# ${WASM_TITLE.before} ${WASM_TITLE.file} ${WASM_TITLE.after}`,
+    "",
+    WASM_INTRO,
+    "",
+    fence(NPM_INSTALL, "sh"),
+    "",
+    ...(npmVersion ? [npmVersionText(npmVersion), ""] : []),
+    link(download),
+    "",
+    ...runSampleLines(WASM_FIRST_RUN, packageCall),
+    `## ${AGENT_TITLE}`,
+    "",
+    ...FRAMEWORKS.flatMap((framework) => [
+      `### ${framework.label}`,
+      "",
+      ...framework.text.flatMap((text) => [text, ""]),
+      ...framework.steps.flatMap((step) => [
+        `${step.title}:`,
+        "",
+        ...sampleLines(step),
+        "",
+      ]),
+    ]),
+    link(AGENT_LINK),
+    "",
+    `## ${SESSION_TITLE}`,
+    "",
+    SESSION_TEXT,
+    "",
+    ...SESSION.flatMap((turn) => [
+      `**${turn.label}** (${turn.flag}): ${turn.text}`,
+      "",
+      ...sampleLines(turn),
+      "",
+    ]),
+    `## ${SIZE_TITLE}`,
+    "",
+    ...(sizes ? [sizeText(sizes), ""] : []),
+    list(sizeFigures(sizes).map(({ value, text }) => `**${value}** ${text}`)),
+    "",
+    `## ${WASM_HOSTS_TITLE}`,
+    "",
+    ...WASM_HOSTS.flatMap((host) => [
+      `### ${host.label}`,
+      "",
+      `${host.versions} ${host.text}`,
+      "",
+      ...sampleLines(host),
+      "",
+    ]),
+    `## ${NEEDS_TITLE}`,
+    "",
+    ...NEEDS.flatMap((need) => [
+      `### ${need.label}: \`${need.flag}\``,
+      "",
+      need.text,
+      "",
+      ...runSampleLines(need, packageCall),
+    ]),
+    link(NEEDS_LINK),
+    "",
+    `## ${DIFFERENCES_TITLE}`,
+    "",
+    list(
+      DIFFERENCES.map(
+        (item) =>
+          `**${item.title}.** ${item.text}${item.link ? ` ${link(item.link)}` : ""}`,
+      ),
+    ),
+    "",
+    link(DIFFERENCES_LINK),
   ].join("\n");
 }
 
@@ -711,5 +847,21 @@ export async function createSiteMarkdown(
       return playgroundMarkdown(searchParams);
     case "sandbox":
       return sandboxMarkdown();
+    case "webassembly": {
+      // Loads on a server only, and this file is tested without one.
+      const { getVendorManifest } = await import(
+        "@/lib/vendor-manifest-server"
+      );
+      const [release, npmVersion] = await Promise.all([
+        fetchLatestRelease(),
+        fetchNpmVersion(),
+      ]);
+      const vendored = packageModules(getVendorManifest());
+      return renderWebAssemblyMarkdown(
+        release,
+        npmVersion,
+        vendored && moduleSizes(vendored),
+      );
+    }
   }
 }

@@ -15,6 +15,7 @@ import {
   ReachControls,
 } from "@/components/home-controls";
 import {
+  CodeText,
   PageSection,
   Prose,
   SectionHeading,
@@ -124,15 +125,7 @@ export function Home({
         <SectionHeading>{LANGUAGE.title}</SectionHeading>
         <VStack gap={6}>
           <Prose>
-            {LANGUAGE.text.split("`").map((part, index) =>
-              index % 2 === 0 ? (
-                part
-              ) : (
-                <Text key={part} type="code">
-                  {part}
-                </Text>
-              ),
-            )}
+            <CodeText>{LANGUAGE.text}</CodeText>
           </Prose>
           <TextLink href={LANGUAGE.link.href}>{LANGUAGE.link.label}</TextLink>
         </VStack>

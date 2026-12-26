@@ -15,10 +15,19 @@ import {
   renderCompatibilityMarkdown,
   renderHomeMarkdown,
   renderPerformanceMarkdown,
+  renderWebAssemblyMarkdown,
   resolveMarkdownRoute,
   yamlScalar,
 } from "@/lib/site-markdown";
 import type { Test262DashboardData } from "@/lib/test262-dashboard";
+import {
+  FIRST_RUN,
+  FRAMEWORKS,
+  NEEDS,
+  packageCall,
+  SESSION,
+  HOSTS as WASM_HOSTS,
+} from "@/lib/webassembly";
 import {
   EPYC,
   performanceData,
@@ -162,6 +171,9 @@ describe("resolveMarkdownRoute", () => {
       kind: "playground",
     });
     expect(resolveMarkdownRoute(["sandbox"])).toEqual({ kind: "sandbox" });
+    expect(resolveMarkdownRoute(["webassembly"])).toEqual({
+      kind: "webassembly",
+    });
   });
 
   test("does not invent markdown for unknown routes", () => {
@@ -200,6 +212,24 @@ describe("createSiteMarkdown", () => {
     for (const { code } of PROGRAMS) expect(markdown).toContain(code);
     for (const { value } of ONE_CALL.figures)
       expect(markdown).toContain(`**${value}**`);
+  });
+
+  test("WebAssembly Markdown has every file, command and output of the page", () => {
+    const markdown = renderWebAssemblyMarkdown(null, "0.22.0", null);
+    for (const sample of [FIRST_RUN, ...NEEDS]) {
+      for (const { text } of sample.files)
+        expect(markdown).toContain(text.trimEnd());
+      for (const option of sample.options)
+        expect(markdown).toContain(`${packageCall(sample, option)}\n`);
+    }
+    for (const { code } of FRAMEWORKS.flatMap(({ steps }) => steps))
+      expect(markdown).toContain(code);
+    for (const { code, output } of [...SESSION, ...WASM_HOSTS]) {
+      expect(markdown).toContain(code);
+      for (const { text } of output ?? []) expect(markdown).toContain(text);
+    }
+    expect(markdown).toContain("Version 0.22.0.");
+    expect(markdown).not.toMatch(/undefined|null|NaN/);
   });
 
   test("home Markdown has what the page shows", () => {
