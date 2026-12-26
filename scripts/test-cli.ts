@@ -4330,7 +4330,7 @@ console.log("Console observable behavior...");
     "let coercions = 0;",
     'console.count({ toString() { coercions++; return "coerced"; } });',
     'console.log("coercions", coercions);',
-    // a Symbol label is a TypeError (Web IDL DOMString), and nothing is counted, timed or printed for it
+    // a Symbol label is a TypeError (Web IDL DOMString), and nothing is counted or printed for it
     'for (const f of [console.count, console.countReset, console.time, console.timeLog, console.timeEnd]) { try { f(Symbol("s")); } catch (e) { console.log(f.name, e.name); } }',
     'console.count("Symbol(s)");',
     'console.group("outer");',

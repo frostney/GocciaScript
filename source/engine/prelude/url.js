@@ -19,12 +19,12 @@
   // %IteratorPrototype%, the URLSearchParams iterators' prototype's prototype
   const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
   // modules.js's Web IDL conversions: USVString (a Symbol is a TypeError), and a sequence from an iterable
-  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf;
+  const usv = shared.toUSVString, sequenceOf = shared.sequenceOf, arrayIterationIntact = shared.arrayIterationIntact;
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   // urlSet's setter kinds: Goccia.URL.Parser's TGocciaURLStateOverride ordinals
   const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;
   // a list append that defines the index (a setter on Array.prototype must not see it)
-  const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
+  const append = (list, v) => { CreateDataPropertyOrThrow(list, list.length, v); };
   // the pairs' index of name, or -1
   const findPair = (list, k) => { for (let i = 0; i < list.length; i++) if (list[i][0] === k) return i; return -1; };
   // the pairs that keep(pair, index) accepts
@@ -50,6 +50,8 @@
     // ---------------- URLSearchParams ----------------
     let paramsList, listOf, isParams;   // set by URLSearchParams's static block
 
+    // set once the class and its iterator prototype below are built
+    let ParamsEntries, ParamsIteratorNext;
     class URLSearchParams {
       #list = [];   // [name, value] pairs
       #url = null;  // the URL whose query this is, if any
@@ -65,6 +67,18 @@
           if (method !== undefined && method !== null) {
             if (typeof method !== 'function')
               throw new TypeError('Failed to construct URLSearchParams: The provided value cannot be converted to a sequence');
+            // another URLSearchParams read through the built-in entries iterator, whose next and the arrays' iteration
+            // are still the originals (read as descriptors): the sequence it gives is its pairs as they are, already
+            // well-formed strings, so they are copied without an iterator and a conversion for each
+            if (method === ParamsEntries && #list in init && arrayIterationIntact()) {
+              const d = getOwnPropertyDescriptor(ParamsIteratorProto, 'next');
+              if (d !== undefined && d.value === ParamsIteratorNext) {
+                const l = init.#list, copy = [];
+                for (let i = 0; i < l.length; i++) append(copy, [l[i][0], l[i][1]]);
+                this.#list = copy;
+                return;
+              }
+            }
             const pairs = sequenceOf(init, method, (pair) => {
               const inner = isObject(pair) ? pair[SymIterator] : undefined;
               if (typeof inner !== 'function')
@@ -74,7 +88,8 @@
             for (let i = 0; i < pairs.length; i++)
               if (pairs[i].length !== 2)
                 throw new TypeError('Failed to construct URLSearchParams: Sequence initializer must contain pairs with exactly two items');
-            for (let i = 0; i < pairs.length; i++) append(this.#list, [pairs[i][0], pairs[i][1]]);
+            // each pair is a list of two that sequenceOf made, so the pairs become the list as they are
+            this.#list = pairs;
           } else {
             // record: each own enumerable key in property order, a Symbol key among them a TypeError; two keys that
             // convert to one name keep the first one's place and the last one's value
@@ -116,7 +131,8 @@
       append(name, value) {
         URLSearchParams.#check(this, 'append');
         if (arguments.length < 2) throw new TypeError("Failed to execute 'append' on 'URLSearchParams': 2 arguments required");
-        append(this.#list, [usv(name), usv(value)]);
+        const k = usv(name), v = usv(value);
+        append(this.#list, [k, v]);
         this.#update();
       }
       delete(name, value = undefined) {
@@ -196,6 +212,7 @@
     }
     // the iterators see the list as it changes (an index into the owner's current pairs)
     const ParamsIteratorProto = ObjectCreate(IteratorProto);
+    // the built-in entries and the iterators' next, which the constructor's copy of another URLSearchParams checks for
     // an iterator's state is its internal slot, a private field that only this class adds (the return of its base
     // hands it the object to add it to): next and structuredClone (which refuses an iterator) see it whatever prototype
     // the iterator has, and an object that only inherits from the iterator prototype lacks it
@@ -207,19 +224,21 @@
       static { iterState = (o) => (o !== null && typeof o === 'object' && #state in o ? o.#state : undefined); }
     }
     // Web IDL: the iterator prototype object's next is writable, enumerable and configurable
-    defineProperty(ParamsIteratorProto, 'next', { __proto__: null, value: { next() {
+    ParamsIteratorNext = { next() {
       const st = iterState(this);
       if (st === undefined) throw new TypeError('next method called on incompatible receiver');
       const list = listOf(st.owner);
       if (st.i >= list.length) return { value: undefined, done: true };
       const p = list[st.i++];
       return { value: st.kind === 0 ? p[0] : st.kind === 1 ? p[1] : [p[0], p[1]], done: false };
-    } }.next, writable: true, enumerable: true, configurable: true });
+    } }.next;
+    defineProperty(ParamsIteratorProto, 'next', { __proto__: null, value: ParamsIteratorNext, writable: true, enumerable: true, configurable: true });
     defineProperty(ParamsIteratorProto, SymToStringTag, { __proto__: null, value: 'URLSearchParams Iterator', configurable: true });
     function makeIterator(owner, kind) {
       return new ParamsIteratorSlots(ObjectCreate(ParamsIteratorProto), { i: 0, kind, owner });
     }
-    hidden(URLSearchParams.prototype, SymIterator, URLSearchParams.prototype.entries);
+    ParamsEntries = URLSearchParams.prototype.entries;
+    hidden(URLSearchParams.prototype, SymIterator, ParamsEntries);
     defineProperty(URLSearchParams.prototype, SymToStringTag, { __proto__: null, value: 'URLSearchParams', configurable: true });
     webIDL(URLSearchParams, ['size', 'append', 'delete', 'get', 'getAll', 'has', 'set', 'sort', 'entries', 'keys', 'values',
       'forEach', 'toString']);

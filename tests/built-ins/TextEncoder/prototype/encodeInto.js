@@ -214,9 +214,11 @@ describe("TextEncoder.prototype.encodeInto's argument conversion (Web IDL)", () 
     expect(log).toEqual(["source"]);
   });
 
-  test("both arguments are required, before either converts", () => {
+  test("a missing or undefined destination converts the source, then fails the destination check", () => {
     const log = [];
-    expect(() => new TextEncoder().encodeInto({ toString() { log.push("source"); return "a"; } })).toThrow(TypeError);
-    expect(log).toEqual([]);
+    const source = { toString() { log.push("source"); return "a"; } };
+    expect(() => new TextEncoder().encodeInto(source)).toThrow("parameter 2 is not of type 'Uint8Array'");
+    expect(() => new TextEncoder().encodeInto(source, undefined)).toThrow("parameter 2 is not of type 'Uint8Array'");
+    expect(log).toEqual(["source", "source"]);
   });
 });

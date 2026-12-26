@@ -516,7 +516,6 @@
       constructor(o, r) { super(o); this.#r = r; }
       static { errorState = (e) => (isObject(e) && #r in e ? e.#r : undefined); }
     }
-    // Web IDL USVString: a lone surrogate becomes U+FFFD
     class ErrorEvent extends null {
       constructor(type, eventInitDict = undefined) {
         if (arguments.length < 1) throw new TypeError("Failed to construct 'ErrorEvent': 1 argument required, but only 0 present.");

@@ -254,6 +254,8 @@ describe("URL constructor's argument conversion (Web IDL USVString)", () => {
     expect(() => new URL(Symbol("x"), "https://example.com/")).toThrow(TypeError);
     expect(() => new URL(Object(Symbol("x")), "https://example.com/")).toThrow(TypeError);
     expect(() => new URL("a", Symbol("b"))).toThrow(TypeError);
+    expect(() => new URL("a", Symbol("b"))).toThrow("Cannot convert a Symbol value to a string");
+    expect(() => new URL(Symbol("x"), "https://example.com/")).toThrow("Cannot convert a Symbol value to a string");
     expect(() => new URL("https://example.com/", Object(Symbol("b")))).toThrow(TypeError);
   });
 

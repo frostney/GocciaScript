@@ -25,7 +25,7 @@ const
     '  const taBuffer = uncurryThis(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), ''buffer'').get);'#10 +
     '  const transferToImmutable = uncurryThis(ArrayBuffer.prototype.transferToImmutable);'#10 +
     '  // a list append that defines the index (a setter on Array.prototype must not see it)'#10 +
-    '  const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };'#10 +
+    '  const append = (list, v) => { CreateDataPropertyOrThrow(list, list.length, v); };'#10 +
     '  // whether proto is on o''s prototype chain (instanceof would call a Symbol.hasInstance a script defined)'#10 +
     '  const getPrototypeOf = Object.getPrototypeOf;'#10 +
     '  const inherits = (o, proto) => { if (o === null || typeof o !== ''object'') return false; for (let p = getPrototypeOf(o); p !== null; p = getPrototypeOf(p)) if (p === proto) return true; return false; };'#10 +
@@ -34,6 +34,10 @@ const
     '  // in the bare profile, before console.js, url.js, web.js, events.js and fetch.js. Built from what is captured here,'#10 +
     '  // so a script that replaces String, String.prototype.toWellFormed or a Symbol''s methods does not reach them.'#10 +
     '  const StringCtor = String, StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed), ReflectApply = Reflect.apply;'#10 +
+    '  const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor, MathTrunc = Math.trunc;'#10 +
+    '  const ArrayPrototype = Array.prototype, SymIterator = Symbol.iterator;'#10 +
+    '  const ArrayValues = ArrayPrototype[SymIterator], ArrayIteratorProto = getPrototypeOf([][SymIterator]());'#10 +
+    '  const ArrayIteratorNext = ArrayIteratorProto.next;'#10 +
     '  // Web IDL DOMString: ToString, which throws a TypeError for a Symbol, and for an object whose ToPrimitive gives one'#10 +
     '  // (a wrapped Symbol); a string comes back as it is. what, when given, opens the message ("construct ''TextDecoder''").'#10 +
     '  // A caller on a hot path may test typeof v === ''string'' itself and call this only for the rest, which saves the call'#10 +
@@ -45,16 +49,36 @@ const
     '  };'#10 +
     '  // Web IDL USVString: the DOMString with each lone surrogate replaced by U+FFFD'#10 +
     '  const toUSVString = (v, what) => StringPrototypeToWellFormed(typeof v === ''string'' ? v : toDOMString(v, what));'#10 +
-    '  // Web IDL "create a sequence from an iterable": the iterator made with method (the @@iterator the caller read once),'#10 +
-    '  // its next read once, and each value converted as it arrives; a conversion that throws ends it without closing the'#10 +
-    '  // iterator. what names the call in the messages ("construct ''Headers''")'#10 +
     '  // (IsCallable: typeof says "function", or "undefined" for a callable [[IsHTMLDDA]] object, B.3.6)'#10 +
     '  const isCallable = (f) => typeof f === ''function'' || (typeof f === ''undefined'' && f !== undefined);'#10 +
     '  const isObject = (v) => v !== null && (typeof v === ''object'' || typeof v === ''function'');'#10 +
+    '  // whether an array''s iteration is still the built-in one: Array.prototype''s @@iterator and %ArrayIteratorPrototype%''s'#10 +
+    '  // next as data properties holding the originals (read as descriptors, so no getter a script put there runs)'#10 +
+    '  const arrayIterationIntact = () => {'#10 +
+    '    const d = getOwnPropertyDescriptor(ArrayIteratorProto, ''next''), m = getOwnPropertyDescriptor(ArrayPrototype, SymIterator);'#10 +
+    '    return d !== undefined && d.value === ArrayIteratorNext && m !== undefined && m.value === ArrayValues;'#10 +
+    '  };'#10 +
+    '  // Web IDL "create a sequence from an iterable": the iterator made with method (the @@iterator the caller read once),'#10 +
+    '  // its next read once, and each value converted as it arrives; a conversion that throws ends it without closing the'#10 +
+    '  // iterator. what names the call in the messages ("construct ''Headers''"). An array whose method is the built-in'#10 +
+    '  // values, while %ArrayIteratorPrototype%.next is the original, is read by index instead: the same reads of its length'#10 +
+    '  // and elements, in the same order, without an iterator object or a result object for each element'#10 +
     '  const sequenceOf = (iterable, method, convert, what) => {'#10 +
+    '    const items = [];'#10 +
+    '    if (method === ArrayValues && ArrayIsArray(iterable)) {'#10 +
+    '      const d = getOwnPropertyDescriptor(ArrayIteratorProto, ''next'');'#10 +
+    '      if (d !== undefined && d.value === ArrayIteratorNext) {'#10 +
+    '        // %ArrayIteratorPrototype%.next reads the length (LengthOfArrayLike) before each element'#10 +
+    '        for (let i = 0; ; i++) {'#10 +
+    '          const len = MathTrunc(+iterable.length);'#10 +
+    '          if (!(i < len)) return items;'#10 +
+    '          append(items, convert(iterable[i]));'#10 +
+    '        }'#10 +
+    '      }'#10 +
+    '    }'#10 +
     '    const it = ReflectApply(method, iterable, []);'#10 +
     '    if (!isObject(it)) throw new TypeError(`Failed to ${what}: the iterator is not an object`);'#10 +
-    '    const next = it.next, items = [];'#10 +
+    '    const next = it.next;'#10 +
     '    for (;;) {'#10 +
     '      if (!isCallable(next)) throw new TypeError(`Failed to ${what}: iterator.next is not a function`);'#10 +
     '      const r = ReflectApply(next, it, []);'#10 +
@@ -66,6 +90,7 @@ const
     '  shared.toDOMString = toDOMString;'#10 +
     '  shared.toUSVString = toUSVString;'#10 +
     '  shared.sequenceOf = sequenceOf;'#10 +
+    '  shared.arrayIterationIntact = arrayIterationIntact;'#10 +
     ''#10 +
     '  const registry = Object.create(null);'#10 +
     '  shared.hostModules = registry;'#10 +

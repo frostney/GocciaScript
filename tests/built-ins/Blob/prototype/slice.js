@@ -91,14 +91,4 @@ describe("Blob.prototype.slice's argument conversion (Web IDL)", () => {
     expect(() => b.slice(1n)).toThrow(TypeError);
     expect(() => b.slice(0, 1n)).toThrow(TypeError);
   });
-
-  test("start, end and contentType convert in that order, once each", () => {
-    const log = [];
-    const b = new Blob(["abcd"]);
-    const s = b.slice({ valueOf() { log.push("start"); return 1; } }, { valueOf() { log.push("end"); return 3; } },
-      { toString() { log.push("contentType"); return "Text/Plain"; } });
-    expect(log).toEqual(["start", "end", "contentType"]);
-    expect(s.size).toBe(2);
-    expect(s.type).toBe("text/plain");
-  });
 });

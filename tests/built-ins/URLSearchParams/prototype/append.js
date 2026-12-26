@@ -96,4 +96,10 @@ describe("URLSearchParams.prototype.append's argument conversion (Web IDL USVStr
     expect(() => p.append({ toString() { throw new RangeError("name"); } }, { toString() { log.push("value"); return "v"; } })).toThrow(RangeError);
     expect(log).toEqual([]);
   });
+
+  test("both arguments convert before the pair is added, so a conversion that changes the list keeps it", () => {
+    const p = new URLSearchParams("a=1");
+    p.append({ toString() { p.delete("a"); return "k"; } }, "v");
+    expect(p.toString()).toBe("k=v");
+  });
 });

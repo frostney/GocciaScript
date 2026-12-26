@@ -955,9 +955,9 @@ const
     '          const m = init.method;'#10 +
     '          // RequestInit''s method is a ByteString, so a Symbol or a character beyond U+00FF (U+017F, whose upper case is'#10 +
     '          // S, among them) is a TypeError. WHATWG Fetch, normalize a method: PATCH is not among the methods whose case'#10 +
-    '          // is changed, so ''patch'' stays as written, a method no server knows, and is refused below. The case changes'#10 +
-    '          // for ASCII letters only: a letter such as U+00DF, whose upper case is SS, does not come back from its upper'#10 +
-    '          // case'#10 +
+    '          // is changed, so ''patch'' stays as written, a method no server knows, and is refused below. The method takes'#10 +
+    '          // its upper case only when that comes back to it in lower case: one with a letter such as U+00DF, whose upper'#10 +
+    '          // case is SS, stays as written'#10 +
     '          if (m !== undefined) {'#10 +
     '            method = byteString(m, "execute ''fetch''");'#10 +
     '            const upper = StringPrototypeToUpperCase(method);'#10 +

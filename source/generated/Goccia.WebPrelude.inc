@@ -606,8 +606,9 @@ const
     '      }'#10 +
     '      encodeInto(source, destination) {'#10 +
     '        TextEncoder.#check(this, ''encodeInto'');'#10 +
-    '        if (arguments.length < 2)'#10 +
-    '          throw new TypeError(`Failed to execute ''encodeInto'' on ''TextEncoder'': 2 arguments required, but only ${arguments.length} present.`);'#10 +
+    '        // Web IDL''s check that both arguments are given is left out: reading arguments here makes every call build an'#10 +
+    '        // arguments object, about a quarter of the call''s time for a short string (#3629). A missing destination'#10 +
+    '        // fails the destination check below instead'#10 +
     '        // Web IDL converts the arguments in order: the source (a USVString, as encode''s input) before the destination is'#10 +
     '        // checked'#10 +
     '        const s = typeof source === ''string'' ? source : toDOMString(source);'#10 +

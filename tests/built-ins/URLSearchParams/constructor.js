@@ -221,6 +221,78 @@ describe("URLSearchParams constructor's argument conversion (Web IDL)", () => {
     expect(calls).toBe(1);
   });
 
+  test("a pair that fails to convert ends the sequence without closing its iterator", () => {
+    const log = [];
+    const init = {
+      [Symbol.iterator]() {
+        let i = 0;
+        return {
+          next() { i++; return i === 1 ? { value: [Symbol("k"), "v"], done: false } : { value: undefined, done: true }; },
+          return() { log.push("return"); return {}; },
+        };
+      },
+    };
+    expect(() => new URLSearchParams(init)).toThrow(TypeError);
+    expect(log).toEqual([]);
+  });
+
+  test("an array init is read as its iterator reads it: a pair added while converting is read too", () => {
+    const init = [["a", { toString() { init.push(["c", "d"]); return "b"; } }]];
+    expect(new URLSearchParams(init).toString()).toBe("a=b&c=d");
+  });
+
+  test("an array init goes through the array iterator's next when a script replaces it", () => {
+    const proto = Object.getPrototypeOf([][Symbol.iterator]());
+    const own = proto.next;
+    let calls = 0;
+    let p;
+    try {
+      proto.next = { next() { calls++; return own.call(this); } }.next;
+      p = new URLSearchParams([["a", "1"], ["b", "2"]]);
+    } finally {
+      proto.next = own;
+    }
+    expect(p.toString()).toBe("a=1&b=2");
+    // the outer array's three steps and each pair's three
+    expect(calls).toBe(9);
+  });
+
+  test("a URLSearchParams init goes through its iterator's next, and its pairs' array iteration, when a script replaces them", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const iterProto = Object.getPrototypeOf(p.entries());
+    const ownNext = iterProto.next;
+    let calls = 0;
+    let q;
+    try {
+      iterProto.next = { next() { calls++; return ownNext.call(this); } }.next;
+      q = new URLSearchParams(p);
+    } finally {
+      iterProto.next = ownNext;
+    }
+    expect(q.toString()).toBe("a=1&b=2");
+    expect(calls).toBe(3);
+    const arrayProto = Object.getPrototypeOf([][Symbol.iterator]());
+    const ownArrayNext = arrayProto.next;
+    calls = 0;
+    try {
+      arrayProto.next = { next() { calls++; return ownArrayNext.call(this); } }.next;
+      q = new URLSearchParams(p);
+    } finally {
+      arrayProto.next = ownArrayNext;
+    }
+    expect(q.toString()).toBe("a=1&b=2");
+    expect(calls).toBe(6);
+  });
+
+  test("a URLSearchParams made from another has pairs of its own", () => {
+    const p = new URLSearchParams("a=1&b=2");
+    const q = new URLSearchParams(p);
+    q.set("a", "3");
+    q.append("c", "4");
+    expect(p.toString()).toBe("a=1&b=2");
+    expect(q.toString()).toBe("a=3&b=2&c=4");
+  });
+
   test("other values convert as ToString does", () => {
     expect(new URLSearchParams(null).toString()).toBe("null=");
     expect(new URLSearchParams(1n).toString()).toBe("1=");
