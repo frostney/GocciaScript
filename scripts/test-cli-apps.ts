@@ -14714,12 +14714,14 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
-    // loop is still making calls: 200 requests would need about 69 MiB.
-    if (exitCode === 0 || !REFUSED_RESERVATION.test(out))
+    // The eighth refusal in a row ends the run (ADR 0210) while the loop is still making calls: 200 requests would
+    // need about 69 MiB. Which kind the eighth is depends on the heap's accounting to the byte, the length of the
+    // script's path included: the request's own reservation refused, or the live heap over the limit at a safe point.
+    // Either shows that the encoded URLs are charged, since the URLs as written would leave the run under the limit.
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
     if (containsLine(out, "loop-done"))
-      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
+      throw new Error(`the eighth refusal should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
     clean(tmp);
