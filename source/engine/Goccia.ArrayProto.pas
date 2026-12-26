@@ -1328,11 +1328,16 @@ begin
     begin
       if not LengthOfArrayLike(Args[I], Len) then begin PopRoots(1); Exit(False); end;
       if N + Len > MAX_SAFE then begin PopRoots(1); Exit(ThrowTypeError('Concat result exceeds the maximum array-like length')); end;
-      { a plain array onto the end of a plain result: append its elements (holes stay holes) }
+      { a plain array onto the end of a plain result: append its elements (holes stay holes). The result grows by
+        as much as the arguments hold with no safe point between them, so each growth is reserved first }
       if FastArr(Args[I]) and FastArr(RootAt(Base)) and (ObjOf(RootAt(Base))^.Elements^.Len = N) and
          (N + Len <= 64 * 1024 * 1024) then
       begin
-        EnsureElementsCap(ObjOf(RootAt(Base)), N + Len);
+        if not EnsureElementsCapReserved(ObjOf(RootAt(Base)), N + Len) then
+        begin
+          PopRoots(1);
+          Exit(ThrowMemoryLimit);
+        end;
         if Len > 0 then
           Move(ObjOf(Args[I])^.Elements^.Data[0], ObjOf(RootAt(Base))^.Elements^.Data[N], Len * SizeOf(TValue));
         ObjOf(RootAt(Base))^.Elements^.Len := N + Len;

@@ -515,11 +515,13 @@ begin
         begin
           PushRoot(MkPtr(NewArray(0, 16)));
           try
+            { as many boundaries as the text has, with no safe point between them: each growth is reserved, and a
+              refusal is the limit's RangeError (Refused fails the operation) }
             while TryICUBreakIteratorNext(BI, Pos) do
             begin
-              ArrayPush(ObjOf(RootAt(TempTop - 1)), MkInt(Pos));
-              if G = isgWord then ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(TryICUBreakIteratorGetRuleStatus(BI) >= 100))
-              else ArrayPush(ObjOf(RootAt(TempTop - 1)), VFalse);
+              if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkInt(Pos)) then begin Refused := True; Break; end;
+              if G = isgWord then V := MkBool(TryICUBreakIteratorGetRuleStatus(BI) >= 100) else V := VFalse;
+              if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), V) then begin Refused := True; Break; end;
             end;
           finally
             ICUBreakIteratorClose(BI);
@@ -614,7 +616,8 @@ begin
         Res := MkPtr(WA);
       end;
   end;
-  { a string refused on the way (UStr): its RangeError is pending }
+  { a string refused on the way (UStr), or the growth of the segmenter's boundary array (operation 50): its RangeError
+    is pending }
   if Refused then
   begin
     Res := VUndefined;

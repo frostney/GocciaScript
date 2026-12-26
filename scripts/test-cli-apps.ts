@@ -23546,6 +23546,183 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
   }
 });
 
+// A run of prepends to one string is amortised linear, as a run of appends is
+// (#3616): a concatenation buffer keeps room before its text once a string is
+// prepended to twice in a row, and later prepends write into it in place.
+// Before, every `s = x + s` copied the whole string into a new buffer: 40,000
+// four-character prepends to a string of 1,000 allocated 12.96 GB over 1,180
+// collections, and a loop of them under --max-memory did not end in five
+// minutes. The work is counted, not timed, at two sizes, 10,000 and 40,000
+// prepends: the bytes allocated during the run, which count every copy, and the
+// collections. A copy per prepend makes the larger run allocate about sixteen
+// times what the smaller does; these allocate about three times as much, with
+// no collection, and under PREPEND_BYTES (16 MB; 1.0 to 4.3 MB measured, where
+// main allocated 441 MB to 12.96 GB). One-byte and two-byte text and a loop
+// that prepends and appends in each step (`s = "<" + s + ">"`) are counted.
+// Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
+// runs until the limit refuses a step. That ends in the script's catch block
+// with the peak within the limit, after at most 200 collections and under 24
+// times the limit allocated, with the string at 40% of the limit or more, and
+// the refused step leaves the string it was given as it was. Near the limit
+// each new buffer takes a quarter of the room left, as an append's does, so the
+// string reaches the limit in a few dozen copies: 3.5 times the limit allocated
+// for prepends, 13.6 times for prepends and appends, measured.
+await section("Memory budget: a run of prepends writes in place, not a copy per prepend (#3616)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const PREPEND_BYTES = 16_000_000;
+    const loop = (step: string, n: number) =>
+      [
+        'let s = "a".repeat(1000);',
+        `for (const _ of Array.from({ length: ${n} })) ${step};`,
+        "console.log(s.length);",
+        "",
+      ].join("\n");
+    const failures: string[] = [];
+    const report = (label: string, source: string, args: string[]) => {
+      const file = join(tmp, "prepends.js");
+      writeFileSync(file, source);
+      const run = spawnSync([RUNNER, ...args, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      try {
+        return JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        return null;
+      }
+    };
+    // label, the loop's step, the code units each step adds
+    const loops: [label: string, step: string, adds: number][] = [
+      ["one-byte prepends", 's = "bcde" + s', 4],
+      ["two-byte prepends", 's = "\\u0105\\u010d" + s', 2],
+      ["prepends and appends in one loop", 's = "<" + s + ">"', 2],
+    ];
+    for (const [label, step, adds] of loops) {
+      const counts: number[] = [];
+      for (const n of [10_000, 40_000]) {
+        const json = report(`${label} (${n})`, loop(step, n), []);
+        if (json === null) continue;
+        const gc = json.memory?.gc;
+        if ((json.stdout ?? "").trim() !== String(1000 + adds * n))
+          failures.push(`${label} (${n}): expected length ${1000 + adds * n}, got ${JSON.stringify(json.error ?? json.stdout)}`);
+        if (typeof gc?.allocatedDuringRunBytes !== "number") {
+          failures.push(`${label} (${n}): the report has no memory.gc`);
+          continue;
+        }
+        counts.push(gc.allocatedDuringRunBytes);
+        if (gc.allocatedDuringRunBytes > PREPEND_BYTES)
+          failures.push(`${label} (${n}): ${gc.allocatedDuringRunBytes} bytes allocated, more than ${PREPEND_BYTES}: the string is copied at every prepend`);
+        if (gc.collections > 40)
+          failures.push(`${label} (${n}): ${gc.collections} collections, more than 40`);
+      }
+      if (counts.length === 2 && counts[1] > 8 * counts[0])
+        failures.push(`${label}: four times the prepends allocated ${(counts[1] / counts[0]).toFixed(1)} times the bytes, more than 8: the work grows with the square of the length`);
+    }
+    // label, the loop's step, the test that the string is whole after n steps
+    const limitLoops: [label: string, step: string, whole: string][] = [
+      ["prepends", 's = "bcde" + s', 's.length === 1000 + 4 * n && s.slice(0, 8) === "bcdebcde" && s.slice(-1000) === "a".repeat(1000)'],
+      ["prepends and appends", 's = "<" + s + ">"', 's.length === 1000 + 2 * n && s.slice(0, 4) === "<<<<" && s.slice(-4) === ">>>>" && s.slice(n, n + 1000) === "a".repeat(1000)'],
+    ];
+    for (const [kind, step, whole] of limitLoops) for (const limit of ["9MiB", "24MiB"]) {
+      const label = `${kind} until the limit refuses one at ${limit}`;
+      const json = report(label, [
+        'let s = "a".repeat(1000);',
+        "let n = 0;",
+        `try { while (true) { ${step}; n++; } } catch (e) {`,
+        `  const whole = ${whole};`,
+        '  console.log(e.name + " len=" + s.length + (whole ? " whole" : " changed"));',
+        "}",
+        "",
+      ].join("\n"), [`--max-memory=${limit}`, "--compat-while-loops"]);
+      if (json === null) continue;
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const len = Number(/^RangeError len=(\d+) whole$/.exec(said)?.[1] ?? NaN);
+      if (!Number.isFinite(len))
+        failures.push(`${label}: the refusal should reach the script's catch block with the string whole, got ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.collections > 200)
+        failures.push(`${label}: ${gc.collections} collections, more than 200: the string is copied at every prepend`);
+      if (gc.allocatedDuringRunBytes > 24 * gc.limitBytes)
+        failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 24 times the limit`);
+      if (Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
+        failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A native loop that fills one list reserves the list's growth, or polls the
+// limit, as each step goes (#3580): under --max-memory the limit refuses the
+// step that would pass it, and the live heap stays within the limit. Before,
+// such a loop reached no back edge or call where a refusal is delivered, so
+// under a 16 MiB limit Intl.Segmenter's segments of a 2,000,000-character
+// string peaked at 68 MB, [].concat of 1,000 shared 4,000-element arrays at
+// 63 MB, Promise.all of 200,000 values at 66 MB and Promise.allSettled at
+// 86 MB, the refusal reaching the script only at the next call after the
+// loop. After a refusal ends a combinator's loop, the element functions
+// already queued make nothing: their jobs run where no refusal is delivered.
+await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    // label, the script, what it should print
+    const cases: [label: string, source: string, expected: RegExp][] = [
+      [
+        "Intl.Segmenter's segments",
+        'try { let n = 0; for (const _ of new Intl.Segmenter().segment("a".repeat(2000000))) n++; console.log("done " + n); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "[].concat of shared arrays",
+        'try { console.log("done " + [].concat(...new Array(1000).fill(new Array(4000).fill(0))).length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "Promise.all of many values",
+        'try { Promise.all(new Array(200000).fill(0)).then((v) => console.log("resolved " + v.length), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.allSettled of many values",
+        'try { Promise.allSettled(new Array(200000).fill(0)).then((v) => console.log("resolved " + v.length), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+    ];
+    for (const [label, source, expected] of cases) {
+      const file = join(tmp, "native-list.js");
+      writeFileSync(file, source + "\n");
+      const run = spawnSync([RUNNER, "--max-memory=16MiB", "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      const said = (json.stdout ?? "").trim();
+      if (!expected.test(said))
+        failures.push(`${label}: expected ${expected}, got ${JSON.stringify(json.error ?? json.stdout)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // With --max-stack=0 nothing bounds a bytecode recursion but the memory
 // ceiling, so the VM stacks are charged to it (ADR 0130). They were neither
 // charged nor gated before, and this script grew until the kernel's OOM

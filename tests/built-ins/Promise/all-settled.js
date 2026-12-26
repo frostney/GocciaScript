@@ -237,6 +237,47 @@ test("Promise.allSettled skips IteratorClose when an iterator result accessor th
   }
 });
 
+test("Promise.allSettled element functions called after the iteration ended abruptly settle nothing", () => {
+  const settled = [];
+  const captured = [];
+  const sentinel = new Error("boom");
+
+  class NotPromise {
+    constructor(executor) {
+      executor((value) => settled.push(["resolve", value]), (reason) => settled.push(["reject", reason]));
+    }
+
+    static resolve(value) {
+      return value;
+    }
+  }
+
+  const thenable = { then(resolve, reject) { captured.push(resolve, reject); } };
+  const iterable = {
+    [Symbol.iterator]() {
+      let step = 0;
+      return {
+        next() {
+          step++;
+          if (step > 2) throw sentinel;
+          return { done: false, value: thenable };
+        },
+      };
+    },
+  };
+
+  Promise.allSettled.call(NotPromise, iterable);
+  expect(settled.length).toBe(1);
+  expect(settled[0][0]).toBe("reject");
+  expect(settled[0][1]).toBe(sentinel);
+
+  // both functions each thenable got are element functions
+  const elements = captured.filter((_, i) => true);
+  expect(elements.length).toBe(4);
+  for (const fn of elements) expect(fn("late")).toBeUndefined();
+  expect(settled.length).toBe(1);
+});
+
 // Same rooting exposure as Promise.all: see that file for the rationale.
 describe.runIf(typeof Goccia !== "undefined")("Promise.allSettled under explicit GC", () => {
   // A bare gc() usually leaves the freed slot readable; the allocation churn
