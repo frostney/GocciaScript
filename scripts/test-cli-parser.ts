@@ -2545,7 +2545,10 @@ console.log("JSX preprocessor termination...");
     // scanned again, so the pass stays linear on these: comparisons in
     // square brackets in an object literal, which a member's computed name
     // could start, and, left open, a type alias's type parameter list and a
-    // `case` whose `:` follows a `)`.
+    // `case` whose `:` follows a `)`. On x86_64 Linux one read of the larger
+    // size took 1.0 to 1.1 times as long as eight of the smaller; with the
+    // scans repeated, the alias and `case` inputs took 8.2 and 7.9 times.
+    // Neither was measured on the macOS Intel runner.
     expectGrowsLinearly("comparisons in square brackets in an object literal", tmp, {
       ...parseWork({ before: "const o = { k: [", open: "a < b, ", inner: "0", close: "", after: "] };\n" }, { jsx: true, fileName: "t.tsx" }),
       unit: "comparisons",

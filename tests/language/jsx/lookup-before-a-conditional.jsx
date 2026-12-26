@@ -33,6 +33,15 @@ test("in a class field's value, on its line and the next", () => {
 });
 
 // prettier-ignore
+test("in a class field's value that goes on with instanceof on the next line", () => {
+  class C {
+    x = set
+      instanceof Object && set[k] ? <a /> : <b />;
+  }
+  expect(new C().x).toEqual(["a"]);
+});
+
+// prettier-ignore
 test("in an attribute's object literal", () => {
   const e = <w style={{ icon: set[k] ? <a /> : <b /> }} />;
   expect(e).toEqual(["w"]);

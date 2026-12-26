@@ -251,8 +251,9 @@ type
     FMemberNameEnd: Integer;
     FHashAtMemberStart: Boolean;
     // The FLastSignificant of a generator method's `*` where a member's name
-    // starts, `*m<T>() {}`, or 0.
+    // starts, `*m<T>() {}`, or 0; and of the last `*` right after `function`.
     FGeneratorStarEnd: Integer;
+    FFunctionStarEnd: Integer;
     // The FLastSignificant of the last optional member's `?`.
     FOptionalMemberEnd: Integer;
     // The FLastSignificant of the `)` that closed a statement's header last,
@@ -374,7 +375,7 @@ type
     procedure NoteAliasType;
     procedure NoteTypeParameterList;
     procedure NoteMemberName(const ABefore: Integer;
-      const AKindBefore: TLastTokenKind);
+      const AKindBefore: TLastTokenKind; const AWord: string = '');
     function IsMemberStart(const ABefore: Integer;
       const AKindBefore: TLastTokenKind;
       const AOpensSquare: Boolean = False): Boolean;
@@ -484,6 +485,8 @@ uses
 
 const
   INITIAL_TOKEN_CAPACITY = 64;
+  // Levels of nesting room made at the start, doubled when they fill.
+  INITIAL_NEST_CAPACITY = 8;
 
   // The characters that end an operator after which an operand may start.
   OPERAND_MAY_FOLLOW_CHARS = ['(', '[', ',', ':', '?', '=', '<', '+', '-', '*',
@@ -637,7 +640,7 @@ begin
   FTokenCount := 0;
   FCollectComments := ACollectComments;
   FCommentCount := 0;
-  SetLength(FNest, 8);
+  SetLength(FNest, INITIAL_NEST_CAPACITY);
   FNestCount := 1;
   FNest[0].Kind := nkTop;
   FNest[0].Questions := 0;
@@ -1099,7 +1102,7 @@ begin
   if (FDecoratorKind <> dkNone) and (Before = FDecoratorEnd) and
      CharInSet(FSource[Before], ['@', '.']) then
     FDecoratorEnd := FLastSignificant;
-  NoteMemberName(Before, KindBefore);
+  NoteMemberName(Before, KindBefore, Result);
   FLastTokenKind := TokenKindAfterWord(Result, Start, Before);
   NoteTypeAfterWord(Result, Start, OperandEnd);
   NoteCalleeWord(Result, Before);
@@ -1591,7 +1594,8 @@ end;
   starts in a member's value (ReadsValue), `{ icon: set[k] ? <a /> : <b /> }`,
   but for a class's field, which a line break ends before a name, not before
   the `[` that AOpensSquare says opens here: `x = a` and `[k]` on the next
-  line index a. *)
+  line index a. A name in a type that the value holds is the type's, `x = 1 as`
+  and `any` on the next line. *)
 function TGocciaJSXTransformer.IsMemberStart(const ABefore: Integer;
   const AKindBefore: TLastTokenKind; const AOpensSquare: Boolean): Boolean;
 begin
@@ -1599,7 +1603,7 @@ begin
     Exit(False);
   if FBraces[FBraceCount - 1].ReadsValue and
      (AOpensSquare or not FBraces[FBraceCount - 1].IsClass or
-      (AKindBefore <> ltkLineBreak)) then
+      (AKindBefore <> ltkLineBreak) or (FLastSignificant < FTypeEnd)) then
     Exit(False);
   if FSource[ABefore] = '#' then
     Exit(FHashAtMemberStart);
@@ -1632,13 +1636,17 @@ begin
     FBraces[FBraceCount - 1].ReadsValue := False;
 end;
 
-// Notes the name just copied, a word, a string or a number, after the
+// Notes the name just copied, a word AWord, a string or a number, after the
 // FLastSignificant ABefore, whose token kind was AKindBefore: whether a
-// member's name it is (FMemberNameEnd).
+// member's name it is (FMemberNameEnd). An `in` or `instanceof` goes on with a
+// member's value, on the next line too.
 procedure TGocciaJSXTransformer.NoteMemberName(const ABefore: Integer;
-  const AKindBefore: TLastTokenKind);
+  const AKindBefore: TLastTokenKind; const AWord: string);
 begin
-  if MemberStartsAt(ABefore, AKindBefore) then
+  if ((AWord = KEYWORD_IN) or (AWord = KEYWORD_INSTANCEOF)) and InMembers and
+     FBraces[FBraceCount - 1].ReadsValue then
+    FMemberNameEnd := 0
+  else if MemberStartsAt(ABefore, AKindBefore) then
     FMemberNameEnd := FLastSignificant
   else
     FMemberNameEnd := 0;
@@ -1843,8 +1851,8 @@ begin
 end;
 
 // Whether the `)` closed last closed a function expression's parameters:
-// one that opened after `function`, a generator's `*` or the name after
-// either.
+// one that opened after `function`, the `*` right after it (FFunctionStarEnd)
+// or the name after either.
 function TGocciaJSXTransformer.ClosesFunctionParameters: Boolean;
 var
   I, Steps: Integer;
@@ -1855,7 +1863,7 @@ begin
   if EndsInKeyword(I, KEYWORD_FUNCTION) then
     Exit(True);
   if FSource[I] = '*' then
-    Exit((FFunctionEnd > 0) and (I > FFunctionEnd));
+    Exit(I = FFunctionStarEnd);
   if not (IsIdentifierPart(FSource[I]) or IsNonASCIINamePart(FSource[I])) then
     Exit(False);
   Steps := COMPILE_LIMIT_STEPS;
@@ -1871,7 +1879,7 @@ begin
     Dec(I);
   end;
   Result := (I > 0) and (EndsInKeyword(I, KEYWORD_FUNCTION) or
-    ((FSource[I] = '*') and (FFunctionEnd > 0) and (I > FFunctionEnd)));
+    (I = FFunctionStarEnd));
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
@@ -2384,6 +2392,7 @@ begin
     // `function*` is a function's keyword as `function` is.
     if IsGeneratorStar then
     begin
+      FFunctionStarEnd := FLastSignificant;
       FTypeParametersMayFollow := FLastSignificant;
       FDeclarationKeyword := KEYWORD_FUNCTION;
       FDeclarationKeywordEnd := FLastSignificant;
@@ -2412,9 +2421,10 @@ begin
       if InMembers then
         FBraces[FBraceCount - 1].ReadsValue := True;
     end
+    // Not one in a type the value holds, `a as Map<K, V>` or `f<K, V>(x)`.
     else if C = ',' then
     begin
-      if InMembers then
+      if InMembers and (FLastSignificant >= FTypeEnd) then
         FBraces[FBraceCount - 1].ReadsValue := False;
     end
     // A decorator, before a class's member or a class declaration: what
@@ -2439,7 +2449,7 @@ begin
     else if C = ';' then
     begin
       DropBodies(True);
-      if InMembers then
+      if InMembers and (FLastSignificant >= FTypeEnd) then
         FBraces[FBraceCount - 1].ReadsValue := False;
       if InStatements then
       begin
@@ -2927,8 +2937,8 @@ end;
 (* Reads the tag name at FPos, as the JSX grammar spells one: a name, which
   may hold a `-` after its first character (`my-element`); or two such names
   with a `:` between them (`svg:rect`); or names with a `.` between each two
-  (`ui.Button`), none of which holds a `-`: the grammar lets the first hold
-  one, but no value has such a name.
+  (`ui.Button`), none of which holds a `-`: the grammar lets each hold one,
+  but no value has such a name.
   Whitespace and comments may stand around the `:` and each `.`, which the
   name returned leaves out, and ALineBreaks counts the line breaks among them.
   AKind says which of the three the name is. An escape sequence cannot stand

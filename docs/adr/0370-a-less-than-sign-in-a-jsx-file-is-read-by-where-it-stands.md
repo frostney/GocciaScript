@@ -59,7 +59,7 @@ build the call where it meets `<` in a primary expression. The decision would th
 ADR 0307's probe and ADR 0364's container check would go. Cost in code: the transformer's 5,439 lines replaced by new
 lexer goals and parser productions, plus the source map, the origin map, goccia:ast's token stream (ADR 0163) and its
 comments (ADR 0232), which the pass now produces, rebuilt from the parser. Cost in time: it saves the pass and its
-checks of containers, 40 to 50% of a run of a file that is nearly all elements (see Evidence), and nothing on a file
+checks of containers, about 40% of a run of a file that is nearly all elements (see Evidence), and nothing on a file
 without them. Risk: every JSX test, every source position in a file with JSX, and the token stream that goccia:ast
 reports change at once.
 
@@ -101,14 +101,16 @@ reports change at once.
   that the scan passed is scanned again.
 
 **A tag name is read as the JSX grammar spells it, but a member name holds no `-`,** and the name is passed as
-TypeScript 5.9.3 and Babel pass it. A name may hold a `-` after its first character; two names may stand with a `:`
-between them; names may stand with a `.` between each two, and then none holds a `-`. The grammar lets the first of them
-hold one, but no value has such a name: TypeScript writes `<a-b.c />` as the subtraction `a-b.c` and Babel as `"a-b".c`,
-and Babel's transform fails on `<a.b-c />`. Whitespace and comments may stand around the `:` and each `.`. A name with a
-`-`, a namespaced name and a plain name that starts with a lowercase ASCII letter, `this` aside, are passed as strings;
-every other name, and every member name, is passed as the value it names. An escape in a tag name, a member name with a
-`-` and a namespaced name with a member are each a `SyntaxError` with its own message. On the line after an expression's
-end, where a `<` may compare, only names joined by dots with nothing between them are taken, as before.
+TypeScript 5.9.3 passes it, and as Babel does with `throwIfNamespace: false` (by default Babel refuses a namespaced
+tag). A name may hold a `-` after its first character; two names may stand with a `:` between them; names may stand with
+a `.` between each two, and then none holds a `-`. The grammar lets each of them hold one, and Babel's parser reads
+`<a.b-c />` with the property `b-c`, but no value has such a name: TypeScript writes `<a-b.c />` as the subtraction
+`a-b.c`, Babel's transform writes it as `"a-b".c` and fails on `<a.b-c />`. Whitespace and comments may stand around the
+`:` and each `.`. A name with a `-`, a namespaced name and a plain name that starts with a lowercase ASCII letter,
+`this` aside, are passed as strings; every other name, and every member name, is passed as the value it names. An escape
+in a tag name, a member name with a `-` and a namespaced name with a member are each a `SyntaxError` with its own
+message. On the line after an expression's end, where a `<` may compare, only names joined by dots with nothing between
+them are taken, as before.
 
 **(c) is the full fix and is not started here.** The rules in (a) reproduce what the parser knows and would go with it;
 this ADR records the measurements above for when it is taken up.
