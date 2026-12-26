@@ -69,8 +69,15 @@ describe.for([
   });
 });
 
+describe.for`
+  name
+  ${"x"}
+`("tagged suite $name", (row) => {
+  suites.push(["tagged", row]);
+});
+
 describe("describe.for", () => {
   test("called each suite with its case alone", () => {
-    expect(suites).toEqual([[[1, 2]], [[3, 4]]]);
+    expect(suites).toEqual([[[1, 2]], [[3, 4]], ["tagged", { name: "x" }]]);
   });
 });

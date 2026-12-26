@@ -15,8 +15,8 @@ Vitest 4.1.10's `equals` starts each comparison with `asymmetricMatch(a, b, cust
 side is a matcher when `isAsymmetric` holds for it (`'asymmetricMatch' in it`, and the tag of its `asymmetricMatch` is
 `[object Function]`). When exactly one side is a matcher, its method is called with the other side and the testers of
 the comparison, and what it returns is the answer, unless it returns `undefined`; with a matcher on each side, or an
-answer of `undefined`, the comparison goes on as for two objects. Its `toThrow` takes any expected object other than an
-error whose `asymmetricMatch` is a function (`typeof`), and calls the method with the thrown value alone.
+answer of `undefined`, the comparison goes on as for two objects. Its `toThrow` takes any expected object other than a
+`RegExp` or an error whose `asymmetricMatch` is a function (`typeof`), and calls the method with the thrown value alone.
 
 This library told a matcher by the brand of its own class, so an object a script wrote, or one from another library,
 was compared as a plain object: `expect(5).toEqual({ asymmetricMatch: (v) => v === 5 })` failed, and
