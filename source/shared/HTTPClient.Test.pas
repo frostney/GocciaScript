@@ -5671,6 +5671,32 @@ begin
   Result := False;
 end;
 
+{ The idle connection to AShared's server sees what the server did last: its
+  close, or bytes no request asked for. macOS shows either to the other end of
+  a loopback connection only after close or send has returned, up to 0.1 s
+  later on a busy machine, so the server's counter alone does not say it. }
+function IdleConnectionStirs(const AShared: TSharedConnections): Boolean;
+var
+  Connection: THTTPConnection;
+  Pool: THTTPConnectionPool;
+  I: Integer;
+begin
+  Pool := AShared.Policy.Connections as THTTPConnectionPool;
+  Connection := Pool.Take(Format('http://127.0.0.1:%d',
+    [AShared.Server.Port]));
+  { No longer quiet when it was taken, so the pool closed it. }
+  if Connection = nil then
+    Exit(True);
+  for I := 1 to 1000 do
+  begin
+    if not Connection.IsQuiet then
+      Break;
+    Sleep(10);
+  end;
+  Result := not Connection.IsQuiet;
+  Pool.Give(Connection);
+end;
+
 procedure THTTPClientTests.TestRequestsShareAConnection;
 var
   Shared: TSharedConnections;
@@ -5768,6 +5794,7 @@ begin
   try
     Shared.Get(1);
     Expect<Boolean>(Reaches(@Shared.Server.Closes, 1)).ToBe(True);
+    Expect<Boolean>(IdleConnectionStirs(Shared)).ToBe(True);
     Expect<Boolean>((Shared.Policy.Connections as THTTPConnectionPool).Take(
       Format('http://127.0.0.1:%d', [Shared.Server.Port])) = nil).ToBe(True);
   finally
@@ -5825,6 +5852,7 @@ begin
   try
     Expect<string>(Shared.Get(2)).ToBe('200|ok;200|ok;');
     Expect<Boolean>(Reaches(@Shared.Server.LateParts, 1)).ToBe(True);
+    Expect<Boolean>(IdleConnectionStirs(Shared)).ToBe(True);
     Expect<string>(Shared.Get(1)).ToBe('200|ok;');
     Expect<Integer>(Shared.Server.Connections).ToBe(3);
   finally
