@@ -252,8 +252,8 @@ workflows:
       # the fetch tests start scripts/fetch_test_server.py through scripts/engine/run-with-fetch-server.sh
       reads: ["@engine", scripts/engine/**, scripts/fetch_test_server.py]
     platform-build:
-      # platform-test runs limit-timer-kept-test, which this job builds
-      reads: ["@engine", scripts/engine/limit-timer-kept-test.pas, scripts/engine/unit-fpc.sh]
+      # platform-test runs limit-timer-kept-test and pending-steps-test, which this job builds
+      reads: ["@engine", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/unit-fpc.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]
