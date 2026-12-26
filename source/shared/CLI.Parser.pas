@@ -23,8 +23,10 @@ function ParseArguments(const AArgs: array of string;
   NamesHostPath, and each positional argument when APositionalPaths, is the
   text whose UTF-8 bytes are those of its argument, in every locale: a file
   name is UTF-8 whatever the locale (ADR 0340), and the locale's code page
-  would read those bytes as other characters, or as U+FFFD. Bytes that are
-  not UTF-8 are a TCLIUsageError: no text names that file. }
+  would read those bytes as other characters, or as U+FFFD. So is the name
+  before the first '=' of an option that ModuleNameBeforeEquals; the rest of
+  that value stays text. Bytes that are not UTF-8 are a TCLIUsageError: no
+  text names that file. }
 function ParseArguments(const AArgs: array of string;
   const ABytes: array of RawByteString; const AOptions: TOptionArray;
   const APositionalPaths: Boolean): TStringList; overload;
@@ -156,20 +158,50 @@ begin
 end;
 
 { AText in AValue, or, when ABytes are the argument's bytes for a host path,
-  the text of those bytes as UTF-8. False when those bytes are not UTF-8: the
-  first such argument's refusal, AOption naming its option (empty for a
+  the text of those bytes as UTF-8; when they are those of a value
+  `<name>=<text>` whose name is a module name (AIsModuleName), the name read
+  so and the rest of AText after it. False when those bytes are not UTF-8:
+  the first such argument's refusal, AOption naming its option (empty for a
   positional), is kept in ARefusal and raised once the whole command line is
   read, so --help still answers. }
 function TryArgumentValue(const AText: string; const ABytes: RawByteString;
-  const AIsHostPath: Boolean; const AOption: string; out AValue: string;
-  var ARefusal: string): Boolean;
+  const AIsHostPath, AIsModuleName: Boolean; const AOption: string;
+  out AValue: string; var ARefusal: string): Boolean;
+var
+  NameBytes: RawByteString;
+  Name: string;
+  Separator: Integer;
 begin
   AValue := AText;
-  if not AIsHostPath then
+  if AIsHostPath then
+  begin
+    Result := HostPathFromBytes(ABytes, AValue);
+    if (not Result) and (ARefusal = '') then
+      ARefusal := HostPathNotUTF8Message(AOption, ABytes);
+    Exit;
+  end;
+  if not AIsModuleName then
     Exit(True);
-  Result := HostPathFromBytes(ABytes, AValue);
-  if (not Result) and (ARefusal = '') then
-    ARefusal := HostPathNotUTF8Message(AOption, ABytes);
+  { '=' is the byte 3D in UTF-8 and in every single-byte code page a locale
+    gives, and no byte before it decodes to '=', so the first '=' of the
+    bytes and of AText end the same name }
+  Separator := Pos(FLAG_VALUE_SEPARATOR, ABytes);
+  if Separator = 0 then
+    NameBytes := ABytes
+  else
+    NameBytes := Copy(ABytes, 1, Separator - 1);
+  Result := HostPathFromBytes(NameBytes, Name);
+  if not Result then
+  begin
+    if ARefusal = '' then
+      ARefusal := HostPathNotUTF8Message(AOption, NameBytes);
+    Exit;
+  end;
+  Separator := Pos(FLAG_VALUE_SEPARATOR, AText);
+  if Separator = 0 then
+    AValue := Name
+  else
+    AValue := Name + Copy(AText, Separator, MaxInt);
 end;
 
 { Whether the command line asked for help (an option named `help` is
@@ -232,8 +264,8 @@ begin
         end;
 
         if TryArgumentValue(Value, ValueBytes, HasBytes and
-           Option.NamesHostPath, '--' + Name, Decoded,
-           Refusal) then
+           Option.NamesHostPath, HasBytes and Option.ModuleNameBeforeEquals,
+           '--' + Name, Decoded, Refusal) then
           Option.ApplyExplicit(Decoded, HasEquals);
       end
       else if (Length(Arg) > 2) and (Arg[1] = SHORT_FLAG_CHAR) and
@@ -261,8 +293,8 @@ begin
           if HasBytes then
             ValueBytes := ABytes[I];
           if TryArgumentValue(AArgs[I], ValueBytes, HasBytes and
-             Option.NamesHostPath, Arg, Decoded,
-             Refusal) then
+             Option.NamesHostPath, HasBytes and
+             Option.ModuleNameBeforeEquals, Arg, Decoded, Refusal) then
             Option.ApplyExplicit(Decoded, False);
         end
         else
@@ -281,12 +313,14 @@ begin
             Delete(ValueBytes, 1, 1);
         end;
         if TryArgumentValue(Value, ValueBytes, HasBytes and
-           Option.NamesHostPath, Copy(Arg, 1, 2), Decoded, Refusal) then
+           Option.NamesHostPath, HasBytes and Option.ModuleNameBeforeEquals,
+           Copy(Arg, 1, 2), Decoded, Refusal) then
           Option.ApplyExplicit(Decoded, False);
       end
       else if HasBytes and APositionalPaths then
       begin
-        if TryArgumentValue(Arg, ABytes[I], True, '', Decoded, Refusal) then
+        if TryArgumentValue(Arg, ABytes[I], True, False, '', Decoded,
+           Refusal) then
           Result.Add(Decoded);
       end
       else
