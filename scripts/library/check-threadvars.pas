@@ -9,7 +9,9 @@
 uses
   Classes,
   Process,
-  SysUtils;
+  SysUtils,
+
+  Goccia.ChildProcess; { RunCommand's child gets none of this process's files }
 
 var
   Arguments: array of string;

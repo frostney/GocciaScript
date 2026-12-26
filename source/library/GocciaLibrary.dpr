@@ -28,7 +28,7 @@ uses
   Goccia.Embed,
   Goccia.EngineFault,
   Goccia.FloatingPoint,
-  Goccia.NativeLimits,
+  Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
   Goccia.VM;
 
@@ -88,10 +88,11 @@ begin
   if GetCurrentThreadId <> FThread then
     Exit(RUN_REFUSED);
   try
-    { a length that the UTF-16 copy cannot have is refused before anything is reserved for it }
-    CheckedNativeByteSize(Int64(ALength), SizeOf(WideChar));
+    { the engine has no text longer than a string can be }
+    if ALength > MAX_STRING_LENGTH then
+      raise Exception.Create('the source is too long');
     SetString(Bytes, ASource, ALength);
-    Outcome := FEngine.Run(SOURCE_NAME, UTF8Decode(Bytes));
+    Outcome := FEngine.Run(SOURCE_NAME, UTF8DecodeKeepingNoncharacters(Bytes));
     if Outcome.Ok then
     begin
       FText := UTF8Encode(Outcome.ResultText);

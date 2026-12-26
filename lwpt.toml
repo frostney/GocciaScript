@@ -15,4 +15,4 @@ source = "source/library/GocciaLibrary.dpr"
 output = "build/library/goccia"
 kind = "library"
 flags = ["-dPRODUCTION", "-OoNOFASTMATH", "-vw-n-h-i-l-d-u-t-p-c-x-"]
-postbuild = { threadvars = { command = "instantfpc", args = ["scripts/library/check-threadvars.pas"], link-files = true } }
+postbuild = { threadvars = { command = "instantfpc", args = ["-Fu./source/shared", "scripts/library/check-threadvars.pas"], link-files = true } }

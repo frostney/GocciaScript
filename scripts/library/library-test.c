@@ -298,6 +298,12 @@ static const char ARITHMETIC_RESULT[] =
 
 /* ---- cases ---- */
 
+/* the source is shorter than its length says, which a refusal never finds out */
+static void refuse_length(void *engine, size_t length) {
+  int status = lib.goccia_engine_run(engine, "1", length);
+  if (status != REFUSED) fail("a source of %llu bytes gave status %d", (unsigned long long)length, status);
+}
+
 static void results_and_errors(void) {
   void *engine = create();
   expect(engine, COMPLETED, "6 * 7", "42");
@@ -310,7 +316,10 @@ static void results_and_errors(void) {
   expect(engine, COMPLETED, "kept + ' after errors'", "state after errors");
   expect_bytes(engine, COMPLETED, "'a\\u0000b'", "a\0b", 3);
   expect_bytes(engine, THREW, "throw new Error('a\\u0000b')", "Error: a\0b", 10);
-  if (lib.goccia_engine_run(engine, "1", SIZE_MAX) != REFUSED) fail("a source of SIZE_MAX bytes was not refused");
+  /* past the longest text the engine has, near the end of a 32-bit index, and no length at all */
+  refuse_length(engine, 536870888u + 1);
+  refuse_length(engine, 2147483641u);
+  refuse_length(engine, SIZE_MAX);
   expect(engine, COMPLETED, "kept + ' after a refusal'", "state after a refusal");
   destroy(engine);
 }
@@ -324,6 +333,9 @@ static void language_and_data(void) {
   expect(engine, COMPLETED, "'\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80'.length + '\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80'",
          "4\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80");
   expect(engine, THREW, "throw new Error('\xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80')", "Error: \xc3\xa4\xe2\x82\xac\xf0\x9f\x98\x80");
+  /* U+FFFE and U+FFFF are characters like any other, written as themselves */
+  expect(engine, COMPLETED, "['\xef\xbf\xbe', '\xef\xbf\xbf'].map((c) => c.charCodeAt(0)).join()", "65534,65535");
+  expect(engine, COMPLETED, "String.fromCharCode(65534, 65535)", "\xef\xbf\xbe\xef\xbf\xbf");
   /* the Unicode, time zone and locale data are resources of the library's file */
   expect(engine, COMPLETED, "/^\\p{Script=Greek}+$/u.test('\xce\xb1\xce\xb2')", "true");
   expect(engine, COMPLETED,
