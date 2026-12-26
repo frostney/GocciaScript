@@ -1650,12 +1650,17 @@ begin
       FDueFunction := I + 1;
     end;
   FCleaning := False;
-  { one that raises, though it must not, keeps no other from running }
+  { one that raises, though it must not, keeps no other from running; after an engine fault none can be trusted to }
   First := nil;
   while FDueFunction <> 0 do
     try
       RunCleanUps;
     except
+      if (ExceptObject is Exception) and IsEngineFault(Exception(ExceptObject)) then
+      begin
+        First.Free;
+        raise;
+      end;
       if First = nil then First := TObject(AcquireExceptionObject);
     end;
   if First <> nil then raise First;

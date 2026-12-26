@@ -1441,6 +1441,52 @@ begin
   end;
 end;
 
+{ raises, though it must not: an engine fault from the note's Refused-th clean-up on, an error of the host's before }
+procedure RaisingCleanUp(AData: Pointer);
+var
+  Note: TNote;
+begin
+  Note := TNote(AData);
+  Inc(Note.CleanUps);
+  if Note.CleanUps >= Note.Refused then raise EAccessViolation.Create('a fault');
+  raise EConvertError.Create('clean-up ' + IntToStr(Note.CleanUps));
+end;
+
+{ at an engine's end, a clean-up that raises keeps no other from running, and a fault stops them all }
+procedure CheckCleanUpsThatRaise;
+
+  procedure Ends(AFaultAt, ACleanUps: Integer; AClass: ExceptClass; const AText: string);
+  var
+    Engine: TGocciaEngine;
+    Note: TNote;
+    I: Integer;
+    Got: string;
+  begin
+    Got := 'nothing';
+    Note := TNote.Create;
+    try
+      Note.Refused := AFaultAt;
+      Engine := TGocciaEngine.Create;
+      try
+        for I := 1 to 4 do Engine.Values.NewFunction('raises', 0, Nothing, Note, RaisingCleanUp);
+      finally
+        try
+          Engine.Free;
+        except on E: Exception do Got := E.ClassName + ' ' + E.Message end;
+      end;
+      Check((Got = AClass.ClassName + ' ' + AText) and (Note.CleanUps = ACleanUps), 'clean-ups that raise, a fault from ' +
+        IntToStr(AFaultAt) + ': ' + Got + ' after ' + IntToStr(Note.CleanUps));
+    finally
+      Note.Free;
+    end;
+  end;
+
+begin
+  Ends(5, 4, EConvertError, 'clean-up 1');
+  Ends(1, 1, EAccessViolation, 'a fault');
+  Ends(3, 3, EAccessViolation, 'a fault');
+end;
+
 { an exception of the host's own, wherever it leaves, takes the calls it cut short with it and nothing else }
 procedure CheckHostExceptions;
 var
@@ -2140,6 +2186,7 @@ begin
     CheckScriptErrors;
     CheckOwner;
     CheckFunctions;
+    CheckCleanUpsThatRaise;
     CheckHostExceptions;
     CheckWorkSource;
     CheckModulesCutShort;
