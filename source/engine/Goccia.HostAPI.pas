@@ -287,8 +287,8 @@ begin
 end;
 
 threadvar
-  { the vi.mock modules: address, then source }
-  MockModules: TStringList;
+  { the vi.mock modules' sources, by MockKey of their address }
+  MockModules: TDictionary<UnicodeString, UnicodeString>;
   { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
   HoistFile: string;
   HoistSource: UnicodeString;
@@ -2017,25 +2017,29 @@ begin
   Result := ((Factories <> nil) and Factories.ContainsKey(Key)) or ((Providers <> nil) and Providers.ContainsKey(Key));
 end;
 
+{ an address as MockModules keys it: its whole text, U+0001 included, with ASCII letters in either case alike, so a
+  consumer that spells a file in another case gets its mock as before (docs/testing-api.md) and two names that differ
+  in any other code unit stay apart }
+function MockKey(const Address: UnicodeString): UnicodeString;
+begin
+  Result := LowerCase(Address);
+end;
+
 function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
 begin
-  Result := NativeModuleRegistered(Key) and ((MockModules = nil) or (MockModules.IndexOfName(string(Key)) < 0));
+  Result := NativeModuleRegistered(Key) and ((MockModules = nil) or not MockModules.ContainsKey(MockKey(Key)));
 end;
 
 { Goccia.Modules's host hook: native factories and shared.loadHostModule(Key, FilePath) }
 function HostModule(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 var A: array[0..1] of TValue; I: Integer; Factory: TNativeModuleFactory; Factories: TNativeModuleFactories;
-  Marker: UnicodeString; Provider: TModuleProvider; Providers: TModuleProviders; Answer: TModuleProviderAnswer;
-  Bytes: RawByteString;
+  Marker, MockSource: UnicodeString; Provider: TModuleProvider; Providers: TModuleProviders;
+  Answer: TModuleProviderAnswer; Bytes: RawByteString;
 begin
-  if (FilePath = '') and Assigned(MockModules) then
+  if (FilePath = '') and Assigned(MockModules) and MockModules.TryGetValue(MockKey(Key), MockSource) then
   begin
-    I := MockModules.IndexOfName(string(Key));
-    if I >= 0 then
-    begin
-      Exp := StrFromUnicode(UnicodeString(MockModules.ValueFromIndex[I]));
-      Exit(2);
-    end;
+    Exp := StrFromUnicode(MockSource);
+    Exit(2);
   end;
   Factories := NativeModuleFactories;
   if (FilePath = '') and (Factories <> nil) and Factories.TryGetValue(Key, Factory) then
@@ -2824,7 +2828,7 @@ function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeSt
   IncludeBareRegistry: Boolean = False): Integer;
 var A: array[0..0] of TValue; R, Lookup: TValue;
 begin
-  if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
+  if Assigned(MockModules) and MockModules.ContainsKey(MockKey(Key)) then
   begin
     Registered := Key;
     Exit(1);
@@ -2875,8 +2879,7 @@ function CanRegisterHostModule(const Specifier, What: UnicodeString; var Err: Un
 var Registered: UnicodeString;
 begin
   Result := False;
-  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or
-    (Pos(#0, Specifier) > 0) or (Pos(#1, Specifier) > 0) then
+  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or (Pos(#0, Specifier) > 0) then
   begin
     Err := What + ' specifier must be a virtual address';
     Exit;
@@ -3239,9 +3242,8 @@ begin
     its directories by the text before the NUL, so it would match another module's (ADR 0296) }
   if Pos(#0, Spec) > 0 then
   begin
-    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
-    if IsAbsoluteFilePath(Spec) then
-      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    { the message in UTF-16, so the specifier is named with every code unit it has, an unpaired surrogate included }
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
     Exit(-1);
   end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
@@ -3262,6 +3264,14 @@ begin
       1: Exit(1);
       -1: Exit(ResolveLookupFailed);
     end;
+  end;
+  { a specifier with an unpaired surrogate names no host file, and the conversions below would drop the surrogate and
+    reach the file named by the rest: a missing module, named as written (ADR 0360). Only a registered key with the
+    same code units, looked up above, names a module }
+  if not IsWellFormedUTF16(Spec) then
+  begin
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
   end;
   { a registered relative address can name a module even when no file is there }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
@@ -4992,12 +5002,11 @@ begin
     ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
-  if not Assigned(MockModules) then
-  begin
-    MockModules := TStringList.Create;
-    MockModules.NameValueSeparator := #1;
-  end;
-  for I := 0 to High(Mocks) do MockModules.Add(Mocks[I].Address + #1 + Mocks[I].Source);
+  if not Assigned(MockModules) then MockModules := TDictionary<UnicodeString, UnicodeString>.Create;
+  { an address the list holds twice keeps its first entry, as the list's lookup did }
+  for I := 0 to High(Mocks) do
+    if not MockModules.ContainsKey(MockKey(UnicodeString(Mocks[I].Address))) then
+      MockModules.Add(MockKey(UnicodeString(Mocks[I].Address)), UnicodeString(Mocks[I].Source));
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;

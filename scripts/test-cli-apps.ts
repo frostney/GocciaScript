@@ -472,6 +472,254 @@ await section("Loader: compact-json omits build, memory, stdout, stderr...", asy
   if (typeof file.timing?.total_ns !== "number") throw new Error("compact-json per-file timing should be present");
 });
 
+await section("Runners: a module read from stdin is named <stdin> in every report, its run-time errors included...", async () => {
+  // #2741: the entry keeps the name it was run under. A module from stdin resolves its imports and import.meta.url
+  // from the working directory, but no report names it there.
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "dep.js"), "export const dep = 'dep';\n");
+    const run = (bin: string, source: string, args: string[]) => {
+      const proc = spawnSync([resolve(bin), ...args], {
+        cwd: tmp,
+        stdin: new TextEncoder().encode(source),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    };
+    const throwing = "export const a = 1;\nnull.x;\n";
+    const expectedError = {
+      type: "TypeError",
+      message: "Cannot read properties of null (reading 'x')",
+      line: 2,
+      column: 6,
+      fileName: "<stdin>",
+    };
+    for (const sourceType of [[], ["--source-type=module"]]) {
+      const text = run(RUNNER, throwing, ["-", ...sourceType]);
+      const output = normalizeLineEndings(text.stdout + text.stderr);
+      if (!output.includes("  --> <stdin>:2:6\n   1 | export const a = 1;\n   2 | null.x;"))
+        throw new Error(`text output should frame <stdin>:2:6 (${sourceType.join(" ")}): ${output}`);
+      if (output.includes(tmp)) throw new Error(`text output should not name the working directory: ${output}`);
+      for (const form of ["json", "compact-json"]) {
+        const json = JSON.parse(run(RUNNER, throwing, ["-", `--output=${form}`, ...sourceType]).stdout);
+        if (!isDeepStrictEqual(json.files?.[0]?.error, expectedError))
+          throw new Error(`--output=${form} error should name <stdin>: ${JSON.stringify(json.files?.[0]?.error)}`);
+      }
+    }
+    // a recovered parse warning is reported once, at <stdin>, as for a module file
+    const warned = run(RUNNER, "export const a = 1;\nfunction f() {}\nconsole.log(a);\n",
+      ["-", "--warning-unsupported-features"]);
+    const warnedOutput = normalizeLineEndings(warned.stdout + warned.stderr);
+    const warnings = warnedOutput.split("\n").filter((line) => line.startsWith("Warning: 'function' declarations"));
+    if (warned.exitCode !== 0 || warnings.length !== 1 || !warnedOutput.includes("  --> <stdin>:2:1"))
+      throw new Error(`a stdin module's warning should be reported once at <stdin>:2:1: ${warnedOutput}`);
+    const hiddenRun = run(RUNNER, throwing, ["-", "--hide-paths"]);
+    const hidden = normalizeLineEndings(hiddenRun.stdout + hiddenRun.stderr);
+    if (!hidden.includes("  --> <stdin>:2:6")) throw new Error(`--hide-paths should frame <stdin>:2:6: ${hidden}`);
+
+    // error.stack names <stdin>; import.meta.url and a relative import still resolve from the working directory
+    const stack = run(RUNNER, [
+      'import { dep } from "./dep.js";',
+      'console.log(new Error("x").stack.split("\\n")[1]);',
+      "console.log(import.meta.url.endsWith('/%3Cstdin%3E'), dep);",
+      "",
+    ].join("\n"), ["-", "--allow-read=."]);
+    const stackLines = normalizeLineEndings(stack.stdout).split("\n");
+    if (stackLines[0] !== "    at <module> (<stdin>:2:13)" || stackLines[1] !== "true dep")
+      throw new Error(`error.stack, import.meta.url or the relative import changed: ${stack.stdout}${stack.stderr}`);
+
+    // an import() in a callback that a module in another directory calls still resolves from the working
+    // directory, in a module and in a Script read from stdin, and in GocciaTestRunner
+    mkdirSync(join(tmp, "lib"), { recursive: true });
+    writeFileSync(join(tmp, "x.js"), 'export const where = "cwd";\n');
+    writeFileSync(join(tmp, "lib", "x.js"), 'export const where = "lib";\n');
+    writeFileSync(join(tmp, "lib", "call.js"), "export const call = (f) => f();\n");
+    const viaCallback = [
+      ["a module", 'import { call } from "./lib/call.js";\nconsole.log((await call(() => import("./x.js"))).where);\n', []],
+      ["a Script", 'import("./lib/call.js").then(({ call }) => call(() => import("./x.js"))).then((m) => console.log(m.where));\n',
+        ["--source-type=script"]],
+    ] as const;
+    for (const [what, source, args] of viaCallback) {
+      const res = run(RUNNER, source, ["-", "--allow-read=.", ...args]);
+      if (normalizeLineEndings(res.stdout).split("\n")[0] !== "cwd")
+        throw new Error(`${what} from stdin should import ./x.js from the working directory: ${res.stdout}${res.stderr}`);
+    }
+    const callbackTest = run(TESTRUNNER,
+      'import { call } from "./lib/call.js";\ntest("t", async () => { expect((await call(() => import("./x.js"))).where).toBe("cwd"); });\n',
+      ["-", "--allow-read=.", "--no-progress"]);
+    if (callbackTest.exitCode !== 0)
+      throw new Error(`GocciaTestRunner should import ./x.js from the working directory: ${callbackTest.stdout}${callbackTest.stderr}`);
+
+    // a link error names <stdin>
+    const link = run(RUNNER, 'import { nope } from "./x.js";\nconsole.log(nope);\n', ["-", "--allow-read=."]);
+    if (!normalizeLineEndings(link.stdout + link.stderr).includes("  --> <stdin>:1:1\n"))
+      throw new Error(`a link error should frame <stdin>:1:1: ${link.stdout}${link.stderr}`);
+
+    // --multifile sections are <stdin>[partN], a Script's and a module's alike, with their places and coverage
+    const sections = "null.y;\n---\nexport const b = 1;\nnull.x;\n";
+    const sectionJson = JSON.parse(run(RUNNER, sections, ["-", "--multifile", "--output=compact-json"]).stdout);
+    const sectionErrors = sectionJson.files?.map((file: { error?: { fileName: string; line: number; column: number } }) =>
+      file.error && `${file.error.fileName}:${file.error.line}:${file.error.column}`);
+    if (!isDeepStrictEqual(sectionErrors, ["<stdin>[part1]:1:6", "<stdin>[part2]:2:6"]))
+      throw new Error(`--multifile sections should be located: ${JSON.stringify(sectionJson.files)}`);
+    const sectionText = run(RUNNER, sections, ["-", "--multifile"]);
+    const sectionOutput = normalizeLineEndings(sectionText.stdout + sectionText.stderr);
+    if (!sectionOutput.includes("  --> <stdin>[part1]:1:6\n") || !sectionOutput.includes("  --> <stdin>[part2]:2:6\n"))
+      throw new Error(`--multifile sections should be framed: ${sectionOutput}`);
+    const sectionLcov = join(tmp, "sections.lcov");
+    run(RUNNER, "const f = (x) => x ? 1 : 2;\nf(1);\n---\nexport const b = 1;\nconst g = (x) => x ? 1 : 2;\ng(1);\n",
+      ["-", "--multifile", "--coverage", "--coverage-format=lcov", `--coverage-output=${sectionLcov}`]);
+    const sectionCoverage = readFileSync(sectionLcov, "utf-8").split(/\r?\n/)
+      .filter((line) => line.startsWith("SF:") || line.startsWith("LH:"));
+    if (!isDeepStrictEqual(sectionCoverage, ["SF:<stdin>[part1]", "LH:2", "SF:<stdin>[part2]", "LH:3"]))
+      throw new Error(`--multifile sections should each have their coverage: ${sectionCoverage}`);
+
+    // a file whose own name is in angle brackets is a host file, named by its path
+    if (process.platform !== "win32") {
+      writeFileSync(join(tmp, "<x>.js"), throwing);
+      const bracketed = spawnSync([resolve(RUNNER), "<x>.js"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const bracketedOutput = normalizeLineEndings(bracketed.stdout.toString() + bracketed.stderr.toString());
+      if (!bracketedOutput.includes(`  --> ${join(tmp, "<x>.js")}:2:6\n   1 | export const a = 1;`))
+        throw new Error(`a file named <x>.js should be framed by its path: ${bracketedOutput}`);
+    }
+
+    // coverage and the function profile have one entry for it, named <stdin>
+    const lcov = join(tmp, "cov.lcov");
+    run(RUNNER, "export const a = 1;\nconst f = (x) => x ? 1 : 2;\nf(1);\n",
+      ["-", "--coverage", "--coverage-format=lcov", `--coverage-output=${lcov}`]);
+    const files = readFileSync(lcov, "utf-8").split(/\r?\n/).filter((line) => line.startsWith("SF:"));
+    if (!isDeepStrictEqual(files, ["SF:<stdin>"])) throw new Error(`coverage should list <stdin> once: ${files}`);
+    const profile = join(tmp, "profile.json");
+    run(RUNNER, "export const a = 1;\nconst f = (x) => x + 1;\nf(1);\n",
+      ["-", "--profile=functions", `--profile-output=${profile}`]);
+    const profileText = readFileSync(profile, "utf-8");
+    if (!profileText.includes('"<stdin>"') || profileText.includes(tmp))
+      throw new Error(`the profile should name <stdin>, not the working directory: ${profileText}`);
+
+    // GocciaTestRunner gives the error object GocciaRunner gives, and names <stdin> in a failed test's frames
+    const testJson = JSON.parse(run(TESTRUNNER, throwing, ["-", "--output=compact-json", "--no-progress"]).stdout);
+    if (!isDeepStrictEqual(testJson.files?.[0]?.error, expectedError))
+      throw new Error(`GocciaTestRunner's error should match GocciaRunner's: ${JSON.stringify(testJson.files?.[0]?.error)}`);
+    const failedTest = run(TESTRUNNER, 'export const a = 1;\ntest("t", () => { null.x; });\n', ["-", "--no-progress"]);
+    const failedOutput = failedTest.stdout + failedTest.stderr;
+    if (!failedOutput.includes("(<stdin>:2:24)") || failedOutput.includes(tmp))
+      throw new Error(`a failed test's frame should name <stdin>: ${failedOutput}`);
+
+    // GocciaBenchmarkRunner too
+    const bench = run(BENCHRUNNER,
+      'import { bench, group } from "goccia:microbench";\ngroup("g", () => { bench("b", () => { null.x; }); });\n',
+      ["-", "--source-type=module"]);
+    const benchOutput = bench.stdout + bench.stderr;
+    if (!benchOutput.includes("<stdin>:2:44") || benchOutput.includes(tmp))
+      throw new Error(`a benchmark's error should name <stdin>: ${benchOutput}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
+  // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
+  // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and
+  // with each type, in GocciaRunner, GocciaTestRunner and a GocciaBundler .gbc. Windows file names cannot hold a
+  // control character, so there only the missing-file half runs.
+  const tmp = makeNativeTmp();
+  try {
+    const realFiles = process.platform !== "win32";
+    const chars = [...Array.from({ length: 0x1f }, (_, i) => String.fromCharCode(i + 1)), "\x7f", "\u2028"];
+    writeFileSync(join(tmp, "key.txt"), "ok");
+    writeFileSync(join(tmp, "key.js"), "export const v = 'key';\n");
+    const statics: string[] = [];
+    const reads: string[] = [];
+    const expected: string[] = [];
+    if (realFiles) {
+      chars.forEach((ch, i) => {
+        writeFileSync(join(tmp, `m${ch}.js`), `export const v = ${i};\n`);
+        writeFileSync(join(tmp, `t${ch}.txt`), `text ${i}`);
+        writeFileSync(join(tmp, `d${ch}.json`), `{"v": ${i}}`);
+        writeFileSync(join(tmp, `b${ch}.bin`), new Uint8Array([i]));
+        const spec = (name: string) => JSON.stringify(`./${name}`);
+        statics.push(
+          `import { v as m${i} } from ${spec(`m${ch}.js`)};`,
+          `import t${i} from ${spec(`t${ch}.txt`)} with { type: "text" };`,
+          `import d${i} from ${spec(`d${ch}.json`)} with { type: "json" };`,
+          `import b${i} from ${spec(`b${ch}.bin`)} with { type: "bytes" };`,
+          `import defer * as n${i} from ${spec(`m${ch}.js`)};`,
+        );
+        reads.push(
+          `out.push([m${i}, t${i}, d${i}.v, b${i}[0], n${i}.v].join(","));`,
+          `out.push([(await import(${spec(`m${ch}.js`)})).v, (await import(${spec(`t${ch}.txt`)}, { with: { type: "text" } })).default,` +
+            ` (await import(${spec(`d${ch}.json`)}, { with: { type: "json" } })).default.v,` +
+            ` (await import(${spec(`b${ch}.bin`)}, { with: { type: "bytes" } })).default[0],` +
+            ` (await import.defer(${spec(`m${ch}.js`)})).v].join(","));`,
+        );
+        expected.push(`${i},text ${i},${i},${i},${i}`, `${i},text ${i},${i},${i},${i}`);
+      });
+    }
+    // the issue's rows: no file has these names, so none loads, and each error names the specifier as written
+    for (const [spec, options] of [
+      ["./key.txt\x01text", ""],
+      ["./key.txt\x01json", ""],
+      ["./key.js\x01json", ""],
+      ["./key.txt\x01json", ', { with: { type: "text" } }'],
+    ]) {
+      reads.push(
+        `out.push(await import(${JSON.stringify(spec)}${options}).then(() => "loaded", (e) => e.message));`,
+      );
+      expected.push(`Module not found: "${spec}"`);
+    }
+    const body = [...statics, "const out = [];", ...reads].join("\n");
+    writeFileSync(join(tmp, "entry.js"), `${body}\nconsole.log(JSON.stringify(out));\n`);
+    writeFileSync(join(tmp, "entry.test.js"),
+      `${body}\ntest("specifiers", () => { expect(out).toEqual(${JSON.stringify(expected)}); });\n`);
+    const runIn = (command: string[]) => {
+      const proc = spawnSync([resolve(command[0]), ...command.slice(1)], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+    };
+    const lastJsonLine = (text: string) => normalizeLineEndings(text).split("\n").find((line) => line.startsWith("["));
+    const direct = runIn([RUNNER, "entry.js", "--allow-read=."]);
+    if (direct.exitCode !== 0 || lastJsonLine(direct.stdout) !== JSON.stringify(expected))
+      throw new Error(`GocciaRunner: ${direct.stdout}${direct.stderr}`);
+    const tested = runIn([TESTRUNNER, "entry.test.js", "--allow-read=.", "--no-progress"]);
+    if (tested.exitCode !== 0) throw new Error(`GocciaTestRunner: ${tested.stdout}${tested.stderr}`);
+    if (realFiles) {
+      // a module mock of such a file replaces it: the mocks are kept by their whole address
+      writeFileSync(join(tmp, "mock.test.js"), [
+        'import { vi } from "vitest";',
+        'import { v } from "./m\\x01.js";',
+        'import { v as plain } from "./key.js";',
+        'vi.mock("./m\\x01.js", () => ({ v: "mocked" }));',
+        'test("mock", () => { expect(v).toBe("mocked"); expect(plain).toBe("key"); });',
+        "",
+      ].join("\n"));
+      const mocked = runIn([TESTRUNNER, "mock.test.js", "--allow-read=.", "--no-progress"]);
+      if (mocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock: ${mocked.stdout}${mocked.stderr}`);
+    }
+    if (process.platform === "linux") {
+      // a mock still applies to an address that differs only in the case of ASCII letters, as before: on a file
+      // system that ignores case both name one file (two such files can only be made where case counts)
+      writeFileSync(join(tmp, "Dep.js"), 'export const v = "upper";\n');
+      writeFileSync(join(tmp, "dep.js"), 'export const v = "lower";\n');
+      writeFileSync(join(tmp, "case.test.js"), [
+        'import { vi } from "vitest";',
+        'import { v } from "./dep.js";',
+        'vi.mock("./Dep.js", () => ({ v: "mocked" }));',
+        'test("mock", () => { expect(v).toBe("mocked"); });',
+        "",
+      ].join("\n"));
+      const caseMocked = runIn([TESTRUNNER, "case.test.js", "--allow-read=.", "--no-progress"]);
+      if (caseMocked.exitCode !== 0) throw new Error(`GocciaTestRunner vi.mock in another case: ${caseMocked.stdout}${caseMocked.stderr}`);
+    }
+    const bundled = runIn([BUNDLER, "entry.js", "--output=entry.gbc"]);
+    if (bundled.exitCode !== 0) throw new Error(`GocciaBundler: ${bundled.stdout}${bundled.stderr}`);
+    const fromBytecode = runIn([RUNNER, "entry.gbc", "--allow-read=."]);
+    if (fromBytecode.exitCode !== 0 || lastJsonLine(fromBytecode.stdout) !== JSON.stringify(expected))
+      throw new Error(`GocciaRunner entry.gbc: ${fromBytecode.stdout}${fromBytecode.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: output keeps an empty last console line...", async () => {
   // One element per console line, empty lines included, at the top level and
   // in files[] alike.
@@ -6304,10 +6552,12 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
           proj,
         ],
       ] as const) {
+        // a specifier with a lone surrogate names no host file, so it is a missing module before any read is
+        // decided (docs/module-resolution.md): neither the denied file nor the one outside the project is read
         const res = spawnSync([resolve(RUNNER), ...args], { cwd, env: cEnv, stdout: "pipe", stderr: "pipe" });
         const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
-        if (res.exitCode === 0 || !combined.includes("PermissionDenied"))
-          throw new Error(`${desc}: expected PermissionDenied, got exit=${res.exitCode} output=${combined}`);
+        if (res.exitCode === 0 || !combined.includes("Module not found") || /read 7|outside 99/.test(combined))
+          throw new Error(`${desc}: expected Module not found and no read, got exit=${res.exitCode} output=${combined}`);
       }
 
       for (const ext of ["json", "js"] as const) {
@@ -14508,12 +14758,14 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
-    // loop is still making calls: 200 requests would need about 69 MiB.
-    if (exitCode === 0 || !REFUSED_RESERVATION.test(out))
+    // The eighth refusal in a row ends the run (ADR 0210) while the loop is still making calls: 200 requests would
+    // need about 69 MiB. Which kind the eighth is depends on the heap's accounting to the byte, the length of the
+    // script's path included: the request's own reservation refused, or the live heap over the limit at a safe point.
+    // Either shows that the encoded URLs are charged, since the URLs as written would leave the run under the limit.
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
     if (containsLine(out, "loop-done"))
-      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
+      throw new Error(`the eighth refusal should end the run before all 200 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
     clean(tmp);

@@ -32,7 +32,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 210;
+  GOCCIA_GBC_VERSION = 211;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -822,11 +822,19 @@ begin
 end;
 
 procedure VerifyModuleInfo(const A: TGocciaArtifact);
-  procedure Entries(const AEntries: array of TModEntry; RequireLocation: Boolean);
+  { a module request as the compiler writes it (ModuleRequestKey): its specifier and its type apart }
+  procedure Request(const Key: UnicodeString);
+  var Spec, AType: UnicodeString;
+  begin
+    if not ModuleRequestParts(Key, Spec, AType) then Reject(A.Top, -1, 'invalid module request');
+  end;
+  { an import and an indirect export name the request they come from; a local export names none }
+  procedure Entries(const AEntries: array of TModEntry; RequireLocation, RequireRequest: Boolean);
   var Entry: TModEntry;
   begin
     for Entry in AEntries do
     begin
+      if RequireRequest or (Entry.Request <> '') then Request(Entry.Request);
       if (Entry.Slot < -1) or (Entry.Slot >= A.Info.SlotCount) then
         Reject(A.Top, -1, Format('module cell %d outside 0..%d', [Entry.Slot, A.Info.SlotCount - 1]));
       if (Entry.SourceLine < 0) or (Entry.SourceColumn < 0) or
@@ -835,12 +843,16 @@ procedure VerifyModuleInfo(const A: TGocciaArtifact);
         Reject(A.Top, -1, 'invalid module declaration location');
     end;
   end;
+var I: Integer;
 begin
   if A.Info = nil then Exit;
   if (A.Info.SlotCount < 0) or (A.Info.SlotCount > MAX_REGS) then Reject(A.Top, -1, 'module cell count');
-  Entries(A.Info.Imports, True);
-  Entries(A.Info.LocalExports, False);
-  Entries(A.Info.IndirectExports, True);
+  for I := 0 to High(A.Info.Requests) do Request(A.Info.Requests[I]);
+  for I := 0 to High(A.Info.StarExports) do Request(A.Info.StarExports[I]);
+  for I := 0 to High(A.Info.EvalOrder) do Request(A.Info.EvalOrder[I].Req);
+  Entries(A.Info.Imports, True, True);
+  Entries(A.Info.LocalExports, False, False);
+  Entries(A.Info.IndirectExports, True, True);
 end;
 
 var

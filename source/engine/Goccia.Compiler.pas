@@ -163,8 +163,14 @@ function ArtifactCompileOn: Boolean; noinline;
 { CompileCoverage, for another unit }
 function CompileCoverageOn: Boolean; noinline;
 
-{ a ModuleRequest Record as a string: the specifier, then #1 and its type attribute when it has one }
+{ a ModuleRequest Record as a string, its specifier and its type attribute ('' without one) apart: the type's length
+  in decimal digits, #1, the type, then the specifier as written. Any specifier, with any code units, and any type
+  give a key of their own, which ModuleRequestParts reads back }
 function ModuleRequestKey(const Spec, AType: UnicodeString): UnicodeString;
+{ the specifier and the type of a key ModuleRequestKey made; False for a string it does not make }
+function ModuleRequestParts(const Key: UnicodeString; out Spec, AType: UnicodeString): Boolean;
+{ ModuleRequestParts' specifier, the key itself for a string ModuleRequestKey does not make }
+function RequestSpecifier(const Key: UnicodeString): UnicodeString;
 
 threadvar
   { goal 4 (a direct eval in function code): the caller's bindings, as Goccia.Compiler's direct-eval sites describe
@@ -187,7 +193,8 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds;
+  Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
+  Goccia.DiagnosticPaths;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -1737,7 +1744,7 @@ end;
 
 function CoverageCoversSource(const SourceName: UnicodeString): Boolean;
 begin
-  Result := (SourceName <> '') and ((SourceName[1] <> '<') or (SourceName = '<stdin>'));
+  Result := (SourceName <> '') and ((SourceName[1] <> '<') or IsStdinSourceName(SourceName));
 end;
 
 function TCompiler.CovOn: Boolean;
@@ -11381,7 +11388,35 @@ end;
   unwrapped, imports and export lists dropped) }
 function ModuleRequestKey(const Spec, AType: UnicodeString): UnicodeString;
 begin
-  if AType = '' then Result := Spec else Result := Spec + #1 + AType;
+  Result := UnicodeString(IntToStr(Length(AType))) + #1 + AType + Spec;
+end;
+
+function ModuleRequestParts(const Key: UnicodeString; out Spec, AType: UnicodeString): Boolean;
+var I, N: Integer;
+begin
+  Spec := '';
+  AType := '';
+  Result := False;
+  { the digits of the type's length, without a leading zero but for 0 itself, then #1 }
+  I := 1;
+  N := 0;
+  while (I <= Length(Key)) and (Key[I] >= '0') and (Key[I] <= '9') do
+  begin
+    if (I > 1) and (N = 0) then Exit;
+    if N > (Length(Key) - Ord(Key[I]) + Ord('0')) div 10 then Exit;
+    N := N * 10 + Ord(Key[I]) - Ord('0');
+    Inc(I);
+  end;
+  if (I = 1) or (I > Length(Key)) or (Key[I] <> #1) or (N > Length(Key) - I) then Exit;
+  AType := Copy(Key, I + 1, N);
+  Spec := Copy(Key, I + 1 + N, MaxInt);
+  Result := True;
+end;
+
+function RequestSpecifier(const Key: UnicodeString): UnicodeString;
+var AType: UnicodeString;
+begin
+  if not ModuleRequestParts(Key, Result, AType) then Result := Key;
 end;
 
 procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGocciaASTNode>; C: TCompiler);

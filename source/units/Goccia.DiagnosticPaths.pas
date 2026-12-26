@@ -11,6 +11,14 @@ unit Goccia.DiagnosticPaths;
 
 interface
 
+const
+  { the name a host gives source it read from standard input, and the
+    marks around a --multifile section's number (Goccia.ScriptLoader.Input
+    names its sections with them: <stdin>[part2]) }
+  STDIN_SOURCE_NAME = '<stdin>';
+  SECTION_PART_OPEN = '[part';
+  SECTION_PART_CLOSE = ']';
+
 { ADirectory as a diagnostic root: expanded against the working directory,
   without a trailing separator. '' stays '' (paths are shown as they are). }
 function DiagnosticPathRootOf(const ADirectory: string): string;
@@ -50,6 +58,12 @@ function MessageNamingFileAs(const AText, APath, AShown: string): string;
   a stack made from its frames maps each file as it writes it. }
 function StackTextForDisplay(const AText: UnicodeString;
   const AFirstFrameLine: Integer): UnicodeString;
+
+{ whether AName is the name a host gives source it read from standard input:
+  <stdin>, or <stdin>[partN] for a --multifile section. Such source is the
+  user's code, though its name is in angle brackets as a prelude's is, so it
+  keeps its frames, call sites, coverage and relative imports }
+function IsStdinSourceName(const AName: UnicodeString): Boolean;
 
 implementation
 
@@ -350,6 +364,26 @@ begin
   CurrentStackPathRoot := '';
   CurrentStackRealRoot := '';
   ClearShownNames;
+end;
+
+function IsStdinSourceName(const AName: UnicodeString): Boolean;
+const
+  PART_PREFIX = STDIN_SOURCE_NAME + SECTION_PART_OPEN;
+var
+  I: Integer;
+begin
+  if AName = STDIN_SOURCE_NAME then
+    Exit(True);
+  Result := False;
+  if (Length(AName) < Length(PART_PREFIX) + 1 + Length(SECTION_PART_CLOSE)) or
+     (Copy(AName, 1, Length(PART_PREFIX)) <> PART_PREFIX) or
+     (Copy(AName, Length(AName) - Length(SECTION_PART_CLOSE) + 1,
+       Length(SECTION_PART_CLOSE)) <> SECTION_PART_CLOSE) then
+    Exit;
+  for I := Length(PART_PREFIX) + 1 to Length(AName) - Length(SECTION_PART_CLOSE) do
+    if (AName[I] < '0') or (AName[I] > '9') then
+      Exit;
+  Result := True;
 end;
 
 initialization

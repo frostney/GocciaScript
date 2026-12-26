@@ -151,8 +151,14 @@ function ResolveModuleSpecifier(const Spec, Referrer: UnicodeString): UnicodeStr
 { Existing host file's canonical path, or empty for a host key or a custom file system. }
 function HostRealFilePath(const Path: UnicodeString): UnicodeString;
 { the source of the module at Path, as the host has it (a module entry read from stdin, or a section of a file):
-  loading Path takes it instead of reading the file. An empty Path clears it. }
-procedure SetProvidedSource(const Path, Source: UnicodeString);
+  loading Path takes it instead of reading the file. An empty Path clears it. RunName is the name the entry was run
+  under: a host's stdin name (<stdin>, or <stdin>[partN] for a --multifile section; IsStdinSourceName) is the name the
+  module's code reports in stack frames and diagnostics, as a Script's does, while Path stays the address its
+  import.meta and relative imports use }
+procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString = '');
+{ the path the code of an entry provided at Path under RunName reports, as SetProvidedSource gives it: RunName when it
+  is a host's stdin name (IsStdinSourceName), else Path }
+function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
 { GocciaScript's experimental JavaScript module source objects (--experimental-js-module-source): a source text
   module's source phase import gives one }
 procedure SetJSModuleSources(On: Boolean);
@@ -276,7 +282,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, Goccia.TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, Goccia.SHA256,
-  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap;
+  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics;
 
 
 const
@@ -423,14 +429,6 @@ begin
   inherited;
 end;
 
-
-{ a module request as its import wrote it: the specifier without the type an import attribute added (#1 type) }
-function RequestSpecifier(const Request: UnicodeString): UnicodeString;
-var P: Integer;
-begin
-  P := Pos(#1, Request);
-  if P > 0 then Result := Copy(Request, 1, P - 1) else Result := Request;
-end;
 
 { GocciaScript's SyntaxError for an import of a name its module does not export }
 function MissingExportMessage(const Request, Name: UnicodeString): UnicodeString;
@@ -891,6 +889,13 @@ begin
     Result.VirtualKey := True;
     Exit;
   end;
+  { a specifier with an unpaired surrogate names no host file, and converting it to look for one would drop the
+    surrogate and reach the file named by the rest: a missing module, named as written (ADR 0360) }
+  if not IsWellFormedUTF16(Spec) then
+  begin
+    Result.Path := #0 + 'Module not found: "' + Spec + '"';
+    Exit;
+  end;
   if IsAbsoluteFilePath(Spec) then Result := HostFileAddress(UnicodeString(ExpandFileName(string(Spec))))
   else
   begin
@@ -913,6 +918,8 @@ end;
 
 threadvar
   ProvidedPath, ProvidedSrc: UnicodeString;
+  { SetProvidedSource's RunName when it is a host's stdin name, else '' }
+  ProvidedName: UnicodeString;
   { ImportSiteNow }
   SitePath: UnicodeString;
   SiteLine, SiteColumn: Integer;
@@ -1028,10 +1035,16 @@ begin
   Result := CompletionWanted and (P <> '') and (M.Address.Path = P);
 end;
 
-procedure SetProvidedSource(const Path, Source: UnicodeString);
+function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
+begin
+  if (Path <> '') and IsStdinSourceName(RunName) then Result := RunName else Result := Path;
+end;
+
+procedure SetProvidedSource(const Path, Source: UnicodeString; const RunName: UnicodeString);
 begin
   ProvidedPath := Path;
   ProvidedSrc := Source;
+  if ProvidedEntryName(Path, RunName) <> Path then ProvidedName := RunName else ProvidedName := '';
 end;
 
 function ReadSource(const Address: TModuleAddress; var Src: UnicodeString): Boolean;
@@ -1051,25 +1064,31 @@ begin
   if (Src <> '') and (Src[1] = #$FEFF) then Delete(Src, 1, 1);
 end;
 
-{ a request key (ModuleRequestKey) resolved against its referrer, preserving its import type }
+{ a request key (ModuleRequestKey) resolved against its referrer: its specifier as written, with its import type }
 function ResolveRequest(const Req, Referrer: UnicodeString): TModuleAddress;
-var P: Integer;
+var Spec, AType: UnicodeString;
 begin
-  if Req = HostSourceSpecifier then
+  { a key ModuleRequestParts cannot read, which neither a compile nor a verified bytecode file gives, is taken as a
+    specifier with no type }
+  if not ModuleRequestParts(Req, Spec, AType) then
+  begin
+    Spec := Req;
+    AType := '';
+  end;
+  if (AType = '') and (Spec = HostSourceSpecifier) then
   begin
     Result := Default(TModuleAddress);
-    Result.Path := Req;
+    Result.Path := Spec;
     Exit;
   end;
-  P := Pos(#1, Req);
-  if P = 0 then Exit(ResolvePath(Req, Referrer));
+  if AType = '' then Exit(ResolvePath(Spec, Referrer));
   TypedImportRequest := True;
   try
-    Result := ResolvePath(Copy(Req, 1, P - 1), Referrer);
+    Result := ResolvePath(Spec, Referrer);
   finally
     TypedImportRequest := False;
   end;
-  Result.ModuleType := Copy(Req, P + 1, MaxInt);
+  Result.ModuleType := AType;
 end;
 
 { Different extensions can select the same implicit data or text loader. }
@@ -1647,10 +1666,13 @@ function LoadModule(const Address: TModuleAddress; var M: TModRec;
   its import.meta and relative imports already use, so a module reached through a symlink names its target; the
   entry the host provided (its source or its bytecode) keeps the name it was run under, and a virtual module or a
   Script's imports their address. A real path a virtual module's address claims is not taken: the file keeps its own
-  spelling, so a frame never names two modules }
+  spelling, so a frame never names two modules. An entry run under a host's stdin name (<stdin>) reports that
+  name, not the address the host made of it }
 function DiagnosticPathOf(const Address: TModuleAddress): UnicodeString;
 var IsHostKey: THostModuleKeyHook;
 begin
+  if (ProvidedName <> '') and (Address.Path = ProvidedPath) and (Address.ScriptOrigin = '') and
+     (Address.ModuleType = '') then Exit(ProvidedName);
   Result := Address.Path;
   if (Address.RealPath = '') or (Address.RealPath = Address.Path) or Address.VirtualKey or
      (Address.ScriptOrigin <> '') or (Address.Path = ProvidedPath) or (Address.Path = ProvidedArtifactPath) then Exit;
@@ -1745,7 +1767,8 @@ begin
     if SourceOnly and NativeModuleHasNoSource(Resolved) then
     begin
       M.RequestsState := 0;
-      Exit(ThrowError('SyntaxError', 'Module source is not available for "' + M.Info.Requests[I] + '"'));
+      Exit(ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(M.Info.Requests[I]) +
+        '"'));
     end;
     if not LoadModule(Resolved, D) then
     begin
@@ -2653,26 +2676,35 @@ begin
 end;
 
 { GetModuleNamespace(module, defer): the deferred namespace, a namespace object (OFlags 16, its module's Id in
-  Aux2) whose exports leave out "then", with @@toStringTag "Deferred Module" }
+  Aux2) whose exports leave out "then", with @@toStringTag "Deferred Module". A module has one (ModuleNamespaceCreate
+  stores it in [[DeferredNamespace]] once): it is stored before its module's namespace is made, because making that
+  namespace resolves each export's cell, and an export of M's own deferred namespace (M's, or a module's in its cycle)
+  comes back here for the stored object. Its exports are copied from that namespace, and again by GetNamespace once a
+  namespace whose making was under way has them all }
 function GetDeferredNamespace(M: TModRec): TValue;
 var Base: Integer; O: PObj;
 begin
   Result := GetRoot(M, rDNS);
   if IsObject(Result) then Exit;
   Base := TempTop;
-  PushRoot(GetNamespace(M));
   O := NewObject(RootShapeFor(VNull), 0, okModuleNS);
   PushRoot(MkPtr(O));
   PushRoot(StrFromUnicode('Deferred Module'));
-  DefineOwn(RootAt(Base + 1), SymKey(SymToStringTagW), RootAt(Base + 2), 0);
+  DefineOwn(RootAt(Base), SymKey(SymToStringTagW), RootAt(Base + 1), 0);
   PopRoots(1);
-  SetDeferredExports(RootAt(Base), RootAt(Base + 1));
-  O := ObjOf(RootAt(Base + 1));
+  { no exports until the namespace's are copied below }
+  PushRoot(MkPtr(NewArray(0, 0)));
+  O := ObjOf(RootAt(Base));
+  O^.Aux1 := RootAt(Base + 1);
+  WriteBarrier(@O^.Hdr, O^.Aux1);
+  PopRoots(1);
   O^.Aux2 := MkInt(M.Id);
   O^.OFlags := O^.OFlags or 8 or 16;
   O^.Shape := ShapeFork(O^.Shape);
-  SetRoot(M, rDNS, RootAt(Base + 1));
-  Result := RootAt(Base + 1);
+  SetRoot(M, rDNS, RootAt(Base));
+  PushRoot(GetNamespace(M));
+  SetDeferredExports(RootAt(Base + 1), RootAt(Base));
+  Result := RootAt(Base);
   PopRoots(2);
 end;
 
@@ -3738,7 +3770,8 @@ begin
     if Preloads then Loaded := LoadGraph(Address, M)
     else if FromSource then
     begin
-      if NativeModuleHasNoSource(Address) then Loaded := ThrowError('SyntaxError', 'Module source is not available for "' + Spec + '"')
+      if NativeModuleHasNoSource(Address) then
+        Loaded := ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(Spec) + '"')
       else Loaded := LoadModule(Address, M);
     end
     else Loaded := LoadAndLink(Address, M);
@@ -3805,7 +3838,7 @@ begin
     end
     else
     begin
-      ThrowError('SyntaxError', 'Module source is not available for "' + Spec + '"');
+      ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(Spec) + '"');
       R := Pending;
       Pending := VUndefined;
       SettleImport(Rec, False, R);
@@ -3976,13 +4009,11 @@ begin
     PopRoots(1);
     Exit(Reject);
   end;
-  { the loading runs as a job: import() never evaluates synchronously }
-  if AType <> '' then
-  begin
-    S := StrFromUnicode(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType));
-    PopRoots(1);
-    PushRoot(S);
-  end;
+  { the loading runs as a job: import() never evaluates synchronously. The record keeps the request as a static
+  import's is kept, its specifier and its type apart (ModuleRequestKey) }
+  S := StrFromUnicode(ModuleRequestKey(StrToUnicode(StrOf(RootAt(TempTop - 1))), AType));
+  PopRoots(1);
+  PushRoot(S);
   Flags := 0;
   if Ph = IMPORT_PHASE_DEFER then Flags := Flags or IMPORT_DEFER;
   if Ph = IMPORT_PHASE_SOURCE then Flags := Flags or IMPORT_SOURCE;
@@ -4443,6 +4474,7 @@ begin
   ModulesDone;
   ProvidedPath := '';
   ProvidedSrc := '';
+  ProvidedName := '';
   SitePath := '';
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';

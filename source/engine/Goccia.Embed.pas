@@ -1987,7 +1987,7 @@ begin
     else
       Compiled := RunHoistedMocks(FileName) and HostCompileEntry(Source, UnicodeString(FileName), Kind, T,
         Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil),
-        EntryKey);
+        ProvidedEntryName(EntryKey, UnicodeString(FileName)));
     Result.CompileNanoseconds := GetNanoseconds - Start;
     if not Compiled then
     begin
@@ -2044,10 +2044,12 @@ begin
     begin
       Phase := 0;
       { the entry's source as given (stdin has no file to read), compiled to keep its last value when reported }
-      if not FArtifactEntry then SetProvidedSource(EntryKey, Source)
+      if not FArtifactEntry then SetProvidedSource(EntryKey, Source, UnicodeString(FileName))
       else SetProvidedSource(EntryKey, '');
       SetEntryCompletionWanted((FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil));
-      ModuleWarningEntry := EntryKey;
+      { the path the entry module compiles under, whose warnings HostCompileEntry already reported }
+      if not FArtifactEntry then ModuleWarningEntry := ProvidedEntryName(EntryKey, UnicodeString(FileName))
+      else ModuleWarningEntry := EntryKey;
       try
         Result.Ok := RunModuleFile(EntryKey, Phase) and RunEventLoop;
       finally
