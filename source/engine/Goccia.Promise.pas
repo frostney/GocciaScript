@@ -1727,7 +1727,7 @@ begin
       Exit(True);
     end;
     PushRoot(V);
-    { the values list's growth reserved first (ArrayPushChecked), as every native loop's list is }
+    { the values list's growth reserved first (ArrayPushChecked), so that the list stays within the memory limit }
     if (Kind <> 3) and not ArrayPushChecked(ObjOf(VA(RootAt(TempTop - 2))^.Data[0]), VUndefined) then
     begin
       PopRoots(1);

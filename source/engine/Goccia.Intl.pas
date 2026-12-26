@@ -148,6 +148,13 @@ begin
   PushRoot(MkPtr(NewArray(0, Length(P) + 1)));
   for I := 0 to High(P) do
   begin
+    { as many parts as the input has, with no safe point between them: each polls the limits, so that a memory
+      refusal ends the loop (the RangeError pending, as a refused string's is) }
+    if Refused or not PollInterrupt then
+    begin
+      Refused := True;
+      Break;
+    end;
     PushRoot(MkPtr(NewArray(0, 2)));
     { each string first, then the array from its root: UStr can collect }
     V := UStr(Refused, P[I].PartType);

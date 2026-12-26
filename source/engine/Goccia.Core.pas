@@ -536,10 +536,10 @@ const
     never exposed to JavaScript directly. Its Hash field holds UsedStart (0..Len): characters at indices
     >= UsedStart are immutable forever, and indices < UsedStart are free prefix space. }
   kfPrependBuf = 8;
-  { a concatenation buffer's Hdr.Extra: a concatenation prepended to one of its views, or appended to one, in place
-    or by copying the view into a new buffer, which keeps the marks. A new buffer keeps room at the front only after
-    a prepend to a buffer that already has one (two prepends in a row), so that a one-off "<" + s + ">" copies s once,
-    as an append-only buffer does }
+  { a concatenation buffer's Hdr.Extra: sbPrepended once a prepend made the buffer or wrote into it, sbAppended once
+    an append wrote into it in place; a new buffer carries the marks of the buffer it copies. Only a prepend whose
+    carried marks show an earlier one gives a new buffer room at the front (two prepends in a row), so that a one-off
+    "<" + s + ">" copies s once and an append makes no room it will not use }
   sbPrepended = 1;
   sbAppended = 2;
   { the code units between where a concatenation buffer's characters start and where a flat string's do (4 on 64-bit
@@ -2814,7 +2814,8 @@ end;
 { the code units a concatenation buffer holds: as many as its cell has room for }
 function StrBufCap(B: PStrBuf): Integer; inline;
 begin
-  Result := Integer((Int64(B^.Hdr.Size) - (SizeOf(TStrBuf) - SizeOf(WideChar))) div SizeOf(WideChar));
+  { (a buffer's cell is never smaller than its header: a shift, not a signed division) }
+  Result := Integer((B^.Hdr.Size - UInt32(SizeOf(TStrBuf) - SizeOf(WideChar))) shr 1);
 end;
 
 { whether a concatenation buffer of Cap code units fits without a collection: one that starts in the nursery always
@@ -2851,9 +2852,6 @@ begin
   if not StrBufFits(Result) then Result := Total;
 end;
 
-{ concatenation of 256+ chars builds a view on a growable buffer: appending to the newest view of a buffer
-  writes in place, so repeated s += x is amortised linear. Older views keep their length and stay valid,
-  because nothing below a buffer's used length is ever rewritten. }
 const
   SLICE_MIN = 32;                { a substring at least this long shares its parent's characters (cfSlice) }
   PREPEND_SLICE_MIN = 64;        { prepends shorter than this stay plain flat strings }
@@ -2895,7 +2893,7 @@ end;
 
 { a view of Len code units of the buffer rooted at RootIdx, from Off (0, or at least STRBUF_SLICE_SHIFT): a buffered
   string from Chars[0], else a slice }
-function NewBufView(RootIdx, Off, Len: Integer): PStr; inline;
+function NewBufView(RootIdx, Off, Len: Integer): PStr;
 var Buf: PStrBuf;
 begin
   if Off > 0 then Exit(NewSliceFromRoot(RootIdx, Off - STRBUF_SLICE_SHIFT, Len));
@@ -2910,52 +2908,26 @@ begin
   WriteBarrier(@Result^.Hdr, MkPtr(Buf));
 end;
 
-{ concatenation of 256+ chars builds a view on a growable buffer with room at either end: appending to a view that
-  ends where the buffer's text ends writes in place, and so does prepending to a view that starts where it starts,
-  so repeated s += x and s = x + s are amortised linear. Older views keep their text, because nothing between a
-  buffer's start and its used length is ever rewritten. }
-function ConcatStrings(A, B: PStr): TValue;
+{ ConcatStrings' every case but the three it takes itself (a short result, an append in place to a view from its
+  buffer's start, a one-off of two flat strings): a prepend in place, an append to a view further in, a new buffer
+  for an operand in a buffer. Apart, so that the common cases run with no more locals and saved registers than they
+  need }
+function ConcatStringsSlow(A, B: PStr; LA, LB, Total: Integer): TValue; noinline;
 var
-  R: PStr; LA, LB, Total, Cap, OffA, OffB, Off, Front: Integer; BufA, BufB, Buf: PStrBuf;
-  AtEnd, AtStart, RoomBefore, Append, Prepend: Boolean; Marks: Word;
+  R: PStr; Cap, OffA, OffB, Front: Integer; BufA, BufB, Buf: PStrBuf;
+  AtEnd, AtStart, RoomBefore, Prepend: Boolean; Marks: Word;
 begin
-  LA := A^.Len; LB := B^.Len;
-  if LA = 0 then Exit(MkPtr(B));
-  if LB = 0 then Exit(MkPtr(A));
-  { each length is at most MAX_STRING_LENGTH, so the sum stays within Integer }
-  Total := LA + LB;
-  if Total > MAX_STRING_LENGTH then Exit(VHole);
-  if Total < 256 then
-  begin
-    PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
-    R := NewString(Total);
-    A := StrOf(RootAt(TempTop - 2)); B := StrOf(RootAt(TempTop - 1));
-    PopRoots(2);
-    Move(StrChars(A)^, StrChars(R)^, LA * 2);
-    Move(StrChars(B)^, StrChars(R)[LA], LB * 2);
-    Exit(MkPtr(R));
-  end;
   { in place: B after A in A's buffer when A ends where its buffer's text ends, or A before B in B's when B starts
-    where its buffer's text starts; where both have room, the one that copies less. B's buffer is looked at only
-    where it can decide: an append that fits is taken without it unless B is the longer }
+    where its buffer's text starts; where both have room, the one that copies less (room before B is usable when
+    the new start is 0 or a slice can start there) }
   BufA := ViewBuf(A, OffA);
+  BufB := ViewBuf(B, OffB);
   AtEnd := (BufA <> nil) and (OffA + LA = BufA^.Used);
-  Append := AtEnd and (StrBufCap(BufA) - BufA^.Used >= LB);
-  BufB := nil;
-  OffB := 0;
-  AtStart := False;
-  RoomBefore := False;
-  if not Append or (LA < LB) then
-  begin
-    BufB := ViewBuf(B, OffB);
-    AtStart := (BufB <> nil) and (OffB = BufB^.Start);
-    { room before B is usable when the new start is 0 or a slice can start there }
-    RoomBefore := AtStart and (BufB^.Start >= LA) and
-      ((BufB^.Start = LA) or (BufB^.Start - LA >= STRBUF_SLICE_SHIFT));
-    if RoomBefore then Append := False;
-  end;
+  AtStart := (BufB <> nil) and (OffB = BufB^.Start);
+  RoomBefore := AtStart and (BufB^.Start >= LA) and
+    ((BufB^.Start = LA) or (BufB^.Start - LA >= STRBUF_SLICE_SHIFT));
   PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
-  if Append then
+  if AtEnd and (StrBufCap(BufA) - BufA^.Used >= LB) and not (RoomBefore and (LA < LB)) then
   begin
     PushRoot(MkPtr(BufA));
     R := NewBufView(TempTop - 1, OffA, Total);
@@ -2979,14 +2951,18 @@ begin
     Buf^.Hdr.Extra := Buf^.Hdr.Extra or sbPrepended;
     Exit(MkPtr(R));
   end;
-  { a new buffer. A prepend (B at its buffer's start, A not at its buffer's end) carries B's buffer's marks, anything
-    else A's; the prepend adds its own. The capacity is an append's: one of the least, 1,024 code units, is as bounded
-    as a short string and is made at once; a larger one is reserved before it is made (A and B stay rooted across the
-    collection a reservation may run). The room beyond the result goes after it, as for appends, unless the marks
-    carried show prepends: then before it, or half before and half after when they show appends too }
-  Prepend := AtStart and not AtEnd;
+  { a new buffer. A prepend (A the shorter, B flat or at its buffer's start, so that a prefix made by its own
+    concatenation counts) carries B's buffer's marks, anything else A's; the prepend adds its own. The capacity is an
+    append's: one of the least, 1,024 code units, is as bounded as a short string and is made at once; a larger one
+    is reserved before it is made (A and B stay rooted across the collection a reservation may run). The room beyond
+    the result goes after it, as for appends, unless this is a prepend and the marks carried show an earlier one: then
+    before it, or half before and half after when they show appends too }
+  Prepend := (LA < LB) and ((BufB = nil) or AtStart);
   Marks := 0;
-  if Prepend then Marks := BufB^.Hdr.Extra
+  if Prepend then
+  begin
+    if BufB <> nil then Marks := BufB^.Hdr.Extra;
+  end
   else if BufA <> nil then Marks := BufA^.Hdr.Extra;
   if Total <= 512 then Cap := 1024
   else
@@ -2999,9 +2975,9 @@ begin
     end;
   end;
   Front := 0;
-  if (Marks and sbPrepended) <> 0 then
+  if Prepend and ((Marks and sbPrepended) <> 0) then
   begin
-    if Prepend and ((Marks and sbAppended) = 0) then Front := Cap - Total
+    if (Marks and sbAppended) = 0 then Front := Cap - Total
     else Front := (Cap - Total) div 2;
     if Front < STRBUF_SLICE_SHIFT then Front := 0;
   end;
@@ -3015,10 +2991,98 @@ begin
   Move(StrChars(A)^, Buf^.Chars[Front], LA * 2);
   Move(StrChars(B)^, Buf^.Chars[Front + LA], LB * 2);
   PushRoot(MkPtr(Buf));
-  Off := Front;
-  R := NewBufView(TempTop - 1, Off, Total);
+  R := NewBufView(TempTop - 1, Front, Total);
   PopRoots(3);
   Result := MkPtr(R);
+end;
+
+{ concatenation of 256+ chars builds a view on a growable buffer with room at either end: appending to a view that
+  ends where the buffer's text ends writes in place, and so does prepending to a view that starts where it starts,
+  so repeated s += x and s = x + s are amortised linear. Older views keep their text, because nothing between a
+  buffer's start and its used length is ever rewritten. }
+function ConcatStrings(A, B: PStr): TValue;
+var R: PStr; LA, LB, Total, Cap: Integer; Buf: PStrBuf;
+begin
+  LA := A^.Len; LB := B^.Len;
+  if LA = 0 then Exit(MkPtr(B));
+  if LB = 0 then Exit(MkPtr(A));
+  { each length is at most MAX_STRING_LENGTH, so the sum stays within Integer }
+  Total := LA + LB;
+  if Total > MAX_STRING_LENGTH then Exit(VHole);
+  if Total < 256 then
+  begin
+    PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
+    R := NewString(Total);
+    A := StrOf(RootAt(TempTop - 2)); B := StrOf(RootAt(TempTop - 1));
+    PopRoots(2);
+    Move(StrChars(A)^, StrChars(R)^, LA * 2);
+    Move(StrChars(B)^, StrChars(R)[LA], LB * 2);
+    Exit(MkPtr(R));
+  end;
+  { the run of appends: A a view from its buffer's start that ends where the text ends (so the text starts at 0),
+    room after it, and B no longer than A (a longer B may prepend in place for less, which ConcatStringsSlow weighs) }
+  if ((A^.Hdr.Flags and (cfBuffered or cfSlice)) = cfBuffered) and (LB <= LA) then
+  begin
+    Buf := StrBufOf(A);
+    if (Buf^.Used = LA) and (StrBufCap(Buf) - LA >= LB) then
+    begin
+      PushRoot(MkPtr(B)); PushRoot(MkPtr(Buf));
+      R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + SizeOf(Pointer), ckString));
+      Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
+      B := StrOf(RootAt(TempTop - 2));
+      PopRoots(2);
+      Move(StrChars(B)^, Buf^.Chars[LA], LB * 2);
+      Buf^.Used := Total;
+      Buf^.Hdr.Extra := Buf^.Hdr.Extra or sbAppended;
+      R^.Len := Total;
+      R^.Hash := 0;
+      R^.Atom := nil;
+      R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered;
+      PPointer(@R^.Chars[0])^ := Buf;
+      { the view may be old (allocated past the nursery limit) while the buffer is young }
+      WriteBarrier(@R^.Hdr, MkPtr(Buf));
+      Exit(MkPtr(R));
+    end;
+  end;
+  { a one-off: neither operand in a buffer (a flat string, not a slice), so neither end can be written in place. A new
+    buffer, as ConcatStringsSlow makes it: an append's capacity and room after the text, and a prepend's mark when A is
+    the shorter, so that a second prepend makes room at the front }
+  if ((A^.Hdr.Flags or B^.Hdr.Flags) and cfBuffered) = 0 then
+  begin
+    PushRoot(MkPtr(A)); PushRoot(MkPtr(B));
+    if Total <= 512 then Cap := 1024
+    else
+    begin
+      Cap := ConcatBufferCap(Total);
+      if Cap < 0 then
+      begin
+        PopRoots(2);
+        Exit(VUndefined);
+      end;
+    end;
+    Buf := PStrBuf(AllocCell(StrBufCellSize(Cap), ckStrBuf));
+    Buf^.Start := 0;
+    Buf^.Used := Total;
+    if LA < LB then Buf^.Hdr.Extra := sbPrepended
+    else Buf^.Hdr.Extra := 0;
+    A := StrOf(RootAt(TempTop - 2));
+    B := StrOf(RootAt(TempTop - 1));
+    PopRoots(2);
+    Move(StrChars(A)^, Buf^.Chars[0], LA * 2);
+    Move(StrChars(B)^, Buf^.Chars[LA], LB * 2);
+    PushRoot(MkPtr(Buf));
+    R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + SizeOf(Pointer), ckString));
+    Buf := PStrBuf(PtrOf(RootAt(TempTop - 1)));
+    PopRoots(1);
+    R^.Len := Total;
+    R^.Hash := 0;
+    R^.Atom := nil;
+    R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered;
+    PPointer(@R^.Chars[0])^ := Buf;
+    WriteBarrier(@R^.Hdr, MkPtr(Buf));
+    Exit(MkPtr(R));
+  end;
+  Result := ConcatStringsSlow(A, B, LA, LB, Total);
 end;
 
 { the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception
@@ -3183,8 +3247,11 @@ begin
     Res := CopyShortSubString(S, Start, Len);
     Exit;
   end;
-  { a long substring of a flat string or a slice: a slice of the flat string (no copy) }
-  if ((S^.Hdr.Flags and cfBuffered) = 0) or ((S^.Hdr.Flags and cfSlice) <> 0) then
+  { a long substring of a flat string or a slice of one: a slice of the flat string (no copy). A slice of a
+    concatenation buffer takes the copy below, as a buffered string does, so that a short piece kept does not keep
+    the whole buffer alive }
+  if ((S^.Hdr.Flags and cfBuffered) = 0) or (((S^.Hdr.Flags and cfSlice) <> 0) and
+    (PCell(PPointer(@S^.Chars[0])^)^.Kind <> ckStrBuf)) then
   begin
     if (S^.Hdr.Flags and cfSlice) <> 0 then
     begin

@@ -1,8 +1,8 @@
 // Strings built in concatenation buffers with room at both ends (#3616), checked against a plain model: a seeded run
 // of random prepends, appends, wraps, joins, slices and shared copies over eight variables, each string's text kept
 // beside it as an array of code units built without concatenating strings. A prepend to the newest front of a buffer
-// and an append to its newest end write in place, so every string that shares a buffer with the one written is
-// checked again after each step: an in-place write must never change a string another variable holds. The pieces
+// and an append to its newest end write in place, so all eight strings are checked after every step: an in-place
+// write must never change a string another variable holds. The pieces
 // are one-byte and two-byte text, short and longer than the strings they meet. Each operation is a small function,
 // so that compiled code runs them too (GOCCIA_JIT_HOT=1 compiles them at once). Prints ok last.
 let bad = 0;
@@ -23,7 +23,7 @@ function wrap(p, s, q) { return p + s + q; }
 function join(s, t) { return s + t; }
 function cut(s, a, b) { return s.slice(a, b); }
 
-const N = 8, CAP = 3000, STEPS = 2000;
+const N = 8, CAP = 3000, STEPS = 500;
 const vs = [], ms = [];
 for (let i = 0; i < N; i++) { const k = rnd(pieces.length); vs.push(pieces[k]); ms.push(pieceUnits[k]); }
 
@@ -66,11 +66,8 @@ for (let step = 0; step < STEPS && bad === 0; step++) {
   }
   // keep the strings short enough to check every step
   for (let v = 0; v < N; v++) if (ms[v].length > CAP) { vs[v] = pieces[p]; ms[v] = pieceUnits[p]; }
-  same(i, 'step ' + step);
-  same(j, 'step ' + step + ' (source)');
-  same(k, 'step ' + step + ' (other)');
-  if (step % 200 === 199) {
-    for (let v = 0; v < N; v++) same(v, 'step ' + step + ' (all)');
+  for (let v = 0; v < N; v++) same(v, 'step ' + step);
+  if (step % 50 === 49) {
     // compares and keys as the same text made flat
     const flat = String.fromCharCode.apply(null, ms[i]);
     check('step ' + step + ' equal', vs[i] === flat, true);

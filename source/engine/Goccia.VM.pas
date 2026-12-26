@@ -4639,7 +4639,8 @@ end;
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
   Res := ConcatStrings(A, B);
-  Result := ((Res <> VUndefined) and (Res <> VHole)) or ConcatRefused(Res);
+  { a result is a pointer; a refusal (VUndefined) and a length past the maximum (VHole) are not: one test for both }
+  Result := ((Res shr 48) = TAG_PTR_HI) or ConcatRefused(Res);
 end;
 
 function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
@@ -12074,7 +12075,8 @@ LReload:
           else if IsString(VA) and IsString(VB) then
           begin
             V := ConcatStrings(StrOf(VA), StrOf(VB));
-            if (V = VUndefined) or (V = VHole) then
+            { not a pointer: refused (VUndefined) or past the longest string (VHole) }
+            if (V shr 48) <> TAG_PTR_HI then
             begin
               Fr^.PC := PC;
               ConcatRefused(V);

@@ -1,5 +1,5 @@
 /*---
-description: Strings built by prepending and appending keep their text, and so does every string that shares their buffer
+description: Strings built by prepending and appending keep their text, and so does every string made from them along the way
 features: [addition, String]
 ---*/
 
@@ -7,14 +7,7 @@ features: [addition, String]
 // front of a buffer and an append to its newest end write in place (#3616). These check the text of every string such
 // a loop makes, old and new, since an in-place write must never change a string another variable holds.
 
-// the code units of s, read one by one
-const units = (s) => {
-  const r = [];
-  for (const i of Array.from({ length: s.length }, (_, k) => k)) r.push(s.charCodeAt(i));
-  return r;
-};
-
-describe("strings built in a buffer with room at both ends", () => {
+describe("strings built by prepending and appending", () => {
   test("a run of one-byte prepends", () => {
     let s = "a".repeat(300);
     const kept = [];
@@ -55,40 +48,43 @@ describe("strings built in a buffer with room at both ends", () => {
     let s = "q".repeat(300);
     s = "p" + s;
     s = "p" + s;
+    s = "p" + s;
     const long = "L".repeat(5000);
     const t = long + s;
-    expect(t).toBe(long + "pp" + "q".repeat(300));
-    expect(s).toBe("pp" + "q".repeat(300));
-    expect("r" + s).toBe("rpp" + "q".repeat(300));
+    expect(t).toBe(long + "ppp" + "q".repeat(300));
+    expect(s).toBe("ppp" + "q".repeat(300));
+    expect("r" + s).toBe("rppp" + "q".repeat(300));
   });
 
   test("a string two variables share keeps its own text when each is prepended to", () => {
     let s = "s".repeat(300);
     s = "1" + s;
     s = "2" + s;
+    s = "3" + s;
     const shared = s;
     const a = "A" + shared;
     const b = "B" + shared;
     const c = shared + "C";
     const d = shared + "D";
-    expect(shared).toBe("21" + "s".repeat(300));
-    expect(a).toBe("A21" + "s".repeat(300));
-    expect(b).toBe("B21" + "s".repeat(300));
-    expect(c).toBe("21" + "s".repeat(300) + "C");
-    expect(d).toBe("21" + "s".repeat(300) + "D");
-    expect("Z" + a).toBe("ZA21" + "s".repeat(300));
-    expect(b + "Y").toBe("B21" + "s".repeat(300) + "Y");
+    expect(shared).toBe("321" + "s".repeat(300));
+    expect(a).toBe("A321" + "s".repeat(300));
+    expect(b).toBe("B321" + "s".repeat(300));
+    expect(c).toBe("321" + "s".repeat(300) + "C");
+    expect(d).toBe("321" + "s".repeat(300) + "D");
+    expect("Z" + a).toBe("ZA321" + "s".repeat(300));
+    expect(b + "Y").toBe("B321" + "s".repeat(300) + "Y");
   });
 
   test("a string prepended to itself", () => {
     let s = "x".repeat(300);
     s = "0" + s;
     s = "1" + s;
+    s = "2" + s;
     const t = s + s;
     const u = s + s;
-    expect(t).toBe(("10" + "x".repeat(300)).repeat(2));
+    expect(t).toBe(("210" + "x".repeat(300)).repeat(2));
     expect(u).toBe(t);
-    expect(s).toBe("10" + "x".repeat(300));
+    expect(s).toBe("210" + "x".repeat(300));
   });
 
   test("slices of a prepended string keep their text after more prepends", () => {
@@ -97,8 +93,7 @@ describe("strings built in a buffer with room at both ends", () => {
     const head = s.slice(0, 60);
     const middle = s.slice(10, 300);
     for (const _ of Array.from({ length: 50 })) s = "#" + s;
-    expect(head).toBe(units(head).map((c) => String.fromCharCode(c)).join(""));
-    expect(head.length).toBe(60);
+    expect(head).toBe("xwvutsrqponmlkjihgfedcba" + "zyxwvutsrqponmlkjihgfedcba" + "k".repeat(10));
     expect(s.slice(50, 110)).toBe(head);
     expect(s.slice(60, 350)).toBe(middle);
     expect(middle.slice(0, 5)).toBe("nmlkj");

@@ -277,12 +277,13 @@ throws it itself once `lastIndex` is set), the new buffer a concatenation of mor
 (`ConcatStrings`, which `+`, `concat` and template literals reach; `ConcatStringsValue` throws its refusal; a
 shorter result's buffer has the least capacity, 1,024 code units, and is made at once, as a short string is; the
 room beyond the result, after it for appends and before it for a run of prepends, is part of what is reserved, and
-is at most the result's length when the buffer is made), an array that a native loop grows by as much as the
+is at most the result's length when the result is longer than 512 code units), an array that a native loop grows by as much as the
 script's input decides, with no safe point between its steps (`ArrayPushReserved` and `EnsureElementsCapReserved`:
 the boundaries `Intl.Segmenter`'s `segment` lists, and `Array.prototype.concat`'s result when it appends an array's
 elements at once, and the values list of `Promise.all`, `Promise.allSettled` and `Promise.any`, whose loop over
-the iterable, `Promise.race`'s too, also polls for a refusal at each step; `ArrayPushChecked` and `ThrowMemoryLimit`
-throw the refusal), and a
+the iterable, `Promise.race`'s too, also polls for a refusal at each step, and the `errors` list `AggregateError`
+builds from an iterable, which polls too; `ArrayPushChecked` and `ThrowMemoryLimit` throw the refusal; the loops that
+fill a `Map` or `Set` from an iterable and the parts `Intl` builds poll at each step without reserving), and a
 string a native builds outside the heap and then copies in, such as the results of the case conversions,
 `toWellFormed`, `normalize`, the URI functions, a RegExp replacement, `Error.prototype.toString` and
 `Object.prototype.toString`, the host functions' results, and the copy of a specifier that an import or

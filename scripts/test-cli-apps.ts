@@ -23557,8 +23557,15 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // collections. A copy per prepend makes the larger run allocate about sixteen
 // times what the smaller does; these allocate about three times as much, with
 // no collection, and under PREPEND_BYTES (16 MB; 1.0 to 4.3 MB measured, where
-// main allocated 441 MB to 12.96 GB). One-byte and two-byte text and a loop
-// that prepends and appends in each step (`s = "<" + s + ">"`) are counted.
+// main allocated 441 MB to 12.96 GB). One-byte and two-byte text, a loop
+// that prepends and appends in each step (`s = "<" + s + ">"`) and one whose
+// prefix is built by a concatenation of its own (1,000 and 4,000 steps of 300
+// code units, under 40 MB, where main allocated 607 MB and 9.6 GB) are
+// counted. A run of
+// appends after one prepend allocates at most a quarter more than the same
+// appends alone (main's figures; a prepend's mark once made appends leave half
+// the room before the text), and 400 substrings of 40 code units kept from
+// prepended strings of 50,000 run within 32 MiB, as on main.
 // Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
 // runs until the limit refuses a step. That ends in the script's catch block
 // with the peak within the limit, after at most 200 collections and under 24
@@ -23590,15 +23597,18 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
         return null;
       }
     };
-    // label, the loop's step, the code units each step adds
-    const loops: [label: string, step: string, adds: number][] = [
-      ["one-byte prepends", 's = "bcde" + s', 4],
-      ["two-byte prepends", 's = "\\u0105\\u010d" + s', 2],
-      ["prepends and appends in one loop", 's = "<" + s + ">"', 2],
+    // label, the loop's step, the code units each step adds, the two sizes, the
+    // most bytes either may allocate (a prefix of 300 code units built by a
+    // concatenation is a buffer of 2 KB itself, at every step)
+    const loops: [label: string, step: string, adds: number, sizes: [number, number], most: number][] = [
+      ["one-byte prepends", 's = "bcde" + s', 4, [10_000, 40_000], PREPEND_BYTES],
+      ["two-byte prepends", 's = "\\u0105\\u010d" + s', 2, [10_000, 40_000], PREPEND_BYTES],
+      ["prepends and appends in one loop", 's = "<" + s + ">"', 2, [10_000, 40_000], PREPEND_BYTES],
+      ["prepends of a prefix built by its own concatenation", 's = ("x".repeat(299) + "y") + s', 300, [1_000, 4_000], 40_000_000],
     ];
-    for (const [label, step, adds] of loops) {
+    for (const [label, step, adds, sizes, most] of loops) {
       const counts: number[] = [];
-      for (const n of [10_000, 40_000]) {
+      for (const n of sizes) {
         const json = report(`${label} (${n})`, loop(step, n), []);
         if (json === null) continue;
         const gc = json.memory?.gc;
@@ -23609,8 +23619,8 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
           continue;
         }
         counts.push(gc.allocatedDuringRunBytes);
-        if (gc.allocatedDuringRunBytes > PREPEND_BYTES)
-          failures.push(`${label} (${n}): ${gc.allocatedDuringRunBytes} bytes allocated, more than ${PREPEND_BYTES}: the string is copied at every prepend`);
+        if (gc.allocatedDuringRunBytes > most)
+          failures.push(`${label} (${n}): ${gc.allocatedDuringRunBytes} bytes allocated, more than ${most}: the string is copied at every prepend`);
         if (gc.collections > 40)
           failures.push(`${label} (${n}): ${gc.collections} collections, more than 40`);
       }
@@ -23652,6 +23662,41 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
       if (Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
         failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
     }
+    // a run of appends after one prepend grows as a run of appends alone does:
+    // a prepend's mark makes no room before the text for an append
+    const appends = (start: string) =>
+      [
+        'const q = "q".repeat(299);',
+        `let s = ${start};`,
+        "for (const _ of Array.from({ length: 30000 })) s += q;",
+        "console.log(s.length);",
+        "",
+      ].join("\n");
+    const alone = report("appends alone", appends('"b".repeat(1000) + "c"'), []);
+    const after = report("appends after a prepend", appends('"<" + ("b".repeat(1000) + "c")'), []);
+    const aloneBytes = alone?.memory?.gc?.allocatedDuringRunBytes;
+    const afterBytes = after?.memory?.gc?.allocatedDuringRunBytes;
+    if (typeof aloneBytes !== "number" || typeof afterBytes !== "number")
+      failures.push("appends after a prepend: a report has no memory.gc");
+    else if (afterBytes > 1.25 * aloneBytes)
+      failures.push(`appends after a prepend: ${afterBytes} bytes allocated, more than 1.25 times the ${aloneBytes} of the same appends alone`);
+    if ((after?.stdout ?? "").trim() !== String(1002 + 299 * 30000))
+      failures.push(`appends after a prepend: expected length ${1002 + 299 * 30000}, got ${JSON.stringify(after?.error ?? after?.stdout)}`);
+    // a short substring kept from a prepended string is a copy, so it does not
+    // keep the string's buffer alive: 400 of them from strings of 50,000 code
+    // units stay far within 32 MiB
+    const pieces = report("short substrings kept from prepended strings", [
+      "const kept = [];",
+      "for (const _ of Array.from({ length: 400 })) {",
+      '  let s = "a".repeat(50000);',
+      '  for (const _ of Array.from({ length: 4 })) s = "p" + s;',
+      "  kept.push(s.slice(0, 40));",
+      "}",
+      'console.log(kept.length + " " + kept[399]);',
+      "",
+    ].join("\n"), ["--max-memory=32MiB"]);
+    if ((pieces?.stdout ?? "").trim() !== "400 pppp" + "a".repeat(36))
+      failures.push(`short substrings kept from prepended strings: expected 400 substrings, got ${JSON.stringify(pieces?.error ?? pieces?.stdout)}`);
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
     clean(tmp);
@@ -23666,9 +23711,12 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
 // string peaked at 68 MB, [].concat of 1,000 shared 4,000-element arrays at
 // 63 MB, Promise.all of 200,000 values at 67 MB and Promise.allSettled at
 // 86 MB, the refusal reaching the script only at the next call after the
-// loop. Each now peaks within a tenth past the limit: 15.5 to 17.4 MB. A
-// script's own loop that grows an array passes the limit by a little too, on
-// main as here (#3655): one that pushes pairs peaks at 17.2 MB under 16 MiB.
+// loop; Promise.any and Promise.race, AggregateError of a long string's
+// characters, a Set of 900,000 keys and Intl.ListFormat's parts of 70,000
+// items passed it the same way (36 to 71 MB). Each now peaks within a tenth
+// past the limit. A script's own loop that grows an array passes the limit by
+// a little too, on main as here (#3655): one that pushes pairs peaks at
+// 17.2 MB under 16 MiB.
 await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
   const tmp = makeTmp();
   try {
@@ -23694,6 +23742,36 @@ await section("Memory budget: a native loop that fills a list stays within the l
         "Promise.allSettled of many values",
         'try { Promise.allSettled(new Array(200000).fill(0)).then((v) => console.log("resolved " + v.length), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
         /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.any of many values",
+        'try { Promise.any(new Array(200000).fill(0)).then((v) => console.log("resolved " + v), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.race of many values",
+        'try { Promise.race(new Array(200000).fill(0)).then((v) => console.log("resolved " + v), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.all of an endless iterator, closed once",
+        'let closed = 0; const it = { [Symbol.iterator]() { let i = 0; return { next() { i++; return { value: i, done: false }; }, return() { closed++; return {}; } }; } }; try { Promise.all(it).then((v) => console.log("resolved"), (e) => console.log("rejected " + e.name + " closed " + closed)); } catch (e) { console.log("caught " + e.name + " closed " + closed); }',
+        /^(rejected|caught) RangeError closed 1$/,
+      ],
+      [
+        "AggregateError of a long string's characters",
+        'try { console.log("done " + new AggregateError("a".repeat(4000000)).errors.length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "a Set of many keys",
+        'try { console.log("done " + new Set(new Array(900000).keys()).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "Intl.ListFormat's parts of many items",
+        'try { console.log("done " + new Intl.ListFormat().formatToParts(new Array(70000).fill("a")).length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
       ],
     ];
     for (const [label, source, expected] of cases) {

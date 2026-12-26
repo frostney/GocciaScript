@@ -3397,11 +3397,15 @@ begin
   PushRoot(MkPtr(NewArray(0, 4)));
   if not GetIterator(Arg(Args, Argc, 1), It) then begin PopRoots(2); Exit(False); end;
   PushRoot(It);
+  { as many values as the iterable yields, and a string's or an array's iterator runs no script code between them: each
+    step polls the limits, and the list's growth is reserved first, so that the list stays within the memory limit
+    (IteratorToList closes no iterator on an abrupt end, and neither does a limit) }
   while True do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     if not IteratorStep(RootAt(TempTop - 1), V, Done) then begin PopRoots(3); Exit(False); end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(3); Exit(False); end;
   end;
   DefineOwn(RootAt(TempTop - 3), AtomErrors, RootAt(TempTop - 2), pfHidden);
   Res := RootAt(TempTop - 3);
@@ -3807,6 +3811,10 @@ begin
   PushRoot(It); PushRoot(NextM);
   while True do
   begin
+    { as many entries as the iterable yields, and with a built-in iterator and adder no step reaches a back edge or a
+      call to script: each polls the limits, so that a collection that found the heap over the memory limit is refused
+      here rather than after the whole table is built (an abrupt completion, which closes the iterator) }
+    if not PollInterrupt then Exit(Fail(True));
     if not IteratorStepRec(RootAt(Base + 2), RootAt(Base + 3), V, Done) then Exit(Fail(False));
     if Done then Break;
     PushRoot(V);
