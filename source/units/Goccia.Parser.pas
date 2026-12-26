@@ -942,7 +942,6 @@ type
     procedure SkipStatementOrBlock;
     procedure SkipTemplateLiteral;
     procedure SkipTemplateAsGroups;
-    function TrySkipTemplateLiteral: Boolean;
     function SkipTypeArgumentList(
       const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
     function CanFollowConstructorTypeArguments(const AGreater,
@@ -1072,11 +1071,15 @@ type
       const ARefusal: TForHeadRefusal; const AAfterOperand,
       AFromDivides: Boolean; const AHeadStart: Integer);
     procedure RefuseMalformedForHead(const AAt: Integer;
-      const ARefusal: TForHeadRefusal; const AHeadStart: Integer);
+      const ARefusal: TForHeadRefusal; const AHeadStart: Integer;
+      const AErrorLine: Integer = 0; const AErrorColumn: Integer = 0);
+    procedure RefuseForHeadAfterOperatorWord(const AWordAt, AErrorLine,
+      AErrorColumn: Integer);
     procedure RaiseForTraditionalHeadError(const AErrorSuggestion: string;
+      const AErrorLine, AErrorColumn: Integer;
       const ALine, AColumn, AHeadStart, ARefuseAt: Integer;
       const ARefusal: TForHeadRefusal; const AAfterOperand, AFromDivides: Boolean;
-      const AFeatureOff: Boolean);
+      const ALoopOff: Boolean);
     function ReadTraditionalForHead(const ALine, AColumn, AWarningsBefore,
       AHeadStart: Integer; const ASeed: TGocciaExpression;
       const ARefuseAt: Integer; const ARefusal: TForHeadRefusal;
@@ -9237,9 +9240,89 @@ end;
 // is expected, Div otherwise) so a '/' inside the substitution is classified as
 // a regex literal vs a division operator just as the real parse would — a
 // mis-lexed '/' would otherwise run a regex literal past the substitution's '}'.
+//
+// The goal a substitution's `/` is scanned under is a guess by the token
+// before it, and a wrong one moves the end this skip finds for the template,
+// to the end of the source at worst.
 procedure TGocciaParser.SkipTemplateLiteral;
+var
+  Depth: Integer;
+  ScanState: TScanLexicalState;
+  CurrentType: TGocciaTokenType;
+  SavedStackTop: Integer;
+
+  function SubstitutionGoal: TGocciaLexicalGoal;
+  begin
+    if ScanState.NeedsOperand then
+      Result := glgInputElementRegExp
+    else
+      Result := glgInputElementDiv;
+  end;
+
 begin
-  TrySkipTemplateLiteral;
+  // A template with no substitutions is a single token.
+  if Check(gttTemplate) then
+  begin
+    Advance;
+    Exit;
+  end;
+
+  Advance; // gttTemplateHead: `...${
+  SavedStackTop := FScanBracketTop;
+  // The groups a scan has open around a substitution are not recorded (see
+  // PopScanBracket).
+  FScanRecordableFrom := FScanBracketTop;
+  try
+    repeat
+      // Skip the substitution expression up to the '}' that closes it, treating
+      // nested templates as units and balancing any inner object/block braces.
+      Depth := 0;
+      InitScanLexicalState(ScanState);
+      while True do
+      begin
+        // Peek under the operand-aware goal *before* testing for EOF: a plain
+        // IsAtEnd/Peek would lex the next token under the default goal and a '/'
+        // would become a runaway regex literal that swallows the closing '}'.
+        CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
+        if CurrentType = gttEOF then
+          Exit; // unterminated substitution; leave the cursor at EOF
+        case CurrentType of
+          gttTemplateHead, gttTemplate:
+            begin
+              EnterNesting;
+              SkipTemplateLiteral;
+              LeaveNesting;
+              FinishScanTemplate(ScanState);
+            end;
+          gttLeftBrace:
+            begin
+              Inc(Depth);
+              AdvanceScanLexicalState(ScanState, CurrentType);
+              Advance;
+            end;
+          gttRightBrace:
+            begin
+              if Depth = 0 then
+                Break;
+              Dec(Depth);
+              AdvanceScanLexicalState(ScanState, CurrentType);
+              Advance;
+            end;
+        else
+          AdvanceScanLexicalState(ScanState, CurrentType);
+          Advance;
+        end;
+      end;
+      EndScanLexicalState(ScanState);
+      Advance; // gttRightBrace closing the substitution
+      // Re-lex the following span with the template-tail goal so it becomes a
+      // TemplateMiddle/TemplateTail token instead of a stray template start.
+    until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+  finally
+    FScanBracketTop := SavedStackTop;
+    if FScanRecordableFrom > FScanBracketTop then
+      FScanRecordableFrom := FScanBracketTop;
+  end;
 end;
 
 // Steps over the template literal at the cursor in a skipped statement. Each
@@ -9275,96 +9358,6 @@ begin
       if not Check(gttRightBrace) then
         Exit;
       Advance;
-    until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
-  finally
-    FScanBracketTop := SavedStackTop;
-    if FScanRecordableFrom > FScanBracketTop then
-      FScanRecordableFrom := FScanBracketTop;
-  end;
-end;
-
-// SkipTemplateLiteral for a scan. The goal a substitution's `/` is scanned
-// under is a guess by the token before it, and a wrong one moves the end this
-// skip finds for the template, to the end of the source at worst. It skips the
-// whole template and answers True, or answers False where a template nested
-// in it could not be skipped.
-function TGocciaParser.TrySkipTemplateLiteral: Boolean;
-var
-  Depth: Integer;
-  ScanState: TScanLexicalState;
-  CurrentType: TGocciaTokenType;
-  SavedStackTop: Integer;
-  NestedSkipped: Boolean;
-
-  function SubstitutionGoal: TGocciaLexicalGoal;
-  begin
-    if ScanState.NeedsOperand then
-      Result := glgInputElementRegExp
-    else
-      Result := glgInputElementDiv;
-  end;
-
-begin
-  Result := True;
-  // A template with no substitutions is a single token.
-  if Check(gttTemplate) then
-  begin
-    Advance;
-    Exit;
-  end;
-
-  Advance; // gttTemplateHead: `...${
-  SavedStackTop := FScanBracketTop;
-  // The groups a scan has open around a substitution are not recorded (see
-  // PopScanBracket).
-  FScanRecordableFrom := FScanBracketTop;
-  try
-    repeat
-      // Skip the substitution expression up to the '}' that closes it, treating
-      // nested templates as units and balancing any inner object/block braces.
-      Depth := 0;
-      InitScanLexicalState(ScanState);
-      while True do
-      begin
-        // Peek under the operand-aware goal *before* testing for EOF: a plain
-        // IsAtEnd/Peek would lex the next token under the default goal and a '/'
-        // would become a runaway regex literal that swallows the closing '}'.
-        CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
-        if CurrentType = gttEOF then
-          Exit; // unterminated substitution; leave the cursor at EOF
-        case CurrentType of
-          gttTemplateHead, gttTemplate:
-            begin
-              EnterNesting;
-              NestedSkipped := TrySkipTemplateLiteral;
-              LeaveNesting;
-              if not NestedSkipped then
-                Exit(False);
-              FinishScanTemplate(ScanState);
-            end;
-          gttLeftBrace:
-            begin
-              Inc(Depth);
-              AdvanceScanLexicalState(ScanState, CurrentType);
-              Advance;
-            end;
-          gttRightBrace:
-            begin
-              if Depth = 0 then
-                Break;
-              Dec(Depth);
-              AdvanceScanLexicalState(ScanState, CurrentType);
-              Advance;
-            end;
-        else
-          AdvanceScanLexicalState(ScanState, CurrentType);
-          Advance;
-        end;
-      end;
-      EndScanLexicalState(ScanState);
-      Advance; // gttRightBrace closing the substitution
-      // Re-lex the following span with the template-tail goal so it becomes a
-      // TemplateMiddle/TemplateTail token instead of a stray template start.
     until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
   finally
     FScanBracketTop := SavedStackTop;
@@ -10631,8 +10624,10 @@ begin
 
     // Neither `in` nor `of` follows the name. `as` or `satisfies` there may
     // be an assertion on `using` as the target, `for (using as T of xs)`,
-    // unless what follows it goes on with a declaration of that name; the
-    // head is read again from `using`, one token back, as a target.
+    // unless what follows it goes on with a declaration of that name or
+    // starts no type, as an operator or a closing bracket: `for (using as+1;
+    // ; )` declares `as`. Otherwise the head is read again from `using`, one
+    // token back, as a target.
     // Otherwise it is the declaration of a for(init; test; update) head,
     // which UsingStatement reads again from `using`.
     AfterBinding := FCurrent;
@@ -10641,7 +10636,16 @@ begin
              ((Token.TokenType = gttIdentifier) and
               (Token.Lexeme = KEYWORD_SATISFIES) and not Token.ContainsEscape)) and
             not (FTokens[AfterBinding].TokenType in
-                 [gttAssign, gttComma, gttSemicolon, gttColon])) then
+                 [gttAssign, gttComma, gttSemicolon, gttColon, gttPlus,
+                  gttStar, gttSlash, gttPercent, gttPower, gttEqual,
+                  gttNotEqual, gttLooseEqual, gttLooseNotEqual, gttGreater,
+                  gttLessEqual, gttGreaterEqual, gttAnd, gttOr,
+                  gttNullishCoalescing, gttInstanceof, gttQuestion,
+                  gttRightParen, gttRightBracket, gttRightBrace, gttDot,
+                  gttArrow, gttBitwiseXor, gttLeftShift, gttRightShift,
+                  gttUnsignedRightShift, gttPlusAssign, gttMinusAssign,
+                  gttStarAssign, gttSlashAssign, gttPercentAssign,
+                  gttPowerAssign])) then
     begin
       if IsAwait then
         RefuseForAwaitHead(AfterBinding, fhrOfOrIn, True, True, HeadStart);
@@ -10931,8 +10935,11 @@ begin
     RefuseMalformedForHead(FCurrent, fhrTarget, HeadStart);
 
   // `for (await f(); ; )` in a function that is not async: the `await` it
-  // can only have meant as the operator, as Unary reports it.
-  RefuseAwaitExpressionWithoutAwaitContext;
+  // can only have meant as the operator, as Unary reports it, where
+  // for(init; test; update) heads are read. While they are not, the word is
+  // read as a name, and the head is that loop's or a malformed one.
+  if ReadsTraditionalForHeads then
+    RefuseAwaitExpressionWithoutAwaitContext;
   TargetExpr := TargetForForHead;
   TargetEnd := FCurrent;
   // TypeScript: a for-in or for-of target may carry `as` and `satisfies`
@@ -11127,10 +11134,10 @@ begin
   end;
 end;
 
-// At `using of` after `for (`: whether `=` follows the `of`, so that `of` is
-// the name of a using declaration with an initializer and not the `of` of a
-// for-of head whose target is `using`. Scans one token, never raises, and
-// gives back what it scanned.
+// At `using of` after `for (`: whether `=` or, in TypeScript, the `:` of a
+// type annotation follows the `of`, so that `of` is the name of a using
+// declaration and not the `of` of a for-of head whose target is `using`.
+// Scans one token, never raises, and gives back what it scanned.
 function TGocciaParser.UsingOfIsDeclaredWithInitializer: Boolean;
 var
   SavedLexer: TGocciaLexerCheckpoint;
@@ -11145,7 +11152,7 @@ begin
   try
     EnsureToken(FCurrent + 2, glgInputElementDiv);
     Result := (FCurrent + 2 < FTokens.Count) and
-      (FTokens[FCurrent + 2].TokenType = gttAssign);
+      (FTokens[FCurrent + 2].TokenType in [gttAssign, gttColon]);
   except
     on TGocciaLexerError do
       Result := False;
@@ -11434,8 +11441,7 @@ begin
         if CurrentType in [gttTemplateHead, gttTemplate] then
         begin
           // The skip takes a `/` in a substitution by the same guess.
-          if not TrySkipTemplateLiteral then
-            Exit(False);
+          SkipTemplateLiteral;
           FinishScanTemplate(ScanState);
           AfterOperatorWord := False;
           Continue;
@@ -11631,7 +11637,8 @@ end;
 // it would be with a name there, and that token is reported as the name it
 // cannot be: `for (await using class of xs)`.
 procedure TGocciaParser.RefuseMalformedForHead(const AAt: Integer;
-  const ARefusal: TForHeadRefusal; const AHeadStart: Integer);
+  const ARefusal: TForHeadRefusal; const AHeadStart: Integer;
+  const AErrorLine: Integer = 0; const AErrorColumn: Integer = 0);
 var
   First: TGocciaToken;
 begin
@@ -11664,20 +11671,139 @@ begin
       begin
         // The target that the head's first token cannot begin, read as one,
         // reports that token, `Expected expression` at `++`. An `await` or
-        // `yield` operator is read as a name there; where `of` or `in`
-        // follows that name, the head is the for-of or for-in head whose
-        // target it cannot be, and it is reported as the reserved word it
-        // is: `for (yield of xs)` in a generator.
-        TargetForForHead;
+        // `yield` operator is not read again (RefuseForHeadAfterOperatorWord),
+        // and where the parse's error, at AErrorLine and AErrorColumn, stands,
+        // this returns without a refusal of its own.
         First := FTokens[AHeadStart + 1];
-        if (Check(gttIn) or CheckContextualKeyword(KEYWORD_OF)) and
-           (First.TokenType = gttIdentifier) and not First.ContainsEscape and
+        if (First.TokenType = gttIdentifier) and not First.ContainsEscape and
            ((First.Lexeme = KEYWORD_AWAIT) or
             (First.Lexeme = KEYWORD_YIELD)) then
-          RaiseReservedWordError(First, 'Unexpected reserved word ''', '''');
+        begin
+          RefuseForHeadAfterOperatorWord(AHeadStart + 1, AErrorLine,
+            AErrorColumn);
+          Exit;
+        end;
+        TargetForForHead;
       end;
   end;
   RefuseForHead(Peek);
+end;
+
+// A head without a `;` of its own whose first token, at AWordAt, is an
+// `await` or `yield` operator (RefuseMalformedForHead, fhrNoTarget). The word
+// is taken for the name a for-in or for-of target would start with, as a
+// target is read, and the member accesses, calls, optional chains and tagged
+// templates that would go on from it are stepped over, their brackets paired
+// as the search for a head's `;` pairs them, so that no token of the head is
+// parsed again: a nest of such heads costs no more than one search per head.
+// Where `of` or `in` follows, the head is the for-of or for-in head whose
+// target the word cannot begin, and the word is reported as the reserved word
+// it is: `for (yield of xs)` in a generator. Otherwise the token after them is
+// refused where `of` or `in` goes. Module code reports `await` as the name it
+// may not be, as a target's reading does. Where the head's reading raised an
+// error (AErrorLine above 0) inside those brackets, after the word and before
+// the token after them, that error stands, as it did where the target was read again, and
+// this returns without raising; so does a token there that does not scan.
+procedure TGocciaParser.RefuseForHeadAfterOperatorWord(const AWordAt,
+  AErrorLine, AErrorColumn: Integer);
+var
+  Word, After: TGocciaToken;
+  SavedLexer: TGocciaLexerCheckpoint;
+  ScanState: TScanLexicalState;
+  CurrentType: TGocciaTokenType;
+  Depth: Integer;
+  LexError: Boolean;
+
+  function NextGoal: TGocciaLexicalGoal;
+  begin
+    if ScanState.NeedsOperand then
+      Result := glgInputElementRegExp
+    else
+      Result := glgInputElementDiv;
+  end;
+
+begin
+  Word := FTokens[AWordAt];
+  if Word.Lexeme = KEYWORD_AWAIT then
+    ValidateAwaitIdentifier(Word);
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  InitScanLexicalState(ScanState);
+  ScanState.NeedsOperand := False;
+  ScanState.PreviousWasCompleteOperand := True;
+  LexError := False;
+  try
+    RewindTo(AWordAt + 1);
+    Depth := 0;
+    try
+      while True do
+      begin
+        CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+        if CurrentType = gttEOF then
+          Break;
+        if CurrentType in [gttTemplateHead, gttTemplate] then
+        begin
+          SkipTemplateLiteral;
+          FinishScanTemplate(ScanState);
+          Continue;
+        end;
+        if Depth = 0 then
+          case CurrentType of
+            gttDot, gttOptionalChaining:
+              begin
+                AdvanceScanLexicalState(ScanState, CurrentType);
+                Advance;
+                // The member's name; after `?.` a bracket or a template goes on
+                // as after a name.
+                CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+                if not (CurrentType in [gttEOF, gttLeftBracket, gttLeftParen,
+                   gttTemplateHead, gttTemplate]) then
+                begin
+                  AdvanceScanLexicalState(ScanState, gttIdentifier);
+                  Advance;
+                end;
+                Continue;
+              end;
+            gttLeftBracket, gttLeftParen:
+              ;
+          else
+            Break;
+          end;
+        case CurrentType of
+          gttLeftBracket, gttLeftParen, gttLeftBrace:
+            Inc(Depth);
+          gttRightBracket, gttRightParen, gttRightBrace:
+            Dec(Depth);
+        end;
+        AdvanceScanLexicalState(ScanState, CurrentType);
+        Advance;
+      end;
+    except
+      on TGocciaLexerError do
+      begin
+        if AErrorLine <= 0 then
+          raise;
+        LexError := True;
+      end;
+    end;
+    if LexError then
+      Exit;
+    After := Peek;
+    if (AErrorLine > 0) and
+       ((AErrorLine > Word.StartLine) or
+        ((AErrorLine = Word.StartLine) and (AErrorColumn > Word.Column))) and
+       ((AErrorLine < After.StartLine) or
+        ((AErrorLine = After.StartLine) and (AErrorColumn < After.Column))) then
+      Exit;
+    if Check(gttIn) or CheckContextualKeyword(KEYWORD_OF) then
+      RaiseReservedWordError(Word, 'Unexpected reserved word ''', '''');
+    RefuseForHead(After);
+  finally
+    EndScanLexicalState(ScanState);
+    RewindTo(AWordAt);
+    if Assigned(FLexer) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
 end;
 
 // Whether the tokens from AAt are `await`, `using` and a third token, all on
@@ -11708,6 +11834,15 @@ begin
     not HasLineTerminatorBetween(UsingToken, Third);
 end;
 
+// Whether AError is the SyntaxError of a for(;;) or for-in loop that is off,
+// as the head of that loop reports it while warning recovery is not on.
+function IsLoopOffError(const AError: TGocciaSyntaxError): Boolean;
+begin
+  Result := (AError is TGocciaUnsupportedFeatureError) and
+    ((AError.Message = STraditionalForLoopsDisabled) or
+     (AError.Message = SForInLoopsDisabled));
+end;
+
 // The reading of the head of a for(init; test; update) loop raised an error,
 // whose suggestion is AErrorSuggestion, before its init's `;`. The head is a
 // SyntaxError either way; which one depends on whether it has a `;` of its
@@ -11717,22 +11852,24 @@ end;
 // loop: that error, which the caller raises again, or that loop's
 // SyntaxError at `for` while it is off and warning recovery is not on. An
 // error of the nesting limit is left to the caller to raise as it is. The
-// error of a feature that is off (AFeatureOff), such as a loop of a kind that
-// is off in an arrow function in the head, is no error of the head's grammar:
-// it is this loop's SyntaxError while this loop is off and warning recovery
-// is not on, and is left to the caller otherwise, with no search.
+// SyntaxError of a loop that is off, reported by that loop's own head inside
+// this one (ALoopOff, IsLoopOffError), such as a for(;;) loop in an arrow
+// function in the head, is no error of this head's grammar: it is this loop's
+// SyntaxError while this loop is off and warning recovery is not on, and is
+// left to the caller otherwise, with no search. Any other feature that is
+// off, such as `==`, is searched past as an error of the head's grammar.
 procedure TGocciaParser.RaiseForTraditionalHeadError(
-  const AErrorSuggestion: string; const ALine, AColumn, AHeadStart,
+  const AErrorSuggestion: string; const AErrorLine, AErrorColumn: Integer;
+  const ALine, AColumn, AHeadStart,
   ARefuseAt: Integer; const ARefusal: TForHeadRefusal;
-  const AAfterOperand, AFromDivides: Boolean; const AFeatureOff: Boolean);
+  const AAfterOperand, AFromDivides: Boolean; const ALoopOff: Boolean);
 begin
   if AErrorSuggestion = SSuggestNestingLimitExceeded then
     Exit;
-  // A feature that is off is no error of the head's grammar: it is this
-  // loop's error while this loop is off and warning recovery is not on, and
-  // its own otherwise, with no search, so that an error in a nest of heads
-  // is not searched for again by every head around it.
-  if AFeatureOff then
+  // A loop that is off has been reported by its own head, which has been
+  // searched where it had to be: this head is not searched again, so that a
+  // nest of heads around such a loop is searched once.
+  if ALoopOff then
   begin
     if not ReadsTraditionalForHeads then
       SkipUnsupportedLoop(STraditionalForLoopsDisabled,
@@ -11753,7 +11890,11 @@ begin
         (FTokens[AHeadStart + 1].Lexeme = KEYWORD_YIELD)) then
       SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops, ALine,
         AColumn, AHeadStart);
-    RefuseMalformedForHead(ARefuseAt, ARefusal, AHeadStart);
+    // A head that starts with an `await` or `yield` operator whose reading
+    // failed inside the brackets after the word keeps that error.
+    RefuseMalformedForHead(ARefuseAt, ARefusal, AHeadStart, AErrorLine,
+      AErrorColumn);
+    Exit;
   end;
   if not ReadsTraditionalForHeads then
     SkipUnsupportedLoop(STraditionalForLoopsDisabled,
@@ -11776,9 +11917,11 @@ var
   InitStmt: TGocciaStatement;
   InitExpr: TGocciaExpression;
   InitLine, InitColumn: Integer;
+  SavedNestingDepth: Integer;
 begin
   InitLine := FTokens[AHeadStart + 1].StartLine;
   InitColumn := FTokens[AHeadStart + 1].Column;
+  SavedNestingDepth := FNestingDepth;
   try
     if Assigned(ASeed) then
     begin
@@ -11816,13 +11959,15 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
+      // A raise leaves the nesting it was raised in entered.
+      FNestingDepth := SavedNestingDepth;
       // A token that does not scan is reported as itself where this loop is
       // read, and is this loop's SyntaxError while it is off and warning
       // recovery is not on, as it was before the parse read heads.
       if not (E is TGocciaLexerError) then
-        RaiseForTraditionalHeadError(E.Suggestion, ALine, AColumn, AHeadStart,
-          ARefuseAt, ARefusal, AAfterOperand, AFromDivides,
-          E is TGocciaUnsupportedFeatureError)
+        RaiseForTraditionalHeadError(E.Suggestion, E.Line, E.Column, ALine,
+          AColumn, AHeadStart, ARefuseAt, ARefusal, AAfterOperand,
+          AFromDivides, IsLoopOffError(E))
       else if not ReadsTraditionalForHeads then
         SkipUnsupportedLoop(STraditionalForLoopsDisabled,
           SSuggestTraditionalForLoops, ALine, AColumn, AHeadStart);
@@ -11861,7 +12006,9 @@ var
   IsForIn, CheckingName: Boolean;
   // The first declarator's initializer was read whole.
   FirstInitializerRead: Boolean;
+  SavedNestingDepth: Integer;
 begin
+  SavedNestingDepth := FNestingDepth;
   IsForIn := False;
   CheckingName := False;
   FirstInitializerRead := False;
@@ -11989,6 +12136,8 @@ begin
   except
     on E: TGocciaSyntaxError do
     begin
+      // A raise leaves the nesting it was raised in entered.
+      FNestingDepth := SavedNestingDepth;
       // A name that a later declarator may not bind, as the first one is, is
       // reported as itself: it is no error of the head's grammar, and is the
       // same whether the loop is on or off (#3087). So is a token that does
@@ -12030,9 +12179,9 @@ begin
         else if not FirstInitializerRead and ScansAsForInInitializerHead then
           raise;
       end;
-      RaiseForTraditionalHeadError(E.Suggestion, ALine, AColumn, AHeadStart,
-        AAfterFirstBinding, fhrOfOrIn, True, True,
-        E is TGocciaUnsupportedFeatureError);
+      RaiseForTraditionalHeadError(E.Suggestion, E.Line, E.Column, ALine,
+        AColumn, AHeadStart,
+        AAfterFirstBinding, fhrOfOrIn, True, True, IsLoopOffError(E));
       raise;
     end;
   end;

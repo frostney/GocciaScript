@@ -40,28 +40,30 @@ search past a `/` for heads that start with no declaration, so it read those hea
   Nothing is read twice, and no `/` is read by a guess.
 - **A loop whose kind is off is known as soon as its kind is**: at `of` or `in`, or at the `;` that ends a `for(;;)`
   head's init. Without warning recovery it is that kind's `SyntaxError` at `for` there, as before; with it, the loop is
-  skipped once its head is read whole, as ADR 0358 decides, now with nothing left out. Without either, a head whose first
-  token is a prefix operator or `#` is still read as a target, so `for (++i; i < n; i++)` stays `Expected expression` at
-  the `++`, and so is a head that starts with `using of =`, which stays `Expected expression` at its `=` (#3532). A head
-  that starts with an `await` or `yield` operator is still read as a `for(;;)` head, and is that loop's `SyntaxError`.
+  skipped once its head is read whole, as ADR 0358 decides, now with nothing left out. Without either, a head whose
+  first token is a prefix operator or `#` is still read as a target, so `for (++i; i < n; i++)` stays
+  `Expected expression` at the `++`, and so is a head that starts with `using of =`, which stays `Expected expression`
+  at its `=` (#3532). A head that starts with an `await` or `yield` operator is still read as a `for(;;)` head, and is
+  that loop's `SyntaxError`.
 - **A `for await` head takes a `for...of` head only** (ES2026 §14.7.5), and it is never read as a `for(;;)` head. One
-  without a `;` of its own is a malformed `for...of` head, refused as the next point says. In one with a `;`, the token
-  after its first part is `Expected "of" after the left-hand side of a for await loop`, where `Expected '(' after 'for'`
-  was reported at `await` from a reading of the head as a `for(;;)` head.
-- **A malformed head is reported as the loop it was meant to be.** Where the `for(;;)` reading fails, the parse does not
-  know which loop the head was meant to be, so the tokens from the point where a `for...in` or `for...of` head would
-  have needed its `of` or `in` are searched for a `;` of the head's own. With one, the head is a malformed `for(;;)`
-  head: that reading's error, or that loop's `SyntaxError` at `for` while it is off and warning recovery is not on.
-  Without one it is a malformed `for...in` or `for...of` head, refused at that point in every profile:
+  without a `;` of its own is a malformed `for...of` head, refused as the next point says. One with a `;` is refused
+  where its `of` would go, after its first part or, when the head starts with a token that begins no target, at that
+  token (`for await (await 1; ;)`): `Expected "of" after the left-hand side of a for await loop`, where
+  `Expected '(' after 'for'` was reported at `await` from a reading of the head as a `for(;;)` head.
+- **A malformed head is reported as the loop it was meant to be.** Where the `for(;;)` reading fails, the parse does
+  not know which loop the head was meant to be, so the tokens from the point where a `for...in` or `for...of` head
+  would have needed its `of` or `in` are searched for a `;` of the head's own. With one, the head is a malformed
+  `for(;;)` head: that reading's error, or that loop's `SyntaxError` at `for` while it is off and warning recovery is
+  not on. Without one it is a malformed `for...in` or `for...of` head, refused at that point in every profile:
   `Expected "of" or "in" after the left-hand side of a for loop`, or `Expected variable name` where a declaration's
   binding goes. Warning recovery does not skip it. An `of` after an operand at the head's depth ends the search, since
   no expression has one there. A bracket that is not closed leaves no `;` at the head's depth after it. A token that
-  does not scan ends the search with none, and where the parse meets that token before any token that fits no head, the
-  lexer's error is reported as itself, or, in a head read as a `for(;;)` head, that loop's `SyntaxError` at `for` while
-  it is off and warning recovery is not on, as before. A search that reaches the nesting limit leaves the head to the `for(;;)`
-  reading's error. The search still tells a division from a regular expression by the token before the `/`, but it runs
-  only on a head that is a `SyntaxError` either way, past the token where the parse failed, where no goal is right, and
-  it only picks which of two errors is reported.
+  does not scan ends the search with none, and where the parse meets that token before any token that fits no head,
+  the lexer's error is reported as itself, or, in a head read as a `for(;;)` head, that loop's `SyntaxError` at `for`
+  while it is off and warning recovery is not on, as before. A search that reaches the nesting limit leaves the head
+  to the `for(;;)` reading's error. The search still tells a division from a regular expression by the token before
+  the `/`, but it runs only on a head that is a `SyntaxError` either way, past the token where the parse failed, where
+  no goal is right, and it only picks which of two errors is reported.
 - **A declaration named `let` in a `for(;;)` head is that loop's error in every profile.** `for (let let = 0; ; )` is
   `Expected variable name in for-init` at its second `let` with the loop's option on or off, and warning recovery does
   not skip it, as the same name written `l\u0065t` is refused at the name (#3087).
@@ -78,25 +80,30 @@ goal of every token it reads, so only reading the head with the parse settles al
 
 ## Consequences
 
-- `for (x in await /a;b/.exec(s))` and the same iterable in a `for...of` head run with every loop option on, in a module.
+- `for (x in await /a;b/.exec(s))` and the same iterable in a `for...of` head run with every loop option on, in a
+  module.
 - `for (a b in c / d)`, `for (let i = n / 2 of xs)`, ``for (a b in `${c / d}`)``, `for (let x = 1 of /a;b/)`,
   `for (const -1 of [1, 2)` and `for (a b # of [])` are each refused at the first token that fits no head, in every
   profile, and `for await (x / y)` at the `/`.
 - Parsing a head costs the same whatever its loops hold: #3085's loops and #3595's nests parse in time that grows with
-  their size, with every loop option, under warning recovery and in the default profile, where each loop of the nest is
-  reported as off without a search. An error of a head's grammar deep in a nest of heads is still searched for its `;`
-  by each head around it, so it is reported in time that grows with the square of the nest's depth, as it was before
-  (#3642), and so is a loop that is off deep in a nest of `var x = init in obj` heads of ES2026 B.3.5 in non-strict
-  code, each of which is searched for its `in` to report that loop at its own `for`.
+  their size, with every loop option, under warning recovery and in the default profile, where each loop of the nest
+  is reported as off without a search. An error of a head's grammar, `==` among them, deep in a nest of heads is still
+  searched for its `;` by each head around it, so it is reported in time that grows with the square of the nest's
+  depth, as it was before (#3642), and so is a loop that is off deep in a nest of `var x = init in obj` heads of
+  ES2026 B.3.5 in non-strict code, each of which is searched for its `in` to report that loop at its own `for`.
 - A head that is a `SyntaxError` is still searched once for its `;`, so which error it gets can depend on a guessed `/`
   past the point where it went wrong. Whether a head is accepted never does.
 - A `for...in` head while `--compat-for-in-loop` is off and warning recovery is not on is still not read past its `in`:
   it is that loop's `SyntaxError`, malformed or not, since its kind is known there.
 - A head without a `;` of its own whose first token is an `await` or `yield` operator directly before `of` or `in`,
   `for (yield of xs)` in a generator, is that loop's head with a target it cannot have: `Unexpected reserved word` at
-  that token, as the compiler reported it where the name was read as the target. Warning recovery no longer skips it,
-  since the parse finds it malformed; ADR 0358's skip of an error the compiler finds still holds where the name is one,
-  `for (var yield of [])`.
-- A feature that is off, met while the head is read, such as a `for...in` loop in an arrow function in a `for(;;)` head
-  while that loop is off, is its own error, or the `for(;;)` loop's while that loop is off: it is no malformed head,
-  however the search for the head's `;` reads past it.
+  that token, as the compiler reported it where the name was read as the target, and in module code
+  `Module code must not use await as an identifier`. The tokens after the word are stepped over to find that `of` or
+  `in`, not read again, so that a nest of such heads is not read once for every head around it. Warning recovery no
+  longer skips it, since the parse finds it malformed; ADR 0358's skip of an error the compiler finds still holds where
+  the name is one, `for (var yield of [])`.
+- A loop that is off, met while the head is read, such as a `for...in` loop in an arrow function in a `for(;;)` head
+  while that loop is off, is its own error, or the `for(;;)` loop's while that loop is off, without a search for the
+  head's `;`: it is no malformed head, so `for (x = () => { for (;;) {} } of xs)` with no options is the `for(;;)`
+  loop's `SyntaxError` at its first `for`, where it was `Expected "of" or "in"` at its `=` before. Any other feature
+  that is off, such as `==`, is an error of the head's grammar, and the head is searched for its `;` past it.

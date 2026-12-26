@@ -11619,7 +11619,7 @@ console.log("A for head is read once, as the loop it is...");
       assertSyntaxError(source, `${name} (no loop option)`, [], { message: traditionalDisabled, line: 2, column: 3 });
     }
 
-    // -- Heads a review of #3091 found ---------------------------------------
+    // -- Heads with await, class bodies, using and initializers ---------------
     //
     // A variable named `await` in a script, read without --source-type, which
     // detection reads as a module first: `await` is the operator there only
@@ -11666,8 +11666,8 @@ console.log("A for head is read once, as the loop it is...");
     // `using` and a name, then a `/`, which divides after the name: a
     // malformed for-of head without a `;` of its own, refused at the `/` in
     // every profile; with one, a for await head is refused there as needing
-    // its `of`. `using as/2` is `using` with an assertion whose type is
-    // missing.
+    // its `of`. `using as/2` declares `as` as well: a `/` starts no type,
+    // so it is no assertion on `using`.
     for (const flags of [[], [warningRecovery], [traditionalLoops]]) {
       assertSyntaxError("for (using x/2 of []) {}\n", `using and a name before a division (${named(flags)})`, flags,
         { message: needsOfOrIn, line: 1, column: 13 });
@@ -11675,7 +11675,17 @@ console.log("A for head is read once, as the loop it is...");
       assertSyntaxError(forAwait, `a for await head with using and a name before a division (${named(flags)})`, flags,
         { message: needsOf, line: 1, column: forAwait.indexOf("/") + 1 });
       assertSyntaxError("for (using as/2 of xs) {}\n", `using as before a division (${named(flags)})`, flags,
-        { message: 'Expected type annotation after "as"', line: 1, column: 14 });
+        { message: needsOfOrIn, line: 1, column: 14 });
+    }
+    // `using as+1` declares `as` without an initializer, as TypeScript reads
+    // it; a type annotation on a using declaration named `of` declares it.
+    for (const flags of [[traditionalLoops], [warningRecovery]])
+      assertSyntaxError("for (using as+1; ; ) {}\n", `using as before an operator (${named(flags)})`, flags,
+        { message: '"using" declarations must have an initializer', line: 1, column: 14 });
+    {
+      const run = runAs(".ts", 'for (using of: null = null; false; ) {}\nconsole.log("after");\n', [traditionalLoops]);
+      if (run.exitCode !== 0 || !run.printed.includes("after"))
+        throw new Error(`a using declaration named of with a type annotation should run, got exit=${run.exitCode}\n${run.printed}`);
     }
 
     // `using as T` or `using satisfies T` before no `of` or `in` is the using
@@ -11700,6 +11710,44 @@ console.log("A for head is read once, as the loop it is...");
     for (const flags of [[traditionalLoops], [warningRecovery]])
       assertSyntaxError("const q = () => { for (await f(); ; ) {} };\n", `await before an operand in a sync function (${named(flags)})`, flags,
         { message: "'await' is only valid in async functions and at the top level of modules", line: 1, column: 24 });
+    // While for(init; test; update) heads are not read, the word is a name
+    // there, and the head that loop's: its SyntaxError at `for`.
+    for (const flags of [[], [forInLoops]])
+      assertSyntaxError("const q = () => { for (await f(); ; ) {} };\n", `await before an operand in a sync function (${named(flags)})`, flags,
+        { message: traditionalDisabled, line: 1, column: 19 });
+
+    // A head that starts with a `yield` operator, without a `;` of its own,
+    // whose reading fails inside the brackets after the word: that error, as
+    // where the target was read again, at each head of a nest, which is not
+    // read again for each head around it, and no nesting is left entered.
+    {
+      const levels = 20;
+      const nest = `const g = { *g() {\n${"for (yield [{ *g() { ".repeat(levels)}1 2;${" } }]) {}".repeat(levels)}\n} };\n`;
+      for (const flags of [[], [traditionalLoops]])
+        assertSyntaxError(nest, `a nest of ${levels} heads led by yield with an error inside (${named(flags)})`, flags,
+          { message: "Unexpected numeric literal after expression", line: 2, column: nest.indexOf(" 2;") - nest.indexOf("\n") + 1 });
+      const brackets = `const g = { *g() {\n  for (yield ${"[".repeat(900)}x y${"]".repeat(900)}) {}\n} };\n`;
+      assertSyntaxError(brackets, "a head led by yield with 900 brackets and an error inside", [],
+        { message: 'Expected "]" after array elements', line: 2, column: brackets.indexOf(" y") - brackets.indexOf("\n") + 1 });
+    }
+
+    // A feature that is off in a malformed head of a for-of loop is no loop:
+    // the head is searched for its `;` past it. A loop that is off in it is
+    // reported by its own head, and the head around it is this loop's
+    // SyntaxError while this loop is off, without a search.
+    assertSyntaxError("for (x.a == 1 of xs) {}\n", "loose equality in a malformed for-of head (traditional loops)",
+      [traditionalLoops], { message: needsOfOrIn, line: 1, column: 10 });
+    assertSyntaxError("for (x = () => { for (;;) {} } of xs) {}\n", "a for(;;) loop in a malformed for-of head (no options)",
+      [], { message: traditionalDisabled, line: 1, column: 1 });
+
+    // `in` after the first part of a head makes it a for-in head, a `;` of its
+    // own included, and an arrow function before `in` is taken for that part.
+    assertSyntaxError("for (x in {}; x < 1; x++) {}\n", "a for-in head with a semicolon of its own (traditional loops)",
+      [traditionalLoops], { message: forInDisabled, line: 1, column: 1 });
+    assertSyntaxError("for (() => 1 in {}) {}\n", "an arrow function before in (no options)",
+      [], { message: forInDisabled, line: 1, column: 1 });
+    assertSyntaxError("for (x => x in {}; ; ) {}\n", "an arrow function with a parameter before in (no options)",
+      [], { message: traditionalDisabled, line: 1, column: 1 });
 
     // An initializer of a using or await using declaration takes no `in`
     // outside brackets (LexicalDeclaration[~In]): refused at the `in`, also
@@ -11747,7 +11795,8 @@ const work = (text) => Function(text);`,
     // the loops grew too fast with the loop options (one parse of the larger
     // source took 7.8 and 4.6 times as long as the eight of the smaller) and
     // the nest under warning recovery as well (4.1); here each ratio was
-    // between 0.9 and 1.2. The for-of rows are guards.
+    // between 0.9 and 1.2. The for-of rows and the loops under warning
+    // recovery are guards.
     const shapes = [
       {
         desc: "loops whose init holds a regular expression with a bracket after an if condition",
@@ -11776,7 +11825,7 @@ const work = (text) => Function(text);`,
     // The nest refused with no option, where each for(init; test; update)
     // loop is that loop's SyntaxError: each head around the innermost one
     // reports its own loop without searching itself for a `;` again. A guard:
-    // `main` grew linearly here, and an earlier state of #3091 did not.
+    // `main` grew linearly here as well.
     const nest = shapes[1].loops;
     expectGrowsLinearly("a nest of loops in arrow functions in loop heads, refused (no options)", growthTmp, {
       source: `const shape = ${JSON.stringify(nest)};
@@ -11813,6 +11862,19 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
   }
 }
 
+// The source with a name where `@` stands in a template, and the line and
+// column of that name; and a body in an async arrow function. The two
+// sections on a binding named `let` through an escape share them.
+const placeName = (template: string, name: string) => {
+  const at = template.indexOf("@");
+  return {
+    source: template.replace("@", name),
+    line: template.slice(0, at).split("\n").length,
+    column: at - template.lastIndexOf("\n", at),
+  };
+};
+const inAsyncBody = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
+
 // -- A binding named let through an escape, in strict code (#3087, #3086) -------
 
 console.log("A binding named let through an escape, in strict code...");
@@ -11826,15 +11888,6 @@ console.log("A binding named let through an escape, in strict code...");
   const reservedLet = "Unexpected strict mode reserved word 'let'";
   const importLet = "Strict mode code must not bind reserved word 'let'";
   const escaped = "l\\u0065t";
-  const inAsync = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
-  const place = (template: string, name: string) => {
-    const at = template.indexOf("@");
-    return {
-      source: template.replace("@", name),
-      line: template.slice(0, at).split("\n").length,
-      column: at - template.lastIndexOf("\n", at),
-    };
-  };
   const profiles = [
     { name: "no options", flags: [] as string[] },
     { name: "warning recovery", flags: ["--warning-unsupported-features"] },
@@ -11860,14 +11913,14 @@ console.log("A binding named let through an escape, in strict code...");
     { desc: "a name in a pattern in a for(;;) head", template: "for (let { a: @ } = {}; false; ) {}\n" },
     { desc: "the second declarator of a for(;;) head", template: "for (let a = 0, @ = 1; false; ) {}\n" },
     { desc: "a using binding in a for(;;) head", template: "for (using @ = null; false; ) {}\n" },
-    { desc: "an await using binding in a for(;;) head", template: inAsync("for (await using @ = null; false; ) {}") },
+    { desc: "an await using binding in a for(;;) head", template: inAsyncBody("for (await using @ = null; false; ) {}") },
     { desc: "a var binding in a for(;;) head", template: "for (var @ = 0; false; ) {}\n", flags: ["--compat-var"] },
     { desc: "a var binding in a for-in head", template: "for (var @ in {}) {}\n", flags: ["--compat-var"] },
     { desc: "a name in a var pattern in a for-in head", template: "for (var [@] in {}) {}\n", flags: ["--compat-var"] },
     { desc: "a var binding in a for-of head", template: "for (var @ of []) {}\n", flags: ["--compat-var"] },
   ];
   for (const { desc, template, flags: extra } of loopHeads) {
-    const { source, line, column } = place(template, escaped);
+    const { source, line, column } = placeName(template, escaped);
     for (const { name, flags } of profiles)
       assertSyntaxError(source, `${desc} (${name})`, [...(extra ?? []), ...flags], { message: reservedLet, line, column });
   }
@@ -11901,7 +11954,7 @@ console.log("A binding named let through an escape, in strict code...");
       { desc: "a shorthand type-only import binding", template: "import { type @ } from './m.js';\n", file: "entry.mts" },
     ];
     for (const { desc, template, file } of imports) {
-      const { source, line, column } = place(template, escaped);
+      const { source, line, column } = placeName(template, escaped);
       const path = join(dir, file);
       writeFileSync(path, `${source}console.log("after");\n`);
       assertSyntaxError("", `${desc} written ${escaped}`, [path], { message: importLet, line, column });
@@ -11925,21 +11978,22 @@ console.log("A binding named let through an escape, in strict code...");
     const otherWords = ["st\\u0061tic", "impl\\u0065ments", "interf\\u0061ce", "p\\u0061ckage", "priv\\u0061te",
       "prot\\u0065cted", "publ\\u0069c"];
     const unescape = (word: string) => word.replace(/\\u(\w{4})/, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-    for (const word of otherWords) {
+    // One word in every profile; the others reach the same check, and run in one.
+    for (const [index, word] of otherWords.entries()) {
       const message = `Strict mode code must not bind reserved word '${unescape(word)}'`;
       for (const template of ["for (const @ in {}) {}\n", "for (let @ = 0; false; ) {}\n", "for (let [@] = []; false; ) {}\n",
         "for (let a = 0, @ = 1; false; ) {}\n"]) {
-        const { source, line, column } = place(template, word);
-        for (const { name, flags } of profiles)
+        const { source, line, column } = placeName(template, word);
+        for (const { name, flags } of index === 0 ? profiles : profiles.slice(0, 1))
           assertSyntaxError(source, `${JSON.stringify(source)} (${name})`, flags, { message, line, column });
       }
-      const { source, line, column } = place("import { x as @ } from './m.js';\n", word);
+      const { source, line, column } = placeName("import { x as @ } from './m.js';\n", word);
       const path = join(dir, "entry.mjs");
       writeFileSync(path, source);
       assertSyntaxError("", `an import binding written ${word}`, [path], { message, line, column });
     }
     {
-      const { source, line, column } = place("import { x as @ } from './m.js';\n", "yi\\u0065ld");
+      const { source, line, column } = placeName("import { x as @ } from './m.js';\n", "yi\\u0065ld");
       const path = join(dir, "entry.mjs");
       writeFileSync(path, source);
       assertSyntaxError("", "an import binding written yi\\u0065ld", [path],
@@ -11968,9 +12022,12 @@ console.log("A binding named let through an escape, in strict code...");
     { desc: "an assignment target", template: "[@] = [1];\n", message: reservedLet },
   ];
   for (const { desc, template, flags, message, at } of elsewhere) {
-    const { source, line, column } = place(template, escaped);
+    const { source, line, column } = placeName(template, escaped);
     assertSyntaxError(source, `${desc} written ${escaped}`, flags ?? [], { message, line, column: at ?? column });
   }
+  // The name is reported where it is bound, before an error further on.
+  assertSyntaxError(`let ${escaped} = 1;\nlet b = ;\n`, `a let declaration written ${escaped} before a later error`, [],
+    { message: reservedLet, line: 1, column: 5 });
 }
 
 // -- Invalid private member destructuring targets (#2697) ------------------------
@@ -13040,21 +13097,10 @@ console.log("A lexical binding named let, written with an escape...");
   const spellings = ["\\u006cet", "l\\u0065t", "le\\u0074", "l\\u{65}t"];
   const oneSpelling = spellings[1];
   const nonStrictAlone = ["--compat-non-strict-mode"];
-  const inAsync = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
-
-  // The source with the name where `@` stands in the template, and where that is.
-  const place = (template: string, name: string) => {
-    const at = template.indexOf("@");
-    return {
-      source: template.replace("@", name),
-      line: template.slice(0, at).split("\n").length,
-      column: at - template.lastIndexOf("\n", at),
-    };
-  };
   const assertNamedLet = (
     desc: string, template: string, name: string, flags: readonly string[], message: string,
   ) => {
-    const { source, line, column } = place(template, name);
+    const { source, line, column } = placeName(template, name);
     assertSyntaxError(source, `${desc}, written ${name}`, [...flags], { message, line, column });
   };
 
@@ -13069,7 +13115,7 @@ console.log("A lexical binding named let, written with an escape...");
     { desc: "a using binding in a for-of head", template: "for (using @ of [null]) {}\n" },
     {
       desc: "an await using binding in a for-of head",
-      template: inAsync("for (await using @ of [null]) {}"),
+      template: inAsyncBody("for (await using @ of [null]) {}"),
     },
     // The first binding of a for(;;) head is read by the check that looks for
     // `in` or `of` after it. The loop's own reading takes the later declarators.
@@ -13118,26 +13164,26 @@ console.log("A lexical binding named let, written with an escape...");
     { desc: "a const binding in a for-init", template: "for (const @ = 0; false; ) {}\n" },
     { desc: "a name in a let pattern in a for-init", template: "for (let { a: @ } = { a: 1 }; false; ) {}\n" },
     { desc: "a using binding in a for-init", template: "for (using @ = null; false; ) {}\n" },
-    { desc: "a const binding in a for await head", template: inAsync("for await (const @ of [1]) {}") },
+    { desc: "a const binding in a for await head", template: inAsyncBody("for await (const @ of [1]) {}") },
     {
       desc: "a name in a let pattern in a for await head",
-      template: inAsync("for await (let [@] of [[1]]) {}"),
+      template: inAsyncBody("for await (let [@] of [[1]]) {}"),
     },
-    { desc: "a using binding in a for await head", template: inAsync("for await (using @ of [null]) {}") },
+    { desc: "a using binding in a for await head", template: inAsyncBody("for await (using @ of [null]) {}") },
     {
       desc: "an await using binding in a for await head",
-      template: inAsync("for await (await using @ of [null]) {}"),
+      template: inAsyncBody("for await (await using @ of [null]) {}"),
     },
     {
       desc: "an await using binding in a for-init",
-      template: inAsync("for (await using @ = null; false; ) {}"),
+      template: inAsyncBody("for (await using @ = null; false; ) {}"),
     },
     // using and await using declarations.
     { desc: "the second declarator of a using declaration", template: "{ using a = null, @ = null; }\n" },
-    { desc: "an await using declaration", template: inAsync("await using @ = null;") },
+    { desc: "an await using declaration", template: inAsyncBody("await using @ = null;") },
     {
       desc: "the second declarator of an await using declaration",
-      template: inAsync("await using a = null, @ = null;"),
+      template: inAsyncBody("await using a = null, @ = null;"),
     },
     // Match patterns.
     { desc: "a const binding in a match pattern", template: "const x = 1;\nif (x is const @) {}\n" },
@@ -13203,7 +13249,7 @@ console.log("A lexical binding named let, written with an escape...");
 
   // A using declaration is no for-in head's, which strict code reports first.
   // Non-strict code reports the name, where it stands before that `in`.
-  for (const template of ["for (using @ in { k: 1 }) {}\n", inAsync("for (await using @ in { k: 1 }) {}")])
+  for (const template of ["for (using @ in { k: 1 }) {}\n", inAsyncBody("for (await using @ in { k: 1 }) {}")])
     assertNamedLet("a using binding in a for-in head", template, oneSpelling, nonStrict, lexicalName);
 
   // Code that is strict inside a non-strict program reports the reserved word
@@ -13282,7 +13328,7 @@ console.log("A lexical binding named let, written with an escape...");
   const dir = mkdtemp("goccia-lexical-let-");
   try {
     for (const template of ["let @ = 1;\n", "for (const [@] of [[1]]) {}\n"]) {
-      const { source, line, column } = place(template, oneSpelling);
+      const { source, line, column } = placeName(template, oneSpelling);
       for (const { where, stdin, args } of sourceInputs(dir, source).filter((input) => input.where !== "stdin"))
         assertSyntaxError(stdin, `${JSON.stringify(source)} from ${where}`, [...nonStrict, ...args],
           { message: lexicalName, line, column });
@@ -13296,7 +13342,7 @@ console.log("A lexical binding named let, written with an escape...");
     ];
     const tsFile = join(dir, "annotated.ts");
     for (const { desc, template } of annotated) {
-      const { source, line, column } = place(template, oneSpelling);
+      const { source, line, column } = placeName(template, oneSpelling);
       writeFileSync(tsFile, source);
       assertSyntaxError("", `${desc} in a .ts file`, [...nonStrict, tsFile],
         { message: lexicalName, line, column });
