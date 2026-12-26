@@ -1286,10 +1286,19 @@
     function setMembers(s) { const out = []; apply(setForEach, s, [(x) => append(out, x)]); return out; }
     function mapEntries(m) { const out = []; apply(mapForEach, m, [(v, k) => append(out, [k, v])]); return out; }
     const isURL = shared && shared.isURL, urlHref = shared && shared.urlHref;
-    // Vitest's eq starts with isAsymmetric of each side: 'asymmetricMatch' in it, then the tag of its asymmetricMatch,
-    // which a Proxy's has and get traps see (ADR 0334). A matcher is still told by its brand (isAsym)
-    function asymmetricReads(v) {
-      if (v && typeof v === 'object' && 'asymmetricMatch' in v) ObjectPrototypeToString(v.asymmetricMatch);
+    // Vitest's isAsymmetric, with which its eq starts on each side: 'asymmetricMatch' in it, then the tag of its
+    // asymmetricMatch, which a Proxy's has and get traps see (ADR 0334). A matcher of the library's own is still told
+    // by its brand (isAsym); any other object this holds for is a script's matcher, whose method decides (scriptMatch)
+    function isAsymmetric(v) {
+      return !!v && typeof v === 'object' && 'asymmetricMatch' in v &&
+        ObjectPrototypeToString(v.asymmetricMatch) === '[object Function]';
+    }
+    // a script's matcher's answer for other: its asymmetricMatch, looked up again and called as its method with the
+    // testers of the comparison, as Vitest's asymmetricMatch(a, b, customTesters) calls it. An answer of undefined is
+    // none: the two then compare as objects, as Vitest's eq goes on (ADR 0363)
+    function scriptMatch(m, other, testers) {
+      const r = m.asymmetricMatch(other, testers);
+      return r === undefined ? undefined : !!r;
     }
     // Vitest's eq checks a instanceof URL && b instanceof URL before it compares two values (Object.is included):
     // each walks a prototype chain, which runs a Proxy's getPrototypeOf trap on it (ADR 0334). The outcome is isURL's
@@ -1553,10 +1562,15 @@
     // Vitest's full comparison there still hands the members of a Set or Map, and a String object's entries, to
     // subsetEquality, so those go back to partialEqual
     function deepEqual(a, b, strict, path, run) {
-      asymmetricReads(a);
-      asymmetricReads(b);
+      const as = isAsymmetric(a), bs = isAsymmetric(b);
       const am = isAsym(a), bm = isAsym(b);
-      if (am || bm) {
+      // a script's matcher on one side answers for the other; with a matcher on each side, two of the library's
+      // compare below, and any other two compare as objects, as Vitest's asymmetricMatch answers nothing for them
+      if (!am && !bm && as !== bs) {
+        equalTaint++;
+        const r = scriptMatch(as ? a : b, as ? b : a, run.plain ? [] : [iterableEquality]);
+        if (r !== undefined) return r;
+      } else if ((am && bm) || (am ? !bs : bm && !as)) {
         // A matcher compares with the testers the comparison has here (iterableEquality's stack, and under
         // toStrictEqual typeEquality, arrayBufferEquality and sparseArrayEquality while it is among them), through a
         // fresh equals with the loose key check, as Vitest's ObjectContaining and ArrayContaining call
@@ -1990,6 +2004,16 @@
     // has a root: below its keys a Set's, Map's or String object's members start shape walks of their own, and its
     // full comparison once a cycle closes still matches those members as shapes, as Vitest's does
     function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {
+      // a script's matcher on one side answers first, with toMatchObject's testers, as in Vitest's eq. With a matcher
+      // on each side, two of the library's compare in full below, and any other two as other objects do, as Vitest's
+      // testers then go on
+      const as = isAsymmetric(a), bs = isAsymmetric(b);
+      const am = isAsym(a), bm = isAsym(b);
+      if (!am && !bm && as !== bs) {
+        shapeHits++;
+        const r = scriptMatch(as ? a : b, as ? b : a, [iterableEquality, subsetEquality]);
+        if (r !== undefined) return r;
+      }
       const bError = isError(b);
       // two objects that both have an iterator and are not arrays meet Vitest's iterableEquality, the first of
       // toMatchObject's testers; among the members (member), only where the expected value is no shape of keys for
@@ -2010,8 +2034,7 @@
       // so each sample value is the received side there and the value it meets the shape (an expected matcher's
       // sample may hold keys its received value lacks, and not the reverse); toBeOneOf, which reads no tester,
       // compares in full below
-      const am = isAsym(a), bm = isAsym(b);
-      if (am !== bm) {
+      if (am !== bm && !(am ? bs : as)) {
         const m = am ? a : b;
         if (!specOf(m).ownEquality) {
           let compared = false;
@@ -2259,13 +2282,18 @@
     }
     ObjectDefineProperty(extendEquals, 'name', { __proto__: null, value: 'equals', configurable: true });
     function testerEq(a, b, stack, testers, strict) {
-      asymmetricReads(a);
-      asymmetricReads(b);
+      const as = isAsymmetric(a), bs = isAsymmetric(b);
       const am = isAsym(a), bm = isAsym(b);
-      // a matcher on one side (two are compared below, after the testers). asymmetricMatch(other, customTesters):
-      // objectContaining and arrayContaining compare with the testers, through a fresh equals without the strict key
-      // check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
-      if (am !== bm) {
+      // a script's matcher on one side answers with the testers it is given (scriptMatch); with a matcher on each side
+      // the comparison goes on, two of the library's comparing below, after the testers
+      if (!am && !bm && as !== bs) {
+        const r = scriptMatch(as ? a : b, as ? b : a, testers);
+        if (r !== undefined) return r;
+      }
+      // a matcher of the library's on one side (two are compared below, after the testers). asymmetricMatch(other,
+      // customTesters): objectContaining and arrayContaining compare with the testers, through a fresh equals without
+      // the strict key check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
+      if (am !== bm && !(am ? bs : as)) {
         const m = am ? a : b;
         const own = specOf(m).ownEquality;
         return asymMatch(m, am ? b : a, own ? plainEquals : (x, y) => extendEquals(x, y, testers));
@@ -2278,7 +2306,7 @@
       // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
       // comparison, which has none, takes any two families as equal and never shows them to a tester. The pair goes
       // on the stack as two objects do, so two matchers met again in their own samples are a cycle (#3276)
-      if (am) {
+      if (am && bm) {
         if (a === b) return true;
         const paired = pathPair(stack, a, b);
         if (paired !== undefined) return paired;
@@ -2514,9 +2542,14 @@
       if (isObject(v)) { const m = v.message; return typeof m === 'string' ? m : NO_SUBJECT; }
       return typeof v === 'string' ? v : NO_SUBJECT;
     }
-    function thrownMatches(thrown, expected) {
+    // Vitest's toThrow takes an expected object other than a RegExp or an error whose asymmetricMatch is a function as
+    // a matcher: it reads 'asymmetricMatch' in it and the method's type, after its checks for a class and an error
+    const throwsMatcher = (e) => isObject(e) && typeof e !== 'function' && !isRegExp(e) && !isAsym(e) && !isError(e) &&
+      'asymmetricMatch' in e && typeof e.asymmetricMatch === 'function';
+    // scripted: whether expected is a script's matcher (throwsMatcher)
+    function thrownMatches(thrown, expected, scripted) {
       // as Vitest's thrown && matcher.asymmetricMatch(thrown): a falsy thrown value never matches, and the matcher
-      // compares with no tester
+      // compares with no tester. A script's matcher is called with the thrown value alone
       if (isAsym(expected)) return !!thrown && asymMatch(expected, thrown, plainEquals);
       const regExp = isRegExp(expected);
       if (typeof expected === 'string' || regExp) {
@@ -2529,6 +2562,7 @@
       }
       // a class matches its subclasses, as instanceof does; an error instance compares as a value
       if (typeof expected === 'function') return thrown instanceof expected;
+      if (scripted) return !!thrown && !!expected.asymmetricMatch(thrown);
       return looseEquals(thrown, expected);
     }
     function throwExpectation(v) {
@@ -3269,7 +3303,7 @@
     // a failed toThrow's message reads, as Vitest makes them by the form of its expectation, and the sides its error
     // carries. fn is the subject its message prints: the function, or for a rejected promise the one Vitest puts in
     // its place; named is what throwReadsBefore gave
-    function throwFailureReads(fn, threw, thrown, e, negated, named) {
+    function throwFailureReads(fn, threw, thrown, e, negated, named, scripted) {
       if (e === undefined) return chaiFailure(threw && negated ? '#{this} #{act}' : '#{this}', fn, [undefined, named]);
       if (typeof e === 'string' || isRegExp(e)) {
         if (!threw) return chaiFailure('#{this}', fn, [null, named]);
@@ -3281,7 +3315,7 @@
       }
       // Vitest's own failure when nothing was thrown carries no sides
       if (!threw) return undefined;
-      if (typeof e === 'function' || isAsym(e)) return chaiFailure('', fn, [e, thrown]);
+      if (typeof e === 'function' || isAsym(e) || scripted) return chaiFailure('', fn, [e, thrown]);
       return chaiFailure('#{exp}', fn, [e, thrown]);
     }
 
@@ -3784,10 +3818,12 @@
           try { apply(this.#actual, undefined, []); } catch (x) { threw = true; thrown = x; }
         }
         const named = throwReadsBefore(threw, thrown, hasExpectation ? e : undefined, this.#not);
-        const ok = threw && (!hasExpectation || thrownMatches(thrown, e));
+        // (Vitest's check that the expectation is a matcher comes once something threw, or under .not)
+        const scripted = hasExpectation && (threw || this.#not) && throwsMatcher(e);
+        const ok = threw && (!hasExpectation || thrownMatches(thrown, e, scripted));
         if (ok !== this.#not) return;
         const sides = throwFailureReads(this.#rejection ? () => { throw thrown; } : this.#actual, threw, thrown,
-          hasExpectation ? e : undefined, this.#not, named);
+          hasExpectation ? e : undefined, this.#not, named, scripted);
         const subject = this.#rejection ? 'the rejected promise' : 'the function';
         const what = hasExpectation ? ' to throw ' + throwExpectation(e) : ' to throw an exception';
         if (this.#not) failed(`Expected ${subject} not${what} but it threw: ${describeThrown(thrown)}`, sides);
