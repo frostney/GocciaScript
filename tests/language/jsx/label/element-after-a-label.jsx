@@ -1,5 +1,5 @@
 /*---
-description: The block of a label holds statements, also a label on the line after an expression's end, so an element after a `}` in it is an element
+description: The block of a label holds statements, also a label on the line after an expression's end, so an element after a `}` in it is an element, also one whose text starts with `(`
 features: [jsx, compat-label, compat-asi]
 ---*/
 
@@ -16,7 +16,7 @@ test("a label after a line that ends an expression", () => {
   v++
   first: {
     if (v) {}
-    <a />
+    <a>(v)</a>
   }
   const q = 1
   second: {

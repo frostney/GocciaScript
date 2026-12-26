@@ -735,7 +735,7 @@ end;
   line break ended, holds statements. *)
 procedure TJSXTransformerTests.TestElementAfterAStatementsEndStaysAnElement;
 const
-  HEADS: array[0..17] of string = (
+  HEADS: array[0..23] of string = (
     'if (v) {} ',
     '{ v; } ',
     'if (v) {} else {} ',
@@ -753,10 +753,16 @@ const
     'switch (v) { case 1: {} ',
     'switch (v) { case f(() => { switch (v) { case 1: { v; } } }): { if (v) {} ',
     'switch (v) { case (a: number): number => 1: { if (v) {} ',
-    'v++' + #10 + 'lab: { if (v) {} '
+    'v++' + #10 + 'lab: { if (v) {} ',
+    'try {} catch {} ',
+    'async function g() {} ',
+    '@d class G {} ',
+    '@a.b(c) @(d) class G {} ',
+    'namespace N.M {} ',
+    'declare module "x" {} '
   );
-  TAILS: array[0..17] of string = ('', '', '', '', '', '', '', '', '', '',
-    '', '', '', '', ' }', ' } }', ' } }', ' }');
+  TAILS: array[0..23] of string = ('', '', '', '', '', '', '', '', '', '',
+    '', '', '', '', ' }', ' } }', ' } }', ' }', '', '', '', '', '', '');
 var
   I: Integer;
 begin
@@ -767,9 +773,16 @@ begin
     '  if (v) {}' + #10 + '  <b />' + #10 + '}', 'input.tsx')).ToBe(
     'type Z = void' + #10 + '{' + #10 + '  if (v) {}' + #10 +
     '  createElement("b", null)' + #10 + '}');
-  // The body of a function or class expression ends no statement.
-  Expect<string>(TransformedSource('const g = class {} < b;', 'input.jsx'))
-    .ToBe('const g = class {} < b;');
+  // The body of a function or class expression, and an object literal, end
+  // no statement.
+  Expect<string>(TransformedSource('const g = class {} <b> (c);', 'input.jsx'))
+    .ToBe('const g = class {} <b> (c);');
+  Expect<string>(TransformedSource('const g = function () {} <b> (c);',
+    'input.jsx')).ToBe('const g = function () {} <b> (c);');
+  Expect<string>(TransformedSource('const g = async function () {} <b> (c);',
+    'input.jsx')).ToBe('const g = async function () {} <b> (c);');
+  Expect<string>(TransformedSource('const g = {} <b> (c);', 'input.jsx'))
+    .ToBe('const g = {} <b> (c);');
   // `1..return` reads the property `return` of the number `1.`.
   Expect<string>(TransformedSource('const r = 1..return / <b/>;',
     'input.jsx')).ToBe('const r = 1..return / createElement("b", null);');
@@ -815,10 +828,14 @@ end;
   names both. *)
 procedure TJSXTransformerTests.TestTagNameErrors;
 const
-  CASES: array[0..6, 0..1] of string = (
+  CASES: array[0..8, 0..1] of string = (
     ('const e = <\u0061 />;',
      'JSX: A tag name cannot hold an escape sequence'),
     ('const e = <a\u0062 />;',
+     'JSX: A tag name cannot hold an escape sequence'),
+    ('const e = <ui.\u0062 />;',
+     'JSX: A tag name cannot hold an escape sequence'),
+    ('const e = <a:\u0062 />;',
      'JSX: A tag name cannot hold an escape sequence'),
     ('const e = <a.b-c />;', 'JSX: A member tag name cannot hold "-": <a.b->'),
     ('const e = <a-b.c />;', 'JSX: A member tag name cannot hold "-": <a-b.>'),
@@ -829,11 +846,18 @@ const
     ('const e = <a.b></a.c>;',
      'JSX: Expected closing tag </a.b> but found </a.c>')
   );
+  (* The column of each error: at the escape, the `-` or the `.` that the
+    name cannot hold, and after a closing tag that names another element. *)
+  COLUMNS: array[0..8] of Integer = (12, 13, 15, 14, 15, 15, 15, 18, 22);
 var
   I, Line, Column: Integer;
 begin
   for I := Low(CASES) to High(CASES) do
+  begin
     Expect<string>(TransformError(CASES[I, 0], Line, Column)).ToBe(CASES[I, 1]);
+    Expect<Integer>(Line).ToBe(1);
+    Expect<Integer>(Column).ToBe(COLUMNS[I]);
+  end;
 end;
 
 begin

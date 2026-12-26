@@ -16,6 +16,12 @@ test("a variable's, a destructuring's and a definite variable's annotation", () 
   expect([f(1), a(2), b(3), c(4), (u as typeof id)(5)]).toEqual([1, 2, 3, 4, 5]);
 });
 
+test("the annotation of a declaration's later names", () => {
+  let q = 1, f: <T>(t: T) => T = id;
+  const r = 2, { a }: { a: <T>(t: T) => T } = { a: id };
+  expect([q, r, f(3), a(4)]).toEqual([1, 2, 3, 4]);
+});
+
 test("a parameter's and a return type's annotation", () => {
   const g = (h: <T>(t: T) => T, i?: <T>(t: T) => T) => h(i ? 1 : 2);
   const r = (): <T>(t: T) => T => id;

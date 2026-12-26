@@ -1,6 +1,6 @@
 /*---
-description: An element on the same line after the `}` that ends a block or a declaration, and on the line after a `}` in a `case` clause whose expression holds a `switch`, is an element, as TypeScript reads it
-features: [jsx]
+description: An element or a regular expression on the same line after the `}` that ends a block or a declaration starts a statement, as TypeScript reads it; after a class expression or an object literal a `<` compares
+features: [jsx, decorators]
 ---*/
 
 const made = [];
@@ -10,7 +10,7 @@ const createElement = (tag) => {
 };
 
 // prettier-ignore
-test("after a block, an if's, an else's, a try's, a finally's and a switch's", () => {
+test("an element after a block, an if's, an else's, a try's, a catch's, a finally's and a switch's", () => {
   made.length = 0;
   const v = 1;
   { v; } <a />;
@@ -18,31 +18,32 @@ test("after a block, an if's, an else's, a try's, a finally's and a switch's", (
   if (!v) {} else {} <c />;
   try {} catch (e) {} finally {} <d />;
   switch (v) {} <e />;
-  expect(made).toEqual(["a", "b", "c", "d", "e"]);
+  try {} catch {} <f />;
+  expect(made).toEqual(["a", "b", "c", "d", "e", "f"]);
 });
 
 // prettier-ignore
-test("in a case clause whose expression holds a switch", () => {
+test("an element after a decorated class's declaration", () => {
   made.length = 0;
-  const v = 1;
-  const f = (g) => 1;
-  switch (v) {
-    case f(() => { switch (v) { case 1: { v; } } }): {
-      if (v) {}
-      <a />;
-      if (v) {} <b />;
-    }
-  }
+  @((c) => c) class D {} <a />;
+  @((c) => c) @((c) => c) class E {} <b />;
   expect(made).toEqual(["a", "b"]);
 });
 
 // prettier-ignore
-test("the body of a class expression ends no statement", () => {
-  const smaller = class {} < 1;
-  expect(smaller).toBe(false);
+test("a regular expression after a block", () => {
+  const v = 1;
+  let found = false;
+  if (v) {} /<q>/.test("<q>") && (found = true);
+  try {} catch {} /<q>/.test("x") || (found = !found);
+  expect(found).toBe(false);
 });
 
-test("a number's property named like a keyword", () => {
-  const r = 1..return / <b />;
-  expect(Number.isNaN(r)).toBe(true);
+// prettier-ignore
+test("a class expression's body and an object literal end no statement", () => {
+  const b = 1;
+  const c = 0;
+  expect(class {} <b> (c)).toBe(false);
+  const o = {} <b> (c);
+  expect(o).toBe(false);
 });

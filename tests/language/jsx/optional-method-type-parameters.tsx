@@ -1,13 +1,13 @@
 /*---
 description: A `<` after the `?` that follows a member's name opens the optional method's type parameter list, on the same line and the next, while an element after a conditional's `?` is still an element
-features: [jsx, types-as-comments]
+features: [jsx, types-as-comments, decorators]
 ---*/
 
 const createElement = (tag: unknown) => tag;
 const k = "kk";
 
 // prettier-ignore
-test("an optional method's type parameters in a class, whatever its name and modifiers", () => {
+test("an optional method's type parameters in a class, whatever its name, modifiers and decorators", () => {
   class M {
     m?<T>(t: T): T { return t; }
     static s?<T>(t: T): T { return t; }
@@ -16,12 +16,13 @@ test("an optional method's type parameters in a class, whatever its name and mod
     1?<T>(t: T): T { return t; }
     [k]?<T>(t: T): T { return t; }
     #p?<T>(t: T): T { return t; }
+    @((f) => f) d?<T>(t: T): T { return t; }
     n?
     <T>(t: T): T { return t; }
     callPrivate<T>(t: T): T { return this.#p(t); }
   }
   const m = new M();
-  expect([m.m(1), M.s(2), m.q(3), m[1](4), m[k](5), m.n(6), m.callPrivate(7)]).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  expect([m.m(1), M.s(2), m.q(3), m[1](4), m[k](5), m.n(6), m.callPrivate(7), m.d(8)]).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
 });
 
 // prettier-ignore

@@ -2316,6 +2316,47 @@ console.log("JSX preprocessor termination...");
       column,
     });
 
+  // A tag name is read as the JSX grammar spells it, with no `-` in a member
+  // name and no member of a namespaced name, and holds no escape sequence.
+  for (const { desc, source, message, column } of [
+    {
+      desc: "JSX tag name with an escape sequence",
+      source: "const e = <\\u0061 />;\n",
+      message: "JSX: A tag name cannot hold an escape sequence",
+      column: 12,
+    },
+    {
+      desc: "JSX member tag name with an escape sequence after its dot",
+      source: "const e = <ui.\\u0062 />;\n",
+      message: "JSX: A tag name cannot hold an escape sequence",
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with a dash in its last part",
+      source: "const e = <a.b-c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a.b->',
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with a dash in its first part",
+      source: "const e = <a-b.c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a-b.>',
+      column: 15,
+    },
+    {
+      desc: "JSX namespaced tag name with a member",
+      source: "const e = <a:b.c />;\n",
+      message: "JSX: The namespaced tag name <a:b> cannot have a member",
+      column: 15,
+    },
+  ])
+    assertSyntaxError(source, desc, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message,
+      line: 1,
+      column,
+    });
+
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
   // U+2028 and U+2029 end a line as a line feed does.
