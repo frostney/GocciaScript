@@ -77,7 +77,9 @@ type
     procedure TestASpellingCacheAnswersOnlyNamesItHolds;
     procedure TestAWriteThroughASpellingCacheListsAgainForANewName;
     procedure TestListHostDirectoryMarksANameThatIsNotUTF8;
-    procedure TestHostPathFromCodePageText;
+    procedure TestHostPathFromBytes;
+    procedure TestHostWorkingDirectoryProblem;
+    procedure TestHostWorkingDirectoryProblemOfAnUnreadName;
     procedure TestHostCallsLookUpAPathByItsUTF8Bytes;
     procedure TestFindAllFilesSkipsFifoAndDirectoryWithMatchingExtension;
     procedure TestReadFileBytesReadsNamedPipe;
@@ -129,6 +131,8 @@ begin
     TestIsAbsoluteHostPathRelativeForms);
   Test('A filesystem root keeps its separator; other paths lose theirs',
     TestARootKeepsItsTrailingSeparator);
+  Test('HostPathFromBytes reads bytes as strict UTF-8',
+    TestHostPathFromBytes);
   Test('HostCurrentDirectory leaves a pending I/O error as it was',
     TestHostCurrentDirectoryLeavesAPendingErrorAsItWas);
   Test('CanonicalHostPath reports unknown for a path that does not exist',
@@ -275,17 +279,12 @@ begin
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
     'code page', TestListHostDirectoryReadsUTF8Names);
-  Test('HostPathFromCodePageText reads the bytes the RTL sends for a text ' +
-    'as UTF-8', TestHostPathFromCodePageText);
   Test('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
     'up by its UTF-8 bytes under every code page',
     TestHostCallsLookUpAPathByItsUTF8Bytes);
   {$ELSE}
   Skip('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
     'code page', TestListHostDirectoryReadsUTF8Names,
-    'only POSIX hosts take the file-name code page from the locale');
-  Skip('HostPathFromCodePageText reads the bytes the RTL sends for a text ' +
-    'as UTF-8', TestHostPathFromCodePageText,
     'only POSIX hosts take the file-name code page from the locale');
   Skip('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
     'up by its UTF-8 bytes under every code page',
@@ -323,10 +322,23 @@ begin
       TestAWriteThroughASpellingCacheListsAgainForANewName,
       'the volume of this host''s temporary directory keeps letter case, so ' +
       'no name the cache lacks is refused');
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'the system does not give', TestHostWorkingDirectoryProblemOfAnUnreadName);
+  {$ELSE}
+  Skip('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'the system does not give', TestHostWorkingDirectoryProblemOfAnUnreadName,
+    'this host reads the working directory''s name as text');
+  {$IFEND}
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
   Test('ListHostDirectory marks a name whose bytes are not UTF-8',
     TestListHostDirectoryMarksANameThatIsNotUTF8);
+  Test('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'is not UTF-8', TestHostWorkingDirectoryProblem);
   {$ELSE}
+  Skip('HostWorkingDirectoryProblem names a working directory whose name ' +
+    'is not UTF-8', TestHostWorkingDirectoryProblem,
+    'this host refuses a directory name that is not UTF-8, or has none');
   Skip('ListHostDirectory marks a name whose bytes are not UTF-8',
     TestListHostDirectoryMarksANameThatIsNotUTF8,
     'this host refuses a file name that is not UTF-8, or has none');
@@ -1338,8 +1350,8 @@ const
   LATIN_SMALL_E_ACUTE = Char($00E9);
   MALFORMED = 'the path has an embedded NUL or an unpaired surrogate';
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-  NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
-    'this locale''s single-byte encoding';
+  NOT_IN_ENCODING = 'the host would be sent other bytes for the path than ' +
+    'its UTF-8';
 {$IFEND}
 var
   Accented: string;
@@ -1379,8 +1391,8 @@ const
   HIGH_SURROGATE = Char($D800);
   LATIN_SMALL_E_ACUTE = Char($00E9);
   EURO_SIGN = Char($20AC);
-  NOT_IN_CODE_PAGE = 'the path has a character that this locale''s ' +
-    'encoding cannot spell';
+  NOT_IN_CODE_PAGE = 'the path has a character that the file-system code ' +
+    'page cannot spell';
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   CP_LATIN1 = 28591;
   CP_LATIN9 = 28605;
@@ -1687,9 +1699,11 @@ begin
   Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
   Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, EURO_UTF8)).ToBe(True);
   CreateTempFile('plain.txt');
+  { the listing reads UTF-8 whatever the file-system code page is, though no
+    locale gives a process another since ADR 0340 }
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    Saved := UseFileSystemCodePage(CODE_PAGES[I]);
     try
       Listed := ListHostDirectory(FTempDir, Entries);
     finally
@@ -1994,43 +2008,102 @@ begin
 end;
 {$IFEND}
 
-procedure TFileUtilsTests.TestHostPathFromCodePageText;
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+{ APrefix's bytes followed by ATail, each byte copied in place: a
+  concatenation of strings or AnsiChars can go through the string manager,
+  which writes a byte that is not UTF-8 as '?' under some locales }
+function RawBytes(const APrefix: RawByteString;
+  const ATail: array of Byte): RawByteString;
 var
-  Saved: TProcessCodePages;
+  I: Integer;
+begin
+  SetLength(Result, Length(APrefix) + Length(ATail));
+  if Length(APrefix) > 0 then
+    Move(APrefix[1], Result[1], Length(APrefix));
+  for I := 0 to High(ATail) do
+    Result[Length(APrefix) + 1 + I] := AnsiChar(ATail[I]);
+end;
+
+procedure TFileUtilsTests.TestHostPathFromBytes;
+var
   Path: string;
 begin
-  Saved := UseProcessCodePage(CODE_PAGE_LATIN1);
+  { C3 A9, the UTF-8 of U+00E9, whatever the locale (ADR 0340) }
+  Expect<Boolean>(HostPathFromBytes(RawBytes('', [Ord('/'), Ord('d'), $C3, $A9]),
+    Path)).ToBe(True);
+  Expect<string>(Path).ToBe('/d' + Char($00E9));
+  { E9, ISO-8859-1's byte for U+00E9, is not UTF-8: no text names it }
+  Expect<Boolean>(HostPathFromBytes(RawBytes('', [Ord('/'), Ord('d'), $E9]),
+    Path)).ToBe(False);
+  Expect<string>(Path).ToBe('');
+end;
+
+procedure TFileUtilsTests.TestHostWorkingDirectoryProblem;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
+var
+  Saved: string;
+  Directory: RawByteString;
+  Problem, Refusal: string;
+begin
+  Expect<string>(HostWorkingDirectoryProblem).ToBe('');
+  Expect<string>(HostWorkingDirectoryRefusal).ToBe('');
+  Saved := HostCurrentDirectory;
+  Directory := RawBytes(UTF8Encode(FTempDir), [Ord('/'), Ord('c'), $E9]);
+  Expect<Integer>(FpMkdir(PAnsiChar(Directory), &755)).ToBe(0);
+  Expect<Integer>(FpChdir(PAnsiChar(Directory))).ToBe(0);
   try
-    { the argument bytes C3 A9, which ISO-8859-1 decoded as Ã© }
-    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00C3) + Char($00A9),
-      Path)).ToBe(True);
-    Expect<string>(Path).ToBe('/d' + Char($00E9));
-    { the argument byte E9: ISO-8859-1 for é, and not UTF-8 }
-    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00E9), Path))
-      .ToBe(False);
-    Expect<string>(Path).ToBe('');
+    Problem := HostWorkingDirectoryProblem;
+    Refusal := HostWorkingDirectoryRefusal;
   finally
-    RestoreProcessCodePages(Saved);
+    SetCurrentDir(Saved);
   end;
-  Saved := UseProcessCodePage(CP_UTF8);
+  Expect<string>(Problem).ToBe('the working directory''s name is not ' +
+    'UTF-8: ' + FTempDir + '/c\xE9');
+  Expect<string>(Refusal).ToBe(Problem + '; run from a directory whose ' +
+    'name is UTF-8');
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
+
+{ A working directory deeper than the 4,096 bytes getcwd answers on Linux
+  (1,024 on macOS) has no name the system gives, and the RTL reads it as
+  whatever its buffer held: it is refused, not checked from that buffer. }
+procedure TFileUtilsTests.TestHostWorkingDirectoryProblemOfAnUnreadName;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+const
+  SEGMENT_COUNT = 22;
+var
+  Saved: string;
+  Segment: RawByteString;
+  Problem, Refusal: string;
+  I, Depth: Integer;
+begin
+  Saved := HostCurrentDirectory;
+  Segment := StringOfChar('a', 200);
+  Depth := 0;
+  Expect<Boolean>(SetCurrentDir(FTempDir)).ToBe(True);
   try
-    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00E9), Path))
-      .ToBe(True);
-    Expect<string>(Path).ToBe('/d' + Char($00E9));
+    for I := 1 to SEGMENT_COUNT do
+    begin
+      Expect<Integer>(FpMkdir(PAnsiChar(Segment), &755)).ToBe(0);
+      Inc(Depth);
+      Expect<Integer>(FpChdir(PAnsiChar(Segment))).ToBe(0);
+    end;
+    Problem := HostWorkingDirectoryProblem;
+    Refusal := HostWorkingDirectoryRefusal;
   finally
-    RestoreProcessCodePages(Saved);
+    for I := 1 to Depth do
+    begin
+      FpChdir('..');
+      FpRmdir(PAnsiChar(Segment));
+    end;
+    SetCurrentDir(Saved);
   end;
-  Saved := UseProcessCodePage(CP_ASCII);
-  try
-    { ASCII has already made each byte above 7F U+FFFD, which ASCII sends as
-      a question mark }
-    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($FFFD) +
-      Char($FFFD), Path)).ToBe(True);
-    Expect<string>(Path).ToBe('/d??');
-  finally
-    RestoreProcessCodePages(Saved);
-  end;
+  Expect<string>(Copy(Problem, 1, 45)).ToBe(
+    'the working directory''s name cannot be read: ');
+  Expect<Boolean>(Length(Problem) > 45).ToBe(True);
+  Expect<string>(Refusal).ToBe(Problem + '; run from another directory');
 end;
 {$ELSE}
 begin
@@ -2062,9 +2135,11 @@ begin
   finally
     RestoreProcessCodePages(Saved);
   end;
+  { these calls send UTF-8 whatever the file-system code page is, though no
+    locale gives a process another since ADR 0340 }
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    Saved := UseFileSystemCodePage(CODE_PAGES[I]);
     try
       Read := ReadRegularHostFileBytes(FilePath, Bytes, Error);
       FileFound := UTF8HostFileExists(FilePath);
