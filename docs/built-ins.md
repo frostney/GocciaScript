@@ -934,7 +934,7 @@ describe("group name", () => {
 });
 ```
 
-**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
+**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `describe.for`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.for`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
 
 **Vitest-style structure helpers:**
 
@@ -942,6 +942,7 @@ describe("group name", () => {
 - `beforeEach(fn)` / `afterEach(fn)` are suite-scoped and inherited by nested suites
 - `test.each(table)(name, fn)` expands one test per table row and passes row values as callback arguments
 - `describe.each(table)(name, fn)` expands one suite per table row and passes row values as callback arguments
+- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` expand the table the same way but pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
 - `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
 
@@ -965,12 +966,13 @@ describe("group name", () => {
 | `.toMatch(stringOrRegExp)` | String substring or regular expression match |
 | `.toMatchObject(obj)` | Partial recursive object/subset match |
 | `.toBeInstanceOf(class)` | instanceof check |
+| `.toBeTypeOf(type)` | `typeof` check |
 | `.toHaveLength(n)` | Length check |
 | `.toHaveProperty(name)` | Property exists on an object. Non-object values always fail; negated (`not.toHaveProperty`) on non-objects passes. |
 | `.toThrow(ErrorType?)` | Throws an error (optionally checks error constructor) |
 | `.toBeCloseTo(n, digits?)` | Approximate equality |
 
-All matchers support `.not` negation: `expect(value).not.toBe(wrong)`.
+All matchers support `.not` negation: `expect(value).not.toBe(wrong)`. `expect.soft(value)` has the same matchers, and one that fails lets the test go on ([Soft assertions](testing-api.md#soft-assertions)).
 
 `.toMatch()` accepts either a string substring or a `RegExp` object. Regex matches ignore the regex's current `lastIndex`, matching Jest/Vitest-style assertion ergonomics.
 

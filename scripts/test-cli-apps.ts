@@ -8969,6 +8969,57 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
   }
 });
 
+await section("TestRunner: a snapshot whose property shape does not match runs no serializer, and its external and inline entries stay (#3045)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "shape.test.js");
+    const snapshot = join(tmp, "__snapshots__", "shape.test.js.snap");
+    // a serializer that counts its calls, both matchers, and a test after theirs that checks the count
+    const source = (shape: string, calls: string) => [
+      "let calls = 0;",
+      'expect.addSnapshotSerializer({ test: (v) => { calls++; return v !== null && typeof v === "object" && "id" in v; }, serialize: () => "Record" });',
+      `test("record", () => { expect({ id: 1, name: "Ada" }).toMatchSnapshot(${shape}); });`,
+      `test("inline", () => { expect({ id: 1, name: "Ada" }).toMatchInlineSnapshot(${shape}, \`Record\`); });`,
+      `test("serializer calls", () => { expect(calls ${calls}).toBe(true); });`,
+      "",
+    ].join("\n");
+    const run = (extra: string[], env = localEnv) => {
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra],
+        { stdout: "pipe", stderr: "pipe", env },
+      );
+      return { proc, json: JSON.parse(proc.stdout.toString()) };
+    };
+
+    writeFileSync(file, source("{ id: expect.any(Number) }", "> 0"));
+    const first = run([]);
+    if (first.proc.exitCode !== 0 || !existsSync(snapshot))
+      throw new Error(`matching shape did not write its snapshot (exit ${first.proc.exitCode}): ${first.proc.stdout.toString()}${first.proc.stderr.toString()}`);
+    const written = readFileSync(snapshot, "utf8");
+
+    const mismatched = source("{ id: expect.any(String) }", "=== 0");
+    writeFileSync(file, mismatched);
+    for (const [label, extra, env] of [
+      ["local", [], localEnv],
+      ["CI", [], { ...localEnv, CI: "1" }],
+      ["update", ["-u"], localEnv],
+    ] as const) {
+      const { proc, json } = run([...extra], env);
+      const failed: string[] = json.files[0].failedTests;
+      // only the two snapshots fail, with the mismatch; neither entry is rewritten, obsolete or pruned
+      if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || failed.length !== 2 ||
+          !failed[0].startsWith('Test "record": Snapshot properties mismatched') ||
+          !failed[1].startsWith('Test "inline": Snapshot properties mismatched') ||
+          readFileSync(snapshot, "utf8") !== written || readFileSync(file, "utf8") !== mismatched)
+        throw new Error(`${label}: property mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };
@@ -9708,6 +9759,146 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
     if (json.passed !== 1 || json.failed !== 0)
       throw new Error(`TestRunner --output=json pass/fail mismatch: ${json.passed}/${json.failed}`);
     assertCommonJsonFile(json.files[0], "TestRunner --output=json file", file);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: expect.assertions counts expect calls, a thrown error still fails, and the report adds up the calls (#3611)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "assertion-count.js");
+    writeFileSync(
+      file,
+      [
+        // the count is met, and the error the test throws is still its failure
+        'test("throws after its one expect", () => { expect.assertions(1); expect(1).toBe(1); throw new Error("boom"); });',
+        // an expect call without a matcher counts
+        'test("two calls without a matcher", () => { expect.hasAssertions(); expect(1); expect(2); });',
+        'test("one call too few", () => { expect.assertions(2); expect(1); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    const expected = [
+      'Test "throws after its one expect": Error: boom',
+      'Test "one call too few": Expected 2 assertions, got 1',
+    ];
+    // each test's calls of expect, and one more for each failure no assertion made: 1 + 1, 2, 1 + 1
+    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 2 || json.assertions !== 6 ||
+        failed.length !== 2 || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`assertion count mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: each expect.soft failure is its own console line and failedTests entry, one after its test ended too, one after the file's result throws, and .for titles its cases, as in Vitest (#3486)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "soft.js");
+    writeFileSync(
+      file,
+      [
+        'expect.extend({ toBeEven: (r) => ({ pass: r % 2 === 0, message: () => `expected ${r} to be even` }) });',
+        'expect.extend({ toThrowOwn: () => { throw new TypeError("own"); } });',
+        'test("two soft failures, then one that ends the test", () => {',
+        '  expect.soft(1).toBe(2);',
+        '  expect.soft("a").not.toBe("a");',
+        '  expect(3).toBe(4);',
+        '  expect.soft(5).toBe(6);',
+        '});',
+        'test("a soft failure leaves the count to be checked", () => {',
+        '  expect.assertions(3);',
+        '  expect.soft(1).toBe(2);',
+        '  expect(1).toBe(1);',
+        '});',
+        'test("a soft rejection and an extend matcher", async () => {',
+        '  await expect.soft(Promise.resolve(1)).resolves.toBe(2);',
+        '  expect.soft(3).toBeEven();',
+        '});',
+        'describe("hooks", () => {',
+        '  beforeEach(() => { expect.soft("before").toBe("b"); });',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("each hook\'s soft failure", () => {',
+        '    onTestFinished(() => { expect.soft("finished").toBe("f"); });',
+        '  });',
+        '});',
+        'test("passes", () => { expect.soft(1).toBe(1); });',
+        'test("a soft matcher\'s own error does not count", () => { expect.assertions(1); expect.soft(1).toThrowOwn(); });',
+        'test("nor does it fill the count", () => { expect.assertions(2); expect.soft(1).toThrowOwn(); });',
+        'describe("after", () => {',
+        '  afterEach(() => { expect.soft("after").toBe("a"); });',
+        '  test("a soft failure in afterEach after one that ends the test", () => { throw new Error("hard"); });',
+        '});',
+        'test.for([[1, 2]])("for %i and %i", () => { throw new Error("for"); });',
+        'describe.for([["x"]])("suite %s", () => { test("in a for suite", () => { throw new Error("suite"); }); });',
+        // an expectation kept for a later test fails its own test there, though that test already passed
+        'let kept;',
+        'test("kept for later", () => { kept = expect.soft(1); });',
+        'test("fails it later", () => { kept.toBe(2); });',
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const json = JSON.parse(proc.stdout.toString());
+    const failed: string[] = json.files[0].failedTests;
+    // Vitest 4.1.10's JSON report lists 3, 2, 2, 3, 1, 2, 2, 1, 1 and 1 errors for the failed tests, in this order
+    const expected = [
+      'Test "two soft failures, then one that ends the test": Expected 1 to be 2',
+      'Test "two soft failures, then one that ends the test": Expected a not to be a',
+      'Test "two soft failures, then one that ends the test": Expected 3 to be 4',
+      'Test "a soft failure leaves the count to be checked": Expected 1 to be 2',
+      'Test "a soft failure leaves the count to be checked": Expected 3 assertions, got 2',
+      'Test "a soft rejection and an extend matcher": Expected 1 to be 2',
+      'Test "a soft rejection and an extend matcher": expected 3 to be even',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected before to be b',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected after to be a',
+      'Test "each hook\'s soft failure" in suite "hooks": Expected finished to be f',
+      'Test "a soft matcher\'s own error does not count": TypeError: own',
+      'Test "nor does it fill the count": TypeError: own',
+      'Test "nor does it fill the count": Expected 2 assertions, got 1',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Error: hard',
+      'Test "a soft failure in afterEach after one that ends the test" in suite "after": Expected after to be a',
+      'Test "for 1 and 2": Error: for',
+      'Test "in a for suite" in suite "suite x": Error: suite',
+      'Test "kept for later": Expected 1 to be 2',
+    ];
+    // the calls of expect, soft ones included, and one for each failure no assertion made (a count's, a thrown
+    // error): 3, 2 + 1, 2, 3, 1, then 1 + 1, 1 + 2, 1 + 1, 1, 1, 1 and 0
+    if (proc.exitCode !== 1 || json.passed !== 2 || json.failed !== 10 || json.assertions !== 22 ||
+        failed.length !== expected.length || !failed.every((f, i) => f.startsWith(expected[i])))
+      throw new Error(`soft failures mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const text = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+    const lines = normalizeLineEndings(text.stdout.toString()).split("\n").filter((l) => l.includes("\u274C"));
+    if (lines.length !== expected.length)
+      throw new Error(`soft failures print ${lines.length} lines, not ${expected.length}: ${text.stdout.toString()}`);
+    // once the file's result is returned, a soft failure throws as a plain matcher's does and fails the file
+    const late = join(tmp, "late.js");
+    writeFileSync(
+      late,
+      [
+        "let k;",
+        'test("passes", () => { k = expect.soft(1); });',
+        "afterAll(() => { setTimeout(() => k.toBe(2), 0); });",
+        "",
+      ].join("\n"),
+    );
+    const lateProc = spawnSync(
+      [resolve(TESTRUNNER), late, "-P", "--no-progress", "--output=json"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const lateFailed: string[] = JSON.parse(lateProc.stdout.toString()).files[0].failedTests;
+    if (lateProc.exitCode !== 1 || !lateFailed.some((f) => f.endsWith("AssertionError: Expected 1 to be 2")))
+      throw new Error(`a late soft failure passed (exit ${lateProc.exitCode}): ${lateProc.stdout.toString()}`);
   } finally {
     clean(tmp);
   }

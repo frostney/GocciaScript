@@ -697,24 +697,27 @@
       if (last < template.length) output += formatAttribute(StringPrototypeSlice(template, last));
       return output;
     }
+    // the rows of a test.each or test.for table: the array itself, or a tagged template's header row of names and then
+    // its values, one object for each row
+    function tableRows(eachArgs, name) {
+      const table = arg(eachArgs, 0), interp = [];
+      for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);
+      const tagged = isArray(table) && isArray(table.raw);
+      if (!tagged) requireExactly(eachArgs, 1, name);
+      if (!isArray(table)) throw new TypeError(`${name} expects a table array`);
+      if (!tagged) return table;
+      const header = filterList(mapList(StringPrototypeSplit(ArrayPrototypeJoin(table, ''), '|'), (s) => StringPrototypeTrim(s)), (s) => s !== '');
+      const rows = [];
+      for (let k = 0; k < interp.length; k += header.length) {
+        const row = {};
+        for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);
+        append(rows, row);
+      }
+      return rows;
+    }
     function makeEach(name, register) {
       return (...eachArgs) => {
-        const table = arg(eachArgs, 0), interp = [];
-        for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);
-        const tagged = isArray(table) && isArray(table.raw);
-        if (!tagged) requireExactly(eachArgs, 1, name);
-        if (!isArray(table)) throw new TypeError(`${name} expects a table array`);
-        let rows = table;
-        if (tagged) {
-          // tagged template: a header row of names, then the values
-          const header = filterList(mapList(StringPrototypeSplit(ArrayPrototypeJoin(table, ''), '|'), (s) => StringPrototypeTrim(s)), (s) => s !== '');
-          rows = [];
-          for (let k = 0; k < interp.length; k += header.length) {
-            const row = {};
-            for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);
-            append(rows, row);
-          }
-        }
+        const rows = tableRows(eachArgs, name);
         return (...regArgs) => {
           requireRegistration(regArgs, name);
           const title = arg(regArgs, 0), fn = arg(regArgs, 1);
@@ -726,6 +729,31 @@
         };
       };
     }
+    // test.for and describe.for, as Vitest 4.1.10's: each case is passed whole as the one argument, an array row
+    // included, and its title is filled from the case's items as test.each's is (an array's elements, any other value
+    // as the only item, null and undefined as none). kind: 'test', whose function gets the test's context as its second
+    // argument (testContext), 'suite', or 'todo' (test.todo.for and describe.todo.for), whose function is optional and
+    // never called. register(title, fn) adds the test or suite
+    function makeFor(name, register, kind) {
+      return (...forArgs) => {
+        const rows = tableRows(forArgs, name);
+        return (...regArgs) => {
+          if (kind === 'todo') {
+            if (regArgs.length < 1 || regArgs.length > 2) requireExactly(regArgs, 2, name);
+            if (typeof arg(regArgs, 0) !== 'string') throw new TypeError(`${name} expects first argument to be a string`);
+          } else requireRegistration(regArgs, name);
+          const title = arg(regArgs, 0), fn = arg(regArgs, 1);
+          for (let index = 0; index < rows.length; index++) {
+            const item = rows[index];
+            const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];
+            register(formatTitle(title, items, index),
+              kind === 'test' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));
+          }
+        };
+      };
+    }
+    // a test.for test's context: what of Vitest's test context this library has (docs/testing-api.md, test.for)
+    function testContext() { return { expect, onTestFinished }; }
 
     function describe(...args) { addSuite(args, 'describe', 'run'); }
     put(describe, 'skip', (...args) => addSuite(args, 'describe.skip', 'skip'));
@@ -742,6 +770,10 @@
       return arg(args, 0) ? describe : describe.skip;
     });
     put(describe, 'each', makeEach('describe.each', (title, fn) => describe(title, fn)));
+    put(describe, 'for', makeFor('describe.for', (title, fn) => describe(title, fn), 'suite'));
+    put(describe.skip, 'for', makeFor('describe.for', (title, fn) => describe.skip(title, fn), 'suite'));
+    put(describe.only, 'for', makeFor('describe.for', (title, fn) => describe.only(title, fn), 'suite'));
+    put(describe.todo, 'for', makeFor('describe.for', (title) => describe.todo(title), 'todo'));
 
     function test(...args) { addTest(args, 'test', 'run'); }
     put(test, 'skip', (...args) => addTest(args, 'test.skip', 'skip'));
@@ -756,6 +788,10 @@
     put(test, 'each', makeEach('test.each', (title, fn) => test(title, fn)));
     put(test.skip, 'each', makeEach('test.each', (title, fn) => test.skip(title, fn)));
     put(test.only, 'each', makeEach('test.each', (title, fn) => test.only(title, fn)));
+    put(test, 'for', makeFor('test.for', (title, fn) => test(title, fn), 'test'));
+    put(test.skip, 'for', makeFor('test.for', (title, fn) => test.skip(title, fn), 'test'));
+    put(test.only, 'for', makeFor('test.for', (title, fn) => test.only(title, fn), 'test'));
+    put(test.todo, 'for', makeFor('test.for', (title) => test.todo(title), 'todo'));
 
     // a hook is any callable, a callable Proxy included
     function hook(kind) {
@@ -1286,10 +1322,19 @@
     function setMembers(s) { const out = []; apply(setForEach, s, [(x) => append(out, x)]); return out; }
     function mapEntries(m) { const out = []; apply(mapForEach, m, [(v, k) => append(out, [k, v])]); return out; }
     const isURL = shared && shared.isURL, urlHref = shared && shared.urlHref;
-    // Vitest's eq starts with isAsymmetric of each side: 'asymmetricMatch' in it, then the tag of its asymmetricMatch,
-    // which a Proxy's has and get traps see (ADR 0334). A matcher is still told by its brand (isAsym)
-    function asymmetricReads(v) {
-      if (v && typeof v === 'object' && 'asymmetricMatch' in v) ObjectPrototypeToString(v.asymmetricMatch);
+    // Vitest's isAsymmetric, with which its eq starts on each side: 'asymmetricMatch' in it, then the tag of its
+    // asymmetricMatch, which a Proxy's has and get traps see (ADR 0334). A matcher of the library's own is still told
+    // by its brand (isAsym); any other object this holds for is a script's matcher, whose method decides (scriptMatch)
+    function isAsymmetric(v) {
+      return !!v && typeof v === 'object' && 'asymmetricMatch' in v &&
+        ObjectPrototypeToString(v.asymmetricMatch) === '[object Function]';
+    }
+    // a script's matcher's answer for other: its asymmetricMatch, looked up again and called as its method with the
+    // testers of the comparison, as Vitest's asymmetricMatch(a, b, customTesters) calls it. An answer of undefined is
+    // none: the two then compare as objects, as Vitest's eq goes on (ADR 0363)
+    function scriptMatch(m, other, testers) {
+      const r = m.asymmetricMatch(other, testers);
+      return r === undefined ? undefined : !!r;
     }
     // Vitest's eq checks a instanceof URL && b instanceof URL before it compares two values (Object.is included):
     // each walks a prototype chain, which runs a Proxy's getPrototypeOf trap on it (ADR 0334). The outcome is isURL's
@@ -1553,10 +1598,19 @@
     // Vitest's full comparison there still hands the members of a Set or Map, and a String object's entries, to
     // subsetEquality, so those go back to partialEqual
     function deepEqual(a, b, strict, path, run) {
-      asymmetricReads(a);
-      asymmetricReads(b);
+      // (isAsymmetric written out, so the pairs of a large structure, primitives most of them, make no call for it)
+      const as = a !== null && typeof a === 'object' && 'asymmetricMatch' in a &&
+        ObjectPrototypeToString(a.asymmetricMatch) === '[object Function]';
+      const bs = b !== null && typeof b === 'object' && 'asymmetricMatch' in b &&
+        ObjectPrototypeToString(b.asymmetricMatch) === '[object Function]';
       const am = isAsym(a), bm = isAsym(b);
-      if (am || bm) {
+      // a script's matcher on one side answers for the other; with a matcher on each side, two of the library's
+      // compare below, and any other two compare as objects, as Vitest's asymmetricMatch answers nothing for them
+      if (!am && !bm && as !== bs) {
+        equalTaint++;
+        const r = scriptMatch(as ? a : b, as ? b : a, run.plain ? [] : [iterableEquality]);
+        if (r !== undefined) return r;
+      } else if ((am && bm) || (am ? !bs : bm && !as)) {
         // A matcher compares with the testers the comparison has here (iterableEquality's stack, and under
         // toStrictEqual typeEquality, arrayBufferEquality and sparseArrayEquality while it is among them), through a
         // fresh equals with the loose key check, as Vitest's ObjectContaining and ArrayContaining call
@@ -1592,6 +1646,10 @@
         // primitive: an object it took is not walked, so a cycle through that object would go unseen
         if (compared || !pureMatcher(am ? a : b) || isObject(am ? b : a)) equalTaint++;
         return result;
+      } else if (am !== bm) {
+        // a matcher of the library's beside a script's: Vitest's comparison goes on as for two objects, which differ,
+        // its matcher holding keys of its own (sample, inverse, $$typeof) that the script's object does not
+        return false;
       }
       // Object.is for leaves: NaN equals NaN, +0 and -0 differ. Vitest's iterableEquality runs before its Object.is,
       // so an object with an iterator compared with itself is still compared (a generator object yields to both
@@ -1990,6 +2048,24 @@
     // has a root: below its keys a Set's, Map's or String object's members start shape walks of their own, and its
     // full comparison once a cycle closes still matches those members as shapes, as Vitest's does
     function partialEqual(a, b, iterablePairs, arrayPairs, activeShapes, member) {
+      // two primitives (null and undefined among them) meet no matcher, iterable, error or shape below and reach
+      // partialWalk's last step, .toEqual()'s comparison: they go there at once, most pairs of a large structure being
+      // such pairs
+      if ((a === null || (typeof a !== 'object' && typeof a !== 'function')) &&
+          (b === null || (typeof b !== 'object' && typeof b !== 'function'))) return looseEquals(a, b);
+      // a script's matcher on one side answers first, with toMatchObject's testers, as in Vitest's eq. With a matcher
+      // on each side, two of the library's compare in full below, and any other two as other objects do, as Vitest's
+      // testers then go on. (isAsymmetric written out, as in deepEqual)
+      const as = a !== null && typeof a === 'object' && 'asymmetricMatch' in a &&
+        ObjectPrototypeToString(a.asymmetricMatch) === '[object Function]';
+      const bs = b !== null && typeof b === 'object' && 'asymmetricMatch' in b &&
+        ObjectPrototypeToString(b.asymmetricMatch) === '[object Function]';
+      const am = isAsym(a), bm = isAsym(b);
+      if (!am && !bm && as !== bs) {
+        shapeHits++;
+        const r = scriptMatch(as ? a : b, as ? b : a, [iterableEquality, subsetEquality]);
+        if (r !== undefined) return r;
+      }
       const bError = isError(b);
       // two objects that both have an iterator and are not arrays meet Vitest's iterableEquality, the first of
       // toMatchObject's testers; among the members (member), only where the expected value is no shape of keys for
@@ -2010,8 +2086,7 @@
       // so each sample value is the received side there and the value it meets the shape (an expected matcher's
       // sample may hold keys its received value lacks, and not the reverse); toBeOneOf, which reads no tester,
       // compares in full below
-      const am = isAsym(a), bm = isAsym(b);
-      if (am !== bm) {
+      if (am !== bm && !(am ? bs : as)) {
         const m = am ? a : b;
         if (!specOf(m).ownEquality) {
           let compared = false;
@@ -2023,6 +2098,11 @@
           return result;
         }
       }
+      // a matcher of the library's received beside a script's expected: Vitest's subsetEquality takes the script's as a
+      // shape of its own keys, which one without keys is of any object. The other way round the two differ, as in
+      // deepEqual, the script's object lacking the keys of Vitest's matcher
+      if (am !== bm && (am ? bs : as))
+        return am ? partialWalk(a, b, iterablePairs, arrayPairs, activeShapes, member) : false;
       // what a shape cannot describe a subset of compares in full: two matchers, toBeOneOf, errors, Dates and a Set or
       // Map that meets no iterableEquality (one side has no iterator), with the iterables under comparison on
       // iterableEquality's stack. A typed array without an iterator is a shape of its
@@ -2259,13 +2339,18 @@
     }
     ObjectDefineProperty(extendEquals, 'name', { __proto__: null, value: 'equals', configurable: true });
     function testerEq(a, b, stack, testers, strict) {
-      asymmetricReads(a);
-      asymmetricReads(b);
+      const as = isAsymmetric(a), bs = isAsymmetric(b);
       const am = isAsym(a), bm = isAsym(b);
-      // a matcher on one side (two are compared below, after the testers). asymmetricMatch(other, customTesters):
-      // objectContaining and arrayContaining compare with the testers, through a fresh equals without the strict key
-      // check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
-      if (am !== bm) {
+      // a script's matcher on one side answers with the testers it is given (scriptMatch); with a matcher on each side
+      // the comparison goes on, two of the library's comparing below, after the testers
+      if (!am && !bm && as !== bs) {
+        const r = scriptMatch(as ? a : b, as ? b : a, testers);
+        if (r !== undefined) return r;
+      }
+      // a matcher of the library's on one side (two are compared below, after the testers). asymmetricMatch(other,
+      // customTesters): objectContaining and arrayContaining compare with the testers, through a fresh equals without
+      // the strict key check; toBeOneOf through a fresh .toEqual() comparison, as everywhere
+      if (am !== bm && !(am ? bs : as)) {
         const m = am ? a : b;
         const own = specOf(m).ownEquality;
         return asymMatch(m, am ? b : a, own ? plainEquals : (x, y) => extendEquals(x, y, testers));
@@ -2274,11 +2359,13 @@
         const r = apply(testers[i], { equals: extendEquals }, [a, b, testers]);
         if (r !== undefined) return r;
       }
+      // a matcher of the library's beside a script's, which no tester decided, differs from it, as in deepEqual
+      if (am !== bm) return false;
       // two matchers compare as the objects they are in Vitest: of the same kind and polarity with equal samples. An
       // expect.extend matcher's family stands for its class, which only toStrictEqual's type check reads, so this
       // comparison, which has none, takes any two families as equal and never shows them to a tester. The pair goes
       // on the stack as two objects do, so two matchers met again in their own samples are a cycle (#3276)
-      if (am) {
+      if (am && bm) {
         if (a === b) return true;
         const paired = pathPair(stack, a, b);
         if (paired !== undefined) return paired;
@@ -2514,9 +2601,14 @@
       if (isObject(v)) { const m = v.message; return typeof m === 'string' ? m : NO_SUBJECT; }
       return typeof v === 'string' ? v : NO_SUBJECT;
     }
-    function thrownMatches(thrown, expected) {
+    // Vitest's toThrow takes an expected object other than a RegExp or an error whose asymmetricMatch is a function as
+    // a matcher: it reads 'asymmetricMatch' in it and the method's type, after its checks for a class and an error
+    const throwsMatcher = (e) => isObject(e) && typeof e !== 'function' && !isRegExp(e) && !isAsym(e) && !isError(e) &&
+      'asymmetricMatch' in e && typeof e.asymmetricMatch === 'function';
+    // scripted: whether expected is a script's matcher (throwsMatcher)
+    function thrownMatches(thrown, expected, scripted) {
       // as Vitest's thrown && matcher.asymmetricMatch(thrown): a falsy thrown value never matches, and the matcher
-      // compares with no tester
+      // compares with no tester. A script's matcher is called with the thrown value alone
       if (isAsym(expected)) return !!thrown && asymMatch(expected, thrown, plainEquals);
       const regExp = isRegExp(expected);
       if (typeof expected === 'string' || regExp) {
@@ -2529,6 +2621,7 @@
       }
       // a class matches its subclasses, as instanceof does; an error instance compares as a value
       if (typeof expected === 'function') return thrown instanceof expected;
+      if (scripted) return !!thrown && !!expected.asymmetricMatch(thrown);
       return looseEquals(thrown, expected);
     }
     function throwExpectation(v) {
@@ -2553,17 +2646,18 @@
     const isAssertionError = (e) => hasPrototype(e, AssertionErrorPrototype);
     let assertionCount = 0;
     let expectedAssertions = null, needAssertions = false;
+    // what records a soft assertion's failure for the running test, while it, its beforeEach and afterEach hooks and
+    // its onTestFinished callbacks run (expect.soft); null outside a test
+    let softFailure = null;
 
     function thrownMessage(e) {
       if (typeof e === 'string') return e;
       if (e !== null && typeof e === 'object' && 'message' in e) return String(e.message);
       return String(e);
     }
-    function passed() { assertionCount++; }
     // the two sides a failure carries for the runner, as Vitest's assertion error carries them (runnerReads)
     const assertionSides = new WeakMapCtor();
     function failed(message, sides) {
-      assertionCount++;
       const e = new AssertionError(message);
       if (sides !== undefined) WeakMapPrototypeSet(assertionSides, e, sides);
       throw e;
@@ -3271,7 +3365,7 @@
     // a failed toThrow's message reads, as Vitest makes them by the form of its expectation, and the sides its error
     // carries. fn is the subject its message prints: the function, or for a rejected promise the one Vitest puts in
     // its place; named is what throwReadsBefore gave
-    function throwFailureReads(fn, threw, thrown, e, negated, named) {
+    function throwFailureReads(fn, threw, thrown, e, negated, named, scripted) {
       if (e === undefined) return chaiFailure(threw && negated ? '#{this} #{act}' : '#{this}', fn, [undefined, named]);
       if (typeof e === 'string' || isRegExp(e)) {
         if (!threw) return chaiFailure('#{this}', fn, [null, named]);
@@ -3283,7 +3377,7 @@
       }
       // Vitest's own failure when nothing was thrown carries no sides
       if (!threw) return undefined;
-      if (typeof e === 'function' || isAsym(e)) return chaiFailure('', fn, [e, thrown]);
+      if (typeof e === 'function' || isAsym(e) || scripted) return chaiFailure('', fn, [e, thrown]);
       return chaiFailure('#{exp}', fn, [e, thrown]);
     }
 
@@ -3524,13 +3618,13 @@
       // a matcher's verdict: pass, or fail with the message for its polarity. vitest, when given, makes the reads
       // Vitest's message makes on that failure and returns the sides its error carries for the runner
       #check(ok, message, vitest) {
-        if (ok !== this.#not) return passed();
+        if (ok !== this.#not) return;
         // the text, which runs no code, prints the value as it is before the reads Vitest's message makes, as
         // Vitest's inspector meets each property before reading it
         const text = message(this.#not ? ' not' : '');
         let sides;
         // (a read that throws ends the message the text began)
-        try { sides = vitest === undefined ? undefined : vitest(this.#not); } catch (e) { assertionCount++; endMessage(); throw e; }
+        try { sides = vitest === undefined ? undefined : vitest(this.#not); } catch (e) { endMessage(); throw e; }
         failed(text, sides);
       }
       #mock(name) {
@@ -3572,10 +3666,11 @@
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
         const matched = !hasProperties || partialMatch(actual, properties);
-        const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?
-          mergePropertyShape(actual, properties) : actual));
+        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest
+        const received = matched ?
+          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '';
         const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received, matched), ok = outcome[0], message = outcome[1];
-        if (ok) passed(); else failed(message);
+        if (!ok) failed(message);
       }
       toMatchInlineSnapshot(...args) {
         if (this.#not) throw new Error('toMatchInlineSnapshot cannot be used with "not"');
@@ -3598,18 +3693,19 @@
         if (hasProperties && !isPropertyShape(actual))
           throw new Error('Received value must be an object when the matcher has properties');
         const matched = !hasProperties || partialMatch(actual, properties);
-        const received = addSnapshotLineBreaks(formatSnapshot(matched && hasProperties ?
-          mergePropertyShape(actual, properties) : actual));
+        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest
+        const received = matched ?
+          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '';
         const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, matched,
           argumentIndex);
         const ok = outcome[0], message = outcome[1];
-        if (ok) passed(); else failed(message);
+        if (!ok) failed(message);
       }
       toContainEqual(...args) {
         requireExactly(args, 1, 'toContainEqual');
         const a = this.#actual, e = arg(args, 0);
         if (!isArray(a) && !isSet(a)) {
-          if (this.#not) return passed();
+          if (this.#not) return;
           return failed('Expected an array or a Set but received ' + show(a));
         }
         const items = isSet(a) ? setMembers(a) : a;
@@ -3621,15 +3717,13 @@
       toMatchObject(...args) {
         requireExactly(args, 1, 'toMatchObject');
         const a = this.#actual, e = arg(args, 0);
-        // (Vitest counts the call before its equality reads the values, so a read that throws counts too)
-        let ok;
-        try { ok = partialMatch(a, e); } catch (x) { assertionCount++; throw x; }
+        const ok = partialMatch(a, e);
         // Vitest makes the part of the received value its message prints on every call, then prints the received
         // value and the expected one, and its error carries that part. When no read of either value can run code,
         // the part is made only for a failure
         const quiet = quietReads(a) && quietReads(e);
         let early;
-        if (!quiet) try { early = vitestSubset(a, e); } catch (x) { assertionCount++; throw x; }
+        if (!quiet) early = vitestSubset(a, e);
         this.#check(ok, (n) => unequal(a, e, n, 'to match object'), () => {
           const subset = quiet ? vitestSubset(a, e) : early;
           chaiMessage('#{this} #{exp}', a, subset, e);
@@ -3640,10 +3734,10 @@
       toMatch(...args) {
         requireExactly(args, 1, 'toMatch');
         const a = this.#actual, e = arg(args, 0);
-        if (typeof a !== 'string') return this.#not ? passed() : failed('Expected a string but received ' + show(a));
+        if (typeof a !== 'string') return this.#not ? undefined : failed('Expected a string but received ' + show(a));
         const regExp = isRegExp(e);
         if (typeof e !== 'string' && !regExp)
-          return this.#not ? passed() : failed('Expected a string pattern or RegExp but received ' + show(e));
+          return this.#not ? undefined : failed('Expected a string pattern or RegExp but received ' + show(e));
         const description = regExp ? String(e) : e;
         this.#check(regExp ? firstMatch(e, a) : StringPrototypeIncludes(a, e), (n) => `Expected ${show(a)}${n} to match ${description}`,
           () => chaiFailure('#{this} #{exp}', a, [e, a]));
@@ -3705,14 +3799,20 @@
         else if (typeof a === 'string' || isArray(a) || isSet(a)) {
           const copy = typeof a === 'string' ? stringChars(a) : isSet(a) ? setMembers(a) : copyList(a);
           if (!quietReads(e)) {
-            try {
-              loupeText(e, 40);
-              loupeText(e, 40);
-            } catch (x) { assertionCount++; throw x; }
+            loupeText(e, 40);
+            loupeText(e, 40);
           }
           vitest = () => chaiFailure('#{this}', copy, []);
         }
         this.#check(found, (n) => `Expected ${show(a)}${n} to contain ${show(e)}`, vitest);
+      }
+      // Vitest's message prints the received value and the type it expects, and its error carries the type and the
+      // received value's typeof
+      toBeTypeOf(...args) {
+        requireExactly(args, 1, 'toBeTypeOf');
+        const a = this.#actual, e = arg(args, 0), type = typeof a;
+        this.#check(type === e, (n) => `Expected ${show(a)}${n} to be type of ${show(e)}`,
+          () => chaiFailure('#{this} #{exp}', a, [e, type]));
       }
       toBeInstanceOf(...args) {
         requireExactly(args, 1, 'toBeInstanceOf');
@@ -3727,7 +3827,7 @@
         else if (C === BooleanCtor) ok = typeof a === 'boolean';
         else if (typeof C === 'function' && isObject(a)) ok = a instanceof C;
         // chai reads the class's name for its message on every call (getName)
-        if (typeof C === 'function') try { C.name; } catch (e) { assertionCount++; throw e; }
+        if (typeof C === 'function') C.name;
         this.#check(ok, (n) => `Expected ${describeInstance(a)}${n} to be an instance of ${describeConstructor(C)}`,
           () => chaiFailure('#{this}', a, []));
       }
@@ -3756,7 +3856,7 @@
         if (args.length < 1 || args.length > 2)
           throw new Error(`toHaveProperty expects between 1 and 2 arguments but got ${args.length}`);
         const a = this.#actual, path = arg(args, 0);
-        if (!isObject(a)) return this.#not ? passed() : failed('Expected an object but received ' + show(a));
+        if (!isObject(a)) return this.#not ? undefined : failed('Expected an object but received ' + show(a));
         if (typeof path !== 'string' && typeof path !== 'number' && !isArray(path))
           throw new TypeError('toHaveProperty expects a string or number path, or an array of path segments');
         const segments = pathSegments(path);
@@ -3771,7 +3871,7 @@
         // Vitest compares the expected value with the property's: equals(expected, value)
         const ok = r.found && (!expectsValue || plainEquals(e, r.value));
         // Vitest prints the expected value into both its messages on every call
-        if (expectsValue && !quietReads(e)) try { objDisplay(e); } catch (x) { assertionCount++; throw x; }
+        if (expectsValue && !quietReads(e)) objDisplay(e);
         this.#check(ok, (n) => {
           if (!expectsValue) return `Expected ${show(a)}${n} to have property ${description}`;
           if (n) return `Expected ${show(a)} not to have property ${description} with value ${show(e)}`;
@@ -3790,14 +3890,12 @@
           try { apply(this.#actual, undefined, []); } catch (x) { threw = true; thrown = x; }
         }
         const named = throwReadsBefore(threw, thrown, hasExpectation ? e : undefined, this.#not);
-        const ok = threw && (!hasExpectation || thrownMatches(thrown, e));
-        if (ok !== this.#not) return passed();
-        let sides;
-        try {
-          sides = throwFailureReads(this.#rejection ? () => { throw thrown; } : this.#actual, threw, thrown,
-            hasExpectation ? e : undefined, this.#not, named);
-        }
-        catch (x) { assertionCount++; throw x; }
+        // (Vitest's check that the expectation is a matcher comes once something threw, or under .not)
+        const scripted = hasExpectation && (threw || this.#not) && throwsMatcher(e);
+        const ok = threw && (!hasExpectation || thrownMatches(thrown, e, scripted));
+        if (ok !== this.#not) return;
+        const sides = throwFailureReads(this.#rejection ? () => { throw thrown; } : this.#actual, threw, thrown,
+          hasExpectation ? e : undefined, this.#not, named, scripted);
         const subject = this.#rejection ? 'the rejected promise' : 'the function';
         const what = hasExpectation ? ' to throw ' + throwExpectation(e) : ' to throw an exception';
         if (this.#not) failed(`Expected ${subject} not${what} but it threw: ${describeThrown(thrown)}`, sides);
@@ -3830,16 +3928,16 @@
       toHaveBeenCalled(...args) {
         requireExactly(args, 0, 'toHaveBeenCalled');
         const recorded = this.#mock().calls, calls = recorded.length;
-        if ((calls > 0) !== this.#not) return passed();
+        if ((calls > 0) !== this.#not) return;
         // Vitest's message for a mock that was called lists each call
-        if (this.#not) { try { callsReads(recorded, undefined); } catch (e) { assertionCount++; throw e; } }
+        if (this.#not) callsReads(recorded, undefined);
         failed(this.#not ? `Expected mock not to have been called but it was called ${calls} time(s)`
           : 'Expected mock to have been called but it was not called');
       }
       toHaveBeenCalledOnce(...args) {
         requireExactly(args, 0, 'toHaveBeenCalledOnce');
         const calls = this.#mock().calls.length;
-        if ((calls === 1) !== this.#not) return passed();
+        if ((calls === 1) !== this.#not) return;
         failed(this.#not ? 'Expected mock not to have been called exactly once'
           : `Expected mock to have been called exactly once but was called ${calls} time(s)`);
       }
@@ -3848,7 +3946,7 @@
         requireExactly(args, 1, 'toHaveBeenCalledTimes');
         if (!positiveInt(arg(args, 0), 0)) throw new TypeError('toHaveBeenCalledTimes expects a non-negative integer');
         const n = Number(arg(args, 0)), calls = state.calls.length;
-        if ((calls === n) !== this.#not) return passed();
+        if ((calls === n) !== this.#not) return;
         failed(this.#not ? `Expected mock not to have been called ${n} time(s)`
           : `Expected mock to have been called ${n} time(s) but was called ${calls} time(s)`);
       }
@@ -3857,11 +3955,21 @@
         const found = someList(calls, (c) => isArray(c) && argsEqual(c, args));
         // Vitest prints the expected arguments into its message on every call, and on a failure diffs each call
         // against them
-        if (!quietReads(args)) try { objDisplay(args); } catch (e) { assertionCount++; throw e; }
-        if (found !== this.#not) return passed();
-        try { callsReads(calls, args); } catch (e) { assertionCount++; throw e; }
+        if (!quietReads(args)) objDisplay(args);
+        if (found !== this.#not) return;
+        callsReads(calls, args);
         failed(this.#not ? 'Expected mock not to have been called with the specified arguments'
           : `Expected mock to have been called with the specified arguments (${calls.length} call(s) recorded)`);
+      }
+      // as toHaveBeenCalledWith, which Vitest's compares every call as, and the mock called exactly once
+      toHaveBeenCalledExactlyOnceWith(...args) {
+        const calls = this.#mock().calls;
+        const found = someList(calls, (c) => isArray(c) && argsEqual(c, args)) && calls.length === 1;
+        if (!quietReads(args)) objDisplay(args);
+        if (found !== this.#not) return;
+        callsReads(calls, args);
+        failed(this.#not ? 'Expected mock not to have been called exactly once with the specified arguments'
+          : `Expected mock to have been called exactly once with the specified arguments (${calls.length} call(s) recorded)`);
       }
       toHaveBeenLastCalledWith(...args) {
         const calls = this.#mock().calls;
@@ -3869,7 +3977,7 @@
         const last = calls.length === 0 ? undefined : calls[calls.length - 1];
         const sides = () => chaiFailure('#{exp}', undefined, [args, last], true);
         if (calls.length === 0)
-          return this.#not ? passed() : this.#check(false, () => 'Expected mock to have been called but it was not called', sides);
+          return this.#not ? undefined : this.#check(false, () => 'Expected mock to have been called but it was not called', sides);
         this.#check(argsEqual(last, args), (n) => (n ? 'Expected mock not to have been last called with the specified arguments'
           : 'Expected mock to have been last called with the specified arguments'), sides);
       }
@@ -3882,7 +3990,7 @@
         // the mock was called that often
         const sides = () => chaiFailure('#{exp}', undefined, [expected, calls[n - 1], n <= calls.length], true);
         if (n > calls.length) {
-          if (this.#not) return passed();
+          if (this.#not) return;
           return this.#check(false, () => `Call index ${n} is out of range (mock was called ${calls.length} time(s))`, sides);
         }
         this.#check(argsEqual(calls[n - 1], expected), (m) => (m ? `Expected call ${n} not to have the specified arguments`
@@ -3891,7 +3999,7 @@
       toHaveReturned(...args) {
         requireExactly(args, 0, 'toHaveReturned');
         const ok = someList(this.#mock().results, returned);
-        if (ok !== this.#not) return passed();
+        if (ok !== this.#not) return;
         failed(this.#not ? 'Expected mock not to have returned' : 'Expected mock to have returned at least once');
       }
       toHaveReturnedTimes(...args) {
@@ -3899,7 +4007,7 @@
         requireExactly(args, 1, 'toHaveReturnedTimes');
         if (!positiveInt(arg(args, 0), 0)) throw new TypeError('toHaveReturnedTimes expects a non-negative integer');
         const n = Number(arg(args, 0)), count = filterList(state.results, returned).length;
-        if ((count === n) !== this.#not) return passed();
+        if ((count === n) !== this.#not) return;
         failed(this.#not ? `Expected mock not to have returned ${n} time(s)`
           : `Expected mock to have returned ${n} time(s) but returned ${count} time(s)`);
       }
@@ -3909,9 +4017,10 @@
         const e = arg(args, 0);
         // Vitest compares the expected value with each result's: equals(value, result)
         const ok = someList(state.results, (r) => returned(r) && plainEquals(e, r.value));
-        if (ok !== this.#not) return passed();
+        if (ok !== this.#not) return;
         // Vitest's message prints the expected value and diffs each result against it
-        try { objDisplay(e); returnsReads(state.results, e); } catch (x) { assertionCount++; throw x; }
+        objDisplay(e);
+        returnsReads(state.results, e);
         failed(`Expected mock${this.#not ? ' not' : ''} to have returned with ${show(e)}`);
       }
       toHaveLastReturnedWith(...args) {
@@ -3922,7 +4031,7 @@
         // a failure prints the expected value, and its error carries it and the last result's value
         const sides = () => chaiFailure('#{exp}', undefined, [e, last === undefined ? undefined : last.value]);
         if (results.length === 0)
-          return this.#not ? passed() : this.#check(false, () => 'Expected mock to have returned but it was never called', sides);
+          return this.#not ? undefined : this.#check(false, () => 'Expected mock to have returned but it was never called', sides);
         this.#check(returned(last) && plainEquals(last.value, e),
           (n) => `Expected mock${n} to have last returned with ${show(e)}`, sides);
       }
@@ -3935,7 +4044,7 @@
         // a failure prints the expected value, and its error carries it and that result's value
         const sides = () => chaiFailure('#{exp}', undefined, [e, r === undefined ? undefined : r.value]);
         if (n > results.length) {
-          if (this.#not) return passed();
+          if (this.#not) return;
           return this.#check(false, () => `Return index ${n} is out of range (mock returned ${results.length} time(s))`, sides);
         }
         this.#check(returned(r) && plainEquals(r.value, e), (m) => `Expected return ${n}${m} to be ${show(e)}`, sides);
@@ -3970,10 +4079,9 @@
       // that check and the await). An object that only inherits Promise.prototype is no Promise: Await looks up its
       // then, as Vitest calls it. Any other is settled through the then the realm started with, whose species (another
       // constructor's, or a replaced Promise[Symbol.species]) builds only that then's own Promise: a species that
-      // throws fails the assertion, but none can make a failing matcher pass. Such an assertion counts when it is
-      // made, as Vitest counts an expect call, so one nobody awaits counts for its own test and never for a later one,
-      // and so does one whose then getter throws. It is made in the static block (a script reaches the class through
-      // any expectation's constructor, so the library calls no member of it)
+      // throws fails the assertion, but none can make a failing matcher pass. Its expect call has counted (see
+      // expect), so one nobody awaits counts for its own test and never for a later one. It is made in the static
+      // block (a script reaches the class through any expectation's constructor, so the library calls no member of it)
       static { addCustomMatcher = (name, fn) => {
         // the first object on o's chain below Object.prototype that has an own then, or null
         const thenHolder = (o) => {
@@ -4009,15 +4117,7 @@
           const holder = r !== null && typeof r === 'object' ? thenHolder(r) : null;
           if (holder !== null) {
             const realm = holder === PromisePrototype;
-            let thenable = realm;
-            if (!realm) {
-              try {
-                thenable = typeof r.then === 'function';
-              } catch (e) {
-                assertionCount++;
-                throw e;
-              }
-            }
+            const thenable = realm || typeof r.then === 'function';
             if (thenable) {
               const negated = this.#not;
               const settle = (v) => {
@@ -4028,7 +4128,6 @@
                   throw e;
                 }
               };
-              assertionCount++;
               if (!realm) return r.then(settle);
               return ObjectGetPrototypeOf(r) === PromisePrototype && !ObjectPrototypeHasOwnProperty(r, 'constructor') &&
                 constructorIntact() ? awaited(r, settle) : settledThroughRealm(r, settle);
@@ -4054,10 +4153,7 @@
       get not() { return new PromiseExpectation(this.#actual, true, this.#mode); }
       static { runPromiseMatcher = (pe, name, args) => {
         const actual = pe.#actual, negated = pe.#not, mode = pe.#mode;
-        if (!isPromise(actual)) {
-          assertionCount++;
-          return PromiseReject(new AssertionError('Expected a Promise but received ' + show(actual)));
-        }
+        if (!isPromise(actual)) return PromiseReject(new AssertionError('Expected a Promise but received ' + show(actual)));
         return settledByState(actual, [
           (v) => {
             if (mode === 'rejects') failed('Expected Promise to reject but it resolved with: ' + show(v));
@@ -4071,8 +4167,39 @@
           }]);
       }; }
     }
+    // expect.soft(value): expect(value)'s matchers, each of which records what it throws as a failure of the test the
+    // expectation was made in and returns, as Vitest's soft assertion does (record, the test's softFailure); a
+    // Promise one returns records its rejection and fulfils with undefined. One made outside a test throws from each
+    // matcher before the matcher runs, as Vitest's does. Made in the static block, as Expectation's custom matchers are
+    let addSoftMatcher;
+    const ignore = () => undefined;
+    class SoftExpectation {
+      #inner; #record;
+      constructor(inner, record) { this.#inner = inner; this.#record = record; }
+      get not() { return new SoftExpectation(this.#inner.not, this.#record); }
+      get resolves() { return new SoftExpectation(this.#inner.resolves, this.#record); }
+      get rejects() { return new SoftExpectation(this.#inner.rejects, this.#record); }
+      static { addSoftMatcher = (name) => {
+        put(SoftExpectation.prototype, name, function (...args) {
+          const inner = this.#inner, record = this.#record;
+          if (record === null) throw new Error('expect.soft() can only be used inside a test');
+          let r;
+          try {
+            r = apply(inner[name], inner, args);
+          } catch (e) {
+            record(e);
+            return undefined;
+          }
+          if (isPromise(r)) return settledByState(r, [ignore, record]);
+          // (an expect.extend matcher's thenable, settled through its own then, as Vitest settles it)
+          if (r !== null && typeof r === 'object' && typeof r.then === 'function') return r.then(ignore, record);
+          return r;
+        });
+      }; }
+    }
     forwardPromiseMatcher = (name) => {
       put(PromiseExpectation.prototype, name, function (...args) { return runPromiseMatcher(this, name, args); });
+      addSoftMatcher(name);
     };
     const matcherNames = ObjectGetOwnPropertyNames(Expectation.prototype);
     for (let i = 0; i < matcherNames.length; i++) {
@@ -4081,11 +4208,15 @@
         forwardPromiseMatcher(name);
     }
 
+    // each call counts for expect.assertions and expect.hasAssertions before anything else runs, as Vitest counts its
+    // expect calls: whatever the matcher then does, passes, fails, throws or is never called
     function expect(...args) {
+      assertionCount++;
       requireExactly(args, 1, 'expect');
       if (observeHeap !== undefined) apply(observeHeap, snapshotNatives, [arg(args, 0)]);
       return new Expectation(arg(args, 0), false, false);
     }
+    put(expect, 'soft', (...args) => new SoftExpectation(apply(expect, undefined, args), softFailure));
     put(expect, 'anything', () => anything());
     put(expect, 'addSnapshotSerializer', (...args) => {
       requireExactly(args, 1, 'expect.addSnapshotSerializer');
@@ -4379,6 +4510,8 @@
         totalTests: 0, passed: 0, failed: 0, skipped: 0, totalRunTests: 0, assertions: 0, suiteErrors: 0,
         failedTests: [],
       };
+      // the result returned: a soft failure that comes later throws, as a plain matcher's assertion does
+      let reported = false;
       const outsideATest = (e) => {
         result.suiteErrors++;
         append(result.failedTests, { name: 'Uncaught exception outside a test: ' + describeThrown(e), error: '' });
@@ -4450,23 +4583,43 @@
           // a test has a whole budget of virtual timers, its beforeEach hooks included (ADR 0347)
           if (shared && shared.timers) { shared.timers.begin(); shared.timers.refill(); }
           const label = suiteName !== '' ? `Test "${item.name}" in suite "${suiteName}"` : `Test "${item.name}"`;
-          // the test's first failure (its failedTests detail) and a console line for each, as the old reporter
-          // prints them
-          let detail = null;
-          // every failure counts as an assertion, as the old library's AssertionFailed counts it (a failed expect has
-          // counted itself)
-          const fail = (consoleText, detailText, counted) => {
-            if (!counted) assertionCount++;
+          // the test's failures for failedTests: each soft one, and the first other one (hard), as Vitest lists a
+          // test's errors; a console line for each failure, as the old reporter prints them
+          const details = [];
+          let hard = false;
+          // every failure adds one to the report's assertion total, as the old library's AssertionFailed counts it,
+          // except an assertion's that the test or a soft matcher threw, whose expect call has counted (an assertion a
+          // hook throws counts again). expect.assertions reads only the calls of expect (assertionCount), not these
+          let otherFailures = 0;
+          // ended: the test's result is written; passedAtEnd: as a pass. A soft matcher's failure can still come after
+          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles
+          // later): until the file's result is returned it fails the test there, as Vitest records it on the test
+          let ended = false, passedAtEnd = false;
+          const fail = (consoleText, detailText, counted, soft) => {
+            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
             reportLine(`    \u274C ${item.name}${suiteName !== '' ? ' in ' + suiteName : ''}: ${consoleText}`);
-            if (detail === null) detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;
             endMessage();
+            if (ended) {
+              if (passedAtEnd) { result.passed--; result.failed++; passedAtEnd = false; }
+              append(result.failedTests, { name: detail, error: '' });
+              if (!counted) result.assertions++;
+              return;
+            }
+            if (!counted) otherFailures++;
+            if (soft || !hard) append(details, detail);
+            if (!soft) hard = true;
           };
-          // what a test or hook threw: an assertion keeps its message, anything else its stack
-          const thrownFailure = (e) => {
+          // what a test or hook threw, or a soft assertion recorded: an assertion keeps its message, anything else its
+          // stack
+          const thrownFailure = (e, soft) => {
             const replaced = isAssertionError(e) ? assertionReads(e) : undefined;
-            if (replaced !== undefined) fail(throwValueDetail(replaced.error));
-            else if (isAssertionError(e)) fail(e.message, undefined, true);
-            else fail(throwValueDetail(e));
+            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft);
+            else if (isAssertionError(e)) fail(e.message, undefined, true, soft);
+            else fail(throwValueDetail(e), undefined, false, soft);
+          };
+          softFailure = (e) => {
+            if (reported) throw e;
+            thrownFailure(e, true);
           };
           const drainTimers = async () => {
             const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;
@@ -4498,9 +4651,10 @@
             }
             // the timers the test scheduled run before it ends; one a callback threw fails it
             await drainTimers();
-            if (detail === null && expectedAssertions !== null && assertionCount !== expectedAssertions)
+            // (a soft failure leaves the count to be checked, as in Vitest)
+            if (!hard && expectedAssertions !== null && assertionCount !== expectedAssertions)
               fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);
-            if (detail === null && needAssertions && assertionCount === 0) fail('Expected at least one assertion');
+            if (!hard && needAssertions && assertionCount === 0) fail('Expected at least one assertion');
           };
           let timedOut = false;
           try {
@@ -4545,7 +4699,7 @@
             if (work.rejectionsPending()) await notifyRejections();
             const left = work.unhandled(work.take(testMark));
             const jobErrors = work.jobErrors();
-            const hadFailure = detail !== null;
+            const hadFailure = details.length > 0;
             // a test that timed out already failed: its body's promise, rejected by the expired deadline, is not
             // a second failure
             if (left[0] && !timedOut) {
@@ -4553,13 +4707,18 @@
               fail('Unhandled promise rejection: ' + reason, 'unhandled promise rejection: ' + reason);
             } else if (jobErrors.length > 0)
               fail('Uncaught exception in a queued job: ' + describeThrown(jobErrors[0]));
-            if (detail !== null && !hadFailure && !timedOut) discardPendingWork();
+            if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();
           }
-          result.assertions += assertionCount;
-          if (detail !== null) {
+          softFailure = null;
+          ended = true;
+          result.assertions += assertionCount + otherFailures;
+          if (details.length > 0) {
             result.failed++;
-            append(result.failedTests, { name: detail, error: '' });
-          } else result.passed++;
+            for (let di = 0; di < details.length; di++) append(result.failedTests, { name: details[di], error: '' });
+          } else {
+            result.passed++;
+            passedAtEnd = true;
+          }
         }
         if (!skipAll) {
           // what the file's own afterAll leaves runs once the report is done
@@ -4582,6 +4741,7 @@
           for (let ei = 0; ei < errors.length; ei++) append(result.failedTests, { name: errors[ei], error: '' });
         }
       }
+      reported = true;
       return result;
     }
 
