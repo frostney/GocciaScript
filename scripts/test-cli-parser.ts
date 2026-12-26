@@ -2252,6 +2252,70 @@ console.log("JSX preprocessor termination...");
       line,
     });
 
+  // An expression container holds one expression, so its text cannot end the
+  // argument or property of the factory's call it is copied into. The error
+  // stands at the first token that does not belong, also after an element in
+  // the container that spans lines.
+  for (const { desc, source, message, line, column } of [
+    {
+      desc: "JSX child container whose text ends its argument",
+      source: "const e = <p>{1), (f()), (2}</p>;\n",
+      message: 'JSX: Expected "}" to end the expression container, found ")"',
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "JSX attribute value whose text adds a property",
+      source: "const e = <p a={1, b: 2} />;\n",
+      message: 'JSX: Expected "}" to end the value of attribute a, found ":"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX spread child whose text ends its argument",
+      source: "const e = <p>{...[1]), (f()), ([2]}</p>;\n",
+      message: 'JSX: Expected "}" to end the spread child, found ")"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX attribute value with no expression",
+      source: "const e = <p a={} />;\n",
+      message: "JSX: Expected an expression in the value of attribute a",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "JSX container whose text ends its argument after an element that spans lines",
+      source: "const e = <p>{<b>\n</b>), (f}</p>;\n",
+      message: 'JSX: Expected "}" to end the expression container, found ")"',
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "JSX container with a / after await, which divides or starts a regular expression",
+      source: "const e = <p>{await /a/.test(s)}</p>;\n",
+      message:
+        'JSX: The text in the expression container reads as other tokens where "await" or "yield" is a name than where it is an operator; put parentheses around what each applies to',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX container with an HTML-like comment",
+      source: "const e = <p>{a\n-->b}</p>;\n",
+      message:
+        'JSX: Expected no "<!--" and no "-->" at the start of a line in the expression container, which --compat-annex-b reads as a comment to the end of its line',
+      line: 2,
+      column: 1,
+    },
+  ])
+    assertSyntaxError(source, desc, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message,
+      line,
+      column,
+    });
+
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
   // U+2028 and U+2029 end a line as a line feed does.

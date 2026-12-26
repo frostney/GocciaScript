@@ -24,6 +24,14 @@ type
     procedure TestDivisionAfterConstructorTypeArguments;
     procedure TestExportedCallNamedAs;
     procedure TestSerializedSourceMapTranslatesAfterAnElement;
+    procedure TestContainerTextCannotLeaveItsPlace;
+    procedure TestContainerErrorStandsWhereTheTextGoesWrong;
+    procedure TestCommaExpressionStaysOneValue;
+    procedure TestContainerReadAsEveryKindOfFunction;
+    procedure TestContainerTakesWhatTheProgramMayHold;
+    procedure TestPragmaThatIsNotANameIsIgnored;
+    procedure TestTypeParametersOnTheLineAfterAName;
+    procedure TestTypeParametersOnTheLineAfterFunction;
   public
     procedure SetupTests; override;
   end;
@@ -84,6 +92,65 @@ begin
     TestExportedCallNamedAs);
   Test('a serialized source map gives the line of the code after an element',
     TestSerializedSourceMapTranslatesAfterAnElement);
+  Test('the text of an expression container cannot leave its place',
+    TestContainerTextCannotLeaveItsPlace);
+  Test('a container error stands where its text goes wrong',
+    TestContainerErrorStandsWhereTheTextGoesWrong);
+  Test('a comma expression in a container stays one value',
+    TestCommaExpressionStaysOneValue);
+  Test('a container is read as every kind of function it may stand in',
+    TestContainerReadAsEveryKindOfFunction);
+  Test('a container takes what the program around it may hold',
+    TestContainerTakesWhatTheProgramMayHold);
+  Test('a factory pragma that is not a name or dotted names is ignored',
+    TestPragmaThatIsNotANameIsIgnored);
+  Test('type parameters on the line after a declaration''s or method''s name',
+    TestTypeParametersOnTheLineAfterAName);
+  Test('type parameters on the line after function or a function''s name',
+    TestTypeParametersOnTheLineAfterFunction);
+end;
+
+{ The message of the syntax error that transforming ASource raises, with
+  automatic semicolon insertion on when AAutomaticSemicolonInsertion, and its
+  line and column; an empty message when it raises none. }
+function TransformErrorUnder(const ASource: string;
+  const AAutomaticSemicolonInsertion: Boolean;
+  out ALine, AColumn: Integer): string;
+var
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  Result := '';
+  ALine := 0;
+  AColumn := 0;
+  try
+    TransformResult := TGocciaJSXTransformer.Transform(ASource, 'input.jsx',
+      DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME, False, False,
+      AAutomaticSemicolonInsertion);
+    TransformResult.SourceMap.Free;
+    TransformResult.OriginMap.Free;
+  except
+    on E: TGocciaSyntaxError do
+    begin
+      Result := E.Message;
+      ALine := E.Line;
+      AColumn := E.Column;
+    end;
+  end;
+end;
+
+function TransformError(const ASource: string; out ALine, AColumn: Integer): string;
+begin
+  Result := TransformErrorUnder(ASource, False, ALine, AColumn);
+end;
+
+function TransformedSource(const ASource, AFileName: string): string;
+var
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  TransformResult := TGocciaJSXTransformer.Transform(ASource, AFileName);
+  Result := TransformResult.Source;
+  TransformResult.SourceMap.Free;
+  TransformResult.OriginMap.Free;
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -289,6 +356,261 @@ begin
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;
   end;
+end;
+
+{ Text that closes the generated call early and opens a new one would run code
+  outside the element, so each place the pass copies program text into the
+  call refuses it. }
+procedure TJSXTransformerTests.TestContainerTextCannotLeaveItsPlace;
+const
+  CASES: array[0..5, 0..1] of string = (
+    ('const e = <p>{1), (globalThis.hit = 1), (2}</p>;',
+     'JSX: Expected "}" to end the expression container, found ")"'),
+    ('const e = <p a={1, b: (globalThis.hit = 1)} />;',
+     'JSX: Expected "}" to end the value of attribute a, found ":"'),
+    ('const e = <p {...x), (globalThis.hit = 1), (y} />;',
+     'JSX: Expected "}" to end the spread attribute, found ")"'),
+    ('const e = <p>{...x), (globalThis.hit = 1), (y}</p>;',
+     'JSX: Expected "}" to end the spread child, found ")"'),
+    ('const e = <>{a), (globalThis.hit = 1), (b}</>;',
+     'JSX: Expected "}" to end the expression container, found ")"'),
+    ('const e = <p a={} />;',
+     'JSX: Expected an expression in the value of attribute a')
+  );
+var
+  I, Line, Column: Integer;
+begin
+  for I := Low(CASES) to High(CASES) do
+    Expect<string>(TransformError(CASES[I, 0], Line, Column)).ToBe(CASES[I, 1]);
+end;
+
+{ The error stands at the first token that does not belong to the one
+  expression, at its place in the original file, also after elements nested
+  in the container and across lines. }
+procedure TJSXTransformerTests.TestContainerErrorStandsWhereTheTextGoesWrong;
+var
+  Line, Column: Integer;
+begin
+  Expect<string>(TransformError(
+    'const e = [<i>{a}</i>, <b q={c} />, <u>{d, e), (f}</u>];',
+    Line, Column)).ToBe(
+    'JSX: Expected "}" to end the expression container, found ")"');
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(45);
+
+  Expect<string>(TransformError(
+    'const e = (' + #10 +
+    '  <p>' + #10 +
+    '    <u>{<b>' + #10 +
+    '      {c}' + #10 +
+    '    </b>), (f}</u>' + #10 +
+    '  </p>' + #10 +
+    ');', Line, Column)).ToBe(
+    'JSX: Expected "}" to end the expression container, found ")"');
+  Expect<Integer>(Line).ToBe(5);
+  Expect<Integer>(Column).ToBe(9);
+
+  Expect<string>(TransformError(
+    'const e = <p q={<i>{a}</i>} r={' + #10 +
+    '  <b>{c}</b>' + #10 +
+    '  , f), (a' + #10 +
+    '} />;', Line, Column)).ToBe(
+    'JSX: Expected "}" to end the value of attribute r, found ")"');
+  Expect<Integer>(Line).ToBe(3);
+  Expect<Integer>(Column).ToBe(6);
+
+  Expect<string>(TransformError(
+    'const e = <p>{<i />}{<b />}<u {...x), (a} /></p>;',
+    Line, Column)).ToBe(
+    'JSX: Expected "}" to end the spread attribute, found ")"');
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(36);
+
+  Expect<string>(TransformError(
+    'const e = <p>{<i>' + #10 + '</i> ? a}</p>;', Line, Column)).ToBe(
+    'JSX: Expected ":" in conditional expression in the expression container');
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(9);
+
+  Expect<string>(TransformError(
+    'const e = <p>{a // ), (' + #10 + '  ]}</p>;', Line, Column)).ToBe(
+    'JSX: Expected "}" to end the expression container, found "]"');
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(3);
+end;
+
+{ A comma expression is one value, as TypeScript reads it, so the call takes
+  it in parentheses instead of as two arguments or two properties. The `(`
+  takes the place of the space before it, so the columns after it stay. }
+procedure TJSXTransformerTests.TestCommaExpressionStaysOneValue;
+begin
+  Expect<string>(TransformedSource('const e = <p q={a, b}>{c, d}</p>;',
+    'input.jsx')).ToBe(
+    'const e = createElement("p", { q:(a, b) },(c, d));');
+  Expect<string>(TransformedSource('const e = <p {...a, b}>{...c, d}</p>;',
+    'input.jsx')).ToBe(
+    'const e = createElement("p", Object.assign({}, (a, b)),...(c, d));');
+end;
+
+(* `await` and `yield` are names outside the functions that make them
+  operators, and a `/` after a name divides: text that escapes in one kind of
+  function is refused, whichever kind it stands in, and so is a `/` after
+  either word, whose tokens differ by kind. A text that only one kind reads
+  is left to the program's parse. An HTML-like comment, which
+  `--compat-annex-b` reads past the `}`, is refused. *)
+procedure TJSXTransformerTests.TestContainerReadAsEveryKindOfFunction;
+const
+  ESCAPE = 'JSX: Expected "}" to end the expression container, found ")"';
+  DIVERGE = 'JSX: The text in the expression container reads as other ' +
+    'tokens where "await" or "yield" is a name than where it is an ' +
+    'operator; put parentheses around what each applies to';
+  COMMENT = 'JSX: Expected no "<!--" and no "-->" at the start of a line in ' +
+    'the expression container, which --compat-annex-b reads as a comment ' +
+    'to the end of its line';
+var
+  Line, Column: Integer;
+begin
+  Expect<string>(TransformError('const await = 4;' + #10 +
+    'const e = <p>{await /a), (globalThis.hit = 1), (b/g}</p>;',
+    Line, Column)).ToBe(ESCAPE);
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(23);
+  Expect<string>(TransformError(
+    'const e = <p>{yield /a), (globalThis.hit = 1), (b/g}</p>;',
+    Line, Column)).ToBe(ESCAPE);
+  Expect<string>(TransformError(
+    'const e = <p>{<b />, await /a), (globalThis.hit = 1), (b/g}</p>;',
+    Line, Column)).ToBe(ESCAPE);
+  Expect<string>(TransformError('const e = <p>{await /a/.test(s)}</p>;', Line,
+    Column)).ToBe(DIVERGE);
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(21);
+  // Where one reading stops at a regular expression it cannot end, another
+  // that divides may still hold the text whole.
+  Expect<string>(TransformError('const e = <p>{await ++ / 1}</p>;', Line,
+    Column)).ToBe(DIVERGE);
+  Expect<string>(TransformError('const e = <p>{await is / 1}</p>;', Line,
+    Column)).ToBe(DIVERGE);
+  // A reading that stops where the others read the same tokens refuses
+  // nothing: `yield` ends at the line break where it is an operator.
+  Expect<string>(TransformError('const e = <p>{yield' + #10 + '+1}</p>;',
+    Line, Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{await}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{await x}{yield}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{yield 1}{await f()}</p>;',
+    Line, Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{await (/a/)}</p>;', Line,
+    Column)).ToBe('');
+  Expect<string>(TransformError('const e = <p>{1 <!--x[f(g(' + #10 +
+    ')), (globalThis.hit = 1), ((5 <!--y))]' + #10 + '}</p>;', Line,
+    Column)).ToBe(COMMENT);
+  Expect<Integer>(Line).ToBe(1);
+  Expect<Integer>(Column).ToBe(17);
+  Expect<string>(TransformError('const e = <p>{a' + #10 + '-->b}</p>;', Line,
+    Column)).ToBe(COMMENT);
+  Expect<Integer>(Line).ToBe(2);
+  Expect<Integer>(Column).ToBe(1);
+  Expect<string>(TransformError('const e = <p>{a-->b}</p>;', Line,
+    Column)).ToBe('');
+end;
+
+{ The text is read under the program's own options: a semicolon-free function
+  body under ASI, which a program without it refuses. An element that spans
+  lines ends on its own last line, where an `as` may follow it. }
+procedure TJSXTransformerTests.TestContainerTakesWhatTheProgramMayHold;
+const
+  SEMICOLON_FREE = 'const e = <p>{[1].map((n) => {' + #10 +
+    '  const q = n' + #10 + '  return q' + #10 + '})}</p>;';
+var
+  Line, Column: Integer;
+begin
+  Expect<string>(TransformErrorUnder(SEMICOLON_FREE, True, Line,
+    Column)).ToBe('');
+  Expect<string>(TransformErrorUnder('const e = <p q={() => {' + #10 +
+    '  const r = 1' + #10 + '  return r' + #10 + '}} />;', True, Line,
+    Column)).ToBe('');
+  Expect<Boolean>(TransformErrorUnder(SEMICOLON_FREE, False, Line,
+    Column) <> '').ToBe(True);
+  Expect<string>(TransformedSource('const e = <p>{<b>' + #10 +
+    '</b> as T}</p>;', 'input.tsx')).ToBe('const e = createElement("p", ' +
+    'null, createElement("b", null) as T);');
+end;
+
+{ A pragma's value is copied into each call, so one that is not a name or
+  names joined by dots is ignored, as TypeScript and esbuild ignore such a
+  value in their `@jsx` pragma. }
+procedure TJSXTransformerTests.TestPragmaThatIsNotANameIsIgnored;
+begin
+  Expect<string>(TransformedSource('/* @jsxFactory h),(f()),(h */' + #10 +
+    '/* @jsxFragment F;g();F */' + #10 + 'const e = <p><></></p>;',
+    'input.jsx')).ToBe('/* @jsxFactory h),(f()),(h */' + #10 +
+    '/* @jsxFragment F;g();F */' + #10 +
+    'const e = createElement("p", null, createElement(Fragment, null));');
+  Expect<string>(TransformedSource('/* @jsxFactory a.b */' + #10 +
+    'const e = <p />;', 'input.jsx')).ToBe('/* @jsxFactory a.b */' + #10 +
+    'const e = a.b("p", null);');
+end;
+
+{ TypeScript reads a `<` after a class's, an interface's or a type alias's
+  name, or a method's, as the start of its type parameters, even on the next
+  line, so the pass leaves it alone in every file it transforms. An element
+  after a complete declaration is still an element. }
+procedure TJSXTransformerTests.TestTypeParametersOnTheLineAfterAName;
+const
+  HEADS =
+    'class Box' + #10 + '<T> {}' + #10 +
+    'abstract class Shape' + #10 + '<T> {}' + #10 +
+    'const K = class' + #10 + '<T> {};' + #10 +
+    'interface Pair' + #10 + '<A, B> { a: A; b: B }' + #10 +
+    'type Wrap' + #10 + '<T> = T;' + #10 +
+    'class M { static m' + #10 + '<T>(v: T) { return v; } }' + #10 +
+    'interface E { echo' + #10 + '<T>(v: T): T }' + #10 +
+    'class Q {' + #10 + '  class' + #10 + '  <T>(t: T) { return t; }' + #10 +
+    '}' + #10 +
+    'class R<T extends { id: string }> {' + #10 + '  m' + #10 +
+    '  <U>(u: U) { return u; }' + #10 + '}' + #10 +
+    'class S extends X(class {}) {' + #10 + '  m' + #10 +
+    '  <U>(u: U) { return u; }' + #10 + '}' + #10;
+  FILE_NAMES: array[0..3] of string = ('input.tsx', 'input.jsx', 'input.js',
+    'input.mjs');
+  BLOCK_HEADS: array[0..4] of string = ('done: ', 'if (a) done: ',
+    'if (a) a; else done: ', 'i++' + #10, 'a = /x/' + #10);
+var
+  FileName, Head: string;
+begin
+  for FileName in FILE_NAMES do
+    Expect<string>(TransformedSource(HEADS + 'class C {}' + #10 + '<b />;',
+      FileName)).ToBe(HEADS + 'class C {}' + #10 + 'createElement("b", null);');
+  // A block after a label holds statements, so an element on the line after
+  // a `}` in it is an element; so does a block after an operator that ends
+  // an operand.
+  for Head in BLOCK_HEADS do
+    Expect<string>(TransformedSource(Head + '{' + #10 + '  if (a) { a; }' +
+      #10 + '  <b />;' + #10 + '}', 'input.tsx')).ToBe(Head + '{' + #10 +
+      '  if (a) { a; }' + #10 + '  createElement("b", null);' + #10 + '}');
+end;
+
+{ The same for a function: TypeScript reads a `<` after `function`, `function*`
+  or a function's name as its type parameters, even on the next line. }
+procedure TJSXTransformerTests.TestTypeParametersOnTheLineAfterFunction;
+const
+  HEADS =
+    'const f = function' + #10 + '<T>(t: T): T { return t; };' + #10 +
+    'const g = function*' + #10 + '<T>(t: T) { yield t; };' + #10 +
+    'function h' + #10 + '<T>(t: T): T { return t; }' + #10 +
+    'async function i' + #10 + '<T>(t: T) { return t; }' + #10 +
+    'function* j' + #10 + '<T>(t: T) { yield t; }' + #10;
+  FILE_NAMES: array[0..3] of string = ('input.tsx', 'input.jsx', 'input.js',
+    'input.mjs');
+var
+  FileName: string;
+begin
+  for FileName in FILE_NAMES do
+    Expect<string>(TransformedSource(HEADS + 'function k() {}' + #10 +
+      '<b />;', FileName)).ToBe(HEADS + 'function k() {}' + #10 +
+      'createElement("b", null);');
 end;
 
 begin

@@ -324,7 +324,8 @@ begin
   begin
     JSXResult := TGocciaJSXTransformer.Transform(Result, AFileName,
       DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME,
-      AOptions.CollectTokens, AOptions.CollectComments);
+      AOptions.CollectTokens, AOptions.CollectComments,
+      cfASI in AOptions.Compatibility);
     Result := JSXResult.Source;
     ASourceMap := JSXResult.SourceMap;
     AOriginMap := JSXResult.OriginMap;

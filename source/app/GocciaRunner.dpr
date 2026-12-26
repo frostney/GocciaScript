@@ -205,7 +205,8 @@ type
     procedure ExecuteWithPaths(const APaths: TStringList); override;
     procedure AfterExecute; override;
     { AHidePaths: --hide-paths as the file's config resolves it }
-    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths: Boolean);
+    procedure WriteRunSourceMap(const AFileName: string; const ASource: TStringList; const AHidePaths,
+      AAutomaticSemicolonInsertion: Boolean);
     { an entry's source lines; none for a bytecode file, whose bytes the run reads (ReadBytecodeFile) }
     function LoadEntrySource(const AFileName: string): TStringList;
     procedure RunFileList(const AFiles: TStringList);
@@ -927,7 +928,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaRunner's WriteSourceMapIfEnabled), beside it as
   <file>.map or at the path given; nothing for a file the transform leaves alone }
 procedure TGocciaRunnerApp.WriteRunSourceMap(const AFileName: string; const ASource: TStringList;
-  const AHidePaths: Boolean);
+  const AHidePaths, AAutomaticSemicolonInsertion: Boolean);
 var
   Transformed: TGocciaJSXTransformResult;
   MapPath, Text: string;
@@ -936,7 +937,9 @@ begin
     Exit;
   { the text as the source pipeline joins it, and the original as the map's source content, as GocciaScript's }
   Text := StringListToSourceText(ASource);
-  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName);
+  { read as the run reads it: semicolons decide what a container's text holds }
+  Transformed := TGocciaJSXTransformer.Transform(Text, AFileName, DEFAULT_JSX_FACTORY_NAME,
+    DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
@@ -1221,7 +1224,7 @@ begin
         Exit;
       end;
       if FSourceMap.Present then
-        WriteRunSourceMap(AFileName, ASource, HidePaths);
+        WriteRunSourceMap(AFileName, ASource, HidePaths, cfASI in Settings.Compatibility);
       { a bytecode file (GocciaBundler's output) runs from its bytes }
       if SameText(ExtractFileExt(AFileName), EXT_GBC) then
         RunResult := Engine.RunArtifact(AFileName, ReadBytecodeFile(AFileName, ShownName))
