@@ -72,6 +72,8 @@ describe("text that would end its place in the element's call", () => {
   });
 });
 
+// These programs ran before the container check as well; the tests keep the
+// check from refusing what a program may hold.
 describe("brackets and commas inside the one expression", () => {
   const f = (...args) => args;
 

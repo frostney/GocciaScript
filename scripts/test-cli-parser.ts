@@ -2259,6 +2259,20 @@ console.log("JSX preprocessor termination...");
       column: 21,
     },
     {
+      desc: "JSX spread child whose text ends its argument",
+      source: "const e = <p>{...[1]), (f()), ([2]}</p>;\n",
+      message: 'JSX: Expected "}" to end the spread child, found ")"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX attribute value with no expression",
+      source: "const e = <p a={} />;\n",
+      message: "JSX: Expected an expression in the value of attribute a",
+      line: 1,
+      column: 17,
+    },
+    {
       desc: "JSX container whose text ends its argument after an element that spans lines",
       source: "const e = <p>{<b>\n</b>), (f}</p>;\n",
       message: 'JSX: Expected "}" to end the expression container, found ")"',

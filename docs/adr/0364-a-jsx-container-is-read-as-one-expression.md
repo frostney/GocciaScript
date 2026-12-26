@@ -65,7 +65,9 @@ a bracket instead of at the token that does not belong.
 ## Consequences
 
 - No text in braces can end the call it is copied into; the parser decides what a container holds, so the two agree
-  by construction.
+  by construction. The exception is syntax the program's parser skips rather than reads: under
+  `--warning-unsupported-features` a skipped `var` statement can still split a regular expression that holds braces,
+  as it does outside JSX ([#3630](https://github.com/frostney/GocciaScript/issues/3630)).
 - `{await /a/.test(s)}` in an async function is refused, though it is valid there; parentheses settle it. An HTML-like
   comment in braces is refused in every file.
 - A spread attribute with a comma expression, `{...a, b}`, which Babel, esbuild and Bun refuse, runs and spreads `b`,
