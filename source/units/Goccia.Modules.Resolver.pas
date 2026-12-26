@@ -7,10 +7,9 @@ interface
 uses
   SysUtils,
 
-  OrderedStringMap,
-
   Goccia.Error,
   Goccia.ModuleResolver,
+  Goccia.OrderedStringMap,
   Goccia.Packages.Address,
   Goccia.Packages.Store,
   Goccia.Packages.Transport;
@@ -118,13 +117,12 @@ function FormatHostErrorDiagnostic(const AError: TGocciaError;
 implementation
 
 uses
-  FileUtils,
-
   Goccia.DataTree,
   Goccia.DataTree.JSON,
   Goccia.DiagnosticPaths,
   Goccia.Execution.CallSite,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.TextFiles;
 
 const

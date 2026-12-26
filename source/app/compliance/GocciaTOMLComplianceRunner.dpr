@@ -20,9 +20,9 @@ uses
   Goccia.TextFiles,
   Goccia.TOML,
 
-  FileUtils,
-  ProcessEncoding,
-  StringBuffer;
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding,
+  Goccia.StringBuffer;
 
 const
   SUITE_NAME = 'toml-test';

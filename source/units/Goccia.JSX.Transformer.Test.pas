@@ -5,9 +5,9 @@ program Goccia.JSX.Transformer.Test;
 uses
   SysUtils,
 
-  AllocationCounter,
   TestingPascalLibrary,
 
+  Goccia.AllocationCounter,
   Goccia.Error,
   Goccia.JSX.Transformer,
   Goccia.SourceMap.Consumer;

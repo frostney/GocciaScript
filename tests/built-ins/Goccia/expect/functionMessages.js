@@ -88,13 +88,13 @@ describe("a failure message prints a function by its name", () => {
       .toBe("Expected [Function save] to be an instance of Array");
   });
 
-  // Vitest prints [Function gn], calling the getter, and [Function sv]
+  // Vitest prints [Function gn], calling the getter once (measured), and [Function sv]
   test("toBeInstanceOf's subject by its own name, not as an error's name and message", () => {
     let calls = 0;
     const f = Object.defineProperty([() => 1][0], "name", { get() { calls++; return "gn"; } });
     f.message = "hi";
     expect(messageOf(() => expect(f).toBeInstanceOf(Array))).toBe("Expected [Function] to be an instance of Array");
-    expect(calls).toBe(0);
+    expect(calls).toBe(1);
     const sv = Object.assign({ sv() {} }.sv, { message: "hi" });
     expect(messageOf(() => expect(sv).toBeInstanceOf(Array))).toBe("Expected [Function sv] to be an instance of Array");
   });
@@ -140,26 +140,26 @@ describe("a matcher's sample prints a function as the rest of the message does",
 describe("printing a function's name never raises an error nor calls a getter", () => {
   const withName = (descriptor) => Object.defineProperty([() => 1][0], "name", { configurable: true, ...descriptor });
 
-  // Vitest calls the getter, and prints [Function gn]
-  test("a name getter is not called", () => {
+  // Vitest calls the getter once (measured), and prints [Function gn]; the text here calls none
+  test("a name getter is called as Vitest's message calls it, and not printed", () => {
     let calls = 0;
     const f = withName({ get() { calls++; return "gn"; } });
     expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
-    expect(calls).toBe(0);
+    expect(calls).toBe(1);
   });
 
   // Vitest raises the getter's error
   test("a name getter that throws", () => {
     const f = withName({ get() { throw new Error("boom"); } });
-    expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
+    expect(messageOf(() => expect(f).toBe(1))).toBe("boom");
   });
 
-  // Vitest prints [Function 42] and [Function name() {}], and raises read for a name whose toString throws: a name
-  // that is not a string is none here
+  // Vitest prints [Function 42] and [Function name() {}], and raises read for a name whose toString throws, as the
+  // matcher does here; the text counts a name that is not a string as none
   test("a name that is not a string", () => {
     expect(messageOf(() => expect(withName({ value: 42 })).toBe(1))).toBe("Expected [Function] to be 1");
     expect(messageOf(() => expect(withName({ value: { toString() { throw new Error("read"); } } })).toBe(1)))
-      .toBe("Expected [Function] to be 1");
+      .toBe("read");
     expect(messageOf(() => expect(class K { static name() {} }).toBe(1))).toBe("Expected [Function] to be 1");
   });
 
@@ -170,27 +170,27 @@ describe("printing a function's name never raises an error nor calls a getter", 
     expect(messageOf(() => expect(withName({ value: "a\nb" })).toBe(1))).toBe("Expected [Function a\nb] to be 1");
   });
 
-  // Vitest calls the getter, and prints [AsyncFunction]
-  test("a Symbol.toStringTag getter is not called", () => {
+  // Vitest calls the getter three times, and prints [AsyncFunction]; the text here is the function's kind
+  test("a Symbol.toStringTag getter is called as often as Vitest's message calls it, and not printed", () => {
     let calls = 0;
     const f = [() => 1][0];
     Object.defineProperty(f, Symbol.toStringTag, { get() { calls++; return "AsyncFunction"; } });
     expect(messageOf(() => expect(f).toBe(1))).toBe("Expected [Function] to be 1");
-    expect(calls).toBe(0);
+    expect(calls).toBe(3);
   });
 
-  test("a proxy around a function, and a revoked one", () => {
+  test("a proxy around a function, and a revoked one, which ends the assertion with a TypeError as in Vitest", () => {
     expect(messageOf(() => expect(new Proxy(save, {})).toBe(1))).toBe("Expected [Function save] to be 1");
     const { proxy, revoke } = Proxy.revocable(save, {});
     revoke();
-    // Vitest raises a TypeError
-    expect(messageOf(() => expect(proxy).toBe(1))).toBe("Expected [Function] to be 1");
-    expect(messageOf(() => expect({ p: proxy }).toEqual(1))).toBe("Expected { p: [Function] } to equal 1");
+    expect(() => expect(proxy).toBe(1)).toThrow(TypeError);
+    expect(() => expect({ p: proxy }).toEqual(1)).toThrow(TypeError);
   });
 
-  // Vitest reads the name and Symbol.toStringTag through the proxy's get trap; printing here reads the target's, and
-  // runs no trap (#2834)
-  test("a proxied function prints as its target, and no trap runs", () => {
+  // the traps are Vitest 4.1.10's, measured: its equality reads the constructor (toBe's toStrictEqual check), walks
+  // the prototype chain (instanceof URL) and reads the tag, and its message reads the tag and name, then the tag;
+  // the text is the target's
+  test("a proxied function prints as its target, and its traps run as Vitest's message runs them", () => {
     const traps = [];
     const log = (target) => new Proxy(target, {
       get(t, k, r) { traps.push("get:" + String(k)); return Reflect.get(t, k, r); },
@@ -199,24 +199,25 @@ describe("printing a function's name never raises an error nor calls a getter", 
       ownKeys(t) { traps.push("ownKeys"); return Reflect.ownKeys(t); },
       has(t, k) { traps.push("has:" + String(k)); return Reflect.has(t, k); },
     });
+    const tag = "get:Symbol(Symbol.toStringTag)";
     const p = log(save);
     expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function save] to be 1");
-    expect(traps).toEqual([]);
+    expect(traps.splice(0)).toEqual(["get:constructor", "gpo", tag, tag, "get:name", tag]);
     const g = log(async () => 1);
     expect(messageOf(() => expect(g).toBe(1))).toBe("Expected [AsyncFunction] to be 1");
-    expect(traps).toEqual([]);
+    expect(traps.splice(0)).toEqual(["get:constructor", "gpo", tag, tag, "get:name", tag]);
     const inner = [() => 1][0];
     Object.setPrototypeOf(inner, log(Function.prototype));
     expect(messageOf(() => expect(inner).toBe(1))).toBe("Expected [Function] to be 1");
-    expect(traps).toEqual([]);
+    expect(traps.splice(0)).toEqual(["get:constructor", "gpo", tag, tag, tag]);
   });
 
   // Vitest raises the trap's error
   test("a proxy whose traps throw", () => {
     const p = new Proxy(save, {
-      getOwnPropertyDescriptor() { throw new Error("trap"); },
-      getPrototypeOf() { throw new Error("trap"); },
+      getOwnPropertyDescriptor() { throw new Error("descriptor trap"); },
+      getPrototypeOf() { throw new Error("prototype trap"); },
     });
-    expect(messageOf(() => expect(p).toBe(1))).toBe("Expected [Function save] to be 1");
+    expect(messageOf(() => expect(p).toBe(1))).toBe("prototype trap");
   });
 });

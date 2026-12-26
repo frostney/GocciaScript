@@ -5,8 +5,8 @@ program goccia;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
-  Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, FileUtils, TextSemantics, ProcessEncoding;
+  Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextSemantics, Goccia.ProcessEncoding;
 
 type
   TSampler = class(TThread)
@@ -114,7 +114,7 @@ begin
   Halt(0);
 end;
 
-{ --test: the language profile and source type of the nearest goccia.json (CLI.ConfigFile, as the CLIs find
+{ --test: the language profile and source type of the nearest goccia.json (Goccia.CLI.ConfigFile, as the CLIs find
   it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
   out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities; out ModuleSources: Boolean);

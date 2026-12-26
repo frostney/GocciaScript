@@ -44,15 +44,14 @@ uses
   Generics.Collections,
   SysUtils,
 
-  TextSemantics,
-
   Goccia.AST.Expressions,
   Goccia.AST.Node,
   Goccia.AST.Statements,
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
   Goccia.Keywords.Reserved,
-  Goccia.NativeLimits;
+  Goccia.NativeLimits,
+  Goccia.TextSemantics;
 
 const
   { Local binding the generated mock module evaluates the factory into. Prefixed

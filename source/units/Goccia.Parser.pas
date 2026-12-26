@@ -8,23 +8,22 @@ uses
   Classes,
   Generics.Collections,
 
-  BigInteger,
-  HashMap,
-  OrderedStringMap,
-  UnicodeStringList,
-
   Goccia.AST.Expressions,
   Goccia.AST.Node,
   Goccia.AST.Statements,
+  Goccia.BigInteger,
+  Goccia.HashMap,
   Goccia.Lexer,
   Goccia.Modules.Phases,
   Goccia.NestingLimit,
+  Goccia.OrderedStringMap,
   Goccia.OriginMap,
   Goccia.Parser.TypeGrammar,
   Goccia.Parser.TypeRanges,
   Goccia.Profiler.Compile,
   Goccia.SourceSpan,
-  Goccia.Token;
+  Goccia.Token,
+  Goccia.UnicodeStringList;
 
 type
   // A level of nesting open in the parser; see TGocciaParser.LeaveNesting.
@@ -1173,15 +1172,10 @@ uses
   Math,
   SysUtils,
 
-  NativeStackBounds,
-  NumericText,
-  StringBuffer,
-  TextEncoding,
-  TextSemantics,
-
   Goccia.AST.BindingPatterns,
   Goccia.ClassMask,
   Goccia.Constants,
+  Goccia.Constants.PropertyNames,
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions,
@@ -1189,6 +1183,11 @@ uses
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
   Goccia.NativeLimits,
+  Goccia.NativeStackBounds,
+  Goccia.NumericText,
+  Goccia.StringBuffer,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics,
   Goccia.ThreadState;
 
 function IsInOptionalChain(AExpr: TGocciaExpression): Boolean; forward;
@@ -13270,21 +13269,26 @@ var
   MemberDecorators: TGocciaDecoratorList;
   Elements: TGocciaClassElementArray;
   FieldOrder: TGocciaFieldOrderEntryArray;
-  IsAbstract, IsAccessor: Boolean;
+  IsAbstract, IsAccessor, IsDeclare: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
+  HasDefiniteAssignment, HasFieldType: Boolean;
   MemberStartLine, MemberStartColumn: Integer;
+  DecoratorLine, DecoratorColumn, DeclareLine, DeclareColumn: Integer;
+  ComputedLine, ComputedColumn, DefiniteLine, DefiniteColumn: Integer;
+  KeyLine, KeyColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
   SavedStrictModeActive: Boolean;
   SavedStrictModeSourceActive: Boolean;
   BodyParsed: Boolean;
 
-  // Whether the token after the current keyword can only follow a class
-  // member's name, making the keyword itself the member's name rather than a
+  // Whether the token after the current word can only follow a class
+  // member's name, making the word itself the member's name rather than a
   // modifier: `=` and `;` (ES2026 §15.7), `(` (ES2026 §15.4 MethodDefinition),
   // `}` (semicolon always inserted before it, ES2026 §12.10.1), and `<`, `:`,
-  // `?` (TypeScript type parameters, annotations, and optional members).
+  // `?`, `!` (TypeScript type parameters, annotations, optional members and
+  // definite assignment assertions).
   function NextTokenFollowsClassMemberName: Boolean;
   begin
     EnsureToken(FCurrent, glgInputElementDiv);
@@ -13293,23 +13297,82 @@ var
       Exit(False);
     Result := FTokens[FCurrent + 1].TokenType in [
       gttLeftParen, gttLess, gttAssign, gttSemicolon,
-      gttColon, gttQuestion, gttRightBrace
+      gttColon, gttQuestion, gttNot, gttRightBrace
     ];
   end;
 
-  // ES2026 §15.7 ClassElement: `static` has no [no LineTerminator here]
-  // restriction, so it names the member only when the next token cannot
-  // continue a static element, or under ASI before `@` on a new line:
-  // TC39 Decorators §15.7 ClassElement : DecoratorList(opt) `static` ...
-  // puts an element's decorators before `static`, never after it.
+  function LineBreakAfterCurrent: Boolean;
+  begin
+    EnsureToken(FCurrent, glgInputElementDiv);
+    EnsureToken(FCurrent + 1, glgInputElementDiv);
+    Result := (FCurrent + 1 < FTokens.Count) and
+      HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]);
+  end;
+
+  // Whether the current word, one that can be a modifier, is one here rather
+  // than the member's own name. TypeScript 5.9.3 reads a modifier only where
+  // the rest of a member can follow it (parseModifiers,
+  // nextTokenCanFollowModifier), and the ECMAScript grammar reads `static`,
+  // `async`, `accessor`, `get` and `set` the same way:
+  // - before a token that can only follow a name, the word is the name;
+  // - a word restricted to its line (`async` and `accessor`, ES2026 §15.8 and
+  //   TC39 Decorators §15.7, and TypeScript's erased modifiers, which
+  //   TypeScript reads only on the line of what follows) is the name before a
+  //   line break: ASI may end the member there, and without ASI a line break
+  //   ends no member, so that is a missing semicolon;
+  // - `static`, `get` and `set` reach across a line break, but under ASI they
+  //   are the name before a decorator on the next line: a decorator comes
+  //   before an element's modifiers, never after them (TC39 Decorators §15.7
+  //   ClassElement : DecoratorList(opt) `static` ...), so it starts the next
+  //   member.
+  function CurrentWordIsModifier(const ARestrictedToItsLine: Boolean): Boolean;
+  begin
+    if NextTokenFollowsClassMemberName then
+      Exit(False);
+    if not LineBreakAfterCurrent then
+      Exit(True);
+    if ARestrictedToItsLine then
+      Exit(False);
+    Result := not (FAutomaticSemicolonInsertion and
+      (FTokens[FCurrent + 1].TokenType = gttAt));
+  end;
+
   function IsStaticModifierStart: Boolean;
   begin
-    Result := Check(gttStatic) and
-      not NextTokenFollowsClassMemberName and
-      not (FAutomaticSemicolonInsertion and
-        (FCurrent + 1 < FTokens.Count) and
-        HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
-        (FTokens[FCurrent + 1].TokenType = gttAt));
+    Result := Check(gttStatic) and CurrentWordIsModifier(False);
+  end;
+
+  // TypeScript's member modifiers, erased: `public`, `protected`, `private`,
+  // `readonly`, `override`, `abstract` and `declare`.
+  function IsErasedModifierStart: Boolean;
+  begin
+    Result := Check(gttIdentifier) and not Peek.ContainsEscape and
+      ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or
+       (Peek.Lexeme = KEYWORD_PRIVATE) or (Peek.Lexeme = KEYWORD_READONLY) or
+       (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT) or
+       (Peek.Lexeme = KEYWORD_DECLARE)) and
+      CurrentWordIsModifier(True);
+  end;
+
+  // The name of a `declare` field is never evaluated, as TypeScript emits
+  // nothing for the field: a computed name is accepted only when evaluating
+  // it would do nothing either, which is what TypeScript's checker asks of
+  // it (a literal or `unique symbol` type, TS1166): a literal, a template
+  // with no substitution, a negated literal, or a dotted name
+  // (`[Symbol.iterator]`, `[s?.k]`).
+  function IsInertComputedName(const AExpression: TGocciaExpression): Boolean;
+  begin
+    if (AExpression is TGocciaLiteralExpression) or
+       (AExpression is TGocciaTemplateLiteralExpression) or
+       (AExpression is TGocciaIdentifierExpression) then
+      Exit(True);
+    if AExpression is TGocciaUnaryExpression then
+      Exit((TGocciaUnaryExpression(AExpression).Operator = gttMinus) and
+        (TGocciaUnaryExpression(AExpression).Operand is
+         TGocciaLiteralExpression));
+    Result := (AExpression is TGocciaMemberExpression) and
+      not TGocciaMemberExpression(AExpression).Computed and
+      IsInertComputedName(TGocciaMemberExpression(AExpression).ObjectExpr);
   end;
 begin
   SetLength(Elements, 0);
@@ -13438,6 +13501,8 @@ begin
       // A member's range starts at its first decorator.
       EnsureToken(FCurrent, glgInputElementDiv);
       MemberRangeStart := Peek.Span.StartOffset;
+      DecoratorLine := Peek.StartLine;
+      DecoratorColumn := Peek.Column;
       MemberDecorators := ParseDecorators(True);
       EnsureToken(FCurrent, glgInputElementDiv);
       IsAccessor := False;
@@ -13475,27 +13540,35 @@ begin
         end;
       end;
 
-      // TypeScript's member modifiers, erased. A word is the member's name
-      // instead when what follows it can only follow a name, as for `static`
-      // above: `abstract = 1` and `readonly() {}` are members so named.
+      // TypeScript's member modifiers, erased, and `static`, in any order
+      // and before `accessor`, `async`, `*`, `get` or `set`, which belong
+      // next to the name. TypeScript's parser takes them in any order and
+      // repeated, and its checker reports an order other than its own (an
+      // accessibility modifier, `static`, `override`, `readonly`) or a
+      // repeat; their meaning does not depend on either, so both are taken.
+      // A second `static` is the member's name, as in TypeScript.
       IsAbstract := False;
-      while Check(gttIdentifier) and not Peek.ContainsEscape and
-        ((Peek.Lexeme = KEYWORD_PUBLIC) or (Peek.Lexeme = KEYWORD_PROTECTED) or (Peek.Lexeme = KEYWORD_PRIVATE) or
-         (Peek.Lexeme = KEYWORD_READONLY) or (Peek.Lexeme = KEYWORD_OVERRIDE) or (Peek.Lexeme = KEYWORD_ABSTRACT)) do
+      IsDeclare := False;
+      DeclareLine := 0;
+      DeclareColumn := 0;
+      while True do
       begin
-        if NextTokenFollowsClassMemberName or
-           (FAutomaticSemicolonInsertion and (FCurrent + 1 < FTokens.Count) and
-            HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1])) then
+        if not IsStatic and IsStaticModifierStart then
+          IsStatic := True
+        else if IsErasedModifierStart then
+        begin
+          if Peek.Lexeme = KEYWORD_ABSTRACT then
+            IsAbstract := True
+          else if (Peek.Lexeme = KEYWORD_DECLARE) and not IsDeclare then
+          begin
+            IsDeclare := True;
+            DeclareLine := Peek.StartLine;
+            DeclareColumn := Peek.Column;
+          end;
+        end
+        else
           Break;
-        if Peek.Lexeme = KEYWORD_ABSTRACT then
-          IsAbstract := True;
         Advance;
-      end;
-
-      if not IsStatic and IsStaticModifierStart then
-      begin
-        Advance;
-        IsStatic := True;
       end;
 
       MemberSourceLine := Peek.StartLine;
@@ -13506,12 +13579,34 @@ begin
       // `accessor` is the modifier unless the next token can only follow a
       // member's name or comes after a line break.
       if CheckUnescapedIdentifierKeyword(KEYWORD_ACCESSOR) and
-         not NextTokenFollowsClassMemberName and
-         (FCurrent + 1 < FTokens.Count) and
-         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
+         CurrentWordIsModifier(True) then
       begin
         Advance;
         IsAccessor := True;
+        // TypeScript's parser reads `static` after `accessor` as a modifier,
+        // across a line break too, and `get` or `set` as an accessor's
+        // keyword, where JavaScript reads the word as the field's name
+        // (`accessor static` and then `x = 1` on the next line). Its checker
+        // refuses both (TS1029, TS1275), so a TypeScript file refuses them
+        // rather than read them another way. Before a `*` the word stays the
+        // field's name, as TypeScript's canFollowGetOrSetKeyword leaves it.
+        if FAllowsTypeScriptOnlySyntax then
+        begin
+          if not IsStatic and IsStaticModifierStart then
+            raise TGocciaSyntaxError.Create(
+              '"static" must come before "accessor"', Peek.StartLine,
+              Peek.Column, FFileName, FSourceLines,
+              SSuggestStaticBeforeAccessor);
+          if (CheckUnescapedIdentifierKeyword(KEYWORD_GET) or
+              CheckUnescapedIdentifierKeyword(KEYWORD_SET)) and
+             not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
+             not CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) and
+             CurrentWordIsModifier(False) then
+            raise TGocciaSyntaxError.Create(
+              '"accessor" can only be used on a field', Peek.StartLine,
+              Peek.Column, FFileName, FSourceLines,
+              SSuggestAccessorOnlyOnField);
+        end;
       end;
 
       IsAsync := False;
@@ -13519,17 +13614,12 @@ begin
       // ES2026 §15.8 / §15.6: AsyncMethod and AsyncGeneratorMethod are
       // `async [no LineTerminator here] ...`; after a line break `async` is
       // the element's name; a following parameter list still continues a method.
+      // A `,` after `async`, `get` or `set` makes the word a name too, as in
+      // an object literal's shorthand (`{ get, set }`), so the error names the
+      // comma.
       if not IsAccessor and CheckUnescapedIdentifierKeyword(KEYWORD_ASYNC) and
-         not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
-         not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) and
-         (FCurrent + 1 < FTokens.Count) and
-         not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
+         CurrentWordIsModifier(True) then
       begin
         Advance;
         IsAsync := True;
@@ -13543,6 +13633,8 @@ begin
       end;
 
       IsPrivate := MatchWithLexicalGoal(gttHash, glgInputElementDiv);
+      ComputedLine := 0;
+      ComputedColumn := 0;
       IsGetter := False;
       IsSetter := False;
       IsComputed := False;
@@ -13572,14 +13664,8 @@ begin
       // accessor prefixes.
       else if not IsAccessor and not IsAsync and not IsGenerator and
         CheckUnescapedIdentifierKeyword(KEYWORD_GET) and
-        not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) then
+        CurrentWordIsModifier(False) then
       begin
         Advance;
         IsGetter := True;
@@ -13607,14 +13693,8 @@ begin
       end
       else if not IsAccessor and not IsAsync and not IsGenerator and
         CheckUnescapedIdentifierKeyword(KEYWORD_SET) and
-        not CheckNextWithLexicalGoal(gttColon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
         not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttSemicolon, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
-        not CheckNextWithLexicalGoal(gttQuestion, glgInputElementDiv) then
+        CurrentWordIsModifier(False) then
       begin
         Advance;
         IsSetter := True;
@@ -13642,6 +13722,8 @@ begin
       end
       else if Check(gttLeftBracket) then
       begin
+        ComputedLine := Peek.StartLine;
+        ComputedColumn := Peek.Column;
         Advance;
         ComputedKeyExpression := AssignmentAllowIn;
         Consume(gttRightBracket, 'Expected "]" after computed property name',
@@ -13658,24 +13740,71 @@ begin
       // The key is the token just consumed, with the `#` of a private name;
       // `static`, `async`, `get` and `*` before it are not part of it.
       if not IsComputed then
+      begin
         MemberKey := KeyRangeAtPrevious(IsPrivate);
+        KeyLine := Previous.StartLine;
+        KeyColumn := Previous.Column;
+      end;
 
       FieldType := '';
+      HasDefiniteAssignment := False;
+      HasFieldType := False;
+      DefiniteLine := 0;
+      DefiniteColumn := 0;
       // No expression starts after a class member's name, so the token there
       // is read under the Div goal (#3136).
       if CheckWithLexicalGoal(gttQuestion, glgInputElementDiv) and
          ((not IsAsync and not IsGenerator) or
           CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
           CheckNextWithLexicalGoal(gttLess, glgInputElementDiv)) then
+        Advance
+      // TypeScript's definite assignment assertion on a field (`x!: number`),
+      // erased with the type it needs. As on a `let`, the `!` is on the
+      // name's line (parsePropertyDeclaration reads it only there), and no
+      // `?` comes before it. A method takes none: before a parameter list or
+      // a type parameter list the `!` is left to the error it is (`m!() {}`).
+      else if not IsGetter and not IsSetter and not IsAsync and
+        not IsGenerator and CheckWithLexicalGoal(gttNot, glgInputElementDiv) and
+        not HasLineTerminatorBeforePeek and
+        not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+        not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) then
+      begin
+        HasDefiniteAssignment := True;
+        DefiniteLine := Peek.StartLine;
+        DefiniteColumn := Peek.Column;
         Advance;
+      end;
+
+      // TypeScript emits nothing for a `declare` field (TS1031 refuses the
+      // modifier on any other member, TS18019 on a private name): the
+      // member must be a field with a name of its own.
+      if IsDeclare and
+         (IsGetter or IsSetter or IsAccessor or IsAsync or IsGenerator or
+          IsPrivate or CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
+          CheckWithLexicalGoal(gttLess, glgInputElementDiv)) then
+        raise TGocciaSyntaxError.Create(
+          '"declare" can only be used on a field without a private name',
+          DeclareLine, DeclareColumn, FFileName, FSourceLines,
+          SSuggestDeclareFieldOnly);
+
       if IsAsync or IsGenerator then
         EnsureMethodParameterList(True);
       if CheckWithLexicalGoal(gttColon, glgInputElementDiv) and
          not IsGetter and not IsSetter then
       begin
         Advance;
-        FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '', '', False, True,
-          FieldTypeRanges);
+        HasFieldType := True;
+        // In a TypeScript file the class body's `}` ends the type, as `;`
+        // and `=` do; one that closes something opened in the type belongs
+        // to it. A JavaScript file keeps a type before `}` a SyntaxError, as
+        // test262 requires of a script (staging/sm/syntax/class-error.js:
+        // `class X { x: 1 }`).
+        if FAllowsTypeScriptOnlySyntax then
+          FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon,
+            gttRightBrace], '', '', False, True, FieldTypeRanges)
+        else
+          FieldType := CollectTypeAnnotation([gttAssign, gttSemicolon], '',
+            '', False, True, FieldTypeRanges);
         // Under ASI the type ends at a line break, and a '(' on the next line
         // would open a bodiless method signature of the same name that erases
         // its parameters' defaults: `p: Foo` / `(n = 5);`. A field's type
@@ -13684,13 +13813,75 @@ begin
           RaiseCallAfterFieldType;
       end;
 
+      // TypeScript's checker (checkGrammarProperty) refuses the `!` without
+      // a type (TS1264), with an initializer (TS1263), and on a field that
+      // is static, abstract or declare (TS1255), the rules a `let` keeps:
+      // a field that takes it is one a constructor or a method assigns.
+      if HasDefiniteAssignment then
+      begin
+        if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
+          raise TGocciaSyntaxError.Create(
+            'Declarations with initializers cannot also have definite assignment assertions',
+            CursorLine, CursorColumn, FFileName, FSourceLines,
+            SSuggestDefiniteAssignmentNoInitializer);
+        if not HasFieldType then
+          raise TGocciaSyntaxError.Create(
+            'Declarations with definite assignment assertions must also have type annotations',
+            DefiniteLine, DefiniteColumn, FFileName, FSourceLines,
+            SSuggestDefiniteAssignmentNeedsAnnotation);
+        if IsStatic or IsAbstract or IsDeclare then
+          raise TGocciaSyntaxError.Create(
+            'A definite assignment assertion is not permitted on a static, abstract or "declare" field',
+            DefiniteLine, DefiniteColumn, FFileName, FSourceLines,
+            SSuggestDefiniteAssignmentInstanceField);
+      end;
+
+      // A `declare` field states a property's type and defines nothing, on
+      // an instance or on the class: TypeScript emits nothing for it. What
+      // the emitted program would lose is refused instead (TS1039, TS1206,
+      // TS1166): an initializer, decorators, and a computed name whose
+      // evaluation could do anything. A `declare readonly` field's literal
+      // initializer, which TypeScript's checker allows and its output drops,
+      // is refused too, as its value would never be set.
+      if IsDeclare then
+      begin
+        if CheckWithLexicalGoal(gttAssign, glgInputElementDiv) then
+          raise TGocciaSyntaxError.Create(
+            'A "declare" field cannot have an initializer',
+            CursorLine, CursorColumn, FFileName, FSourceLines,
+            SSuggestDeclareFieldNoInitializer);
+        if Length(MemberDecorators) > 0 then
+          raise TGocciaSyntaxError.Create(
+            'Decorators cannot be applied to a "declare" field',
+            DecoratorLine, DecoratorColumn, FFileName, FSourceLines,
+            SSuggestDeclareFieldNoDecorators);
+        if IsComputed and not IsInertComputedName(ComputedKeyExpression) then
+          raise TGocciaSyntaxError.Create(
+            'The computed name of a "declare" field must be a literal or a dotted name',
+            ComputedLine, ComputedColumn, FFileName, FSourceLines,
+            SSuggestDeclareFieldComputedName);
+        // The field defines nothing, but its name keeps a field's early
+        // errors (ES2026 §15.7.1), as TypeScript's checker keeps them.
+        if not IsComputed and (MemberName = PROP_CONSTRUCTOR) then
+          raise TGocciaSyntaxError.Create(
+            'Classes may not have a field named ''constructor''', KeyLine,
+            KeyColumn, FFileName, FSourceLines);
+        if not IsComputed and IsStatic and (MemberName = PROP_PROTOTYPE) then
+          raise TGocciaSyntaxError.Create(
+            'Classes may not have a static property named ''prototype''',
+            KeyLine, KeyColumn, FFileName, FSourceLines);
+        ConsumeSemicolonOrASI('Expected ";" after a "declare" field',
+          SSuggestAddSemicolon);
+        Continue;
+      end;
+
       // An abstract member without a body or an initializer is a
       // declaration for subclasses to implement: like an interface member it
       // has no run-time presence, so nothing of it is kept.
       if IsAbstract and not IsGetter and not IsSetter and
          not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) and
-         not Check(gttLeftParen) and
-         not Check(gttLess) and CheckSemicolonOrASI then
+         (HasFieldType or (not Check(gttLeftParen) and not Check(gttLess))) and
+         CheckSemicolonOrASI then
       begin
         Match(gttSemicolon);
         Continue;
@@ -13824,8 +14015,14 @@ begin
             InstancePropertyTypes.Add(MemberName, FieldType);
         end;
       end
-      // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list.
-      else if (not IsGetter) and (not IsSetter) and not Check(gttLeftParen) and
+      // ES2026 §12.10.1: ASI cannot interrupt a valid method parameter list,
+      // nor, in TypeScript, the type parameter list before one: nothing ends
+      // before a `<` there (`foo` and `<T>() {}` on the next line are a
+      // generic method). After a field's type a line break ends the field
+      // before either, as in TypeScript, and the line after it is the next
+      // member: `x: number` and then `<T>(a: T) {}` is no method.
+      else if (not IsGetter) and (not IsSetter) and
+        (HasFieldType or (not Check(gttLeftParen) and not Check(gttLess))) and
         CheckSemicolonOrASI then
       begin
         if IsPrivate and not IsComputed and (MemberName <> '') then
@@ -18411,10 +18608,16 @@ begin
     // joining the two, `string number`, or the next statement when the
     // semicolon is missing: `const v = x as Foo[]` and then `n++;`. A
     // statement keyword there is the next statement too.
+    // On the next line the name starts what follows the type, so the hint
+    // is the missing ';' rather than a missing type operator.
     if Assigned(PreviousMeaningful) and PreviousEndsType and
        IsTypeOperandToken(Token) and
        not IsInfixOperandKeyword(Token) and not StartsNextMember then
+    begin
+      if HasLineTerminatorBetween(PreviousMeaningful, Token) then
+        RaiseUnexpectedAfterType(SSuggestMemberAfterType);
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
+    end;
 
     // A private name can end a type query, `typeof this.#a`, but only after
     // the dot: `this as C #a` reads no member.
@@ -22732,7 +22935,7 @@ begin
       CursorLine, CursorColumn, FFileName, FSourceLines,
       SSuggestNumberFormatValid);
 
-  // NumericLiteral grammar is owned by the lexer/parser; NumericText owns the
+  // NumericLiteral grammar is owned by the lexer/parser; Goccia.NumericText owns the
   // exact decimal MV -> binary64 rounding shared with runtime coercion. The
   // exact conversion's time grows with the square of the digit count: it
   // looks at the run's limits as it goes.

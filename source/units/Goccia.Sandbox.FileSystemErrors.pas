@@ -5,7 +5,7 @@ unit Goccia.Sandbox.FileSystemErrors;
 interface
 
 uses
-  SandboxVirtualFileSystem;
+  Goccia.SandboxVirtualFileSystem;
 
 type
   { A sandbox filesystem error as Node names it: the code (ENOENT), its

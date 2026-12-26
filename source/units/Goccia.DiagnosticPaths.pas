@@ -47,7 +47,7 @@ function StackSourceForDisplay(const ASource: UnicodeString): UnicodeString;
   APath as it is without a root }
 function ShownHostPath(const APath: string): string;
 
-{ AText, an error's message that names APath in double quotes (FileUtils'
+{ AText, an error's message that names APath in double quotes (Goccia.FileUtils'
   and the RTL's file errors), naming it "AShown" instead }
 function MessageNamingFileAs(const AText, APath, AShown: string): string;
 
@@ -70,9 +70,8 @@ implementation
 uses
   SysUtils,
 
-  FileUtils,
-  StringBuffer,
-
+  Goccia.FileUtils,
+  Goccia.StringBuffer,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 
@@ -103,7 +102,7 @@ begin
 end;
 
 { as the host compares a path's spelling: without case on Windows and macOS,
-  whose file systems ignore it by default (SandboxHostInputs'
+  whose file systems ignore it by default (Goccia.SandboxHostInputs'
   HostPathIsWithin) }
 function SameHostPathText(const A, B: string): Boolean;
 begin

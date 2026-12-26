@@ -5,8 +5,7 @@ unit Goccia.Temporal.Calendar;
 interface
 
 uses
-  CriticalSections,
-
+  Goccia.CriticalSections,
   Goccia.Temporal.Utils;
 
 type
@@ -75,10 +74,9 @@ uses
   Math,
   SysUtils,
 
-  ICU,
-  IntlICU,
-  TextEncoding,
-
+  Goccia.ICU,
+  Goccia.IntlICU,
+  Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 

@@ -6,9 +6,9 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
   TestingPascalLibrary,
 
+  Goccia.FileUtils,
   Goccia.ModuleResolver,
   Goccia.Modules.ContentProvider,
   Goccia.TestSetup;

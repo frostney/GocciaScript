@@ -13,13 +13,13 @@ uses
   Classes,
   SysUtils,
 
-  ConsoleStreams,
-  HostOutputFiles,
-  TextSemantics,
-  ThreadLaunch,
-  TimingUtils,
+  Goccia.ConsoleStreams,
+  Goccia.HostOutputFiles,
+  Goccia.TextSemantics,
+  Goccia.ThreadLaunch,
+  Goccia.TimingUtils,
 
-  CLI.ConfigFile,
+  Goccia.CLI.ConfigFile,
   CLI.Options,
   Goccia.Application,
   Goccia.Capabilities,
@@ -39,7 +39,7 @@ uses
   Goccia.Embed,
   Goccia.EngineFault,
 
-  FileUtils,
+  Goccia.FileUtils,
   Goccia.ThreadCleanupRegistry;
 
 type
@@ -102,7 +102,7 @@ type
 
 procedure TBundleThread.Execute;
 begin
-  { its standard streams' writes take the process's lock, so no other thread's overlap them (ConsoleStreams) }
+  { its standard streams' writes take the process's lock, so no other thread's overlap them (Goccia.ConsoleStreams) }
   SerializeStandardStreams;
   { a file that would start while another thread reports a fault does not (ADR 0201) }
   StopIfEngineFaultReported;
@@ -167,7 +167,7 @@ end;
 { When a config sets output to a file and source-map derives its default path
   beside it (an empty value from config or a bare --source-map), confine and
   pin the derived .map path against the config that declared output. Directory
-  outputs already cover every derived descendant through HostOutputFiles;
+  outputs already cover every derived descendant through Goccia.HostOutputFiles;
   ValidateOutputPlan also checks planned derived maps in case a directory
   output vanished between config loading and planning. }
 procedure TBundlerApp.ConfineConfigOutputPaths(
