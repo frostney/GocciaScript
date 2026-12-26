@@ -542,7 +542,7 @@ function KeyPayload(K: PStr): PValue; inline;
 { A followed by B. A result of 256 or more code units is a view of a growable buffer: appended in place when A is the
   newest view of a buffer with room, else written into a new buffer: 1,024 code units for a result of 512 or fewer, made
   at once as a short string is; a larger one is reserved first (ADR 0202, ConcatBufferCap): twice the result when that
-  fits, else the result and a sixteenth more, or the result alone. VUndefined, which no
+  fits, else the result and half the room left beside it. VUndefined, which no
   concatenation is, when not even the result fits under HeapCeiling after a full collection, with nothing allocated
   and the refusal recorded for the caller's RangeError (Goccia.VM's ConcatStringsValue throws it); a TValue rather
   than a Boolean and an out parameter, so that the result of the common case comes back in a register. Collects }
@@ -2785,17 +2785,26 @@ end;
 
 { the capacity of the new buffer a concatenation of Total code units, more than 512, grows into, reserved before it is
   made (ADR 0202): twice the result when that fits, tested before any collection and again after the one the result's
-  own reservation runs when it is needed, else, as growth stops doubling at the limit, the result and a sixteenth more
-  or the result alone; -1 when not even the result fits after a full collection, with the refusal recorded. Collects:
-  the caller's strings stay rooted. Out of ConcatStrings, so that the short concatenations it makes keep a small
-  frame }
+  own reservation runs when it is needed; else the result and half the room left beside it. Each regrowth copies the
+  string, and while the heap is nearly full the reservation that precedes it collects, so a growth by a share of the
+  room rather than by what one append needs keeps a run of appends to a few regrowths before the limit refuses one: the
+  old buffer and the new one are both alive while the string is copied, so no buffer past half the room can be
+  regrown, and half the room left reaches it at once. -1 when not even the result fits after a full collection, with
+  the refusal recorded. Collects: the caller's strings stay rooted. Out of ConcatStrings, so that the short
+  concatenations it makes keep a small frame }
 function ConcatBufferCap(Total: Integer): Integer; noinline;
+var Room: Int64;
 begin
   Result := Total * 2;
   if StrBufFits(Result) then Exit;
   if not HeapReserveCell(StrBufCellSize(Total)) then Exit(-1);
   if StrBufFits(Result) then Exit;
-  Result := Total + Total div 16;
+  { the bytes under HeapCeiling beside the result's own buffer, half of them in code units of two bytes; less than
+    the doubled buffer, which did not fit }
+  Room := HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes - CellBytes(StrBufCellSize(Total));
+  if Room <= 0 then Exit(Total);
+  Result := Total + Integer(Min(Int64(Total), Room div 4));
+  { a size class can round a small cell past the room: then the result alone, which is reserved }
   if not StrBufFits(Result) then Result := Total;
 end;
 

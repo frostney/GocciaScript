@@ -245,9 +245,11 @@ refusal the run never reached a safe point for.
 The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and
 collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
 stops doubling near the limit: when twice the capacity would not fit, an array's elements and an object's overflow
-slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer stops doubling the
-same way, and is reserved first (below): when twice the result does not fit, before any collection or after the one
-that reserving the result runs, the buffer is the result and a sixteenth more, or the result alone.
+slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer is reserved first
+(below), and when twice the result does not fit, before any collection or after the one that reserving the result
+runs, it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the
+old buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a
+few times and is then refused, rather than copying the string, and collecting, at every append.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the

@@ -23096,6 +23096,81 @@ await section("Memory budget: a string result is reserved before it is made (#28
   }
 });
 
+// A run of appends near the limit regrows the string's buffer a few times
+// before the limit refuses one, rather than copying the string, and
+// collecting, at every append. A buffer that grew by what one append needs
+// once twice the result no longer fitted made each later append reserve a new
+// buffer, run a major collection and copy the whole string: at 9 MiB the
+// 4-character appends took 48 s, 5 s of it on the CPU, where main takes
+// 0.06 s. The work is counted, not timed: the collections, and the bytes
+// allocated during the run, which count every copy. One copy per append gives
+// tens of thousands of collections and gigabytes of copies; these runs make at
+// most 41 collections and allocate under 9 times the limit. The string reaches
+// at least 40% of the limit (45% to 48% here), so a rule that refuses early
+// fails too, and the peak stays within the limit. 9 MiB and 24 MiB took that
+// path for the appends, 9 MiB and 16 MiB for btoa, which builds its result by
+// appending.
+await section("Memory budget: appends near the limit regrow a few times, not at every append (#2890)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const loop = (append: string) =>
+      [
+        'let s = "a".repeat(1000);',
+        "let n = 0;",
+        `try { while (true) { s += ${append}; n++; } } catch (e) { console.log(e.name + " len=" + s.length); }`,
+        "",
+      ].join("\n");
+    const btoa = 'try { console.log("ok len=" + btoa("a".repeat(2000000)).length); } catch (e) { console.log(e.name); }\n';
+    // source, limit, whether the string's length is checked
+    const cases: [label: string, source: string, limit: string, grows: boolean][] = [
+      ["1-character appends at 9 MiB", loop('"b"'), "9MiB", true],
+      ["1-character appends at 24 MiB", loop('"b"'), "24MiB", true],
+      ["4-character appends at 9 MiB", loop('"bcde"'), "9MiB", true],
+      ["4-character appends at 24 MiB", loop('"bcde"'), "24MiB", true],
+      ["btoa at 9 MiB", btoa, "9MiB", false],
+      ["btoa at 16 MiB", btoa, "16MiB", false],
+    ];
+    const failures: string[] = [];
+    for (const [label, source, limit, grows] of cases) {
+      const file = join(tmp, "appends.js");
+      writeFileSync(file, source);
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", "--output=json", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const output = run.stdout.toString() + run.stderr.toString();
+      let json;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${output}`);
+        continue;
+      }
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const len = Number(/^RangeError len=(\d+)$/.exec(said)?.[1] ?? NaN);
+      if (run.exitCode !== 0 || !(grows ? Number.isFinite(len) : /^(RangeError|ok len=2666668)$/.test(said)))
+        failures.push(`${label}: the refusal should reach the script's catch block, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.collections > 200)
+        failures.push(`${label}: ${gc.collections} collections, more than 200: the buffer regrows at every append`);
+      if (gc.allocatedDuringRunBytes > 16 * gc.limitBytes)
+        failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 16 times the limit: the string is copied at every append`);
+      if (grows && Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
+        failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // With --max-stack=0 nothing bounds a bytecode recursion but the memory
 // ceiling, so the VM stacks are charged to it (ADR 0130). They were neither
 // charged nor gated before, and this script grew until the kernel's OOM
