@@ -49,6 +49,7 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     verifyFailureReasons(binary, tmp);
     verifyMemoryRefusalReasons(binary, tmp);
     verifyLimitReasons(binary, tmp);
+    verifyStoppedRunDiagnostics(binary, tmp);
   } finally {
     clean(tmp);
   }
@@ -163,6 +164,31 @@ function verifyLimitReasons(binary: string, tmp: string): void {
           textRun.stderr.toString());
       }
     }
+  }
+}
+
+/**
+ * A parallel text run keeps each file's set-up failure to print in file order once the files are done; a run that a
+ * file it cannot read stops early prints the failures its files found on stderr all the same, beside the read error
+ * on stdout. With two jobs the first two files finish before the third is read, so each names the instruction limit
+ * its globals module spent.
+ */
+function verifyStoppedRunDiagnostics(binary: string, tmp: string): void {
+  const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  writeFileSync(join(tmp, "stopped-globals.js"), `${loop}\nexport const x = 1;\n`);
+  for (const name of ["stopped-a.js", "stopped-b.js"])
+    writeFileSync(join(tmp, name), 'test("t", () => {});\n');
+  writeFileSync(join(tmp, "stopped-unreadable.js"), Buffer.from([0xff, 0xfe, 0x41, 0x0a]));
+  const proc = spawnSync([resolve(binary), "-P", "--no-progress", "--jobs=2", "--max-instructions=100000",
+    "--globals=stopped-globals.js", "stopped-a.js", "stopped-b.js", "stopped-unreadable.js"],
+    { stdout: "pipe", stderr: "pipe", cwd: tmp });
+  const stderr = normalizeLineEndings(proc.stderr.toString());
+  const limit = "Fatal error: Execution exceeded instruction limit of 100000";
+  const reports = stderr.split(limit).length - 1;
+  const stdout = proc.stdout.toString();
+  if (proc.exitCode !== 1 || reports !== 2 || !stdout.includes('Invalid UTF-8 at byte 0 in file "stopped-unreadable.js"')) {
+    throw new Error(`Stopped run diagnostics mismatch (exit=${proc.exitCode}, ${reports} limit reports on stderr; ` +
+      `want 2, and the read error on stdout):\nstderr: ${stderr}\nstdout: ${stdout}`);
   }
 }
 

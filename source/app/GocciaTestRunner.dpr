@@ -1011,7 +1011,7 @@ var
   Workers: array of TGocciaTestThread;
   ErrorClass: ExceptClass;
   ErrorMessage: string;
-  Stop: Boolean;
+  Stop, Completed: Boolean;
 
   function Failing(AIndex: Integer): Boolean;
   begin
@@ -1022,6 +1022,17 @@ var
   begin
     if not FNoProgress.Present and not IsJsonOutput then
       WriteLn(Format('[%d/%d] %s', [AIndex + 1, AFiles.Count, ShownPathFor(AFiles[AIndex])]));
+  end;
+
+  { a parallel run that stops early (a file it cannot read, a worker's usage error) still prints the set-up failures
+    its files found, in file order, before the error that stops it }
+  procedure PrintStoredDiagnostics;
+  var
+    J: Integer;
+  begin
+    for J := 0 to Started - 1 do
+      if FResults[J].Diagnostic <> '' then
+        WriteLn(ErrOutput, FResults[J].Diagnostic);
   end;
 
 begin
@@ -1038,6 +1049,7 @@ begin
   Oldest := 0;
   Started := 0;
   Stop := False;
+  Completed := False;
   try
     for Next := 0 to AFiles.Count - 1 do
     begin
@@ -1069,6 +1081,7 @@ begin
       Inc(Started);
       Inc(Running);
     end;
+    Completed := True;
   finally
     for I := 0 to Started - 1 do
     begin
@@ -1082,9 +1095,14 @@ begin
       end;
       Workers[I].Free;
     end;
+    if not Completed then
+      PrintStoredDiagnostics;
   end;
   if ErrorClass <> nil then
+  begin
+    PrintStoredDiagnostics;
     raise ErrorClass.Create(ErrorMessage);
+  end;
   { a parallel run prints the files' progress and errors in file order once they are done }
   for I := 0 to Started - 1 do
   begin
