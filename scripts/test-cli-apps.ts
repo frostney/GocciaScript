@@ -27987,18 +27987,34 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     // a --global value has no file: a refusal of its parse ends the step with no file line, and JSON names the entry;
     // its text is not let stand in place of the value the parse refused
     const globalValue = `--global=q=[${Array(10000).fill("[]").join(",")},1]`;
-    const inline = run([RUNNER, "--max-memory=2000000", globalValue, "main.js"], case0);
-    // a live heap the message names is over the limit; a refusal with no collection's figure names none
-    const liveFigure = (text: string, limit: number) => {
-      const live = /Live heap of (\d+) bytes exceeds/.exec(text);
-      return live === null || Number(live[1]) > limit;
+    // the limit sits halfway between the heap a run has with a tiny value and with this one, as this build measures
+    // them: a 32-bit build's objects are smaller, and a fixed figure that one value spends on 64-bit fits there.
+    // (a longer value does not fit on a Windows command line)
+    const liveBytes = (args: string[]) => {
+      const live = JSON.parse(run([RUNNER, ...args, "main.js", "--output=json"], case0).stdout)?.memory?.gc?.liveBytes;
+      if (typeof live !== "number") throw new Error(`Runner ${args.join(" ").slice(0, 40)}: no memory.gc.liveBytes`);
+      return live;
     };
-    if (inline.exitCode !== 1 || !/Fatal error: (Live heap of \d+ bytes exceeds|The live heap exceeds|An allocation of \d+ bytes does not fit under) the memory limit of 2000000 bytes\n/.test(inline.stdout) ||
-        !liveFigure(inline.stdout, 2000000) || inline.stdout.includes("-->") || inline.stdout.includes("ENTRY RAN"))
-      throw new Error(`Runner --max-memory=2000000 with a --global value it refuses: expected the spent limit and no file, got exit ${inline.exitCode}:\n${inline.stdout}${inline.stderr}`);
-    const inlineJson = jsonError(run([RUNNER, "--max-memory=2000000", globalValue, "main.js", "--output=json"], case0).stdout);
+    const smallHeap = liveBytes(["--global=q=1"]);
+    const valueHeap = liveBytes([globalValue]);
+    if (valueHeap - smallHeap < 200000)
+      throw new Error(`Runner --global: the value adds ${valueHeap - smallHeap} bytes to the heap, too few to set a limit between`);
+    const limit = smallHeap + Math.floor((valueHeap - smallHeap) / 2);
+    const tiny = run([RUNNER, `--max-memory=${limit}`, "--global=q=1", "main.js"], case0);
+    if (tiny.exitCode !== 0 || !tiny.stdout.includes("ENTRY RAN"))
+      throw new Error(`Runner --max-memory=${limit} with a tiny --global value: expected the entry to run, got exit ${tiny.exitCode}:\n${tiny.stdout}${tiny.stderr}`);
+    const inline = run([RUNNER, `--max-memory=${limit}`, globalValue, "main.js"], case0);
+    // a live heap the message names is over the limit; a refusal with no collection's figure names none
+    const liveFigure = (text: string, max: number) => {
+      const live = /Live heap of (\d+) bytes exceeds/.exec(text);
+      return live === null || Number(live[1]) > max;
+    };
+    if (inline.exitCode !== 1 || !new RegExp(`Fatal error: (Live heap of \\d+ bytes exceeds|The live heap exceeds|An allocation of \\d+ bytes does not fit under) the memory limit of ${limit} bytes\n`).test(inline.stdout) ||
+        !liveFigure(inline.stdout, limit) || inline.stdout.includes("-->") || inline.stdout.includes("ENTRY RAN"))
+      throw new Error(`Runner --max-memory=${limit} with a --global value it refuses: expected the spent limit and no file, got exit ${inline.exitCode}:\n${inline.stdout}${inline.stderr}`);
+    const inlineJson = jsonError(run([RUNNER, `--max-memory=${limit}`, globalValue, "main.js", "--output=json"], case0).stdout);
     if (inlineJson?.type !== "MemoryLimitError" || inlineJson?.fileName !== "main.js")
-      throw new Error(`Runner --max-memory=2000000 with a --global value it refuses, JSON: expected a MemoryLimitError at the entry, got ${JSON.stringify(inlineJson)}`);
+      throw new Error(`Runner --max-memory=${limit} with a --global value it refuses, JSON: expected a MemoryLimitError at the entry, got ${JSON.stringify(inlineJson)}`);
 
     // --sandbox: the root's spent set-up limit is its own timeout, with the file; a nested run whose set-up spends the
     // time its parent left ends as a timeout, which its caller reads as one, with no host path
