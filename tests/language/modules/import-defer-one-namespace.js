@@ -91,7 +91,11 @@ describe("one deferred namespace object per module", () => {
     expect(await whileEvaluating).toBe(evaluating);
     expect(selfRef).toBe(evaluating);
     expect(await import.defer("./helpers/one-deferred-namespace/evaluating.js")).toBe(evaluating);
-    expect(await import("./helpers/one-deferred-namespace/evaluating.js")).not.toBe(evaluating);
+    expect(evaluating.c).toBe(evaluating);
+    expect(evaluating.c.c).toBe(evaluating);
+    const evaluatingNs = await import("./helpers/one-deferred-namespace/evaluating.js");
+    expect(evaluatingNs).not.toBe(evaluating);
+    expect(evaluatingNs.c).toBe(evaluating);
   });
 
   test("a link that failed leaves no second deferred namespace behind", async () => {

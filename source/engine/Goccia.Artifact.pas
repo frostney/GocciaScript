@@ -828,12 +828,13 @@ procedure VerifyModuleInfo(const A: TGocciaArtifact);
   begin
     if not ModuleRequestParts(Key, Spec, AType) then Reject(A.Top, -1, 'invalid module request');
   end;
-  procedure Entries(const AEntries: array of TModEntry; RequireLocation: Boolean);
+  { an import and an indirect export name the request they come from; a local export names none }
+  procedure Entries(const AEntries: array of TModEntry; RequireLocation, RequireRequest: Boolean);
   var Entry: TModEntry;
   begin
     for Entry in AEntries do
     begin
-      if Entry.Request <> '' then Request(Entry.Request);
+      if RequireRequest or (Entry.Request <> '') then Request(Entry.Request);
       if (Entry.Slot < -1) or (Entry.Slot >= A.Info.SlotCount) then
         Reject(A.Top, -1, Format('module cell %d outside 0..%d', [Entry.Slot, A.Info.SlotCount - 1]));
       if (Entry.SourceLine < 0) or (Entry.SourceColumn < 0) or
@@ -849,9 +850,9 @@ begin
   for I := 0 to High(A.Info.Requests) do Request(A.Info.Requests[I]);
   for I := 0 to High(A.Info.StarExports) do Request(A.Info.StarExports[I]);
   for I := 0 to High(A.Info.EvalOrder) do Request(A.Info.EvalOrder[I].Req);
-  Entries(A.Info.Imports, True);
-  Entries(A.Info.LocalExports, False);
-  Entries(A.Info.IndirectExports, True);
+  Entries(A.Info.Imports, True, True);
+  Entries(A.Info.LocalExports, False, False);
+  Entries(A.Info.IndirectExports, True, True);
 end;
 
 var

@@ -40,6 +40,7 @@ characters it holds.
 
 - An import that loaded the file named by the rest of its specifier, or was `PermissionDenied` for that file,
   is now `Module not found`.
-- `import.meta.resolve` of such a specifier still returns a URL and opens nothing.
+- `import.meta.resolve` of such a specifier still returns the URL of the file named without the surrogate, and opens
+  nothing; an import of that URL reaches that file.
 - Importing a sandbox file whose name has an unpaired surrogate needs a resolver that keeps the name's code units
   as far as the sandbox; it has none today.
