@@ -252,47 +252,47 @@ export const manyNearMatches = (n) => {
   return { h: unit.repeat(6), p };
 };
 
-// How many times longer one call takes on the large input than on the small one: the median of 11 rounds, each of
-// which times both sizes, alternating which goes first, as tests/built-ins/RegExp/compile-cost.js does for a pattern's
-// compile and explains there. For a tenfold input a linear search gives about 10 and a quadratic one about 100; the
-// tests hold it below 30.
-const MIN_ROUND_MS = 20;
-const MAX_LARGE_CALLS = 200;
-const ROUNDS = 11;
+// How many times longer one call takes on the large input than on the small one. Each round times one large call and as
+// many small ones as the large input is longer, so that both take about as long on a linear search, and rounds
+// alternate which goes first. The fastest of each are compared: a busy machine only adds time (docs/testing.md). For a
+// tenfold input a linear search gives about 10 and a quadratic one about 100; the tests hold it below 30.
+//
+// The timed stretches are short, about 0.1 ms, and the rounds many: a short stretch fits between two waits for the CPU,
+// where a long one never does. The first calls on WebAssembly take several times as long as later ones, as the host has
+// not optimized the code yet (#3594), so the rounds go on for MEASURE_MS. A quadratic search needs only MIN_ROUNDS.
+const MEASURE_MS = 200;
+const MIN_ROUNDS = 9;
+const MAX_ROUNDS = 5000;
 
-const timeBatch = (fn, h, p, count) => {
-  const loop = range(count);
+const timeCalls = (fn, { h, p }, calls) => {
   const start = performance.now();
-  for (const _ of loop) fn(h, p);
-  return (performance.now() - start) / count;
+  for (const _ of calls) fn(h, p);
+  return performance.now() - start;
 };
 
 export const searchGrowth = (make, small, large, run) => {
   const smallPair = make(small);
   const largePair = make(large);
-  const scale = Math.max(1, Math.round(large / small));
-  run(smallPair.h, smallPair.p);
-  const probeStart = performance.now();
-  run(largePair.h, largePair.p);
-  const probe = Math.max(performance.now() - probeStart, 0.01);
-  const largeCalls = Math.min(
-    MAX_LARGE_CALLS,
-    Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
-  );
-  const smallCalls = largeCalls * scale;
-  const ratios = [];
-  for (const round of range(ROUNDS)) {
-    let smallTime;
-    let largeTime;
+  const smallCalls = range(Math.max(1, Math.round(large / small)));
+  const largeCalls = range(1);
+  let fastestSmall = Infinity;
+  let fastestLarge = Infinity;
+  const timeSmall = () => {
+    fastestSmall = Math.min(fastestSmall, timeCalls(run, smallPair, smallCalls));
+  };
+  const timeLarge = () => {
+    fastestLarge = Math.min(fastestLarge, timeCalls(run, largePair, largeCalls));
+  };
+  const start = performance.now();
+  for (const round of range(MAX_ROUNDS)) {
+    if (round >= MIN_ROUNDS && performance.now() - start >= MEASURE_MS) break;
     if (round % 2 === 0) {
-      largeTime = timeBatch(run, largePair.h, largePair.p, largeCalls);
-      smallTime = timeBatch(run, smallPair.h, smallPair.p, smallCalls);
+      timeLarge();
+      timeSmall();
     } else {
-      smallTime = timeBatch(run, smallPair.h, smallPair.p, smallCalls);
-      largeTime = timeBatch(run, largePair.h, largePair.p, largeCalls);
+      timeSmall();
+      timeLarge();
     }
-    ratios.push(largeTime / smallTime);
   }
-  ratios.sort((a, b) => a - b);
-  return ratios[Math.floor(ratios.length / 2)];
+  return (fastestLarge / fastestSmall) * smallCalls.length;
 };
