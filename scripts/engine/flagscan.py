@@ -21,9 +21,10 @@ it is not reported; a logical `and` in such a condition, or a masked test on the
 in a statement of its own line). A jump whose condition cannot be read, such as an RTL generic's, one behind a comment
 left open or one on a line where no condition starts, is reported too, as it cannot be checked.
 
-A for loop whose counter has no register, as on i386 at -O4, ends in `subl $1,N` and a `jne` back to its body: the
-compiler counts it down, and the source has no condition there. So a subtract of 1 and its jump on one source line, where
-no condition starts, are not reported when the jump goes back.
+A loop whose counter has no register, as on i386 at -O4, can end in `subl $1,N` and a `jne` back to its body on a line
+where no condition starts: a for loop that the compiler counts down, or a while loop, whose condition it repeats behind
+the body. The label the jump goes to names the loop's first line, so the pair is not reported when a for or a condition
+without `and` starts there.
 
 `./build.pas listingscan` compiles every engine program for the build's target with listings and runs this on them.
 
@@ -92,13 +93,22 @@ def conditions(read, file, line):
     return None if keyword is not None else found
 
 
+def counts_down(read, file, line):
+    """whether a loop that starts on the line may end in a subtract and a jump on the subtract's flags: a for loop, or
+    one whose condition has no `and`"""
+    tested = conditions(read, file, line)
+    if tested is None or any('and' in words for words in tested):
+        return False
+    return bool(tested) or 'for' in (t.lower() for t in TOKEN.findall(read(file)[line - 1]))
+
+
 def scan(name, lines, read):
     """the findings in one listing, as (name, file, line, instruction, jump, why). read(file) returns a source file's
     lines, or None"""
     found = []
     pending = None   # the arithmetic on memory just read, and where its jump's condition is
     file, line = None, None
-    labels = set()   # those above: a jump to one goes back
+    labels = {}   # those above, with the source line each is on: a jump to one goes back
     for raw in lines:
         text = raw.rstrip('\n')
         m = SOURCE_FILE.match(text)
@@ -114,7 +124,7 @@ def scan(name, lines, read):
             continue
         m = LABEL.match(text)
         if m:
-            labels.add(m.group(1))
+            labels[m.group(1)] = (file, line)
             continue
         stripped = text.strip()
         # labels and directives (.Ll line labels, .stabn, .p2align) do not change the flags
@@ -130,7 +140,8 @@ def scan(name, lines, read):
             at_file, at_line = pending['at']
             tested = conditions(read, at_file, at_line) if at_file and at_line else None
             loop_end = (tested == [] and pending['one line'] and COUNTDOWN.match(pending['ins'])
-                        and j.group(1) in ('jne', 'jnz') and j.group(2) in labels)
+                        and j.group(1) in ('jne', 'jnz') and j.group(2) in labels
+                        and counts_down(read, *labels[j.group(2)]))
             if not tested and not loop_end:
                 found.append((name, at_file, at_line, pending['ins'], stripped,
                               'its condition could not be read (no source in this repository, or no whole condition '
@@ -209,6 +220,14 @@ begin
     A[I] := B[I] and 255;
   repeat Dec(U) until (U and 255) = 0;
   repeat Dec(V); until V = 0;
+  while (W and 255) <> 0 do
+    Dec(W);
+  while X > 0 do
+    Dec(X);
+  repeat
+    Dec(Y);
+    case Y and 255 of 0: Poll; end;
+  until Ready;
 end;"""
 SELF_TEST = [
     # i386-win32 at -O1, StringToBigIntV before the fix: stabs line records between the add and the jump
@@ -305,51 +324,75 @@ SELF_TEST = [
 # [26] if PollLeft = 0 then WriteLn('and');
 \tjne\t.Lj7
 """),
-    # i386 at -O4: the end of a for loop that the compiler counts down on the stack
+    # i386 at -O4: the end of a loop that counts down on the stack; the label names the loop's first line
     ('a for loop counted down', False, """# [L.pas]
+# [3] for I := 1 to N do
 .Lj20:
 # [4] A[I] := B[I] and 255;
-\tmovl\t%eax,(%edx,%ecx,4)
 \tsubl\t$1,-16(%ebp)
 \tjne\t.Lj20
 """),
-    ('the same with a jump forward', True, """# [L.pas]
-# [4] A[I] := B[I] and 255;
+    ('a while loop without a mask', False, """# [L.pas]
+# [9] while X > 0 do
+.Lj21:
+# [10] Dec(X);
 \tsubl\t$1,-16(%ebp)
 \tjne\t.Lj21
-.Lj21:
 """),
-    ('the same in a source that is not ours', True, """# [generics.collections.pas]
+    ('a masked while loop', True, """# [L.pas]
+# [7] while (W and 255) <> 0 do
 .Lj22:
-# [4] A[I] := B[I] and 255;
+# [8] Dec(W);
 \tsubl\t$1,-16(%ebp)
 \tjne\t.Lj22
 """),
-    ('the same with an add', True, """# [L.pas]
+    ('a masked case in a repeat loop', True, """# [L.pas]
+# [11] repeat
 .Lj23:
-# [4] A[I] := B[I] and 255;
-\taddl\t$1,-16(%ebp)
+# [12] Dec(Y);
+\tsubl\t$1,-16(%ebp)
 \tjne\t.Lj23
 """),
-    ('the same with the jump on another line', True, """# [L.pas]
+    ('a loop in a source that is not ours', True, """# [generics.collections.pas]
+# [3] for I := 1 to N do
 .Lj24:
+# [4] A[I] := B[I] and 255;
+\tsubl\t$1,-16(%ebp)
+\tjne\t.Lj24
+"""),
+    ('a loop that counts up', True, """# [L.pas]
+# [3] for I := 1 to N do
+.Lj25:
+# [4] A[I] := B[I] and 255;
+\taddl\t$1,-16(%ebp)
+\tjne\t.Lj25
+"""),
+    ('a loop with its jump on another line', True, """# [L.pas]
+# [3] for I := 1 to N do
+.Lj26:
+# [4] A[I] := B[I] and 255;
+\tsubl\t$1,-16(%ebp)
+# [5] repeat
+\tjne\t.Lj26
+"""),
+    ('a jump forward from a loop', True, """# [L.pas]
 # [3] for I := 1 to N do
 \tsubl\t$1,-16(%ebp)
-# [4] A[I] := B[I] and 255;
-\tjne\t.Lj24
+\tjne\t.Lj27
+.Lj27:
 """),
     # a loop's own masked test jumps back too: its condition starts on the line
     ('a masked until', True, """# [L.pas]
-.Lj25:
+.Lj28:
 # [5] repeat Dec(U) until (U and 255) = 0;
 \tsubl\t$1,-16(%ebp)
-\tjne\t.Lj25
+\tjne\t.Lj28
 """),
     ('an until without a mask', False, """# [L.pas]
-.Lj26:
+.Lj29:
 # [6] repeat Dec(V); until V = 0;
 \tsubl\t$1,-16(%ebp)
-\tjne\t.Lj26
+\tjne\t.Lj29
 """),
     # the test kept: not reported
     ('test kept', False, """# [T.pas]
