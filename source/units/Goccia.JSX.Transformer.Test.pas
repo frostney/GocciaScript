@@ -28,6 +28,7 @@ type
     procedure TestContainerErrorStandsWhereTheTextGoesWrong;
     procedure TestCommaExpressionStaysOneValue;
     procedure TestPragmaThatIsNotANameIsIgnored;
+    procedure TestTypeParametersOnTheLineAfterAName;
   public
     procedure SetupTests; override;
   end;
@@ -96,6 +97,8 @@ begin
     TestCommaExpressionStaysOneValue);
   Test('a factory pragma that is not a name or dotted names is ignored',
     TestPragmaThatIsNotANameIsIgnored);
+  Test('type parameters on the line after a declaration''s or method''s name',
+    TestTypeParametersOnTheLineAfterAName);
 end;
 
 { The message of the syntax error that transforming ASource raises, and its
@@ -442,6 +445,30 @@ begin
   Expect<string>(TransformedSource('/* @jsxFactory a.b */' + #10 +
     'const e = <p />;', 'input.jsx')).ToBe('/* @jsxFactory a.b */' + #10 +
     'const e = a.b("p", null);');
+end;
+
+{ TypeScript reads a `<` after a class's, an interface's or a type alias's
+  name, or a method's, as the start of its type parameters, even on the next
+  line, so the pass leaves it alone in every file it transforms. An element
+  after a complete declaration is still an element. }
+procedure TJSXTransformerTests.TestTypeParametersOnTheLineAfterAName;
+const
+  HEADS =
+    'class Box' + #10 + '<T> {}' + #10 +
+    'abstract class Shape' + #10 + '<T> {}' + #10 +
+    'const K = class' + #10 + '<T> {};' + #10 +
+    'interface Pair' + #10 + '<A, B> { a: A; b: B }' + #10 +
+    'type Wrap' + #10 + '<T> = T;' + #10 +
+    'class M { static m' + #10 + '<T>(v: T) { return v; } }' + #10 +
+    'interface E { echo' + #10 + '<T>(v: T): T }' + #10;
+  FILE_NAMES: array[0..3] of string = ('input.tsx', 'input.jsx', 'input.js',
+    'input.mjs');
+var
+  FileName: string;
+begin
+  for FileName in FILE_NAMES do
+    Expect<string>(TransformedSource(HEADS + 'class C {}' + #10 + '<b />;',
+      FileName)).ToBe(HEADS + 'class C {}' + #10 + 'createElement("b", null);');
 end;
 
 begin

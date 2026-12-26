@@ -76,6 +76,13 @@ type
       // child.
       TContainerKind = (ckChild, ckAttribute, ckSpreadAttribute,
         ckSpreadChild);
+      // A brace copied and not yet closed: whether it holds members, as a
+      // class's or an interface's body, an object literal and an object type
+      // do, and how deep parentheses nest where it opens.
+      TOpenBrace = record
+        HoldsMembers: Boolean;
+        ParenDepth: Integer;
+      end;
       // An element read inside an expression container: its input positions,
       // Finish exclusive, the line and column after it, and whether it spans
       // lines.
@@ -166,6 +173,23 @@ type
     FNewEnd: Integer;
     // The FLastSignificant at which the last `function` keyword ends.
     FFunctionEnd: Integer;
+    // The FLastSignificant at which the last head ends that a type parameter
+    // list may follow, on the next line too (NoteDeclarationHead): a class's
+    // keyword or name, or an interface's or a type alias's name.
+    FTypeParametersMayFollow: Integer;
+    // The keyword that a declaration's name may follow, and the
+    // FLastSignificant at which it ends.
+    FDeclarationKeyword: string;
+    FDeclarationKeywordEnd: Integer;
+    // The braces copied and not yet closed, innermost last (OpenBrace). And
+    // whether the head of a class or an interface is being read, whose body
+    // is the next brace that opens where its keyword stands, how many braces
+    // and how deep parentheses are open there.
+    FBraces: array of TOpenBrace;
+    FBraceCount: Integer;
+    FBodyPending: Boolean;
+    FBodyBraceCount: Integer;
+    FBodyParenDepth: Integer;
     FCalleeEnd: Integer;
     // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
     // arguments after a callee: a template there goes on with the callee, as
@@ -230,6 +254,8 @@ type
       const AStart, AOperandEnd: Integer);
     procedure NoteNewTypeArguments;
     procedure NoteCalleeWord(const AWord: string; const ABefore: Integer);
+    procedure NoteDeclarationHead(const AWord: string;
+      const AStart, ABefore: Integer);
     procedure NoteCalleeOperator(const ABefore: Integer);
     function CalleeMayStart(const ABefore: Integer): Boolean;
     function IsMemberName(const AStart: Integer): Boolean;
@@ -240,6 +266,9 @@ type
     procedure CopyOperator;
     procedure OpenParen;
     function CloseParen: Boolean;
+    procedure OpenBrace(const ABefore: Integer);
+    procedure CloseBrace;
+    procedure ExpectBody;
     function IsForOfKeyword(const AStart: Integer): Boolean;
     function InForHeader: Boolean;
 
@@ -909,6 +938,113 @@ begin
   FLastTokenKind := TokenKindAfterWord(Result, Start, Before);
   NoteTypeAfterWord(Result, Start, OperandEnd);
   NoteCalleeWord(Result, Before);
+  NoteDeclarationHead(Result, Start, Before);
+end;
+
+{ Notes the head of a declaration or expression that a type parameter list
+  may follow, which AWord, just copied at AStart after the FLastSignificant
+  ABefore, ends: the keyword `class`, or the name after it, or the name after
+  `interface` or `type` on the keyword's line. TypeScript reads a `<` after
+  such a head as the list's, wherever the line breaks (parseTypeParameters),
+  and an interface or a type alias only with its name on the keyword's line
+  (nextTokenIsIdentifierOnSameLine): a `type` or an `interface` before a line
+  break is a name. }
+procedure TGocciaJSXTransformer.NoteDeclarationHead(const AWord: string;
+  const AStart, ABefore: Integer);
+begin
+  if IsMemberName(AStart) then
+    Exit;
+  if (FDeclarationKeywordEnd > 0) and (ABefore = FDeclarationKeywordEnd) and
+     not IsReservedWord(AWord) and (AWord <> KEYWORD_IMPLEMENTS) and
+     ((FDeclarationKeyword = KEYWORD_CLASS) or
+      not HasLineBreakBetween(ABefore + 1, AStart)) then
+  begin
+    FTypeParametersMayFollow := FLastSignificant;
+    if FDeclarationKeyword = KEYWORD_INTERFACE then
+      ExpectBody;
+    FDeclarationKeywordEnd := 0;
+    Exit;
+  end;
+  if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_INTERFACE) or
+     (AWord = KEYWORD_TYPE) then
+  begin
+    FDeclarationKeyword := AWord;
+    FDeclarationKeywordEnd := FLastSignificant;
+    if AWord = KEYWORD_CLASS then
+    begin
+      FTypeParametersMayFollow := FLastSignificant;
+      ExpectBody;
+    end;
+  end;
+end;
+
+// The next brace that opens here is the body of the class or interface whose
+// head is being read.
+procedure TGocciaJSXTransformer.ExpectBody;
+begin
+  FBodyPending := True;
+  FBodyBraceCount := FBraceCount;
+  FBodyParenDepth := FParenDepth;
+end;
+
+{ Notes the brace just copied, after the FLastSignificant ABefore: whether it
+  holds members, whose names a type parameter list may follow on the next
+  line (IsJSXStart). A class's or an interface's body does, and so does a
+  brace where an operand may start, which opens an object literal or an
+  object type: after a `(`, `[`, `,`, `:`, `?`, `=`, `<` or another operator
+  but `=>` and `>`, after a spread's `...`, and after a keyword that an
+  operand follows. Every other brace, a block's or a function body's, holds
+  statements. }
+procedure TGocciaJSXTransformer.OpenBrace(const ABefore: Integer);
+var
+  HoldsMembers: Boolean;
+  C: Char;
+begin
+  if FBodyPending and (FBraceCount = FBodyBraceCount) and
+     (FParenDepth = FBodyParenDepth) then
+  begin
+    FBodyPending := False;
+    HoldsMembers := True;
+  end
+  else if ABefore = 0 then
+    HoldsMembers := False
+  else
+  begin
+    C := FSource[ABefore];
+    if IsIdentifierPart(C) or IsNonASCIINamePart(C) then
+      HoldsMembers := EndsInKeyword(ABefore, KEYWORD_RETURN) or
+         EndsInKeyword(ABefore, KEYWORD_THROW) or
+         EndsInKeyword(ABefore, KEYWORD_CASE) or
+         EndsInKeyword(ABefore, KEYWORD_YIELD) or
+         EndsInKeyword(ABefore, KEYWORD_AWAIT) or
+         EndsInKeyword(ABefore, KEYWORD_TYPEOF) or
+         EndsInKeyword(ABefore, KEYWORD_VOID) or
+         EndsInKeyword(ABefore, KEYWORD_DELETE) or
+         EndsInKeyword(ABefore, KEYWORD_IN) or
+         EndsInKeyword(ABefore, KEYWORD_INSTANCEOF) or
+         EndsInKeyword(ABefore, KEYWORD_DEFAULT)
+    else
+      case C of
+        '(', '[', ',', ':', '?', '=', '<', '+', '-', '*', '/', '%', '&', '|',
+        '^', '~', '!':
+          HoldsMembers := True;
+        '.':
+          HoldsMembers := (ABefore > 1) and (FSource[ABefore - 1] = '.');
+      else
+        HoldsMembers := False;
+      end;
+  end;
+  if FBraceCount = Length(FBraces) then
+    SetLength(FBraces, 2 * FBraceCount + 4);
+  FBraces[FBraceCount].HoldsMembers := HoldsMembers;
+  FBraces[FBraceCount].ParenDepth := FParenDepth;
+  Inc(FBraceCount);
+end;
+
+procedure TGocciaJSXTransformer.CloseBrace;
+begin
+  if FBraceCount > 0 then
+    Dec(FBraceCount);
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
@@ -1247,9 +1383,11 @@ procedure TGocciaJSXTransformer.CopyOperator;
 var
   C, Next: Char;
   PostfixBang, IsGeneratorStar: Boolean;
+  Before: Integer;
 begin
   C := CurrentChar;
   Next := PeekAt(1);
+  Before := FLastSignificant;
   // Only a `(` right after `for`, `if`, `while` or `with` opens a header: in
   // `{ for: (n) / 2 }` the `:` ends the chance.
   if C <> '(' then
@@ -1326,7 +1464,16 @@ begin
       FLastTokenKind := ltkExpressionEnd;
   end
   else if CharInSet(C, [']', '}']) then
-    FLastTokenKind := ltkExpressionEnd
+  begin
+    FLastTokenKind := ltkExpressionEnd;
+    if C = '}' then
+      CloseBrace;
+  end
+  else if C = '{' then
+  begin
+    OpenBrace(Before);
+    FLastTokenKind := ltkOperator;
+  end
   else if PostfixBang or IsGeneratorStar then
     FLastTokenKind := ltkExpressionEnd
   else
@@ -1375,6 +1522,20 @@ begin
   if IsAtEnd then
     Exit(False);
   if CurrentChar <> '<' then
+    Exit(False);
+  // `class C` and `<T> {}` on the next line: a `<` after a head that a type
+  // parameter list may follow opens the list (NoteDeclarationHead). On the
+  // head's own line no element can start there anyway.
+  if (FLastTokenKind = ltkLineBreak) and (FTypeParametersMayFollow > 0) and
+     (FLastSignificant = FTypeParametersMayFollow) then
+    Exit(False);
+  // So does one on the line after a member's name, `m` and `<T>() {}`, and
+  // no element can stand there after an operand: in a class's or an
+  // interface's body, an object literal or an object type, a `<` on the line
+  // after an operand opens no element.
+  if (FLastTokenKind = ltkLineBreak) and (FBraceCount > 0) and
+     FBraces[FBraceCount - 1].HoldsMembers and
+     (FBraces[FBraceCount - 1].ParenDepth = FParenDepth) then
     Exit(False);
   // A type holds no element, which always has a `/` in it, and in a TypeScript
   // file `new` constructs none, as in TypeScript: a `<` there opens the type
