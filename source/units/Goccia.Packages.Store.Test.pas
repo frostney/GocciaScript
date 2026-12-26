@@ -10,11 +10,11 @@ uses
   Classes,
   SysUtils,
 
-  FileUtils,
+  Goccia.FileUtils,
   HTTPTypes,
-  SHA256,
+  Goccia.SHA256,
   TestingPascalLibrary,
-  TextEncoding,
+  Goccia.TextEncoding,
 
   Goccia.Packages.Address,
   Goccia.Packages.Store,

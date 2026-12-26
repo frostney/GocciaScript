@@ -18,7 +18,7 @@ procedure InitJSON;
 implementation
 
 uses
-  SysUtils, Math, NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
+  SysUtils, Math, Goccia.NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
   Goccia.ThreadState;
 
 const
@@ -41,7 +41,7 @@ const
   JSON_WS_INLINE = 32;
   { a number of at least this many code units is read by JNumberLong, which polls as it scans and hands
     StringToNumber a short text: its first JSON_MAX_SIGNIFICANT_DIGITS significant digits, a sticky '1' when a later
-    digit is not zero, and the exponent. StringToNumber keeps 768 significant digits and a sticky digit (NumericText),
+    digit is not zero, and the exponent. StringToNumber keeps 768 significant digits and a sticky digit (Goccia.NumericText),
     fewer than these, so its cut and its rounding decide the value, as they do for the whole text }
   JSON_LONG_NUMBER_CHARS = 1024;
   JSON_MAX_SIGNIFICANT_DIGITS = 800;

@@ -5,7 +5,7 @@ unit HTTPClient;
 // Cross-platform: Unix (macOS, Linux) and Windows.
 // Designed for synchronous use today with a path to non-blocking I/O later.
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -144,11 +144,11 @@ uses
   HTTPConnection,
   HTTPConnections,
   {$ENDIF}
-  CriticalSections,
+  Goccia.CriticalSections,
   NetworkAddress,
   NetworkCancellation,
-  TextEncoding,
-  TimingUtils,
+  Goccia.TextEncoding,
+  Goccia.TimingUtils,
   TransportSecurity;
 
 const

@@ -1,6 +1,6 @@
 program HTTPClientTest;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   {$IFDEF UNIX}cthreads, BaseUnix, Sockets,{$ENDIF}
@@ -9,7 +9,7 @@ uses
   Classes,
   SysUtils,
 
-  CriticalSections,
+  Goccia.CriticalSections,
   HPACK,
   HTTP2Connection,
   HTTPClient,
@@ -18,9 +18,9 @@ uses
   HTTPTypes,
   NetworkAddress,
   NetworkCancellation,
-  ProcessEncoding,
+  Goccia.ProcessEncoding,
   TestingPascalLibrary,
-  TimingUtils,
+  Goccia.TimingUtils,
   TransportSecurity;
 
 type
@@ -1496,7 +1496,7 @@ begin
     'https://[2001:db8::1]/resource')).ToBe('2001:db8::1');
 end;
 
-{ under the applications' string manager (ProcessEncoding, which this program uses) a character outside the code
+{ under the applications' string manager (Goccia.ProcessEncoding, which this program uses) a character outside the code
   page converts to '?' in an `in` test, so a non-ASCII host once ended at its first non-ASCII character }
 procedure THTTPClientTests.TestNonASCIIHostKeepsItsWholeAuthority;
 var

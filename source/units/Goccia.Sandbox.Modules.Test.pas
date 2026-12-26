@@ -6,11 +6,11 @@ uses
   Classes,
   SysUtils,
 
-  SandboxVirtualFileSystem,
   TestingPascalLibrary,
 
   Goccia.ModuleResolver,
   Goccia.Sandbox.Modules,
+  Goccia.SandboxVirtualFileSystem,
   Goccia.TestSetup;
 
 type

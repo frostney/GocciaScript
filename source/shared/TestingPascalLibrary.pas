@@ -1,6 +1,6 @@
 unit TestingPascalLibrary;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 interface
 
@@ -8,7 +8,7 @@ uses
   Generics.Collections,
   SysUtils,
 
-  DetailedError;
+  Goccia.DetailedError;
 
 type
   // Forward declarations
@@ -154,7 +154,7 @@ function RemoveTempTree(const APath: string): Boolean;
 
 type
   // The three code pages the applications set together from the locale
-  // (ProcessEncoding), as UseProcessCodePage found them.
+  // (Goccia.ProcessEncoding), as UseProcessCodePage found them.
   TProcessCodePages = record
     System, FileSystem, RTLFileSystem: TSystemCodePage;
   end;
@@ -187,11 +187,11 @@ uses
   Generics.Defaults,
   TypInfo,
 
-  { FileUtils brings in ProcessEncoding, so every test program holds text as
+  { Goccia.FileUtils brings in Goccia.ProcessEncoding, so every test program holds text as
     the applications do (ADR 0280) }
-  FileUtils,
-  NumericText,
-  OSErrors;
+  Goccia.FileUtils,
+  Goccia.NumericText,
+  Goccia.OSErrors;
 
 var
   CurrentDescribeSuite: TTestSuite;
@@ -214,7 +214,7 @@ begin
   Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
   { the process holds text as UTF-8 under every locale (ADR 0280); only file
     names, and the command line and environment read through
-    ProcessEncoding.TextFromLocaleBytes, take the locale's code page }
+    Goccia.ProcessEncoding.TextFromLocaleBytes, take the locale's code page }
   DefaultFileSystemCodePage := ACodePage;
   DefaultRTLFileSystemCodePage := ACodePage;
 end;

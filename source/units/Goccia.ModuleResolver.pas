@@ -7,7 +7,7 @@ interface
 uses
   SysUtils,
 
-  OrderedStringMap;
+  Goccia.OrderedStringMap;
 
 const
   { Script-visible resolution failures name the specifier exactly as the import
@@ -174,10 +174,9 @@ function CommonJSFileMessage(const AModulePath: string): string;
 implementation
 
 uses
-  FileUtils,
-
   Goccia.EngineFault,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.Modules.NodeResolution;
 
 const

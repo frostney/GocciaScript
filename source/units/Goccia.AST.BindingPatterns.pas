@@ -7,13 +7,12 @@ interface
 uses
   Generics.Collections,
 
-  OrderedStringMap,
-  UnicodeStringList,
-
   Goccia.AST.Expressions,
   Goccia.AST.Node,
   Goccia.AST.Statements,
-  Goccia.Profiler.Compile;
+  Goccia.OrderedStringMap,
+  Goccia.Profiler.Compile,
+  Goccia.UnicodeStringList;
 
 type
   TGocciaVarBindingNameCollectionMode = (

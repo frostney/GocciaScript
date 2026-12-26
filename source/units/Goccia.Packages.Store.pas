@@ -26,8 +26,7 @@ uses
   Generics.Collections,
   SysUtils,
 
-  DetailedError,
-
+  Goccia.DetailedError,
   Goccia.Packages.Address,
   Goccia.Packages.Lockfile,
   Goccia.Packages.Transport;
@@ -128,7 +127,7 @@ type
     { The transport's Deadline: the tick no fetch may wait past, 0 for none. }
     property Deadline: QWord read GetDeadline write SetDeadline;
     { The path length from which a cache file is refused
-      (FileUtils.HostPathLengthLimit, which Create sets; 0 for none). }
+      (Goccia.FileUtils.HostPathLengthLimit, which Create sets; 0 for none). }
     property PathLengthLimit: Integer read FPathLengthLimit write FPathLengthLimit;
   end;
 
@@ -148,7 +147,7 @@ function ReadCacheFile(const ACacheDirectory, AHostRelative, AKey: string;
 { Commits ABytes as AHostRelative below ACacheDirectory: every directory on
   the way is opened without following a link, and the file is written to an
   exclusive temporary beside it and renamed into place. A temporary path of
-  APathLengthLimit characters or more (FileUtils.HostPathLengthLimit; 0 for
+  APathLengthLimit characters or more (Goccia.FileUtils.HostPathLengthLimit; 0 for
   none) is refused before any of its directories or the temporary is made. }
 procedure WriteCacheFile(const ACacheDirectory, AHostRelative, AKey,
   ADisplayPath: string; const ABytes: TBytes; const APathLengthLimit: Integer);
@@ -167,10 +166,9 @@ procedure RefuseCacheLinks(const ACacheDirectory, AHostRelative,
 implementation
 
 uses
-  FileUtils,
-  SHA256,
-
-  Goccia.Capabilities;
+  Goccia.Capabilities,
+  Goccia.FileUtils,
+  Goccia.SHA256;
 
 const
   TEMPORARY_ARTIFACT_INFIX = '.goccia-download-';

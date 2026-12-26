@@ -76,9 +76,9 @@ uses
                        EHeapMemoryError: a refusal has a continuation, a
                        corrupted heap does not.
     ERangeError        Also an EIntError, but raised deliberately as argument
-                       validation (OrderedMap, OrderedStringMap and
+                       validation (Goccia.OrderedMap, Goccia.OrderedStringMap and
                        Goccia.SourcePipeline use it for index bounds).
-    EIntOverflow       Fires from `$overflowchecks on`, which Shared.inc enables
+    EIntOverflow       Fires from `$overflowchecks on`, which Goccia.inc enables
                        in development builds only. Making it fatal would give
                        development and production builds different unwind
                        behavior for the same arithmetic.
@@ -194,7 +194,7 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}BaseUnix,{$IFEND}
-  ConsoleStreams;
+  Goccia.ConsoleStreams;
 
 procedure FpcHandleError(AErrno: LongInt); external name 'FPC_HANDLEERROR';
 
@@ -345,7 +345,7 @@ begin
   if GOwnsReport or (InterlockedExchange(GFaultReported, 1) = 0) then
   begin
     ArmEngineFaultExit;
-    { any thread may report (a fetch worker, an agent): its writes take the streams' locks (ConsoleStreams) }
+    { any thread may report (a fetch worker, an agent): its writes take the streams' locks (Goccia.ConsoleStreams) }
     SerializeStandardStreams;
     { a failed write before this one (a check's finding, written with I/O
       checks off) leaves its error pending: cleared, so these writes run }

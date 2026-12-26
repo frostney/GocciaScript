@@ -10,8 +10,8 @@ interface
 
 uses
   SysUtils, Classes, Math, Generics.Collections,
-  Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Token, BigInteger,
-  Goccia.ClassMask, Goccia.Modules.Phases, Goccia.SourceMap, OrderedStringMap, Goccia.Core, Goccia.Instructions, Goccia.BigIntV;
+  Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Token, Goccia.BigInteger,
+  Goccia.ClassMask, Goccia.Modules.Phases, Goccia.SourceMap, Goccia.OrderedStringMap, Goccia.Core, Goccia.Instructions, Goccia.BigIntV;
 
 type
   ECompileError = class(Exception);
@@ -187,7 +187,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages, NativeStackBounds;
+  Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a

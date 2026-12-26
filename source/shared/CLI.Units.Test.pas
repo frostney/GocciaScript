@@ -1,6 +1,6 @@
 program CLI.Units.Test;
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   SysUtils,

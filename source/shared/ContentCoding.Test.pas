@@ -3,7 +3,7 @@ program ContentCoding.Test;
 { The content codings and their decoders, on streams made by Node.js's zlib
   and Brotli. }
 
-{$I Shared.inc}
+{$I Goccia.inc}
 
 uses
   SysUtils,
@@ -12,8 +12,9 @@ uses
   CompressedData,
   ContentCoding,
   Inflate,
-  SHA256,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+
+  Goccia.SHA256;
 
 const
   MAXIMUM = 1024 * 1024;
