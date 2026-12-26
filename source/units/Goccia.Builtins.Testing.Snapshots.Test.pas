@@ -18,6 +18,7 @@ type
     procedure TestUpdateReplacesStaleAndRemovesObsolete;
     procedure TestSnapshotFileRoundTripsEscapedContent;
     procedure TestCheckedKeyCountsAndKeepsItsSnapshot;
+    procedure TestCheckedKeyWritesNoSnapshotFile;
     procedure TestInlineSnapshotQueuesSourceEdit;
     procedure TestExistingInlineSnapshotWorksWithoutPersistentSource;
     procedure TestMissingInlineSnapshotRejectsStdin;
@@ -51,6 +52,8 @@ begin
     TestSnapshotFileRoundTripsEscapedContent);
   Test('A checked key counts and keeps its snapshot',
     TestCheckedKeyCountsAndKeepsItsSnapshot);
+  Test('A checked key writes no snapshot file',
+    TestCheckedKeyWritesNoSnapshotFile);
   Test('Inline snapshot queues a source edit',
     TestInlineSnapshotQueuesSourceEdit);
   Test('Existing inline snapshot works without persistent source',
@@ -433,6 +436,31 @@ begin
       .ToBe(True);
     Expect<Boolean>(Pos('t > h 1', Host.SnapshotContent) > 0).ToBe(False);
     Expect<Boolean>(Pos('new 1', Host.SnapshotContent) > 0).ToBe(False);
+  finally
+    Errors.Free;
+    State.Free;
+    HostRef := nil;
+  end;
+end;
+
+procedure TSnapshotStateTests.TestCheckedKeyWritesNoSnapshotFile;
+var
+  Errors: TStringList;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  State: TGocciaSnapshotState;
+begin
+  Host := TGocciaMemorySnapshotHost.Create;
+  HostRef := Host;
+  State := TGocciaSnapshotState.Create(HostRef, sumAll);
+  Errors := TStringList.Create;
+  try
+    { a matcher that stopped early, with no snapshot file yet }
+    State.CheckKey('t', '', False);
+    State.CheckKey('t', 'h', True);
+    State.Finish(Errors);
+    Expect<Integer>(Errors.Count).ToBe(0);
+    Expect<Boolean>(Host.SnapshotExists).ToBe(False);
   finally
     Errors.Free;
     State.Free;

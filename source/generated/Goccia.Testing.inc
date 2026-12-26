@@ -3624,8 +3624,11 @@ const
     '    // check(false), as SnapshotClient.match calls markAsChecked; a serializer that throws calls check(inline), as'#10 +
     '    // SnapshotState.match has counted the key by then and, for an inline matcher, left an external entry of that key'#10 +
     '    // unchecked. The shape is put over the value between them, where an error counts nothing, as in Vitest. The key is'#10 +
-    '    // counted after the comparison and the serializer run, where Vitest counts it before, so a snapshot taken inside an'#10 +
-    '    // asymmetricMatch or a serializer takes the number before the outer one''s, the reverse of Vitest''s order'#10 +
+    '    // taken after the comparison and the serializer run. Vitest''s SnapshotState.match takes it before serializing, so'#10 +
+    '    // a snapshot taken inside a serializer gets the number before the outer one''s here, after it in Vitest; and'#10 +
+    '    // Vitest''s probeExpectedSnapshot names the key before the comparison, so when an asymmetricMatch takes a snapshot'#10 +
+    '    // and then fails, Vitest marks the key the inner snapshot used and leaves the next one unchecked, where this marks'#10 +
+    '    // the next key'#10 +
     '    function snapshotText(actual, properties, hasProperties, hint, inline) {'#10 +
     '      const check = (keepExternal) => snapshotNatives.check(snapshotTestName, hint, keepExternal);'#10 +
     '      let value = actual;'#10 +
