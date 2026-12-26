@@ -6467,7 +6467,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     // object with its own toString or a null-prototype object print NaN, as no specifier runs the value's code or
     // raises, where Node throws or calls that toString; so do the array whose hole reads a symbol from its prototype,
     // the arrays that lead back to themselves beside a symbol, and the arrays holding an object that borrows
-    // RegExp.prototype.toString with a source getter, which Node calls; the array of 70,000 references to one array
+    // RegExp.prototype.toString with a source getter, which Node calls, and the array whose hole is still open at a
+    // proxy on its chain, whose trap Node calls; the array of 70,000 references to one array
     // and the array nested 40 deep in itself twice over (each converted once) print 1|1.5 where Node runs out of
     // string length; and the last line, %d of an object with a valueOf of its own, prints NaN where Node prints 4.
     const specifiers = join(tmp, "specifiers.js");
@@ -6503,6 +6504,7 @@ console.log("console.log renders functions, classes and errors as util.inspect d
         "let nested = \"1.5\"; for (const _ of Array(40).fill(0)) nested = [nested, nested]; console.log(\"%i|%f|%d\", nested, nested, nested);",
         "const borrowed = { toString: RegExp.prototype.toString, get source() { return \"x\"; }, flags: \"\" }; for (const length of [2, 65537]) { const a = [\"1.5\", borrowed]; a.length = length; console.log(\"%i|%f\", a, a); }",
         "console.log(\"%i|%f\", [\"1.5\", /x/g, { toString: RegExp.prototype.toString, source: \"x\", flags: \"g\" }], [\"1.5\", /x/g]);",
+        "const blocker = new Proxy({}, {}); const holedOver = (parent) => { const a = Object.assign([\"1.5\"], { [Symbol.toPrimitive]: undefined, toString: Array.prototype.toString, join: Array.prototype.join }); a.length = 2; return Object.setPrototypeOf(a, Object.setPrototypeOf(parent, blocker)); }; for (const parent of [{ 1: 2 }, {}]) { const a = holedOver(parent); console.log(\"%i|%f\", a, a); }",
         "console.log(\"%o\", { a: [1, 2] });",
         "console.log(\"%o\", [1, [2, [3, [4, [5, [6]]]]]]);",
         "console.log(\"%o\", Object.defineProperty({ a: 1 }, \"hidden\", { value: 2 }));",
@@ -6571,6 +6573,8 @@ console.log("console.log renders functions, classes and errors as util.inspect d
       "NaN|NaN",
       "NaN|NaN",
       "1|1.5",
+      "1|1.5",
+      "NaN|NaN",
       "{ a: [ 1, 2, [length]: 2 ] }",
       "[ 1, [ 2, [ 3, [ 4, [ 5, [Array], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ], [length]: 2 ]",
       "{ a: 1, [hidden]: 2 }",

@@ -1638,18 +1638,24 @@
       held++;
       if (at > 0 && !converts(v[at], seen)) return false;
     }
+    // (held, and filled below, count every index under len, 0 among them, that v or its chain holds: once they reach
+    // len no hole is left, and the chain past that point is not read, even where it holds a proxy)
     if (held >= len) return true;
+    const filled = new MapCtor();
     for (let o = getPrototypeOf(v); o !== null; o = getPrototypeOf(o)) {
       const kinds = ownKeyKinds(o, KIND_ONLY);
       if ((kinds & PROXY_KEYS) !== 0 || (kinds >> SLOT_SHIFT) === SLOT_MODULE_NAMESPACE) return false;
       const keys = getOwnPropertyNames(o);
       for (let j = 0; j < keys.length; j++) {
         const at = indexOf(keys[j]);
-        if (at < 1 || at >= len || ObjectPrototypeHasOwnProperty(v, at)) continue;
-        // (the nearest object on the chain that holds the index is the one join reads)
+        if (at < 0 || at >= len || ObjectPrototypeHasOwnProperty(v, at) || MapPrototypeHas(filled, at)) continue;
+        MapPrototypeSet(filled, at, true);
+        if (at === 0) continue;
+        // (the nearest object on the chain that holds the index is the one join reads; index 0 the join itself read)
         const e = elementOf(v, at);
         if (e === NO_PRIMITIVE || !converts(e, seen)) return false;
       }
+      if (held + MapPrototypeSize(filled) >= len) return true;
     }
     return true;
   }

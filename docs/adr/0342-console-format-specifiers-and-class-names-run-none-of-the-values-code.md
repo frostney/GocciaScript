@@ -45,8 +45,10 @@ value's code.
   other than a symbol for `source` and `flags`, or the built-in getter of a regular expression,
   and the `toString` of `URL` and `URLSearchParams`. A proxy converts as its target would through the built-ins that
   need no internal slot of the receiver. Wherever the conversion would call anything else, `%s` prints the object as
-  the console prints it one level deep, and `%d`, `%i` and `%f` print `NaN`. Node's choice between `String` and
-  `util.inspect` for `%s` is made the same way, from data properties.
+  the console prints it one level deep, and `%d`, `%i` and `%f` print `NaN`. Because no specifier may run the
+  value's code, they also print so for a value whose conversion would in fact have run none, wherever telling the
+  two apart would mean following the conversion further than the built-ins listed here. Node's choice between
+  `String` and `util.inspect` for `%s` is made the same way, from data properties.
 - **A conversion that would throw does not raise**: `%d` of `Object.create(null)` and `%d`, `%i` and `%f` of a
   boxed symbol print `NaN`, and `%s` of a function whose prototype is `null` prints the function, where Node throws a
   `TypeError` out of `console.log`. An array nested deeper than the

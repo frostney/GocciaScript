@@ -133,6 +133,23 @@ test("an array's hole reads the data its prototype chain holds there and runs no
   expect(ran).toEqual([]);
 });
 
+test("a hole the chain fills before a proxy is read there, and one left open at the proxy calls no trap", () => {
+  // (what each prints, 1|1.5 for the filled hole and NaN for the open one, is pinned in scripts/test-cli.ts)
+  const ran = [];
+  const traps = {};
+  for (const name of ["get", "getOwnPropertyDescriptor", "has", "ownKeys", "getPrototypeOf"])
+    traps[name] = (...args) => { ran.push(name); return Reflect[name](...args); };
+  const blocker = new Proxy({}, traps);
+  const holed = (parent) => {
+    const a = Object.assign(["1.5"], { [Symbol.toPrimitive]: undefined, toString: Array.prototype.toString, join: Array.prototype.join });
+    a.length = 2;
+    return Object.setPrototypeOf(a, Object.setPrototypeOf(parent, blocker));
+  };
+  const filled = holed({ 1: 2 }), open = holed({});
+  for (const spec of ["%i", "%f"]) for (const v of [filled, open]) console.log(spec, v);
+  expect(ran).toEqual([]);
+});
+
 test("an array checks its later elements, short or over 65,536 long, and runs none of their code", () => {
   // (this checks that none of their code runs; what the symbol, toString and null-prototype rows print, NaN where join
   // would throw or call the element's own code, is pinned in scripts/test-cli.ts)
