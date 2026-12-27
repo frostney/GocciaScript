@@ -1,11 +1,10 @@
 /*---
 description: >
-  Every construct that warning mode skips is stepped over with the goal each
-  token needs: a `/` after an operand divides, and one where an operand starts
-  begins a regular expression, in a template's substitution and around
-  comments too. The code after the skipped part runs. A statement body and a
-  `var` declaration are read by their own skip, as before; their tests guard
-  that.
+  Every construct that warning mode skips is read with the goal each token
+  needs, as the parser reads it with the construct's option on: a `/` after an
+  operand divides, and one where an operand starts begins a regular
+  expression, in a template's substitution and around comments too. The code
+  after the skipped part runs.
 features: [parser-warnings, unsupported-features]
 ---*/
 
@@ -208,7 +207,7 @@ describe.runIf(hasGoccia)("each construct that warning mode skips reads a slash 
     expect(after).toBe(11);
   });
 
-  test("a for(;;) loop's statement body, read by its own skip as before", () => {
+  test("a for(;;) loop's statement body", () => {
     let x = 1;
     for (let i = 0; i < 2; i++) x = 4 / 2 + /[/{]/.source.length + `${1 / 1}}`.length; // } /
     const after = 24 / 2;
@@ -216,7 +215,7 @@ describe.runIf(hasGoccia)("each construct that warning mode skips reads a slash 
     expect(after).toBe(12);
   });
 
-  test("a for(;;) loop's statement body with a division-assignment, read by its own skip as before", () => {
+  test("a for(;;) loop's statement body with a division-assignment", () => {
     let x = 1;
     for (let i = 0; i < 2; i++) x /= 2;
     const after = 26 / 2;
@@ -224,7 +223,7 @@ describe.runIf(hasGoccia)("each construct that warning mode skips reads a slash 
     expect(after).toBe(13);
   });
 
-  test("a with statement's statement body, read by its own skip as before", () => {
+  test("a with statement's statement body", () => {
     let x = 1;
     with ({ y: 4 }) x = y / 2 + /[/{]/.source.length; /* } */
     const after = 28 / 2;
@@ -232,7 +231,7 @@ describe.runIf(hasGoccia)("each construct that warning mode skips reads a slash 
     expect(after).toBe(14);
   });
 
-  test("a var declaration, read by its own skip as before", () => {
+  test("a var declaration", () => {
     let x = 1;
     var v = 4 / 2, w = /[/{]/, z = `${1 / 1}}`; // } /
     const after = 30 / 2;
