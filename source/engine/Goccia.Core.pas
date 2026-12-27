@@ -1249,10 +1249,7 @@ end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
 function DTrunc(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) then Exit(D);
   Result := WholePart(D);
-  { a zero takes D's sign bit: trunc(-0.5) and trunc(-0) are -0 }
-  if Result = 0 then PQWord(@Result)^ := PQWord(@D)^ and QWord($8000000000000000);
 end;
 
 function DFloor(D: Double): Double;

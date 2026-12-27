@@ -64,7 +64,7 @@ end;
 
 function WholePart(const AValue: Double): Double;
 begin
-  {$IFDEF CPUX86_64}
+  {$IFDEF GOCCIA_CPU_X86_64}
   // the bits decide, since comparing a NaN raises an exception where the program has not masked it
   if (DoubleToBits(AValue) and not SIGN_BIT) < FRACTION_LIMIT_BITS then
   begin
