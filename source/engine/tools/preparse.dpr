@@ -7,7 +7,10 @@ program preparse;
     preparse [--module] FILE...       pre-parses each file and prints its error, if any
     preparse --bench [--module] FILE  times the pre-parser over the file (best of 5)
     preparse --list LISTFILE          per listed file "SM path": S / M the file pre-parses as a Script / Module,
-                                      lowercase if not (as scripts' v8check.js prints for V8) }
+                                      lowercase if not (as scripts' v8check.js prints for V8)
+    preparse --dump LISTFILE          per listed file "G path" (G: S a Script, T a strict Script, M a Module) the
+                                      pre-parser's whole result: its error with its offset, or every function record
+                                      and the free names of each, to compare two builds of the pre-parser }
 
 {$mode objfpc}{$H+}
 
@@ -161,6 +164,40 @@ begin
   P.Free;
 end;
 
+procedure Dump(const FN: string; G: TParseGoal; Strict: Boolean);
+var P: TPreParser; Src: UnicodeString; I, J: Integer; Fl: TFuncFlag; Line: string;
+begin
+  try
+    Src := ReadFileText(FN);
+  except
+    WriteLn(FN, ' unreadable');
+    Exit;
+  end;
+  P := TPreParser.Create(PWideChar(Src), Length(Src), G, Strict);
+  try
+    try
+      P.ParseProgram;
+      WriteLn(FN, ' ok ', P.FuncCount, ' functions ', P.FreeCount, ' free names');
+      for I := 0 to P.FuncCount - 1 do
+        with P.Funcs[I] do
+        begin
+          Line := Format('  %d: %d-%d body %d container %d-%d params %d flags', [I, Start, Stop, BodyStart, CStart,
+            CStop, ParamCount]);
+          for Fl := Low(TFuncFlag) to High(TFuncFlag) do
+            if Fl in Flags then Line := Line + ' ' + IntToStr(Ord(Fl));
+          if Name <> nil then Line := Line + ' name ' + UTF8Encode(StrToUnicode(Name));
+          Line := Line + ' free';
+          for J := FreeStart to FreeStart + FreeCount - 1 do Line := Line + ' ' + UTF8Encode(StrToUnicode(P.FreeNames[J]));
+          WriteLn(Line);
+        end;
+    except
+      on E: EScanError do WriteLn(FN, ' error ', E.Pos, ' ', E.Message);
+    end;
+  finally
+    P.Free;
+  end;
+end;
+
 procedure Bench(const FN: string; Module: Boolean);
 var Src: UnicodeString; R: Integer; T0, Best: QWord; P: TPreParser; G: TParseGoal;
 begin
@@ -210,6 +247,19 @@ begin
       if PreParseSource(Src, pgModule, True, Msg2, Line, Col) then Tag := Tag + 'M' else Tag := Tag + 'm';
       WriteLn(Tag, ' ', Prefixes[I], ' | ', Msg, ' | ', Msg2);
     end;
+    Exit;
+  end;
+  if (ParamCount >= 2) and (ParamStr(1) = '--dump') then
+  begin
+    Prefixes := TStringList.Create;
+    Prefixes.LoadFromFile(ParamStr(2));
+    for I := 0 to Prefixes.Count - 1 do
+      if Length(Prefixes[I]) > 2 then
+        case Prefixes[I][1] of
+          'S': Dump(Copy(Prefixes[I], 3, MaxInt), pgScript, False);
+          'T': Dump(Copy(Prefixes[I], 3, MaxInt), pgScript, True);
+          'M': Dump(Copy(Prefixes[I], 3, MaxInt), pgModule, True);
+        end;
     Exit;
   end;
   if (ParamCount >= 2) and (ParamStr(1) = '--t262') then

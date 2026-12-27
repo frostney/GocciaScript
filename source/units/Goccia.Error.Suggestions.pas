@@ -105,6 +105,7 @@ const
   SSuggestAwaitInAsyncBody = 'Await the value in the body of an async function';
   SSuggestValidAssignmentTarget = 'Only variables and properties can be assigned to';
   SSuggestValidIncrementTarget = 'Only variables and properties can be incremented or decremented (e.g., x++ or obj.x--)';
+  SSuggestParenthesizeUpdate = 'Wrap the update in parentheses to use its result, e.g. (x++).toString()';
 
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';

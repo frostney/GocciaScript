@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.EngineFault;
 
 type
   TSampler = class(TThread)
@@ -148,6 +148,10 @@ begin
   ReportSuiteError(E);
 end;
 
+var
+  { --max-memory was given: its value, 0 for the default ceiling, wins over a test file's goccia.json }
+  MaxMemoryGiven: Boolean;
+
 { --test: the language profile and source type of the nearest goccia.json (Goccia.CLI.ConfigFile, as the CLIs find
   it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
@@ -197,7 +201,7 @@ begin
   ModuleSources := Flag('experimental-js-module-source');
   if not FindConfigEntry(Entries, 'source-type', SourceType) then SourceType := '';
   { --max-memory wins over the file }
-  if (HeapCeiling <= 0) and FindConfigEntry(Entries, 'max-memory', V) and TryParseByteSize(V, Bytes, SizeErr) and
+  if not MaxMemoryGiven and FindConfigEntry(Entries, 'max-memory', V) and TryParseByteSize(V, Bytes, SizeErr) and
      (Bytes > 0) then
     HeapCeiling := Bytes;
   { every key as a JSON string (an array's elements as a list), the first entry for a key winning }
@@ -501,7 +505,7 @@ const
     (Name: '--gc-stress';        ShortName: '';   ValueMetavar: '';           Description: 'Run a minor collection on every allocation (major every 8th)'),
     (Name: '--gc-verify';        ShortName: '';   ValueMetavar: '';           Description: 'Verify the GC heap before and after every collection'),
     (Name: '--trace-throw';      ShortName: '';   ValueMetavar: '';           Description: 'Trace thrown exceptions'),
-    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB)'),
+    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB; 0 for the default)'),
     (Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit, its compile included (e.g. 500ms, 5s, 2m, or plain milliseconds)'),
     (Name: '--max-instructions'; ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum bytecode and native instruction units (0 disables)'),
     (Name: '--max-stack';        ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum call frame depth below entry (0 uses VM bound)')
@@ -740,19 +744,21 @@ begin
         case OptId of
           optMaxMemory:
           begin
-            if not TryParseByteSize(OptVal, MaxMem, SizeErr) or (MaxMem <= 0) then
+            { 0 is the engine's default ceiling, as for GocciaRunner }
+            if not TryParseByteSize(OptVal, MaxMem, SizeErr) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-memory: ', Arg, ' (', SizeErr, ')');
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
             HeapCeiling := MaxMem;
+            MaxMemoryGiven := True;
           end;
           optTimeout:
           begin
             if not TryParseDurationMilliseconds(OptVal, Limits.TimeoutMs, SizeErr) or (Limits.TimeoutMs < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --timeout: ', Arg, ' (', SizeErr, ')');
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
           end;
           optMaxInstructions:
@@ -760,7 +766,7 @@ begin
             if not TryStrToInt64(OptVal, Limits.MaxInstructions) or (Limits.MaxInstructions < 0) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-instructions: ', Arg);
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
           end;
           optMaxStack:
@@ -768,7 +774,7 @@ begin
             if not TryStrToInt64(OptVal, MaxStack) or (MaxStack < 0) or (MaxStack > High(Integer)) then
             begin
               WriteLn(ErrOutput, 'Invalid value for --max-stack: ', Arg);
-              Halt(EXIT_CODE_USAGE);
+              Halt(1);
             end;
             Limits.MaxStack := Integer(MaxStack);
           end;
@@ -835,10 +841,12 @@ begin
     on E: ETextTooLong do
     begin
       WriteLn('parse error: ', E.Message);
-      Halt(2);
+      Halt(1);
     end;
   end;
   if TestMode then RunTestFile(FileName, SrcText, Limits, EntryProfile.AnnexB);
+  { without --max-memory, or with 0, the default ceiling, as GocciaRunner and --test (InstallHostGlobals) have it }
+  if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
   { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB (1 MiB on WebAssembly) }
   HeapInit(EngineNurseryBytes);
   VMInit;
@@ -917,11 +925,12 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then AbortOnEngineFault(FileName, E);
       { the run's limits stopped the parse, or its deadline passed before the parse failed on its own: the limit's
         exit, as RecordCompileFailure reports such a failure (the look reads the clock) }
       if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('parse error: ', E.Message);
-      Halt(2);
+      Halt(1);
     end;
   end;
   { the AST holds no token (but spans point at the lexer's coordinates): free the tokens before compiling, whose
@@ -954,9 +963,10 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then AbortOnEngineFault(FileName, E);
       if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('compile error: ', E.Message);
-      Halt(3);
+      Halt(1);
     end;
   end;
   T4 := GetTickCount64;

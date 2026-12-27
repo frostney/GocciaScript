@@ -348,14 +348,16 @@ the same, nor anything [outside the heap](#heap-layout).
 `EngineDone` (`Goccia.Engine`) frees the thread's engine: `VMDone` releases the VM's stacks and roots, then `HeapDone`
 frees every page, large cell, the nursery, the atoms, the key atoms and every shape, without running anything per
 cell. Function templates and lazy sources go after it. Nothing from the engine may be used afterwards, and the
-thread's next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
+next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
 
 ### Threading model
 
-Every piece of engine state, the heap included, is a threadvar, so a thread that calls `EngineInit` has an engine and
-a heap of its own, and values never cross threads ([Engine README](engine/README.md)). Each thread has its own `HeapCeiling`:
+Every piece of engine state, the heap included, is a threadvar, so values never cross threads
+([Engine README](engine/README.md)). A thread can have several engines, each with a heap, roots and limit of its own:
+those of an engine that is not current are saved with it, and a collection only ever sees the current engine's
+([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). Each engine has its own `HeapCeiling`:
 GocciaTestRunner's workers each set the limit for the file they run, and an agent thread (`Goccia.Agent`) takes its
-starter's. The limit is per thread, so N workers may hold up to N times it.
+starter's. The limit is per engine, so N workers may hold up to N times it.
 
 `HeapExternalBytes` is the exception: it is one process-wide counter, updated with interlocked adds, because a
 SharedArrayBuffer block is shared between threads and released when its last holder lets go. Every thread's limit
@@ -374,14 +376,14 @@ The functions come from `Goccia.HostAPI`'s natives and the getters from the host
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
 `Goccia.build.gcStress` is `true` while one of the run-time switches below, `--gc-stress`, `--gc-verify` or
 `GOCCIA_GC_VERIFY`, is on ([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md));
-the engine has no stress build, and `./build.pas --gc-stress` stops with a pointer to the two flags.
+the engine has no stress build.
 
 ## GC Stress and Verification
 
 A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
 makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
 a normal run still has young when the window opens, which `GCStressAt` covers (below). The command-line flags belong to the
-`goccia` host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the
+`goccia` host (`source/engine/goccia.dpr`, built by `lwpt build engine` into `build/engine/goccia`); GocciaRunner and the
 other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` reach every host (below).
 
 | Setting | Effect |
@@ -394,7 +396,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `./build.pas engine testrunner`):
+`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `lwpt build engine testrunner`):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
@@ -412,7 +414,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 To reproduce one finding:
 
 ```bash
-./build.pas engine testrunner
+lwpt build engine testrunner
 GOCCIA_HOST=1 GOCCIA_NURSERY_KB=16 ./build/engine/goccia --gc-verify scripts/engine/regress/closure-alloc.js
 GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 ./build/GocciaTestRunner -P tests/built-ins/Goccia/gc/deep-object-chains.js
 ```

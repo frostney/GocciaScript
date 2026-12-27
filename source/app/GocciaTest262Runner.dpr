@@ -36,6 +36,7 @@ uses
 
   Goccia.Capabilities,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.JSON.Utils,
   Goccia.Profiler,
   Goccia.Profiler.Report,
@@ -55,7 +56,7 @@ uses
   Goccia.Test262.Corrections,
   Goccia.ThreadCleanupRegistry;
 
-{ TEST262_CORRECTIONS: scripts/test262-patches, compiled in by build.pas }
+{ TEST262_CORRECTIONS: scripts/test262-patches, compiled in by scripts/hooks/test262-corrections.pas }
 {$I Goccia.Test262Corrections.inc}
 
 const
@@ -2359,7 +2360,7 @@ begin
   { a fault anywhere in the coordinator's own lifetime, its construction and
     destruction and the build's snapshot stage included, stops it (ADR 0201) }
   try
-    { build.pas snapshots the compiled preludes from a run with GOCCIA_SNAPSHOT_OUT set: a host's, as the other apps
+    { the build snapshots the compiled preludes from a run with GOCCIA_SNAPSHOT_OUT set: a host's, as the other apps
       take them }
     if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
     begin

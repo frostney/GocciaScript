@@ -19,7 +19,8 @@ uses
   Goccia.Modules.Resolver,
   Goccia.ObjModel,
   Goccia.VM,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   ECheckFailed = class(Exception);

@@ -7,6 +7,9 @@
 [#2053](https://github.com/frostney/GocciaScript/issues/2053), [#823](https://github.com/frostney/GocciaScript/issues/823),
 [#864](https://github.com/frostney/GocciaScript/issues/864), [#3513](https://github.com/frostney/GocciaScript/issues/3513)
 
+**Refined by [ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md):** a thread can have several engines. A use of a handle makes its engine current, and a use
+through another engine of the same thread is refused as `gvsOtherEngine`.
+
 ## Context
 
 A host got a script's values as text, or worked on the engine's own `TValue`. A `TValue` is a word that is right until

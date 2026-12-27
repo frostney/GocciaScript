@@ -10,23 +10,25 @@
 
 ## Executive Summary
 
-- **Self-hosted build** — `./build.pas` is a FreePascal script via `instantfpc`; no Make/CMake/npm required
-- **Two modes** — `--dev` (default: debug info, checks) and `--prod` (O4, stripped, smart-linked)
-- **CI/CD** — `ci.yml` for main/tags (full platform matrix), `pr.yml` for PRs (ubuntu-latest x64 only, with benchmark comparison, plus an i386-win32 build of the production programs that checks their SafeSEH inputs)
-- **Auto-formatter** — `./format.pas` with Lefthook pre-commit hook enforces code style automatically
-- **Automatic clean retry** — when FPC fails with a stale-state symptom, `build.pas` wipes that target's unit directory and retries it once; a failure that survives the retry is diagnosed from its output
+- **One tool** — [lwpt](https://github.com/frostney/lwpt) builds, tests and formats the project from `lwpt.toml`; no Make, CMake or npm required ([ADR 0355](adr/0355-gocciascript-is-an-lwpt-package.md))
+- **Two modes** — development (the default) and `--mode release` (stripped, smart-linked); the engine's programs are optimized in both
+- **CI/CD** — `ci.yml` for main/tags (full platform matrix), `pr.yml` for PRs (ubuntu-latest x64, with benchmark comparison, plus the i386-win32 programs with a check of their SafeSEH inputs and that target's Pascal tests)
+- **Auto-formatter** — `lwpt format`, which a Lefthook pre-commit hook runs
+- **No clean builds** — lwpt compiles into directories of its own and reuses a result only when the compiler, the options and every source are the same
 
-GocciaScript uses a self-hosted build script written in FreePascal, executed via `instantfpc`. No external build tools (Make, CMake, npm) are required beyond the FreePascal compiler itself. Win32 builds also apply [audited SafeSEH metadata](contributing/win32-safeseh.md).
+What this page says of lwpt is what this repository sets; lwpt's [build guide](https://github.com/frostney/lwpt/blob/main/docs/user/build-system.md) describes the commands, the cache and the manifest in full. Win32 builds also apply [audited SafeSEH metadata](contributing/win32-safeseh.md).
 
 This file is the authoritative command reference for local builds and CLI usage. Root-level files such as `README.md`, `CONTRIBUTING.md`, and `AGENTS.md` link here instead of duplicating the complete command list. On Linux and macOS a path on the command line (a positional file, a path option, an import scope's `node_modules=<dir>`, an `--alias`, `--add`, `--remove` and `--update`, and `--module`'s name) is read as the UTF-8 of its bytes in every locale, as every file name is: an argument whose bytes are not UTF-8 fails with status 2 and `[<option>] <value>: the path's bytes are not UTF-8, and a file name is UTF-8 in every locale`, and a run from a working directory whose name is not UTF-8 with status 2 and `the working directory's name is not UTF-8: <path>; run from a directory whose name is UTF-8`, each byte outside UTF-8 shown as `\xHH`, and a run from one whose name the system does not give (deeper than the 4,096 bytes Linux gives) with status 2 and `the working directory's name cannot be read: <reason>; run from another directory`; `--help` answers before each ([ADR 0340](adr/0340-a-file-name-is-utf-8-in-every-locale.md), [ADR 0366](adr/0366-a-module-name-or-import-map-key-argument-is-utf-8-in-every-locale-and.md)).
 
 ## Prerequisites
 
-See [Build from source](../README.md#build-from-source) in the README for FPC installation instructions.
+See [Build from source](../README.md#build-from-source) in the README for the commands that install both.
 
-- **instantfpc** — Comes bundled with FreePascal. Used to run `build.pas`, `format.pas` and `safeseh.pas` as scripts. instantfpc caches a compiled script under its file name, and its per-user default cache (`~/.cache/instantfpc`) would give every checkout's `build.pas` the same entry, so two runs from different worktrees would collide or run each other's script. Each shebang therefore passes `--set-cache` with the checkout's own `build/instantfpc cache` directory. The path is relative, like `-Fu./source/shared`, so run the scripts from the repository root. The space in the name makes instantfpc quote the path in the compiler command line, which keeps a checkout path containing an apostrophe working (one containing a double quote still fails to compile). The shebang is a single `env -S` word with `\_` for each separating space, because macOS splits a shebang line at its spaces before `env` reads it. PowerShell on Windows does not read the shebang, so the [steps there](../README.md#build-from-source) give the unit path in `INSTANTFPCOPTIONS`. `instantfpc` then uses its per-user cache, which notices a change to `build.pas` but not to `source/shared`: after one, delete `%LOCALAPPDATA%\.cache\instantfpc`.
+- **lwpt** 1.0 or later on the `PATH`. Its packages are committed in `.lwpt/`, so a checkout builds without a network.
 
-- **FreePascal 3.3.1** from [fpc-toolchain](https://github.com/frostney/fpc-toolchain), the build [`toolchain.lock`](../toolchain.lock) pins: the engine needs its native-TLS threadvars and code generator fixes. Install it with fpc-toolchain's `install.sh --lock toolchain.lock` ([Build from source](../README.md#build-from-source)). On Linux and macOS, `build.pas` compiles with that build whenever it is installed in `$FPC_TOOLCHAIN_ROOT` (by default `~/.local/share/fpc-toolchains`), whatever `fpc` is first on `PATH`, so no shell has to select it: it runs `toolchains/<identity>/bin/fpc` with `-n` and that build's own `etc/fpc.cfg`, as fpc-toolchain's `fpc-<version>` front-end does, so a `~/.fpc.cfg` does not change it either. Without it, and on Windows, `build.pas` runs the `fpc` on `PATH`; on Linux and macOS it also says how to install the pinned build. The engine targets stop on a compiler older than 3.3.1. Every build prints the compiler it runs (`Compiler: FPC 3.3.1+22 ...`), and each unit directory records that command in `compiler-command.txt`, which `scripts/engine/unit-fpc.sh` uses where `run-with-fetch-server.sh` and `script-artifact-imports-test.sh` compile a program against those units. Moving to another build follows the CI paragraph under [How `build.pas` Works](#how-buildpas-works). `build.pas` itself is compiled by the `instantfpc` on `PATH`, whichever FPC that is: it and `source/shared` build on FPC 3.2.2 and later. The applications also build for WebAssembly ([WebAssembly](webassembly.md)).
+- **FreePascal 3.3.1** from [fpc-toolchain](https://github.com/frostney/fpc-toolchain), the build [`toolchain.lock`](../toolchain.lock) pins: the engine needs its native-TLS threadvars and code generator fixes. Install it with fpc-toolchain's `install.sh --lock toolchain.lock` ([Build from source](../README.md#build-from-source)). lwpt compiles with the `fpc` on the `PATH` and stops when it is not version 3.3.1. Every build of 3.3.1 answers that version, so `scripts/hooks/check-toolchain.pas` runs before each build and test run and warns when `fpc -iW` is not the build the lock pins. Moving to another build follows the paragraph under [Compiler in CI](#compiler-in-ci). The applications also build for WebAssembly ([WebAssembly](webassembly.md)).
+
+- **instantfpc** — comes with FreePascal and runs `safeseh.pas` and the scripts in `scripts/hooks/`. lwpt gives each script it starts a cache directory of its own. A script you start yourself uses the per-user cache (`~/.cache/instantfpc`), which names an entry after the script's file, so two worktrees that start one at the same time can collide: pass `--set-cache` with a directory in the checkout, as `safeseh.pas`'s first line does.
 
 The applications run on the engine, which builds with FreePascal only; Delphi support is planned for a later release ([ADR 0188](adr/0188-the-delphi-projects-and-the-wasm-test-runner-leave-with-the-old-engine.md)).
 
@@ -34,71 +36,87 @@ The applications run on the engine, which builds with FreePascal only; Delphi su
 
 ### Build Modes
 
-The build script supports two modes via `--dev` (default) and `--prod` flags. The old engine's `--gc-stress` and `--layout-probe` builds are gone: the engine's binaries take `--gc-stress` and `--gc-verify` at run time, and `scripts/engine/gcstress.sh` runs them under small nurseries (see [Engine](engine/README.md)). For a program linked with its code at other addresses, as a placement control, build with `GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4"` ([Code layouts](code-placement.md#code-layouts)).
-
 ```bash
-./build.pas runner              # Dev build (default)
-./build.pas loaderbare          # Dev build of Bare Script Loader
-./build.pas test262runner       # Dev build of native Test262 runner
-./build.pas --dev runner        # Explicit dev build
-./build.pas --prod runner       # Production build
-./build.pas --prod              # Production build of all components
-./build.pas --clean --prod      # Clean, then production build of all components
-./build.pas --prod runner repl  # Production build of specific components
+lwpt build runner                     # Development build (the default)
+lwpt build --mode release runner      # Release build
+lwpt build --mode release             # Release build of all programs
 ```
+
+`--mode release` strips a program and links only the code it uses; a development build keeps line numbers. The engine's programs are optimized and without range, overflow and assertion checks in both modes ([Compiler Flags](#compiler-flags)). The engine's binaries take `--gc-stress` and `--gc-verify` at run time, and `scripts/engine/gcstress.sh` runs them under small nurseries (see [Engine](engine/README.md)). For a program linked with its code at other addresses, as a placement control, build `benchmarkrunner-layouts` ([Code layouts](code-placement.md#code-layouts)).
 
 ### Build Everything
 
 ```bash
-./build.pas           # Dev build of all components
-./build.pas --prod    # Production build of all components
+lwpt build                  # Development build of all programs
+lwpt build --mode release   # Release build of all programs
+lwpt build --list           # Name every entry
 ```
 
-Builds all components in order: tests, runner, loaderbare, fuzzharness, testrunner, test262runner, tomlcompliancerunner, yamlcompliancerunner, benchmarkrunner, bundler, repl, and engine, the target for the engine's own command-line binary in `build/engine/goccia` (see [Engine](engine/README.md#build)). Each application embeds the engine's compiled JavaScript preludes: `build.pas` compiles it, runs it once to snapshot the preludes, and compiles it again when the snapshot changed. The default full build does not clean first; pass `--clean` explicitly when you need to remove stale build artifacts. `./build.pas generate` writes only the sources those builds generate (the version include, the test262 corrections and, where a prelude changed, its [committed include](adding-built-in-types.md#a-new-prelude-file) in `source/generated`) and builds nothing; the full build leaves it out, and CI's `compile-programs.py` runs it before it builds several applications at once, so that none of them rewrites a file another one's compiler is reading. The date baked into the version include is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set, as `compile-programs.py` sets it once for its whole step, to the UTC date unless its environment sets one.
+`lwpt.toml` has an entry (`[build.<name>]`) for each program. A build without names builds each entry except those with `default = false`: the recorders below, the fault-injection, fuzzing and layout variants, the Win32 exception probes and the WebAssembly programs. Name one to build it.
+
+Each application embeds the engine's JavaScript preludes compiled. lwpt builds `<name>-recorder` first, the program for this machine without them; `scripts/hooks/prelude-snapshot.pas` runs it once and writes the include `<name>` compiles in.
+
+### What a Build Writes First
+
+Four scripts run before every build (`[prebuild]`) and every test run (`[pretest]`):
+
+| Script | What it does |
+|--------|--------------|
+| `scripts/hooks/check-toolchain.pas` | Warns when the compiler is not the build `toolchain.lock` pins |
+| `scripts/generate-preludes.pas` | Brings each prelude's [committed include](adding-built-in-types.md#a-new-prelude-file) in `source/generated` up to date |
+| `scripts/hooks/version-include.pas` | Writes git's version, the commit and the date to `build/generated/Goccia.Version.Generated.inc` |
+| `scripts/hooks/test262-corrections.pas` | Brings the test262 corrections in `source/generated/Goccia.Test262Corrections.inc`, which is committed, up to date |
+
+`build/generated` comes before `source/generated` on the include path, so this repository's programs carry the version from git, and a project that compiles the engine from source gets the committed include with the last release's version. The date is today's, or `GOCCIA_BUILD_DATE` (`yyyy-mm-dd`) when it is set.
+
+After a program is linked, `scripts/hooks/finish-program.pas` applies and checks a Win32 program's [SafeSEH table](contributing/win32-safeseh.md) and keeps its map in `build/maps/<mode>/`, and runs `scripts/engine/tlsscan.py` over an engine program for Linux x86-64.
 
 ### Build Specific Components
 
 ```bash
-./build.pas repl             # Interactive REPL
-./build.pas runner           # Runner (host mode and sandbox mode)
-./build.pas loaderbare       # Bare Script Loader (core engine only)
-./build.pas fuzzharness      # Fuzz harness
-./build.pas testrunner       # JavaScript test runner + native FFI fixture
-./build.pas test262runner    # Native Test262 conformance runner
-./build.pas tomlcompliancerunner yamlcompliancerunner # Native TOML and YAML compliance runners
-./build.pas benchmarkrunner  # Performance benchmark runner
-./build.pas bundler          # Bundler (compile to .gbc)
-./build.pas tests            # Pascal unit tests
-./build.pas tests --test=Goccia.HashMap --test=Goccia.OrderedMap --run-tests  # Selected programs
+lwpt build repl             # Interactive REPL
+lwpt build runner           # Runner (host mode and sandbox mode)
+lwpt build loaderbare       # Bare Script Loader (core engine only)
+lwpt build fuzzharness      # Fuzz harness
+lwpt build testrunner       # JavaScript test runner
+lwpt build test262runner    # Native Test262 conformance runner
+lwpt build tomlcompliancerunner yamlcompliancerunner # Native TOML and YAML compliance runners
+lwpt build benchmarkrunner  # Performance benchmark runner
+lwpt build bundler          # Bundler (compile to .gbc)
+lwpt build engine           # The engine's own command-line binary, build/engine/goccia
 ```
 
-During development, always name the needed targets and run only the relevant test files or directories; the contribution gate still requires the full JavaScript suite. Multiple components can be specified:
+During development, always name the needed entries and run only the relevant test files or directories; the contribution gate still requires the full JavaScript suite.
+
+### Run Pascal Tests
 
 ```bash
-./build.pas runner repl
+lwpt test                                          # Compile and run every *.Test.pas program
+lwpt test source/shared/Goccia.HashMap.Test.pas    # Selected programs
+lwpt test --mode release                           # With the release flags, as CI does
+lwpt test --bail=1                                 # Stop at the first failure
 ```
 
-For `tests`, repeatable `--test=<substring>` filters select the union of matching source paths, ignoring case and normalizing path separators. Use a full filename or relative path for a single program; empty filters or an empty selection fail before cleaning or compiling. No filter selects all programs. `--run-tests` executes only the selected binaries, sequentially after all selected compiles succeed, each with an empty temp folder of its own, and returns non-zero if a program fails, leaves anything in that folder, or leaves the folder gone or unreadable ([Temp Directories in Pascal Tests](testing.md#temp-directories-in-pascal-tests)). Both options require the `tests` target. Test compilation defaults to four concurrent jobs, capped by CPU and selected-program counts; `--jobs=<positive integer>` overrides that limit, still capped by CPU count. Each compile and retry has its own unit cache; a failed compile stops new work and waits for active compilers before exiting non-zero.
+Each program runs with an empty temp folder of its own and fails when it leaves anything there ([Temp Directories in Pascal Tests](testing.md#temp-directories-in-pascal-tests)). The FFI tests load `fixtures/ffi/libfixture.*`: build it first with `bash fixtures/ffi/build.sh`, which needs a C compiler.
 
-### Clean Builds
+### Cross-compiling
+
+`FPC_TARGET_CPU` and `FPC_TARGET_OS` select another target the toolchain has units for (`install.sh --targets`):
 
 ```bash
-./build.pas --clean              # Clean, then build all components
-./build.pas --clean runner       # Clean then build the runner
+FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32 lwpt build --mode release runner
 ```
 
-`./build.pas loader` and `./build.pas sandboxrunner` fail with a message naming
-the replacement: 0.14 renamed `GocciaScriptLoader` to `GocciaRunner` and merged
-`GocciaSandboxRunner` into its [sandbox mode](#gocciarunner-sandbox-mode).
+The prelude snapshot holds the same bytes on every platform, so its recorder is still built for this machine. A target's library directories belong in FPC's own configuration file, which `PPC_CONFIG_PATH` can replace: `.github/actions/setup-lwpt/link-config.sh` writes one for CI. The WebAssembly entries name their target themselves ([WebAssembly](webassembly.md#building)).
 
-Cleaning is explicit. `./build.pas` and `./build.pas --prod` build all components without cleaning; use `./build.pas --clean` for a clean full build or `./build.pas --clean <target...>` to clean only the selected targets' unit caches, those of both modes, before building them. For `tests`, filters also scope cleaning. Other targets, executable files, and the legacy shared cache are preserved.
+### No Clean Builds
 
-FPC 3.2.2 can report stale compiled state as misleading messages such as `Internal error`, `Compilation raised exception internally` or `Error while compiling resources`. When a target's compile fails with one of those, `build.pas` prints `FPC reported a stale-state error for <target>; retrying once from a clean unit directory`, wipes only that target's unit directory and compiles it once more. An ordinary compile error is not retried. If the retry also fails, `build.pas` reports its output and exits non-zero; the target was already rebuilt from an empty unit directory, so diagnose the reported source line.
+lwpt compiles each program into a private directory and publishes it when it is linked. A reused result or unit has the compiler, the options and the content of every source in its key, so a branch switch, a merge or another compiler build cannot leave a stale one behind. A failed compile is a problem in the reported source line. `--clean` compiles everything again from empty directories, and `--no-cache` neither reads nor writes the cache.
 
 ### Compile and Run
 
 ```bash
-./build.pas runner && ./build/GocciaRunner ./example.js
+lwpt build runner && ./build/GocciaRunner ./example.js
 printf "const x = 2 + 2; x;" | ./build/GocciaRunner
 printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => { bench("sum", () => 1 + 1); });\n' | ./build/GocciaBenchmarkRunner --source-type=module
 ```
@@ -110,14 +128,14 @@ Leading Unix shebang lines such as `#!/usr/bin/env goccia` are treated as commen
 For a smaller runtime surface without the loader runtime profile, build and run the Bare Script Loader:
 
 ```bash
-./build.pas loaderbare && ./build/GocciaScriptLoaderBare example.js
+lwpt build loaderbare && ./build/GocciaScriptLoaderBare example.js
 printf "Goccia.version;" | ./build/GocciaScriptLoaderBare --print
 ```
 
 Run a pinned Test262 checkout with the dedicated native runner:
 
 ```bash
-./build.pas test262runner
+lwpt build test262runner
 ./build/GocciaTest262Runner \
   --suite-dir=/path/to/test262 \
   --jobs=4 \
@@ -137,12 +155,14 @@ Coverage and profiling output are available from the runner:
 ### Compile and Test
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 
-`./build.pas testrunner` also builds `fixtures/ffi/libfixture.*` for the
-current platform, which the folder-configured FFI JavaScript tests need.
+The folder-configured FFI JavaScript tests need the fixture library for the
+current platform: build it with `bash fixtures/ffi/build.sh`, which needs a C
+compiler.
 
 Useful test-runner forms:
 
@@ -495,7 +515,7 @@ on. The guest sees only that filesystem and may import `"fs"` and `"goccia"`
 reach, how inputs are copied in and written back, and the config section.
 
 ```bash
-./build.pas runner
+lwpt build runner
 
 # Empty filesystem; the entry is copied to /main.js.
 ./build/GocciaRunner main.js --sandbox
@@ -575,21 +595,20 @@ rules for copy targets, entries, and write-back are in
 
 ## Shared Library
 
-`build/lwpt` builds the engine as a shared library for programs in other languages. It is a test bed for
+`lwpt build goccia` builds the engine as a shared library for programs in other languages. It is a test bed for
 [#823](https://github.com/frostney/GocciaScript/issues/823), not a product: its five exports are temporary,
 [#865](https://github.com/frostney/GocciaScript/issues/865) replaces them, and no release or nightly contains the
 library. To embed the engine today, use its [Pascal API](embedding.md).
 
 ```bash
-scripts/library/install-lwpt.sh            # build/lwpt, once
-build/lwpt build goccia --mode release     # build/library/libgoccia.so, libgoccia.dylib or goccia.dll
+lwpt build --mode release goccia           # build/library/libgoccia.so, libgoccia.dylib or goccia.dll
 scripts/library/library-test.sh            # use it from C; needs cc, or the compiler CC names
 ```
 
-- **lwpt.** [lwpt](https://github.com/frostney/lwpt) reads [`lwpt.toml`](../lwpt.toml). No release of it builds libraries yet, so `install-lwpt.sh` compiles the exact commit in `.github/actions/setup-lwpt/lwpt-commit.txt`. The script and `lwpt build` run the `fpc` on `PATH`, and the script stops when that is not the build `toolchain.lock` pins ([Prerequisites](#prerequisites)). After a change to `[package]` in `lwpt.toml`, run `build/lwpt install` and commit `lwpt.cfg` and `lwpt.lock`.
-- **Compared with the programs.** Use `--mode release`: with the entry's flags it optimizes as `build.pas --prod` does for the engine's programs, with the same defines and floating-point rules. Three things differ: the code is position-independent, as a library's has to be; lwpt also passes `-CX -XX`, which leave out unused code when linking; and the library compiles the preludes each time it makes an engine, because only `build.pas` embeds their snapshot so far. On Linux x64 the build also checks the library's threadvar addresses, as [`build.pas` does](engine/README.md#build).
-- **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for `build.pas`.
-- **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
+- **Not in a plain `lwpt build`.** The entry has `default = false`, so name it.
+- **Compared with the programs.** Its flags in [`lwpt.toml`](../lwpt.toml) are those of the engine's programs. Two things differ: the code is position-independent, as a library's has to be, and the library compiles the preludes each time it makes an engine, because it carries no prelude snapshot. On Linux x64 the build also checks the library's threadvar addresses, as [it does for the programs](engine/README.md#build). On 32-bit Windows the library has no SafeSEH table.
+- **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for the programs.
+- **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing a thread's last engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
 - **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
 - **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
 - **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
@@ -609,45 +628,24 @@ All compiled binaries go to the `build/` directory:
 | `build/GocciaFuzzHarness` | `source/app/GocciaFuzzHarness.dpr` | Crash harness that drives one input through the lexer, parser, compiler, and VM |
 | `build/GocciaBenchmarkRunner` | `source/app/GocciaBenchmarkRunner.dpr` | Performance benchmark runner for files or stdin input |
 | `build/GocciaBundler` | `source/app/GocciaBundler.dpr` | Bundler (source to `.gbc`) |
-| `build/Goccia.HashMap.Test` | `*.Test.pas` | Pascal unit test binaries |
 
-Intermediate files (`.o`, `.or`, `.ppu`, generated resource lists) go to `build/compiled/` to keep the source tree clean. Each executable target compiles into an isolated `build/compiled/targets/<target>/` unit cache, and Pascal unit test programs compile into isolated `build/compiled/tests/<test-program>/` subdirectories so one program's FPC unit cache cannot poison the next. A development build uses a cache of its own beside the production one, with `-dev` after its name. FPC does not recompile a unit for new options, so with one cache a development build would keep units a production build made, without their checks.
+lwpt compiles in a directory of its own for each run, under `.lwpt/sessions/`, and leaves no unit files in `build/`. `build/generated/`, `build/recorders/`, `build/snapshots/` and `build/maps/` hold what the scripts of a build write ([What a Build Writes First](#what-a-build-writes-first)).
 
 ## Compiler Configuration
 
-### `config.cfg` (Shared Flags)
+### Compiler Flags
 
-```text
--Fu./source/units    # Engine unit search path
--Fu./source/generated # Generated runtime data unit search path
--Fu./source/shared   # Shared infrastructure unit search path
--Fu./source/app      # CLI application unit search path
--Fu./souffle         # Legacy Souffle VM path; the directory no longer exists
--Fi./source/units    # Engine include file search path
--Fi./source/shared   # Shared include file search path
--Fi./souffle         # Legacy Souffle VM path; the directory no longer exists
--FUbuild/compiled    # Default unit output directory
--FEbuild             # Executable output directory
-```
+`units` in `lwpt.toml` gives the unit and include search paths. The flags of a program are the mode's, which lwpt adds, and then the entry's `flags`, which win:
 
-These path flags are shared by both build modes. Mode-specific flags are added by `build.pas`. Each build target overrides `-FU` to isolate its own Pascal unit cache.
-
-### Build Mode Flags
-
-These are the flags of the Pascal test programs and the TOML compliance runner. The engine's applications take theirs from `build.pas`'s engine build (`GocciaArgs`): optimized and with `-dPRODUCTION` in both modes, at `-O4`; `--prod` strips them (`-Xs`) and `--dev` keeps line info (`-gl`). A `wasm32-wasip1` build takes no debug or line info in either table, as `wasm-ld` cannot link it, and its `--dev` build keeps the name section instead (`-Xs-`) ([WebAssembly](webassembly.md#building)).
-
-| Flag | Development (`--dev`) | Production (`--prod`) |
-|------|----------------------|----------------------|
-| Optimization | `-O-` (disabled) | `-O4` (aggressive) |
-| Debug info | `-gw -godwarfsets` (DWARF) | — (none) |
-| Line info | `-gl` (debug line numbers) | — |
-| Stack checking | `-Ct` | — |
-| Range checking | `-Cr` | — |
-| Assertions | `-Sa` | — |
-| Strip symbols | — | `-Xs` |
-| Smart linking | — | `-CX -XX` |
+| Flag | Development | `--mode release` |
+|------|-------------|------------------|
+| Optimization | `-O-` (disabled) | `-O4` |
+| Debug info | `-gw -godwarfsets` (DWARF), `-gl` (line numbers) | — |
+| Stack, range and assertion checks | `-Ct -Cr -Sa` | — |
+| Strip symbols, smart linking | — | `-Xs`, `-CX -XX` |
 | Define | — | `-dPRODUCTION` |
-| Output | `build/` | `build/` |
+
+The Pascal test programs and the TOML and YAML compliance runners take the mode's flags as they are. The engine is not written for the development checks, so its programs' entries add `-O4 -dPRODUCTION -Ct- -Cr- -Sa-` in both modes. An entry's flags must not ask for debug info: FPC strips nothing from a program that has any, so a release build would grow from 15 to 50 MB. A WebAssembly entry adds `-g- -Xs`, since `wasm-ld` cannot link FPC's debug info ([WebAssembly](webassembly.md#building)). `python3 scripts/lwpt-flags.py <entry>` prints an entry's flags.
 
 ### `Goccia.inc`
 
@@ -658,6 +656,7 @@ It provides:
 ```pascal
 {$IFDEF FPC}
   {$mode delphiunicode} {$H+}      // Delphi syntax and UTF-16 `string`
+  {$codepage utf8}                 // Source files are UTF-8, also for a compiler that runs on Windows
 {$ENDIF}
 {$IFNDEF PRODUCTION}
   {$overflowchecks on}            // Runtime arithmetic overflow detection
@@ -670,24 +669,7 @@ Under the current project settings, `string` and `Char` are UTF-16 under both Fr
 
 Overflow and range checks are enabled in development mode for safety. In production builds, the `-dPRODUCTION` define disables these checks for maximum performance.
 
-## How `build.pas` Works
-
-The build script is a FreePascal program that runs via the `instantfpc` shebang:
-
-```pascal
-#!/usr/bin/env -Sinstantfpc\_-B\_"--set-cache=./build/instantfpc\_cache"\_-Fu./source/shared
-```
-
-It:
-
-1. Creates the `build/` directory if it doesn't exist.
-2. Parses `--dev`/`--prod` flags to determine the build mode (defaults to `--dev`).
-3. Parses remaining arguments to determine which components to build.
-4. Counts and prints source statistics: total lines of code (LOC), significant lines of code (SLOC, excluding blanks and comments), and file count.
-5. Chooses and prints the compiler: the driver of the fpc-toolchain build `toolchain.lock` pins when it is installed, else the `fpc` on `PATH` ([Prerequisites](#prerequisites)).
-6. Calls that compiler with `@config.cfg`, a target-specific `-FUbuild/compiled/...` override, mode-specific flags, and quiet output; Win32 retains the linked filename for its post-link step. Waits use `poRunIdle` to sleep when pipes have no output; `RunCommand` strips `poWaitOnExit`, so that option would not fix the wait.
-7. Applies `FPC_TARGET_CPU` and `FPC_TARGET_OS`, when set, as the compiler's `-P<cpu>` and `-T<os>` target overrides.
-8. For the `tests` target, auto-discovers all `*.Test.pas` files under `source/units/`, `source/shared/` and `source/app/` (including `source/app/compliance/`), applying the selected filters, compiling concurrently with a separate unit-output directory for each program and mode (`build/compiled/tests/<test-program>/`, with `-dev` for a development build), and optionally running the selected binaries.
+### Compiler in CI
 
 Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchain`](https://github.com/frostney/fpc-toolchain) action, pinned by commit, which caches the toolchain between runs. CI installs the build [`toolchain.lock`](../toolchain.lock) pins: no workflow names a version, so the action reads the lock, and `pr.yml`'s `build-main` and `benchmark-layouts` put the PR's lock over their base checkout so the PR and `main` builds they compare use one compiler. A bump changes `identity` and `sha256sums` there and also requires the [Win32 manifest re-audit](contributing/win32-safeseh.md#re-auditing-a-toolchain-update). In `ci.yml` the `build` job asks the action for its matrix target: the Linux runner cross-compiles the Linux and Windows targets and the macOS runner the Darwin ones, with `fpc -P<cpu> -T<os>` picking the compiler and the toolchain's `fpc.cfg` supplying the units and binutils. The toolchain's Apple Silicon build carries its own x86_64 cross compiler, so the macOS runner compiles `x86_64-darwin` without Rosetta 2. The Linux targets link against the pinned Ubuntu 20.04 (x86_64) and 18.04 (aarch64) glibc libraries that the job downloads and checks by SHA-256, not the runner's own, so a release needs glibc 2.29 on x86_64 and 2.17 on aarch64. The job then runs [`check-glibc-floor.sh`](../.github/scripts/check-glibc-floor.sh), which fails it when a Linux binary needs a newer glibc than its target's limit: 2.34 for x86_64, the glibc of the image the website builds on, which runs those binaries; 2.17 for aarch64. The script holds the limits and their reasons ([ADR 0248](adr/0248-linux-release-binaries-start-on-the-website-build-image-glibc.md)). The source outside `source/engine` builds on FPC 3.2.2 and 3.2.4 as well; `Goccia.inc` defines the symbols that cover the three RTL interfaces 3.2.4 changed.
 
@@ -695,9 +677,10 @@ Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchai
 
 ```text
 GocciaScript/
-├── build.pas          # Build script (entry point)
-├── config.cfg         # Shared FPC configuration
-├── lwpt.toml          # Package manifest for lwpt, which builds the shared library
+├── lwpt.toml          # Package, build entries, tests and formatter
+├── lwpt.lock          # The exact versions of lwpt's packages
+├── .lwpt/             # Those packages (cli, httpclient, semver, testing), written by lwpt install
+├── scripts/hooks/     # What a build runs before and after compiling
 ├── source/
 │   ├── app/              # CLI applications
 │   │   ├── GocciaREPL.dpr              # REPL program source
@@ -708,15 +691,16 @@ GocciaScript/
 │   │   ├── GocciaBenchmarkRunner.dpr   # Benchmark runner program source
 │   │   ├── GocciaBundler.dpr     # Bundler
 │   │   ├── Goccia.CLI.Application.pas  # CLI application base class
-│   │   ├── Goccia.CLI.Help.pas         # CLI help generation
 │   ├── library/          # The shared library and its exports
 │   ├── shared/           # Shared infrastructure
 │   │   ├── Goccia.inc    # Compiler settings and defines
-│   │   ├── TestingPascalLibrary.pas  # Pascal test framework (TTestSuite)
+│   │   ├── Goccia.CLI.Arguments.pas # Command line, over lwpt's cli package
+│   │   ├── Goccia.TestSupport.pas   # What every Pascal test program brings in
 │   │   ├── Goccia.TimingUtils.pas   # Cross-platform timing and duration formatting
 │   │   ├── Goccia.HashMap.pas       # Purpose-built hash maps
 │   │   ├── Goccia.OrderedMap.pas    # Ordered hash maps
 │   │   ├── Goccia.OrderedStringMap.pas  # String-keyed ordered maps
+│   │   ├── Goccia.StringHash.pas    # Per-process seeded hash of text a program chooses
 │   │   ├── Goccia.StringBuffer.pas  # String buffer
 │   │   ├── Goccia.FileUtils.pas     # File utilities
 │   │   ├── Goccia.BaseMap.pas       # Base map type
@@ -730,12 +714,10 @@ GocciaScript/
 │       ├── *.pas         # All engine unit source files
 │       └── *.Test.pas    # Pascal unit test programs
 └── build/             # All output (gitignored)
-    ├── compiled/      # Intermediate files
-    │   ├── *.o        # Object files
-    │   ├── *.or       # Resource object files
-    │   ├── *.ppu      # Compiled unit files
-    │   ├── targets/   # Isolated executable target unit caches
-    │   └── tests/     # Isolated Pascal test unit caches
+    ├── generated/     # Version include
+    ├── recorders/     # Programs that record the prelude snapshots
+    ├── snapshots/     # Prelude snapshots
+    ├── maps/          # Win32 link maps
     └── (binaries)     # Executable output
 ```
 
@@ -769,10 +751,6 @@ RegExp embeds this generated UCD resource by default through `source/shared/Gocc
 
 `source/generated/Generated.EncodingData.pas` is produced by `scripts/generate-encoding-data.js` from `encodings.json` and `indexes.json` at one commit of the Encoding Standard's repository (whatwg/encoding; the commit is the script's default and is recorded in the unit): the labels of every encoding but the replacement encoding, sorted for the label lookup; each single-byte encoding's index, with the one the script writes for x-user-defined (U+F780 to U+F7FF for the bytes 0x80 to 0xFF); and the indexes the legacy multi-byte decoders read (index gb18030 and its ranges, index Big5, index jis0208, index jis0212 and index EUC-KR), each trimmed to the pointers from its first to its last with a code point, which `TextDecoder` decodes with ([Built-ins](built-ins.md#textdecoder)). Run it again with a newer commit to take the standard's changes.
 
-### Generated Brotli Data
-
-`source/generated/Generated.BrotliData.pas` is produced by `scripts/generate-brotli-data.js` from one commit of the reference implementation (google/brotli; the commit is the script's default and is recorded in the unit): the format's static dictionary and its 121 word transforms, which `BrotliDecoder` reads for [compressed responses](built-ins-fetch.md#compressed-responses). The format fixes both, so the script refuses a dictionary whose SHA-256 is not the one it knows.
-
 ## CI/CD
 
 GitHub Actions CI is split into two workflow files, plus `nightly.yml`, which checks every three hours whether a newer commit has passed `ci.yml` on `main` and publishes it as the nightly prerelease if so. The scheduled `fuzz.yml` and `gc-stress.yml` runs are described in [Tooling](contributing/tooling.md#fuzzing-and-memory-safety). The daily `live-fetch.yml` run, which fetches the project's site with the nightly macOS build, is described in [Testing](testing.md#ci-integration).
@@ -795,9 +773,9 @@ Runs on the full platform matrix:
 
 Every job on the Intel macOS runner (`macos-15-intel`: `build`, `fault-build`, `test`, `benchmark` and `cli` here, `platform-build` and `platform-test` in `engine.yml`) runs `.github/scripts/disable-spotlight.sh` right after its checkout, which switches Spotlight indexing off for the rest of the job ([#3200](https://github.com/frostney/GocciaScript/issues/3200)). The runner image leaves it on, and in a job's first minutes Spotlight indexes the runner's own install tree (`actions-runner/`) whatever the job does: 127 to 468 processor seconds of the 4-core runner during the measured steps, and 408 in a job that only slept. Run twice in one job, the second run of fault-build's compile took 23 to 49 % less time when indexing was switched off between the runs, against between 6 % less and 3 % more with it off for both. The JavaScript suite's took 24 to 35 % less, against 2 to 10 % less with it off for both and 6 to 26 % less with it on for both, as Spotlight did most of its work during the first run (381 and 458 processor seconds, then 29 and 86); across jobs, its first run took 263 to 344 s with indexing on (five jobs) and 179 to 218 s with it off (three). Both CLI check jobs with indexing off took longer (663 and 985 s) than the two with it on (653 and 505 s); with two jobs each and a spread this wide, that is not a measured difference either way. Spotlight is busy on the ARM runners too, but there the same work takes 43 to 90 processor seconds and switching it off changed no step time beyond the spread, so they keep indexing on. The switch leaves the benchmark spread that pull requests compare alone, since that same-runner comparison is `pr.yml`'s Linux `benchmark` job and the macOS `benchmark` lane's single round feeds no comparison. The switch only saves time, so when it fails the job goes on and the step ends with a warning naming the exit status of `sudo -n mdutil -a -i off` and each volume's state; `test-structure` runs `.github/scripts/test-disable-spotlight.py`, which checks that the script warns whenever a volume is not off afterwards and never fails the job.
 
-**`build`** — Installs FPC 3.3.1 with its matrix target (see [How build.pas works](#how-buildpas-works)). `.github/scripts/compile-programs.py` builds every application, Pascal test and compliance runner with up to four processes at a time, limited to the runner's logical CPU count, in one queue that starts with the applications, the longest programs, so the short ones fill the cores at the end ([#3172](https://github.com/frostney/GocciaScript/issues/3172)). It compiles `build.pas` once and runs its `generate` target, then builds each application through a `build.pas --prod` run of its own, in that application's unit directories and prelude snapshot, and compiles each Pascal test and compliance runner with `-B` and all production flags in a temporary unit-output and working directory of its own; compiled units are never reused across programs or runs. It builds each application a second time, as `build.pas`'s variant `Repro`, and fails the job when an object file of an application differs between the two compiles, since one compile in a CI run left an instruction out of `Goccia.VM` that the job's other compiles of it, and every compile of that commit elsewhere, kept ([#3027](https://github.com/frostney/GocciaScript/issues/3027)); rerunning the failed job compiles again. It prints per-program times and compiler totals, saves diagnostics under `build/ci-logs/`, and prints them on failure. Any compiler failure fails the job after the other compilers finish. The staged Linux binaries must pass `check-glibc-floor.sh` ([How build.pas works](#how-buildpas-works)), and the staged binaries are uploaded as intermediate artifacts.
+**`build`** — Installs FPC 3.3.1 with its matrix target (see [Compiler in CI](#compiler-in-ci)). `.github/scripts/build-programs.sh` builds every program with `lwpt build --mode release`, builds them all again without lwpt's cache, and fails the job when a program differs between the two, since one compile in a CI run left an instruction out of `Goccia.VM` that the job's other compiles of it, and every compile of that commit elsewhere, kept ([#3027](https://github.com/frostney/GocciaScript/issues/3027)); rerunning the failed job compiles again. The staged Linux binaries must pass `check-glibc-floor.sh` ([Compiler in CI](#compiler-in-ci)), and the staged binaries are uploaded as intermediate artifacts.
 
-**`test`** (needs build) — Runs all JavaScript tests and Pascal unit tests on all platforms, then the three data-format compliance suites, which take seconds each and so share the job instead of waiting for runners of their own. They run after a failed step before them too, so each reports on its own. The FFI fixture library it builds on each target's runner (`fixtures/ffi/libfixture.so`, `.dylib` or `.dll`) is uploaded as `gocciascript-ffi-fixture-<target>`, which the release and the nightly pack into that target's archive; on Linux it is first held to the same glibc limit as the binaries (`check-glibc-floor.sh`).
+**`test`** (needs build) — Runs all JavaScript tests and, with `lwpt test --mode release`, the Pascal unit tests on all platforms, compiled on the platform they run on, then the three data-format compliance suites, which take seconds each and so share the job instead of waiting for runners of their own. They run after a failed step before them too, so each reports on its own. The FFI fixture library it builds on each target's runner (`fixtures/ffi/libfixture.so`, `.dylib` or `.dll`) is uploaded as `gocciascript-ffi-fixture-<target>`, which the release and the nightly pack into that target's archive; on Linux it is first held to the same glibc limit as the binaries (`check-glibc-floor.sh`).
 
 **TOML** — prepares the pinned `toml-test` checkout, runs `GocciaTOMLComplianceRunner` over it, trusts the runner exit status, validates the report envelope, and uploads the per-platform JSON report. The pin is bumped weekly by `.github/workflows/toml-test-bump.yml`. **YAML** — runs `.github/scripts/run-yaml-compliance.sh`, which checks out the `yaml-test-suite` commit in `tests/compliance/yaml-test-suite.pin` and runs `GocciaYAMLComplianceRunner` over it; the job trusts the runner exit status and uploads the per-platform JSON report. The pin is bumped weekly by `.github/workflows/yaml-test-bump.yml`.
 **JSON5** — verifies that the committed generated parser suite names the SHA in `tests/compliance/json5.pin`, and runs that suite together with the local stringify suite in `GocciaTestRunner`. The workflow trusts TestRunner's exit status, validates its JSON report shape, and uploads that report.
@@ -812,7 +790,7 @@ Every job on the Intel macOS runner (`macos-15-intel`: `build`, `fault-build`, `
 
 **`benchmark`** (needs build) — Runs all benchmarks on all platforms for one round (`GOCCIA_BENCH_ROUNDS=1`): nothing reads these timings, and one round shows every benchmark still runs. On main (ubuntu-latest x64), it additionally emits JSON and validates the report shape. PR comparison no longer reads a cached baseline from here — each PR builds and benchmarks `main` on its own runner ([ADR 0076](adr/0076-same-runner-benchmark-comparison.md)). The main bytecode benchmark lane also captures deterministic VM profile details, uploads the `benchmark-profile` artifact, and publishes aggregate/detail profile payloads under the separate `benchmark-profiles/` Blob namespace when `BLOB_READ_WRITE_TOKEN` is configured.
 
-**`cli`** (needs build + fault-build) — Downloads pre-built binaries and runs CLI behavior smoke tests on all platforms via Bun, through `scripts/run-cli-checks.ts`, whose list is the inventory of checks, after building the FFI fixture library; it runs them three at a time, each in a process of its own (see [Testing — CLI Behavior Tests](testing.md#cli-behavior-tests-ci-integration)). Among them, `scripts/test-engine-faults.ts` runs every application from `fault-build` and checks that a real engine fault stops it with exit `70` ([ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)). `fault-build` builds those applications for each target with the fault-injection hook (`compile-programs.py --variant FaultInjection --variant-flags=-dGOCCIA_FAULT_INJECTION`: each through a `build.pas` run of its own, as many at a time as `build` runs), on the runners and with the link libraries `build` uses, and uploads them as `fault-injection-<target>`, a name nothing that packages a build matches. Windows runs additionally assert that `GocciaRunner` does not link OpenSSL DLLs (HTTPS must use the platform TLS stack statically).
+**`cli`** (needs build + fault-build) — Downloads pre-built binaries and runs CLI behavior smoke tests on all platforms via Bun, through `scripts/run-cli-checks.ts`, whose list is the inventory of checks, after building the FFI fixture library; it runs them three at a time, each in a process of its own (see [Testing — CLI Behavior Tests](testing.md#cli-behavior-tests-ci-integration)). Among them, `scripts/test-engine-faults.ts` runs every application from `fault-build` and checks that a real engine fault stops it with exit `70` ([ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)). `fault-build` builds those applications for each target with the fault-injection hook (the `-faults` entries of `lwpt.toml`), on the runners and with the link libraries `build` uses, and uploads them as `fault-injection-<target>`, a name nothing that packages a build matches. Windows runs additionally assert that `GocciaRunner` does not link OpenSSL DLLs (HTTPS must use the platform TLS stack statically).
 
 **`artifacts`** (needs test + awfy + jetstream + web-tooling + benchmark + cli, main only) — Uploads production binaries after all checks pass, deriving the executable names from the `source/app/*.dpr` entrypoints. The rolling `nightly` prerelease is not a `ci.yml` job: `.github/workflows/nightly.yml` runs on a schedule, every three hours, and looks for the newest `CI` run that concluded `success` for a `push` to `main`, so a cancelled, failed, tag, or dispatched run is never published. Only a commit whose `.github/workflows` tree SHA equals that of `main`'s head is a candidate: GitHub refuses to move a tag to a commit whose workflow files differ from `main`'s ("refusing to allow a GitHub App to create or update workflow … without `workflows` permission"), and the job token can never have that permission. So after a workflow change on `main`, passing commits from before it are passed over, and when none of the newest 30 commits qualifies, the run ends successfully with a notice and leaves the published nightly as it is. It publishes when that run's commit is ahead of the commit the `nightly` release names in its notes (or has diverged from it, after a rewritten `main`), or when there is no release or it names no full commit, and does nothing when no newer commit has passed or the run's one-day artifacts have expired; a manual run on `main` publishes the newest passing build at once. It checks out the run's `head_sha` and downloads that run's `gocciascript-<target>` artifacts, the six native targets' `gocciascript-ffi-fixture-<target>` included. If any of the seven target artifacts (the six native ones and `wasm32-wasip1`, which the `wasm` job uploads), a native target's FFI fixture library or a packaged archive is missing, the job fails without touching the existing release; otherwise it packages the seven targets with `.github/scripts/package-release-archive.sh`, the same script the tagged `release` job uses, moves the `nightly` tag to that commit with `git push`, and only then deletes and recreates the `nightly` prerelease from the tag, under the non-cancelling `nightly-release` concurrency group. The tag is pushed with git because `gh release create --target <sha>` asks the Releases API to create it, and for a commit that is no branch head GitHub requires a `workflows` permission the job token cannot have; a refused tag push, which can still happen when a workflow change lands on `main` between the check and the push, stops the job with the published release unchanged. The published commit is read from the release rather than the tag, so a publish that stopped after moving the tag, or after deleting the release, is published again by the next run. A commit newer than that run's, still in CI or failed, does not hold the nightly back: the newest build that passed is what gets published. Keeping the job out of `ci.yml` means a cancelled `main` run can never stop between deleting and recreating the release. A scheduled workflow uses the default branch's copy of `nightly.yml`, so changes to it take effect only after merge.
 
@@ -820,17 +798,19 @@ Every job on the Intel macOS runner (`macos-15-intel`: `build`, `fault-build`, `
 
 ### `pr.yml` — Pull requests
 
-Job graph: `plan -> build (+ build-main, benchmark-layouts, fault-build) -> test / benchmark -> benchmark-comment / awfy-report -> awfy-comment / jetstream-report -> jetstream-comment / web-tooling-workload -> web-tooling-report -> web-tooling-comment / test262 -> test262-merge -> test262-comment / boot-timing / cli`. `test`, `benchmark`, and `boot-timing` feed `timing-comment`; `docs`, `test-structure`, `website`, `wasm` and `win32-link` need only `plan`. `npm-package` needs `wasm`, whose module it packs into the [npm package](webassembly.md#the-npm-package) and uses from fresh projects. Which of these jobs a pull request runs is in [Which jobs a pull request runs](#which-jobs-a-pull-request-runs). `website` runs the site's Biome check and `bun run test` in `website/`, which nothing ran before, and type-checks it without a build (`next typegen && fumadocs-mdx && tsc --noEmit`, so route types are checked too). Loading `next.config.mjs` makes Fumadocs regenerate `.source/` without waiting for the write, and `next typegen` can exit with a file truncated, so `fumadocs-mdx` writes `.source/` again, to completion, before `tsc` reads it; Vercel's `next build` type-checks as well, but only on Vercel. The `website` job's last step fails when the pull request records more [Astryx findings](../website/README.md#getting-started) of any kind than the source has on its base branch. A new push to the pull request cancels its previous run (`cancel-in-progress`). The merge jobs (`test262-merge`, `web-tooling-report`) and the comment jobs (`awfy-comment`, `jetstream-comment`, `web-tooling-comment`, `timing-comment`, `test262-comment`) use `!cancelled()` rather than `always()`. They still run after a failed shard or workload, and a missing shard fails its merge job with the missing shards or workloads named. A cancelled run skips them, so the replaced commit shows cancelled instead of failing on artifacts the cancellation never produced, and its missing reports do not overwrite the PR comments. `.github/scripts/test-report-publishing.js` fails if a job-level `if:` in any workflow uses `always()`. The six steps that post a comment, `benchmark-comment`'s included, call GitHub's API through `actions/github-script` with `retries: 3`: a failed request, such as a `5xx` answer, a `429` or a connection that closes without an answer, is tried again after 1 s, 4 s and 9 s, and the step fails only when all four attempts do, where one such failure used to fail it. A `400`, `401`, `403`, `404` or `422` gets no pause: the action sends that request again at once, up to three times, and then fails. The same test fails if an `actions/github-script` step in any workflow sets no `retries` of 1 or more.
+Job graph: `plan -> build (+ build-main, benchmark-layouts, fault-build) -> test / benchmark -> benchmark-comment / awfy-report -> awfy-comment / jetstream-report -> jetstream-comment / web-tooling-workload -> web-tooling-report -> web-tooling-comment / test262 -> test262-merge -> test262-comment / boot-timing / cli`. `test`, `benchmark`, and `boot-timing` feed `timing-comment`; `docs`, `test-structure`, `website`, `wasm`, `win32-link` and `win32-tests` need only `plan`. `npm-package` needs `wasm`, whose module it packs into the [npm package](webassembly.md#the-npm-package) and uses from fresh projects. Which of these jobs a pull request runs is in [Which jobs a pull request runs](#which-jobs-a-pull-request-runs). `website` runs the site's Biome check and `bun run test` in `website/`, which nothing ran before, and type-checks it without a build (`next typegen && fumadocs-mdx && tsc --noEmit`, so route types are checked too). Loading `next.config.mjs` makes Fumadocs regenerate `.source/` without waiting for the write, and `next typegen` can exit with a file truncated, so `fumadocs-mdx` writes `.source/` again, to completion, before `tsc` reads it; Vercel's `next build` type-checks as well, but only on Vercel. The `website` job's last step fails when the pull request records more [Astryx findings](../website/README.md#getting-started) of any kind than the source has on its base branch. A new push to the pull request cancels its previous run (`cancel-in-progress`). The merge jobs (`test262-merge`, `web-tooling-report`) and the comment jobs (`awfy-comment`, `jetstream-comment`, `web-tooling-comment`, `timing-comment`, `test262-comment`) use `!cancelled()` rather than `always()`. They still run after a failed shard or workload, and a missing shard fails its merge job with the missing shards or workloads named. A cancelled run skips them, so the replaced commit shows cancelled instead of failing on artifacts the cancellation never produced, and its missing reports do not overwrite the PR comments. `.github/scripts/test-report-publishing.js` fails if a job-level `if:` in any workflow uses `always()`. The six steps that post a comment, `benchmark-comment`'s included, call GitHub's API through `actions/github-script` with `retries: 3`: a failed request, such as a `5xx` answer, a `429` or a connection that closes without an answer, is tried again after 1 s, 4 s and 9 s, and the step fails only when all four attempts do, where one such failure used to fail it. A `400`, `401`, `403`, `404` or `422` gets no pause: the action sends that request again at once, up to three times, and then fails. The same test fails if an `actions/github-script` step in any workflow sets no `retries` of 1 or more.
 
-Runs on **ubuntu-latest x64 only**, except that `npm-package` also uses the package on Windows; workload suites may fan out through matrices on that platform. `wasm` builds `wasm32-wasip1` modules there, and `win32-link` cross-compiles for `i386-win32`.
+Runs on **ubuntu-latest x64 only**, except that `win32-tests` runs on Windows and `npm-package` also uses the package there; workload suites may fan out through matrices on that platform. `wasm` builds `wasm32-wasip1` modules there, and `win32-link` cross-compiles for `i386-win32`.
 
-**`win32-link`** — Installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; of these programs, the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Goccia.Win32Exceptions.Test` stay on `main`. It runs beside `build`, and nothing waits on it.
+**`win32-link`** — Installs the `i386-win32` units and builds the production programs and the Win32 exception probes for that target, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`. `ci.yml`'s fault-injection build stays on `main`. It runs beside `build`, and nothing waits on it.
 
-**`build`** — Installs FPC, compiles all binaries with `--prod`, runs the YAML compliance suite with the `GocciaYAMLComplianceRunner` it built (`.github/scripts/run-yaml-compliance.sh`, as `ci.yml`'s `test` job does), stages the `source/app/*.dpr` binaries plus Pascal test executables, and uploads that staged set as `build-pr`.
+**`win32-tests`** — Compiles every Pascal test for `i386-win32` on `windows-latest`, with the same SafeSEH check, and runs it: lwpt compiles a test where it runs.
+
+**`build`** — Installs FPC and lwpt, compiles all programs with `--mode release`, runs the YAML compliance suite with the `GocciaYAMLComplianceRunner` it built (`.github/scripts/run-yaml-compliance.sh`, as `ci.yml`'s `test` job does), stages the `source/app/*.dpr` binaries, and uploads that staged set as `build-pr`.
 
 **`test`** (needs build) — Runs all JavaScript tests and Pascal unit tests.
 
-**`benchmark`** (needs build + build-main + benchmark-layouts) — Compares the PR against a `main` build measured **on the same runner**. The `benchmark-layouts` job, one leg for the PR's base commit (`github.event.pull_request.base.sha`) and one for the PR, builds each benchmark runner with the PR's `toolchain.lock`, so a compiler change never shows up as a PR's delta, and links each four more times with its code at other addresses ([Code layouts](code-placement.md#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)); the `benchmark` job then warms up the runner (discarded) and measures both builds with [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js), each run on another layout of each, and `benchmark-comment` posts the comparison; [Benchmarks](benchmarks.md#pr-benchmark-comparison) describes the method and the comment (issue #815, [ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison is advisory (comment-only, never merge-blocking). The deterministic profile diff (opcode/allocation counts) is regenerated from `build-main`'s benchmark runner. If no `main` build is available, shows results without comparison.
+**`benchmark`** (needs build + build-main + benchmark-layouts) — Compares the PR against a `main` build measured **on the same runner**. The `benchmark-layouts` job, one leg for the PR's base commit (`github.event.pull_request.base.sha`) and one for the PR, builds each benchmark runner with the PR's `toolchain.lock`, so a compiler change never shows up as a PR's delta, and links each four more times with its code at other addresses ([Code layouts](code-placement.md#code-layouts), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md)); the `benchmark` job then warms up the runner (discarded) and measures both builds with [`scripts/benchmark-ab.js`](../scripts/benchmark-ab.js), each run on another layout of each and with its stack at another place ([ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md)), and `benchmark-comment` posts the comparison; [Benchmarks](benchmarks.md#pr-benchmark-comparison) describes the method and the comment (issue #815, [ADR 0240](adr/0240-pr-micro-benchmarks-run-one-file-at-a-time-interleaved-with-a-measured.md)). The comparison is advisory (comment-only, never merge-blocking). The deterministic profile diff (opcode/allocation counts) is regenerated from `build-main`'s benchmark runner. If no `main` build is available, shows results without comparison.
 
 **`test262`** (needs build, **non-blocking**) — Checks out `tc39/test262` at the pinned SHA and runs a matrix of native `GocciaTest262Runner` shards. GitHub's strategy index and total define each shard, and `scripts/run_test262_suite.ts --merge-shards` validates and merges every downloaded shard report. Failing tests do not fail the job. The downstream `test262-comment` job (under `!cancelled()`, when the plan runs it) restores the most recent `test262-baseline-` cache entry from main, then `bun scripts/run_test262_suite.ts --comment test262-results.json <baseline>` builds the markdown body and the workflow posts/updates a comment using marker `<!-- test262-results -->`. [Testing](testing.md#pr-workflow-githubworkflowspryml) describes the comment's contents. PR CI does not generate or upload the full-corpus test262 profile artifact.
 
@@ -842,7 +822,7 @@ Runs on **ubuntu-latest x64 only**, except that `npm-package` also uses the pack
 
 **`cli`** (needs build + fault-build) — Builds the FFI fixture library and runs CLI behavior smoke tests via Bun through `scripts/run-cli-checks.ts`, as `ci.yml`'s `cli` job does (see [Testing — CLI Behavior Tests](testing.md#cli-behavior-tests-ci-integration)); that script's list is the inventory of checks, and its `scripts/test-engine-faults.ts` runs on the applications `fault-build` builds with the fault-injection hook. `test-cli-permissions.ts` covers the capability flags, limits, and permission defaults. `test-cli-apps.ts` includes `GocciaScriptLoaderBare` coverage for stdin, `-`, input files, CLI-local `print`, module source type, and absence of the loader runtime profile, plus `GocciaRunner` sandbox-mode coverage for `--copy` / `--copy-rw` inputs, the `sandbox` config section, virtual `fs`, `$`, shared and child-sandbox `runScript` / shell `goccia`, diff output, the engine resource and fetch-policy options, and the `runScript` failure kinds for every guest-reachable failure and every host-set ceiling.
 
-FPC is installed only in the `build`, `fault-build` and `wasm` jobs of both workflows and `pr.yml`'s `build-main`, `benchmark-layouts` and `win32-link`. In `ci.yml`, the test, AWFY, JetStream, Web Tooling, benchmark, cli, and test262 conformance jobs reuse the pre-built binaries and artifacts from that job; in `pr.yml`, the test, AWFY, JetStream, Web Tooling, benchmark, test262, and cli jobs do the same.
+FPC is installed only in the `build`, `fault-build`, `test` and `wasm` jobs of both workflows and `pr.yml`'s `build-main`, `benchmark-layouts`, `win32-link` and `win32-tests`. In `ci.yml`, the AWFY, JetStream, Web Tooling, benchmark, cli, and test262 conformance jobs reuse the pre-built binaries and artifacts from that job; in `pr.yml`, the AWFY, JetStream, Web Tooling, benchmark, test262, and cli jobs do the same.
 
 Report publication uses `.github/scripts/publish-website-report.sh` for the optional Blob token check and one website dependency installation per CI job. The workflow retains report arguments, timestamps, artifact conditions, and profile archive creation. Checked-out PR report jobs share `.github/scripts/upsert-pr-comment.js`; report builders retain their markdown and comment markers.
 
@@ -854,7 +834,7 @@ Every other event runs every job. The planner plans only `pull_request` events; 
 
 What each job reads is written once, in [`.github/job-plan.yml`](../.github/job-plan.yml). A job's `reads` are the files it, or what it builds or measures, depends on. Every job that needs it reads them too, since it runs that job's output: a change to `source/` runs `build` and every job that tests or measures what `build` built.
 
-A job's `checks` are files only its own steps read, such as `build`'s formatter tests. A job that runs takes every job it needs with it, so `benchmark` always has `build`'s and `build-main`'s artifacts.
+A job's `checks` are files only its own steps read, such as `build`'s formatter check. A job that runs takes every job it needs with it, so `benchmark` always has `build`'s and `build-main`'s artifacts.
 
 The lists come from each job's steps and the scripts they run. They were checked against the files the jobs opened in an instrumented run of both workflows ([#3191](https://github.com/frostney/GocciaScript/issues/3191)). `benchmark`, `benchmark-comment` and `timing-comment` were not traced, so theirs come from their scripts alone.
 
@@ -921,7 +901,7 @@ git-cliff --latest --strip header
 
 ### CI Integration
 
-Releases are cut with the `/create-release` flow, and **publishing is owned by CI**. `/create-release`'s job **ends at pushing the tag**: the changelog and version bump land on a `release/<version>` branch through a squash-merged release PR *before* the tag is created, so the tag always contains its own changelog (the release commit is `chore(release): <version>`, which `cliff.toml` skips). Do **not** run `/create-release`'s own publish step (`gh release create`) for this repo — pushing the tag triggers the `ci.yml` `release` job, which is the only place the built platform archives exist. That tag-triggered job *only publishes*: it renders the latest release section with [`orhun/git-cliff-action`](https://github.com/orhun/git-cliff-action) (`--latest`) and creates the GitHub release with the archives via `softprops/action-gh-release`. It does **not** regenerate or commit the changelog — that already happened before the tag, which keeps each release self-contained. The tag's `homebrew` job then opens a pull request in [frostney/homebrew-tap](https://github.com/frostney/homebrew-tap) that moves the formula to the release, waits for that repository's checks and merges it; only then does `brew install` give the new version. When a check fails, or the checks take longer than two hours, nothing is merged and the tag's run is red. Rerun a flaky check in the tap, or fix the cause on the tap's `main`, not on the pull request's branch, which each run writes anew; then rerun the tag's `homebrew` job. A rerun takes the tag's copy of `.github/scripts/update-homebrew-formula.py`, so after a fix to that script on `main` here, run `gh workflow run homebrew.yml` instead. The tag's `npm` job starts `npm-publish.yml`, whose result the tag's own run does not show: **check that it passed** (`gh run list --workflow npm-publish.yml`), and otherwise [start it again](webassembly.md#publishing-the-npm-package). GitHub's auto-generated release notes (`.github/release.yml`) provide an additional PR-label-based view.
+Releases are cut with the `/create-release` flow, and **publishing is owned by CI**. `/create-release`'s job **ends at pushing the tag**: the changelog and version bump (`version` in `lwpt.toml` and `BAKED_VERSION` in `source/generated/Goccia.Version.Generated.inc`, which `scripts/test-build-hooks.py` compares) land on a `release/<version>` branch through a squash-merged release PR *before* the tag is created, so the tag always contains its own changelog (the release commit is `chore(release): <version>`, which `cliff.toml` skips). Do **not** run `/create-release`'s own publish step (`gh release create`) for this repo — pushing the tag triggers the `ci.yml` `release` job, which is the only place the built platform archives exist. That tag-triggered job *only publishes*: it renders the latest release section with [`orhun/git-cliff-action`](https://github.com/orhun/git-cliff-action) (`--latest`) and creates the GitHub release with the archives via `softprops/action-gh-release`. It does **not** regenerate or commit the changelog — that already happened before the tag, which keeps each release self-contained. The tag's `homebrew` job then opens a pull request in [frostney/homebrew-tap](https://github.com/frostney/homebrew-tap) that moves the formula to the release, waits for that repository's checks and merges it; only then does `brew install` give the new version. When a check fails, or the checks take longer than two hours, nothing is merged and the tag's run is red. Rerun a flaky check in the tap, or fix the cause on the tap's `main`, not on the pull request's branch, which each run writes anew; then rerun the tag's `homebrew` job. A rerun takes the tag's copy of `.github/scripts/update-homebrew-formula.py`, so after a fix to that script on `main` here, run `gh workflow run homebrew.yml` instead. The tag's `npm` job starts `npm-publish.yml`, whose result the tag's own run does not show: **check that it passed** (`gh run list --workflow npm-publish.yml`), and otherwise [start it again](webassembly.md#publishing-the-npm-package). GitHub's auto-generated release notes (`.github/release.yml`) provide an additional PR-label-based view.
 
 ### PR Labels
 
@@ -938,12 +918,12 @@ PRs should be labeled for the GitHub release notes categorization:
 
 ## Auto-Formatter
 
-The project includes `./format.pas`, an `instantfpc` script that auto-fixes Pascal source files. It enforces uses clause ordering, PascalCase function names, parameter `A` prefix naming, and stray space removal (spurious spaces before `;`, `)`, `,`). No build step is needed — it runs directly via the `instantfpc` shebang.
+`lwpt format` rewrites the project's Pascal files outside `source/engine`: PascalCase routine names, the parameter `A` prefix, stray spaces before `;`, `)` and `,`, and grouped, sorted `uses` clauses. `[format]` in `lwpt.toml` sets what it covers.
 
 ```bash
-./format.pas              # Format all project Pascal files
-./format.pas --check      # Check only (exit 1 if changes needed)
-./format.pas file.pas     # Format specific files
+lwpt format              # Format all project Pascal files
+lwpt format --check      # Check only (exit 1 if changes needed)
+lwpt format file.pas     # Format specific files
 ```
 
 ### Pre-Commit Hook
@@ -964,18 +944,11 @@ The hook configuration is in `lefthook.yml`. It auto-stages formatting fixes (`s
 
 ## Direct FPC Compilation
 
-If you need to bypass the build script:
+To compile one program or unit with `fpc` itself, against units that stay between runs:
 
 ```bash
-fpc @config.cfg -vw-n-h-i-l-d-u-t-p-c-x- source/app/GocciaREPL.dpr
-fpc @config.cfg -vw-n-h-i-l-d-u-t-p-c-x- source/app/GocciaRunner.dpr
-fpc @config.cfg -vw-n-h-i-l-d-u-t-p-c-x- source/app/GocciaTestRunner.dpr
-fpc @config.cfg -vw-n-h-i-l-d-u-t-p-c-x- source/app/GocciaBenchmarkRunner.dpr
-fpc @config.cfg -vw-n-h-i-l-d-u-t-p-c-x- source/app/GocciaBundler.dpr
+lwpt install   # writes lwpt.cfg, FPC's search paths of the project and its packages
+bash scripts/engine/unit-fpc.sh runner -FEbuild source/app/GocciaRunner.dpr
 ```
 
-The `-v` flags suppress verbose output to keep the build clean. Use `fpc @config.cfg source/app/GocciaREPL.dpr` for full verbose output during debugging.
-
-## Build System Design Decision
-
-The build script (`build.pas`) is a FreePascal script executed via `instantfpc` — a cross-platform, out-of-the-box solution within the FreePascal ecosystem that requires no external build tools.
+The script passes the entry's flags and keeps the units in `build/units/<entry>`.

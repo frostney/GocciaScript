@@ -26,7 +26,8 @@ uses
   CLI.Options,
 
   Goccia.Capabilities,
-  Goccia.CLI.ConfigFile;
+  Goccia.CLI.ConfigFile,
+  Goccia.CLI.OptionTraits;
 
 type
   TGocciaHonoredCapabilities = set of TGocciaCapability;

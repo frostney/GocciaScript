@@ -125,6 +125,151 @@ Code, tests or output that worked in 0.20.0 can behave differently:
   { pattern = '(?m)^(- fix\(engine\): ) on a deeply nested array and ( up a long prototype chain no longer end the process \(#2788, #2789\) \(#3455\))$', replace = "$1`flat` on a deeply nested array and `Reflect.set`$2" },
   # 0.22.0: #3564 is breaking for Pascal hosts; the CLI names the folder itself.
   { pattern = '(?m)^(- feat\(embedding\)!: a Pascal host names the folder a script.s imports may read \(#3564\))$', replace = "$1 — breaking for embedders: `TGocciaEngine` no longer guesses the project, and unset `Capabilities` refuse module files too. A host whose scripts import files adds `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or names a folder or `read` grant of its own (docs/embedding.md, Capabilities and Audit); the CLI is unchanged" },
+  # 0.22.0: entries whose subject alone would mislead a reader of the release.
+  { pattern = '(?m)^(- feat\(embed\): the engine builds as a shared library that a C program uses on every tested system \(#3665\))$', replace = "$1 — in the source only: no release archive contains the library yet, and its functions are temporary" },
+  { pattern = '(?m)^(- feat\(wasm\): the npm package gocciascript runs untrusted scripts on Node, Bun and in browsers \(#3357\))$', replace = "$1 — not on npm yet when this release was made" },
+  { pattern = '(?m)^(- feat\(engine\): an import waits for a module the embedder is still fetching \(#3397\))$', replace = "$1 — for every import, static ones included, since #3693" },
+  { pattern = '(?m)^(- feat\(fetch\): requests to one origin share an HTTP/2 connection \(#3339\))$', replace = "$1 — on Linux, over HTTPS" },
+  { pattern = '(?m)^(- fix\(cli\): refuse malformed and unspellable confined config paths \(#3104\))$', replace = "$1 — since #3538 only malformed paths are refused: file names are UTF-8 in every locale" },
+  # 0.22.0: #3141's subject names character references, which Markdown decodes.
+  { pattern = '(?m)^(- fix\(jsx\): attribute strings and JSX text decode HTML character references such as )&amp;, &#65; and &copy;( \(#2962\) \(#3141\))$', replace = "$1`&amp;`, `&#65;` and `&copy;`$2" },
+  # 0.22.0: #3123 was squash-merged with its issue's number only.
+  { pattern = '(?m)^(- fix\(parser\): export default interface is read and erased as export interface is \(#3072\))$', replace = "$1 (#3123)" },
+  # 0.22.0: highlights and upgrade notes, in CHANGELOG.md and the release notes.
+  { pattern = '(?m)^(## \[0\.22\.0\] - [0-9-]+)$', replace = """$1
+
+### Highlights
+
+#### Embedding in Pascal
+
+- A host can run an engine in steps: `Start` runs a file, `Call` calls a function, and `RunPending(TimeoutMs)` runs what is left, with timers in real time and a wait that any thread can end ([guide](https://www.gocciascript.dev/docs/running-in-steps), #3600). `Run` works as before.
+- `Engine.Values` gives counted handles that make, read, convert and call a script's values. They stay right across garbage collections, and a wrong use is a named error (#3662).
+- A host can supply a module later. The import waits, a static one included, while timers and other requests go on (#3397, #3693).
+- A script reads a module file only from the folder or read grant the host names. This breaks hosts whose scripts import files: see the upgrade notes (#3564).
+- `Math`, `**` and `%` give the same bits on every platform, WebAssembly included (#3410).
+
+#### Limits that hold
+
+- A time limit now also ends regular expression searches, long spans in JSON, YAML and TOML, and whole-string built-ins such as `normalize` (#3384, #3386, #3484, #3502). On macOS a run now usually stops within a few milliseconds of its limit, where it could be up to 250 ms late (#3332).
+- `--max-memory` counts large arrays, concatenations and strings that built-ins copy before they are made, so a script gets a `RangeError` it can catch (#3562, #3583, #3676).
+- Deep recursion and deeply nested data that ended the process now throw an error a script can catch, or simply work (#3393, #3455, #3469, #3473).
+- The limits also cover what a run loads before its entry, and the error names the file. A `--modules` file with an endless loop used to run on past `--timeout` and `--max-instructions` (#3658).
+
+#### Web platform
+
+- `fetch` sends `PUT`, `PATCH` and `DELETE`, each with a permission of its own (#3306), and reads gzip, deflate and Brotli responses (#3314). Requests to one server share connections (#3331), and on Linux they share one HTTP/2 connection when the server offers it (#3339).
+- `fetch`, `Response`, `Headers`, `URL`, the encoders and the timers convert their arguments as Web IDL says (#3638, #3656).
+
+#### TypeScript and JSX
+
+- `enum` members without an initializer count up (#3185), and `namespace` declarations run as the code `tsc` emits for them (#3201).
+- Code that slipped into a type used to disappear without a message. It is now a `SyntaxError` where it stands (#3480, #3550, #3592).
+- More syntax is read: `x!: number`, `declare` fields and TypeScript's modifiers in any order (#3575), `const g = f<string>;` (#3571), and generic methods in object literals and index signatures in classes (#3691).
+- `--strict-types` checks return types (#3190). JSX decodes character references such as `&amp;` (#3141), and errors in a JSX file name its own lines and columns (#3440).
+
+#### Speed
+
+- A program of 8,000 modules loads in 420 ms instead of 13,799 ms (production build, Linux x86-64) (#3556), and a module entry is parsed once instead of twice (#3171).
+- Regular expressions with many alternatives, loops or empty groups compile in linear time (#3358, #3419), and `indexOf`, `split`, `replace` and their siblings search repetitive text in linear time (#3409).
+- The first `localeCompare` of a process takes 4.3 ms instead of 55.6 ms (production build, Linux x86-64) (#3439).
+- On Linux x86-64 the JIT compiles generator steps, `for...of` loops and objects that never leave their function (#3102).
+
+#### Tests, console and sandbox
+
+- The test library reaches Vitest 4.1.10's verdict in many more cases, and adds `expect.soft`, `toBeTypeOf`, `test.for` and `describe.for` (#3406, #3465, #3622). A test that waits for something that never comes fails alone, and the tests after it still run (#3699). A matcher from `expect.extend` also works inside `toEqual`, and an async one can be awaited (#3286, #3338).
+- `console.log` prints dates, class instances, holes, cycles and more in Node 24's forms, applies format specifiers such as `%s`, and runs none of the value's code (#3478, #3533).
+- A sandbox host can keep the files of a failed run with `--diff=json-contents`, and set the working directory with `--cwd` (#3343).
+- WebAssembly runs under a limit take about 1.07 times as long as runs without one, where they took 2.34 times as long (14 AWFY workloads, Node.js 24, Apple silicon) (#3297).
+
+#### Fixed: missed regular expression matches on x86-64
+
+- In 0.18.0 to 0.21.0 on x86-64 (Linux, Windows and macOS), a regular expression used on several very long texts could miss a match, and some patterns took seconds instead of milliseconds. The fault was in the compiler those releases were built with (#3678).
+
+#### Upgrade notes
+
+Code, tests or output that worked in 0.21.0 can behave differently.
+
+**For everyone**
+
+- **Bytecode:** the format is version 211, where 0.21.0 wrote 205. A `.gbc` file compiled by 0.21.0 is refused and must be compiled again.
+- **Network permissions:** a `net` grant without a method list now also allows `PUT`, `PATCH` and `DELETE`, and a deny that lists `GET+HEAD+POST` no longer blocks the whole host. Write a read-only grant as `GET+HEAD host`, and a full deny without a method list (#3306).
+- **Endless timers fail the run:** a run whose timers keep starting timers stopped silently after 10,000 callbacks and counted as a success. It now fails with `Timer limit reached`. In `GocciaTestRunner` only a test or file that waits for such timers fails, as before, now with this message (#3552).
+- **Results of `Math`, `**` and `%`:** the last bit can differ from 0.21.0 on native builds. Update snapshots and exact comparisons that hold such values (#3410).
+- **`ShadowRealm.prototype.importValue()`** of a project file needs a `read` grant, as a computed `import()` does (#3541).
+- **Limits:** a script close to `--max-memory` or `--max-instructions` can now reach it, because more work is counted: concatenations and large arrays before they are made, matches of `replace` and `split`, and the loops of native built-ins (#3384, #3386, #3562, #3583, #3676). Files loaded before the entry, such as those of `--modules` and `--globals`, count against every limit too (#3658). A string longer than 536,870,888 code units is a `RangeError` (#3676).
+
+**TypeScript**
+
+- **A type or a type-only declaration needs its `;`.** `type A = 1` without one used to erase the next statement, often the rest of the file, without a word. It is now a `SyntaxError`; add the `;`, or use `--compat-asi`, where the next line runs (#3592).
+- **Code inside or after a type** is a `SyntaxError` instead of being erased, such as `let x: number + 2;`, `v as any ++;` or `let r: Foo<n = 5>;`. So are declarations without all their parts, such as `type T;`, `interface D;` or `declare class C;` (#3103, #3112, #3124, #3480, #3550, #3592).
+- **Forms TypeScript refuses** are refused: `Foo<>`, JSDoc types such as `?string`, `((x)) => 1`, `get x?() {}`, and `debugger` or an escaped keyword as a type's name (#3143, #3550, #3592, #3621, #3691).
+- **Line breaks:** the `extends` of a conditional type must be on the line of the type before it, with or without `--compat-asi` (#3550, #3592). Without `--compat-asi`, a modifier such as `private` alone on the line before its field is a `SyntaxError` (#3575).
+- **`<` … `>` holds type arguments only when all of it reads as types,** so `new Foo < (b - 1) > (v)` is now a comparison, in `.js` files too. In `.ts` files more is read as type arguments: `f<-1>(x)` is a call, and `a < b >` at the end of a line is no comparison. Put parentheses around the side you mean: `(a < b) > c` (#3441, #3526, #3571).
+- **Casts and pattern matching:** `v as (x: unknown) => unknown is 5` is now a cast. Write `(v as (x: unknown) => unknown) is 5` for the match (#3691).
+- **`--strict-types`:** a returned value that does not fit an annotated return type throws a `TypeError`, and a `return f()` in such a function is no longer a tail call (#3190).
+
+**JavaScript syntax**
+
+- These ran and are now a `SyntaxError`: an unparenthesized arrow function after `await` (#3229); `this #a` without a dot (#3215, #3219); a decorator that is not a name, dotted names, one call of those or `@(expression)` (#3563); an import binding named `let` through an escape (#3653); `in` in the `using` initializer of a `for(;;)` head (#3653); `break` without a label in a labelled block outside a loop (#3327); `await` or `yield` in the `extends` clause, a computed key or a decorator of a class inside the parameters of an async or generator function (#3198); and a line that starts with `/` after `new X` without parentheses, which now divides (#3173).
+- Inside a loop or `switch`, a `break` without a label in a labelled block now leaves that loop or `switch`, where it left only the block. Write `break label` to leave the block (#3327).
+- ``new tag`text`.x`` makes an object of the member `x`, as in Node; it used to read `x` from the new object (#3441).
+- A decorator's `context.name` is `"2"`, not `2`, for a computed integer key, and a symbol for an anonymous class at a symbol key (#3581).
+- `--warning-unsupported-features` still skips syntax that is switched off, but the skipped code has to parse (#3667). A malformed `for...of` head is a `SyntaxError` (#3107, #3653).
+
+**JSX**
+
+- Character references are decoded: `&amp;` gives `&`. Remove any decoding of your own (#3141).
+- `<x.y />` passes the value of `x.y` to the factory, not the string `"x.y"` (#3659). `{a, b}` in an attribute or in text is one value, `b` (#3635).
+- `@jsxFactory` and `@jsxFragment` take a name or dotted names; any other value is ignored (#3635).
+- In every file except `.ts` and `.mts`, write `export default <T,>(x: T) => x` for a generic arrow function; a bare `<T>` there is now read as an element (#3290).
+
+**Built-ins and web APIs**
+
+- **`fetch`:** it checks all its options and rejects with a `TypeError` where it ignored an invalid `mode`, `cache`, `credentials` or `referrer` (#3656). Compressed bodies arrive decoded, while `content-length` stays as sent (#3314). `Response.statusText` is `""` over HTTP/2 (#3339). A `101` answer rejects (#3353).
+- **Arguments:** a Symbol where a web API wants a string, and a BigInt or Symbol where one wants a number, throw a `TypeError` (#3638, #3656).
+- **Global object:** `Object.keys(globalThis)` lists web platform globals such as `performance` and `atob`, where it was empty (#3181).
+- **Clocks:** `event.timeStamp` uses the clock of `performance.now()`, and `console.time` prints fractions of a millisecond (#3239). Under `--deterministic` the clocks no longer start to move after the first timer (#3225).
+- **`structuredClone`** refuses a `ShadowRealm`, FFI objects and module sources with a `DataCloneError` (#3131).
+- **Inherited read-only properties:** a strict write to one held by a module namespace, a `String` object or a frozen array (its `length`) throws a `TypeError` where it made an own property, as in `Object.create(namespace).x = 1` (#3162).
+- **`Function` constructor:** arguments that form a function only once they are joined are a `SyntaxError` (#3610).
+- **Temporal and Intl:** `Temporal.Duration` refuses `"P5"`, which it read as five years (#3210). `trailingZeroDisplay: "stripIfInteger"` and the `roundingMode` of `Intl.PluralRules` take effect (#3100, #3130).
+- **YAML and TOML:** a decimal YAML integer past 64 bits is a number, where it was a string; quote it to keep its digits. A hexadecimal or octal one, which was read as a wrong number, is now the nearest number. A TOML hexadecimal, octal or binary integer past 64 bits is a `SyntaxError` (#3420).
+- **`goccia:semver`:** `1.2.3 - 2.3.4` is a range that includes both ends (#3501).
+
+**Tests**
+
+- **Deep equality** compares what it ignored: `new Date(0)` no longer equals `new Date(1)`, nor `/a/` `/b/`, nor a `match` result a plain array. The same holds for `URL`s, symbol keys, subclasses and iterables (#3149, #3406, #3465). Under `toEqual`, an element or key holding `undefined` no longer equals an expected matcher that accepts `undefined` (#3278).
+- **`toMatchObject`** accepts more, so `expect(0).not.toMatchObject({})` now fails, but it compares a `Date` in full (#3149, #3232).
+- **`expect.assertions(n)`** counts calls of `expect`, not matchers (#3622).
+- **`describe.todo`** calls its function, to list the tests in it as todo, so other code in the function runs too. A `test.only` inside `describe.only` runs alone, without the suite's other tests (#3699).
+- **Custom matchers:** await an async one, or its failure is an unhandled rejection (#3338). `this.equals` does not look into a `Set` or `Map` unless you pass `[this.utils.iterableEquality]` (#3286). An object with an `asymmetricMatch` function is a matcher (#3622).
+- **`test.each`:** titles are filled as in Vitest, so `%s` of an array gives `1,2`. A snapshot stored under an old title is reported missing on CI; run once with `--update-snapshots` (#3340, #3457, #3566). A table's rows are spread only when every row is an array (#3654).
+- **Snapshots:** an instance of a typed array, `ArrayBuffer` or `DataView` subclass prints under its own class, a spy under its method's name, and an unpaired surrogate is kept. Update them once (#3157, #3401, #3417).
+- **Timers:** one that throws in a hook fails that hook or its test, not the next test. After the last hook such an error was lost and the file passed; now the file fails (#3568).
+- **Text and reports:** failure messages have new wording (#3383, #3457, #3478). An error in a JavaScript `--globals` or `--modules` file names that file, line and column (#3488); for a data file the message names the file (#3505). Coverage of JSX files uses the file's own lines (#3506).
+
+**Console, sandbox and command line**
+
+- **`console.log`** applies `%s`, `%d` and the like when more arguments follow. Log untrusted text as `console.log("%s", text, value)`. A `Date`, a class instance, a cycle and others print as in Node 24, and a getter prints as `[Getter]` (#3478, #3533).
+- **Shell:** `await` on a `$$` command runs it (#3345), and `cd` in `$$` also moves `fs`'s relative paths (#3343). `sed` refuses what GNU `sed` refuses, such as `3p5p`, and `s/a/b/2g` replaces from the second match on (#3321, #3335, #3352, #3373).
+- **Copying:** `--copy` stops at a directory it cannot read. On a volume that ignores case, write-back skips a script's `readme.md` instead of replacing `README.md`, and exits 1 (#3520). `--diff=unified` marks every line of a changed file, where it marked only the first (#3375).
+- **File names** are UTF-8 in every locale on Linux and macOS. A path argument or working directory in other bytes ends the run with exit 2 (#3538).
+- **Reports:** a program read from stdin is named `<stdin>`, without a directory (#3615), and under `--source-type=script` a failed static import names the file as you gave it, not by its absolute path (#3670).
+- **`GocciaBundler`:** an `output` set in a config file no longer writes through a hard link on Linux and macOS. Its derived source map no longer writes through a symbolic link, nor on Linux and macOS through a hard link. Use `--output` for that (#3104, #3111).
+
+**Pascal hosts**
+
+- **Name the folder scripts may import from.** `Capabilities` grants nothing until it is set, and the engine no longer guesses the project, so a script's file import throws `PermissionDenied`. Add `Engine.ProjectRoot := DiscoverProjectRoot(FileName);`, or name a folder of your own. That covers imports with a literal path; a computed `import(name)` needs a `read` grant. Modules the host supplies need nothing (#3564).
+- **Unit names:** most units of `source/shared` have the prefix `Goccia.`, such as `Goccia.TimingUtils` and `Goccia.FileUtils`, and `Shared.inc` is now `Goccia.inc` (#3586).
+- **Threads:** an engine refuses calls and `Free` from a thread other than its own with `EGocciaValueError` (#3662).
+- **`Profile.Restricted := False`** now reads the whole language in the entry too. In return, an unrestricted script entry no longer reads JSX (#3235).
+- **Import settings** such as `Resolver` and `Capabilities` take effect when they are assigned and hold between runs. Keep an object you assign alive, or assign `nil` before you free it (#3521).
+- **Exceptions from `OnConsole`** end the script without its `catch` and `finally`, and `Run` raises them (#3662). A module that fails after its top-level `await` waited fails its run in every host (#3596).
+- **`Deterministic` together with `HostEnvironment`** is a `TypeError` (#3225), and a fetch transport can receive `PUT`, `PATCH` and `DELETE` (#3306).
+- **`TGocciaSandboxHost.DiffText`** takes a format instead of a Boolean: write `sdfUnified` for `True` and `sdfJson` for `False`, with `Goccia.CLI.SandboxMode` in `uses` (#3343).
+- **Compiler:** build with Free Pascal 3.3.1+22, which `toolchain.lock` pins. `build.pas` still accepts older 3.3.1 builds, but with those the engine can keep the missed regular expression matches on x86-64, and a 32-bit Windows build can be wrong (#3639, #3678).
+- **Your own compile command** needs `source/generated` on its include path, ahead of an old `build/engine/gen`. If you make your own `Goccia.PreludeSnapshot.inc`, put its folder before both, or the empty one in `source/generated` is used (#3560).
+""" },
 ]
 
 [git]

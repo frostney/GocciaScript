@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 812 -->
+<!-- doc-length-limit: 826 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -30,32 +30,46 @@ the Web Tooling Benchmark.
 ## Build
 
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
-[`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS once installed ([Build System
-— Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
-drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile,
-which `build.pas` retries clean (0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a
-loop into a copy it then indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a
-threadvar's or global's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working
-rules](#working-rules)); up to 3.3.1+20, -O3 on x86 can test a field through an address it no longer loads (0233 in
-3.3.1+21); up to 3.3.1+21, a loop in a routine with labels can overwrite a register it still reads (0251 in 3.3.1+22):
+[`toolchain.lock`](../../toolchain.lock) pins, and lwpt compiles with the `fpc` on the `PATH` ([Build System —
+Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
+drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile
+(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a loop into a copy it then
+indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a threadvar's or global's
+address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20,
+-O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
+routine with labels can overwrite a register it still reads (0251 in 3.3.1+22):
 
 ```sh
-./build.pas --prod engine             # build/engine/goccia
+lwpt build --mode release engine             # build/engine/goccia
 sh scripts/engine/build.sh            # the same, logged to build/engine/build.log
 build/engine/goccia file.js           # run a script (always a Script; modules run through --test and the test262 host)
 build/engine/goccia --help            # list the options (-h too)
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
-Unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file arguments exit
-with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so
-files whose names start with `-` can still be run. On Windows the binary never receives an empty argument: the compiler
-runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
-character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
+A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
+receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
+it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
 
-The `goccia` target brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
+Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
+
+| Status | When |
+|---|---|
+| `0` | The file ran to its end; `--help`; `--test` printed the file's report or its suite error, a failed test, a syntax error and a spent limit included; `--test262` printed the case's outcome record, whatever the outcome |
+| `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr); under `--test` too, a source too long to compile and a memory limit the engine's set-up does not fit under |
+| `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
+| `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
+| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog ended a run that went on for more than N seconds |
+| `70` | An engine fault: the engine found its own state broken (`Engine fault: ...` on stderr), or under `GOCCIA_ARTIFACT_ROUNDTRIP=1` a bytecode file it wrote did not read back (`artifact round trip: ...`) |
+| other | An exception that nothing handled, such as the runtime's `217` |
+
+Without `--max-memory`, or with `0`, the heap ceiling is the default, as for `GocciaRunner`, and the option wins over a
+test file's `max-memory`; `--max-instructions=0` and `--timeout=0` set no limit, `--max-stack=0` the VM's own bound.
+
+The `engine` entry brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
-optimized (`-O4`); `--prod` strips the binary and a dev build keeps line information, in its own unit cache.
+optimized (`-O4`); `--mode release` strips the binary and a development build keeps line information.
 On Linux x86-64 it fails when `scripts/engine/tlsscan.py` finds a native-TLS miscompile (a threadvar address with
 an absolute relocation), the bugs 3.3.1+4 and 3.3.1+5 fix; it stays as a guard against a toolchain that regresses, and is
 skipped when python3 or binutils is missing. It also fails on a call whose target is a threadvar: FPC 3.3.1's GNU
@@ -63,7 +77,7 @@ assembler output (`-Aas`, the AFL fuzz build) writes a call of a procedural thre
 (`call U_$...` for `call *%fs:...@tpoff`), which jumps into the thread's data, and ld refuses it from another unit as
 a TLS mismatch. The engine calls each of its hook threadvars through a local copy (`CallLazyCompileHook` and the
 others), which FPC calls through a register. A new hook called directly fails the check in every native Linux x86-64
-build, though only the AFL build miscompiles it. The full build (`./build.pas` without targets) includes `goccia` and
+build, though only the AFL build miscompiles it. The full build (`lwpt build` without entries) includes `engine` and
 every application, each built the same way.
 
 The engine builds for every target GocciaScript ships: Linux and macOS on x86-64 and aarch64, Windows on x86-64 and
@@ -72,9 +86,10 @@ and reads threadvars `%fs`-relative. Each JIT publication is written to a privat
 read-execute before use. Shared stubs live for the process and an engine frees its own compiled code when it ends.
 See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md).
 The other targets run the interpreter. With `FPC_TARGET_CPU` and
-`FPC_TARGET_OS` naming another platform, `build.pas` builds a program for the host first (`build/engine/host`) to
-make its prelude snapshot, which holds the same bytes on every platform, then builds the target once with it;
-`GOCCIA_FPC_FLAGS` adds the target's library options. aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
+`FPC_TARGET_OS` naming another platform, the snapshot comes from a program built for the host
+(`scripts/hooks/prelude-snapshot.pas`), since it holds the same bytes on every platform, and the target is built with
+it; the target's library paths come from FPC's own configuration
+([Build System — Cross-compiling](../build-system.md#cross-compiling)). aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
 past its 32 KiB reach (patches 0131 to 0134). Without `fork` (Windows),
 GocciaTest262Runner starts itself again for each case (`--isolation=process`), killed at the deadline as a forked
 case is ([ADR 0215](../adr/0215-every-test262-run-has-a-worker-process-of-its-own.md)).
@@ -466,7 +481,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `constantEvaluationVisits` | each binary operator's right operand checked for an immediate |
 | `expressionTypeVisits` | each expression's kind classification |
 | `numberProofVisits` | each number immediate checked for a small integer |
-| `localLookups`, `localLookupProbes` | scope lookups, and the bindings (or hash buckets) each examined |
+| `localLookups`, `localLookupProbes` | scope lookups, and the bindings each examined (one once hashed) |
 | `upvalueResolutions`, `upvalueListProbes` | each function an upvalue lookup climbs, and the names it scans (one bucket once hashed) |
 | `localListScans` | the bindings each closed scope walks |
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
@@ -490,7 +505,7 @@ virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
 A nested run (`runScript`, or the shell's `goccia`) runs on a new thread while its caller's thread waits in the
-native: an engine's state is its thread's. The child inherits its caller's capabilities, at most the time its
+native. The child inherits its caller's capabilities, at most the time its
 caller has left, and under `--deterministic` a random stream forked from its caller's. Its completion value comes
 back encoded as text (primitives, arrays and own data properties, cycles cut) and is decoded in the caller's realm.
 A child's error reaches its caller with the location only: no code frame and none of the host's suggestions.
@@ -510,7 +525,7 @@ epoch, so nothing reloads.
 
 ### GocciaTestRunner
 
-`./build.pas testrunner` builds `build/GocciaTestRunner` from `source/app/GocciaTestRunner.dpr`: the old
+`lwpt build testrunner` builds `build/GocciaTestRunner` from `source/app/GocciaTestRunner.dpr`: the old
 runner's options, file discovery (a directory's `node_modules` is skipped), stdin and `--multifile`, the results
 summary, the JSON envelope, exit codes, `--exit-on-first-failure` and coverage. Each file runs on a thread of its
 own with an engine in test mode (`TestMode`, `prelude/testing.js`), its suites reported by `RunTestSuites`; at most
@@ -581,14 +596,14 @@ embedder's session and restore API and the pause checkpoint.
 
 ### GocciaREPL
 
-`./build.pas repl` builds `build/GocciaREPL` from `source/app/GocciaREPL.dpr`: one engine for the session
+`lwpt build repl` builds `build/GocciaREPL` from `source/app/GocciaREPL.dpr`: one engine for the session
 on a thread of its own, each input run on it as a Script (`TGocciaEngine.Run` again), so declarations and imports stay
 for the next input. Values print by the old REPL's rules (`host.js` `replFormat`, the `grfREPL` result form); each
 run's Script imports are a module of their own, and a rejection an input leaves goes with it.
 
 ### GocciaBenchmarkRunner
 
-`./build.pas benchmarkrunner` builds `build/GocciaBenchmarkRunner` from `source/app/GocciaBenchmarkRunner.dpr`:
+`lwpt build benchmarkrunner` builds `build/GocciaBenchmarkRunner` from `source/app/GocciaBenchmarkRunner.dpr`:
 the old runner's options, file discovery (a `helpers/` folder is skipped), stdin and `--multifile`, `--jobs`, the
 console, text, CSV and JSON reports (`Goccia.Benchmark.Reporter`, shared with the old runner), exit codes and the
 profiles (`--profile`, `--profile-deterministic`). Each file runs on a thread of its own with an engine in benchmark
@@ -646,7 +661,7 @@ keeps only the registers live across a `yield` or `await`, and a file's suspensi
 
 ### GocciaBundler
 
-`./build.pas bundler` builds `build/GocciaBundler` from `source/app/GocciaBundler.dpr`: the old Bundler's
+`lwpt build bundler` builds `build/GocciaBundler` from `source/app/GocciaBundler.dpr`: the old Bundler's
 options, configs, output plan and collision checks, stdin, `--multifile`, `--jobs` and `--source-map` (the JSX
 transform's map). Each file compiles on a thread of its own with a fresh engine (`TGocciaEngine.CompileArtifact`),
 under its file settings. GocciaRunner runs a `.gbc` entry (`TGocciaEngine.RunArtifact`) and, with
@@ -656,7 +671,7 @@ sections of `scripts/test-cli-apps.ts` pass against the runner and bundler.
 
 ### GocciaTest262Runner
 
-`./build.pas test262runner` builds `build/GocciaTest262Runner` from `source/app/GocciaTest262Runner.dpr`:
+`lwpt build test262runner` builds `build/GocciaTest262Runner` from `source/app/GocciaTest262Runner.dpr`:
 the old runner's options, discovery, sharding, run modes, JSON report and per-test profiles (`--profile-dir`), on
 the engine's test262 host (`Goccia.Test262`, which `goccia --test262` also runs). `$262.js`, the host object, is compiled in
 (`source/engine/prelude/test262host.js`), so the runner works from any directory. Each run is a worker process with a fresh engine (forked on POSIX, the
@@ -670,7 +685,7 @@ which the engine does not have (the `--eval-host` sections of `scripts/test-cli-
 
 ### GocciaScriptLoaderBare
 
-`./build.pas loaderbare` builds `build/GocciaScriptLoaderBare` from `source/app/GocciaScriptLoaderBare.dpr`:
+`lwpt build loaderbare` builds `build/GocciaScriptLoaderBare` from `source/app/GocciaScriptLoaderBare.dpr`:
 the old loader's command line (compatibility flags, `--source-type`, `--source-name`, `--print`, the limits and
 `--profile`) over an engine with `TGocciaEngine.Bare` set. Its global object is the old loader's: the core built-ins,
 `DOMException`, `atob`, `btoa`, `PermissionDenied`, `print` and `Goccia` (without `semver`), and no `console`,
@@ -682,7 +697,7 @@ of `scripts/test-cli-apps.ts`, `test-cli.ts`, `test-cli-permissions.ts` and `tes
 
 ### GocciaFuzzHarness
 
-`./build.pas fuzzharness` builds `build/GocciaFuzzHarness` from `source/app/GocciaFuzzHarness.dpr`, the old
+`lwpt build fuzzharness` builds `build/GocciaFuzzHarness` from `source/app/GocciaFuzzHarness.dpr`, the old
 harness's contract: exit 0 for every outcome the engine models (completed, script-throw, parse-error,
 timeout, instruction-limit, memory-limit, module-denied, input-rejected, snapshot-refused) and exit 1 with a
 backtrace for anything else. Each input runs twice, on a fresh engine with the fuzz profile (the compatibility
@@ -804,8 +819,7 @@ script is parsed.
   small integer, on a line that only sets a threadvar. The CLI section "throws after super() in a lone process do not
   fault" of `scripts/test-cli-apps.ts` runs the programs that faulted; it guards this one place, and only where the
   `cli` job runs on macOS arm64, which is the CI workflow on `main` and not the pull request workflow.
-- The engine's Pascal is outside `./format.pas` (which covers `source/app`, `source/units`, `source/shared`,
-  `build.pas` and `format.pas`), and the pre-commit format hook skips `source/engine` and the engine's test programs in
+- The engine's Pascal is outside `lwpt format` (`exclude` in `lwpt.toml`'s `[format]`), and the pre-commit format hook skips `source/engine` and the engine's test programs in
   `scripts/engine`: the formatter's parameter renaming does not follow the engine's nested routines and `with` blocks.
 - Write a built-in in a prelude when its spec steps are what matter and its speed does not; keep a native fast
   path, guarded on the objects involved being unmodified, where it does.

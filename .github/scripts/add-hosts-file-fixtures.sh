@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Adds the host names that only the hosts file lists, so the resolver checks
-# run instead of skipping: HTTPClient.Test.pas and test-cli-permissions.ts
-# resolve goccia-hosts-file.test, and fetch-e2e.sh fetches
+# run instead of skipping: test-cli-permissions.ts resolves
+# goccia-hosts-file.test, and fetch-e2e.sh fetches
 # goccia-hosts-ipv6.test, whose only address is ::1. Fetch resolves names
 # through the system resolver (getaddrinfo), which reads the hosts file, so
 # these names reach it on Linux and macOS alike (issues #1565 and #1688).

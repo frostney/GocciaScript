@@ -12,7 +12,8 @@ uses
   SysUtils,
 
   Goccia.HostFileLock,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   THostFileLockTests = class(TTestSuite)
