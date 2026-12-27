@@ -11,7 +11,8 @@ uses
 type
   { GOCCIA_SAMPLE: every millisecond, the function of the innermost frame of the thread that runs the script. The
     frame stack and its count are thread variables, so the sampler reads that thread's copies through the
-    addresses it took on that thread (TopAt, Base): its own copies are empty (#3713) }
+    addresses it took on that thread (TopAt, Base): its own copies are empty (#3713). A run's one engine never
+    leaves that thread, so the addresses stay its own (a change of engine would move them: docs/several-engines.md) }
   TSampler = class(TThread)
     TopAt: PInteger;
     Base: PFrame;
@@ -342,8 +343,8 @@ type
 
   { GOCCIA_WATCHDOG=N: N seconds after the run starts, the frames of the thread that runs the script, then exit 9.
     The frame stack and its count are thread variables, so the watchdog reads that thread's copies through the
-    addresses it took on that thread (TopAt, Base): its own copies are empty (#3701). The frames never move, and
-    the run goes on while they are read }
+    addresses it took on that thread (TopAt, Base): its own copies are empty (#3701). As the sampler's, they stay
+    the run's one engine's (TSampler). The frames never move, and the run goes on while they are read }
   TWatchdog = class(TThread)
     Secs: Integer;
     TopAt: PInteger;
