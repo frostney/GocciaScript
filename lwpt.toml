@@ -7,11 +7,11 @@ units = ["source/engine", "source/units", "source/shared", "source/generated", "
 
 # A commit of lwpt's main until 1.0 is released; its packages are committed in .lwpt/.
 [dependencies]
-semver = { source = "frostney/lwpt", version = "2e98f72174e0186e66157c392a66d718d9012f6f", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
-cli = { source = "frostney/lwpt", version = "2e98f72174e0186e66157c392a66d718d9012f6f", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+semver = { source = "frostney/lwpt", version = "9fd83d4ecbf856de584b8de7e10faa8d3a0232db", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
+cli = { source = "frostney/lwpt", version = "9fd83d4ecbf856de584b8de7e10faa8d3a0232db", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
 
 [dev-dependencies]
-testing = { source = "frostney/lwpt", version = "2e98f72174e0186e66157c392a66d718d9012f6f", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
+testing = { source = "frostney/lwpt", version = "9fd83d4ecbf856de584b8de7e10faa8d3a0232db", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
 
 # The compiler is the fpc on PATH. toolchain.lock names the exact build; CI installs that one.
 [compiler]
