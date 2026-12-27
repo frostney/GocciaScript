@@ -24983,7 +24983,8 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
         failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
         continue;
       }
-      const said = (json.stdout ?? "").trim();
+      // Windows ends console lines with \r\n
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
       if (!expected.test(said))
         failures.push(`${label}: expected ${expected}, got ${JSON.stringify(json.error ?? json.stdout)}`);
       const gc = json.memory?.gc;
