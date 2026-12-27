@@ -33,6 +33,14 @@ describe("a predicate in a function type's return type after as or satisfies", (
     expect(v as (readonly: unknown) => readonly is string).toBe(6);
   });
 
+  test("a target whose name is not ASCII or is escaped", () => {
+    const v = 8;
+
+    expect(v as (größe: unknown) => größe is number).toBe(8);
+    expect(v as (\u0078: unknown) => \u0078 is number).toBe(8);
+    expect(v as (x: unknown) => asserts \u0078 is number).toBe(8);
+  });
+
   test("the expression goes on after the predicate's type", () => {
     const v = 7;
     const r = (v as (x: unknown) => x is number) + 1;

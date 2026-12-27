@@ -1070,7 +1070,7 @@ procedure TTypeGrammarReader.RefuseReservedName;
 var
   Token: TGocciaToken;
 begin
-  if (TypeAt <> gttIdentifier) or (FOwedLess > 0) then
+  if TypeAt <> gttIdentifier then
     Exit;
   Token := FTokens.At(CurrentIndex);
   if Token.Lexeme = KEYWORD_DEBUGGER then
@@ -1085,28 +1085,47 @@ end;
 // `{ [new in K]: T }` are no index signature and no mapped type, since a
 // reserved word names neither's parameter, and no expression either, so
 // TypeScript's parser refuses them. Each is refused with the message the
-// parser gives for the same computed name outside a type; the token-level
-// check steps over the expression without reading it.
+// parser gives for the same computed name in an object literal, `{ [new: 1] }`
+// (with function expressions on, for `function`), but a `super` before `in`,
+// which the parser reads there as an operand; the token-level check steps
+// over the expression without reading it.
 procedure TTypeGrammarReader.RefuseIncompleteComputedName;
 begin
   if not (TypeAfter in [gttColon, gttIn, gttComma, gttRightBracket]) then
     Exit;
   // Each at the token the parser reports it at: the one after the word,
-  // where the operand or the name it needs belongs, but for `super`.
+  // where the operand, the name or the bracket it needs belongs, but for a
+  // `super` the parser refuses before it reads on.
   case TypeAt of
     gttSuper:
-      Fail('''super'' keyword unexpected here', '');
+      if TypeAfter in [gttColon, gttComma] then
+      begin
+        Next;
+        Fail('Expected "]" after computed property name', '');
+      end
+      else
+        Fail('''super'' keyword unexpected here', '');
     gttClass:
       begin
         Next;
-        Fail('Expected class name', '');
+        if TypeAt = gttIn then
+          Fail('Expected class name', '')
+        else
+          Fail('Expected "{" before class body', '');
       end;
     gttImport:
       begin
         Next;
         Fail('Expected "." or "(" after "import" in expression context', '');
       end;
-    gttNew, gttDelete, gttTypeof, gttVoid, gttFunction:
+    // The message the parser gives a `function` where it reads function
+    // expressions (--compat-function); without them it refuses the word.
+    gttFunction:
+      begin
+        Next;
+        Fail('Expected "(" before function parameters', '');
+      end;
+    gttNew, gttDelete, gttTypeof, gttVoid:
       begin
         Next;
         Fail('Expected expression', '');
@@ -1134,7 +1153,7 @@ function TTypeGrammarReader.IsEscapedWord(const AWord: string): Boolean;
 var
   Token: TGocciaToken;
 begin
-  if (TypeAt <> gttIdentifier) or (FOwedLess > 0) then
+  if TypeAt <> gttIdentifier then
     Exit(False);
   Token := FTokens.At(CurrentIndex);
   Result := Token.ContainsEscape and (Token.Lexeme = AWord);
@@ -1751,11 +1770,15 @@ begin
       FailNotType;
     if IsTupleElementName then
     begin
+      // After a `...` a label is any word, however written, as the `...`
+      // already starts a type. Without one it is any word that starts a
+      // type, the reserved ones however written, or a name.
       if TypeAt = gttSpread then
+      begin
         Next;
-      // A label is any word that starts a type, the reserved ones however
-      // written.
-      if IsEscapedTypeStartWord then
+        Next;
+      end
+      else if IsEscapedTypeStartWord then
         Next
       else
         NextName;

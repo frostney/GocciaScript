@@ -1170,7 +1170,10 @@ type
     function ReturnStatement: TGocciaStatement;
     function ThrowStatement: TGocciaStatement;
     function TryStatement: TGocciaStatement;
-    procedure EnsureMethodParameterList(const AAllowTypeParameters: Boolean);
+    procedure EnsureMethodParameterList;
+    procedure RefuseAccessorTypeParameters(const ANameLine, ANameColumn: Integer);
+    procedure RaiseLeftShiftBeforeBody(const AMessage: string;
+      const AShiftToken: TGocciaToken);
     function ClassMethod(const AIsStatic: Boolean = False; const AIsAsync: Boolean = False; const AIsGenerator: Boolean = False): TGocciaClassMethod;
     function ClassMethodImpl(const AIsStatic: Boolean; const AIsAsync: Boolean; const AIsGenerator: Boolean): TGocciaClassMethod;
     function ClassDeclaration(
@@ -7006,15 +7009,36 @@ begin
   TGocciaArrayExpression(Result).RestFollowedByComma := RestThenComma;
 end;
 
+// An accessor takes no type parameters: TypeScript's checker reports them
+// at the accessor's name (TS1094), in a class and in an object literal.
+procedure TGocciaParser.RefuseAccessorTypeParameters(const ANameLine,
+  ANameColumn: Integer);
+begin
+  if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    raise TGocciaSyntaxError.Create('An accessor cannot have type parameters',
+      ANameLine, ANameColumn, FFileName, FSourceLines,
+      SSuggestRemoveAccessorTypeParameters);
+end;
+
+// A '<<' that opened a heritage type's list where the list's line goes on
+// to the body's '{' or `implements`, where TypeScript reads a shift and
+// refuses the clause (#3073): reported at the '<<'.
+procedure TGocciaParser.RaiseLeftShiftBeforeBody(const AMessage: string;
+  const AShiftToken: TGocciaToken);
+begin
+  raise TGocciaSyntaxError.Create(AMessage, AShiftToken.StartLine,
+    AShiftToken.Column, FFileName, FSourceLines,
+    SSuggestLeftShiftBeforeClassBody);
+end;
+
 // ES2026 §15.4 / §15.5 / §15.6 / §15.8 MethodDefinition:
 // `async`, `*`, and `async *` begin a method, so a parameter list (or a
-// TypeScript type parameter list on a class method) must follow its name.
-procedure TGocciaParser.EnsureMethodParameterList(
-  const AAllowTypeParameters: Boolean);
+// TypeScript type parameter list, in a class or an object literal) must
+// follow its name.
+procedure TGocciaParser.EnsureMethodParameterList;
 begin
   if CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) or
-     (AAllowTypeParameters and
-      CheckWithLexicalGoal(gttLess, glgInputElementDiv)) then
+     CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
     Exit;
   raise TGocciaSyntaxError.Create('Expected "(" after a method name',
     CursorLine, CursorColumn, FFileName, FSourceLines,
@@ -7225,15 +7249,10 @@ begin
       // ES2026 §13.2.5 / §15.4: an `async` or `*` prefix makes a method: a
       // parameter list, or its type parameters, must follow the key.
       if IsAsync or IsGenerator then
-        EnsureMethodParameterList(True);
+        EnsureMethodParameterList;
 
-      // An accessor takes no type parameters: TypeScript's checker reports
-      // them at the accessor's name (TS1094).
-      if (IsGetter or IsSetter) and
-         CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-        raise TGocciaSyntaxError.Create('An accessor cannot have type parameters',
-          KeyLine, KeyColumn, FFileName, FSourceLines,
-          SSuggestRemoveAccessorTypeParameters);
+      if IsGetter or IsSetter then
+        RefuseAccessorTypeParameters(KeyLine, KeyColumn);
 
       // Handle getter/setter syntax
       if IsGetter then
@@ -7640,6 +7659,9 @@ end;
 // scanned, so that the parse which reaches a token scans it under its own
 // goal.
 function TGocciaParser.ClassIndexSignatureAhead: Boolean;
+const
+  // The kinds IsModifierAt takes.
+  MODIFIER_KIND_COUNT = 15;
 var
   SavedLexer: TGocciaLexerCheckpoint;
   Index: Integer;
@@ -7714,20 +7736,28 @@ begin
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
+    // A run of more modifiers than there are kinds of them repeats one,
+    // which TypeScript refuses (TS1030), so the look stops there and stays
+    // linear: under ASI each line of a run of `static` lines is a member
+    // whose look would otherwise read the rest of the run.
     Index := FCurrent;
-    while IsModifierAt(Index) and NextCanFollowModifierAt(Index) do
+    while (Index - FCurrent <= MODIFIER_KIND_COUNT) and IsModifierAt(Index)
+      and NextCanFollowModifierAt(Index) do
       Inc(Index);
-    if TypeAt(Index) = gttLeftBracket then
+    if (Index - FCurrent <= MODIFIER_KIND_COUNT) and
+      (TypeAt(Index) = gttLeftBracket) then
     begin
       Inc(Index);
       if TypeAt(Index) in [gttSpread, gttRightBracket] then
         Result := True
       else
       begin
+        // `[async x => x]` is a computed name in JavaScript: an `async`
+        // arrow function, not a modifier, a name and nothing after them.
         if IsModifierAt(Index) then
         begin
           Inc(Index);
-          Result := IsBindingAt(Index);
+          Result := IsBindingAt(Index) and (TypeAt(Index + 1) <> gttArrow);
         end
         else if IsBindingAt(Index) then
           Inc(Index)
@@ -14024,10 +14054,8 @@ begin
       if ShiftOpens and
          (PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLeftBrace) and
          not HasLineTerminatorBeforePeek then
-        raise TGocciaSyntaxError.Create(
-          'Expected "," or "{" after implemented interface', Token.StartLine,
-          Token.Column, FFileName, FSourceLines,
-          SSuggestLeftShiftBeforeClassBody);
+        RaiseLeftShiftBeforeBody(
+          'Expected "," or "{" after implemented interface', Token);
       ValidateTypeSyntaxTokens(TypeReferenceStart, FCurrent);
       CheckImplementsTypeArguments(TypeArgumentsStart, FCurrent);
       CheckTypeGrammar(TypeReferenceStart, FCurrent, tgcHeritage);
@@ -14299,9 +14327,8 @@ begin
         CollectGenericParameters(True, True);
         if not HasLineTerminatorBeforePeek and
            (PeekWithLexicalGoal(glgInputElementDiv).TokenType <> gttEOF) then
-          raise TGocciaSyntaxError.Create('Expected "{" before class body',
-            ShiftToken.StartLine, ShiftToken.Column, FFileName, FSourceLines,
-            SSuggestLeftShiftBeforeClassBody);
+          RaiseLeftShiftBeforeBody('Expected "{" before class body',
+            ShiftToken);
         CheckSkippedTypeGrammar(TypeStart, FCurrent, tgcTypeArguments);
         AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
           TypeStart, FCurrent));
@@ -14682,7 +14709,7 @@ begin
           SSuggestDeclareFieldOnly);
 
       if IsAsync or IsGenerator then
-        EnsureMethodParameterList(True);
+        EnsureMethodParameterList;
       if CheckWithLexicalGoal(gttColon, glgInputElementDiv) and
          not IsGetter and not IsSetter then
       begin
@@ -14987,13 +15014,7 @@ begin
       end
       else if IsGetter then
       begin
-        // An accessor takes no type parameters: TypeScript's checker reports
-        // them at the accessor's name (TS1094).
-        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-          raise TGocciaSyntaxError.Create(
-            'An accessor cannot have type parameters', AccessorNameLine,
-            AccessorNameColumn, FFileName, FSourceLines,
-            SSuggestRemoveAccessorTypeParameters);
+        RefuseAccessorTypeParameters(AccessorNameLine, AccessorNameColumn);
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndGetter, IsStatic);
 
@@ -15038,13 +15059,7 @@ begin
       end
       else if IsSetter then
       begin
-        // An accessor takes no type parameters: TypeScript's checker reports
-        // them at the accessor's name (TS1094).
-        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-          raise TGocciaSyntaxError.Create(
-            'An accessor cannot have type parameters', AccessorNameLine,
-            AccessorNameColumn, FFileName, FSourceLines,
-            SSuggestRemoveAccessorTypeParameters);
+        RefuseAccessorTypeParameters(AccessorNameLine, AccessorNameColumn);
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndSetter, IsStatic);
 
@@ -22370,13 +22385,17 @@ var
     // a '<' after a line break or after a primitive type such as `string`
     // opens none, so `x` then `< y >> (0)` on the next line is a comparison.
     // A '<<' opens them where it opens the head of a generic function type,
-    // `Array<<T>(x: T) => T>`, as in an annotation.
-    function SkipTypeArgumentsSuffix(const AName: string): Boolean;
+    // `Array<<T>(x: T) => T>`, as in an annotation, but not after the name of
+    // a `typeof` query, which takes its type arguments from a '<' alone there
+    // too.
+    function SkipTypeArgumentsSuffix(const AName: string;
+      const ALeftShiftOpens: Boolean = True): Boolean;
     var
       ListUses: TGocciaTypeArgumentUses;
     begin
       Result := not ((PeekType = gttLess) or
-          ((PeekType = gttLeftShift) and ReadsGenericFunctionTypeHead)) or
+          (ALeftShiftOpens and (PeekType = gttLeftShift) and
+           ReadsGenericFunctionTypeHead)) or
         HasLineTerminatorBeforePeek or
         IsPrimitiveTypeName(AName) or SkipList(ADepth + 1, ListUses);
     end;
@@ -22876,7 +22895,7 @@ var
                 if not PeekIsName and (PeekType <> gttThis) then
                   Exit;
                 AdvanceType;
-                if not SkipMembers or not SkipTypeArgumentsSuffix('') then
+                if not SkipMembers or not SkipTypeArgumentsSuffix('', False) then
                   Exit;
               end;
             end;
@@ -24174,9 +24193,7 @@ begin
       if ShiftOpens and
          (PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLeftBrace) and
          not HasLineTerminatorBeforePeek then
-        raise TGocciaSyntaxError.Create(AEndMessage, ShiftToken.StartLine,
-          ShiftToken.Column, FFileName, FSourceLines,
-          SSuggestLeftShiftBeforeClassBody);
+        RaiseLeftShiftBeforeBody(AEndMessage, ShiftToken);
     end;
     AfterComma := MatchWithLexicalGoal(gttComma, glgInputElementDiv);
   until not AfterComma;
@@ -24552,10 +24569,8 @@ begin
               if not HasLineTerminatorBeforePeek and
                  (PeekWithLexicalGoal(glgInputElementDiv).TokenType <>
                   gttEOF) then
-                raise TGocciaSyntaxError.Create(
-                  'Expected "{" before class body', OpenToken.StartLine,
-                  OpenToken.Column, FFileName, FSourceLines,
-                  SSuggestLeftShiftBeforeClassBody);
+                RaiseLeftShiftBeforeBody('Expected "{" before class body',
+                  OpenToken);
               Break;
             end;
           end;

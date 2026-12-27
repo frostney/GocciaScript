@@ -16669,10 +16669,37 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     ["a mapped type's key class", "type M = { [class in 'a']: 1 };", { message: "Expected class name", line: 1, column: 19 }],
     ["a mapped type's key super", "type M = { [super in 'a']: 1 };", { message: "'super' keyword unexpected here", line: 1, column: 13 }],
     ["a mapped type's key import", "type M = { [import in 'a']: 1 };", { message: 'Expected "." or "(" after "import" in expression context', line: 1, column: 20 }],
+    ["an object type's index parameter named class", "let o: { [class: string]: number };", { message: 'Expected "{" before class body', line: 1, column: 16 }],
+    ["an object type's index parameter named super", "let o: { [super: string]: number };", { message: 'Expected "]" after computed property name', line: 1, column: 16 }],
+    // The message the parser gives where it reads function expressions.
+    ["an object type's index parameter named function", "let o: { [function: string]: number };", { message: 'Expected "(" before function parameters', line: 1, column: 19 }],
+    // #2832: a match pattern that goes on past a predicate's type was a match
+    // before the predicate was read; TypeScript's parser refuses it too.
+    ["a match pattern after a predicate's type", "const v = 5; v as (x: unknown) => x is 5 and 6;", { message: 'Unexpected "and" after the type "5"', line: 1, column: 42 }],
   ];
   const tmp = mkdtemp("goccia-type-syntax-erased-");
   try {
     for (const [desc, source, expected] of rows) refused(desc, source, [], expected, tmp);
+    // A `.tsx` file reads a heritage type's '<<' as a `.ts` file does, after
+    // the JSX pass (ADR 0370).
+    const tsxPath = join(tmp, "case.tsx");
+    for (const [desc, source, expected] of rows.filter(([, source]) => source.includes("<<"))) {
+      writeFileSync(tsxPath, `${source}\n`);
+      assertSyntaxError("", `${desc} (.tsx)`, [tsxPath], { messageIncludes: expected.message, line: expected.line, column: expected.column });
+    }
+    // An expression's type arguments take no '<<' before a '{' on their line,
+    // as in TypeScript, in `.ts` and `.tsx` alike.
+    for (const [desc, source, column] of [
+      ["a call", "const id = <F,>(f: F) => f; id<<T>(x: T) => T> {}", 35],
+      ["new", "class Box<F> {} new Box<<T>(x: T) => T> {}", 28],
+      ["a value", "const id = <F,>(f: F) => f; const g = id<<T>(x: T) => T> {}", 45],
+    ] as const)
+      for (const extension of ["ts", "tsx"]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, `${source}\n`);
+        assertSyntaxError("", `'<<' after ${desc} before a '{' on its line (.${extension})`, [path],
+          { messageIncludes: "An arrow function or yield expression must be parenthesized to be an operand", line: 1, column });
+      }
 
     // In a JavaScript file a type right before the class body's `}` is a
     // SyntaxError, as a field's is; a TypeScript file ends the signature there.
@@ -16684,16 +16711,26 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "ran\n")
       throw new Error(`an index signature before the class body's '}' in TypeScript should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
 
+    // --strict-types checks nothing an index signature says: it is erased.
+    const strictPath = join(tmp, "strict.ts");
+    writeFileSync(strictPath, 'class C { [k: string]: number; }\nconst c = new C();\nc.x = "s";\nconsole.log(c.x);\n');
+    const strict = runLoaderJson("", ["--strict-types", strictPath]);
+    if (strict.exitCode !== 0 || normalizeLineEndings(strict.json.output) !== "s\n")
+      throw new Error(`a write past an index signature under --strict-types should run, got exit ${strict.exitCode} ${JSON.stringify(strict.json.error ?? strict.json.output)}`);
+
     // Where TypeScript takes any word, an escaped reserved word is a name:
-    // a tuple element's label that starts a type and a `this` parameter.
-    for (const source of ["let t: [\\u0074rue: string];\nconsole.log('ran');\n", "let f: (\\u0074his: number) => void;\nconsole.log('ran');\n", "let o: { [größe: string]: number };\nconsole.log('ran');\n"]) {
+    // a tuple element's label that starts a type, a rest element's label and
+    // a `this` parameter.
+    // A rest element's label is any word, as the `...` already starts a type.
+    for (const source of ["let t: [\\u0074rue: string];\nconsole.log('ran');\n", "let f: (\\u0074his: number) => void;\nconsole.log('ran');\n", "let o: { [größe: string]: number };\nconsole.log('ran');\n", "let t: [...debugger: string[]];\nconsole.log('ran');\n", "type A = [...\\u0062reak?: string[]];\nconsole.log('ran');\n", "let t: [...größe: string[]];\nconsole.log('ran');\n"]) {
       const res = runLoaderJson(source);
       if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "ran\n")
         throw new Error(`${JSON.stringify(source)} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
     }
 
-    // Each look these forms add reads a fixed stretch of tokens: whether a
-    // class member's `[` opens an index signature, whether an object literal's
+    // Each look these forms add reads a bounded stretch of tokens: whether a
+    // class member's `[` opens an index signature, whose look stops after
+    // more modifiers than there are kinds of them, whether an object literal's
     // method has type parameters, whether a `<<` opens a call's or a heritage
     // type's list, and whether a function type's return type is a predicate.
     // A larger size eight times the smaller grows linearly.
@@ -16709,6 +16746,13 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
         unit: "repeats",
       }, 500, { bound: 2.5, timeout: 180_000 });
     }
+    // Under ASI each `static` line of a run is a member, and each member's
+    // look reads the run of modifiers after it only as far as the bound.
+    expectGrowsLinearly("a run of static lines in a class body under ASI", tmp, {
+      ...parseWork({ before: "class C {\n", open: "static\n", inner: "", close: "", after: "}\n" },
+        { fileName: "t.js", compat: ["asi"] }),
+      unit: "lines",
+    }, 500, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

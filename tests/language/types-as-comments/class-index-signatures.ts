@@ -44,7 +44,13 @@ describe("an index signature in a class body", () => {
       [k: string]: unknown;
     }
 
+    class B extends A {}
+    const statics = Object.getOwnPropertyNames(A).filter(
+      (name) => !["length", "name", "prototype"].includes(name));
+
     expect(Object.getOwnPropertyNames(A.prototype)).toEqual(["constructor"]);
+    expect(statics).toEqual([]);
+    expect(keyOf(new B())).toEqual([]);
   });
 
   test("the shapes TypeScript's parser reads as one", () => {

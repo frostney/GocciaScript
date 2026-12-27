@@ -43,6 +43,22 @@ describe("a computed member that looks like an index signature", () => {
     expect(Object.entries(new C())).toEqual([["size", 1], ["key", 2]]);
   });
 
+  test("an async arrow function, whose `async` is no modifier there", () => {
+    class C {
+      [async x => x] = 1;
+      static [async _ => 2]() {
+        return 3;
+      }
+    }
+    const keys = Object.keys(new C());
+    const statics = Object.getOwnPropertyNames(C).filter((name) => name.includes("=>"));
+
+    expect(keys.length).toBe(1);
+    expect(keys[0].includes("=>")).toBe(true);
+    expect(statics.length).toBe(1);
+    expect(C[statics[0]]()).toBe(3);
+  });
+
   test("beside an index signature, which is erased", () => {
     class C {
       [key: string]: number;
