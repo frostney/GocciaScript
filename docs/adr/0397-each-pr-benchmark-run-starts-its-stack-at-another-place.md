@@ -75,8 +75,9 @@ each binary's median over 64 stack places, 64 bytes apart, on an AMD EPYC 9V74
   interpreter's loop are the same. The module reads moved by up to 7% on the
   9V74, less than their spread of 8% to 11% in that run.
 - On one Intel runner, a Xeon 6973P-C, both builds had slow places, at 86% to 90%
-  of the median, around 2,432 to 2,624 bytes. #3706 had one more, at 82%, that
-  `main` did not. The 6975P-C was flat.
+  of the median, around 2,432 to 2,624 bytes. #3706 had four more, at 82% to 89%,
+  between 960 and 1,344 bytes, where `main` was at 94% or above. The 6975P-C was
+  flat.
 
 The comparison as it was and as it is now, each over the same two builds
 (`main` and #3706) and the same 53 benchmarks in `modules.js`, `closures.js`,
