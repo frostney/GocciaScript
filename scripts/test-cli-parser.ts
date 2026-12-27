@@ -17845,6 +17845,14 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     // TypeScript reads a postfix '?' after the constraint, so the branch has
     // to start a type.
     ["a first branch after an infer with a constraint", "type A<U> = U extends infer V extends string ? class : 1;", { message: '"class" is not valid type syntax', line: 1, column: 48 }],
+    // A '(' starts a type argument or a tuple element only where a ')', a
+    // parameter or a type follows it (isStartOfParenthesizedOrFunctionType).
+    ["a parenthesized debugger as a type argument", "let a: Array<(debugger)>;", { message: '"(" is not valid type syntax', line: 1, column: 14 }],
+    ["a parenthesized if as a tuple element", "let a: [(if)];", { message: '"(" is not valid type syntax', line: 1, column: 9 }],
+    // A bare '(' whose first parameter has a modifier and a `...` is no
+    // function type to TypeScript (isUnambiguouslyStartOfFunctionType).
+    ["a rest parameter after a modifier first", "let a: (public ...a: 1) => 1;", { message: 'Unexpected "..." after the type "public"', line: 1, column: 16 }],
+    ["an escaped new after abstract", "let a: abstract \\u006eew () => 1;", { message: escaped, line: 1, column: 17 }],
     // A value's list that holds a word the grammar refuses is a comparison,
     // and the ';' has no operand before it.
     ["a value's list that holds an escaped predefined type", "const f = (x: any) => x;\nconst g = f<\\u0061ny>;", { message: "Expected expression", line: 2, column: 22 }],
@@ -17863,8 +17871,14 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     const modifiers = join(tmp, "modifiers.ts");
     writeFileSync(modifiers, "const f = <abstract T, declare U>(x: T) => x;\nlet o: { public a: 1; static b(): 2 } = { a: 1, b: () => 2 };\nconsole.log(f(1), o.a);\n");
     const ranModifiers = runLoaderJson("", [modifiers]);
-    if (ranModifiers.exitCode !== 0 || ranModifiers.json.ok !== true || !JSON.stringify(ranModifiers.json.output).includes("1 1"))
+    if (ranModifiers.exitCode !== 0 || ranModifiers.json.ok !== true || normalizeLineEndings(ranModifiers.json.output) !== "1 1\n")
       throw new Error(`modifiers before a type parameter and a member should run, got exit ${ranModifiers.exitCode} ${JSON.stringify(ranModifiers.json.error ?? ranModifiers.json.output)}`);
+
+    // In a TypeScript file an arrow's type parameters start with a name or
+    // `const` (isParenthesizedArrowFunctionExpression).
+    const inArrow = join(tmp, "in-arrow.ts");
+    writeFileSync(inArrow, "const f = <in T,>(x: T) => x;\n");
+    assertSyntaxError("", "an arrow's type parameters after in", [inArrow], { message: "Expected expression", line: 1, column: 11 });
 
     // A member's `.` or `?.` is followed by its name, never by an element,
     // in a `.jsx` and a `.tsx` file alike (#3707).
@@ -17895,7 +17909,7 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     const mts = join(tmp, "optional.mts");
     writeFileSync(mts, "const f = (x: any) => x;\nconsole.log(f?.<string>(1));\n");
     const ranMts = runLoaderJson("", [mts]);
-    if (ranMts.exitCode !== 0 || ranMts.json.ok !== true || !JSON.stringify(ranMts.json.output).includes("1"))
+    if (ranMts.exitCode !== 0 || ranMts.json.ok !== true || normalizeLineEndings(ranMts.json.output) !== "1\n")
       throw new Error(`an optional call's type arguments should run in a .mts file, got exit ${ranMts.exitCode} ${JSON.stringify(ranMts.json.error ?? ranMts.json.output)}`);
     // In a .tsx file a generic function type in an optional call's list before
     // a template reads as an element: TypeScript's checker refuses the form

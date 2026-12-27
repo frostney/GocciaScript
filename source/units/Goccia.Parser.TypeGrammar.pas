@@ -29,11 +29,14 @@ unit Goccia.Parser.TypeGrammar;
 // a function type, a `{` a mapped type, a `[` an index signature), and its
 // line break rules: no postfix `[`, `!`, type argument list or conditional
 // `extends` after a line break, and a line break ends an object type's member.
-// It is stricter in six places, each one where TypeScript's parser takes text
-// that holds code, JSDoc syntax or nothing at all. In the first five its
+// It is stricter in seven places, each one where TypeScript's parser takes
+// text that holds code, JSDoc syntax or nothing at all. In the first six its
 // checker then reports the text, unless a `// @ts-nocheck` or `// @ts-ignore`
 // comment silences it:
 //
+// - a type parameter's constraint that starts with `class`, `delete`, `in`,
+// `instanceof` or `super`, `<T extends super.a>`, which the parser reads as an
+// expression (TS1110);
 // - a property's initializer in an object type, `{ a: T = 1 }`: code that
 // would be erased (TS1247);
 // - an accessor's body in an object type, `{ get a(): T { ... } }` (TS1183);
@@ -183,11 +186,6 @@ function WordStartsType(const AToken: TGocciaToken): Boolean;
 // (parseTypeParameter): `class`, `delete`, `in`, `instanceof` and `super`,
 // however written, start an expression and no type.
 function StartsExpressionConstraint(const AToken: TGocciaToken): Boolean;
-
-// Whether a token reads as a name in a type: an identifier, and every
-// reserved word, since TypeScript reads a type reference's name, a qualified
-// name's part and a type query's operand with parseIdentifierName.
-function IsTypeNameToken(const ATokenType: TGocciaTokenType): Boolean;
 
 // Whether a token is a modifier word, as TypeScript's isModifierKind reads
 // it, however written: `const`, `default`, `export`, `in` and `static`, and
@@ -406,6 +404,7 @@ type
     procedure SkipModifiers(const ARefuseEscaped: Boolean = True;
       const APermitConst: Boolean = False);
     procedure RefuseNoTypeMemberStart;
+    function StartsParenthesizedOrFunctionType: Boolean;
     procedure RefuseReservedName;
     procedure NextName;
     function IsEscapedWord(const AWord: string): Boolean;
@@ -817,11 +816,6 @@ begin
   end;
 end;
 
-function IsTypeNameToken(const ATokenType: TGocciaTokenType): Boolean;
-begin
-  Result := ATokenType in WORD_TOKENS;
-end;
-
 function IsTypeModifierToken(const AToken: TGocciaToken): Boolean;
 begin
   case TypeModifierKind(AToken) of
@@ -1179,8 +1173,12 @@ begin
   end;
 end;
 
-// isStartOfFunctionTypeOrConstructorType.
+// isStartOfFunctionTypeOrConstructorType. A `new` written with an escape is
+// the keyword to TypeScript's scanner, after `abstract` too, and then refused
+// (TS1260) by ReadFunctionOrConstructorType.
 function TTypeGrammarReader.StartsFunctionOrConstructorType: Boolean;
+var
+  After: TGocciaToken;
 begin
   case TypeAt of
     gttLess, gttNew:
@@ -1188,8 +1186,14 @@ begin
     gttLeftParen:
       Result := IsUnambiguouslyStartOfFunctionType;
   else
-    Result := (IsWord(KEYWORD_ABSTRACT) and (TypeAfter = gttNew)) or
-      IsEscapedWord(KEYWORD_NEW);
+    if IsWord(KEYWORD_ABSTRACT) and (TypeAfter in [gttNew, gttIdentifier]) then
+    begin
+      After := FTokens.At(FPosition + 1);
+      Result := (After.TokenType = gttNew) or
+        (After.ContainsEscape and (After.Lexeme = KEYWORD_NEW));
+    end
+    else
+      Result := IsEscapedWord(KEYWORD_NEW);
   end;
 end;
 
@@ -1545,15 +1549,16 @@ begin
 end;
 
 // isStartOfType: what may start an element of a tuple or of a type argument
-// list, `Foo<if>`, `[if: T]` and `Foo<debugger>` being none. A '(' is taken
-// without its lookahead, which only a ')' or a parameter or type after it
-// passes.
+// list, `Foo<if>`, `[if: T]` and `Foo<debugger>` being none, nor
+// `Foo<(debugger)>` (StartsParenthesizedOrFunctionType).
 function TTypeGrammarReader.IsStartOfType: Boolean;
 begin
   case TypeAt of
+    gttLeftParen:
+      Result := StartsParenthesizedOrFunctionType;
     gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
     gttTypeof, gttVoid, gttNew, gttImport, gttFunction, gttLeftBrace,
-    gttLeftBracket, gttLeftParen, gttLess, gttLeftShift, gttBitwiseOr,
+    gttLeftBracket, gttLess, gttLeftShift, gttBitwiseOr,
     gttBitwiseAnd, gttStar, gttQuestion, gttNot, gttSpread, gttTemplate,
     gttTemplateHead:
       Result := True;
@@ -1564,6 +1569,32 @@ begin
     Result := (TypeAt in WORD_TOKENS) and
       WordStartsType(FTokens.At(FPosition));
   end;
+end;
+
+// isStartOfParenthesizedOrFunctionType, from a '(': a ')', a parameter's
+// start or a type's start follows it. A parameter starts with `...`, `@`, a
+// private name, a binding name or a modifier word, so `(const)` starts a type
+// though `(debugger)` and `(if)` do not. A '(' after it starts one when the
+// one after that does, so this reads a run of them as one.
+function TTypeGrammarReader.StartsParenthesizedOrFunctionType: Boolean;
+var
+  Start: TTypeGrammarMark;
+begin
+  Start := Mark;
+  repeat
+    Next;
+  until AtEnd or (TypeAt <> gttLeftParen);
+  case TypeAt of
+    gttRightParen, gttSpread, gttAt, gttHash:
+      Result := True;
+  else
+    if TypeAt in WORD_TOKENS then
+      Result := WordStartsType(FTokens.At(FPosition)) or
+        IsTypeModifierToken(FTokens.At(FPosition))
+    else
+      Result := IsStartOfType;
+  end;
+  Reset(Start);
 end;
 
 // Refuses a tuple's element or a type argument that starts no type, a word
@@ -1579,7 +1610,7 @@ end;
 // parseType.
 procedure TTypeGrammarReader.ReadType;
 var
-  SavedDisallow, BareInfer: Boolean;
+  SavedDisallow, NoPostfix: Boolean;
 begin
   // A type that is one name or literal before what closes or separates it,
   // as each argument of `Map<string, number>`: every level below would step
@@ -1620,12 +1651,14 @@ begin
       FDisallowConditional := True;
       ReadType;
       FDisallowConditional := False;
-      BareInfer := FBareInferEnd = CurrentIndex;
-      Expect(gttQuestion, '"?"', 'after a conditional type''s extends clause');
       // The true branch starts a type, else TypeScript reads the '?' as a
       // postfix of the extends clause's type, and then misses its '?'. No
-      // postfix follows an `infer V` (parseInferType), which takes any.
-      if not BareInfer then
+      // postfix follows an `infer V` (parseInferType), and none follows a
+      // line break (parsePostfixTypeOrHigher), so either takes any.
+      NoPostfix := (FBareInferEnd = CurrentIndex) or
+        ((TypeAt = gttQuestion) and BreakBefore);
+      Expect(gttQuestion, '"?"', 'after a conditional type''s extends clause');
+      if not NoPostfix then
         ExpectStartOfType;
       ReadType;
       Expect(gttColon, '":"', 'after a conditional type''s true branch');
@@ -2292,6 +2325,9 @@ var
 begin
   Start := Mark;
   while not AtEnd and IsModifierWord do
+    Next;
+  // isLiteralPropertyName takes a private name too: `{ public #a: T }`.
+  if (TypeAt = gttHash) and (TypeAfter in WORD_TOKENS) then
     Next;
   if not AtEnd and IsLiteralPropertyName(TypeAt) then
     Next

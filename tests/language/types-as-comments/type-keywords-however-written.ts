@@ -56,6 +56,42 @@ describe("words in types, however written", () => {
     expect(f<U extends infer V ? class : 1>(10)).toBe(10);
   });
 
+  test("the type arguments of new and of a value read modifiers and a predicate too", () => {
+    class Box { v: any; constructor(v: any) { this.v = v; } }
+    const g = f<{ public a: 1 }>;
+    const h = f<asserts A>;
+    expect(new Box<{ static a: 1 }>(1).v).toBe(1);
+    expect(new Box<asserts A>(2).v).toBe(2);
+    expect(g(3)).toBe(3);
+    expect(h(4)).toBe(4);
+  });
+
+  test("a first branch after a line break before its '?' names any word", () => {
+    type X = A extends B
+      ? debugger
+      : C;
+    let v: A extends B
+      ? if
+      : C = 1;
+    expect(v).toBe(1);
+    expect(f<A extends B
+      ? debugger : D>(2)).toBe(2);
+  });
+
+  test("a private name after a member's modifiers", () => {
+    let a: { public #a: 1; readonly #b(): void } = 1;
+    interface I { static #a: 1 }
+    expect(a).toBe(1);
+    expect(f<{ public #a: 1 }>(2)).toBe(2);
+    expect(f<{ #a: 1 }>(3)).toBe(3);
+  });
+
+  test("a rest parameter after modifiers, past the first parameter or after new", () => {
+    expect(f<(z: 1, public ...a: 1[]) => 1>(1)).toBe(1);
+    expect(f<new (public ...a: 1[]) => 1>(2)).toBe(2);
+    expect(f<(const)>(3)).toBe(3);
+  });
+
   test("a list that holds a word the grammar refuses is a comparison", () => {
     const any = 5;
     expect(f<\u0061ny>(1)).toBe(false);

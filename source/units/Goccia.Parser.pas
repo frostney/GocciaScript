@@ -965,6 +965,8 @@ type
       AEndIndex: Integer; const AContext: TGocciaTypeGrammarContext;
       const ALine, AColumn: Integer);
     function IsPredicateTargetToken(const AToken: TGocciaToken): Boolean;
+    function IsMappedTypeKeyAfterModifier(const ATokenIndex,
+      ATypeStartIndex: Integer): Boolean;
     function IsTypeEntityOrMemberName(const ATokenIndex,
       ATypeStartIndex: Integer): Boolean;
     function IsReturnTypeStart(const ATokenIndex,
@@ -6319,6 +6321,12 @@ begin
   try
     try
       if CollectGenericParameters(False, False, False) = '' then
+        Exit;
+      // TypeScript reads the '<' as an arrow's only when a name or `const`
+      // follows it (isParenthesizedArrowFunctionExpression), so a list that
+      // starts with the modifier `in`, `<in T,>(x: T) => x`, is none. The type
+      // grammar refuses every other reserved word there.
+      if FTokens.At(SavedCurrent + 1).TokenType = gttIn then
         Exit;
       AGenericParametersEnd := FCurrent;
       if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
@@ -18000,8 +18008,25 @@ begin
              ((BeforeToken.TokenType = gttTypeof) and
               (Token.TokenType <> gttImport) and
               not ((BeforeIndex > ATypeStartIndex) and
-                   (FTokens[BeforeIndex - 1].TokenType = gttDot)))) and
+                   (FTokens[BeforeIndex - 1].TokenType = gttDot)) and
+              not ((Token.TokenType = gttIn) and
+                   IsMappedTypeKeyAfterModifier(BeforeIndex,
+                     ATypeStartIndex)))) and
     IsIdentifierNameToken(Token.TokenType);
+end;
+
+// Whether FTokens[ATokenIndex] is a mapped type's key after `+readonly [` or
+// `-readonly [`, where TypeScript reads any word as the key's name
+// (parseMappedTypeParameter): `typeof` in `{ -readonly [typeof in K]: T }`
+// queries nothing.
+function TGocciaParser.IsMappedTypeKeyAfterModifier(const ATokenIndex,
+  ATypeStartIndex: Integer): Boolean;
+begin
+  Result := (ATokenIndex - 3 >= ATypeStartIndex) and
+    (FTokens[ATokenIndex - 1].TokenType = gttLeftBracket) and
+    (FTokens[ATokenIndex - 2].TokenType = gttIdentifier) and
+    (FTokens[ATokenIndex - 2].Lexeme = KEYWORD_READONLY) and
+    (FTokens[ATokenIndex - 3].TokenType in [gttPlus, gttMinus]);
 end;
 
 // Whether FTokens[ATokenIndex] sits at the start of a return type: after '=>'
@@ -20532,8 +20557,12 @@ begin
               InFunctionHeader := True
             else if TokenType = gttLeftBrace then
             begin
-              // The body of the innermost class whose head is open.
-              if ClassHeads > 0 then
+              // The body of the innermost class whose head is open, unless an
+              // operand is needed there, after `extends` or an operator, where
+              // it opens an object: `class extends {a: class {}}.a {}`.
+              if (ClassHeads > 0) and not (WasNeedsOperand and
+                 Assigned(PreviousToken) and
+                 (PreviousToken.TokenType <> gttClass)) then
                 Dec(ClassHeads);
               InFunctionHeader := False;
             end
@@ -21288,11 +21317,6 @@ var
   LeftShiftOpensLists: Boolean;
   Steps, ExpressionStart: Integer;
 
-  // Two names side by side in an object type are two members when a line
-  // break separates them, as in TypeScript, an accessor when the first is
-  // `get` or `set` where a member starts, `{ get size(): number }`, and a
-  // member with a modifier when the first is one, `{ public a: T }`, which
-  // the type grammar reads as TypeScript's parser does (SkipModifiers).
   // A modifier word before a type parameter's or a parameter's name, that
   // the token after it lets act as one (TokenCanFollowModifier): a `const` or
   // a `public` before a line break is a name.
@@ -21307,6 +21331,11 @@ var
         InTypeParameters);
   end;
 
+  // Two names side by side in an object type are two members when a line
+  // break separates them, as in TypeScript, an accessor when the first is
+  // `get` or `set` where a member starts, `{ get size(): number }`, and a
+  // member with a modifier when the first is one, `{ public a: T }`, which
+  // the type grammar reads as TypeScript's parser does (SkipModifiers).
   function StartsNextMember: Boolean;
   begin
     Result := BracketStack.InObjectType and
@@ -21477,10 +21506,16 @@ begin
     // A modifier before a type parameter's or a parameter's name,
     // `<public T>`, `<const export T>`, `(readonly a: T) => U`, is the type
     // grammar's to read, as TypeScript's parser reads it (parseModifiers).
+    // An `abstract` before a `new` written with an escape is the type
+    // grammar's too, which refuses the `new` as TypeScript does (TS1260).
     if Assigned(PreviousMeaningful) and PreviousEndsType and
        IsTypeOperandToken(Token) and
        not IsInfixOperandKeyword(Token) and not StartsNextMember and
-       not FollowsNameModifier then
+       not FollowsNameModifier and
+       not ((PreviousMeaningful.TokenType = gttIdentifier) and
+            (PreviousMeaningful.Lexeme = KEYWORD_ABSTRACT) and
+            (Token.TokenType = gttIdentifier) and Token.ContainsEscape and
+            (Token.Lexeme = KEYWORD_NEW)) then
     begin
       if HasLineTerminatorBetween(PreviousMeaningful, Token) then
         RaiseUnexpectedAfterType(SSuggestMemberAfterType);
@@ -21488,8 +21523,10 @@ begin
     end;
 
     // A private name can end a type query, `typeof this.#a`, but only after
-    // the dot: `this as C #a` reads no member.
-    if (Token.TokenType = gttHash) and PreviousEndsType then
+    // the dot: `this as C #a` reads no member. It can start an object type's
+    // member after its modifiers or a line break, `{ public #a: T }`.
+    if (Token.TokenType = gttHash) and PreviousEndsType and
+       not StartsNextMember then
       RaiseUnexpectedAfterType(SSuggestTypeSyntaxOperator);
 
     // A template literal is a literal too, and erasing one erases the code
@@ -23180,15 +23217,6 @@ var
     Result := ClassifyTypeStartWord(PeekWithLexicalGoal(glgInputElementDiv));
   end;
 
-  // Whether the next token is a word that starts no tuple element and no type
-  // argument, `break` or `debugger`, as the type grammar reads it
-  // (ExpectStartOfType). A bracket owed stands for no word.
-  function PeekStartsNoType: Boolean;
-  begin
-    Result := IsTypeNameToken(PeekType) and
-      not WordStartsType(PeekWithLexicalGoal(glgInputElementDiv));
-  end;
-
   // Whether the next token is a word written with an escape. Where the type
   // grammar takes such a word as a keyword, a modifier, a type operator or a
   // predicate's `is`, it refuses it (NextKeyword), so the list is no list.
@@ -23222,6 +23250,36 @@ var
     end;
   end;
 
+  // Whether the next token is a word that starts no tuple element and no type
+  // argument, `break` or `debugger`, or a '(' that no ')', parameter or type
+  // follows, `(debugger)`, as the type grammar reads it (ExpectStartOfType,
+  // StartsParenthesizedOrFunctionType). A bracket owed stands for no word.
+  function PeekStartsNoType: Boolean;
+  var
+    Saved: Integer;
+    SavedLexer: TGocciaLexerCheckpoint;
+    Word: TGocciaToken;
+  begin
+    if PeekType <> gttLeftParen then
+      Exit(IsIdentifierNameToken(PeekType) and
+        not WordStartsType(PeekWithLexicalGoal(glgInputElementDiv)));
+    Saved := FCurrent;
+    if Assigned(FLexer) then
+      SavedLexer := FLexer.CreateCheckpoint;
+    repeat
+      AdvanceType;
+    until PeekType <> gttLeftParen;
+    Result := False;
+    if IsIdentifierNameToken(PeekType) then
+    begin
+      Word := PeekWithLexicalGoal(glgInputElementDiv);
+      Result := not WordStartsType(Word) and not IsTypeModifierToken(Word);
+    end;
+    FCurrent := Saved;
+    if Assigned(FLexer) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
+
   // Steps over the next token if it is AType.
   function SkipToken(const AType: TGocciaTokenType): Boolean;
   begin
@@ -23245,7 +23303,7 @@ var
     if Assigned(FLexer) then
       SavedLexer := FLexer.CreateCheckpoint;
     AdvanceType;
-    Result := IsTypeNameToken(PeekType) and
+    Result := IsIdentifierNameToken(PeekType) and
       not HasLineTerminatorBetween(Asserts,
         PeekWithLexicalGoal(glgInputElementDiv));
     FCurrent := Saved;
@@ -23418,7 +23476,7 @@ var
   function SkipType(const ADepth: Integer;
     const AAllowConditional: Boolean): Boolean;
   var
-    IsFunctionType, IsMappedType, HasExtends, BareInfer: Boolean;
+    IsFunctionType, IsMappedType, HasExtends, NoPostfix: Boolean;
     // A mapped type's `readonly` written with an escape, which the type
     // grammar refuses once the type is a mapped type.
     EscapedModifier: Boolean;
@@ -23438,7 +23496,8 @@ var
 
     // Type arguments after a name, `Map<K, V>`, if any. As in TypeScript,
     // a '<' after a line break or after a primitive type such as `string`
-    // opens none, so `x` then `< y >> (0)` on the next line is a comparison.
+    // opens none, though one after `intrinsic`, a name there, does; so `x`
+    // then `< y >> (0)` on the next line is a comparison.
     // A '<<' opens them where it opens the head of a generic function type,
     // `Array<<T>(x: T) => T>`, as in an annotation, but not after the name of
     // a `typeof` query, which takes its type arguments from a '<' alone there
@@ -23452,7 +23511,8 @@ var
           (ALeftShiftOpens and (PeekType = gttLeftShift) and
            ReadsGenericFunctionTypeHead)) or
         HasLineTerminatorBeforePeek or
-        IsPrimitiveTypeName(AName) or SkipList(ADepth + 1, ListUses);
+        (IsPrimitiveTypeName(AName) and (AName <> KEYWORD_INTRINSIC)) or
+        SkipList(ADepth + 1, ListUses);
     end;
 
     // A type parameter list, `<T extends U = V, W>`, from its '<'.
@@ -23684,27 +23744,40 @@ var
     end;
 
     // A parameter list, `(name: T, ...rest: U[])`, from its '('.
-    function SkipParameters: Boolean;
+    function SkipParameters(const ABare: Boolean = False): Boolean;
     var
       BeforeModifiers: Integer;
+      First, IsThis: Boolean;
     begin
       Result := False;
       HoldsParameters := False;
+      First := True;
       AdvanceType;
       while PeekType <> gttRightParen do
       begin
         // Modifiers before the name, as the type grammar reads them
         // (ReadParameter), which a `this` parameter takes none of (TS1433).
+        // In a bare '(' (ABare), the first parameter's modifiers take no
+        // `...` after them: TypeScript reads `(public ...a: T) => U` as no
+        // function type (isUnambiguouslyStartOfFunctionType), though it
+        // reads `new (public ...a: T) => U`.
         BeforeModifiers := FCurrent;
         if not SkipModifierWords(False) or
-           ((FCurrent <> BeforeModifiers) and (PeekType = gttThis)) then
+           ((FCurrent <> BeforeModifiers) and ((PeekType = gttThis) or
+            (ABare and First and (PeekType = gttSpread)))) then
           Exit;
+        First := False;
         SkipToken(gttSpread);
+        IsThis := (PeekType = gttThis) or (PeekIsEscaped and
+          (PeekWithLexicalGoal(glgInputElementDiv).Lexeme = KEYWORD_THIS));
         if not SkipParameterName(ADepth + 1) then
           Exit;
         if PeekType in [gttColon, gttComma, gttQuestion, gttAssign] then
           HoldsParameters := True;
-        SkipToken(gttQuestion);
+        // A `this` parameter is never optional, `(this?: T) => U`, as the type
+        // grammar reads it (ReadParameter).
+        if SkipToken(gttQuestion) and IsThis then
+          Exit;
         if SkipToken(gttColon) and not SkipType(ADepth + 1, True) then
           Exit;
         if not SkipToken(gttComma) and (PeekType <> gttRightParen) then
@@ -23809,13 +23882,15 @@ var
     // A function type, `(name: T, ...rest: U[]) => R`, from its '('. When
     // the parentheses do not hold a parameter list followed by '=>',
     // AIsFunctionType is False and the cursor is back at the '(', which then
-    // opens a parenthesized type.
-    function SkipFunctionType(out AIsFunctionType: Boolean): Boolean;
+    // opens a parenthesized type. ABare when nothing comes before the '(',
+    // neither `new` nor type parameters.
+    function SkipFunctionType(out AIsFunctionType: Boolean;
+      const ABare: Boolean = False): Boolean;
     var
       BeforeParen: Integer;
     begin
       BeforeParen := FCurrent;
-      AIsFunctionType := SkipParameters and SkipToken(gttArrow);
+      AIsFunctionType := SkipParameters(ABare) and SkipToken(gttArrow);
       if AIsFunctionType then
         Exit(SkipReturnType);
       if HoldsParameters then
@@ -23910,6 +23985,9 @@ var
       begin
         if PeekType = gttLeftBracket then
           Exit(SkipBracketedKey);
+        // A private name, `{ #a: T }`, as the type grammar reads it.
+        if PeekType = gttHash then
+          AdvanceType;
         Result := PeekIsPropertyName;
         if Result then
           AdvanceType;
@@ -23947,6 +24025,9 @@ var
             Result := False
           else
           begin
+            // A private name, `#a`, is a name there too.
+            if PeekType = gttHash then
+              AdvanceType;
             if PeekIsPropertyName then
               AdvanceType;
             Result := not HasLineTerminatorBeforePeek and
@@ -24109,7 +24190,7 @@ var
                 // Any word, `typeof this.key` in a class body included, as the
                 // type grammar reads it (ReadTypeQuery), but an `import`
                 // written with an escape.
-                if not IsTypeNameToken(PeekType) or
+                if not IsIdentifierNameToken(PeekType) or
                    ((PeekType = gttIdentifier) and PeekIsEscaped and
                     (Peek.Lexeme = KEYWORD_IMPORT)) then
                   Exit;
@@ -24227,7 +24308,7 @@ var
             if not FAllowsTypeScriptOnlySyntax or not SkipTemplateType then
               Exit;
           gttLeftParen:
-            if HadOperator or not SkipFunctionType(IsFunctionType) then
+            if HadOperator or not SkipFunctionType(IsFunctionType, True) then
             begin
               if not HadOperator and IsFunctionType then
                 Exit;
@@ -24293,11 +24374,12 @@ var
       HasExtends := True;
     end;
     // The true branch starts a type, as in the type grammar, but after a
-    // bare `infer V`.
-    BareInfer := HasExtends and (BareInferEnd = FCurrent) and
-      (OwedGreater = 0) and not OwedAssign and not OwedLess;
+    // bare `infer V` or a line break before the '?'.
+    NoPostfix := HasExtends and (((BareInferEnd = FCurrent) and
+      (OwedGreater = 0) and not OwedAssign and not OwedLess) or
+      ((PeekType = gttQuestion) and HasLineTerminatorBeforePeek));
     Result := not HasExtends or
-      (SkipToken(gttQuestion) and (BareInfer or not PeekStartsNoType) and
+      (SkipToken(gttQuestion) and (NoPostfix or not PeekStartsNoType) and
        SkipType(ADepth + 1, True) and SkipToken(gttColon) and
        SkipType(ADepth + 1, True));
   end;
@@ -24360,8 +24442,9 @@ end;
 // reports a member access after it (TS1477, "An instantiation expression
 // cannot be followed by a property access"); so here a '.' keeps the
 // comparison, as after `new`, and a '?.' takes the list only when a call or an
-// index follows it, `f<string>?.(x)`. A '(' or a template makes the list a
-// call's (tauCall).
+// index follows it, `f<string>?.(x)`, or a '<' or '<<' that opens the call's
+// own list, `f<string>?.<T>(x)`; a '?.' starts no operand, so no comparison
+// goes on there. A '(' or a template makes the list a call's (tauCall).
 //
 // Unlike after `new`, a '/' on the same line keeps the comparison (below).
 //
@@ -24395,7 +24478,7 @@ begin
           SavedLexer := FLexer.CreateCheckpoint;
         Advance;
         Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-          [gttLeftParen, gttLeftBracket];
+          [gttLeftParen, gttLeftBracket, gttLess, gttLeftShift];
         FCurrent := SavedCurrent;
         if Assigned(FLexer) then
           FLexer.RestoreCheckpoint(SavedLexer);

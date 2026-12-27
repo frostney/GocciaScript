@@ -2510,8 +2510,6 @@ begin
     (FSource[FLastSignificant - 1] = '?');
 end;
 
-// Whether the last token is a member's `.` or `?.`, not a spread's `...`. A
-// `.` that ends a number, `1.`, counts too: no element may follow one either.
 // Whether the last significant character is a member's `.` or `?.`: not a
 // spread's `...`, and not the decimal point that ends a number, `1.`.
 function TGocciaJSXTransformer.FollowsMemberDot: Boolean;
@@ -2525,16 +2523,16 @@ begin
   if (Dot > 2) and (FSource[Dot - 1] = '.') and (FSource[Dot - 2] = '.') then
     Exit;
   WordStart := Dot;
-  while (WordStart > 1) and (FSource[WordStart - 1] in ['0'..'9', 'A'..'Z',
-        'a'..'z', '_', '$']) do
+  while (WordStart > 1) and CharInSet(FSource[WordStart - 1], ['0'..'9',
+        'A'..'Z', 'a'..'z', '_', '$']) do
     Dec(WordStart);
   // A decimal integer with no '.' or letter before it.
-  if (WordStart < Dot) and (FSource[WordStart] in ['0'..'9']) and
+  if (WordStart < Dot) and CharInSet(FSource[WordStart], ['0'..'9']) and
      ((WordStart = 1) or ((FSource[WordStart - 1] <> '.') and
       (Ord(FSource[WordStart - 1]) < 128))) then
   begin
     Index := WordStart;
-    while (Index < Dot) and (FSource[Index] in ['0'..'9', '_']) do
+    while (Index < Dot) and CharInSet(FSource[Index], ['0'..'9', '_']) do
       Inc(Index);
     if Index = Dot then
       Exit;

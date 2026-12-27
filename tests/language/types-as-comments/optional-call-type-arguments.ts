@@ -24,6 +24,11 @@ describe("an optional call's type arguments", () => {
     expect(id?.<<T>(x: T) => T>(8)).toBe(8);
   });
 
+  test("after a value's own type arguments", () => {
+    expect(id<string>?.<number>(4)).toBe(4);
+    expect(id<string>?.<<T>(x: T) => T>(5)).toBe(5);
+  });
+
   test("across line breaks", () => {
     expect(id?.<string>
       (9)).toBe(9);

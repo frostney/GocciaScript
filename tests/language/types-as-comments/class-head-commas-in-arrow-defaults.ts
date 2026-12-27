@@ -53,4 +53,11 @@ describe("a class expression's head in an arrow function's default", () => {
     expect(typeof shifted()).toBe("function");
     expect(inner()).toEqual(["function", 2]);
   });
+
+  test("an object after extends, whose brace opens no class body", () => {
+    const holder = (C = class extends { a: class {} }.a implements I<number>, J<number> {}, d = 1) => [typeof C, d];
+    const named = (C = class N extends { a: B }["a"] implements I<number>, J<number> {}, d = 2) => [new C() instanceof B, d];
+    expect(holder()).toEqual(["function", 1]);
+    expect(named()).toEqual([true, 2]);
+  });
 });

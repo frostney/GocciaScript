@@ -33,11 +33,11 @@ const forms = (word) => [
   `${word.slice(0, -1)}\\u{${hex(word.at(-1))}}`,
 ];
 
-// The places a type reads a word. A mapped type's key and the modifiers
-// before one are left out: where the word is no binding name or no
-// `readonly`, the `[` opens a computed name that holds an expression other
-// than a word and its members, `{ [true in K]: 1 }`, which a type argument
-// list does not read (docs/type-annotations.md).
+// The places a type reads a word. A mapped type's key with no `+` or `-`
+// before its `readonly` is left out: where the word is no binding name, the
+// `[` opens a computed name that holds an expression other than a word and
+// its members, `{ [true in K]: 1 }`, which a type argument list does not read
+// (docs/type-annotations.md).
 const PLACES = [
   (w) => w,
   (w) => `${w}[]`,
@@ -72,6 +72,13 @@ const PLACES = [
   (w) => `<const ${w} T>() => 1`,
   (w) => `(${w} a: 1) => 2`,
   (w) => `(public ${w} a: 1) => 2`,
+  (w) => `(${w} ...a: 1) => 1`,
+  (w) => `(${w})`,
+  (w) => `((${w}))`,
+  (w) => `{ ${w} #a: 1 }`,
+  (w) => `A extends B\n? ${w} : D`,
+  (w) => `{ -readonly [${w} in K]: 1 }`,
+  (w) => `${w}<A>`,
   (w) => `A extends infer V ? ${w} : D`,
   (w) => `{ [K in T]: ${w} }`,
   (w) => `${w}.A`,
@@ -144,8 +151,29 @@ describe("the type grammar and a call's type arguments read each word alike", ()
     ["<\\u0069n T>() => 1", false],
     ["U extends infer V ? class : 1", true],
     ["U extends V ? class : 1", false],
+    ["A extends B\n? debugger : D", true],
+    ["A extends B\n? \\u0061ny : D", false],
+    ["(public ...a: 1) => 1", false],
+    ["(z: 1, public ...a: 1) => 1", true],
+    ["new (public ...a: 1) => 1", true],
+    ["{ public #a: 1 }", true],
+    ["{ #a: 1 }", true],
+    ["(debugger)", false],
+    ["((if))", false],
+    ["(const)", true],
+    ["abstract \\u006eew () => 1", false],
+    ["intrinsic<A>", true],
+    ["(this?: 1) => 2", false],
+    ["{ -readonly [typeof in K]: 1 }", true],
   ])("%s", (type, valid) => {
     expect(reads(`let x: Foo<${type}>;`) !== "SyntaxError").toBe(valid);
     expect(reads(`f<${type}>(1);`) === "CallExpression").toBe(valid);
+  });
+
+  // A difference kept: TypeScript reads both, but a list does not read a
+  // computed key that holds an expression other than a word and its members.
+  test("a computed key that holds an expression is read by the annotation only", () => {
+    expect(reads("let x: Foo<{ [true in K]: 1 }>;")).not.toBe("SyntaxError");
+    expect(reads("f<{ [true in K]: 1 }>(1);")).not.toBe("CallExpression");
   });
 });
