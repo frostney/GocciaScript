@@ -296,7 +296,7 @@ begin
       if (Index < Len) and (P[Index] = #10) then
         Inc(Index);
     end
-    else if (C <> #10) and (C <> Char($2028)) and (C <> Char($2029)) then
+    else if not IsSourceLineTerminator(C) then
       Continue;
 
     if LineCount = Length(FLineOffsets) then

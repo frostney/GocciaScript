@@ -474,18 +474,41 @@ var
   VarNames: TModuleDeclaredNames;
   Steps: Integer;
 
+  { where ImportDecl binds AName the AOccurrence-th time (from 1): at the
+    name (#2769), or at the declaration when its place is not recorded }
+  function SiteOf(const AName: string;
+    const AOccurrence: Integer = 1): TModuleImportBindingSite;
+  var
+    Offset: Integer;
+  begin
+    Result.Line := ImportDecl.Line;
+    Result.Column := ImportDecl.Column;
+    Offset := ImportDecl.SpecifierOffset(AName, AOccurrence);
+    if (Offset > 0) and Assigned(ImportDecl.Span.Coordinates) then
+      ImportDecl.Span.Coordinates.PositionAtOffset(Offset, Result.Line,
+        Result.Column);
+  end;
+
   procedure AddImportedName(const AName: string);
   var
     Site: TModuleImportBindingSite;
   begin
     if AName = '' then
       Exit;
+    Site := SiteOf(AName);
     if ImportedNames.ContainsKey(AName) then
-      RaiseModuleRedeclaration(AName, AFileName, ASourceLines,
-        ImportDecl.Line, ImportDecl.Column);
-    Site.Line := ImportDecl.Line;
-    Site.Column := ImportDecl.Column;
+      RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Site.Line,
+        Site.Column);
     ImportedNames.Add(AName, Site);
+  end;
+
+  procedure RaiseDuplicateBinding(const AName: string);
+  var
+    Site: TModuleImportBindingSite;
+  begin
+    Site := SiteOf(AName, 2);
+    RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Site.Line,
+      Site.Column);
   end;
 
 begin
@@ -507,8 +530,7 @@ begin
       begin
         ImportDecl := TGocciaImportDeclaration(Stmt);
         if ImportDecl.DuplicateBinding <> '' then
-          RaiseModuleRedeclaration(ImportDecl.DuplicateBinding, AFileName,
-            ASourceLines, ImportDecl.Line, ImportDecl.Column);
+          RaiseDuplicateBinding(ImportDecl.DuplicateBinding);
         AddImportedName(ImportDecl.NamespaceName);
         for ImportPair in ImportDecl.Imports do
           AddImportedName(ImportPair.Key);

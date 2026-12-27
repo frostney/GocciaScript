@@ -1923,7 +1923,7 @@ procedure TGocciaParser.ValidateParameterEarlyErrors(
   const ARejectDuplicateBindingNames, ARejectAwaitExpression,
   ARejectYieldExpression, ARejectStrictBindingNames: Boolean);
 var
-  I: Integer;
+  I, L, C, Offset: Integer;
   Word: string;
 begin
   if FEarlyErrorsChecked then
@@ -1933,9 +1933,16 @@ begin
   // active Await/Yield grammar parameters.
   if ParameterListHasDuplicateBindingNames(AParameters, FCompileProfile) and
      (ARejectDuplicateBindingNames or not ParameterListIsSimple(AParameters)) then
+  begin
+    { at the repeated name (#2769) }
+    L := ALine;
+    C := AColumn;
+    Offset := ParameterListDuplicateBindingOffset(AParameters);
+    if (Offset > 0) and Assigned(Previous.Span.Coordinates) then
+      Previous.Span.Coordinates.PositionAtOffset(Offset, L, C);
     raise TGocciaSyntaxError.Create(
-      'Duplicate parameter name not allowed',
-      ALine, AColumn, FFileName, FSourceLines);
+      'Duplicate parameter name not allowed', L, C, FFileName, FSourceLines);
+  end;
 
   if ARejectAwaitExpression and
      (ParameterListContainsExpressionClass(AParameters, TGocciaAwaitExpression) or
@@ -2152,11 +2159,31 @@ var
   I, J, Steps: Integer;
   DeclMask: Cardinal;
 
-  procedure RaiseAlreadyDeclared(const AName: string);
+  { at the repeated name, from AOffset in Node's source (#2769), or at Node
+    when no offset is recorded }
+  procedure RaiseAlreadyDeclared(const AName: string; const AOffset: Integer);
+  var
+    L, C: Integer;
   begin
+    L := Node.Line;
+    C := Node.Column;
+    if (AOffset > 0) and Assigned(Node.Span.Coordinates) then
+      Node.Span.Coordinates.PositionAtOffset(AOffset, L, C);
     raise TGocciaSyntaxError.Create(
-      Format(SErrorIdentifierAlreadyDeclared, [AName]), Node.Line,
-      Node.Column, AFileName, ASourceLines(), SSuggestAlreadyDeclared);
+      Format(SErrorIdentifierAlreadyDeclared, [AName]), L, C, AFileName,
+      ASourceLines(), SSuggestAlreadyDeclared);
+  end;
+
+  { how many of StatementNames' first ACount are AName: which binding of the
+    name in Node repeats it }
+  function Occurrence(const AName: string; const ACount: Integer): Integer;
+  var
+    K: Integer;
+  begin
+    Result := 0;
+    for K := 0 to ACount - 1 do
+      if StatementNames[K] = AName then
+        Inc(Result);
   end;
 
 begin
@@ -2206,7 +2233,7 @@ begin
              BindingNameSeen(VarNames, Namespace.Name, Profile) or
              (Assigned(AParameterNames) and
               BindingNameSeen(AParameterNames, Namespace.Name, Profile)) then
-            RaiseAlreadyDeclared(Namespace.Name);
+            RaiseAlreadyDeclared(Namespace.Name, Namespace.NameOffset);
           LexicalNames.Add(Namespace.Name);
           MergeableNames.Add(Namespace.Name);
         end;
@@ -2242,7 +2269,8 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
            BindingNameSeen(VarNames, StatementNames[J], Profile) or
            (Assigned(AParameterNames) and
             BindingNameSeen(AParameterNames, StatementNames[J], Profile)) then
-          RaiseAlreadyDeclared(StatementNames[J]);
+          RaiseAlreadyDeclared(StatementNames[J], LexicalBindingNameOffset(
+            Node, StatementNames[J], Occurrence(StatementNames[J], J)));
         LexicalNames.Add(StatementNames[J]);
         if AllowRepeatedFunction then
           FunctionNames.Add(StatementNames[J]);
@@ -2283,7 +2311,8 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
         if Steps <= 0 then
           CheckCompileLimits(Steps);
         if BindingNameSeen(LexicalNames, StatementNames[J], Profile) then
-          RaiseAlreadyDeclared(StatementNames[J]);
+          RaiseAlreadyDeclared(StatementNames[J],
+            VarBindingNameOffset(Node, StatementNames[J]));
         VarNames.Add(StatementNames[J]);
       end;
     end;
@@ -2310,7 +2339,19 @@ var
   BindingName: string;
   RejectVarNames, IsCatch: Boolean;
   DeclarationNodes: array of TGocciaASTNode;
-  I: Integer;
+  I, Offset, L, C: Integer;
+
+  function NameCountBefore(const ANames: TUnicodeStringList;
+    const AName: string; const ACount: Integer): Integer;
+  var
+    K: Integer;
+  begin
+    Result := 0;
+    for K := 0 to ACount - 1 do
+      if ANames[K] = AName then
+        Inc(Result);
+  end;
+
 begin
   if not ((ANode is TGocciaForStatement) or
           (ANode is TGocciaForOfStatement) or
@@ -2366,11 +2407,32 @@ begin
       CollectVarBindingNamesFromNode(Body, VarNames);
     for I := 0 to Names.Count - 1 do
     begin
-      if BindingNameSeen(SeenNames, Names[I], Profile) or BindingNameSeen(VarNames, Names[I], Profile) then
-        raise TGocciaSyntaxError.Create(
-          Format(SErrorIdentifierAlreadyDeclared, [Names[I]]), ANode.Line,
-          ANode.Column, AFileName, ASourceLines(), SSuggestAlreadyDeclared);
-      SeenNames.Add(Names[I]);
+      { at the repeated name (#2769): its second binding in the pattern, or
+        the var in the body that repeats it }
+      Offset := 0;
+      if BindingNameSeen(SeenNames, Names[I], Profile) then
+      begin
+        if ANode is TGocciaForStatement then
+          Offset := LexicalBindingNameOffset(TGocciaForStatement(ANode).Init,
+            Names[I], NameCountBefore(Names, Names[I], I))
+        else
+          Offset := PatternBindingNameOffset(Pattern, Names[I],
+            NameCountBefore(Names, Names[I], I));
+      end
+      else if BindingNameSeen(VarNames, Names[I], Profile) then
+        Offset := VarBindingNameOffset(Body, Names[I])
+      else
+      begin
+        SeenNames.Add(Names[I]);
+        Continue;
+      end;
+      L := ANode.Line;
+      C := ANode.Column;
+      if (Offset > 0) and Assigned(ANode.Span.Coordinates) then
+        ANode.Span.Coordinates.PositionAtOffset(Offset, L, C);
+      raise TGocciaSyntaxError.Create(
+        Format(SErrorIdentifierAlreadyDeclared, [Names[I]]), L, C, AFileName,
+        ASourceLines(), SSuggestAlreadyDeclared);
     end;
     if IsCatch and Assigned(Body) then
     begin
