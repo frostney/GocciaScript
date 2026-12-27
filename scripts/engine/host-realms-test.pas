@@ -1,0 +1,215 @@
+program HostRealmsTest;
+
+{ Goccia.HostAPI CreateHostRealm gives an engine further realms with the host's web globals of their own, for an
+  embedder that shows documents beside each other: their classes and prototypes are not the first realm's, what one
+  makes is known to the others where the web platform says so (a Blob), and they have neither timers, fetch nor the
+  Goccia object. A realm made in the middle of a run charges no instruction to it, and leaves the running realm and
+  its roots old. One that cannot be made (no host yet, too many) leaves the engine usable, and so do realms that
+  pass the memory limit.
+  Prints "host realms: ok". }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils,
+
+  Goccia.Core,
+  Goccia.Embed,
+  Goccia.HostAPI,
+  Goccia.VM;
+
+var
+  { what the last newRealm call left: the running realm before and after it, and the registered roots left young }
+  RealmBefore, RealmAfter, YoungLeft: Integer;
+
+procedure Check(const ACondition: Boolean; const AMessage: UnicodeString);
+begin
+  if not ACondition then raise Exception.Create(AMessage);
+end;
+
+{ newRealm(): the global object of a further realm }
+function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var
+  I, R: Integer;
+begin
+  RealmBefore := CurRealm;
+  Result := CreateHostRealm(R);
+  RealmAfter := CurRealm;
+  if not Result then Exit;
+  SwitchRealm(R);
+  Res := GlobalObj;
+  YoungLeft := 0;
+  for I := 0 to ExtraRootCount - 1 do
+    if IsPtr(ExtraRoots[I]^) and GCIsYoung(PtrOf(ExtraRoots[I]^)) then Inc(YoungLeft);
+  SwitchRealm(RealmBefore);
+end;
+
+function NewEngine: TGocciaEngine;
+var
+  Err: UnicodeString;
+  Profile: TLangProfile;
+begin
+  Result := TGocciaEngine.Create;
+  Result.ResultForm := grfString;
+  Profile := Result.Profile;
+  Profile.FunctionCtor := True;
+  Result.Profile := Profile;
+  Check(Result.PrepareHost(Err), 'prepare: ' + Err);
+  DefineNative(GlobalObj, 'newRealm', @Host_NewRealm, 0);
+end;
+
+procedure CheckText(const AEngine: TGocciaEngine; const AWhat, ASource, AExpected: UnicodeString);
+var
+  R: TGocciaRunResult;
+begin
+  R := AEngine.Run('host-realms.js', ASource);
+  Check(R.Ok, AWhat + ': ' + R.ErrorMessage);
+  Check(R.ResultText = AExpected, AWhat + ': ' + R.ResultText + ' instead of ' + AExpected);
+end;
+
+procedure CheckGlobals;
+var
+  Engine: TGocciaEngine;
+begin
+  Engine := NewEngine;
+  try
+    { asked before there is another realm: its answer waits in the engine's one queue }
+    CheckText(Engine, 'a request waits', 'globalThis.early = null; globalThis.a = undefined;' +
+      'fetch("data:text/plain,early").then((r) => r.text()).then((t) => { early = t; }); newRealm(); String(early);', 'null');
+    CheckText(Engine, 'a request that waits as a realm is made still settles', 'early;', 'early');
+    CheckText(Engine, 'the web globals of a further realm are its own',
+      'const names = ["Object", "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "DOMException", "Headers", "Response",' +
+      '  "Blob", "File", "EventTarget", "Event", "CustomEvent", "AbortController", "AbortSignal", "structuredClone",' +
+      '  "queueMicrotask", "atob", "btoa", "console", "performance"];' +
+      'globalThis.a = newRealm(); globalThis.b = newRealm();' +
+      'names.filter((n) => a[n] === undefined || a[n] === globalThis[n] || a[n] === b[n]).join();', '');
+    Check(RealmBefore = RealmAfter, 'the running realm is the caller''s again');
+    Check(YoungLeft = 0, 'the new realm''s registered roots are old');
+    CheckText(Engine, 'a further realm has no timers, no fetch and no Goccia object',
+      '["setTimeout", "setInterval", "clearTimeout", "fetch", "Goccia"].filter((n) => n in a).join();', '');
+    CheckText(Engine, 'its functions work with its own classes',
+      'a.Function(''const u = new URL("../x?q=1", "http://host.test/a/b"); const r = new Response("hi", { headers: { a: "b" } });' +
+      '  let name = ""; try { atob("*"); } catch (e) { name = e.name + (e instanceof DOMException); }' +
+      '  const c = structuredClone({ at: new Date(5), m: new Map([[1, 2]]) });' +
+      '  return [u.href, u.searchParams.get("q"), r.headers.get("a"), name, new TextDecoder().decode(new TextEncoder().encode("é")),' +
+      '    c.at instanceof Date, c.m.get(1), typeof performance.now(), Object.getPrototypeOf(u) === URL.prototype].join();'')();',
+      'http://host.test/x?q=1,1,b,InvalidCharacterErrortrue,é,true,2,number,true');
+    CheckText(Engine, 'an object of one realm is not an instance in another, and a clone is one of the realm that clones',
+      '[new a.URL("http://x.test") instanceof URL, a.structuredClone(new Date(1)) instanceof a.Date,' +
+      '  a.structuredClone([1]) instanceof Array, a.structuredClone([1]) instanceof a.Array].join();',
+      'false,true,false,true');
+    CheckText(Engine, 'a Blob of one realm is a Blob to another',
+      '(await new a.Response(new Blob(["one"])).text()) + (await new Response(new a.Blob(["two"])).text());', 'onetwo');
+    CheckText(Engine, 'its AbortSignal.timeout waits in the engine''s timers, which a run ends after',
+      'globalThis.aborted = null; { const s = a.AbortSignal.timeout(5);' +
+      '  s.addEventListener("abort", () => { aborted = s.reason; }); } String(aborted);', 'null');
+    CheckText(Engine, 'its AbortSignal.timeout aborts', '[aborted?.name, aborted instanceof a.DOMException].join();',
+      'TimeoutError,true');
+    { with the class groups of the further realms built, which leave the engine's one fetch to the first realm }
+    CheckText(Engine, 'the first realm''s fetch is asked',
+      'globalThis.fetched = null; fetch("data:text/plain,still").then((r) => r.text()).then((t) => { fetched = t; }); String(fetched);',
+      'null');
+    CheckText(Engine, 'the first realm''s fetch still settles', 'fetched;', 'still');
+    CheckText(Engine, 'what a realm changes stays its own',
+      'a.Array.prototype.push = 1; a.URL.prototype.x = 1; [typeof [].push, typeof b.Array.prototype.push, "x" in b.URL.prototype].join();',
+      'function,function,false');
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ made in the middle of a run: no instruction is charged for it, and a collection at every allocation finds nothing }
+procedure CheckInRun;
+const
+  LOOP = '{ let n = 0; for (const x of [1, 2, 3]) n += x; }';
+var
+  Engine: TGocciaEngine;
+  Plain, WithRealm: TGocciaRunResult;
+begin
+  Engine := NewEngine;
+  try
+    Engine.MeasureInstructions := True;
+    Plain := Engine.Run('plain.js', '(() => 1)(); ' + LOOP);
+    WithRealm := Engine.Run('with-realm.js', 'newRealm(); ' + LOOP);
+    Check(Plain.Ok and WithRealm.Ok, 'the runs: ' + Plain.ErrorMessage + WithRealm.ErrorMessage);
+    Check(Abs(Int64(WithRealm.InstructionCount) - Int64(Plain.InstructionCount)) < 64,
+      'a realm charges nothing to the run that makes it: ' + UnicodeString(IntToStr(Plain.InstructionCount)) + ' and ' +
+      UnicodeString(IntToStr(WithRealm.InstructionCount)));
+  finally
+    Engine.Free;
+  end;
+end;
+
+{ what the engine holds once 20 more realms were asked for under its limit }
+function HeldAfterRefusals(const AEngine: TGocciaEngine): Int64;
+begin
+  AEngine.Run('refused-again.js', 'for (const i of Array(20).keys()) { try { newRealm(); } catch { } }');
+  CollectMinor;
+  CollectMajor;
+  Result := HeapUsedBytes + HeapNativeBytes;
+end;
+
+procedure CheckRefusals;
+var
+  Engine: TGocciaEngine;
+  Refused: TGocciaRunResult;
+  R, Made: Integer;
+  Held, Kept: Int64;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Check(not CreateHostRealm(R), 'no realm before the host''s globals are there');
+    Pending := VUndefined;
+  finally
+    Engine.Free;
+  end;
+  Engine := NewEngine;
+  try
+    CheckText(Engine, 'more realms than there can be are refused, and the engine goes on',
+      'let made = 0, error = null; try { for (const i of Array(200).keys()) { newRealm(); made++; } } catch (e) { error = e; }' +
+      '[made, error instanceof RangeError, error.message, new URL("http://x.test").host].join();',
+      '127,true,too many realms,x.test');
+  finally
+    Engine.Free;
+  end;
+  { the memory limit: what the engine holds and more by steps, so the limit is met after different realms }
+  for Made := 0 to 3 do
+  begin
+    Engine := NewEngine;
+    try
+      CollectMinor;
+      CollectMajor;
+      Engine.MaxMemory := HeapUsedBytes + (Made + 1) * 512 * 1024;
+      { (a realm's set-up holds the limit back, and what the realm keeps counts for the code after it) }
+      Refused := Engine.Run('refused.js', 'for (const i of Array(40).keys()) newRealm();');
+      Check(not Refused.Ok and ((Refused.Aborted = gaMemoryLimit) or (Pos('memory limit', Refused.ErrorMessage) > 0)),
+        'realms over the memory limit end the run: ' + Refused.ErrorMessage);
+      Check(RealmBefore = RealmAfter, 'the running realm after the last one is the caller''s');
+      { a realm that was dropped keeps nothing: refused again and again, the heap and the objects' layouts stay as they are }
+      Held := HeldAfterRefusals(Engine);
+      Kept := HeldAfterRefusals(Engine) - Held;
+      Check(Kept < 64 * 1024, 'realms that did not fit kept ' + UnicodeString(IntToStr(Kept)) + ' bytes');
+      Engine.MaxMemory := 256 * 1024 * 1024;
+      CheckText(Engine, 'the engine goes on after a realm that did not fit, with a realm that does',
+        '[new URL("http://x.test").host, typeof newRealm().URL].join();', 'x.test,function');
+    finally
+      Engine.Free;
+    end;
+  end;
+end;
+
+begin
+  try
+    CheckGlobals;
+    CheckInRun;
+    CheckRefusals;
+    WriteLn('host realms: ok');
+  except
+    on E: Exception do
+    begin
+      WriteLn(ErrOutput, 'host realms: ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

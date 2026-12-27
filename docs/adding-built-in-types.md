@@ -31,7 +31,7 @@ The two mix: a prelude can receive natives for what JavaScript cannot do (`Gocci
 | What | Installed by | Where it is visible |
 |------|--------------|---------------------|
 | ECMA-262 / ECMA-402 built-ins and the proposals GocciaScript supports | an Init procedure listed in `InitIntrinsics` (`Goccia.Engine`) | every realm, every host, including the test262 host |
-| Runtime APIs of the CLI hosts (console, URL, fetch, events, timers, `goccia:*` modules) | a host prelude called from `InstallHostGlobals` (`Goccia.HostAPI`) | the CLI applications' first realm |
+| Runtime APIs of the CLI hosts (console, URL, fetch, events, timers, `goccia:*` modules) | a host prelude called from `InstallHostGlobals` (`Goccia.HostAPI`) | the CLI applications' first realm, and for the web globals each realm of `CreateHostRealm` |
 | Test and benchmark APIs | `testing.js` and `microbench.js` through `InstallTestingAPI` and `InstallBenchmarkAPI` | GocciaTestRunner, GocciaBenchmarkRunner |
 
 `InstallHostGlobals` has a `Bare` mode (GocciaScriptLoaderBare) that installs only the modules, web and host preludes; a runtime API stays out of it.
@@ -355,7 +355,7 @@ On Linux x86-64, `GOCCIA_REALMCHECK=<size of the TLS segment>` makes `CreateReal
 
 ### Host APIs: `Goccia.HostAPI`
 
-A host prelude is registered in `InstallHostGlobals` as above. A new realm of a CLI host gets the intrinsics, then `CLIRealmInit`; host preludes run only in the host's own realm.
+A host prelude is registered in `InstallHostGlobals` as above. A new realm of a CLI host gets the intrinsics, then `CLIRealmInit`. The host's web preludes run in the host's own realm and in each realm an embedder asks for with [`CreateHostRealm`](raw-values.md#further-realms), so a prelude registers what the engine has one of, such as `fetch.js`'s settle function, only when `shared.furtherRealm` is not set.
 
 ## Step 3: structuredClone and Heap Snapshots
 

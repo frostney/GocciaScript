@@ -729,6 +729,12 @@ jobs:
             -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
           timeout 120 build/intrinsics-tenured-test
 
+      - name: An embedder's further realms have web globals of their own, and meet the memory limit
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/host-realms-test scripts/engine/host-realms-test.pas
+          timeout 120 build/host-realms-test
+
       - name: Temporal, Intl, the host modules and the web platform set up on first use read as the eager engine's, in every profile and with the JIT
         # the whole test links the runner's units, whose snapshot holds the host's preludes, as the shipped programs do;
         # against the engine target's units each of its 2,100 engines compiles them again, so only the first uses run so

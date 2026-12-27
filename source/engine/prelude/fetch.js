@@ -1187,8 +1187,8 @@
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
     // 3: nothing (the run's interrupt ends the run at this call). fetchTasks: Goccia.Fetch's RunFetchTask takes each
-    // task from the front and calls it
-    n.fetchRegister((id, kind, a, b, c, d, e, f) => {
+    // task from the front and calls it. A further realm of the host's has no fetch: the engine settles the first one's
+    if (!shared.furtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {
       if (kind === 3) return;
       if (kind === 2) {
         const signals = [];
@@ -1209,7 +1209,7 @@
     }, pendingFetches, fetchTasks);
     lazy.resolve(G, 'Headers', Headers);
     lazy.resolve(G, 'Response', Response);
-    lazy.resolve(G, 'fetch', fetch);
+    if (!shared.furtherRealm) lazy.resolve(G, 'fetch', fetch);
   });
 
   lazy.property(blobGroup, G, 'Blob', 5);
@@ -1217,7 +1217,7 @@
   lazy.property(fetchGroup, G, 'Headers', 5);
   lazy.property(fetchGroup, G, 'Response', 5);
   // 7 = pfWritable | pfEnumerable | pfConfigurable: Web IDL §3.7.7 operation of WindowOrWorkerGlobalScope
-  lazy.property(fetchGroup, G, 'fetch', 7);
+  if (!shared.furtherRealm) lazy.property(fetchGroup, G, 'fetch', 7);
   // structuredClone's serialization of a Blob or File: a value without the stamp is none (the group need not be
   // built for it), and one with it goes through the group, which its constructor built
   shared.cloneBlob = (v) => (hasBlobBrand(v) ? force(blobGroup).cloneBlob(v) : undefined);

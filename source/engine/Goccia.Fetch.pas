@@ -1346,11 +1346,12 @@ begin
     AddRoot(@SettleFn);
     AddRoot(@PendingCompletions);
     AddRoot(@FetchTasks);
+    { (a further realm's natives leave the queue to the first one's fetch) }
+    SettleFn := VUndefined;
+    PendingCompletions := VUndefined;
+    FetchTasks := VUndefined;
+    FetchTasksGone := 0;
   end;
-  SettleFn := VUndefined;
-  PendingCompletions := VUndefined;
-  FetchTasks := VUndefined;
-  FetchTasksGone := 0;
   if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
