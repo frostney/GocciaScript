@@ -152,7 +152,8 @@
   // conversion (truncated, then taken modulo 2^32 into the signed range, NaN and the infinities 0)
   function toLong(v) { return (typeof v === 'number' ? v : +v) | 0; }
   // a timeout: converted by ToNumber as a long is, then negative and NaN are 0, and past the 32-bit range it is 1, as
-  // Node, Bun and Vitest's fake timers have it, where a long would wrap modulo 2^32 (ADR 0384)
+  // Node, Bun and Vitest's fake timers have it (Infinity: Node and Bun only), where a long would wrap modulo 2^32
+  // (ADR 0384)
   function delayOf(ms) {
     let d = typeof ms === 'number' ? ms : +ms;
     if (!(d > 0)) d = 0;   // NaN, negative and -0 alike

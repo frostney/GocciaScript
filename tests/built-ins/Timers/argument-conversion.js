@@ -90,6 +90,20 @@ describe("timer argument conversion", () => {
     expect(log).toEqual(["2**32 + 5", "2**31", "Infinity", "3"]);
   });
 
+  test("a real interval past 2^31 - 1 repeats every 1ms", async () => {
+    const counts = [];
+    for (const period of [2 ** 32 + 5, Infinity]) {
+      let ticks = 0;
+      const id = setInterval(() => { ticks++; }, period);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const atStart = ticks;
+      await new Promise((resolve) => setTimeout(resolve, 6));
+      counts.push([atStart, ticks]);
+      clearInterval(id);
+    }
+    expect(counts).toEqual([[0, 5], [0, 5]]);
+  });
+
   test("a handler that is not a function converts as a DOMString, then the timeout, then it is refused", () => {
     useFakeTimers();
     const log = [];

@@ -23,8 +23,8 @@ and with probes of `Infinity` and of an interval:
 | `@sinonjs/fake-timers` 15.5.0 (Vitest's fake timers) | 1 ms (`delay > maxTimeout ? 1 : delay`) | 0 ms (a delay that is not finite is 0) | repeats every 1 ms |
 | HTML | wrapped modulo 2^32, then 0 when negative | 0 ms | the wrapped timeout |
 
-GocciaScript's timer queue is virtual ([ADR 0113](0113-deterministic-virtual-timer-queue.md)): the delay alone decides
-the order in which timers fire, so the two rules order the same timers differently. One queue serves real and fake
+GocciaScript's timer queue is virtual ([ADR 0113](0113-deterministic-virtual-timer-queue.md)): a timer's due time on its
+clock, not elapsed time, decides the order in which timers fire, so the two rules order the same timers differently. One queue serves real and fake
 timers, and the testing API promises Vitest's fake-timer semantics.
 
 ## Decision
@@ -32,8 +32,8 @@ timers, and the testing API promises Vitest's fake-timer semantics.
 **A timeout past 2^31 - 1 is 1 ms, for real and fake timers alike.** `delayOf` in `source/engine/prelude/timers.js`
 makes a negative or `NaN` timeout 0, one past 2^31 - 1 (`Infinity` included) 1 ms, and truncates the rest.
 `setInterval` repeats at the delay that gives: under fake timers an interval past the range repeats every millisecond,
-and under real timers HTML's 4 ms minimum for nested timers still applies from its seventh tick on, as for any short
-interval ([ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md)). For a finite timeout past the
+and under real timers HTML's 4 ms minimum for nested timers still applies, from its seventh tick on when it
+was started outside a timer, as for any short interval ([ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md)). For a finite timeout past the
 range this is the rule of Node, Bun and Vitest's fake timers; for `Infinity`, that of Node and Bun. It is a stated
 departure from HTML.
 
