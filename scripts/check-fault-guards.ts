@@ -16,7 +16,7 @@
  *   ordinary result (a fuzz harness that counts it as a finding, a
  *   conformance case graded as a crash).
  *
- * The check reads the code's layout, which ./format.pas keeps regular: a
+ * The check reads the code's layout, which lwpt format keeps regular: a
  * handler's `except` and its closing `end` share an indentation.
  *
  * A catch-all arm is an `on ...: Exception do` arm or an except block's

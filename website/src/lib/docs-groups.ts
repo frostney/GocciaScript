@@ -325,7 +325,7 @@ const WORK: DocsGroup[] = [
       },
       {
         path: "docs/code-placement.md",
-        text: "Tell a real speed change from where the linker put the code.",
+        text: "Tell a real speed change from where the code and its stack sit.",
       },
     ],
   },

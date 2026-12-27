@@ -9,7 +9,8 @@ uses
 
   Goccia.FileUtils,
   Goccia.HostOutputFiles,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   THostOutputFilesTests = class(TTestSuite)

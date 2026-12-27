@@ -5,7 +5,7 @@ program GocciaBenchmarkRunner;
   (Goccia.Embed BenchMode, goccia:microbench from prelude/microbench.js) on a
   thread of its own, its benchmarks measured by Goccia.HostAPI
   RunBenchmarkSuites and reported by Goccia.Benchmark.Reporter.
-  `./build.pas benchmarkrunner` builds it as build/GocciaBenchmarkRunner.
+  `lwpt build benchmarkrunner` builds it as build/GocciaBenchmarkRunner.
 
   Not yet supported: bytecode files. }
 
@@ -33,6 +33,7 @@ uses
   Goccia.CLI.FileEngine,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,

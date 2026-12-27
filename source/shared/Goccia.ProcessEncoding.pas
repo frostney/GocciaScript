@@ -53,8 +53,8 @@ function LocaleCodePage: TSystemCodePage;
 
 { Makes ACodePage the locale's code page for this process, as if it had been
   started under such a locale; LocaleCodePage gives it back. For a test that
-  simulates a locale (TestingPascalLibrary.UseProcessCodePage): a program
-  takes the locale's code page from its environment when it starts. }
+  simulates a locale and puts the old one back: a program takes the locale's
+  code page from its environment when it starts. }
 procedure SetLocaleCodePage(const ACodePage: TSystemCodePage);
 
 { The text of ABytes, which the system gave in the locale's code page (a
@@ -79,8 +79,8 @@ function ParamBytes(const AIndex: Integer): RawByteString;
 
 { The environment variable AName's value as text ('' when it is not set): on
   Linux and macOS its bytes are in the locale's code page (TextFromLocaleBytes),
-  where SysUtils.GetEnvironmentVariable would read them as UTF-8. build.pas
-  reads its variables so; the programs read a path with EnvironmentHostPath. }
+  where SysUtils.GetEnvironmentVariable would read them as UTF-8. The
+  programs read a path with EnvironmentHostPath. }
 function LocaleEnvironmentVariable(const AName: string): string;
 
 { The environment variable AName, which holds a path or a list of them
@@ -100,6 +100,7 @@ implementation
 {$IF DEFINED(MSWINDOWS)}
 uses
   SysUtils,
+
   Windows,
 
   Goccia.ConsoleOutput,
@@ -279,7 +280,6 @@ initialization
 {$IFDEF UNIX}
 uses
   BaseUnix,
-
   unixcp,
   UnixType;
 {$ELSE}

@@ -3,11 +3,11 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 <build-dir> <artifact-dir> [--include-tests] [--strip]" >&2
+  echo "Usage: $0 <build-dir> <artifact-dir> [--strip]" >&2
   exit 1
 }
 
-if [ "$#" -lt 2 ] || [ "$#" -gt 4 ]; then
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
   usage
 fi
 
@@ -15,13 +15,11 @@ build_dir="$1"
 artifact_dir="$2"
 shift 2
 
-include_tests=""
 do_strip=""
 for arg in "$@"; do
   case "$arg" in
-    --include-tests) include_tests=1 ;;
-    --strip)         do_strip=1 ;;
-    *)               usage ;;
+    --strip) do_strip=1 ;;
+    *)       usage ;;
   esac
 done
 
@@ -63,23 +61,6 @@ for icu_file in "$build_dir"/icu*.dll "$build_dir"/ICU-LICENSE.txt; do
     cp "$icu_file" "$artifact_dir/"
   fi
 done
-
-if [ -n "$include_tests" ]; then
-  copied_test=0
-
-  for test_bin in "$build_dir"/*.Test "$build_dir"/*.Test.exe; do
-    if [ -f "$test_bin" ]; then
-      cp "$test_bin" "$artifact_dir/"
-      chmod a+x "$artifact_dir/$(basename "$test_bin")"
-      copied_test=1
-    fi
-  done
-
-  if [ "$copied_test" -eq 0 ]; then
-    echo "::error::No Pascal unit test binaries found in $build_dir"
-    exit 1
-  fi
-fi
 
 if [ -n "$do_strip" ]; then
   for bin in "$artifact_dir"/*; do

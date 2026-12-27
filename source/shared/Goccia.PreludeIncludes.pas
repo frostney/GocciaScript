@@ -4,9 +4,8 @@ unit Goccia.PreludeIncludes;
   source/engine/prelude becomes one include in source/generated that defines
   its text as a constant (Goccia.PreludeConstant), and the unit that installs the
   prelude includes it. The includes are committed, so the engine compiles from
-  a fresh checkout. scripts/generate-preludes.pas writes them, and so does every
-  build.pas run that compiles an engine program, so no build has an older
-  prelude in it. }
+  a fresh checkout. scripts/generate-preludes.pas writes them, and lwpt runs
+  that before every build, so no build has an older prelude in it. }
 
 {$I Goccia.inc}
 

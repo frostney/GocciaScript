@@ -246,7 +246,7 @@ function IsPathWithinScope(const APath, AScope: string): Boolean;
 implementation
 
 uses
-  NetworkAddress,
+  HTTPClient.NetworkAddress,
 
   Goccia.JSON.Utils,
   Goccia.Packages.Address,
@@ -439,6 +439,15 @@ begin
       Exit(False);
     end;
   Result := Pos('..', AHost) = 0;
+end;
+
+{ Whether AHost is a name, not an IP address or text the URL Standard's host
+  parser never takes for a name: one that ends in a number is an address or a
+  mistake, such as 010.0.0.1, which parsers read as 8.0.0.1 or 10.0.0.1. As a
+  name it would match no request, so a deny of it would deny nothing. }
+function IsNetHostName(const AHost: string): Boolean;
+begin
+  Result := IsValidHostName(AHost) and not EndsInANumber(AHost);
 end;
 
 { A net scope's host name with a non-ASCII code point is read in the ASCII
@@ -707,12 +716,12 @@ begin
   begin
     ANetScope.Kind := nskWildcard;
     ANetScope.Host := HostPart;
-    Exit(IsValidHostName(ANetScope.Host));
+    Exit(IsNetHostName(ANetScope.Host));
   end;
 
   ANetScope.Kind := nskHost;
   ANetScope.Host := HostPart;
-  Result := IsValidHostName(HostPart);
+  Result := IsNetHostName(HostPart);
 end;
 
 function TryParseNetScope(const AScope: string;
@@ -762,9 +771,32 @@ begin
   end;
 end;
 
+{ The IPv4 address in the last four bytes of an IPv4-compatible address
+  (::/96, deprecated by RFC 4291), which IsPrivateIPAddress judges it by. ::
+  and ::1 are addresses of their own. }
+function TryGetCompatibleIPv4(const AAddress: TNetworkAddress;
+  out AIPv4: TNetworkAddress): Boolean;
+var
+  I: Integer;
+begin
+  AIPv4 := Default(TNetworkAddress);
+  if AAddress.Family <> nafIPv6 then
+    Exit(False);
+  for I := 0 to 11 do
+    if AAddress.Bytes[I] <> 0 then
+      Exit(False);
+  if (AAddress.Bytes[12] = 0) and (AAddress.Bytes[13] = 0) and
+     (AAddress.Bytes[14] = 0) and (AAddress.Bytes[15] <= 1) then
+    Exit(False);
+  AIPv4.Family := nafIPv4;
+  for I := 0 to 3 do
+    AIPv4.Bytes[I] := AAddress.Bytes[12 + I];
+  Result := True;
+end;
+
 { An IP or CIDR scope covers an address. With AForDeny it also covers the
-  IPv4 host a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address reaches, so a
-  deny cannot be sidestepped through those spellings. An allow does not
+  IPv4 host a NAT64 (64:ff9b::/96), 6to4 (2002::/16) or IPv4-compatible (::/96)
+  address stands for, so a deny covers those spellings too. An allow does not
   extend that way: a 6to4 prefix names a relay site, not the IPv4 host, and
   NAT64 follows the same rule so both translations behave alike. }
 function NetScopeCoversAddress(const ANetScope: TGocciaNetScope;
@@ -773,7 +805,8 @@ var
   Translated: TNetworkAddress;
 begin
   Result := ScopeCoversExactAddress(ANetScope, AAddress) or
-    (AForDeny and TryGetTranslatedIPv4(AAddress, Translated) and
+    (AForDeny and (TryGetTranslatedIPv4(AAddress, Translated) or
+     TryGetCompatibleIPv4(AAddress, Translated)) and
      ScopeCoversExactAddress(ANetScope, Translated));
 end;
 
@@ -1375,7 +1408,7 @@ begin
     ARequest.Address := ARequest.HostAddress;
     ARequest.AddressIsPrivate := IsPrivateIPAddress(ARequest.Address);
   end;
-  Result := True;
+  Result := ARequest.HostIsAddress or not EndsInANumber(ARequest.Host);
 end;
 
 function TGocciaCapabilities.NetHostVerdict(const AHost: string;

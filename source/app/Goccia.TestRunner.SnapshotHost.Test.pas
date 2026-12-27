@@ -9,6 +9,7 @@ uses
 
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Builtins.Testing.Snapshots,
   Goccia.TestRunner.SnapshotHost,

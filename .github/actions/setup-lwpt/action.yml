@@ -1,0 +1,111 @@
+name: Set up lwpt
+description: >-
+  Puts lwpt on PATH after the Free Pascal toolchain is installed, selects the
+  build's target and the libraries it links, and installs lwpt's packages from
+  the committed archives. A target other than the runner's own is exported as
+  FPC_TARGET_CPU and FPC_TARGET_OS, which every later step of the job builds for.
+
+inputs:
+  target:
+    description: The target to build for (x86_64-linux, i386-win32, ...). Default, the runner's own.
+    required: false
+    default: ''
+  release-libraries:
+    description: >-
+      Link a Linux target against the older glibc the released binaries need (true) instead of the runner's (false).
+      A Linux target other than the runner's own always links against it.
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    # The release's files can be replaced in place, and setup-lwpt checks an archive against the checksums beside it, so
+    # the checksums themselves are pinned: a new list fails the job instead of changing what it builds with.
+    - shell: bash
+      env:
+        CHECKSUMS: https://github.com/frostney/lwpt/releases/download/1.0.0/lwpt-1.0.0-checksums.txt
+        SHA256: bdcf91632bc75e2bbb483c18c96bd1f0a6694a440fdc1d0dac38847dfbbb470d
+      run: |
+        set -euo pipefail
+        sum=sha256sum
+        command -v sha256sum > /dev/null || sum='shasum -a 256'
+        curl -fsSL --retry 3 --max-time 180 -o "$RUNNER_TEMP/lwpt-checksums.txt" "$CHECKSUMS"
+        actual="$($sum < "$RUNNER_TEMP/lwpt-checksums.txt")"
+        [ "${actual%% *}" = "$SHA256" ] || { echo "::error::lwpt 1.0.0's checksums changed: ${actual%% *}"; exit 1; }
+
+    # The release that lwpt.toml's [dependencies] name too: lwpt and its packages move together.
+    - uses: frostney/setup-lwpt@69024b2f93fdfa2534c2fbc8acb124e0965d8c1d # main, 20 December 2026
+      with:
+        version: '1.0.0'
+
+    - id: target
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+        RELEASE_LIBRARIES: ${{ inputs.release-libraries }}
+      run: |
+        set -euo pipefail
+        host="$(fpc -iTP)-$(fpc -iTO)"
+        target=${TARGET:-$host}
+        if [ "$target" != "$host" ]; then
+          echo "FPC_TARGET_CPU=${target%%-*}" >> "$GITHUB_ENV"
+          echo "FPC_TARGET_OS=${target#*-}" >> "$GITHUB_ENV"
+        fi
+        # The Linux targets link libc (cthreads, dynlibs) against a pinned older glibc rather than the runner's: a
+        # binary binds each glibc symbol at the newest version the libraries it links against define, and needs a
+        # glibc at least that new to start. Ubuntu 20.04's (glibc 2.31) for x86_64 and 18.04's (glibc 2.27) for
+        # aarch64 keep every binary within the limits .github/scripts/check-glibc-floor.sh sets. The assets are
+        # replaced in place upstream, so the checksum pins them: a new one fails the download instead of changing what
+        # the release links against.
+        case "$target" in
+          x86_64-linux)
+            asset=Linux_AMD64_Ubuntu_2004.zip
+            sha256=14b776fdde13f8f77654d2848df40639fb04fbfa79277b40f66c8d1f12239b5b
+            ;;
+          aarch64-linux)
+            asset=Linux_AArch64_Ubuntu_1804.zip
+            sha256=3f7d776411e3f9023655c5eff900c08922fc4f8c0882624dcffdf14ecc89d158
+            ;;
+          *) asset='' sha256='' ;;
+        esac
+        if [ "$target" = "$host" ] && [ "$RELEASE_LIBRARIES" != true ]; then asset=''; fi
+        {
+          echo "name=$target"
+          echo "libraries=$asset"
+          echo "sha256=$sha256"
+        } >> "$GITHUB_OUTPUT"
+
+    - id: libraries
+      if: steps.target.outputs.libraries != ''
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: link-libs
+        key: link-libs-${{ steps.target.outputs.name }}-${{ steps.target.outputs.sha256 }}
+
+    - if: steps.target.outputs.libraries != '' && steps.libraries.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        LIBRARIES: ${{ steps.target.outputs.libraries }}
+        SHA256: ${{ steps.target.outputs.sha256 }}
+      run: |
+        set -euo pipefail
+        curl -fsSL --retry 3 \
+          "https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases/download/crosslibs_all/$LIBRARIES" \
+          -o "$RUNNER_TEMP/link-libs.zip"
+        echo "$SHA256  $RUNNER_TEMP/link-libs.zip" | sha256sum -c -
+        mkdir -p link-libs
+        unzip -qo "$RUNNER_TEMP/link-libs.zip" -d link-libs
+
+    # The libraries go into a configuration file of the compiler's own, so that the options of one target never reach
+    # a program built for another in the same job, such as the recorder of a cross build's prelude snapshot. lwpt
+    # counts the file into its cache keys.
+    - if: runner.os == 'macOS' || steps.target.outputs.libraries != ''
+      shell: bash
+      env:
+        TARGET: ${{ steps.target.outputs.name }}
+        LIBRARIES: ${{ steps.target.outputs.libraries }}
+      run: bash "$GITHUB_ACTION_PATH/link-config.sh" "$TARGET" "$LIBRARIES"
+
+    - shell: bash
+      run: lwpt install --frozen

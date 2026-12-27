@@ -13,7 +13,8 @@ uses
   Goccia.CapabilityAudit,
   Goccia.Embed,
   Goccia.HostAPI,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   ECheckFailed = class(Exception);

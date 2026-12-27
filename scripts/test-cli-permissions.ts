@@ -28,7 +28,6 @@ import {
 } from "fs";
 import { createHash } from "crypto";
 import { join, resolve } from "path";
-import { isIP } from "node:net";
 import {
   BARE,
   BENCHRUNNER,
@@ -770,21 +769,6 @@ function findLoopbackHostsFileName(): { name: string; addresses: Set<string> } |
   return undefined;
 }
 
-function canonicalHostAddress(value: string): string | undefined {
-  const address = value.split("%", 1)[0];
-  switch (isIP(address)) {
-    case 4: return address;
-    case 6: {
-      const canonical = new URL(`http://[${address}]/`).hostname;
-      const mapped = /^\[::ffff:([0-9a-f]+):([0-9a-f]+)\]$/.exec(canonical);
-      if (mapped === null) return canonical;
-      const upper = Number.parseInt(mapped[1], 16);
-      const lower = Number.parseInt(mapped[2], 16);
-      return [upper >> 8, upper & 255, lower >> 8, lower & 255].join(".");
-    }
-  }
-}
-
 console.log("Fetch resolves names through the system resolver, hosts file included...");
 {
   // FPC's own DNS client read /etc/resolv.conf and never the hosts file, so
@@ -805,14 +789,17 @@ console.log("Fetch resolves names through the system resolver, hosts file includ
         `fetch("http://${entry.name}:1/").then(() => console.log("reached"), (e) => console.log(e.name, e.message));\n`,
       );
 
-      const granted = run(RUNNER, [`--allow-net=${entry.name},private`, file]);
-      const connected = /TypeError Failed to connect to (\[[^\]]+\]|[0-9.]+):1 /.exec(granted.stdout);
-      const endpoint = connected && canonicalHostAddress(connected[1].replace(/^\[|\]$/g, ""));
-      const expected = [...entry.addresses].map(canonicalHostAddress);
-      if (!endpoint || !expected.includes(endpoint))
-        throw new Error(
-          `${entry.name} should resolve to ${[...entry.addresses].join(" or ")} from /etc/hosts and reach the connect, got:\n${granted.combined}`,
-        );
+      // Only the addresses the file lists are granted, so the connect shows
+      // that the name resolved to one of them.
+      const listed = [...entry.addresses]
+        .map((address) => address.split("%", 1)[0])
+        .map((address) => (address.includes(":") ? `[${address}]` : address));
+      const granted = run(RUNNER, [`--allow-net=${[entry.name, ...listed].join(",")}`, file]);
+      expectIncludes(
+        granted.stdout,
+        `TypeError Failed to connect to ${entry.name}:1 `,
+        `hosts-file name resolving to ${listed.join(" or ")}`,
+      );
 
       const unscoped = run(RUNNER, [`--allow-net=${entry.name}`, file]);
       expectIncludes(unscoped.stdout, `PermissionDenied net: ${entry.name}:1`, "hosts-file name resolving privately");
