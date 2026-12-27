@@ -151,6 +151,8 @@ type
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
     // Only the last token can be deleted.
     procedure Delete(const AIndex: Integer);
+    // Deletes the tokens from index ACount on, as one truncation.
+    procedure Truncate(const ACount: Integer);
     procedure Clear;
     // Clear, keeping the token storage for the next tokens
     procedure Reset;
@@ -169,10 +171,10 @@ type
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
     // The fewest tokens any truncation after the one numbered AStamp kept
-    // (Delete, Reset, Clear), or High(Integer) when none came after it. A
-    // reader that saw the first N tokens when TruncationStamp was AStamp sees
-    // the same tokens while KeptSince(AStamp) >= N: a token is only ever
-    // replaced after a truncation removed it.
+    // (Delete, Truncate, Reset, Clear), or High(Integer) when none came
+    // after it. A reader that saw the first N tokens when TruncationStamp
+    // was AStamp sees the same tokens while KeptSince(AStamp) >= N: a token
+    // is only ever replaced after a truncation removed it.
     function KeptSince(const AStamp: Integer): Integer;
     property TruncationStamp: Integer read FTruncationStamp;
     // Unchecked: AIndex must be below Count.
@@ -328,17 +330,31 @@ begin
 end;
 
 procedure TGocciaTokenList.Delete(const AIndex: Integer);
-var
-  T: TGocciaToken;
 begin
   if AIndex <> FCount - 1 then
     raise EListError.CreateFmt('TGocciaTokenList.Delete: only the last token (%d) can be deleted, not %d',
       [FCount - 1, AIndex]);
-  T := At(AIndex);
-  ReleaseTemplate(T);
-  T^.FLexeme := '';
-  FillChar(T^, SizeOf(TGocciaTokenRec), 0);
-  Dec(FCount);
+  Truncate(AIndex);
+end;
+
+procedure TGocciaTokenList.Truncate(const ACount: Integer);
+var
+  T: TGocciaToken;
+  Keep: Integer;
+begin
+  Keep := ACount;
+  if Keep < 0 then
+    Keep := 0;
+  if Keep >= FCount then
+    Exit;
+  while FCount > Keep do
+  begin
+    T := At(FCount - 1);
+    ReleaseTemplate(T);
+    T^.FLexeme := '';
+    FillChar(T^, SizeOf(TGocciaTokenRec), 0);
+    Dec(FCount);
+  end;
   NoteTruncation(FCount);
 end;
 

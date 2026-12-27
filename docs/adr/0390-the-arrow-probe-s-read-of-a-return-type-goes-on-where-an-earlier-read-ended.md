@@ -40,14 +40,18 @@ program is refused at the `?` after `b`. A read that ended at that `?` would fin
   is stepped over by a scan of its own tokens, and a `<<` looks back only over the name before it, so either may be
   in a record.
 - **Both reads start more than 16 tokens before the point.** That is further than the type scanner looks back from
-  inside a stretch, except for three looks that can reach back to where the type starts: `IsReturnTypeStart`,
-  `ClosesLeadingTypeParameters` and the dotted name before a `<<`. Each of those reports how far it looked
-  (`NoteTypeLookback`), and a record is taken only by a read whose type starts before that.
+  inside a stretch, except for two looks that can reach back to where the type starts: `IsReturnTypeStart` and
+  `ClosesLeadingTypeParameters`. Each of those reports how far it looked (`NoteTypeLookback`), and a record is taken
+  only by a read whose type starts before that.
+- **A record is kept only where its counts are known at its own level.** One that holds a record that was not kept
+  for that reason is not kept either, and a read inside a bracket takes a record only where the record's tokens do
+  not close that bracket.
 - **The state compared at the point:** whether the point follows a bracket, whose kind the token there fixes, or a
   `?`; `typeof`; for a `?`, an `import(` before it; automatic semicolon insertion; and the depth of generic function
   type heads. Where a record ends back at its bracket, the read takes on the state it had there.
 - **A record holds only while the token list keeps every token it read.** `TGocciaTokenList` logs each truncation,
-  and `KeptSince` answers how many tokens survived since a stamp.
+  and `KeptSince` answers how many tokens survived since a stamp. A rewind is one truncation however many tokens it
+  removes (`Truncate`).
 - **`ReturnTypedArrowClosesConsequents` takes the read's counts** instead of counting the tokens again.
 - **Only the return-type read keeps records.** A read inside a read keeps nothing, and every other caller of
   `CollectTypeAnnotation` is unchanged.
@@ -55,18 +59,23 @@ program is refused at the `?` after `b`. A read that ended at that `?` would fin
 ## Consequences
 
 - A chain of conditionals with parenthesized consequents, with or without parentheses around each alternate, and
-  mixed with return-typed arrows, parses in time proportional to its length. So does a file of statements like
-  `r = c ? (a) : d < e;`, with blocks, defaults, computed keys and shifts after them.
+  mixed with return-typed arrows, parses in time proportional to its length, with or without automatic semicolon
+  insertion. So does a file of statements like `r = c ? (a) : d < e;`, with blocks, defaults, computed keys and shifts
+  after them.
 - A `/` or a template in what such a read goes over still makes every probe read it again: a probe that read one
   drops the tokens it read, and with them the records. A chain ending in `x / 2`, or the statements above followed by
-  `r = d / 2;`, still costs the square of its size. That is #2882's cause, a probe dropping tokens it read, and is left
-  to it.
+  `r = d / 2;`, still costs the square of its size. So does a `>=`, `>>=` or `>>>=` whose `>` closes a `<` the read
+  opened, as in `r = d >= e;` after those statements, since the read splits it and a probe gives the split back. That
+  is #2882's cause, a probe dropping tokens it read, and is left to it.
 - Every probe's verdict is unchanged. Over generated `.js`, `.ts`, `.jsx` and `.tsx` programs, with and without
   automatic semicolon insertion, whole and broken, both builds gave the same verdict at each probe, the same result
   and the same `goccia:ast` tree, and a build that read each type again without the records found no read that ended
   elsewhere or counted otherwise.
 - The records are freed with the parser. There is at most one per token, so they grow with the source.
 - `typescript.js` 5.9.3 and `react-dom` 19.2.3's client build parse in the same time: under callgrind, a run that parses
-  each twice took about 0.04% more instructions than on `main` (50.20 against 50.18 billion, and 4.866 against 4.864
-  billion).
+  each twice took 0.2% fewer and 0.09% more instructions than on `main` (50.07 against 50.18 billion, and 4.869
+  against 4.864 billion).
+- A read whose records never hold costs more than on `main`. Where 300 statements like `r = c ? (a) : d < e;` are
+  followed by 300 lines like `q = (a: number): Array<number>=> [a];`, each of which splits a `>=`, the reads keep and
+  look up records that no later read can take, and the run takes 11% more instructions (4.46 against 4.01 billion).
 - A return type that does go on across lines, `(a): Map<` and `string, number> => a`, stays one.

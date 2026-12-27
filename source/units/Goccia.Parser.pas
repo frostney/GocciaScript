@@ -16869,7 +16869,7 @@ end;
 const
   TYPE_READ_REACH = 16;
 
-{ Reads the return type of an arrow function the probe found
+(* Reads the return type of an arrow function the probe found
   (IsArrowFunction), from the cursor, up to where CollectTypeAnnotation ends
   it, and returns where that is. AQuestions and AColons count the '?' and ':'
   of the type outside any '(', '[' or '{', AHasAssign says whether any of its
@@ -16894,7 +16894,7 @@ const
   starts. A default or a computed key is stepped over by a scan of its own
   tokens (SkipTypeExpression), and a '<<' looks back only over the type name
   before it, so either may be in a stretch. It holds while the token list
-  keeps every token it read (TGocciaTokenList.KeptSince). }
+  keeps every token it read (TGocciaTokenList.KeptSince). *)
 function TGocciaParser.CollectArrowReturnType(out AQuestions, AColons: Integer;
   out AHasAssign: Boolean): Integer;
 var
@@ -18842,15 +18842,15 @@ begin
     Exit;
   Angles := 0;
   Groups := 0;
-  // The scan may run back to where the type starts.
-  NoteTypeLookback(ATypeStartIndex - 1);
-  for I := ATokenIndex downto ATypeStartIndex do
+  I := ATokenIndex;
+  while I >= ATypeStartIndex do
+  begin
     case FTokens[I].TokenType of
       gttRightParen, gttRightBracket, gttRightBrace:
         Inc(Groups);
       gttLeftParen, gttLeftBracket, gttLeftBrace:
         if Groups = 0 then
-          Exit
+          Break
         else
           Dec(Groups);
       gttGreater:
@@ -18861,12 +18861,22 @@ begin
         begin
           Dec(Angles);
           if Angles = 0 then
-            Exit((I = ATypeStartIndex) or
+          begin
+            Result := (I = ATypeStartIndex) or
               (FTokens[I - 1].TokenType in [gttBitwiseOr, gttBitwiseAnd,
                 gttArrow, gttColon, gttQuestion, gttNew, gttExtends,
-                gttLess, gttComma, gttAs]));
+                gttLess, gttComma, gttAs]);
+            Break;
+          end;
         end;
     end;
+    Dec(I);
+  end;
+  // The scan looked back to the token before the one it stopped at, or
+  // before where the type starts when it ran that far.
+  if I < ATypeStartIndex then
+    I := ATypeStartIndex;
+  NoteTypeLookback(I - 1);
 end;
 
 // Whether a type continues across a line break between FTokens[ATokenIndex] and
@@ -21260,9 +21270,6 @@ begin
           (FTokens[HeadIndex - 1].TokenType = gttDot) and
           IsIdentifierNameToken(FTokens[HeadIndex - 2].TokenType) do
       Dec(HeadIndex, 2);
-    // The one look back here that a dotted name can carry past the reach of
-    // a kept stretch of the arrow probe's read (TYPE_READ_REACH).
-    NoteTypeLookback(HeadIndex - 2);
     Exit((HeadIndex = ATypeStartIndex) or
       (FTokens[HeadIndex - 1].TokenType <> gttTypeof));
   end;

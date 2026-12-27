@@ -395,8 +395,10 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
 });
 
 // In a consequent the probe at `(a)` reads what follows its ':' as a return
-// type, and a later probe goes on where an earlier read ended (ADR 0390). These
-// are long enough for a later read to take what an earlier one kept.
+// type, and a later probe goes on where an earlier read ended (ADR 0390). The
+// chain, the long return types and the block are long enough for a later read
+// to take what an earlier one kept; the first two cases show what must stay as
+// it was.
 describe("return types read once across a chain or a block (#2884, #3074)", () => {
   test("a return type with type arguments across lines stays one", () => {
     const c = true;
@@ -430,6 +432,14 @@ describe("return types read once across a chain or a block (#2884, #3074)", () =
       f: Map<string, Array<number>>, g: (x: number) => void } => b : null;
 
     expect(f(7)).toBe(7);
+  });
+
+  test("an arrow whose long return type holds a default an earlier read kept", () => {
+    const c = true, k = false, a = 1;
+    const f = k ? (a) : (c ? (b): { a: string, b: string, c: string, d: string, e: string,
+      f: (x = 1) => void } => b : null);
+
+    expect(f(8)).toBe(8);
   });
 
   test("comparisons after a conditional's ':', then a block with an assignment", () => {
