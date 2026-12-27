@@ -238,7 +238,7 @@ describe("a variable's function type", () => {
   });
 });
 
-describe("a function type at every place an annotation stands", () => {
+describe("a function type of a parameter or a return value", () => {
 
   test("an arrow function's parameter type, with a computed key", () => {
     expect(() => ((h: ({ [a < b]: z }) => number) => h)(5 as any)).toThrow(TypeError);
@@ -538,5 +538,138 @@ describe("a function type at every place an annotation stands", () => {
     expect(({ m(): (f: (x = v >>>= b) => number) => number { return fn; } }).m()).toBe(fn);
     expect(() => ({ m(): (f: (x = (() => a)()) => number) => number { return 5 as any; } }).m()).toThrow(TypeError);
     expect(({ m(): (f: (x = (() => a)()) => number) => number { return fn; } }).m()).toBe(fn);
+  });
+});
+
+describe("a type around such a function type", () => {
+
+  test("| null, with a computed key", () => {
+    { const h: (({ [a < b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [a > b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [a <= b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [a >= b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [a << b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [a >> b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [a >>> b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [v <<= b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [v >>= b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [v >>>= b]: z }) => number) | null = null; expect(h).toBe(null); }
+    { const h: (({ [(() => a)()]: z }) => number) | null = null; expect(h).toBe(null); }
+  });
+
+  test("| null, with a default", () => {
+    { const h: ((x = a < b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = a > b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = a <= b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = a >= b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = a << b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = a >> b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = a >>> b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = v <<= b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = v >>= b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = v >>>= b) => number) | null = null; expect(h).toBe(null); }
+    { const h: ((x = (() => a)()) => number) | null = null; expect(h).toBe(null); }
+  });
+
+  test("| string, with a computed key", () => {
+    { const h: (({ [a < b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a > b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a <= b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a >= b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a << b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a >> b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [a >>> b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [v <<= b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [v >>= b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [v >>>= b]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: (({ [(() => a)()]: z }) => number) | string = "s"; expect(h).toBe("s"); }
+  });
+
+  test("| string, with a default", () => {
+    { const h: ((x = a < b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = a > b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = a <= b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = a >= b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = a << b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = a >> b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = a >>> b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = v <<= b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = v >>= b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = v >>>= b) => number) | string = "s"; expect(h).toBe("s"); }
+    { const h: ((x = (() => a)()) => number) | string = "s"; expect(h).toBe("s"); }
+  });
+
+  test("an indexed access, with a computed key", () => {
+    { const h: (({ [a < b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [a > b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [a <= b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [a >= b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [a << b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [a >> b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [a >>> b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [v <<= b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [v >>= b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [v >>>= b]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: (({ [(() => a)()]: z }) => number)["length"] = 1; expect(h).toBe(1); }
+  });
+
+  test("an indexed access, with a default", () => {
+    { const h: ((x = a < b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = a > b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = a <= b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = a >= b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = a << b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = a >> b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = a >>> b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = v <<= b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = v >>= b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = v >>>= b) => number)["length"] = 1; expect(h).toBe(1); }
+    { const h: ((x = (() => a)()) => number)["length"] = 1; expect(h).toBe(1); }
+  });
+});
+
+describe("a default whose text holds a backtick or a backslash", () => {
+  test("is read whole, and the function type is enforced", () => {
+    expect(() => { const h: (x = `>${a > b}<`) => number = 5 as any; }).toThrow(TypeError);
+    { const h: (x = `>${a > b}<`) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = `\`>`) => number = 5 as any; }).toThrow(TypeError);
+    { const h: (x = `\`>`) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = /[`\\]>/) => number = 5 as any; }).toThrow(TypeError);
+    { const h: (x = /[`\\]>/) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = "\\>") => number = 5 as any; }).toThrow(TypeError);
+    { const h: (x = "\\>") => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (x = '`>') => number = 5 as any; }).toThrow(TypeError);
+    { const h: (x = '`>') => number = fn; expect(h).toBe(fn); }
+  });
+});
+
+describe("a return type whose function type has a parameter named is", () => {
+
+  test("(is: number) => number", () => {
+    expect(() => ((): (is: number) => number => 5 as any)()).toThrow(TypeError);
+    expect(((): (is: number) => number => fn)()).toBe(fn);
+    expect(() => ({ m(): (is: number) => number { return 5 as any; } }).m()).toThrow(TypeError);
+    expect(({ m(): (is: number) => number { return fn; } }).m()).toBe(fn);
+  });
+
+  test("(is = a > b) => number", () => {
+    expect(() => ((): (is = a > b) => number => 5 as any)()).toThrow(TypeError);
+    expect(((): (is = a > b) => number => fn)()).toBe(fn);
+    expect(() => ({ m(): (is = a > b) => number { return 5 as any; } }).m()).toThrow(TypeError);
+    expect(({ m(): (is = a > b) => number { return fn; } }).m()).toBe(fn);
+  });
+
+  test("(is?: number) => number", () => {
+    expect(() => ((): (is?: number) => number => 5 as any)()).toThrow(TypeError);
+    expect(((): (is?: number) => number => fn)()).toBe(fn);
+    expect(() => ({ m(): (is?: number) => number { return 5 as any; } }).m()).toThrow(TypeError);
+    expect(({ m(): (is?: number) => number { return fn; } }).m()).toBe(fn);
+  });
+
+  test("<is>(x: is) => is", () => {
+    expect(() => ((): <is>(x: is) => is => 5 as any)()).toThrow(TypeError);
+    expect(((): <is>(x: is) => is => fn)()).toBe(fn);
+    expect(() => ({ m(): <is>(x: is) => is { return 5 as any; } }).m()).toThrow(TypeError);
+    expect(({ m(): <is>(x: is) => is { return fn; } }).m()).toBe(fn);
   });
 });

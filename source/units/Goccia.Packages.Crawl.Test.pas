@@ -210,7 +210,7 @@ begin
     'mod.js'))).ToBe('');
 end;
 
-{ Each property is followed by a real import, which is still found. }
+{ Real imports between the properties are still found. }
 procedure TCrawlTests.TestIgnoresPropertiesNamedLikeKeywords;
 begin
   Expect<string>(Describe(ExtractLiteralReferences(

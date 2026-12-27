@@ -347,12 +347,24 @@ end;
   other type operators are not, so `readonly is[]` is a predicate.
   `asserts x` has no `is`, and reads as no type of its own. }
 function IsTypePredicateTokens(const ATokens: TTypeAnnotationTokens): Boolean;
+
+  { a name, or `this`: no punctuation, so a parameter named `is` in
+    `(is: number) => number` makes no predicate }
+  function IsName(const AToken: string): Boolean;
+  begin
+    case AToken[1] of
+      'A'..'Z', 'a'..'z', '_', '$': Result := True;
+    else
+      Result := Ord(AToken[1]) > $7F;
+    end;
+  end;
+
 begin
   if (High(ATokens) >= 2) and (ATokens[0] = KEYWORD_ASSERTS) and
-     (ATokens[2] = KEYWORD_IS) then
+     IsName(ATokens[1]) and (ATokens[2] = KEYWORD_IS) then
     Exit(True);
   Result := (High(ATokens) >= 1) and (ATokens[1] = KEYWORD_IS) and
-    (ATokens[0] <> KEYWORD_TYPEOF);
+    IsName(ATokens[0]) and (ATokens[0] <> KEYWORD_TYPEOF);
 end;
 
 function ReturnAnnotationToLocalType(const AAnnotation: string): TGocciaLocalType;
