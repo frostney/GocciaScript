@@ -16,6 +16,12 @@ case "$(uname -s)" in
   # the compiler's thread library goes into the program, which then needs nothing beside it but the library
   *) library=goccia.dll; link=("$directory/goccia.dll"); system=(-static -pthread -lpsapi); suffix=.exe ;;
 esac
+# On 64-bit Windows, code from Free Pascal 3.3.1+21 can change the upper half of these registers, which a call has to
+# keep (frostney/fpc-toolchain#153). Until a compiler with the fix builds the library, the test's own code leaves them
+# alone.
+if [[ -n "$suffix" && "$("${compile[@]}" -dumpmachine)" == x86_64-* ]]; then
+  compile+=(-ffixed-xmm{6..15})
+fi
 
 if [[ ! -f "$directory/$library" ]]; then
   echo "library-test.sh: no $directory/$library; build it with: build/lwpt build goccia --mode release" >&2
@@ -36,5 +42,10 @@ if [[ -n "$engine" ]]; then
   echo "$engine computes what the library has to"
 fi
 
-"$directory/library-test-linked$suffix"
-"$directory/library-test-loaded$suffix" "$directory/$library"
+# a program that cannot start, because the system does not find the library, may end without a word
+run() {
+  "$@" || { status=$?; echo "library-test.sh: $1 ended with status $status" >&2; exit "$status"; }
+}
+
+run "$directory/library-test-linked$suffix"
+run "$directory/library-test-loaded$suffix" "$directory/$library"

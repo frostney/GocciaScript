@@ -1,4 +1,7 @@
-library GocciaLibrary;
+library goccia;
+
+{ Free Pascal writes the name above into a Windows library as its file name, and a program linked with the library asks
+  for that file: it has to be the output's name in lwpt.toml. }
 
 { The engine as a shared library for a program written in any language, built by `lwpt build goccia --mode release`
   (lwpt.toml, docs/build-system.md).

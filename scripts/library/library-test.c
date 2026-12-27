@@ -25,9 +25,6 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
-#if defined(__x86_64__) || defined(__i386__)
-#include <xmmintrin.h>
-#endif
 
 /* ---- the library's temporary exports (source/library/GocciaLibrary.dpr) ---- */
 
@@ -195,10 +192,10 @@ static void run_threads(int count, void *(*body)(void *)) {
 /* the memory the process holds, in KiB: what grows when a thread or a load leaves something behind */
 static long memory(void) {
 #if defined(_WIN32)
-  PROCESS_MEMORY_COUNTERS_EX counters;
-  if (!GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&counters, sizeof counters))
+  PROCESS_MEMORY_COUNTERS counters;
+  if (!GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof counters))
     fail("GetProcessMemoryInfo: error %lu", GetLastError());
-  return (long)(counters.PrivateUsage / 1024);
+  return (long)(counters.PagefileUsage / 1024);
 #elif defined(__APPLE__)
   task_vm_info_data_t info;
   mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
@@ -220,6 +217,7 @@ static void expect_steady(const char *what, void (*round)(void), int first, int 
   int i;
   for (i = 0; i < first; i++) round();
   before = memory();
+  if (before <= 0) fail("%s: the system gave %ld KiB as the process's memory", what, before);
   for (i = 0; i < rounds; i++) round();
   after = memory();
   printf("  %s: %ld KiB, and %ld KiB after %d more\n", what, before, after, rounds);
@@ -238,9 +236,11 @@ static struct settings read_settings(void) {
   struct settings s = {0, 0};
 #if defined(__x86_64__) || defined(__i386__)
   unsigned short word;
+  unsigned vector;
   __asm__ volatile("fnstcw %0" : "=m"(word));
+  __asm__ volatile("stmxcsr %0" : "=m"(vector));
   s.x87 = word;
-  s.vector = _mm_getcsr() & ~0x3fu; /* without the flags that arithmetic sets */
+  s.vector = vector & ~0x3fu; /* without the flags that arithmetic sets */
 #elif defined(__aarch64__)
   __asm__ volatile("mrs %0, fpcr" : "=r"(s.vector));
 #else
@@ -252,8 +252,9 @@ static struct settings read_settings(void) {
 static void write_settings(struct settings s) {
 #if defined(__x86_64__) || defined(__i386__)
   unsigned short word = (unsigned short)s.x87;
+  unsigned vector = (unsigned)s.vector;
   __asm__ volatile("fnclex\n\tfldcw %0" : : "m"(word));
-  _mm_setcsr((unsigned)s.vector);
+  __asm__ volatile("ldmxcsr %0" : : "m"(vector));
 #elif defined(__aarch64__)
   __asm__ volatile("msr fpcr, %0" : : "r"(s.vector));
 #endif
@@ -603,6 +604,7 @@ int main(int argc, char **argv) {
     atomic_store(&current_case, CASES[i].name);
     printf("%s\n", CASES[i].name);
     CASES[i].run();
+    expect_settings("the case", host);
   }
   printf("all %d cases passed\n", (int)(sizeof CASES / sizeof CASES[0]));
   return 0;
