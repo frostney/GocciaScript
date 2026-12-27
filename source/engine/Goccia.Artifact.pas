@@ -732,7 +732,7 @@ function ReadModuleInfo(var R: TReader): TModuleInfo;
       E[I].Request := R.Text;
       S := R.Text;
       { a file holds a kind as its text (FileImportName), never in the form a record holds it, which is no name }
-      if IsImportKind(S) then Fail('module name that is not well-formed UTF-16');
+      if IsImportKind(S) then Fail('module name that is not well-formed UTF-16 in bytecode file');
       E[I].ImportName := MemoryImportName(S);
       E[I].Slot := R.I32;
       E[I].SourceLine := R.I32;

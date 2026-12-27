@@ -788,8 +788,8 @@ var
   P: PChar;
 begin
   P := @FSource[AStart];
-  // Seeded for the process (Goccia.StringHash): a source cannot choose
-  // identifiers that share a probe run (#3661).
+  // Seeded for the process (Goccia.StringHash), so that identifiers built
+  // to share a probe run under a fixed hash spread over the table (#3661).
   H := HashUTF16Units(PWideChar(P), ALength);
   if FIdentCount * 2 >= Length(FIdentTexts) then GrowIdentTable;
   Mask := High(FIdentTexts);

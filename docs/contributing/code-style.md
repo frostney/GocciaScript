@@ -282,7 +282,7 @@ The codebase provides purpose-built hash maps that replace `TDictionary` on hot 
 | String keys, insertion order | `TOrderedStringMap<V>` | 4-6x faster inserts than `TDictionary` at N=20-100; the per-process seeded hash of `Goccia.StringHash` ([Core patterns § Hashing text a program chooses](../core-patterns.md#hashing-text-a-program-chooses)); tracks deleted buckets and compacts after delete-heavy phases to bound probe chains |
 | Generic keys, insertion order | `TOrderedMap<K,V>` | Virtual `HashKey`/`KeysEqual`; default: DJB2 over raw key bytes |
 | Any key, unordered | `THashMap<K,V>` | Backshift deletion (no tombstones); `static inline` hash/equality; 2x faster inserts for pointer keys |
-| Cold-path / diagnostic | `TDictionary<K,V>` | Acceptable where performance is not critical. Keyed by text a program or a file supplies, it takes `TSeededUnicodeStringComparer` or `TSeededRawByteStringComparer` and is searched, never walked; the exceptions are named in [Core patterns § Hashing text a program chooses](../core-patterns.md#hashing-text-a-program-chooses) |
+| Cold-path / diagnostic | `TDictionary<K,V>` | Acceptable where performance is not critical. Keyed by text a program or a file supplies, it takes `TSeededUnicodeStringComparer` or `TSeededRawByteStringComparer` and is never walked where its order could show; the exceptions are named in [Core patterns § Hashing text a program chooses](../core-patterns.md#hashing-text-a-program-chooses) |
 
 **Never use** `TFPDataHashTable` — it has catastrophic insert performance (400,000 ns/insert vs 50 ns for `TOrderedStringMap` at N=20). See [spikes/fpc-hashmap-performance.md](../spikes/fpc-hashmap-performance.md) for the full benchmark analysis.
 

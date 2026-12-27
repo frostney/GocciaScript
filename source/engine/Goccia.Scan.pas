@@ -590,7 +590,8 @@ procedure TScanner.ScanIdentOrKeyword;
 var Start, L, Steps: Integer; C: WideChar; H: UInt32;
 begin
   Start := FPos;
-  { Goccia.Core's HashChars, as the characters go by: below U+0100 StringHashUnit is the character itself }
+  { Goccia.Core's HashChars before its finish, as the characters go by: below U+0100 StringHashUnit is the character
+    itself; AtomOfCharsHashed finishes it }
   H := StringHashStart;
   Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do

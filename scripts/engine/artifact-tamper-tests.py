@@ -58,14 +58,21 @@ specifier since bytecode version 211 (#3116), into text in no such form: the ver
 Another case edits a module's record so that its parts disagree, one rule at a time (#3605): an import, an indirect
 export, a star export and the evaluation order each naming a request the module does not have, a request named
 twice, named by nothing or with no place, the evaluation order naming a request twice in one phase, deferring one an import needs eagerly or
-one no deferred namespace import names, or leaving out the request of a deferred namespace import, an import in
-another's cell, under a name another import has, with an export name, with no place, half a place or a negative
-one, or with a name that is not well-formed UTF-16, a local export of an imported binding, in an import's cell, with
+one no deferred namespace import names, or leaving out the request of a deferred namespace import or evaluating it
+eagerly, an import in another's cell, under a name another import has, with an export name, with no place, half a
+place or a negative one, with a name that is not well-formed UTF-16 or with the mark of a name that spells a kind
+of import before a text that is no kind, a local export of an imported binding, in an import's cell, with
 a place or with an ill-formed name, an indirect export with a cell or a local name, an export name declared twice, a
 cell no declaration has, a negative cell count, and top-level await the module's function does not have: the
 verifier must refuse each with its own message. Two edits agree with themselves but name a cell the module's code
 does not make (an import added with the cells moved up, an export added): linking must refuse them before a
 namespace or an importer reads the cell.
+
+A case compiles imports and re-exports of the string names "*namespace*", "*defernamespace*" and "*source*" (#3660):
+the file must hold each with its mark before it and the kinds as their texts, and must give the names' bindings
+when it runs. Edited to hold one such name as a kind's text, as a file written before names were told apart from
+kinds holds it, it must read as that kind; edited to hold a kind in the form a module record holds it in memory,
+it must be refused.
 
 One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
 the verifier must refuse it.
@@ -1021,7 +1028,7 @@ def run_kind_names_case(tmp):
     open(raw, 'wb').write(head + write_module_part(mi) + tail)
     p = subprocess.run([RUNNER, raw, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
     out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
-    if p.returncode != 1 or 'module name that is not well-formed UTF-16' not in out:
+    if p.returncode != 1 or 'module name that is not well-formed UTF-16 in bytecode file' not in out:
         return 'a kind in its in-memory form: rc %d, got %r' % (p.returncode, out[-300:])
     return None
 
