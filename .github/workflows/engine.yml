@@ -319,7 +319,7 @@ jobs:
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
-      - name: The development watchdog prints the frames of the run it ends
+      - name: The development watchdog prints the frames of the run it ends, and the sampler counts them
         run: bash scripts/engine/watchdog-test.sh build/engine/goccia
 
       - name: Compiled code keeps a run's instruction count, deadline, abort handle and frame limit, on built and cloned engines

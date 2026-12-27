@@ -9,14 +9,19 @@ uses
   Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.EngineFault;
 
 type
+  { GOCCIA_SAMPLE: every millisecond, the function of the innermost frame of the thread that runs the script. The
+    frame stack and its count are thread variables, so the sampler reads that thread's copies through the
+    addresses it took on that thread (TopAt, Base): its own copies are empty (#3713) }
   TSampler = class(TThread)
+    TopAt: PInteger;
+    Base: PFrame;
     procedure Execute; override;
   end;
 
 var
   SampleTpl: array of Pointer;
   SampleCount: array of Integer;
-  SampleN, SampleTotal, SampleGC: Integer;
+  SampleN, SampleTotal, SampleHit: Integer;
 
 procedure TSampler.Execute;
 var T: Pointer; I, F: Integer;
@@ -25,10 +30,15 @@ begin
   begin
     Sleep(1);
     Inc(SampleTotal);
-    F := FrameTop;
-    if (F <= 0) or (F > FRAME_MAX) then Continue;
-    T := FrameAt(F - 1)^.Tpl;
-    if T = nil then Continue;
+    { the count read before and after the frame: a sample whose count moved meanwhile is left out. A frame the run
+      replaced at the same depth between the two reads gives the function of one of its frames there }
+    ReadBarrier;
+    F := TopAt^;
+    if (F <= 0) or (F > FRAME_CAP) then Continue;
+    T := PFrame(PByte(Base) + PtrInt(F - 1) * SizeOf(TFrame))^.Tpl;
+    ReadBarrier;
+    if (T = nil) or (TopAt^ <> F) then Continue;
+    Inc(SampleHit);
     I := 0;
     while (I < SampleN) and (SampleTpl[I] <> T) do Inc(I);
     if I = SampleN then
@@ -300,7 +310,7 @@ end;
 procedure ReportSamples;
 var I, J, Best: Integer; T: PFuncTemplate; Nm: UnicodeString;
 begin
-  WriteLn(ErrOutput, 'samples ', SampleTotal, ' in minor GC ', SampleGC);
+  WriteLn(ErrOutput, 'samples ', SampleTotal, ', ', SampleHit, ' in a function');
   for J := 1 to 30 do
   begin
     Best := -1;
@@ -961,7 +971,14 @@ begin
   VMInit;
   RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then
-    with TSampler.Create(False) do FreeOnTerminate := True;
+    with TSampler.Create(True) do
+    begin
+      { this thread's frame count and frames, which the sampler's thread reads }
+      TopAt := @FrameTop;
+      Base := FrameAt(0);
+      FreeOnTerminate := True;
+      Start;
+    end;
   if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then StartWatchdog(GetEnvironmentVariable('GOCCIA_WATCHDOG'));
   try
     InitIntrinsics;

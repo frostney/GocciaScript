@@ -3,7 +3,8 @@
 # that goes on for more than N seconds with exit status 9, after printing the frames of the run it ends, innermost
 # first, each as its function's name and line (#3701): while a nested call loops, while a native call blocks, and
 # while a loop the JIT compiled runs. A value that is not a whole number of seconds from 1 up is refused as an
-# invalid option value is, with the same exit status. Prints one line per failing case and exits 1 when any fails.
+# invalid option value is, with the same exit status. The sampler (GOCCIA_SAMPLE=1), which reads the same frames,
+# attributes its samples to the function that runs. Prints one line per failing case and exits 1 when any fails.
 set -u
 ENGINE=${1:-build/engine/goccia}
 D=$(mktemp -d)
@@ -61,6 +62,15 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
   for (;;) { n = (n + 1) | 0; }
 }
 count();' "watchdog: 2 frames" $'\n  count line ' $'\n  <script> line 5'
+fi
+
+# the development sampler (GOCCIA_SAMPLE=1) reads the same frames: a run spent in one function attributes its samples
+# to it (#3713)
+printf '%s\n' 'function busy() {' '  let n = 0;' '  for (let i = 0; i < 40000000; i++) n = (n + i) | 0;' '  return n;' '}' \
+  'console.log(busy() !== 1);' > "$D/sample.js"
+got=$(GOCCIA_SAMPLE=1 timeout 120 "$ENGINE" "$D/sample.js" 2>&1); rc=$?
+if [ $rc -ne 0 ] || ! grep -Eq '^ +[0-9]+  busy line [0-9]+$' <<<"$got" || ! grep -Eq '^samples [0-9]+, [1-9][0-9]* in a function$' <<<"$got"; then
+  fail "GOCCIA_SAMPLE=1: exit $rc, no samples in busy; output: $got"
 fi
 
 # values that are not a whole number of seconds from 1 up: refused as an invalid option value is, with its status
