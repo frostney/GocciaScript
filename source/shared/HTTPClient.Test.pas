@@ -20,6 +20,7 @@ uses
   NetworkCancellation,
   Goccia.ProcessEncoding,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TimingUtils,
   TransportSecurity;
 

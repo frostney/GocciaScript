@@ -277,7 +277,7 @@ pins vitest to an exact version, `bun.lock` pins its dependencies, and
 ## Running the lane
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
 cd scripts/differential && bun install && cd ../..
 bun run scripts/test-cli-differential.ts
 ```

@@ -12,12 +12,11 @@ interface
 uses
   SyncObjs,
 
+  Goccia.CriticalSections,
   HTTP2Connection,
   HTTPConnection,
   HTTPTypes,
-  NetworkCancellation,
-
-  Goccia.CriticalSections;
+  NetworkCancellation;
 
 const
   { A connection that was idle for longer than this is not used. Many servers

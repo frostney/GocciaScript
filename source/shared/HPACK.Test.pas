@@ -8,9 +8,10 @@ program HPACK.Test;
 uses
   SysUtils,
 
+  TestingPascalLibrary,
+
   HPACK,
-  HTTPTypes,
-  TestingPascalLibrary;
+  HTTPTypes;
 
 const
   MAXIMUM = 64 * 1024;

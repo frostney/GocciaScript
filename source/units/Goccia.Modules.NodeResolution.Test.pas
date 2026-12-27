@@ -13,6 +13,7 @@ uses
 
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Modules.NodeResolution,
   Goccia.TestSetup;

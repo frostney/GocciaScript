@@ -246,11 +246,10 @@ function IsPathWithinScope(const APath, AScope: string): Boolean;
 implementation
 
 uses
-  NetworkAddress,
-
   Goccia.JSON.Utils,
   Goccia.Packages.Address,
-  Goccia.URL.Parser;
+  Goccia.URL.Parser,
+  NetworkAddress;
 
 const
   { Port argument that matches a scope whatever port it names. }

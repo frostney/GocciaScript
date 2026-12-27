@@ -14,6 +14,7 @@ uses
   HTTPTypes,
   Goccia.SHA256,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextEncoding,
 
   Goccia.Packages.Address,

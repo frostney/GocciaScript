@@ -12,10 +12,9 @@ Use this gate before handoff, review, or PR creation. A change is not done until
 ## Tests and Verification
 
 - Test coverage follows [Testing](docs/testing.md) and the public-surface testing strategy identified during readiness.
-- **JavaScript suite gate** — Always run `./build.pas testrunner` and `./build/GocciaTestRunner -P tests`. [Testing requirements](CONTRIBUTING.md#3-testing-requirements) explains `-P` and the `--trust` alternative.
-- **Format gate** — Run `./format.pas --check` before push or PR.
-- **Platform gate** — A platform-sensitive change has a green `ci.yml` run dispatched for its current head (see [Workflow — Full CI](docs/contributing/workflow.md#full-ci)); `pr.yml` tests on Linux x64 (its `wasm` job runs the WebAssembly build there, and `win32-link` compiles the production programs for `i386-win32` without running them), and the Engine workflow runs the JavaScript suite on the other platforms.
-- `build.pas` retries a target once from a clean unit directory when FPC reports stale compiled state; a build failure that survives that retry is diagnosed as a source failure (see [Tooling — Stale FPC Build Artifacts](docs/contributing/tooling.md#stale-fpc-build-artifacts)).
+- **JavaScript suite gate** — Always run `lwpt build testrunner` and `./build/GocciaTestRunner -P tests`. [Testing requirements](CONTRIBUTING.md#3-testing-requirements) explains `-P` and the `--trust` alternative.
+- **Format gate** — Run `lwpt format --check` before push or PR.
+- **Platform gate** — A platform-sensitive change has a green `ci.yml` run dispatched for its current head (see [Workflow — Full CI](docs/contributing/workflow.md#full-ci)); `pr.yml` tests on Linux x64 (its `wasm` job runs the WebAssembly build there, and `win32-link` compiles the production programs for `i386-win32` without running them; `win32-tests` runs the Pascal tests of that target), and the Engine workflow runs the JavaScript suite on the other platforms.
 
 ## Documentation and Decisions
 
@@ -29,7 +28,7 @@ Every applicable change is exercised as a user would—through the compiled CLI 
 
 ### Before Handoff
 
-- **CLI and application changes** — Build the affected target(s) and run the matching `scripts/test-cli-apps.ts` sections (`bun run scripts/test-cli-apps.ts --section=<text>`) or named CLI check (`bun run scripts/run-cli-checks.ts <name>`) exercising the shipped binaries on real inputs; for an unfiltered full CLI run, build all required targets and prerequisites per [CLI Behavior Tests](docs/testing.md#cli-behavior-tests-ci-integration), alongside `./build.pas testrunner && ./build/GocciaTestRunner -P tests`.
+- **CLI and application changes** — Build the affected target(s) and run the matching `scripts/test-cli-apps.ts` sections (`bun run scripts/test-cli-apps.ts --section=<text>`) or named CLI check (`bun run scripts/run-cli-checks.ts <name>`) exercising the shipped binaries on real inputs; for an unfiltered full CLI run, build all required targets and prerequisites per [CLI Behavior Tests](docs/testing.md#cli-behavior-tests-ci-integration), alongside `lwpt build testrunner && ./build/GocciaTestRunner -P tests`.
 - **Website, playground, and published docs changes** (files matched by `website/scripts/vercel-ignore.sh`) — Open the changed page(s) on the Vercel preview deployment in a real browser; for playground or browser-runtime changes, execute a real script on `/playground` and verify output and console cleanliness.
 
 ### After Merge (`merged` Delivery)

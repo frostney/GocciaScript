@@ -37,7 +37,7 @@ describe("semver.Range", () => {
     });
   });
 
-  test("invalid range error message preserves U+FFFF and U+FFFE", () => {
+  test("an invalid comparator's error message preserves U+FFFF and U+FFFE", () => {
     let caught = null;
     try {
       new semver.Range("\uFFFF\uFFFE");
@@ -45,7 +45,7 @@ describe("semver.Range", () => {
       caught = error;
     }
     expect(caught instanceof TypeError).toBe(true);
-    expect(caught.message).toBe("Invalid SemVer Range: \uFFFF\uFFFE");
+    expect(caught.message).toBe("Invalid comparator: \uFFFF\uFFFE");
   });
 
   test("rejects lone surrogates with a TypeError", () => {

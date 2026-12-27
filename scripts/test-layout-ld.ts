@@ -170,7 +170,7 @@ console.log("scriptObjects()...");
     'SEARCH_DIR("/usr/lib/")',
     "INPUT(",
     "/lib/x86_64-linux-gnu/crti.o",
-    "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o",
+    "build/units/benchmarkrunner/GocciaBenchmarkRunner.o",
     "/opt/fpc/units/rtl/system.o",
     ")",
     "INPUT(",
@@ -188,7 +188,7 @@ console.log("scriptObjects()...");
     scriptObjects(script),
     [
       { file: "/lib/x86_64-linux-gnu/crti.o", line: 2 },
-      { file: "build/compiled/targets/benchmarkrunner/GocciaBenchmarkRunner.o", line: 3 },
+      { file: "build/units/benchmarkrunner/GocciaBenchmarkRunner.o", line: 3 },
       { file: "/opt/fpc/units/rtl/system.o", line: 4 },
     ],
     "the objects of the INPUT lists, in order, with their lines, without libraries",

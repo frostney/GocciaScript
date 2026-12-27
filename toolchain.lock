@@ -1,6 +1,6 @@
 # toolchain.lock: the Free Pascal build that compiles GocciaScript, and the one place that selects it.
-# Every workflow's frostney/fpc-toolchain action installs it, build.pas compiles with it on Linux and macOS once
-# fpc-toolchain has installed it, and `sh install.sh --lock toolchain.lock` installs it (docs/build-system.md, Prerequisites).
+# Every workflow's frostney/fpc-toolchain action installs it, lwpt compiles with the fpc on
+# PATH, and `sh install.sh --lock toolchain.lock --default` puts this build there (docs/build-system.md, Prerequisites).
 # Moving to another build audits the Win32 SafeSEH manifest again (docs/contributing/win32-safeseh.md).
 # identity is what `fpc -iW` prints; the release tag is the same with -b (3.3.1+21 = tag 3.3.1-b21).
 repo = frostney/fpc-toolchain

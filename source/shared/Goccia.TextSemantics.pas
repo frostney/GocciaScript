@@ -131,7 +131,6 @@ uses
 
   Generated.UnicodeCaseData,
   Generated.UnicodeNormalizationData,
-
   Goccia.ProcessEncoding,
   Goccia.StringBuffer,
   Goccia.TextEncoding;

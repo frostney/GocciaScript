@@ -8,6 +8,7 @@ uses
 
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.DiagnosticPaths;
 

@@ -4,11 +4,11 @@
 // seeds, it also links one more copy of the program per seed, each with its
 // code at other addresses (#1917, ADR 0243):
 //
-//   GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
-//     ./build.pas --prod benchmarkrunner
+//   GOCCIA_LAYOUT_SEEDS="1 2 3 4" lwpt build --mode release benchmarkrunner-layouts
 //
-// writes build/GocciaBenchmarkRunner as usual and beside it
-// build/GocciaBenchmarkRunner-layout1 to -layout4.
+// writes build/layouts/GocciaBenchmarkRunner as usual and beside it
+// build/layouts/GocciaBenchmarkRunner-layout1 to -layout4. The entry's compiler
+// profile in lwpt.toml passes the option.
 //
 // FPC puts each procedure in a section of its own (.text.n_<name>). For a
 // seed, one procedure section of all the objects FPC links, the one whose

@@ -707,9 +707,18 @@ async function runHistoricalRunner(
   // for shard merging and comment rendering, so check the native runner first.
   if (await pathExists(nativeRunner)) {
     log("using native GocciaTest262Runner from historical commit");
-    await runCommand("./build.pas", ["--clean", "test262runner"], {
-      cwd: worktree,
-    });
+    // Commits from before the move to lwpt (ADR 0355) build with build.pas.
+    if (await pathExists(path.join(worktree, "lwpt.toml"))) {
+      await runCommand(
+        "lwpt",
+        ["build", "--mode", "release", "test262runner"],
+        { cwd: worktree },
+      );
+    } else {
+      await runCommand("./build.pas", ["--clean", "test262runner"], {
+        cwd: worktree,
+      });
+    }
     return await runCommand(
       "./build/GocciaTest262Runner",
       [

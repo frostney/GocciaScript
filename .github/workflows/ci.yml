@@ -185,9 +185,6 @@ jobs:
         # every program that links Goccia.FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
         run: node scripts/generate-windows-manifest.js --check
 
-      - name: Check parallel CI compilation
-        run: python3 .github/scripts/test-compile-programs.py
-
       - name: Check the glibc limit check
         run: python3 .github/scripts/test-check-glibc-floor.py
 
@@ -208,8 +205,7 @@ jobs:
     # Only the Darwin targets need a macOS runner, the scarcest kind this
     # workflow uses; the Linux and Windows targets cross-compile on Linux.
     # Each Darwin target builds on a runner of its own architecture, as in
-    # engine.yml: build.pas makes the engine's prelude snapshot with a build for
-    # the runner's host, and there the host build is the target build.
+    # engine.yml.
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -257,94 +253,14 @@ jobs:
           # The action leaves out the runner's own target.
           targets: ${{ matrix.target }}
 
-      # The Linux targets link libc (cthreads, dynlibs) against a pinned older
-      # glibc rather than the runner's: a binary binds each glibc symbol at the
-      # newest version the libraries it links against define, and needs a
-      # glibc at least that new to start. Ubuntu 20.04's (glibc 2.31) for
-      # x86_64 and 18.04's (glibc 2.27) for aarch64 keep every binary within
-      # the limits .github/scripts/check-glibc-floor.sh sets and checks below.
-      # The assets are replaced in place upstream, so the checksum pins them: a
-      # new one fails the download instead of changing what the release links
-      # against. -Xd below keeps the linker to these libraries.
-      - name: Select Linux link libraries
-        id: link-libs-asset
-        if: matrix.os == 'linux'
-        run: |
-          case "${{ matrix.target }}" in
-            x86_64-linux)
-              echo "name=Linux_AMD64_Ubuntu_2004.zip" >> "$GITHUB_OUTPUT"
-              echo "sha256=14b776fdde13f8f77654d2848df40639fb04fbfa79277b40f66c8d1f12239b5b" >> "$GITHUB_OUTPUT"
-              ;;
-            aarch64-linux)
-              echo "name=Linux_AArch64_Ubuntu_1804.zip" >> "$GITHUB_OUTPUT"
-              echo "sha256=3f7d776411e3f9023655c5eff900c08922fc4f8c0882624dcffdf14ecc89d158" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
-
-      - name: Restore Linux link libraries
-        id: link-libs
-        if: matrix.os == 'linux'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
         with:
-          path: link-libs
-          key: link-libs-${{ matrix.target }}-${{ steps.link-libs-asset.outputs.sha256 }}
+          target: ${{ matrix.target }}
+          release-libraries: 'true'
 
-      - name: Download Linux link libraries
-        if: matrix.os == 'linux' && steps.link-libs.outputs.cache-hit != 'true'
-        env:
-          LIBS: ${{ steps.link-libs-asset.outputs.name }}
-          LIBS_SHA256: ${{ steps.link-libs-asset.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 \
-            "https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases/download/crosslibs_all/${LIBS}" \
-            -o "$RUNNER_TEMP/link-libs.zip"
-          echo "${LIBS_SHA256}  $RUNNER_TEMP/link-libs.zip" | sha256sum -c -
-          mkdir -p link-libs
-          unzip -qo "$RUNNER_TEMP/link-libs.zip" -d link-libs
-
-      - name: Cross-compile GocciaScript
-        run: |
-          set -euo pipefail
-          echo "Target: ${{ matrix.target }}"
-          CPU="${{ matrix.cpu }}"
-          OS="${{ matrix.os }}"
-          fpc -iW
-
-          # Determine extra flags for the target
-          EXTRA_FLAGS=""
-          case "$OS" in
-            linux)
-              LIBDIR=$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)
-              if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in link-libs"; exit 1; fi
-              # -Xd keeps the linker to the pinned libraries; without it,
-              # FPC searches the build host's own library directories first.
-              EXTRA_FLAGS="-Xd -Fl${LIBDIR}"
-              ;;
-            darwin)
-              SDK_ROOT="$(xcrun --show-sdk-path)"
-              SDK_LIB="${SDK_ROOT}/usr/lib"
-              SDK_FRAMEWORKS="${SDK_ROOT}/System/Library/Frameworks"
-              EXTRA_FLAGS="-Fl${SDK_LIB} -k-F${SDK_FRAMEWORKS}"
-              ;;
-          esac
-
-          mkdir -p "build"
-
-          # compile-programs.py's build.pas generate run writes the baked
-          # version constants (Goccia.Version.Generated.inc), with one build
-          # date for the step, before its compilers start.
-          # Use the runner's cores without sharing FPC unit/resource caches.
-          # The tests and compliance runners still receive -B, and every
-          # program the same production flags.
-          if [ "$OS" = darwin ]; then
-            JOBS="$(sysctl -n hw.logicalcpu)"
-          else
-            JOBS="$(nproc)"
-          fi
-          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
-          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
-          python3 .github/scripts/compile-programs.py --jobs "$JOBS" "$CPU" "$OS" -- $EXTRA_FLAGS
+      - name: Build GocciaScript
+        run: bash .github/scripts/build-programs.sh
 
       - name: Fetch ICU for Windows
         # Windows' icu.dll lacks part of ICU's C API, so a Windows build carries
@@ -355,45 +271,34 @@ jobs:
         # -Xs already strips the ELF and PE binaries. Only Mach-O needs the
         # extra pass, and stripping a PE file rewrites its timestamp and
         # checksum, which would make Windows builds irreproducible.
-        run: bash ./.github/scripts/stage-build-artifacts.sh build ci-artifacts --include-tests ${{ matrix.os == 'darwin' && '--strip' || '' }}
+        run: bash ./.github/scripts/stage-build-artifacts.sh build ci-artifacts ${{ matrix.os == 'darwin' && '--strip' || '' }}
 
       - name: Stage compliance runners
         run: |
           for name in GocciaTOMLComplianceRunner GocciaYAMLComplianceRunner; do
-            copied=0
-            for candidate in "build/$name" "build/$name.exe"; do
-              if [ -f "$candidate" ]; then
-                cp "$candidate" ci-artifacts/
-                copied=1
-              fi
-            done
-            if [ "$copied" -eq 0 ]; then
-              echo "::error::Missing compiled $name binary in build/"
-              exit 1
-            fi
+            cp "build/$name${{ (matrix.os == 'win32' || matrix.os == 'win64') && '.exe' || '' }}" ci-artifacts/
           done
 
-      - name: Build Win32 exception probes with development metadata
+      - name: Build the Win32 exception probes
         if: matrix.target == 'i386-win32'
         run: |
-          mkdir -p build/ci-debug-compiled
-          fpc -Pi386 -Twin32 -O- -gw -godwarfsets -gl -Ct -Cr -Sa -B -Xm \
-            -Fusource/shared -Fisource/shared -Fusource/generated \
-            -FUbuild/ci-debug-compiled -FEci-artifacts -oWin32Exceptions.Debug.exe \
-            source/shared/Goccia.Win32Exceptions.Test.pas
-          build/tools/safeseh --apply ci-artifacts/Win32Exceptions.Debug.exe \
-            ci-artifacts/Win32Exceptions.Debug.map build/ci-debug-compiled
-          mv ci-artifacts/Win32Exceptions.Debug.map{,.safeseh-inputs} build/
+          lwpt build --mode release win32-exceptions
+          cp build/Goccia.Win32Exceptions.Test.exe ci-artifacts/
+          lwpt build --mode dev win32-exceptions
+          cp build/Goccia.Win32Exceptions.Test.exe ci-artifacts/Win32Exceptions.Debug.exe
 
+      # each build keeps the map it checked under the build mode, for the check of the staged copies
       - name: Verify SafeSEH in every staged Win32 executable
         if: matrix.target == 'i386-win32'
         run: |
           found=0
           for executable in ci-artifacts/*.exe; do
-            test -f "$executable"
             found=$((found + 1))
-            name="$(basename "$executable" .exe)"
-            build/tools/safeseh --check "$executable" "build/$name.map"
+            map="build/maps/release/$(basename "$executable" .exe).map"
+            if [ "$executable" = ci-artifacts/Win32Exceptions.Debug.exe ]; then
+              map=build/maps/dev/Goccia.Win32Exceptions.Test.map
+            fi
+            ./safeseh.pas --check "$executable" "$map"
           done
           test "$found" -gt 0
 
@@ -417,9 +322,9 @@ jobs:
   # faults reach the process as signals on Linux and macOS and as SEH exceptions
   # on Windows, so each platform runs them. No shipped target sets
   # GOCCIA_FAULT_INJECTION, and the artifact is not named gocciascript-*, so
-  # nothing that packages a build picks it up. It builds beside `build`, with
-  # compile-programs.py as build does (the same runners, link libraries and
-  # flags), so the hook's builds do not lengthen the path every other job waits on.
+  # nothing that packages a build picks it up. It builds beside `build`, on
+  # the same runners with the same link libraries, so the hook's builds do not
+  # lengthen the path every other job waits on.
   fault-build:
     needs: supersede
     runs-on: ${{ matrix.runner }}
@@ -468,73 +373,14 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # The build job's pinned link libraries (see there).
-      - name: Select Linux link libraries
-        id: link-libs-asset
-        if: matrix.os == 'linux'
-        run: |
-          case "${{ matrix.target }}" in
-            x86_64-linux)
-              echo "name=Linux_AMD64_Ubuntu_2004.zip" >> "$GITHUB_OUTPUT"
-              echo "sha256=14b776fdde13f8f77654d2848df40639fb04fbfa79277b40f66c8d1f12239b5b" >> "$GITHUB_OUTPUT"
-              ;;
-            aarch64-linux)
-              echo "name=Linux_AArch64_Ubuntu_1804.zip" >> "$GITHUB_OUTPUT"
-              echo "sha256=3f7d776411e3f9023655c5eff900c08922fc4f8c0882624dcffdf14ecc89d158" >> "$GITHUB_OUTPUT"
-              ;;
-          esac
-
-      - name: Restore Linux link libraries
-        id: link-libs
-        if: matrix.os == 'linux'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
         with:
-          path: link-libs
-          key: link-libs-${{ matrix.target }}-${{ steps.link-libs-asset.outputs.sha256 }}
-
-      - name: Download Linux link libraries
-        if: matrix.os == 'linux' && steps.link-libs.outputs.cache-hit != 'true'
-        env:
-          LIBS: ${{ steps.link-libs-asset.outputs.name }}
-          LIBS_SHA256: ${{ steps.link-libs-asset.outputs.sha256 }}
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 \
-            "https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases/download/crosslibs_all/${LIBS}" \
-            -o "$RUNNER_TEMP/link-libs.zip"
-          echo "${LIBS_SHA256}  $RUNNER_TEMP/link-libs.zip" | sha256sum -c -
-          mkdir -p link-libs
-          unzip -qo "$RUNNER_TEMP/link-libs.zip" -d link-libs
+          target: ${{ matrix.target }}
+          release-libraries: 'true'
 
       - name: Build the fault-injection applications
-        run: |
-          set -euo pipefail
-          case "${{ matrix.os }}" in
-            linux)
-              LIBDIR=$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)
-              if [ -z "$LIBDIR" ]; then echo "::error::libc.so not found in link-libs"; exit 1; fi
-              EXTRA_FLAGS="-Xd -Fl${LIBDIR}"
-              ;;
-            darwin)
-              SDK_ROOT="$(xcrun --show-sdk-path)"
-              EXTRA_FLAGS="-Fl${SDK_ROOT}/usr/lib -k-F${SDK_ROOT}/System/Library/Frameworks"
-              ;;
-            *)
-              EXTRA_FLAGS=""
-              ;;
-          esac
-          # every application and both compliance runners, each through a
-          # build.pas run of its own as the variant FaultInjection, as many at
-          # a time as build runs compilers
-          if [ "${{ matrix.os }}" = darwin ]; then
-            JOBS="$(sysctl -n hw.logicalcpu)"
-          else
-            JOBS="$(nproc)"
-          fi
-          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
-          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
-          python3 .github/scripts/compile-programs.py --jobs "$JOBS" --variant FaultInjection \
-            --variant-flags=-dGOCCIA_FAULT_INJECTION "${{ matrix.cpu }}" "${{ matrix.os }}" -- $EXTRA_FLAGS
+        run: lwpt build --mode release $(python3 scripts/lwpt-flags.py --names faults)
 
       - name: Upload the fault-injection applications
         uses: ./.github/actions/upload-artifact
@@ -571,6 +417,9 @@ jobs:
         uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
         with:
           targets: wasm32-wasip1
+
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -625,21 +474,18 @@ jobs:
 
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
         env:
-          FPC_TARGET_CPU: wasm32
-          FPC_TARGET_OS: wasip1
-          GOCCIA_WASM_ICU: build/wasm-icu
           GOCCIA_WASM_OPT: '1'
         run: |
           export PATH="$GITHUB_WORKSPACE/build/binaryen/bin:$PATH"
-          ./build.pas --prod runner testrunner
+          lwpt build --mode release runner-wasm testrunner-wasm
 
       - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
-        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/GocciaRunner build/GocciaTestRunner
+        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/wasm32-wasip1/GocciaRunner build/wasm32-wasip1/GocciaTestRunner
 
       - name: Run this runner's shard of the test suite on the module
         run: >-
-          node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
+          node scripts/run-wasm-test-suite.js build/wasm32-wasip1/GocciaTestRunner --icu-data build/wasm-icu
           --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The modules, ICU's data and its license, which the release and the
@@ -652,8 +498,8 @@ jobs:
           name: gocciascript-wasm32-wasip1
           retention-days: 1
           path: |
-            build/GocciaRunner
-            build/GocciaTestRunner
+            build/wasm32-wasip1/GocciaRunner
+            build/wasm32-wasip1/GocciaTestRunner
             build/wasm-icu/icudt*.dat
             build/wasm-icu/ICU-LICENSE.txt
           if-no-files-found: error
@@ -844,8 +690,18 @@ jobs:
         if: runner.os != 'Windows'
         run: .github/scripts/add-hosts-file-fixtures.sh
 
-      # Each program runs with an empty temp folder of its own and fails the
-      # step when it leaves anything there (scripts/run-unit-tests.sh).
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+        with:
+          target: ${{ matrix.target }}
+
+      # Each program runs with an empty temp folder of its own and fails when
+      # it leaves anything there (fail-on-leftovers in lwpt.toml).
       # Windows runners enable long paths, so GOCCIA_REQUIRE_LONG_PATHS makes
       # the package store's deep-directory test fail, rather than skip, when a
       # program is not long-path aware (#2904).
@@ -853,7 +709,7 @@ jobs:
         env:
           GOCCIA_HOSTS_FILE_FIXTURE: ${{ runner.os != 'Windows' && 'goccia-hosts-file.test' || '' }}
           GOCCIA_REQUIRE_LONG_PATHS: ${{ runner.os == 'Windows' && '1' || '' }}
-        run: bash scripts/run-unit-tests.sh
+        run: lwpt test --mode release
 
       # The package store's limit where long paths are off, checked against
       # Windows itself: the machine's policy is turned off for this step, around
@@ -872,7 +728,7 @@ jobs:
           restore() { MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d "$((before))" /f; }
           trap restore EXIT
           MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d 0 /f
-          bash scripts/run-unit-tests.sh build/Goccia.Packages.Store.Test.exe
+          lwpt test --mode release source/units/Goccia.Packages.Store.Test.pas
 
       # The release and the nightly ship this library in the target's archive,
       # beside the tests that open it (#2874), so it must load wherever the

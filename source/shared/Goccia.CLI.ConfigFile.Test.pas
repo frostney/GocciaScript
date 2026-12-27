@@ -8,9 +8,11 @@ uses
   SysUtils,
 
   Goccia.CLI.ConfigFile,
+  Goccia.CLI.OptionTraits,
   CLI.Options,
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextSemantics;
 
 type
@@ -1269,12 +1271,12 @@ end;
 
 procedure TConfigFileTests.TestRemovedKeyRaises;
 var
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
   Options: TOptionArray;
   Message: string;
   IsUsageError: Boolean;
 begin
-  Removed := TRemovedOption.Create('allowed-host', 'allowed-hosts',
+  Removed := TGocciaRemovedOption.Create('allowed-host', 'allowed-hosts',
     'use --allow-net instead', 'use "permissions" instead');
   try
     SetLength(Options, 1);
@@ -1396,12 +1398,12 @@ end;
 procedure TConfigFileTests.TestValidateConfigEntries;
 var
   Flag: TFlagOption;
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
   Options: TOptionArray;
   Raised: Boolean;
 begin
   Flag := TFlagOption.Create('strict-types', 'Strict');
-  Removed := TRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
+  Removed := TGocciaRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
     'use --allow-ffi instead', 'use "permissions" instead');
   try
     SetLength(Options, 2);

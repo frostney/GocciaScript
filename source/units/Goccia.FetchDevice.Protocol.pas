@@ -13,9 +13,8 @@ interface
 uses
   SysUtils,
 
-  HTTPTypes,
-
-  Goccia.Capabilities;
+  Goccia.Capabilities,
+  HTTPTypes;
 
 const
   { The device a host offers: a file in a directory it preopens. }

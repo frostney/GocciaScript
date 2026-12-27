@@ -71,7 +71,7 @@ Every application stops at the first fault: it writes two lines starting `Engine
 
 Code `2` is the narrower one: it means the process did no work because the invocation itself was unusable. `GocciaTOMLComplianceRunner` and `GocciaYAMLComplianceRunner` use it for an unusable invocation.
 
-Raise `TCLIUsageError` (in `CLI.Options`) for a usage error. `TGocciaApplication.Run` catches it, prints `Error: <message>` to stderr, and exits `2` (`EXIT_CODE_USAGE`); binaries with their own argument parser do the same. The option layer already raises it for:
+Raise `TCLIUsageError` (in `CLI.Options`, from lwpt's `cli` package) for a usage error. `TGocciaApplication.Run` catches it, prints `Error: <message>` to stderr, and exits `2` (`EXIT_CODE_USAGE`); binaries with their own argument parser do the same. The option layer already raises it for:
 
 - a removed flag or config key, with a message naming the replacement (see [Removed flags and keys](../permissions.md#removed-flags-and-keys));
 - a value given to a boolean flag, such as `--print=false`;
@@ -95,6 +95,8 @@ Be aware that the boundary is not clean everywhere yet. Other errors raised out 
 - `--help` (and `-h` where the shared option set is used) prints to **stdout** and exits `0`. Help that is *requested* is the command's output. Help printed *because* the invocation was wrong is an error, so it goes to stderr with a non-zero exit.
 - Help text is generated from the option declarations. Adding an option with `AddFlag`, `AddString`, `AddInteger`, or `AddRepeatable` and giving it a help string is all that is required — there is no second list to update, and option help should not be duplicated in prose.
 - A command whose input can come from stdin also gets an `Input:` section describing the pipe form, the `-` escape hatch, and the exit code, so `--help` alone answers "why did this just quit?".
+- An option's short name is listed before its long one (`-j, --jobs=<N>`), so the help string does not repeat it. A short option that takes a value accepts it attached (`-j2`, `-j=2`) only when it sets `AllowAttachedShortValue`.
+- What GocciaScript keeps about an option beside lwpt's own properties, such as `WritesHostFile`, `NamesHostPath` or `RequiresTrust`, comes from the class helper in `Goccia.CLI.OptionTraits`. `Goccia.CLI.Arguments` holds the one set of parsing rules every program uses.
 - Every option's help string is a sentence fragment in the imperative or descriptive mood, without a trailing period, matching the existing entries.
 
 ## Adding a new CLI
@@ -104,5 +106,5 @@ Be aware that the boundary is not clean everywhere yet. Other errors raised out 
 3. If the command reads a program from stdin when given no path, override `StdinUsage`. Point users at `GocciaREPL` only where an interactive session is a sensible alternative.
 4. Override `HonoredCapabilities` and `HonoredSettings` to declare which capabilities the binary can grant (default: none) and which limits it applies (default: all). The base class hides the rest from `--help`, rejects them on the command line with exit `2`, and ignores or warns about them in config; add the binary to the table in [Permissions — What each binary honors](../permissions.md#what-each-binary-honors). Override `HonorsUnsafeRequests` to return `False` when the binary runs no code, so a config's `unsafe-*` keys are warned about rather than needing trust. Only `GocciaRunner` overrides `HonorsSandboxSection`: the root config's `sandbox` section needs trust there and is warned about everywhere else.
 5. Check configs before anything runs: expand file inputs with `ExpandMultifileFiles`, whose `ValidateFileConfigs` pass validates every governing config and checks that its permission requests are trusted (call `ValidateFileConfig` for other inputs, such as stdin or a session's working directory, and `VerifyGoverningConfigs` for an explicit config path), and build engines through `CreateEngine` (or `ResolveEngineCapabilities` and `FileConfigVerdict`), which apply a config's grants only when its verdict accepts them. See [Permissions — Config trust](../permissions.md#config-trust).
-6. Register the build target in `build.pas` and add the binary path to `scripts/test-cli/binaries.ts`.
+6. Add the program's two entries to `lwpt.toml` (`<name>-recorder` and `<name>`) and add the binary path to `scripts/test-cli/binaries.ts`.
 7. Add CLI behavior coverage under `scripts/test-cli-*.ts`, and list a new script in `scripts/run-cli-checks.ts`; see [Testing](../testing.md) for which harness owns what.

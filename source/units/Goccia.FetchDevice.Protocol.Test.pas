@@ -5,11 +5,11 @@ program Goccia.FetchDevice.Protocol.Test;
 uses
   SysUtils,
 
-  HTTPTypes,
   TestingPascalLibrary,
 
   Goccia.Capabilities,
-  Goccia.FetchDevice.Protocol;
+  Goccia.FetchDevice.Protocol,
+  HTTPTypes;
 
 const
   { the net rules of TGocciaCapabilities.None, as a request carries them }

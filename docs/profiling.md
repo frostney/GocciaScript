@@ -319,7 +319,7 @@ Run both on the same production binary for the full picture:
 
 ```bash
 # Build production
-./build.pas --prod runner
+lwpt build --mode release runner
 
 # Profiler run
 ./build/GocciaRunner script.js --profile=all

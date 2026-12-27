@@ -348,14 +348,14 @@ The functions come from `Goccia.HostAPI`'s natives and the getters from the host
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
 `Goccia.build.gcStress` is `true` while one of the run-time switches below, `--gc-stress`, `--gc-verify` or
 `GOCCIA_GC_VERIFY`, is on ([ADR 0241](adr/0241-goccia-build-gcstress-follows-the-run-time-switches.md));
-the engine has no stress build, and `./build.pas --gc-stress` stops with a pointer to the two flags.
+the engine has no stress build.
 
 ## GC Stress and Verification
 
 A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
 makes rare. The engine's binaries make it certain at run time instead of in a separate build, except for an object
 a normal run still has young when the window opens, which `GCStressAt` covers (below). The command-line flags belong to the
-`goccia` host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the
+`goccia` host (`source/engine/goccia.dpr`, built by `lwpt build engine` into `build/engine/goccia`); GocciaRunner and the
 other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` reach every host (below).
 
 | Setting | Effect |
@@ -368,7 +368,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `./build.pas engine testrunner`):
+`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `lwpt build engine testrunner`):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks
@@ -386,7 +386,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 To reproduce one finding:
 
 ```bash
-./build.pas engine testrunner
+lwpt build engine testrunner
 GOCCIA_HOST=1 GOCCIA_NURSERY_KB=16 ./build/engine/goccia --gc-verify scripts/engine/regress/closure-alloc.js
 GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 ./build/GocciaTestRunner -P tests/built-ins/Goccia/gc/deep-object-chains.js
 ```

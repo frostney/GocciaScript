@@ -15,7 +15,8 @@ uses
 
   Goccia.StandardInput,
   Goccia.StringBuffer,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   TStandardInputTests = class(TTestSuite)

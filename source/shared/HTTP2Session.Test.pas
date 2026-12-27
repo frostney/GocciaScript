@@ -10,10 +10,11 @@ uses
   Math,
   SysUtils,
 
+  TestingPascalLibrary,
+
   HPACK,
   HTTP2Session,
-  HTTPTypes,
-  TestingPascalLibrary;
+  HTTPTypes;
 
 const
   HEADER_MAXIMUM = 4096;

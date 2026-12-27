@@ -11,6 +11,7 @@ uses
 
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Capabilities,
   Goccia.TestSetup;

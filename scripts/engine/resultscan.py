@@ -26,7 +26,7 @@ cannot hide a finding. An indirect jump (a case statement's table) is taken to r
 path that writes the last place with an unrelated value would hide a finding; FPC's register allocator does not reuse
 that place for another value while it considers the result live there.
 
-`./build.pas listingscan` compiles every engine program for the build's target with listings and runs this on them.
+scripts/engine/listing-scan.sh compiles every engine program with listings and runs this on them.
 It reads x86 (AT&T syntax) and aarch64 listings.
 
 Usage: resultscan.py <listing directory> ...   prints one line per finding and exits 1 when there is one

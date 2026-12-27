@@ -73,7 +73,7 @@ is a reference for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-e
    same compiler, dependencies, flags, and host used for candidates:
 
    ```sh
-   ./build.pas --prod runner benchmarkrunner
+   lwpt build --mode release runner benchmarkrunner
    cp build/GocciaRunner /tmp/goccia-baseline-$(git rev-parse --short HEAD)
    ```
 
@@ -206,17 +206,14 @@ Run the smallest focused checks first, then the repository gates on the final
 combined diff:
 
 ```sh
-./format.pas --check
-./build.pas testrunner
+lwpt format --check
+lwpt build testrunner
 ./build/GocciaTestRunner -P tests
-./build.pas --prod runner
+lwpt build --mode release runner
 ```
 
 For VM, compiler, register, or GC changes also run the relevant native Pascal
-tests as described in `docs/testing.md`. `build.pas` retries a target once
-from a clean unit directory when FPC reports stale compiled state, so a build
-failure that survives that retry is a source failure (see
-`docs/contributing/tooling.md` § Stale FPC Build Artifacts).
+tests as described in `docs/testing.md`.
 
 The public JavaScript tests must keep the baseline's pass/fail set, with no
 new crashes. Do not weaken sandbox defaults or

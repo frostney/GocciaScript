@@ -26,7 +26,7 @@ where no condition starts: a for loop that the compiler counts down, or a while 
 the body. The label the jump goes to names the loop's first line, so the pair is not reported when a for or a condition
 without `and` starts there.
 
-`./build.pas listingscan` compiles every engine program for the build's target with listings and runs this on them.
+scripts/engine/listing-scan.sh compiles every engine program with listings and runs this on them.
 
 Usage: flagscan.py <listing directory> ...   prints one line per finding and exits 1 when there is one
        flagscan.py --self-test"""

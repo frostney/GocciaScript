@@ -20,15 +20,16 @@ uses
   SysUtils,
 
   CLI.Options,
-  CLI.Parser,
   CLI.Units,
   Goccia.FileUtils,
   Goccia.ProcessEncoding,
   Goccia.TextSemantics,
 
   Goccia.Capabilities,
+  Goccia.CLI.Arguments,
   Goccia.CLI.FileEngine,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Stdin,
   Goccia.FileExtensions,
   Goccia.Modules.Resolver,
@@ -540,7 +541,7 @@ var
   WorkingDirectoryRefusal: string;
   SnapshotEngine: TGocciaEngine;
 begin
-  { the build's prelude snapshot stage (build.pas sets GOCCIA_SNAPSHOT_OUT): the
+  { the build's prelude snapshot stage (scripts/hooks/prelude-snapshot.pas sets GOCCIA_SNAPSHOT_OUT): the
     bare host's preludes compiled once and written for the embedding build }
   if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
   begin

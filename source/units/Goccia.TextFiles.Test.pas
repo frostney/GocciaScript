@@ -6,6 +6,7 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.FileUtils,
   Goccia.TestSetup,

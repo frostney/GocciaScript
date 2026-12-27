@@ -15,6 +15,7 @@ describe("install commands", () => {
   test("points Windows at the PowerShell install script", () => {
     expect(INSTALL_WAYS.windows.code).toBe(
       "# 32-bit Windows needs a CPU with SSE2: a Pentium 4, Athlon 64 or later.\nirm https://www.gocciascript.dev/install.ps1 | iex",
+      '$env:PATH = "$env:USERPROFILE\\bin;$env:PATH"',
     );
   });
 
@@ -30,7 +31,9 @@ describe("install commands", () => {
       "cd GocciaScript",
       "curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default",
       'export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"',
-      "./build.pas runner testrunner repl",
+      'curl -fsSL https://raw.githubusercontent.com/frostney/lwpt/main/scripts/install.sh | INSTALL_DIR="$HOME/.local/bin" sh',
+      'export PATH="$HOME/.local/bin:$PATH"',
+      "lwpt build --mode release runner testrunner repl",
       "./build/GocciaRunner --help",
     ]);
     expect(SOURCE_BUILD_COMMANDS_WINDOWS.split("\n")).toEqual([
@@ -38,8 +41,9 @@ describe("install commands", () => {
       "cd GocciaScript",
       "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock",
       '$env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\\fpc-toolchains\\toolchains\\3.3.1\\bin\\*-win64);$env:PATH"',
-      '$env:INSTANTFPCOPTIONS = "-Fu./source/shared"',
-      "instantfpc build.pas runner testrunner repl",
+      "irm https://raw.githubusercontent.com/frostney/lwpt/main/scripts/install.ps1 | iex",
+      '$env:PATH = "$env:USERPROFILE\\bin;$env:PATH"',
+      "lwpt build --mode release runner testrunner repl",
       ".\\build\\GocciaRunner.exe --help",
     ]);
   });

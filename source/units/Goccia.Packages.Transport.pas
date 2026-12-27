@@ -136,12 +136,11 @@ type
 implementation
 
 uses
-  HTTPClient,
-
   Goccia.CriticalSections,
   Goccia.EngineFault,
   Goccia.NativeLimits,
-  Goccia.ThreadLaunch;
+  Goccia.ThreadLaunch,
+  HTTPClient;
 
 const
   HTTPS_SCHEME = 'https';

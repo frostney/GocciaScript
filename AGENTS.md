@@ -29,16 +29,14 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
 - **Decline a review finding that asks to pin Bun in a workflow**:
   [Workflow — Bun in the workflows](docs/contributing/workflow.md#bun-in-the-workflows)
   has the rule.
-- **Stale FPC failures retry clean automatically**: `build.pas` retries a
-  target once from a clean unit directory when FPC reports a stale-state error,
-  so do not run `./build.pas --clean <target>` pre-emptively after a merge,
-  branch switch, PR sync, or generated resource change. A failure that survives
-  the retry was already rebuilt from an empty unit directory, so diagnose the
-  reported source line. See [Tooling — Stale FPC Build Artifacts](docs/contributing/tooling.md#stale-fpc-build-artifacts).
+- **Never clean before a build**: lwpt compiles into directories of its own and
+  keys its cache by the compiler, the options and every source, so a merge, a
+  branch switch or a regenerated resource needs no clean build. A failure is
+  one of the reported source line.
 
 ## Build and test scope
 
-Always name the target(s) needed, for example `./build.pas testrunner`, and run
+Always name the target(s) needed, for example `lwpt build testrunner`, and run
 only the relevant tests during development. Follow [Build System's focused
 workflow](docs/build-system.md#build-specific-components), including its
 full-suite gate and intentional full-build exceptions.
@@ -63,9 +61,9 @@ Use `spec.search` when you do not know the clause id, `clause.get` when you do, 
 ## Quick checks
 
 ```bash
-./build.pas testrunner && ./build/GocciaTestRunner -P tests  # after substantive changes
-./build.pas bundler && ./build/GocciaBundler example.js  # build and run the bundler
-./format.pas --check # before push / PR
+lwpt build testrunner && ./build/GocciaTestRunner -P tests  # after substantive changes
+lwpt build bundler && ./build/GocciaBundler example.js  # build and run the bundler
+lwpt format --check # before push / PR
 ```
 
 Assistants pass `-P` and never run `--trust`; [Testing requirements](CONTRIBUTING.md#3-testing-requirements) explains why.

@@ -47,7 +47,6 @@ uses
   SysUtils,
 
   Generated.IntlData,
-
   Goccia.EmbeddedResourceReader,
   Goccia.EngineFault,
   Goccia.LazyPublishedCache;

@@ -5,7 +5,9 @@ unit Goccia.CLI.ConfigFile;
 interface
 
 uses
-  CLI.Options;
+  CLI.Options,
+
+  Goccia.CLI.OptionTraits;
 
 type
   { What a config value was before it became text. cvkUnsupported marks a
@@ -554,8 +556,9 @@ function CheckConfigEntry(const AEntry: TConfigEntry;
 begin
   if AOption.ConfigIgnored then
     Exit(False);
-  if AOption is TRemovedOption then
-    raise TCLIUsageError.Create(TRemovedOption(AOption).RemovedConfigMessage(
+  if AOption is TGocciaRemovedOption then
+    raise TCLIUsageError.Create(
+      TGocciaRemovedOption(AOption).RemovedConfigMessage(
       ConfigEntryLocation(AEntry)));
   if AOption.CommandLineOnly then
     raise TCLIUsageError.CreateFmt(

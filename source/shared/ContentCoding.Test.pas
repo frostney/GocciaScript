@@ -8,13 +8,13 @@ program ContentCoding.Test;
 uses
   SysUtils,
 
+  TestingPascalLibrary,
+
   BrotliDecoder,
   CompressedData,
   ContentCoding,
-  Inflate,
-  TestingPascalLibrary,
-
-  Goccia.SHA256;
+  Goccia.SHA256,
+  Inflate;
 
 const
   MAXIMUM = 1024 * 1024;

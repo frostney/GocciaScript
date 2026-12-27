@@ -14,12 +14,11 @@ uses
   SyncObjs,
   SysUtils,
 
+  Goccia.CriticalSections,
   HTTP2Session,
   HTTPConnection,
   HTTPTypes,
-  NetworkCancellation,
-
-  Goccia.CriticalSections;
+  NetworkCancellation;
 
 type
   THTTP2Outcome = (
@@ -130,9 +129,8 @@ implementation
 
 {$IFNDEF GOCCIA_NO_SOCKETS}
 uses
-  TransportSecurity,
-
-  Goccia.TimingUtils;
+  Goccia.TimingUtils,
+  TransportSecurity;
 
 const
   { As much as one TLS record holds, and how many are read before the output

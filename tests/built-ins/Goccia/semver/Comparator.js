@@ -57,11 +57,16 @@ describe("semver.Comparator", () => {
     });
   });
 
-  test("an operator with no version carries the options it was given", () => {
-    const comparator = new semver.Comparator(">=", { loose: true });
-    expect(comparator.operator).toBe("");
-    expect(comparator.value).toBe("");
-    expect(comparator.loose).toBe(true);
-    expect(comparator.options.loose).toBe(true);
+  test("an operator with no version is not a comparator, as node-semver reads it", () => {
+    // COMPARATOR is ^(?:<|>)?=?\s*(version)$|^$: an operator needs a version after it
+    expect(() => new semver.Comparator(">=", { loose: true })).toThrow(TypeError);
+    expect(() => new semver.Comparator(">=")).toThrow("Invalid comparator: >=");
+  });
+
+  test("a comparator that takes any version has Comparator.ANY as its semver, as node-semver's does", () => {
+    expect(typeof semver.Comparator.ANY).toBe("symbol");
+    expect(new semver.Comparator("").semver).toBe(semver.Comparator.ANY);
+    expect(new semver.Comparator(">=1.2.3").semver.version).toBe("1.2.3");
+    expect(new semver.Comparator("").test(semver.Comparator.ANY)).toBe(true);
   });
 });

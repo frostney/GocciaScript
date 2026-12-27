@@ -72,8 +72,9 @@ The CLI tools share a two-level application class hierarchy and a declarative op
 
 **Option class hierarchy**:
 
-- `CLI.Options.pas` provides generic primitives: `TOptionBase` → `TFlagOption`, `TStringOption` (→ `TOptionalStringOption`), `TIntegerOption`, `TInt64Option` (→ `TByteSizeOption`, `TDurationOption`, `TCountOption` for unit-aware limits), `TScopeListOption` (`--allow-<cap>[=scope,...]` grant lists), `TRemovedOption` (a removed flag that stays parseable so its use fails with a message naming the replacement), `TRepeatableOption`, `TEnumOption<T>`
-- The parser calls `Option.Apply(Value)` via virtual dispatch — no pointer arithmetic
+- `CLI.Options.pas`, from lwpt's `cli` package, provides generic primitives: `TOptionBase` → `TFlagOption`, `TStringOption` (→ `TOptionalStringOption`), `TIntegerOption`, `TInt64Option` (→ `TByteSizeOption`, `TDurationOption`, `TCountOption` for unit-aware limits), `TScopeListOption` (`--allow-<cap>[=scope,...]` grant lists), `TRemovedOption` (a removed flag that stays parseable so its use fails with a message naming the replacement), `TRepeatableOption`, `TEnumOption<T>`
+- The parser calls `Option.ApplyExplicit(Value, HasEquals)` via virtual dispatch, which forwards to `Apply(Value)` unless a class overrides it
+- `Goccia.CLI.Arguments.pas` reads the process's arguments, decoding each value by what its option names, and hands them to the package's parser. `Goccia.CLI.OptionTraits.pas` adds GocciaScript's own option properties and `TGocciaRemovedOption`, which also words a removed config key
 - `Goccia.CLI.Options.pas` owns Goccia-specific groups (`TGocciaEngineOptions`, which owns `TGocciaCapabilityOptions` for the `--allow-*`/`--deny-*` flags; `TGocciaCoverageOptions`; `TGocciaProfilerOptions`; `TGocciaSandboxOptions`) and the compatibility flag registry used by each CLI host
 
 **CLI lifecycle** (`TGocciaCLIApplication.Execute`):
