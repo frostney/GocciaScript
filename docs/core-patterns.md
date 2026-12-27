@@ -140,7 +140,7 @@ A realm's intrinsics live in threadvars while the realm runs (ES2026 §9.3). Eac
 procedure InitAtomics;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
-  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
+  RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor, @Scratch]);
   if not RealmInit then
   begin
     { the agent's Atomics.waitAsync waiters }
