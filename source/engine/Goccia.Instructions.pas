@@ -223,6 +223,8 @@ type
       receiver's inline capacity; ICGetMiss), so the optimizing tier does not check once, at an earlier get, that
       later receivers hold the slot inline (Goccia.Opt.inc OInlHoist). Sticky }
     OvfSeen: Byte;
+    { a store cache's: it is in AddTransitionICs (NoteAddTransition) }
+    AddNoted: Boolean;
   end;
 
   TCallSite = record
@@ -384,6 +386,8 @@ var
   { Goccia.VM's: frees what the baseline JIT and the optimizing tier made for a template (its entry tables, its
     optimizing state). JitEngineDone unmaps the engine's compiled code. }
   FreeJitStateHook: procedure(T: PFuncTemplate) = nil;
+{ IC got an add transition (NewShape): the next ForgetAddTransitions clears it }
+procedure NoteAddTransition(IC: PPropIC);
 { clears every cached add transition of this thread's templates (Goccia.Core ProtoChanged) }
 procedure ForgetAddTransitions;
 { forgets the retired shapes (Goccia.Core ShapeRetired) this thread's templates cache: an inline cache that names one
@@ -478,6 +482,11 @@ end;
 threadvar
   AllTemplates: array of PFuncTemplate;
   TemplateCount: Integer;
+  { the store caches that got an add transition since the last ForgetAddTransitions, each once (its AddNoted), so that
+    a prototype's change visits these and not every cache of every template. FreeTemplatesFrom's never ran: none is
+    of theirs }
+  AddTransitionICs: array of PPropIC;
+  AddTransitionCount: Integer;
 
 procedure RegisterTemplate(T: PFuncTemplate);
 begin
@@ -486,22 +495,33 @@ begin
   Inc(TemplateCount);
 end;
 
-procedure ForgetAddTransitions;
-var I, J: Integer; T: PFuncTemplate;
+procedure NoteAddTransition(IC: PPropIC);
 begin
-  for I := 0 to TemplateCount - 1 do
+  if IC^.AddNoted then Exit;
+  IC^.AddNoted := True;
+  if AddTransitionCount = Length(AddTransitionICs) then
+    SetLength(AddTransitionICs, AddTransitionCount * 2 + 64);
+  AddTransitionICs[AddTransitionCount] := IC;
+  Inc(AddTransitionCount);
+end;
+
+procedure ForgetAddTransitions;
+var I: Integer; IC: PPropIC;
+begin
+  for I := 0 to AddTransitionCount - 1 do
   begin
-    T := AllTemplates[I];
-    for J := 0 to High(T^.ICs) do
-      if T^.ICs[J].NewShape <> nil then
-      begin
-        T^.ICs[J].Shape := nil;
-        T^.ICs[J].NewShape := nil;
-        { and the epoch it was made in (opSetProp's Depth): a forgotten transition keeps nothing of when it was made,
-          so an engine image's captures, whose epochs differ, hold the same bytes (ADR 0274) }
-        T^.ICs[J].Depth := 0;
-      end;
+    IC := AddTransitionICs[I];
+    AddTransitionICs[I] := nil;
+    IC^.AddNoted := False;
+    { it can have cached a store to an own property since }
+    if IC^.NewShape = nil then Continue;
+    IC^.Shape := nil;
+    IC^.NewShape := nil;
+    { and the epoch it was made in (opSetProp's Depth): a forgotten transition keeps nothing of when it was made,
+      so an engine image's captures, whose epochs differ, hold the same bytes (ADR 0274) }
+    IC^.Depth := 0;
   end;
+  AddTransitionCount := 0;
 end;
 
 procedure ForgetRetiredShapes;
@@ -568,6 +588,8 @@ begin
   for I := 0 to TemplateCount - 1 do FreeTemplate(AllTemplates[I]);
   AllTemplates := nil;
   TemplateCount := 0;
+  AddTransitionICs := nil;
+  AddTransitionCount := 0;
 end;
 
 function TemplateMark: Integer;
@@ -592,6 +614,7 @@ end;
 procedure GocciaInstructionsThreadvarCleanup;
 begin
   AllTemplates := nil;
+  AddTransitionICs := nil;
 end;
 
 initialization

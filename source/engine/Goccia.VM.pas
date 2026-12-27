@@ -11159,6 +11159,7 @@ begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
       IC^.Shape := PShape(PtrOf(VB));
       IC^.NewShape := O^.Shape;
+      NoteAddTransition(IC);
       IC^.Slot := O^.Shape^.Count - 1;
       IC^.DblNoted := 0;
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
@@ -12008,6 +12009,7 @@ LReload:
             begin
               IC^.Shape := PShape(PtrOf(VB));
               IC^.NewShape := O^.Shape;
+              NoteAddTransition(IC);
               IC^.Slot := O^.Shape^.Count - 1;
               IC^.DblNoted := 0;
               V := R[(I shr 24) and $FFFF];

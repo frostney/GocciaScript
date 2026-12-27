@@ -2783,6 +2783,7 @@ begin
     begin
       IC^.Shape := PShape(PtrOf(VB));
       IC^.NewShape := O^.Shape;
+      NoteAddTransition(IC);
       IC^.Slot := O^.Shape^.Count - 1;
       IC^.DblNoted := 0;
       V := VStack[Fr^.Base + ((I shr 24) and $FFFF)];
