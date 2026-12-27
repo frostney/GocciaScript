@@ -13,6 +13,9 @@ tmp/
 # Build files
 build/
 
+# lwpt's working state (lwpt.cfg and lwpt.lock are committed)
+.lwpt/
+
 # Provider package cache (docs/provider-imports.md)
 .goccia/
 goccia.lock.json.lock
