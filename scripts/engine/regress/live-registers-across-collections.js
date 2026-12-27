@@ -1,0 +1,159 @@
+// goccia-flags: --gc-stress
+// A collection sets each frame's dead registers undefined (Goccia.GCLive.inc): those no instruction reads again from
+// the frame's PC. Here each value lives only along a path that liveness must follow (a handler, a finally, a loop's
+// back edge, a resumption, an iterator's close, an inner try's handler, a call's receiver while its arguments
+// allocate), and every allocation collects (--gc-stress), so a register taken for dead turns into undefined and a
+// check below fails.
+// Each function runs past the JIT's threshold, in every tier. Prints ok.
+const fresh = (n) => ({ n, list: [n, n + 1] });
+const thrower = () => { fresh(0); throw new Error("x"); };
+let failures = 0;
+const check = (got, want, what) => { if (got !== want) { failures++; console.log("BAD", what, got, want); } };
+
+function viaCatch(i) {
+  const kept = fresh(i);
+  try { fresh(1); thrower(); } catch (error) { return kept.n + error.message.length; }
+  return -1;
+}
+function viaFinally(i) {
+  const kept = fresh(i);
+  let out = 0;
+  try { out = fresh(2).n; } finally { out += kept.list[1]; }
+  return out;
+}
+function viaFinallyReturn(i) {
+  const kept = fresh(i);
+  try { return fresh(3).n; } finally { kept.n += 1; fresh(4); }
+}
+function viaBackEdge(i) {
+  const kept = fresh(i);
+  let sum = 0;
+  for (let k = 0; k < 4; k++) {
+    fresh(k);
+    if (k === 3) sum += kept.n;
+  }
+  return sum;
+}
+function* gen(i) {
+  const kept = fresh(i);
+  yield fresh(5).n;
+  fresh(6);
+  yield kept.list[0];
+}
+function viaGenerator(i) {
+  const it = gen(i);
+  it.next();
+  fresh(7);
+  return it.next().value;
+}
+async function viaAwait(i) {
+  const kept = fresh(i);
+  await fresh(8);
+  fresh(9);
+  return kept.n;
+}
+function viaClose(i) {
+  const kept = fresh(i);
+  let closed = 0;
+  const iterable = {
+    [Symbol.iterator]() {
+      let k = 0;
+      return { next: () => ({ value: fresh(k++), done: false }), return: () => { closed = kept.n; fresh(10); return {}; } };
+    },
+  };
+  for (const value of iterable) { fresh(value.n); break; }
+  return closed;
+}
+// an inner loop's close handler runs inside the outer loop's: while it calls return(), the outer iterator is live
+function closing(log) {
+  let k = 0;
+  return {
+    [Symbol.iterator]() { return this; },
+    next: () => ({ value: fresh(k++), done: false }),
+    return: () => { fresh(11); log.closed++; return {}; },
+  };
+}
+function viaInnerHandler(i) {
+  const log = { closed: 0 };
+  try {
+    for (const outer of closing(log)) { for (const inner of closing(log)) { try { thrower(); } finally { fresh(12); } } }
+  } catch (error) { fresh(13); }
+  return log.closed + i;
+}
+function* nestedGen(log) {
+  for (const outer of closing(log)) { for (const inner of closing(log)) { try { yield inner.n; } finally { fresh(14); } } }
+}
+function viaGeneratorReturn(i) {
+  const log = { closed: 0 };
+  for (const n of nestedGen(log)) { if (n === 1) break; }
+  return log.closed + i;
+}
+function viaReceiver(i) {
+  const target = { base: i, add(a, b) { return this.base + a.n + b.n; } };
+  return target.add(fresh(1), fresh(2));
+}
+function viaCompound(i) {
+  const holder = { n: i };
+  holder.n += fresh(1).n + fresh(2).n;
+  return holder.n;
+}
+function viaDefault(i) {
+  const source = { a: undefined, b: fresh(i) };
+  const { a = fresh(20), b } = source;
+  return a.n + b.n;
+}
+function viaSwitch(i) {
+  const kept = fresh(i);
+  switch (fresh(i % 2).n) {
+    case 0: fresh(30);
+    case 1: return kept.n + 1;
+  }
+  return -1;
+}
+function viaClosure(i) {
+  const kept = fresh(i);
+  const read = () => kept.n;
+  fresh(40);
+  return read();
+}
+function viaArguments(a) {
+  fresh(50);
+  return arguments[0].n;
+}
+function viaDeopt(i, x) {
+  const kept = fresh(i);
+  let sum = 0;
+  for (let k = 0; k < 30; k++) sum += k < 29 ? k : x + fresh(k).n;
+  return sum + kept.n;
+}
+class Base { constructor(v) { this.v = v; } }
+class Derived extends Base { constructor(v) { const kept = fresh(v); super(fresh(v).n); this.w = kept.n; } }
+function viaConstruct(i) {
+  const d = new Derived(i);
+  return d.v + d.w;
+}
+
+let asyncSum = 0;
+for (let i = 0; i < 40; i++) {
+  check(viaCatch(i), i + 1, "catch");
+  check(viaFinally(i), 2 + i + 1, "finally");
+  check(viaFinallyReturn(i), 3, "finally return");
+  check(viaBackEdge(i), i, "back edge");
+  check(viaGenerator(i), i, "generator");
+  viaAwait(i).then((n) => { asyncSum += n; });
+  check(viaClose(i), i, "iterator close");
+  check(viaInnerHandler(i), 2 + i, "inner handler");
+  check(viaGeneratorReturn(i), 2 + i, "generator return through an inner handler");
+  check(viaReceiver(i), i + 3, "receiver");
+  check(viaCompound(i), i + 3, "compound");
+  check(viaDefault(i), 20 + i, "default");
+  check(viaSwitch(i), i + 1, "switch");
+  check(viaClosure(i), i, "closure");
+  check(viaArguments(fresh(i)), i, "arguments");
+  check(viaDeopt(i, i < 35 ? 1 : 1.5), 406 + (i < 35 ? 1 : 1.5) + 29 + i, "deopt");
+  check(viaConstruct(i), 2 * i, "construct");
+}
+Promise.resolve().then(() => Promise.resolve()).then(() => {
+  check(asyncSum, 780, "await");
+  if (failures === 0) console.log("ok");
+});

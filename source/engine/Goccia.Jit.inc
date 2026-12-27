@@ -1858,7 +1858,7 @@ begin
       Exit(0);
     end;
     V := VUndefined;
-    if not Construct(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
+    if not ConstructInPlace(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
     VStack[Base - 1] := V;
     StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
     Exit(0);
@@ -5747,6 +5747,8 @@ begin
         if Op = opRet then MovRM(jSI, jBX, A * 8) else MovRI(jSI, VUndefined);
         if T^.IsDerived and T^.IsClassCtor then
         begin
+          { (its throw allocates the error: the frame's PC past the return, as every helper that can collect) }
+          Mov32MI(jR12, PtrInt(@PFrame(nil)^.PC), Cardinal(PC + 1));
           MovRR(jDI, jR12);
           CallAbs(@XJitRetCtor);
           JB($84); JB($C0);                     { test al, al }

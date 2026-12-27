@@ -82,21 +82,34 @@ values this collection would otherwise leave pointing at moved or freed cells (`
 every frame's end, such as a compiled field initializer's frame placed past its constructor's registers, writes the
 slots it exposes instead ([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
 
-Below the top, every register of a live frame is a root, also a temporary the frame will not read again. So the
-compiler empties what an expression evaluated only for its effects leaves: an expression statement, a `for` head's
-init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what the
-VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a binding
-declared outside the expression or of a constant wrote is left, as the binding holds the same value. A loop that
-discards what it allocates then keeps nothing it made from one turn while the next allocates (`ExprDiscard` in
-`Goccia.Compiler`,
-[ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). Not emptied: a temporary that
-copied a binding which has changed since, the temporaries of an assignment that is the whole expression
-([#3692](https://github.com/frostney/GocciaScript/issues/3692)), the registers a returned call's frame used inside
-its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)), the temporaries of an expression whose
-value is used ([#3697](https://github.com/frostney/GocciaScript/issues/3697)), the argument of a script function
-called through a bound `Function.prototype.call` that reads a native getter of it
-([#3704](https://github.com/frostney/GocciaScript/issues/3704)), and the script's completion value where eval code or
-the host keeps it.
+Below the top, a frame's register is a root only while an instruction of the frame may still read it. Before it
+scans, `ScanRoots` sets to `undefined` every pointer register of each bytecode frame that its template's liveness does
+not name for the frame's PC (`GCClearDead` in `Goccia.GCLive.inc`). The liveness is computed from the template's
+bytecode the first time a collection meets one of its frames, and kept with the template: for each PC, what the
+instruction before it reads and writes while it runs, and what is read from the PC on, the `try` handlers that cover
+it included. A frame's `this`, its parameters, the registers of its `arguments` object, rest parameter, home object,
+`new.target` and async promise, those a closure captures and those a global lexical or module binding lives in always
+count as read. While an instruction calls, the registers from its A register on belong to the call. So every tier
+stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop and the baseline JIT
+before each helper that allocates. The frame of a function into which the optimizing tier inlined a callee keeps every
+register while that callee runs. `GOCCIA_GC_LIVENESS=0` turns the clearing off
+([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)).
+
+`new` of a native or bound constructor runs as a native call does: its `this` slot is set to `undefined` and the top is
+lowered to its last argument while it runs. When a Script's frame returns or throws, the top goes back to the bottom of
+the stack, so its registers are not roots while the host runs its jobs or the next Script.
+
+The compiler still empties what an expression evaluated only for its effects leaves: an expression statement, a `for`
+head's init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and
+what the VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a
+binding declared outside the expression or of a constant wrote is left, as the binding holds the same value
+(`ExprDiscard` in `Goccia.Compiler`,
+[ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). The liveness keeps a register's
+old value while the instruction that overwrites it runs, so without these clears a loop that discards what it allocates
+would keep one turn's value while the next allocates; and the optimizing tier removes the allocation of an object no
+register keeps. Still kept: a register's old value while the instruction writing it runs, the parameters and the other
+registers that always count as read, a suspended generator's or async function's registers, and the script's
+completion value where eval code or the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
@@ -183,6 +196,11 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **Anything held outside the heap by address is updated in a hook.** A table or record that keeps a cell pointer the
   collector does not trace (a weak target, an ephemeron key) must check it with `GCSurvives` in a collection hook,
   or the pointer dangles after the cell moves or dies. Hooks run inside the collection and must not allocate.
+- **Store the frame's PC before anything that can collect.** A collection clears the registers a frame will not
+  read again, judged from the frame's PC ([Collections](#collections)), so a helper that allocates from FastLoop or
+  compiled code is called with the PC past its instruction stored in the frame, or a register it still reads can be
+  cleared. A new opcode is described in `GCInsRegs` (`Goccia.GCLive.inc`), with every register it reads and writes;
+  one that is not counts as reading every register.
 - **Stress covers compiled code too.** Under `--gc-stress` the baseline JIT builds array literals through its helper
   and the optimizing tier does not allocate objects inline, so those allocations go through `AllocCell` and its
   collection as well.

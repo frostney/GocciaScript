@@ -3399,10 +3399,13 @@ begin
     if IsPtr(VStack[I]) then VStack[I] := VUndefined;
 end;
 
+{$I Goccia.GCLive.inc}
+
 procedure ScanRoots;
 var I: Integer;
 begin
   ClearDeadPastStackTop;
+  GCClearDead;
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
@@ -10883,6 +10886,23 @@ begin
   if (Epoch <> GCEpochNow) and (Top > Lo) then FillQWord(VStack[Lo], Top - Lo, VUndefined);
 end;
 
+{ opNew's [[Construct]] of a native or other non-bytecode constructor, its arguments in the registers at Args (the
+  constructor two below, the this slot one below, which such a construction leaves unused): as a native's call, the
+  registers past the arguments are dead while it runs (a collection does not scan them, and they are cleared after
+  one), and so is the this slot }
+function ConstructInPlace(Callee: TValue; Args: PValue; Argc: Integer; NewTarget: TValue; var Res: TValue): Boolean;
+var SavedTop, Lo, Epoch: Integer;
+begin
+  PValue(Args)[-1] := VUndefined;
+  Lo := Integer((PtrUInt(Args) - PtrUInt(VStack)) div SizeOf(TValue)) + Argc;
+  SavedTop := StackTop;
+  StackTop := Lo;
+  Epoch := GCEpochNow;
+  Result := Construct(Callee, Args, Argc, NewTarget, Res);
+  ClearDeadAfterNative(Lo, SavedTop, Epoch);
+  StackTop := SavedTop;
+end;
+
 { FastLoop's call of a native function O (as Execute's opCall): its result in R[A]; False with its throw pending.
   Apart from FastLoop, whose register allocation the call's work would spoil }
 function XFastNative(O: PObj; R: PValue; A: NativeInt; I: QWord; Fr: PFrame): Boolean; noinline;
@@ -11011,7 +11031,7 @@ begin
   if (O^.OKind = okNative) and ((O^.OFlags and 32) <> 0) then
   begin
     V := VUndefined;
-    if not Construct(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
+    if not ConstructInPlace(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
     R[A] := V;
     Exit(1);
   end;
@@ -11729,6 +11749,7 @@ LReload:
     I := Code[PC];
     A := PWord(PByte(@Code[PC]) + 1)^;
     Inc(PC);
+    Fr^.PC := PC;
     {$IFDEF GOCCIA_OPSTATS}Inc(OpCounts[I and $FF]); Inc(PairCounts[PrevOp * 256 + (I and $FF)]); PrevOp := I and $FF;{$ENDIF}
     case TOp(I and $FF) of
       opNop, opCovStmt, opCovBranch, opCovFn: ;
@@ -12713,7 +12734,7 @@ LReload:
             end;
             { native or bound constructor }
             NativeGuardOff := O^.OKind = okNative;
-            Ok := Construct(VA, @R[A + 2], Argc, VA, V);
+            Ok := ConstructInPlace(VA, @R[A + 2], Argc, VA, V);
             NativeGuardOff := False;
             if not Ok then goto LThrow;
             R[A] := V;
@@ -14362,6 +14383,13 @@ begin
   Result := True;
 end;
 
+{ a Script's frame has returned (or thrown): its registers are dead, and what the host runs next (its jobs, a
+  test's body, the next Script) starts above VStack[0] instead of past them, so they are not roots for it }
+procedure ScriptEnded;
+begin
+  if FrameTop = 0 then StackTop := 1;
+end;
+
 function RunScript(T: PFuncTemplate): Boolean;
 var Clo: PObj; Res: TValue;
 begin
@@ -14371,6 +14399,7 @@ begin
   StackTop := 1;
   if not PushBytecodeFrame(Clo, GlobalObj, @VStack[1], 0, 0, 2, VUndefined) then Exit(False);   { a Script's this: the global object }
   Result := Execute(0, Res);
+  ScriptEnded;
 end;
 
 function RunScriptRes(T: PFuncTemplate; var Res: TValue): Boolean;
@@ -14383,6 +14412,7 @@ begin
   Res := VUndefined;
   if not PushBytecodeFrame(Clo, GlobalObj, @VStack[1], 0, 0, 2, VUndefined) then Exit(False);   { a Script's this: the global object }
   Result := Execute(0, Res);
+  ScriptEnded;
 end;
 
 { Goccia.Instructions's FreeJitStateHook: a template's entry tables and optimizing state (its feedback, OptFb, is freed with

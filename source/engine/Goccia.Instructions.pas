@@ -336,6 +336,8 @@ type
                            constants, then JitCall's work; eax -3 when it cannot (nothing changed: the call stub's) }
     JitResume: Pointer;  { set with JitState 1 for a generator's code: JitGenStepStub's resume of a suspension of it
                            (JitEmitResume), nil when the stub's generic path does it }
+    GCLive: Pointer;     { Goccia.VM's liveness of its registers for a collection (Goccia.GCLive.inc), nil until a
+                           collection meets a frame of it; Pointer(1) when it keeps every register }
     OptFb: PByte;        { the optimizing tier's feedback, a byte per instruction (CodeLen + 1, nil until needed):
                            the guards that failed there, in the template's own regions or wherever it is inlined }
     ProfIdx: Integer;    { the profiler's (Goccia.Profile): 0 not seen yet, -1 not profiled (the host's code), else its
@@ -556,6 +558,7 @@ var J: Integer;
 begin
   for J := 0 to High(T^.ICs) do if T^.ICs[J].More <> nil then FreeMem(T^.ICs[J].More);
   if T^.OptFb <> nil then FreeMem(T^.OptFb);
+  if PtrUInt(T^.GCLive) > 1 then FreeMem(T^.GCLive);
   if (T^.Lazy <> nil) and Assigned(FreeLazyStubHook) then FreeLazyStubHook(T^.Lazy);
   if (T^.JitTable <> nil) or (T^.Opt <> nil) then
     if Assigned(FreeJitStateHook) then FreeJitStateHook(T);
