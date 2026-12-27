@@ -576,8 +576,9 @@ rules for copy targets, entries, and write-back are in
 ## Shared Library
 
 `build/lwpt` builds the engine as a shared library for programs in other languages. It is a test bed for
-[#823](https://github.com/frostney/GocciaScript/issues/823), not a product: its five exports are temporary,
-[#865](https://github.com/frostney/GocciaScript/issues/865) replaces them, and no release or nightly contains the
+[#823](https://github.com/frostney/GocciaScript/issues/823), not a product: it has the part of
+[its C interface](../source/library/goccia.h) that shows how a program calls it,
+[#865](https://github.com/frostney/GocciaScript/issues/865) adds the rest, and no release or nightly contains the
 library. To embed the engine today, use its [Pascal API](embedding.md).
 
 ```bash
@@ -589,7 +590,7 @@ scripts/library/library-test.sh            # use it from C; needs cc, or the com
 - **lwpt.** [lwpt](https://github.com/frostney/lwpt) reads [`lwpt.toml`](../lwpt.toml). No release of it builds libraries yet, so `install-lwpt.sh` compiles the exact commit in `.github/actions/setup-lwpt/lwpt-commit.txt`. The script and `lwpt build` run the `fpc` on `PATH`, and the script stops when that is not the build `toolchain.lock` pins ([Prerequisites](#prerequisites)). After a change to `[package]` in `lwpt.toml`, run `build/lwpt install` and commit `lwpt.cfg` and `lwpt.lock`.
 - **Compared with the programs.** Use `--mode release`: with the entry's flags it optimizes as `build.pas --prod` does for the engine's programs, with the same defines and floating-point rules. Three things differ: the code is position-independent, as a library's has to be; lwpt also passes `-CX -XX`, which leave out unused code when linking; and the library compiles the preludes each time it makes an engine, because only `build.pas` embeds their snapshot so far. On Linux x64 the build also checks the library's threadvar addresses, as [`build.pas` does](engine/README.md#build).
 - **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for `build.pas`.
-- **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
+- **Exports.** They are generated from the interface's one definition, which `lwpt build` does first ([The C Interface's Definition](contributing/library-interface.md)). The host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
 - **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
 - **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
 - **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
