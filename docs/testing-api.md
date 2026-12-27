@@ -670,7 +670,7 @@ test("uses the mocked rate", () => {
 });
 ```
 
-Hoisting works by a pre-pass over the entry test file: before any import is linked, each `vi.mock` specifier is resolved to its absolute address and a generated module is injected into the loader's virtual-module registry, which resolves ahead of files on disk. The factory is inlined into that generated module verbatim, so it runs in its own module scope, lazily, the first time something imports the mocked module. The module is compiled under the test file's name with the factory at the line and column it was written at, so an error it throws points into the test file, and it adds nothing to the file's coverage. One limit: inside a factory that holds a JSX element over several lines, a location after the element is off by the lines its transform took out.
+Hoisting works by a pre-pass over the entry test file: before any import is linked, each `vi.mock` specifier is resolved to its absolute address and a generated module is injected into the loader's virtual-module registry, which resolves ahead of files on disk. The factory is inlined into that generated module verbatim, so it runs in its own module scope, lazily, the first time something imports the mocked module. The module is compiled under the test file's name with the factory at the line and column it was written at, so an error it throws points into the test file, and it adds nothing to the file's coverage. One limit: inside a factory that holds a JSX element, a location after the element is off by what its transform changed: by lines after an element over several lines, by columns after one on the same line.
 
 Three Vitest behaviors follow from that structure rather than from emulation:
 

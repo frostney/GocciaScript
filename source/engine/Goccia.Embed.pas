@@ -3314,11 +3314,19 @@ begin
   Result := True;
 end;
 
-{ a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too }
+{ a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too. A test
+  file whose own code awaits a run of its tests (runTests()) while nothing is left and a unit of that run waits: the
+  loop goes on as the runner's own pass runs it (RunTestSuites), so the unit fails alone and the file goes on, as it
+  would in that pass (ADR 0392, ADR 0393) }
 function TGocciaEngine.RunToEnd(var Key: UnicodeString; var FileName: string): Boolean;
 begin
   Result := RunEventLoop;
   while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  while Result and EntryEvaluationPending and UnitWaits do
+  begin
+    Result := RunEventLoopIn(True);
+    while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  end;
 end;
 
 { the first error held for the host, pending: what a callback of an earlier step threw, then, when they fail a run, a

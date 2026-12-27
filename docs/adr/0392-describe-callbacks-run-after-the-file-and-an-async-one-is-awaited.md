@@ -45,7 +45,9 @@ registration order.
   not run, a suite error names it and fails the file on every `runTests()`, and the rest of the file runs, with the
   whole timer limit (an exception a timer of the suite threw is reported first). Vitest has no describe timeout and
   waits for ever on such a callback; `--help` says the timeout "aborts the suite and continues", and a callback that
-  never settles is treated alike.
+  never settles is treated alike. A file that awaits its own `runTests()` while it loads gets the same: once nothing
+  is left, the load's loop goes on as the runner's own pass does while a unit of that run waits (`RunToEnd` in
+  `Goccia.Embed`), so such a suite, or a test that waits that way, no longer fails the whole file.
 - **A `test` or `describe` registered once the tests run is refused**, since it could never run: inside a test or its
   `beforeEach` hook with Vitest's message, elsewhere with one that says why. Vitest ignores the second kind. A hook
   registered inside a test is accepted as before, as Vitest accepts it.

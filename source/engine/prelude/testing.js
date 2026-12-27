@@ -250,7 +250,7 @@
     // mode: run, skip, todo or only, as registered; runMode: the mode of the current run (interpretModes)
     function newSuite(name, parent, mode) {
       return { name, parent, mode, runMode: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [],
-        factory: null, aborted: false };
+        factory: null, aborted: false, walked: 0 };
     }
     const root = newSuite('', null, 'run');
     let collectionError = null;
@@ -319,9 +319,13 @@
     // so current names it across the await. A callback that returns no object is not awaited: a file whose callbacks
     // are synchronous is collected in one synchronous pass. undefined when the pass ended, else a promise of its end
     const describeTimeoutMs = shared && shared.deadline ? shared.deadline.describeTimeoutMs : 0;
-    // A suite already collected is walked for one registered into it later; an aborted one is not
+    // A suite already collected is walked for one registered into it later; an aborted one is not. A suite registered
+    // once its parent's callback has ended lands in the suite then being collected, which collects it, or between
+    // passes in the root: the children a finished walk went through (walked) gain none, and a later pass starts after
+    // them, so timers that keep registering suites cost each pass only the new ones
     function collectSuites(suite, from) {
       const c = suite.children;
+      if (from < suite.walked) from = suite.walked;
       for (let i = from; i < c.length; i++) {
         if (collectionError !== null) return undefined;
         if (c[i].kind !== 'suite') continue;
@@ -330,6 +334,7 @@
         const left = s.factory !== null ? collectSuite(s) : collectSuites(s, 0);
         if (left !== undefined) return (async () => { await left; return collectSuites(suite, i + 1); })();
       }
+      if (collectionError === null) suite.walked = c.length;
       return undefined;
     }
     // a suite whose callback met its deadline or waits on work that never comes is aborted: its tests do not run, a suite
@@ -348,6 +353,8 @@
         if (c[i].kind === 'suite') pruneAborted(c[i].suite);
       }
       suite.children = kept;
+      // (the collection has ended: every child kept was walked)
+      suite.walked = kept.length;
     }
     function abortSuite(s, why) {
       s.aborted = true;
@@ -4903,6 +4910,8 @@
       }
       for (let i = 0; i < collectedTimerErrors.length; i++) outsideATest(collectedTimerErrors[i]);
       collectedTimerErrors.length = 0;
+      // the collection's one limit ends with it (drainTest(true) leaves it spent): what runs next has a whole one
+      if (shared && shared.timers) shared.timers.refill();
       registration = 'running';
       for (let i = 0; i < suiteErrors.length; i++) {
         result.suiteErrors++;

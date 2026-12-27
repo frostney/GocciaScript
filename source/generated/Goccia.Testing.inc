@@ -253,7 +253,7 @@ const
     '    // mode: run, skip, todo or only, as registered; runMode: the mode of the current run (interpretModes)'#10 +
     '    function newSuite(name, parent, mode) {'#10 +
     '      return { name, parent, mode, runMode: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [],'#10 +
-    '        factory: null, aborted: false };'#10 +
+    '        factory: null, aborted: false, walked: 0 };'#10 +
     '    }'#10 +
     '    const root = newSuite('''', null, ''run'');'#10 +
     '    let collectionError = null;'#10 +
@@ -322,9 +322,13 @@ const
     '    // so current names it across the await. A callback that returns no object is not awaited: a file whose callbacks'#10 +
     '    // are synchronous is collected in one synchronous pass. undefined when the pass ended, else a promise of its end'#10 +
     '    const describeTimeoutMs = shared && shared.deadline ? shared.deadline.describeTimeoutMs : 0;'#10 +
-    '    // A suite already collected is walked for one registered into it later; an aborted one is not'#10 +
+    '    // A suite already collected is walked for one registered into it later; an aborted one is not. A suite registered'#10 +
+    '    // once its parent''s callback has ended lands in the suite then being collected, which collects it, or between'#10 +
+    '    // passes in the root: the children a finished walk went through (walked) gain none, and a later pass starts after'#10 +
+    '    // them, so timers that keep registering suites cost each pass only the new ones'#10 +
     '    function collectSuites(suite, from) {'#10 +
     '      const c = suite.children;'#10 +
+    '      if (from < suite.walked) from = suite.walked;'#10 +
     '      for (let i = from; i < c.length; i++) {'#10 +
     '        if (collectionError !== null) return undefined;'#10 +
     '        if (c[i].kind !== ''suite'') continue;'#10 +
@@ -333,6 +337,7 @@ const
     '        const left = s.factory !== null ? collectSuite(s) : collectSuites(s, 0);'#10 +
     '        if (left !== undefined) return (async () => { await left; return collectSuites(suite, i + 1); })();'#10 +
     '      }'#10 +
+    '      if (collectionError === null) suite.walked = c.length;'#10 +
     '      return undefined;'#10 +
     '    }'#10 +
     '    // a suite whose callback met its deadline or waits on work that never comes is aborted: its tests do not run, a suite'#10 +
@@ -351,6 +356,8 @@ const
     '        if (c[i].kind === ''suite'') pruneAborted(c[i].suite);'#10 +
     '      }'#10 +
     '      suite.children = kept;'#10 +
+    '      // (the collection has ended: every child kept was walked)'#10 +
+    '      suite.walked = kept.length;'#10 +
     '    }'#10 +
     '    function abortSuite(s, why) {'#10 +
     '      s.aborted = true;'#10 +
@@ -4906,6 +4913,8 @@ const
     '      }'#10 +
     '      for (let i = 0; i < collectedTimerErrors.length; i++) outsideATest(collectedTimerErrors[i]);'#10 +
     '      collectedTimerErrors.length = 0;'#10 +
+    '      // the collection''s one limit ends with it (drainTest(true) leaves it spent): what runs next has a whole one'#10 +
+    '      if (shared && shared.timers) shared.timers.refill();'#10 +
     '      registration = ''running'';'#10 +
     '      for (let i = 0; i < suiteErrors.length; i++) {'#10 +
     '        result.suiteErrors++;'#10 +

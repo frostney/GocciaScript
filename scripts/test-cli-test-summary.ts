@@ -626,6 +626,37 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
       'describe("A", async () => { await null; test("in A", () => {}); });',
       "await Promise.all([runTests(), runTests()]);",
     ] },
+    // timers that keep registering suites spend one limit for the whole collection, which then ends; the one left
+    // queued calls describe in the first test's time, which refuses it as Vitest does
+    { name: "suite-chain.js", options: [], passed: "1 (100.00%)",
+      summary: "Uncaught exception outside a test: Error: Calling the suite function inside test function is not allowed. It can be only called at the top level or inside another suite function.", source: [
+      "let n = 0;",
+      'const make = () => { n++; describe("d" + n, () => { setTimeout(make, 1); }); };',
+      "make();",
+      'test("x", () => { expect(n).toBeGreaterThan(1); expect(n).toBeLessThan(10010); });',
+    ] },
+    // a file that awaits its own runTests() as it loads: a suite or a test that waits on what nothing can settle fails
+    // alone and the file goes on, as in the runner's own pass; one that awaits an interval's tick gets it
+    ...[[], ["--describe-timeout=100"]].map((options) => ({ name: "suite-own-run.js", options, passed: "1 (100.00%)",
+      summary: 'Describe "s": describe did not finish: it waits on work that never comes', source: [
+        'describe("s", async () => { await new Promise(() => {}); });',
+        'test("y", () => {});',
+        "await runTests();",
+      ] })),
+    { name: "test-own-run.js", options: [], passed: "1 (50.00%)",
+      summary: 'Test "w": Test did not finish: it waits on work that never comes', source: [
+        'test("w", async () => { await new Promise(() => {}); });',
+        'test("y", () => {});',
+        "await runTests();",
+      ] },
+    { name: "suite-own-run-interval.js", options: [], passed: "2 (100.00%)", summary: "", source: [
+      'describe("s", async () => {',
+      "  await new Promise((r) => { const i = setInterval(() => { clearInterval(i); r(); }, 5); });",
+      '  test("in s", () => {});',
+      "});",
+      'test("y", () => {});',
+      "await runTests();",
+    ] },
     // an async callback its deadline ends is reported once
     { name: "suite-timeout-async.js", options: ["--describe-timeout=50"], passed: "1 (100.00%)",
       summary: 'Describe "slow": describe timed out after 50ms', source: [
@@ -678,6 +709,23 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
   if (proc.exitCode !== 0 || !out.split("\n").includes(want) || out.includes("\u274C"))
     throw new Error(`Quiet runTests mismatch (exit=${proc.exitCode}, want ${want} and no failure line):\n` +
       `${out}${proc.stderr.toString()}`);
+  // a suite registered after a run that aborted one is collected by the next run
+  const again = join(tmp, "again-module.mjs");
+  writeFileSync(again, [
+    'import * as g from "goccia:test";',
+    'g.describe("stuck", async () => { await new Promise(() => {}); });',
+    'g.describe("a", () => { g.test("in a", () => {}); });',
+    "const r1 = g.runTests({ showTestResults: false });",
+    'g.describe("b", () => { g.test("in b", () => {}); });',
+    "const r2 = g.runTests({ showTestResults: false });",
+    "console.log(JSON.stringify([r1.passed, r1.suiteErrors, r2.passed, r2.suiteErrors]));",
+    "",
+  ].join("\n"));
+  const rerun = spawnSync([resolve(RUNNER), again], { stdout: "pipe", stderr: "pipe" });
+  const rerunOut = normalizeLineEndings(rerun.stdout.toString());
+  if (rerun.exitCode !== 0 || !rerunOut.split("\n").includes("[1,1,2,1]"))
+    throw new Error(`runTests after an aborted suite mismatch (exit=${rerun.exitCode}, want [1,1,2,1]):\n` +
+      `${rerunOut}${rerun.stderr.toString()}`);
 }
 
 /**

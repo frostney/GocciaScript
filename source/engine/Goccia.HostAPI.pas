@@ -152,6 +152,12 @@ procedure StartRunTimers;
 { the jobs the script queued, then the timers in due order on the virtual clock, each followed by the jobs it
   queued, until none is left (False: an uncaught exception, in Pending) }
 function RunEventLoop: Boolean;
+{ RunEventLoop, with Intervals the loop of the test runner's own pass: intervals run while a test waits, and a test
+  (or a suite's callback) that waits on what nothing left can settle, or while the timers spend the limit, is told so
+  (work.stalled) }
+function RunEventLoopIn(Intervals: Boolean): Boolean;
+{ whether a unit of a run of the tests waits to be told that nothing can settle what it waits on (work.stalled) }
+function UnitWaits: Boolean;
 type
   TEmbedderWork = class
   public
@@ -5175,8 +5181,6 @@ begin
   Result := True;
 end;
 
-function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
-
 { deadline.callWithin(fn, ms): a test's body under its own deadline (--test-timeout), the work it leaves pending run
   here too, so a wait (a fetch) counts against it; ['ok', the promise or value fn returned], ['threw', the error], or
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run.
@@ -5425,6 +5429,11 @@ begin
   Failed := not CallValue(F, VUndefined, nil, 0, R);
   PopRoots(1);
   Result := True;
+end;
+
+function UnitWaits: Boolean;
+begin
+  Result := SameEngine(StallRootedGen) and IsCallable(StallV);
 end;
 
 { work.collected(): the suites are collected; from now on a job that throws is only recorded }
