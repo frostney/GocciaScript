@@ -143,16 +143,14 @@ end;
 
 { 3.2.1 ShadowRealm ( ) }
 function SR_Ctor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var P: TValue; R, Mark: Integer; O: PObj;
+var P: TValue; R: Integer; O: PObj;
 begin
   if CurNewTarget = VUndefined then Exit(ThrowTypeError('Constructor ShadowRealm requires ''new'''));
   if not AuditDecision(akShadowRealm, True, 'ShadowRealm', 'ShadowRealm capability is enabled') then Exit(False);
   if not ProtoFromNewTarget(ShadowRealmProto, P) then Exit(False);
   PushRoot(P);
-  Mark := LazyMark;
-  if not CreateRealm(R) then
+  if not CreateRealmOrForget(R) then
   begin
-    ForgetDroppedRealms(Mark);
     PopRoots(1);
     Exit(False);
   end;

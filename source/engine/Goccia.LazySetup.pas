@@ -66,6 +66,8 @@ function LazyFinishInstall(AMark: Integer): Boolean;
   them, which would keep all of them, goes: the builds declared since AMark, whose placeholders nothing reaches any
   more, and their cleanup functions }
 procedure ForgetDroppedRealms(AMark: Integer);
+{ Goccia.VM CreateRealm for every caller but the VM: nothing stays of a realm that could not be made }
+function CreateRealmOrForget(var R: Integer): Boolean;
 { whether builds run at the end of their install (GOCCIA_LAZY_SETUP=0, SetLazySetup(False), or a realm being made) }
 function LazyEager: Boolean;
 { deferred set-up on (the default, unless GOCCIA_LAZY_SETUP=0) or off for the engines made from now on, in every
@@ -398,6 +400,14 @@ end;
 function LazyMark: Integer;
 begin
   if Ready then Result := Count(LzGrp, GRP) else Result := 0;
+end;
+
+function CreateRealmOrForget(var R: Integer): Boolean;
+var Mark: Integer;
+begin
+  Mark := LazyMark;
+  Result := CreateRealm(R);
+  if not Result then ForgetDroppedRealms(Mark);
 end;
 
 procedure ForgetDroppedRealms(AMark: Integer);

@@ -13,6 +13,7 @@ program HostRealmsTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
+  Math,
   SysUtils,
 
   Goccia.Core,
@@ -24,21 +25,37 @@ uses
 var
   { what the last newRealm call left: the running realm before and after it, and the registered roots left young }
   RealmBefore, RealmAfter, YoungLeft: Integer;
+  { what the first newRealm call that was refused left in the heap, -1 until one was }
+  RefusalLeft: Int64;
 
 procedure Check(const ACondition: Boolean; const AMessage: UnicodeString);
 begin
   if not ACondition then raise Exception.Create(AMessage);
 end;
 
+{ what the engine holds that something reaches }
+function HeldNow: Int64;
+begin
+  CollectMinor;
+  CollectMajor;
+  Result := HeapUsedBytes + HeapNativeBytes;
+end;
+
 { newRealm(): the global object of a further realm }
 function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var
   I, R: Integer;
+  Before: Int64;
 begin
   RealmBefore := CurRealm;
+  if RefusalLeft < 0 then Before := HeldNow;
   Result := CreateHostRealm(R);
   RealmAfter := CurRealm;
-  if not Result then Exit;
+  if not Result then
+  begin
+    if RefusalLeft < 0 then RefusalLeft := Max(0, HeldNow - Before);
+    Exit;
+  end;
   SwitchRealm(R);
   Res := GlobalObj;
   YoungLeft := 0;
@@ -47,9 +64,16 @@ begin
   SwitchRealm(RealmBefore);
 end;
 
-function NewEngine(const AIsBare: Boolean = False): TGocciaEngine;
+procedure AddNewRealm(const AEngine: TGocciaEngine);
 var
   Err: UnicodeString;
+begin
+  Check(AEngine.PrepareHost(Err), 'prepare: ' + Err);
+  DefineNative(GlobalObj, 'newRealm', @Host_NewRealm, 0);
+end;
+
+function NewEngine(const AIsBare: Boolean = False): TGocciaEngine;
+var
   Profile: TLangProfile;
 begin
   Result := TGocciaEngine.Create;
@@ -59,8 +83,7 @@ begin
   Profile.ShadowRealm := True;
   Result.Profile := Profile;
   Result.Bare := AIsBare;
-  Check(Result.PrepareHost(Err), 'prepare: ' + Err);
-  DefineNative(GlobalObj, 'newRealm', @Host_NewRealm, 0);
+  AddNewRealm(Result);
 end;
 
 procedure CheckText(const AEngine: TGocciaEngine; const AWhat, ASource, AExpected: UnicodeString);
@@ -178,9 +201,7 @@ var
 begin
   R := AEngine.Run('refused-again.js', 'for (const i of Array(200).keys()) { try { newRealm(); } catch { } }');
   Check(R.Aborted = gaMemoryLimit, 'refusals in a row end the run: ' + R.ErrorMessage);
-  CollectMinor;
-  CollectMajor;
-  Result := HeapUsedBytes + HeapNativeBytes;
+  Result := HeldNow;
 end;
 
 procedure CheckRefusals;
@@ -219,9 +240,8 @@ begin
   begin
     Engine := NewEngine;
     try
-      CollectMinor;
-      CollectMajor;
-      Before := HeapUsedBytes + HeapNativeBytes;
+      Before := HeldNow;
+      RefusalLeft := -1;
       Engine.MaxMemory := HeapUsedBytes + HeapChargedExternalBytes + (Made + 1) * 512 * 1024;
       if Made = 0 then
       begin
@@ -240,7 +260,10 @@ begin
       Check(not Refused.Ok and ((Refused.Aborted = gaMemoryLimit) or (Pos('memory limit', Refused.ErrorMessage) > 0)),
         'realms over the memory limit end the run: ' + Refused.ErrorMessage);
       Check(RealmBefore = RealmAfter, 'the running realm after the last one is the caller''s');
-      { a realm that was dropped keeps nothing: refused again and again, the heap and the objects' layouts stay as they are }
+      { the first one that did not fit was set up and dropped, after the realms that did }
+      Check((RefusalLeft >= 0) and (RefusalLeft < 256 * 1024), 'the first realm that did not fit left ' +
+        UnicodeString(IntToStr(RefusalLeft)) + ' bytes');
+      { what is asked for after that keeps nothing: refused again and again, the heap and the objects' layouts stay as they are }
       Held := HeldAfterRefusals(Engine);
       Kept := HeldAfterRefusals(Engine) - Held;
       Check(Kept < 64 * 1024, 'realms that did not fit kept ' + UnicodeString(IntToStr(Kept)) + ' bytes');
@@ -253,9 +276,44 @@ begin
   end;
 end;
 
+{ each engine of a thread keeps what it needs to make further realms: a bare one beside a whole one, and clones }
+procedure CheckEngines;
+const
+  ASK = '(() => { try { return typeof newRealm().URL; } catch (e) { return e.message; } })();';
+var
+  Bare, Clone, Whole: TGocciaEngine;
+  Settings: TGocciaHostSettings;
+  Template: TGocciaEngineTemplate;
+begin
+  Whole := nil;
+  Bare := nil;
+  Clone := nil;
+  Template := nil;
+  try
+    Whole := NewEngine;
+    Bare := NewEngine(True);
+    CheckText(Whole, 'a whole engine beside a bare one', ASK, 'function');
+    CheckText(Bare, 'a bare engine beside a whole one', ASK, 'the host has no globals to give another realm');
+    CheckText(Whole, 'the whole engine again', ASK, 'function');
+    Settings := DefaultHostSettings;
+    Template := TGocciaEngineTemplate.Create(Settings);
+    Clone := Template.NewEngine;
+    Clone.ResultForm := grfString;
+    AddNewRealm(Clone);
+    CheckText(Clone, 'an engine from a template', ASK, 'function');
+    CheckText(Bare, 'the bare engine again', ASK, 'the host has no globals to give another realm');
+  finally
+    Clone.Free;
+    Template.Free;
+    Bare.Free;
+    Whole.Free;
+  end;
+end;
+
 begin
   try
     CheckGlobals;
+    CheckEngines;
     CheckPolluted;
     CheckInRun;
     CheckRefusals;

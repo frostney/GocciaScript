@@ -174,7 +174,7 @@ These hold for every native, built-in and host routine in `source/engine` and fo
   one native call is registered with `AddRoot` (or `AddRootRange` for consecutive slots), guarded by
   `FirstInEngine`, so that a thread's next engine registers it again (`Goccia.Weak` and `Goccia.HeapSnapshot` do this).
 - **Set-up ends with its intrinsics old.** `InitIntrinsics` (an engine's, and each new realm's) and a host's
-  set-up (`TGocciaEngine.InstallHost`: its globals and preludes) each end with a minor collection, so the cells they
+  set-up (`TGocciaEngine.InstallHost` and `CreateHostRealm`: its globals and preludes) each end with a minor collection, so the cells they
   made, which threadvars such as `MapIterNextFn` point to, are in old space, which never moves, when a script runs
   (`scripts/engine/intrinsics-tenured-test.pas`). This is a safeguard, not leave to skip a root: the first rule
   still holds for every value. What a host makes after its set-up is young when the script starts, for example the

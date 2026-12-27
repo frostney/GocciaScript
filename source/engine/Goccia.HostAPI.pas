@@ -2864,7 +2864,7 @@ threadvar
   HostAnnexB, HostShadowRealm: Boolean;
   { it has given its realm all its web globals (not a Bare one) }
   HostIsWhole: Boolean;
-  { the memory a further realm took that did not fit (CreateHostRealm), 0 before one was refused }
+  { the room a further realm needs, by the last one that did not fit (CreateHostRealm), 0 before one was refused }
   HostRealmBytes: Int64;
 
 { a module the host evaluates for itself, or for a config (GuestLoadsOn) in a realm of its own: what it leaves on its
@@ -2873,7 +2873,7 @@ function EvaluateHostModule(const Path: UnicodeString; var NS: TValue): Boolean;
 var R, Caller: Integer;
 begin
   if not GuestLoadsOn then Exit(EvaluateModuleNamespace(Path, NS));
-  if not CreateRealm(R) then Exit(False);
+  if not CreateRealmOrForget(R) then Exit(False);
   Caller := CurRealm;
   SwitchRealm(R);
   try
@@ -5083,11 +5083,7 @@ function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Err: UnicodeString;
 begin
   First := LazyMark;
-  if not CreateRealm(R) then
-  begin
-    ForgetDroppedRealms(First);
-    Exit(False);
-  end;
+  if not CreateRealmOrForget(R) then Exit(False);
   Mark := LazyMark;
   Err := '';
   Caller := CurRealm;
@@ -5123,6 +5119,11 @@ begin
   Res := MkInt(R);
 end;
 
+const
+  { more than a set-up leaves behind when its realm is dropped (its literals): a script that frees as much as the drop
+    gave back has not made room for the next realm }
+  HOST_REALM_LEFT = 64 * 1024;
+
 function CreateHostRealm(var R: Integer): Boolean;
 var Res: TValue; Ran: Boolean; Mark: Integer; Held: Int64;
 begin
@@ -5136,12 +5137,13 @@ begin
   { the set-up held the memory limit back: a realm that does not fit is dropped again, before anything refers to it }
   if not HeapReserve(0) then
   begin
-    Held := HeapUsedBytes + HeapChargedExternalBytes;
+    { (what this engine holds alone: other threads change HeapExternalBytes) }
+    Held := HeapUsedBytes + HeapNativeBytes;
     DropRealm(IntOf(Res), Mark);
     { the realm's heap goes now: what the caller makes next may fit }
     CollectMinor;
     CollectMajor;
-    HostRealmBytes := Max(HostRealmBytes, Held - HeapUsedBytes - HeapChargedExternalBytes);
+    HostRealmBytes := Max(HostRealmBytes, Held - HeapUsedBytes - HeapNativeBytes + HOST_REALM_LEFT);
     Exit(ThrowMemoryLimit);
   end;
   R := IntOf(Res);
