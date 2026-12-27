@@ -24,6 +24,8 @@ ThreadStateAdd(RejectionTaskV, SizeOf(RejectionTaskV), 'Goccia.HostAPI.Rejection
 ThreadStateAdd(EventLoopRootedGen, SizeOf(EventLoopRootedGen), 'Goccia.HostAPI.EventLoopRootedGen');
 ThreadStateAdd(TestApiV, SizeOf(TestApiV), 'Goccia.HostAPI.TestApiV');
 ThreadStateAdd(TestApiRootedGen, SizeOf(TestApiRootedGen), 'Goccia.HostAPI.TestApiRootedGen');
+ThreadStateAdd(StallV, SizeOf(StallV), 'Goccia.HostAPI.StallV');
+ThreadStateAdd(StallRootedGen, SizeOf(StallRootedGen), 'Goccia.HostAPI.StallRootedGen');
 ThreadStateAdd(ReportJson, SizeOf(ReportJson), 'Goccia.HostAPI.ReportJson');
 ThreadStateAdd(ReportErr, SizeOf(ReportErr), 'Goccia.HostAPI.ReportErr');
 ThreadStateAdd(ReportDone, SizeOf(ReportDone), 'Goccia.HostAPI.ReportDone');

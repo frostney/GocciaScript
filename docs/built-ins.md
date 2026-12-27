@@ -950,7 +950,7 @@ describe("group name", () => {
 - `describe.each(table)(name, fn)` expands one suite per table row and passes its row as `test.each` does; both take `.skip`, `.only` and `.todo` (`test.skip.each(…)`)
 - `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` read the table through its `forEach` alone and pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
-- `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
+- `test.todo(name)` and `test.todo(name, fn)` register a placeholder test that is reported as todo, counted with the skipped tests, and never executed; `describe.todo(name, fn)` calls `fn` while the file is collected and reports each test in it as todo, except one with a mode of its own (`test.skip`, `test.only`)
 
 **Matchers:**
 
