@@ -685,10 +685,10 @@ type
     ScopeCount: Integer;
     FreeReg: Integer;
     { while a discarded expression compiles (ExprDiscard, Discards deep): for each register, 2 once an instruction wrote
-      it a value of its own making, 1 when only loads of a binding or a constant did, 0 when nothing did; TempHigh, the
-      highest FreeReg since the outermost one began }
+      it a value of its own making, 1 when only loads of a binding or a constant did, 0 when nothing did; TempDirty, 1 +
+      the highest register noted since the outermost one began; TempHigh, the highest FreeReg since then }
     TempWrites: array of Byte;
-    Discards, TempHigh: Integer;
+    Discards, TempHigh, TempDirty: Integer;
     UpvalNames: array of UnicodeString;
     { open-addressing index over UpvalNames (slot = name index + 1), built once there are more than 8: a large
       function's upvalue lookups used to compare every name (5% of compiling a 6.8 MB bundle) }
@@ -7998,8 +7998,9 @@ end;
   value it made, its result included, is set to undefined once it ends: the collector reaches every register of a live
   frame, so such a value would stay alive until the register's next write, which in the next statement or turn of a
   loop can come after that one has allocated its own. A temporary only a load of a binding or a constant wrote holds
-  what that binding holds anyway, and is left as it is; what an expression leaves is dead once it ends, since a
-  register past FreeReg is written before it is read again }
+  what that binding or the function's constants hold, and is left as it is (until the binding changes: #3692); what an
+  expression leaves is dead once it ends, since a register past FreeReg is written before it is read again. A clear
+  made inside a nested discarded expression leaves the register noted: it may stand on a path not taken }
 procedure TCompiler.ExprDiscard(E: TGocciaExpression);
 var Save, Top, OuterHigh, J: Integer; Discard: Boolean;
 begin
@@ -8016,17 +8017,16 @@ begin
   OuterHigh := FS.TempHigh;
   FS.TempHigh := Save;
   if FS.Discards = 0 then
-    for J := 0 to Length(FS.TempWrites) - 1 do FS.TempWrites[J] := 0;
+  begin
+    for J := 0 to FS.TempDirty - 1 do FS.TempWrites[J] := 0;
+    FS.TempDirty := 0;
+  end;
   Inc(FS.Discards);
   try
     ExprAny(E);
     Top := Min(FS.TempHigh, Length(FS.TempWrites));
     for J := Save to Top - 1 do
-      if FS.TempWrites[J] = 2 then
-      begin
-        Emit(Ins(opLoadUndef, J, 0, 0));
-        FS.TempWrites[J] := 1;   { (an enclosing discarded expression need not clear it again) }
-      end;
+      if FS.TempWrites[J] = 2 then Emit(Ins(opLoadUndef, J, 0, 0));
   finally
     Dec(FS.Discards);
     FS.TempHigh := Max(OuterHigh, FS.TempHigh);
@@ -8034,28 +8034,67 @@ begin
   FreeTo(Save);
 end;
 
-{ an instruction a discarded expression compiled to: what it wrote into the register in its A operand (an instruction
-  whose A names no register written only adds a clear of a register that is dead at the end anyway) }
+{ an instruction a discarded expression compiled to: what it wrote into the register in its A operand, and into those
+  past it that the VM writes too (A + 1: the object opNew constructs, the receiver opGetMethod copies, what opGetIter,
+  opForIn and opGetAsyncIter keep beside the iterator, an argument a call through Function.prototype.call moves down a
+  place; A + 2: the this opSuperCallUp binds). A load of a constant, an upvalue or a variable, or a move of one, is 1;
+  a global is 2, as its getter can make what it returns. An instruction whose A names no register written only adds a
+  clear of a register that is dead at the end anyway }
 procedure TCompiler.NoteTempWrite(I: QWord);
-var A, B, N, J: Integer; K: Byte;
+var A, B, R: Integer;
+
+  procedure Note(Reg: Integer; K: Byte);
+  var N, J: Integer;
+  begin
+    if Reg >= Length(FS.TempWrites) then
+    begin
+      N := Length(FS.TempWrites);
+      SetLength(FS.TempWrites, Max(Reg + 1, 2 * N));
+      for J := N to Length(FS.TempWrites) - 1 do FS.TempWrites[J] := 0;
+    end;
+    if Reg >= FS.TempDirty then FS.TempDirty := Reg + 1;
+    if K > FS.TempWrites[Reg] then FS.TempWrites[Reg] := K;
+  end;
+
+  { 1 for a register that holds what a binding or a constant holds, else 2 }
+  function Copied(Reg: Integer): Byte;
+  begin
+    if (Reg = 0) or IsVarReg(Reg) or ((Reg < Length(FS.TempWrites)) and (FS.TempWrites[Reg] = 1)) then Result := 1
+    else Result := 2;
+  end;
+
 begin
   A := (I shr 8) and $FFFF;
-  if A >= Length(FS.TempWrites) then
-  begin
-    N := Length(FS.TempWrites);
-    SetLength(FS.TempWrites, Max(A + 1, 2 * N));
-    for J := N to Length(FS.TempWrites) - 1 do FS.TempWrites[J] := 0;
-  end;
+  B := (I shr 24) and $FFFF;
   case TOp(I and $FF) of
-    opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv, opGetGlobal: K := 1;
-    opMov:
+    opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv: Note(A, 1);
+    opMov: Note(A, Copied(B));
+    opNew, opNewV, opGetIter, opForIn, opGetAsyncIter:
       begin
-        B := (I shr 24) and $FFFF;
-        if (B = 0) or IsVarReg(B) or ((B < Length(FS.TempWrites)) and (FS.TempWrites[B] = 1)) then K := 1 else K := 2;
+        Note(A, 2);
+        Note(A + 1, 2);
       end;
-  else K := 2;
+    opGetMethod:
+      begin
+        Note(A, 2);
+        Note(A + 1, Copied(B));
+      end;
+    opSuperCallUp:
+      begin
+        Note(A, 2);
+        Note(A + 2, 2);
+      end;
+    opCall:
+      begin
+        Note(A, 2);
+        { a method call (its this not the undefined of bit 40) may be one through Function.prototype.call, which moves
+          each argument down a place: a register then holds what the one after it held }
+        if (I shr 40) and 1 = 0 then
+          for R := A + 1 to A + B - 1 do
+            if (R + 1 < Length(FS.TempWrites)) and (FS.TempWrites[R + 1] = 2) then Note(R, 2);
+      end;
+  else Note(A, 2);
   end;
-  if K > FS.TempWrites[A] then FS.TempWrites[A] := K;
 end;
 
 { whether evaluating E may change the variable in register Reg (read in place before E): an assignment or a call
@@ -9297,7 +9336,7 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread, Reuse: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
 begin
   { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
     (a parenthesized one is a primary expression) }
@@ -9309,26 +9348,15 @@ begin
     else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
     else Break;
   end;
-  { as in CompileCall: a destination that is the newest temporary is the base, so the object lands in place and the
-    constructor is the first value written there }
-  Reuse := (Dest >= 1) and (Dest = FS.FreeReg - 1) and not IsVarReg(Dest);
-  if Reuse then
-  begin
-    Base := Dest;
-    AllocRegs(1);
-  end
-  else
-  begin
-    Base := FS.FreeReg;
-    AllocRegs(2);
-  end;
+  Base := FS.FreeReg;
+  AllocRegs(2);
   ExprTo(E.Callee, Base);
   Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
   NotePosition(E, False);   { a construction is located at its new }
   RecordCallSite(E.Callee);
   if Spread then Emit(Ins(opNewV, Base, 0, 0)) else Emit(Ins(opNew, Base, Argc, 0));
   if Dest <> Base then Emit(Ins(opMov, Dest, Base, 0));
-  if Reuse then FreeTo(Base + 1) else FreeTo(Base);
+  FreeTo(Base);
 end;
 
 procedure TCompiler.CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer;

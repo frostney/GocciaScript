@@ -22,11 +22,38 @@ describe("a discarded result", () => {
     expect(refused).toBe(0);
   });
 
-  test("of an array or object literal, as a statement", () => {
+  test("of new of a class, whose object the constructor's this holds too", () => {
+    class Box { constructor(buffer) { this.buffer = buffer; } }
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { new Box(new ArrayBuffer(SIZE)); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of an array literal, as a statement", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
       try { [new ArrayBuffer(SIZE)]; } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of an object literal, as a statement", () => {
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
       try { ({ buffer: new ArrayBuffer(SIZE) }); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of a binary expression, as a statement", () => {
+    // a string's characters take about two and a half bytes of the limit each, so the operand and one result fit
+    // and the operand and two results do not
+    const text = "x".repeat(Math.floor(Goccia.gc.maxBytes * 0.17));
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { text + Math.random(); } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
   });
@@ -41,10 +68,41 @@ describe("a discarded result", () => {
     expect(refused).toBe(0);
   });
 
+  test("of a call's argument", () => {
+    const size = (buffer) => buffer.byteLength;
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { size(new ArrayBuffer(SIZE)); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of a method's receiver", () => {
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { new ArrayBuffer(SIZE).slice(0, 0); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
   test("of a comma's left operand", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { (new ArrayBuffer(SIZE), 0); } catch (error) { refused++; }
+      try { ([new ArrayBuffer(SIZE)], 0); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of an expression with a comma on a branch not taken", () => {
+    const make = () => new ArrayBuffer(SIZE);
+    const first = (value) => 0;
+    const flags = { taken: false };
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try {
+        [first(make()), flags.taken && (make(), 0)];
+        new ArrayBuffer(SIZE);
+      } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
   });
@@ -52,20 +110,25 @@ describe("a discarded result", () => {
   test("of await, as a statement", async () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { await new ArrayBuffer(SIZE); } catch (error) { refused++; }
+      try { await [new ArrayBuffer(SIZE)]; } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
   });
 
-  test("of a for head's init and update", () => {
+  test("of a for head's init", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { for (new ArrayBuffer(SIZE); false; ); } catch (error) { refused++; }
+      try {
+        for ([new ArrayBuffer(SIZE)]; ;) { new ArrayBuffer(SIZE); break; }
+      } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
+  });
+
+  test("of a for head's update", () => {
     // a refusal in the update would end the loop with its RangeError
-    refused = 0;
-    for (let i = 0; i < RUNS; i++, new ArrayBuffer(SIZE)) {
+    let refused = 0;
+    for (let i = 0; i < RUNS; i++, [new ArrayBuffer(SIZE)]) {
       try { new ArrayBuffer(SIZE); } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
@@ -75,7 +138,7 @@ describe("a discarded result", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
       try {
-        new ArrayBuffer(SIZE);
+        [new ArrayBuffer(SIZE)];
         new ArrayBuffer(SIZE);
       } catch (error) { refused++; }
     }
@@ -100,5 +163,5 @@ describe("a kept result", () => {
 
 let topLevelRefused = 0;
 for (const _ of Array.from({ length: RUNS })) {
-  try { new ArrayBuffer(SIZE); } catch (error) { topLevelRefused++; }
+  try { [new ArrayBuffer(SIZE)]; } catch (error) { topLevelRefused++; }
 }
