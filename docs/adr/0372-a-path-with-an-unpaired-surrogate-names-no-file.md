@@ -60,7 +60,7 @@ paths a script or config writes, and the targets an import map, alias or package
    absolute but keeps a `..` after the segment that holds the NUL or surrogate, so a config path, scope or import map
    target spelled `./x\uD800/../key.txt` is refused or not found like any other with one, never read as `key.txt`.
    A relative address in a virtual module and a sandbox path keep that `..` too, so `./x\uD800/../y.js` imported from
-   `v:/a.js` is a missing module, not `v:/y.js`, and `import.meta.resolve` gives the address it names.
+   `mem:/a.js` is a missing module, not `mem:/y.js`, and `import.meta.resolve` gives the address it names.
 5. **A config value an option cannot hold is refused as the config is read.** A repeatable option (`globals`,
    `modules`, `alias`, `global`) keeps its values as 8-bit text, which would put U+FFFD in a surrogate's place. A
    config value for one with an unpaired surrogate fails the run as the config is read: `<config>: "<key>" names

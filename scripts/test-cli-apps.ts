@@ -23118,16 +23118,17 @@ await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF
     if (shadow.exitCode !== 0 || !containsLine(shadow.stdout.toString(), "GOT REAL"))
       throw new Error(`A config module with a surrogate and .. should shadow no file: ${shadow.stdout.toString()}${shadow.stderr.toString()}`);
     // a relative import in a virtual module keeps that `..` too, so it names
-    // no other module: v:/y.js is not loaded in its place (ADR 0372)
+    // no other module: mem:/y.js is not loaded in its place (ADR 0372). A
+    // one-letter scheme would be a drive on Windows.
     const virtDir = join(tmp, "config-module-virtual-referrer");
     mkdirSync(virtDir, { recursive: true });
     writeFileSync(
       join(virtDir, "goccia.json"),
-      '{"module": ["v:/a.js=export const r = import.meta.resolve(\'./dir\\ud800/../y.js\'); ' +
+      '{"module": ["mem:/a.js=export const r = import.meta.resolve(\'./dir\\ud800/../y.js\'); ' +
         "export const p = import('./dir\\ud800/../y.js').then(m => 'LOADED ' + m.default, e => 'REFUSED ' + e.message);\", " +
-        '"v:/y.js=export default \'Y\';"]}\n',
+        '"mem:/y.js=export default \'Y\';"]}\n',
     );
-    writeFileSync(join(virtDir, "app.mjs"), 'import { r, p } from "v:/a.js";\nconsole.log(r === "v:/dir\\uD800/../y.js" ? "KEPT" : "RESOLVED " + r);\nconsole.log(await p);\n');
+    writeFileSync(join(virtDir, "app.mjs"), 'import { r, p } from "mem:/a.js";\nconsole.log(r === "mem:/dir\\uD800/../y.js" ? "KEPT" : "RESOLVED " + r);\nconsole.log(await p);\n');
     const virt = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: virtDir, stdout: "pipe", stderr: "pipe" });
     const virtOut = virt.stdout.toString();
     if (virt.exitCode !== 0 || !containsLine(virtOut, "KEPT") || !virtOut.includes("REFUSED Module not found"))

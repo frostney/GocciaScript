@@ -47,15 +47,15 @@ end;
 
 procedure TVirtualModuleAddressTests.TestDotDotAfterAMalformedSegmentIsKept;
 begin
-  { folding it would name v:/y.js, another module (ADR 0372) }
-  Expect<string>(ResolveRelativeVirtualAddress('./dir' + #$D800 + '/../y.js', 'v:/a.js')).ToBe(
-    'v:/dir' + #$D800 + '/../y.js');
-  Expect<string>(ResolveRelativeVirtualAddress('./dir' + #0 + '/../../y.js', 'v:/lib/a.js')).ToBe(
-    'v:/lib/dir' + #0 + '/../../y.js');
+  { folding it would name mem:/y.js, another module (ADR 0372) }
+  Expect<string>(ResolveRelativeVirtualAddress('./dir' + #$D800 + '/../y.js', 'mem:/a.js')).ToBe(
+    'mem:/dir' + #$D800 + '/../y.js');
+  Expect<string>(ResolveRelativeVirtualAddress('./dir' + #0 + '/../../y.js', 'mem:/lib/a.js')).ToBe(
+    'mem:/lib/dir' + #0 + '/../../y.js');
   { before the segment, `..` and `.` fold as in any address }
-  Expect<string>(ResolveRelativeVirtualAddress('../d/./x' + #$DC00 + '/../y.js', 'v:/lib/a.js')).ToBe(
-    'v:/d/x' + #$DC00 + '/../y.js');
-  Expect<string>(ResolveRelativeVirtualAddress('./dir/../y.js', 'v:/a.js')).ToBe('v:/y.js');
+  Expect<string>(ResolveRelativeVirtualAddress('../d/./x' + #$DC00 + '/../y.js', 'mem:/lib/a.js')).ToBe(
+    'mem:/d/x' + #$DC00 + '/../y.js');
+  Expect<string>(ResolveRelativeVirtualAddress('./dir/../y.js', 'mem:/a.js')).ToBe('mem:/y.js');
 end;
 
 procedure TVirtualModuleAddressTests.TestRelativeImportStillDropsTheQuery;
