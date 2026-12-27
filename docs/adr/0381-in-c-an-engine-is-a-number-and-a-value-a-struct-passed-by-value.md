@@ -45,6 +45,11 @@ wrong one, as a stop that names only the engine could. A property read before th
 stopped by the same ticket and does not use it up, because it is often made to get the call's arguments. For this
 `goccia_call` ends its handle, which a use of `Values` in Pascal does not.
 
+**Everything an engine runs, it runs on the thread that called it.** This holds for the host's callbacks and for the runs
+that a sandboxed script starts itself, each of which has an engine of its own
+([#3517](https://github.com/frostney/GocciaScript/issues/3517)). A host whose objects belong to one thread can use them in
+every callback.
+
 **Any thread may call `goccia_unref`, `goccia_wake` and `goccia_stop`.** They touch no thread variable and none of the
 engine's memory, so a thread that only lets go of values leaves nothing behind. Errors, text and bytes that a host is
 given come from the system's allocator for the same reason.

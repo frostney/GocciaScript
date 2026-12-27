@@ -36,7 +36,14 @@ they must be known before the engine starts. Adding one breaks nobody.
 
 **What a script calls is a function value.** `fetch` and the loader for unknown modules take one instead of a callback
 type of their own. A host then has one way to answer, late or early, with a value, a promise or an error. The loader's
-answer becomes one of the engine's module fallback ([#3516](https://github.com/frostney/GocciaScript/issues/3516)).
+answer becomes one of the engine's module fallback ([#3516](https://github.com/frostney/GocciaScript/issues/3516)). It is
+asked for names and never for a path, so a program that is not in files starts with an entry that imports its first
+module by name.
+
+**A host that answers `fetch` checks what only it can see.** The engine checks the name in the request's URL and in the
+answer's, and refuses an answer from a place it does not allow, as it does for a host that answers through the fetch
+device. Redirects in between, and the address that a name stands for, are the handler's to check
+([ADR 0146](0146-embedder-fetch-transport.md)).
 
 **There is no function to group many small calls.** A use from outside an entry costs an entry
 ([ADR 0362](0362-a-host-holds-an-engine-s-values-through-counted-handles.md)). On Linux x64 a property read with its

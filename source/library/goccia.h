@@ -207,7 +207,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_console(goccia_config *co
     goccia_error **error);
 
 /* Gives the script a file system in memory in place of the machine's files, and the modules "fs" and "goccia" to use
-   it. `max_entries` counts files and directories. 0 is no limit, for either. */
+   it. `max_entries` counts files and directories. 0 is no limit, for either. What the script starts with runScript of
+   "goccia" runs on this thread too, inside the call that runs the script, and so do your callbacks for it. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_memory_files(goccia_config *config, int64_t max_bytes,
     int32_t max_entries, goccia_error **error);
 
@@ -225,8 +226,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_new(const goccia_config *conf
 /* Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED inside a callback. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_free(goccia_engine engine, goccia_error **error);
 
-/* Whether code that runs often is compiled to machine code. So far only the library for Linux on x64 does that, and
-   only in a program that is linked with it: after dlopen, and on every other system, an interpreter runs everything. */
+/* Whether this engine compiles code that runs often to machine code. Without that an interpreter runs everything, with
+   the same results. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_uses_jit(goccia_engine engine, int32_t *result,
     goccia_error **error);
 
@@ -246,8 +247,9 @@ typedef int32_t goccia_source;
    NULL when you do not want it. A module that waits at a top-level await has none, and goes on in goccia_run_pending.
 
    `name` is a file's path, which need not exist, and is what errors say. The source's relative imports are files next
-   to it, which the config has to allow. For source without files, import a module of goccia_define_module or
-   goccia_set_module_loader by its name. */
+   to it, which the config has to allow. To run a program that is not in files, set a loader with
+   goccia_set_module_loader and run `import "app:/main.js";` as a module. The loader is then asked for "app:/main.js",
+   and for "app:/lib/a.js" when that module imports "./lib/a.js". */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_run(goccia_engine engine, const char *name, size_t name_length,
     const char *source, size_t source_length, goccia_source kind, goccia_value *result, goccia_error **error);
 
@@ -600,8 +602,10 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, gocci
    aborts when nobody wants the answer any more. It returns an object with status, statusText, headers, body (a string
    or bytes) and url, or a promise of one. Set it before the engine's first run. No value takes it away.
 
-   The engine has checked the host's name in `url` and no more. A handler that opens connections itself has to check
-   each redirect, and the address that a name stands for, or a script can reach your private network through it. */
+   The engine checks the host's name in the request's url before the call, and in the answer's url after it: an answer
+   from a place that the config does not allow is refused. It checks nothing in between. A handler that opens
+   connections itself has to check each redirect, and the address that a name stands for, or a script can reach your
+   private network through it. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_set_fetch(goccia_engine engine, goccia_value handler,
     goccia_error **error);
 
