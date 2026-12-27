@@ -142,7 +142,6 @@ type
     FTruncationStamp: Integer;
     FTruncations: array of TGocciaTokenTruncation;
     FTruncationCount: Integer;
-    procedure NoteTruncation(const AKept: Integer);
     // The indices of the `/`, `/=` and regular expression tokens (SlashRun),
     // in order, and the serial each was given when it was added. A serial is
     // never given twice, so a token removed and lexed again gets a new one.
@@ -150,6 +149,7 @@ type
     FSlashSerials: array of Integer;
     FSlashTokenCount: Integer;
     FNextSlashSerial: Integer;
+    procedure NoteTruncation(const AKept: Integer);
     procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
