@@ -183,7 +183,7 @@ describe.skip.each([[1, 2]])("skipped suite %i", (...args) => {
   });
 });
 
-// no function: describe.todo never calls one (#3647), where Vitest does
+// no function: an empty todo suite, as in Vitest
 describe.todo.each([[1], [2]])("todo suite %i");
 
 test.todo.each([[1], [2]])("todo test %i");

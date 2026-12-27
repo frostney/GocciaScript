@@ -260,8 +260,8 @@ workflows:
     engine:
       # the fetch tests start scripts/fetch_test_server.py through scripts/engine/run-with-fetch-server.sh
       reads: ["@engine", "@library", scripts/engine/**, scripts/fetch_test_server.py]
-      # embedding-examples-test.py compiles and runs the guide's programs
-      checks: [docs/embedding.md]
+      # embedding-examples-test.py compiles and runs the guides' programs
+      checks: [docs/embedding.md, docs/late-modules.md]
     platform-build:
       # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test and the shared library's C
       # test, which use what this job builds

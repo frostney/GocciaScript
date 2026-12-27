@@ -80,6 +80,10 @@ denied and reported once for the path normalization request, while the
 resulting in-jail path remains clamped and the filesystem operation continues.
 Ordinary sandbox reads and writes do not generate events.
 
+A globals module, a JavaScript manifest and the host environment module run
+before the entry, and their decisions reach the log as the entry's do, located
+in their own file.
+
 `capabilities.effective` is the first event of a run's log. `TGocciaEngine` does
 not emit it: the host does, before the entry runs, as GocciaRunner does in host and
 sandbox mode, and an embedder that installs `AuditSink` sends its own. Child contexts that

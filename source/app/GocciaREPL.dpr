@@ -214,7 +214,8 @@ begin
     if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
         RootConfigHeld, RootConfigText) then
     begin
-      if LocatedSetupFailure(Engine, SetupError, RunResult) then
+      { a spent limit stopped a manifest: its own text and the file that spent it, as GocciaRunner reports it }
+      if SetupAbortOf(Engine, SetupError, RunResult) or LocatedSetupFailure(Engine, SetupError, RunResult) then
         WriteLn(FailureText(REPL_FILE_NAME, RunResult, nil, Engine, '', nil, False, True, IsColorTerminal,
           Engine.TimeoutMs, Engine.MaxInstructions))
       else

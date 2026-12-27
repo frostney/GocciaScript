@@ -369,7 +369,7 @@ begin
     a bare specifier has no ancestor node_modules to walk and the
     --allow-import=node_modules capability is deliberately not offered here.
     The message is the shared one so the two resolvers cannot drift. }
-  raise EModuleNotFound.CreateFmt(BARE_SPECIFIER_MESSAGE_FORMAT,
+  raise EModuleNameUnknown.CreateFmt(BARE_SPECIFIER_MESSAGE_FORMAT,
     [AModulePath]);
 end;
 

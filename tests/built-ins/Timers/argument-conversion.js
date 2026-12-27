@@ -34,7 +34,7 @@ describe("timer argument conversion", () => {
   });
 
   test("a timeout is truncated, a negative one is 0, and one past 2^31 - 1 is 1, as in Node and Vitest", () => {
-    // HTML's long would wrap a timeout past 2^31 - 1 modulo 2^32; GocciaScript keeps Node's and Vitest's 1 (#3645)
+    // HTML's long would wrap a timeout past 2^31 - 1 modulo 2^32; GocciaScript keeps Node's and Vitest's 1 (ADR 0384)
     useFakeTimers();
     const log = [];
     setTimeout(() => log.push("past the range"), 2 ** 32 + 5);
@@ -44,6 +44,64 @@ describe("timer argument conversion", () => {
     expect(log).toEqual(["negative"]);
     advanceTimersByTime(2);
     expect(log).toEqual(["negative", "past the range", "truncated to 2"]);
+  });
+
+  test("2^31 - 1 is a timeout of its own, and every timeout past it, Infinity included, is 1", () => {
+    // HTML would run 2 ** 31 and Infinity at once and 2 ** 32 + 5 after 5ms; Vitest's fake clock runs Infinity at
+    // once too (ADR 0384)
+    useFakeTimers();
+    const log = [];
+    setTimeout(() => log.push("2**31 - 1"), 2 ** 31 - 1);
+    setTimeout(() => log.push("2**31"), 2 ** 31);
+    setTimeout(() => log.push("2**32 + 5"), 2 ** 32 + 5);
+    setTimeout(() => log.push("Infinity"), Infinity);
+    setTimeout(() => log.push("3"), 3);
+    advanceTimersByTime(0);
+    expect(log).toEqual([]);
+    advanceTimersByTime(1);
+    expect(log).toEqual(["2**31", "2**32 + 5", "Infinity"]);
+    advanceTimersByTime(2);
+    expect(log).toEqual(["2**31", "2**32 + 5", "Infinity", "3"]);
+    expect(getTimerCount()).toBe(1);
+  });
+
+  test("an interval past 2^31 - 1 repeats every 1ms", () => {
+    useFakeTimers();
+    let past = 0;
+    let infinite = 0;
+    const a = setInterval(() => { past++; }, 2 ** 32 + 5);
+    const b = setInterval(() => { infinite++; }, Infinity);
+    advanceTimersByTime(10);
+    expect(past).toBe(10);
+    expect(infinite).toBe(10);
+    clearInterval(a);
+    clearInterval(b);
+  });
+
+  test("real timers follow the same rule", async () => {
+    const log = [];
+    await new Promise((resolve) => {
+      setTimeout(() => log.push("2**32 + 5"), 2 ** 32 + 5);
+      setTimeout(() => log.push("2**31"), 2 ** 31);
+      setTimeout(() => log.push("Infinity"), Infinity);
+      setTimeout(() => log.push("3"), 3);
+      setTimeout(resolve, 4);
+    });
+    expect(log).toEqual(["2**32 + 5", "2**31", "Infinity", "3"]);
+  });
+
+  test("a real interval past 2^31 - 1 repeats every 1ms", async () => {
+    const counts = [];
+    for (const period of [2 ** 32 + 5, Infinity]) {
+      let ticks = 0;
+      const id = setInterval(() => { ticks++; }, period);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const atStart = ticks;
+      await new Promise((resolve) => setTimeout(resolve, 6));
+      counts.push([atStart, ticks]);
+      clearInterval(id);
+    }
+    expect(counts).toEqual([[0, 5], [0, 5]]);
   });
 
   test("a handler that is not a function converts as a DOMString, then the timeout, then it is refused", () => {

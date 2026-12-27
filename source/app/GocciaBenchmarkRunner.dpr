@@ -275,7 +275,7 @@ var
   Resolver: TGocciaModuleResolver;
   Engine: TGocciaEngine;
   Capture: TGocciaConsoleCapture;
-  RunResult, HostError, Failure: TGocciaRunResult;
+  RunResult, Failure: TGocciaRunResult;
   Err: UnicodeString;
   Entries: TGocciaBenchEntries;
   Total, I: Integer;
@@ -297,6 +297,12 @@ var
         Engine.TimeoutMs, Engine.MaxInstructions));
     AssignErrorFileResult(Res, ShownName, FailureText(FileName, AResult, ASource, Engine, '', nil, True, True,
       False, Engine.TimeoutMs, Engine.MaxInstructions));
+    { a spent limit is the file's error in a JSON report by its own type and message, as GocciaRunner's }
+    if AResult.Aborted <> gaNone then
+    begin
+      Res.HasErrorInfo := True;
+      Res.ErrorInfo := ErrorInfoOf(FileName, AResult, Engine);
+    end;
   end;
 
 begin
@@ -385,9 +391,8 @@ begin
       if not DefineVirtualModules(Engine, RootConfigPath, FileConfigPath, EngineOptions, SetupError,
         RootConfigHeld, RootConfigText) then
       begin
-        if LocatedSetupFailure(Engine, SetupError, HostError) then
-          raise ELocatedSetupFailure.CreateFor(Engine, FileName, SetupError, HostError);
-        raise Exception.Create(SetupError);
+        { a spent limit stopped a manifest: the file fails with the limit's own text, naming the file that spent it }
+        RaiseSetupFailure(Engine, FileName, SetupError);
       end;
       if not InstallBenchmarkAPI(Err) then
         raise Exception.Create('benchmark host setup failed: ' + UTF8Encode(Err));
@@ -463,6 +468,8 @@ begin
           if Err = '' then
             Err := 'the benchmarks did not finish';
           Failure.ErrorMessage := Err;
+          { a memory limit or a host abort is reported by its own message (FailureText reads it from ErrorText) }
+          Failure.ErrorText := Err;
           Fail(Failure);
         end;
         Res.ExecuteTimeNanoseconds := BenchStart - ExecStart - Res.CompileTimeNanoseconds +
@@ -496,6 +503,13 @@ begin
         if not FParallel then
           WriteLn(ErrOutput, ELocatedSetupFailure(E).Report);
         AssignErrorFileResult(Res, ShownName, ELocatedSetupFailure(E).Report);
+        { a spent limit is the file's error in a JSON report by its own type and message, naming the file that
+          spent it }
+        if ELocatedSetupFailure(E).Aborted then
+        begin
+          Res.HasErrorInfo := True;
+          Res.ErrorInfo := ELocatedSetupFailure(E).ErrorInfo;
+        end;
       end
       else
       begin

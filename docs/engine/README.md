@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 812 -->
+<!-- doc-length-limit: 826 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -47,11 +47,25 @@ build/engine/goccia --help            # list the options (-h too)
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
-Unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file arguments exit
-with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so
-files whose names start with `-` can still be run. On Windows the binary never receives an empty argument: the compiler
-runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
-character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
+A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
+receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
+it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
+
+Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
+
+| Status | When |
+|---|---|
+| `0` | The file ran to its end; `--help`; `--test` printed the file's report or its suite error, a failed test, a syntax error and a spent limit included; `--test262` printed the case's outcome record, whatever the outcome |
+| `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr); under `--test` too, a source too long to compile and a memory limit the engine's set-up does not fit under |
+| `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
+| `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
+| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog ended a run that went on for more than N seconds |
+| `70` | An engine fault: the engine found its own state broken (`Engine fault: ...` on stderr), or under `GOCCIA_ARTIFACT_ROUNDTRIP=1` a bytecode file it wrote did not read back (`artifact round trip: ...`) |
+| other | An exception that nothing handled, such as the runtime's `217` |
+
+Without `--max-memory`, or with `0`, the heap ceiling is the default, as for `GocciaRunner`, and the option wins over a
+test file's `max-memory`; `--max-instructions=0` and `--timeout=0` set no limit, `--max-stack=0` the VM's own bound.
 
 The `engine` entry brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles
@@ -180,7 +194,7 @@ on an idle machine with sources that each repeat one construct, a run ended with
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
 thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
 code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
-`import()`), which stops by the clock too.
+`import()`), which stops by the clock too. What the host has the engine parse or evaluate before the entry (a manifest, globals, the host environment module) runs under the same limits, each step with a window of its own ([Virtual Modules § Limits](../virtual-modules.md#limits)).
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
@@ -249,9 +263,9 @@ of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stoppe
 for 160 million code units, and copies the JSON text it builds once more at the end. An import reads and decodes its
 file before that.
 
-Strings that `join`, `JSON.stringify`, `padStart`,
-`padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
-length`. A source longer than that does not compile (`Source is too long`): the passes over it count in 32 bits.
+Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
+template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`,
+before anything is made. A longer source does not compile (`Source is too long`): the passes over it count in 32 bits.
 
 The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
 (`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
@@ -593,7 +607,7 @@ run's Script imports are a module of their own, and a rejection an input leaves 
 the old runner's options, file discovery (a `helpers/` folder is skipped), stdin and `--multifile`, `--jobs`, the
 console, text, CSV and JSON reports (`Goccia.Benchmark.Reporter`, shared with the old runner), exit codes and the
 profiles (`--profile`, `--profile-deterministic`). Each file runs on a thread of its own with an engine in benchmark
-mode (`BenchMode`): the file's limits stay armed while `TGocciaEngine.RunBenchmarks` measures what it registered.
+mode (`BenchMode`): the file's limits stay armed while `TGocciaEngine.RunBenchmarks` measures what it registered, and one it spends is the file's error by its own text, in the report, on stderr and as its JSON error's `type`.
 `goccia:microbench` (`bench`, `group`, `run`, `summary`, `boxplot`) is `prelude/microbench.js`, which measures with
 a warm-up, calibration, rounds, an interquartile outlier filter and percentiles, the `GOCCIA_BENCH_*` settings, a
 body's promise or thenable awaited, a generator function's code before its first `yield` as setup and after it as
