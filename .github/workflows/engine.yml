@@ -535,13 +535,14 @@ jobs:
             -obuild/jit-setup-test scripts/engine/jit-setup-test.pas
           timeout 30 bash scripts/engine/jit-setup-test.sh
 
-      - name: A thread that does not hold the JIT never enters it
+      - name: Several threads compile and run compiled code at the same time
         env:
           GOCCIA_JIT: "1"
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
-          timeout 20 build/jit-thread-test
+          timeout 120 build/jit-thread-test
+          GOCCIA_JIT_HOT=1 timeout 120 build/jit-thread-test
 
       - name: An ended engine's compiled code leaves nothing on the heap
         # the same program with heaptrc linked in (-gh). Its report must say 0 unfreed blocks: what the JIT allocates

@@ -160,9 +160,9 @@ type
       write FRootCapabilities;
     { the deterministic profile (--deterministic) for every run }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
-    { the root run's thread claims the JIT for its run (JitClaimThread), so its code runs compiled; a nested run's
-      thread never does, and a root run that finds the claim held runs interpreted. Default False: a host whose
-      own threads compile (JitTakeThread) keeps it off. Compiled code keeps every limit the interpreter keeps. }
+    { a root run's hot code runs compiled, in every root run at the same time; a nested run's never does. Default False:
+      a run too short to earn its compiling back is faster in the interpreter. Compiled code keeps every limit the
+      interpreter keeps. }
     property CompileRootRuns: Boolean read FCompileRootRuns write FCompileRootRuns;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
@@ -425,9 +425,7 @@ var
   Template: TGocciaEngineTemplate;
   R: TGocciaRunResult;
   Message_: string;
-  OwnsJit: Boolean;
 begin
-  OwnsJit := False;
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
@@ -439,8 +437,8 @@ begin
         without classifying }
       Result.FailureKind := sfkHostError;
       Resolver := nil;
-      { the JIT, before the engine is made (VMInit reads which thread compiles) }
-      OwnsJit := (Run.Parent = nil) and Host.CompileRootRuns and JitClaimThread;
+      { before the engine is made (VMInit reads it) }
+      JitInterpretThread((Run.Parent <> nil) or not Host.CompileRootRuns);
       CurrentRun := Run;
       SetSandbox(Run.Context);
       try
@@ -564,9 +562,6 @@ begin
     finally
       { this thread's engine state: FPC does not finalize managed threadvars }
       RunThreadvarCleanupsOrAbort(Run.EntryPath);
-      { the JIT back once the engine is freed (JitEngineDone cleared its caches on this thread) }
-      if OwnsJit then
-        JitReleaseThread;
     end;
   except
     on E: Exception do

@@ -8,8 +8,9 @@
   code runs until an instruction it does not take, in the same frame.
 
   Machine registers: rbx the frame's registers (R), r12 the frame record, ebp the flags; rax, rcx, rdx, rsi,
-  rdi, r8-r11 and xmm0-1 are scratch. The value stack and the nursery's bounds are this thread's threadvars,
-  read fs-relative as FPC's own code reads them. Entry: rdi R, rsi the instruction's code, rdx Fr, ecx the
+  rdi, r8-r11 and xmm0-1 are scratch. The value stack and the nursery's bounds are this thread's threadvars: the
+  code belongs to the thread that compiled it, so it reads and writes them by their distance from the instruction
+  (JVar), in a program and in a library alike (ADR 0399). Entry: rdi R, rsi the instruction's code, rdx Fr, ecx the
   flags (the System V order FPC uses). }
 
 {$IFDEF GOCCIA_JIT}
@@ -29,6 +30,12 @@ const
   ccO = 0; ccB = 2; ccAE = 3; ccE = 4; ccNE = 5; ccBE = 6; ccA = 7; ccS = 8; ccNS = 9; ccP = $A; ccL = $C; ccGE = $D;
   ccLE = $E; ccG = $F;
   JIT_MAX_CODE_BYTES = 4 * 1024 * 1024;
+  JIT_PAGE = 4096;
+  { how far a mapping's start may be from the thread's variables (a displacement reaches 2 GB: the rest is the code's
+    own length and the variables'), and the places tried for one (JitMapNear) }
+  JIT_NEAR = Int64(2000) * 1024 * 1024;
+  JIT_NEAR_STEP = 32 * 1024 * 1024;
+  JIT_NEAR_STEPS = 60;
   { membarrier(2) commands (linux/membarrier.h) }
   MEMBARRIER_CMD_QUERY = 0;
   MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE = 1 shl 5;
@@ -36,9 +43,15 @@ const
 
 var
   JitEnabled: Integer = -1;        { -1 not read yet (GOCCIA_JIT=0 turns the JIT off), 0 off, 1 on }
+  JitSyncCore: Boolean = False;    { membarrier's SYNC_CORE registered for the process (JitOn; Linux) }
+
+threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitBuf: array of Byte;           { the code being emitted }
-  JitCap: Integer = 0;             { JitGrow's limit: past it the next JB, JD or JQ grows JitBuf }
+  JitCap: Integer;                 { JitGrow's limit: past it the next JB, JD or JQ grows JitBuf }
   JitLen: Integer;
+  { the instructions in JitBuf that name a threadvar (JVar): where their displacement is and where they end }
+  JitVarRefs: array of record At, Next: Integer; end;
+  JitVarRefCount: Integer;
   JitFixes: array of TJitFix;
   JitFixCount: Integer;
   JitNative: array of Integer;     { each PC's code offset }
@@ -46,14 +59,12 @@ var
   JitTakenAt: array of Boolean;    { each PC: compiled (an entry), or only its exit }
   JitLoopHead: array of Boolean;   { each PC: a back edge's target in a template the optimizing tier may compile }
   JitHeadEntry: array of Integer;  { each loop header: its entry through the optimized table (code offset, -1 none) }
-  JitMainThread: TThreadID;        { the thread the VM unit started on: the only one that compiles }
-  JitSyncCore: Boolean = False;    { membarrier's SYNC_CORE registered for the process (JitOn; Linux) }
   JitTaken: Boolean;               { JitInstr compiled the instruction (False: its code is only its exit) }
   { the instruction count (JitCompile): the baseline code charges a block of instructions at its first (its leader)
     as the interpreter charges them one by one, and gives back what was charged ahead where the code leaves the
     block early (an exit, a throw, a helper that runs script code) }
   JitCharging: Boolean;            { JitCompile's emission (not the optimizing tier's, which reuses JitInstr) }
-  JitCurPC: Integer = -1;          { the instruction whose code is being emitted, or -1 }
+  JitCurPC: Integer;               { the instruction whose code is being emitted, or -1 }
   JitLeader: array of Boolean;     { each PC (and CodeLen): a block's first instruction, which charges the block }
   JitBlockEnd: array of Integer;   { each PC: its block's last instruction }
   JitUncharged: Integer;           { the units of the block past JitCurPC given back for now (a helper's call) }
@@ -81,29 +92,31 @@ const
   JIT_DIRECT_BAIL = 64;            { what a bail adds to it (a step done takes 1 off) }
 
 var
-  JitDirect: Boolean = False;      { emitting a generator's direct step: AddFix's fixes go to JitDFix }
+  JitDirectEnv: Integer = -1;      { GOCCIA_JITDIRECT=0 turns the direct steps off (-1 not read yet) }
+
+threadvar { thread-scratch: the compiler's, for the template it compiles }
+  JitDirect: Boolean;              { emitting a generator's direct step: AddFix's fixes go to JitDFix }
   JitDFix: array of TJitDFix;
   JitDFixCount: Integer;
   JitDCurPC: Integer;
   JitDYield: array of TJitDYield;  { the template's yields with a direct step (JitDirectYields) }
   JitDYCount: Integer;
   JitDNormalAt: Integer;           { the resume entry past its dispatch to the direct steps }
-  JitDirectEnv: Integer = -1;      { GOCCIA_JITDIRECT=0 turns the direct steps off (-1 not read yet) }
   { the generator template the optimizing tier saw an embedded opIterNext step (nil: none) and its yield there, for
     JitInstr's inline copy of that step (JitInlineGenStep); that copy's jumps to the stub's step and to the code
     after the instruction }
-  JitIterGen: PFuncTemplate = nil;
-  JitIterY: Integer = -1;
+  JitIterGen: PFuncTemplate;
+  JitIterY: Integer;
   { that step's once bit (the optimizing tier's OLoopOnce, its byte's offset from rsp, -1 none, and its mask): set,
     its loop wrote neither the iterator's register nor its next's since a pass checked what cannot change about
     them (a generator, its next the intrinsic one, its template JitIterGen's), and the step checks the rest only }
-  JitIterOnceD: Integer = -1;
-  JitIterOnceM: Byte = 0;
+  JitIterOnceD: Integer;
+  JitIterOnceM: Byte;
   { its loop's whole once slot (offset from rsp, -1 none), cleared before the stub's step runs a generator's code;
     with JitIterQuiet (a loop that stores nothing else, OLoopOnceSet's Quiet) the bit also stands for the checks of
     what only code can change: the generator's state, the realm flag and the bail counter }
-  JitIterClearD: Integer = -1;
-  JitIterQuiet: Boolean = False;
+  JitIterClearD: Integer;
+  JitIterQuiet: Boolean;
   JitIGFix, JitIGAft: array of Integer;
   JitIGFixN, JitIGAftN: Integer;
   { JitTypedDirect's last typed step: whether a run of it that ends at a yield leaves the step's entry checks true
@@ -119,6 +132,16 @@ type
 threadvar
   JitCodeMappings: array of TJitCodeMapping;
   JitCodeMappingCount: Integer;
+  JitCompiled: Boolean;            { the engine compiled something: it counts in JitEngines }
+  JitNextCode: Pointer;            { where the engine's next code is asked for (JitMapNear; nil: no place found yet) }
+
+threadvar
+  { thread-owned: the thread's engines that compiled; with the last one go what they share (JitCompilerDone) }
+  JitEngines: Integer;
+  { thread-owned: the shared stubs' mappings }
+  JitStubMappings: array[0..7] of TJitCodeMapping;
+  { thread-owned: how many of them there are }
+  JitStubMappingCount: Integer;
 
 const
   JIT_HOT = 20;                    { a template's entries before it is compiled (GOCCIA_JIT_HOT overrides) }
@@ -128,11 +151,10 @@ const
   JIT_UNKNOWN_STACK = 192 * 1024;  { where the stack's bounds are unknown: the native stack compiled code may take
                                      below the frame that first set the thread's bounds up }
 
-var
-  CC_Skip: Integer;
-  JitPairPC: Integer = -1;             { the baseline's opIterNext that JH_IterNextPair steps (JitPairPattern) }
-  JitSlowJump: Integer = -1;           { >= 0: the instruction is a compare-and-jump to that PC (JH_JumpCmp) }
-  JitSlow: Pointer = nil;              { the helper the instruction's failed guards call (nil: they exit) }
+threadvar { thread-scratch: the compiler's, for the template it compiles }
+  JitPairPC: Integer;                  { the baseline's opIterNext that JH_IterNextPair steps (JitPairPattern) }
+  JitSlowJump: Integer;                { >= 0: the instruction is a compare-and-jump to that PC (JH_JumpCmp) }
+  JitSlow: Pointer;                    { the helper the instruction's failed guards call (nil: they exit) }
   JitSlowList: array of Integer;
   JitSlowCount: Integer;
   { the cold blocks JitCompile emits past the code: instruction PC (I), its helper, its jump target (or -1), the
@@ -392,85 +414,125 @@ procedure Cvt32ToX(X, R: Integer);                  { cvtsi2sd xmmX, R32 }
 begin JB($F2); JRex(False, X, 0, R); JB($0F); JB($2A); JModRR(X, R); end;
 
 var
-  JitFsVStack, JitFsNurseryStart, JitFsNurseryLimit, JitFsNurseryTop, JitFsArrayIterNext, JitFsGenNext, JitFsGlobalObj, JitFsGLexCells: PtrInt;   { threadvar offsets from fs }
-  JitFsFrames, JitFsFrameTop, JitFsStackTop, JitFsJitDepth, JitFsJitDepthMax, JitFsStackFloor: PtrInt;
-  JitFsFrameLimit, JitFsGenYielded, JitFsGenStepRet: PtrInt;
-  JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
-  JitFsArrayProto, JitFsObjectProto, JitFsHandlers, JitFsHandlerTop, JitFsOpenUpvals, JitFsOpenCount: PtrInt;
-  JitFsInstrCounted, JitFsCoverageOn, JitFsProfileOn, JitFsFunctionProto, JitFsHIFPShape: PtrInt;
-  JitFsGeneratorProto, JitFsIteratorProto, JitFsIterSelf, JitFsGIShapeGP, JitFsGIShapeIP, JitFsGISlotGP, JitFsGISlotIP,
-    JitFsGIOkGP, JitFsGIOkIP, JitFsMapIterNext: PtrInt;
+  JitVarVStack, JitVarNurseryStart, JitVarNurseryLimit, JitVarNurseryTop, JitVarArrayIterNext, JitVarGenNext, JitVarGlobalObj, JitVarGLexCells: PtrInt;   { threadvars, as offsets from JitVarBase }
+  JitVarFrames, JitVarFrameTop, JitVarStackTop, JitVarJitDepth, JitVarJitDepthMax, JitVarStackFloor: PtrInt;
+  JitVarFrameLimit, JitVarGenYielded, JitVarGenStepRet: PtrInt;
+  JitVarCurNewTarget, JitVarNativeData, JitVarNativeSelf, JitVarMegaICTab, JitVarInterrupt, JitVarGCEpoch: PtrInt;
+  JitVarArrayProto, JitVarObjectProto, JitVarHandlers, JitVarHandlerTop, JitVarOpenUpvals, JitVarOpenCount: PtrInt;
+  JitVarInstrCounted, JitVarCoverageOn, JitVarProfileOn, JitVarFunctionProto, JitVarHIFPShape: PtrInt;
+  JitVarGeneratorProto, JitVarIteratorProto, JitVarIterSelf, JitVarGIShapeGP, JitVarGIShapeIP, JitVarGISlotGP, JitVarGISlotIP,
+    JitVarGIOkGP, JitVarGIOkIP, JitVarMapIterNext: PtrInt;
   { opGetIter's Map case: %Map.prototype%, %MapIteratorPrototype%, Map.prototype[@@iterator], MapSetIntrinsicIter's
     cached lookups of that and of the iterator prototype's next (shape, version, slot), the iterator's root shape }
-  JitFsMapProto, JitFsMapIterProto, JitFsMapIterFn, JitFsMSIShape0, JitFsMSIShape1, JitFsMSIVer0, JitFsMSIVer1,
-    JitFsMSISlot0, JitFsMSISlot1, JitFsMapIterShape: PtrInt;
-  JitFsInstrLeft, JitFsFrameLimitBase: PtrInt;
+  JitVarMapProto, JitVarMapIterProto, JitVarMapIterFn, JitVarMSIShape0, JitVarMSIShape1, JitVarMSIVer0, JitVarMSIVer1,
+    JitVarMSISlot0, JitVarMSISlot1, JitVarMapIterShape: PtrInt;
+  JitVarInstrLeft, JitVarFrameLimitBase: PtrInt;
 
-function JitFsBase: PtrUInt; assembler; nostackframe;
-asm
-  movq %fs:0, %rax
+{ what the JitVar offsets count from: the running thread's block of threadvars, by one of them. The offsets are the
+  same on every thread }
+function JitVarBase: PtrUInt; inline;
+begin
+  Result := PtrUInt(@VStack);
 end;
 
-{ mov Dst, fs:[Disp] (a threadvar of the running thread) }
-procedure MovRFs(Dst, Disp: Integer);
+{ opcode Op with the threadvar at Disp as its memory operand and Reg (or the opcode's extension) as its register;
+  Imm the bytes of an immediate the caller emits after it. The code runs on the thread that compiles it only, so it
+  names that thread's variable by its distance from the instruction (rip-relative), which JitPublish fills in }
+procedure JVar(W: Boolean; Op: Byte; Reg, Disp, Imm: Integer);
 begin
-  JB($64); JRex(True, Dst, 0, 0); JB($8B); JB($04 or ((Dst and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+  JRex(W, Reg, 0, 0); JB(Op); JB($05 or ((Reg and 7) shl 3));
+  if JitVarRefCount >= Length(JitVarRefs) then SetLength(JitVarRefs, JitVarRefCount * 2 + 64);
+  JitVarRefs[JitVarRefCount].At := JitLen;
+  JitVarRefs[JitVarRefCount].Next := JitLen + 4 + Imm;
+  Inc(JitVarRefCount);
+  JD(Cardinal(Disp));
 end;
 
-{ mov Dst32, fs:[Disp] }
-procedure Mov32RFs(Dst, Disp: Integer);
+{ the code emitted from Start on is dropped }
+procedure JitRewind(Start: Integer);
 begin
-  JB($64); JRex(False, Dst, 0, 0); JB($8B); JB($04 or ((Dst and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+  JitLen := Start;
+  while (JitVarRefCount > 0) and (JitVarRefs[JitVarRefCount - 1].At >= Start) do Dec(JitVarRefCount);
 end;
 
-{ movsxd Dst, dword fs:[Disp] }
-procedure MovsxdRFs(Dst, Disp: Integer);
+{ mov Dst, the threadvar at Disp }
+procedure MovRVar(Dst, Disp: Integer);
 begin
-  JB($64); JRex(True, Dst, 0, 0); JB($63); JB($04 or ((Dst and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+  JVar(True, $8B, Dst, Disp, 0);
 end;
 
-{ mov fs:[Disp], Src }
-procedure MovFsR(Disp, Src: Integer);
+{ mov Dst32, the threadvar at Disp }
+procedure Mov32RVar(Dst, Disp: Integer);
 begin
-  JB($64); JRex(True, Src, 0, 0); JB($89); JB($04 or ((Src and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+  JVar(False, $8B, Dst, Disp, 0);
 end;
 
-{ mov fs:[Disp], Src32 }
-procedure Mov32FsR(Disp, Src: Integer);
+{ movsxd Dst, the dword threadvar at Disp }
+procedure MovsxdRVar(Dst, Disp: Integer);
 begin
-  JB($64); JRex(False, Src, 0, 0); JB($89); JB($04 or ((Src and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+  JVar(True, $63, Dst, Disp, 0);
+end;
+
+{ mov the threadvar at Disp, Src }
+procedure MovVarR(Disp, Src: Integer);
+begin
+  JVar(True, $89, Src, Disp, 0);
+end;
+
+{ mov the threadvar at Disp, Src32 }
+procedure Mov32VarR(Disp, Src: Integer);
+begin
+  JVar(False, $89, Src, Disp, 0);
+end;
+
+{ cmp the byte threadvar at Disp, Value }
+procedure CmpVar8I(Disp: Integer; Value: Byte);
+begin
+  JVar(False, $80, 7, Disp, 1); JB(Value);
+end;
+
+{ mov the byte threadvar at Disp, Value }
+procedure MovVar8I(Disp: Integer; Value: Byte);
+begin
+  JVar(False, $C6, 0, Disp, 1); JB(Value);
+end;
+
+{ op the dword threadvar at Disp, Value (an imm8; Ext the operation: 0 add, 5 sub, 7 cmp) }
+procedure AluVar32I(Ext, Disp: Integer; Value: ShortInt);
+begin
+  JVar(False, $83, Ext, Disp, 1); JB(Byte(Value));
 end;
 
 { a back edge's poll of a spent limit (Interrupt: a timeout, the memory limit): set, the exit to PC, where the
   interpreter's back edge aborts the run }
 procedure JitPollExit(PC: Integer);
 begin
-  JB($64); JB($83); JB($3C); JB($25); JD(Cardinal(JitFsInterrupt)); JB(0);   { cmp dword fs:[Interrupt], 0 }
+  AluVar32I(7, JitVarInterrupt, 0);
   JB($0F); JB($85); AddFix(-1 - PC);                                         { jne: the exit at PC }
 end;
 
-{ cmp byte fs:[InstrCounted], 0: ZF clear in an instruction-counted run }
+{ cmp InstrCounted, 0: ZF clear in an instruction-counted run }
 procedure JitCmpInstrCounted;
 begin
-  JB($64); JB($80); JB($3C); JB($25); JD(Cardinal(JitFsInstrCounted)); JB(0);
+  CmpVar8I(JitVarInstrCounted, 0);
 end;
 
-{ cmp dword fs:[FrameLimitBase], FRAME_MAX: ZF clear under a frame bound (MaxFrames) }
+{ cmp FrameLimitBase, FRAME_MAX: ZF clear under a frame bound (MaxFrames) }
 procedure JitCmpFrameBound;
 begin
-  JB($64); JB($81); JB($3C); JB($25); JD(Cardinal(JitFsFrameLimitBase)); JD(Cardinal(FRAME_MAX));
+  JVar(False, $81, 7, JitVarFrameLimitBase, 4); JD(Cardinal(FRAME_MAX));
 end;
 
-{ sub qword fs:[InstrLeft], N (N 1 .. 127) }
+{ sub InstrLeft, N (N 1 .. 127) }
 procedure JitSubInstrLeft(N: Integer);
 begin
-  JB($64); JB($48); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsInstrLeft)); JB(Byte(N));
+  JVar(True, $83, 5, JitVarInstrLeft, 1); JB(Byte(N));
 end;
 
-{ add qword fs:[InstrLeft], N (N 1 .. 127) }
+{ add InstrLeft, N (N 1 .. 127) }
 procedure JitAddInstrLeft(N: Integer);
 begin
-  JB($64); JB($48); JB($83); JB($04); JB($25); JD(Cardinal(JitFsInstrLeft)); JB(Byte(N));
+  JVar(True, $83, 0, JitVarInstrLeft, 1); JB(Byte(N));
 end;
 
 { the charge of N instructions from PC on (1 .. 127), as the interpreter's before it runs each (ChargeInstruction):
@@ -536,10 +598,10 @@ begin
     if JitLeader[PC + 1] then JitBlockEnd[PC] := PC else JitBlockEnd[PC] := JitBlockEnd[PC + 1];
 end;
 
-{ cmp Reg32, fs:[Disp] }
-procedure Cmp32RFs(Reg, Disp: Integer);
+{ cmp Reg32, the threadvar at Disp }
+procedure Cmp32RVar(Reg, Disp: Integer);
 begin
-  JB($64); JRex(False, Reg, 0, 0); JB($3B); JB($04 or ((Reg and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+  JVar(False, $3B, Reg, Disp, 0);
 end;
 
 { whether a frame pushed at FrameTop Reg32 (the stubs' r9) passes the frame bound FramesFull checks (FrameTop <
@@ -548,7 +610,7 @@ end;
 procedure JitCmpFrameLimit(Reg, Scratch: Integer);
 begin
   JRex(False, Scratch, 0, Reg); JB($8D); JMem(Scratch, Reg, 2);      { lea Scratch32, [Reg + 2] }
-  Cmp32RFs(Scratch, JitFsFrameLimit);
+  Cmp32RVar(Scratch, JitVarFrameLimit);
 end;
 
 { whether instruction I jumps backward (a loop's back edge, which the interpreter polls) }
@@ -830,7 +892,7 @@ end;
 { a typed array's element (FastLoop's case: an ordinary buffer, the view's length, a kind done without a call),
   rax the object, rcx the index (an int value); a load into R[A], a store of R[V]. Anything else is PC's slow
   path. The forward jumps in JitTAEnds (JitTAEndCount of them) end the instruction: the caller patches them }
-var
+threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitTAEnds: array[0..15] of Integer;
   JitTAEndCount: Integer;
 
@@ -946,7 +1008,7 @@ begin
   MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
   AluRR($85, jCX, jCX, True);
   L1 := JccFwd(ccS);
-  MovRFs(jDX, JitFsVStack);
+  MovRVar(jDX, JitVarVStack);
   MovRMIdx(jAX, jDX, jCX, 0);
   L2 := JmpFwd;
   PatchHere(L1);
@@ -976,7 +1038,7 @@ begin
   MovRM(jCX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
   AluRR($85, jCX, jCX, True);
   L1 := JccFwd(ccS);
-  MovRFs(jDX, JitFsVStack);
+  MovRVar(jDX, JitVarVStack);
   MovRMIdx(jAX, jDX, jCX, 0);
   L2 := JmpFwd;
   PatchHere(L1);
@@ -1000,10 +1062,10 @@ begin
   L2 := JccFwd(ccNE);
   MovRR(jDX, Val);
   AluRR($31, jDX, jR13, True);   { the cell address }
-  MovRFs(jR8, JitFsNurseryStart);
+  MovRVar(jR8, JitVarNurseryStart);
   AluRR($39, jDX, jR8, True);
   L3 := JccFwd(ccB);
-  MovRFs(jR8, JitFsNurseryLimit);
+  MovRVar(jR8, JitVarNurseryLimit);
   AluRR($39, jDX, jR8, True);
   L4 := JccFwd(ccAE);
   MovRR(jDI, Cell);
@@ -1079,20 +1141,31 @@ type
 
 var
   OptEnabled: Integer = 1;         { GOCCIA_OPT=0 turns the optimizing tier off }
-
-var
   JitHot: Integer = JIT_HOT;
-  JitCallStub: Pointer = nil;   { JitBuildCallStub's code: opCall's call, shared by every call site }
-  JitCallStubObj: Pointer = nil;   { its second entry: rax the callee, an object that is not a plain function (untagged) }
-  JitICGetHitCode: Pointer = nil;  { JitBuildICGetHit's code: ICGetHit (rdi O, rsi the IC, rdx Dst; al the result) }
-  JitKeyedGetCode: Pointer = nil;  { its second entry: KeyedMegaGet's cache hit (rdi O, rsi the key's atom, rdx Dst) }
-  JitCallPost: Pointer = nil;      { its third entry, a call site's after JitEnter's call (eax not -2; ecx A, edx Argc and
-                                     the this flag): -3 the stub's, else XJitCallPost (0 goes on, -1 a throw) }
-var
+
+threadvar
+  { the shared stubs, which name the thread's variables as compiled code does: built with the thread's first compiled
+    template, freed after its last engine that compiled (JitCompilerFree) }
+  { thread-owned: JitBuildCallStub's code, opCall's call, shared by every call site }
+  JitCallStub: Pointer;
+  { thread-owned: its second entry: rax the callee, an object that is not a plain function (untagged) }
+  JitCallStubObj: Pointer;
+  { thread-owned: JitBuildICGetHit's code: ICGetHit (rdi O, rsi the IC, rdx Dst; al the result) }
+  JitICGetHitCode: Pointer;
+  { thread-owned: its second entry: KeyedMegaGet's cache hit (rdi O, rsi the key's atom, rdx Dst) }
+  JitKeyedGetCode: Pointer;
+  { thread-owned: its third entry, a call site's after JitEnter's call (eax not -2; ecx A, edx Argc and the this flag):
+    -3 the stub's, else XJitCallPost (0 goes on, -1 a throw) }
+  JitCallPost: Pointer;
+  { thread-owned: JitBuildNewStub's code: opNew's, shared by every new site }
+  JitNewStub: Pointer;
+  { thread-owned: JitBuildGetterStub's code: opGetProp's cold get, shared by every get site }
+  JitGetterStub: Pointer;
+  { thread-owned: JitBuildGenStepStub's code: JitGenStep's fast resume, shared by every for-of site }
+  JitGenStepStub: Pointer;
+
+threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitCallColdJ: array[0..1] of Integer;   { (JitEmitDeferred: opCall's cold block's ways in 22 and 21, to its end) }
-  JitNewStub: Pointer = nil;    { JitBuildNewStub's code: opNew's, shared by every new site }
-  JitGetterStub: Pointer = nil; { JitBuildGetterStub's code: opGetProp's cold get, shared by every get site }
-  JitGenStepStub: Pointer = nil; { JitBuildGenStepStub's code: JitGenStep's fast resume, shared by every for-of site }
 
 {$IFDEF GOCCIA_JITSTATS}
 var
@@ -1180,6 +1253,7 @@ begin
 end;
 
 procedure JitCompile(T: PFuncTemplate); forward;
+procedure JitCompilerStart; forward;
 procedure XJitRet(Fr: PFrame; V: TValue); forward;
 function OptPromising(T: PFuncTemplate): Boolean; forward;
 function OReadsThis(T: PFuncTemplate): Boolean; forward;
@@ -1574,7 +1648,7 @@ begin
     if T^.JitState = 0 then
     begin
       Inc(T^.JitCount);
-      if (T^.JitCount >= JitHot) and (GetCurrentThreadId = JitMainThread) then JitCompile(T);
+      if T^.JitCount >= JitHot then JitCompile(T);
     end;
     if T^.JitState <> 1 then Exit(1);
   end;
@@ -1666,7 +1740,7 @@ begin
     if T^.JitState = 0 then
     begin
       Inc(T^.JitCount);
-      if (T^.JitCount >= JitHot) and (GetCurrentThreadId = JitMainThread) then JitCompile(T);
+      if T^.JitCount >= JitHot then JitCompile(T);
     end;
     if T^.JitState <> 1 then Exit(False);
   end;
@@ -1898,7 +1972,7 @@ begin
     if T^.JitState = 0 then
     begin
       Inc(T^.JitCount);
-      if (T^.JitCount >= JitHot) and (GetCurrentThreadId = JitMainThread) then JitCompile(T);
+      if T^.JitCount >= JitHot then JitCompile(T);
     end;
     if T^.JitState <> 1 then Exit(1);
   end;
@@ -2402,14 +2476,14 @@ type
     Slot: Integer;
   end;
 
-var
+threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitDefCaches: array of PDefCache;   { the compiling template's (DeferCold's V an index here) }
   JitDefCacheCount: Integer;
+
 threadvar
   { every define and private-member cache the thread's compiled code has, for JitForgetRetiredShapes (Goccia.Core
-    retires shapes and frees their records) and JitEngineDone (the code goes, so do they). Per thread, as the code
-    mappings are: a thread that compiled keeps its caches while another thread holds the JIT (JitClaimThread) and
-    ends its own engine }
+    retires shapes and frees their records) and JitEngineDone (the code goes, so do they). The engine's, as
+    its code mappings are }
   JitDefList: array of PDefCache;
   JitPrivList: array of PPrivCache;
   JitDefListCount, JitPrivListCount: Integer;
@@ -3445,7 +3519,7 @@ begin
     if T^.JitState = 0 then
     begin
       Inc(T^.JitCount);
-      if (T^.JitCount >= JitHot) and (GetCurrentThreadId = JitMainThread) then JitCompile(T);
+      if T^.JitCount >= JitHot then JitCompile(T);
     end;
     if T^.JitState <> 1 then Exit(2);
   end;
@@ -3645,7 +3719,7 @@ begin
   Result := ICGetHit(O, IC, Dst);
 end;
 
-var
+threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitInfo: POptInfo;   { the template being compiled's optimizing tier state (nil: none) }
 
 { the optimizing tier's counter (a function entry, a loop's back edge to PC): when it runs out, the exit to PC, where
@@ -3718,7 +3792,7 @@ end;
 { the code of instruction PC (I), or its exit when the JIT does not take it }
 procedure JitInstr(T: PFuncTemplate; PC: Integer; I: QWord); forward;
 
-var
+threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitStarFail: array[0..3] of Integer;   { JitSuspendCode's failed checks for yield* (Star), patched by its caller }
   JitStarFailCount: Integer;
 
@@ -3769,9 +3843,9 @@ begin
     count NP, r8 the first one's index (HandlerTop - NP), r9 Handlers. None in a template without opTry }
   if not T^.NoHandlers then
   begin
-    Mov32RFs(jR8, JitFsHandlerTop);
-    MovRFs(jR9, JitFsHandlers);
-    Mov32RFs(jR10, JitFsFrameTop);
+    Mov32RVar(jR8, JitVarHandlerTop);
+    MovRVar(jR9, JitVarHandlers);
+    Mov32RVar(jR10, JitVarFrameTop);
     AluRI(5, jR10, 1, False);
     AluRR($31, jR11, jR11, False);
     L1 := JitLen;
@@ -3792,10 +3866,10 @@ begin
     its registers }
   if not T^.NoCaptures then
   begin
-    Mov32RFs(jAX, JitFsOpenCount);
+    Mov32RVar(jAX, JitVarOpenCount);
     AluRR($85, jAX, jAX, False);
     L1 := JccFwd(ccLE);
-    MovRFs(jCX, JitFsOpenUpvals);
+    MovRVar(jCX, JitVarOpenUpvals);
     ShiftRI(4, jAX, 3, True);                                   { shl rax, 3 }
     AluRR($01, jCX, jAX, True);
     MovRM(jDX, jCX, -8);
@@ -3889,25 +3963,25 @@ begin
     PatchHere(L1);
     MovRI(jDX, MkInt(0));
     MovMR(jDI, 0, jDX);
-    Mov32RFs(jDX, JitFsHandlerTop);
+    Mov32RVar(jDX, JitVarHandlerTop);
     AluRR($29, jDX, jR11, False);
-    Mov32FsR(JitFsHandlerTop, jDX);
+    Mov32VarR(JitVarHandlerTop, jDX);
   end;
   Mov32MI(jAX, PtrInt(@PObj(nil)^.Pad), ResumePC);
   MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
   AluRI(4, jDX, ofObjectBits, False);
   AluRI(1, jDX, 1, False);
   JB($88); JMem(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));    { mov [rax + OFlags], dl }
-  Mov32RFs(jDX, JitFsFrameTop);
+  Mov32RVar(jDX, JitVarFrameTop);
   AluRI(5, jDX, 1, False);
-  Mov32FsR(JitFsFrameTop, jDX);
+  Mov32VarR(JitVarFrameTop, jDX);
   MovRM(jSI, jBX, VR * 8);
   MovsxdRM(jDX, jR12, PtrInt(@PFrame(nil)^.RetIdx));
-  MovRFs(jAX, JitFsVStack);
+  MovRVar(jAX, JitVarVStack);
   MovMRIdx(jAX, jDX, 0, jSI);
   if Star then
   begin
-    JB($64); JB($C6); JB($04); JB($25); JD(Cardinal(JitFsGenYielded)); JB(0);   { mov byte fs:[GenYielded], 0 }
+    MovVar8I(JitVarGenYielded, 0);
   end;
   MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
   JmpEpilogue;
@@ -3948,7 +4022,7 @@ begin
   AluRR($39, jAX, jCX, True);
   JccExit(ccNE, PC);
   MovRM(jCX, jBX, (B + 1) * 8);
-  MovRFs(jDX, JitFsGenNext);
+  MovRVar(jDX, JitVarGenNext);
   AluRR($39, jCX, jDX, True);
   JccExit(ccNE, PC);
   MovRM(jAX, jBX, B * 8);
@@ -3988,7 +4062,7 @@ begin
   MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
   JmpEpilogue;
   PatchHere(L1);
-  MovRFs(jAX, JitFsGenStepRet);
+  MovRVar(jAX, JitVarGenStepRet);
   MovMR(jBX, A * 8, jAX);
 end;
 
@@ -4105,7 +4179,7 @@ begin
         MovRM(jDX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
         AluRR($85, jDX, jDX, True);
         L1 := JccFwd(ccS);
-        MovRFs(jR8, JitFsVStack);
+        MovRVar(jR8, JitVarVStack);
         MovMRIdx(jR8, jDX, 0, jCX);
         L2 := JmpFwd;
         PatchHere(L1);
@@ -4540,8 +4614,8 @@ begin
         { JH_Try's handler pushed here while Handlers has room for it (HandlerTop <= its high, at [Handlers - 8]):
           its frame FrameTop - 1, its target PC + 1 plus the offset, R[A] for the exception, its kind; a nil or
           full array to JH_Try, which grows it }
-        Mov32RFs(jAX, JitFsHandlerTop);
-        MovRFs(jCX, JitFsHandlers);
+        Mov32RVar(jAX, JitVarHandlerTop);
+        MovRVar(jCX, JitVarHandlers);
         AluRR($85, jCX, jCX, True);
         JccExit(ccE, PC);
         CmpRM(jAX, jCX, -SizeOf(SizeInt));
@@ -4549,7 +4623,7 @@ begin
         MovRR(jDX, jAX);
         ShiftRI(4, jDX, 4, True);                                   { shl rdx, 4: SizeOf(THandler) }
         AluRR($01, jDX, jCX, True);
-        Mov32RFs(jSI, JitFsFrameTop);
+        Mov32RVar(jSI, JitVarFrameTop);
         AluRI(5, jSI, 1, False);
         Mov32MR(jDX, PtrInt(@THandler(nil^).Frame), jSI);
         Mov32MI(jDX, PtrInt(@THandler(nil^).PC), Cardinal(PC + 1 + Integer(SarInt64(Int64(I), 40))));
@@ -4558,14 +4632,14 @@ begin
         Mov32MR(jDX, PtrInt(@THandler(nil^).ExcIdx), jSI);
         Mov32MI(jDX, PtrInt(@THandler(nil^).Kind), Cardinal((I shr 24) and $FFFF));
         AluRI(0, jAX, 1, False);
-        Mov32FsR(JitFsHandlerTop, jAX);
+        Mov32VarR(JitVarHandlerTop, jAX);
       end;
     opEndTry:
       begin
         { JH_EndTry's: the newest handler off the stack }
-        Mov32RFs(jAX, JitFsHandlerTop);
+        Mov32RVar(jAX, JitVarHandlerTop);
         AluRI(5, jAX, 1, False);
-        Mov32FsR(JitFsHandlerTop, jAX);
+        Mov32VarR(JitVarHandlerTop, jAX);
       end;
     opIterClose: EmitHelper(@JH_IterClose, PC, I);
     opCheckThis:
@@ -4584,8 +4658,8 @@ begin
           reuses the frame. The floor is TailFloorNow's: TAIL_FLOOR, or half the frame bound under a smaller one }
         if (I shr 41) and 1 <> 0 then
         begin
-          Mov32RFs(jDX, JitFsFrameTop);
-          Mov32RFs(jCX, JitFsFrameLimitBase);
+          Mov32RVar(jDX, JitVarFrameTop);
+          Mov32RVar(jCX, JitVarFrameLimitBase);
           AluRI(5, jCX, 3, False);                                     { sub ecx, 3 }
           AluRI(7, jCX, 2 * TAIL_FLOOR, False);
           L1 := JccFwd(ccL);
@@ -4622,7 +4696,7 @@ begin
         MovRM(jDX, jR12, PtrInt(@PFrame(nil)^.Tpl));
         Mov32RM(jCX, jDX, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
         JRex(False, jCX, 0, jR12); JB($03); JMem(jCX, jR12, PtrInt(@PFrame(nil)^.Base));   { add ecx, Base }
-        Mov32FsR(JitFsStackTop, jCX);
+        Mov32VarR(JitVarStackTop, jCX);
         { (one cold block with three ways in, emitted in this order: 22, 21, then 20 with their common end) }
         DeferCold(22, PC, I, A, 0, [L3]);
         DeferCold(21, PC, I, A, 0, [L6]);
@@ -4847,10 +4921,10 @@ begin
         MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
         CmpRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.NoHIShape)); JccExit(ccNE, PC);
         CmpRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.CtorFnShape)); JccExit(ccNE, PC);
-        MovRFs(jCX, JitFsFunctionProto);
+        MovRVar(jCX, JitVarFunctionProto);
         AluRR($31, jCX, jR13, True);
         MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Shape));
-        MovRFs(jDX, JitFsHIFPShape);
+        MovRVar(jDX, JitVarHIFPShape);
         AluRR($39, jCX, jDX, True); JccExit(ccNE, PC);
         MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
         CmpBMI(jDX, 0, 0); JccExit(ccNE, PC);
@@ -4930,31 +5004,31 @@ begin
           end
           else
           begin
-            MovRFs(jCX, JitFsGeneratorProto);
+            MovRVar(jCX, JitVarGeneratorProto);
             AluRR($39, jAX, jCX, True); JccExit(ccNE, PC);
           end;
         end;
         { %GeneratorPrototype%.next, then %IteratorPrototype%[@@iterator] }
         for K := 0 to 1 do
         begin
-          if K = 0 then MovRFs(jAX, JitFsGeneratorProto) else MovRFs(jAX, JitFsIteratorProto);
+          if K = 0 then MovRVar(jAX, JitVarGeneratorProto) else MovRVar(jAX, JitVarIteratorProto);
           AluRR($31, jAX, jR13, True);
           MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
           CmpBMI(jDX, PtrInt(@PShape(nil)^.IsDict), 0); JccExit(ccNE, PC);
-          MovRFs(jCX, IfThen(K = 0, JitFsGIShapeGP, JitFsGIShapeIP));
+          MovRVar(jCX, IfThen(K = 0, JitVarGIShapeGP, JitVarGIShapeIP));
           AluRR($39, jDX, jCX, True); JccExit(ccNE, PC);
-          Mov32RFs(jCX, IfThen(K = 0, JitFsGIOkGP, JitFsGIOkIP));
+          Mov32RVar(jCX, IfThen(K = 0, JitVarGIOkGP, JitVarGIOkIP));
           AluRI(4, jCX, $FF, False); JccExit(ccE, PC);
-          Mov32RFs(jDX, IfThen(K = 0, JitFsGISlotGP, JitFsGISlotIP));
+          Mov32RVar(jDX, IfThen(K = 0, JitVarGISlotGP, JitVarGISlotIP));
           MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
           AluRR($39, jDX, jCX, False); JccExit(ccAE, PC);
           MovRMIdx(jCX, jAX, jDX, PtrInt(@PObj(nil)^.Slots));
-          MovRFs(jDX, IfThen(K = 0, JitFsGenNext, JitFsIterSelf));
+          MovRVar(jDX, IfThen(K = 0, JitVarGenNext, JitVarIterSelf));
           AluRR($39, jCX, jDX, True); JccExit(ccNE, PC);
         end;
         { the generator itself, its next the intrinsic }
         MovRM(jAX, jBX, B * 8);
-        MovRFs(jDX, JitFsGenNext);
+        MovRVar(jDX, JitVarGenNext);
         MovMR(jBX, A * 8, jAX);
         MovMR(jBX, (A + 1) * 8, jDX);
         LDn0 := JmpFwd;
@@ -4974,23 +5048,23 @@ begin
           AluRR($85, jCX, jCX, False); JccExit(ccNE, PC);
           CmpBMI(jDX, PtrInt(@PShape(nil)^.IsDict), 0); JccExit(ccNE, PC);
           MovRM(jCX, jDX, PtrInt(@PShape(nil)^.Proto));
-          MovRFs(jSI, JitFsMapProto);
+          MovRVar(jSI, JitVarMapProto);
           AluRR($39, jCX, jSI, True); JccExit(ccNE, PC);
           { Map.prototype[@@iterator], then %MapIteratorPrototype%.next }
           for K := 0 to 1 do
           begin
-            MovRFs(jSI, IfThen(K = 0, JitFsMapProto, JitFsMapIterProto));
+            MovRVar(jSI, IfThen(K = 0, JitVarMapProto, JitVarMapIterProto));
             AluRR($31, jSI, jR13, True);
             MovRM(jDX, jSI, PtrInt(@PObj(nil)^.Shape));
-            MovRFs(jCX, IfThen(K = 0, JitFsMSIShape0, JitFsMSIShape1));
+            MovRVar(jCX, IfThen(K = 0, JitVarMSIShape0, JitVarMSIShape1));
             AluRR($39, jDX, jCX, True); JccExit(ccNE, PC);
             Mov32RM(jCX, jDX, PtrInt(@PShape(nil)^.Version));
-            Mov32RFs(jR8, IfThen(K = 0, JitFsMSIVer0, JitFsMSIVer1));
+            Mov32RVar(jR8, IfThen(K = 0, JitVarMSIVer0, JitVarMSIVer1));
             AluRR($39, jCX, jR8, False); JccExit(ccNE, PC);
             { the slot (a missing key's -1 the helper), its value inline or in the overflow (GetSlot's;
               Map.prototype's @@iterator is past its inline slots). An accessor's slot holds its accessor cell,
               never the intrinsic, so the value's test is the helper's data-property test too }
-            MovsxdRFs(jCX, IfThen(K = 0, JitFsMSISlot0, JitFsMSISlot1));
+            MovsxdRVar(jCX, IfThen(K = 0, JitVarMSISlot0, JitVarMSISlot1));
             AluRR($85, jCX, jCX, True); JccExit(ccS, PC);
             MovzxWRM(jR8, jSI, PtrInt(@PObj(nil)^.InlineCap));
             AluRR($39, jCX, jR8, True);
@@ -5002,19 +5076,19 @@ begin
             PatchHere(L1);
             MovRMIdx(jR8, jSI, jCX, PtrInt(@PObj(nil)^.Slots));
             PatchHere(L2);
-            MovRFs(jCX, IfThen(K = 0, JitFsMapIterFn, JitFsMapIterNext));
+            MovRVar(jCX, IfThen(K = 0, JitVarMapIterFn, JitVarMapIterNext));
             AluRR($39, jR8, jCX, True); JccExit(ccNE, PC);
           end;
-          MovRFs(jR9, JitFsMapIterShape);
+          MovRVar(jR9, JitVarMapIterShape);
           AluRR($85, jR9, jR9, True); JccExit(ccE, PC);
           MovRM(jCX, jR9, PtrInt(@PShape(nil)^.Proto));
-          MovRFs(jDX, JitFsMapIterProto);
+          MovRVar(jDX, JitVarMapIterProto);
           AluRR($39, jCX, jDX, True); JccExit(ccNE, PC);
-          MovRFs(jDI, JitFsNurseryTop);
+          MovRVar(jDI, JitVarNurseryTop);
           LeaRM(jCX, jDI, SizeOf(TObj) - SizeOf(TValue));
-          MovRFs(jDX, JitFsNurseryLimit);
+          MovRVar(jDX, JitVarNurseryLimit);
           AluRR($39, jCX, jDX, True); JccExit(ccA, PC);
-          MovFsR(JitFsNurseryTop, jCX);
+          MovVarR(JitVarNurseryTop, jCX);
           { NewObject's fields: no inline slots }
           MovRI(jDX, QWord(Cardinal(SizeOf(TObj) - SizeOf(TValue))) or (QWord(ckObject) shl 32));
           MovMR(jDI, 0, jDX);
@@ -5037,7 +5111,7 @@ begin
           MovMR(jDI, PtrInt(@PObj(nil)^.InlineCap), jDX);
           AluRR($31, jDI, jR13, True);
           MovMR(jBX, A * 8, jDI);
-          MovRFs(jDX, JitFsMapIterNext);
+          MovRVar(jDX, JitVarMapIterNext);
           MovMR(jBX, (A + 1) * 8, jDX);
         end;
         PatchHere(LDn0);
@@ -5115,12 +5189,12 @@ begin
         MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
         CmpBMI(jDX, 0, 0);
         L1 := JccFwd(ccNE);
-        MovRFs(jAX, JitFsNurseryTop);
+        MovRVar(jAX, JitVarNurseryTop);
         LeaRM(jCX, jAX, 64 + 16 + CC * 8);
-        MovRFs(jDX, JitFsNurseryLimit);
+        MovRVar(jDX, JitVarNurseryLimit);
         AluRR($39, jCX, jDX, True);
         L2 := JccFwd(ccA);
-        MovFsR(JitFsNurseryTop, jCX);
+        MovVarR(JitVarNurseryTop, jCX);
         { the object }
         MovRI(jDX, QWord(Cardinal(64)) or (QWord(ckObject) shl 32));
         MovMR(jAX, 0, jDX);
@@ -5243,7 +5317,7 @@ begin
         { an own property of the global object in the shape the cache holds; anything else the helper's }
         IC := @T^.ICs[CU];
         LeaRM(jSI, jR14, PtrInt(PtrUInt(IC) - PtrUInt(@T^.ICs[0])));
-        MovRFs(jAX, JitFsGlobalObj);
+        MovRVar(jAX, JitVarGlobalObj);
         AluRR($31, jAX, jR13, True);
         MovRM(jDX, jSI, PtrInt(@PPropIC(nil)^.Shape));
         CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
@@ -5265,7 +5339,7 @@ begin
           const) outside its TDZ (its cell made, the value not the hole); anything else the helper's }
         IC := @T^.ICs[CU];
         LeaRM(jSI, jR14, PtrInt(PtrUInt(IC) - PtrUInt(@T^.ICs[0])));
-        MovRFs(jAX, JitFsGlobalObj);
+        MovRVar(jAX, JitVarGlobalObj);
         AluRR($31, jAX, jR13, True);
         MovRM(jDX, jSI, PtrInt(@PPropIC(nil)^.Shape));
         CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
@@ -5301,7 +5375,7 @@ begin
         CmpBMI(jCX, 0, 0);
         JccExit(ccNE, PC);
         JRex(False, 0, 0, jDX); JB($F7); JModRR(3, jDX);           { neg edx: the index + 2 }
-        MovRFs(jCX, JitFsGLexCells);
+        MovRVar(jCX, JitVarGLexCells);
         MovRMIdx(jAX, jCX, jDX, -16);
         MovRI(jCX, VUndefined);
         AluRR($39, jAX, jCX, True);
@@ -5311,7 +5385,7 @@ begin
         MovRM(jDX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
         AluRR($85, jDX, jDX, True);
         L5 := JccFwd(ccS);
-        MovRFs(jR8, JitFsVStack);
+        MovRVar(jR8, JitVarVStack);
         MovRMIdx(jR10, jR8, jDX, 0);
         AluRR($39, jR10, jR11, True);
         JccExit(ccE, PC);
@@ -5386,12 +5460,12 @@ begin
         MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
         CmpBMI(jDX, 0, 0);
         L1 := JccFwd(ccNE);
-        MovRFs(jAX, JitFsNurseryTop);
+        MovRVar(jAX, JitVarNurseryTop);
         LeaRM(jCX, jAX, 64 + C * 8);
-        MovRFs(jDX, JitFsNurseryLimit);
+        MovRVar(jDX, JitVarNurseryLimit);
         AluRR($39, jCX, jDX, True);
         L2 := JccFwd(ccA);
-        MovFsR(JitFsNurseryTop, jCX);
+        MovVarR(JitVarNurseryTop, jCX);
         MovRI(jDX, QWord(Cardinal(64 + C * 8)) or (QWord(ckObject) shl 32));
         MovMR(jAX, 0, jDX);
         MovRI(jDX, JitPin(RootShapeFor(ObjectProto)));
@@ -5532,7 +5606,7 @@ begin
           JitCmpInstrCounted;
           LMapC := JccFwd(ccNE);
           MovRM(jCX, jBX, (B + 1) * 8);
-          MovRFs(jDX, JitFsMapIterNext);
+          MovRVar(jDX, JitVarMapIterNext);
           AluRR($39, jCX, jDX, True);
           JccExit(ccNE, PC);
           MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
@@ -5592,7 +5666,7 @@ begin
         AluRR($85, jDX, jDX, False);
         JccExit(ccNE, PC);
         MovRM(jCX, jBX, (B + 1) * 8);
-        MovRFs(jDX, JitFsArrayIterNext);
+        MovRVar(jDX, JitVarArrayIterNext);
         AluRR($39, jCX, jDX, True);
         JccExit(ccNE, PC);
         MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
@@ -5634,7 +5708,7 @@ begin
         begin
           { what cannot change: its next, its template (JitIterGen's, else LNoTpl), then the bit set }
           MovRM(jCX, jBX, (B + 1) * 8);
-          MovRFs(jDX, JitFsGenNext);
+          MovRVar(jDX, JitVarGenNext);
           AluRR($39, jCX, jDX, True);
           JccExit(ccNE, PC);
           if JitIterGen <> nil then
@@ -5676,7 +5750,7 @@ begin
           if not Once then
           begin
             MovRM(jCX, jBX, (B + 1) * 8);
-            MovRFs(jDX, JitFsGenNext);
+            MovRVar(jDX, JitVarGenNext);
             AluRR($39, jCX, jDX, True);
             JccExit(ccNE, PC);
           end;
@@ -5781,11 +5855,11 @@ begin
           MovRM(jSI, jBX, 0);              { a construction's non-object result: this }
           PatchHere(L3);
           PatchHere(L1);
-          Mov32RFs(jCX, JitFsFrameTop);
+          Mov32RVar(jCX, JitVarFrameTop);
           AluRI(5, jCX, 1, False);
-          Mov32FsR(JitFsFrameTop, jCX);
+          Mov32VarR(JitVarFrameTop, jCX);
           MovsxdRM(jDX, jR12, PtrInt(@PFrame(nil)^.RetIdx));
-          MovRFs(jAX, JitFsVStack);
+          MovRVar(jAX, JitVarVStack);
           MovMRIdx(jAX, jDX, 0, jSI);
         end
         else
@@ -5897,21 +5971,68 @@ asm
   popq %rbx
 end;
 
+{ Size writable bytes where code can name the thread's variables: within a signed 32-bit displacement of them. nil when
+  there is no such place. The kernel takes an address as a wish: it gives another one when that place is taken, which
+  serves as well when it is near }
+function JitMapNear(Size: PtrUInt): Pointer;
+var Vars, Wish: PtrUInt; Step: Integer;
+begin
+  Vars := JitVarBase;
+  Wish := PtrUInt(JitNextCode);
+  { past the last code; then down from the variables, where a stack or the program's heap does not grow; then up }
+  for Step := 0 to 2 * JIT_NEAR_STEPS do
+  begin
+    if Step > 0 then
+      if Step <= JIT_NEAR_STEPS then
+      begin
+        if Vars <= PtrUInt(Step + 1) * JIT_NEAR_STEP then Continue;
+        Wish := (Vars - PtrUInt(Step) * JIT_NEAR_STEP) and not PtrUInt(JIT_PAGE - 1);
+      end
+      else Wish := (Vars + PtrUInt(Step - JIT_NEAR_STEPS) * JIT_NEAR_STEP) and not PtrUInt(JIT_PAGE - 1)
+    else if Wish = 0 then Continue;
+    { Linux may add execute permission to PROT_READ when READ_IMPLIES_EXEC is set. The copy needs only write. }
+    Result := Fpmmap(Pointer(Wish), Size, PROT_WRITE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0);
+    if Result = MAP_FAILED then Exit(nil);
+    if Abs(PtrInt(PtrUInt(Result) - Vars)) <= JIT_NEAR then
+    begin
+      JitNextCode := Pointer((PtrUInt(Result) + Size + JIT_PAGE - 1) and not PtrUInt(JIT_PAGE - 1));
+      Exit;
+    end;
+    Fpmunmap(Result, Size);
+  end;
+  JitNextCode := nil;
+  Result := nil;
+end;
+
 { Each publication owns a mapping. The emitter writes into fresh non-executable pages, seals them read-execute,
-  then exposes the entry. Compiled templates belong to this engine. The fixed shared stubs live for the process.
+  then exposes the entry. A compiled template belongs to this engine, a shared stub to the thread (JitCompilerDone).
   Keep the existing core serialization before exposing a newly published entry, including between CPU cores. }
 function JitPublish(AShared: Boolean): PByte;
-var Code: Pointer; MappingIndex, MappingCapacity: Integer; Mapping: TJitCodeMapping;
+var Code: Pointer; MappingIndex, MappingCapacity, K: Integer; Mapping: TJitCodeMapping; P: PLongInt;
 begin
   Result := nil;
   if (JitLen <= 0) or (JitLen > JIT_MAX_CODE_BYTES) then Exit;
-  { Linux may add execute permission to PROT_READ when READ_IMPLIES_EXEC is set. The copy needs only write. }
-  Code := Fpmmap(nil, JitLen, PROT_WRITE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0);
-  if Code = MAP_FAILED then Exit;
+  if AShared and (JitStubMappingCount > High(JitStubMappings)) then Exit;
+  Code := JitMapNear(JitLen);
+  if Code = nil then Exit;
+  { each threadvar's distance from the end of the instruction that names it }
+  for K := 0 to JitVarRefCount - 1 do
+  begin
+    P := PLongInt(@JitBuf[JitVarRefs[K].At]);
+    P^ := LongInt(PtrInt(JitVarBase) + P^ - PtrInt(PtrUInt(Code)) - JitVarRefs[K].Next);
+  end;
+  JitVarRefCount := 0;
   try
     Move(JitBuf[0], Code^, JitLen);
     if Fpmprotect(Code, JitLen, PROT_READ or PROT_EXEC) <> 0 then Exit;
-    if not AShared then
+    Mapping.Address := Code;
+    Mapping.Size := JitLen;
+    if AShared then
+    begin
+      JitStubMappings[JitStubMappingCount] := Mapping;
+      Inc(JitStubMappingCount);
+    end
+    else
     begin
       MappingIndex := JitCodeMappingCount;
       MappingCapacity := Length(JitCodeMappings);
@@ -5921,8 +6042,6 @@ begin
         except
           on EOutOfMemory do Exit;
         end;
-      Mapping.Address := Code;
-      Mapping.Size := JitLen;
       JitCodeMappings[MappingIndex] := Mapping;
       JitCodeMappingCount := MappingIndex + 1;
     end;
@@ -6152,7 +6271,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     { its prototype this realm's Array.prototype (rdx) }
     MovRM(jDX, jCX, PtrInt(@PObj(nil)^.Shape));
     MovRM(jDX, jDX, PtrInt(@PShape(nil)^.Proto));
-    MovRFs(jR9, JitFsArrayProto);
+    MovRVar(jR9, JitVarArrayProto);
     AluRR($39, jDX, jR9, True); AddG(JccFwd(ccNE));
     AluRR($21, jDX, jR8, True);
     TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
@@ -6165,7 +6284,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     CmpBMI(jR9, PtrInt(@PShape(nil)^.HasIndexKeys), 0); AddG(JccFwd(ccNE));
     { its prototype Object.prototype (r9) }
     MovRM(jR9, jR9, PtrInt(@PShape(nil)^.Proto));
-    MovRFs(jR10, JitFsObjectProto);
+    MovRVar(jR10, JitVarObjectProto);
     AluRR($39, jR9, jR10, True); AddG(JccFwd(ccNE));
     AluRR($21, jR9, jR8, True);
     TestBMI(jR9, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
@@ -6192,9 +6311,9 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     AluRI(7, jAX, TAG_PTR_HI, False); L2 := JccFwd(ccNE);
     MovRI(jAX, PTR_MASK);
     AluRR($21, jR9, jAX, True);
-    MovRFs(jAX, JitFsNurseryStart);
+    MovRVar(jAX, JitVarNurseryStart);
     AluRR($39, jR9, jAX, True); L3 := JccFwd(ccB);
-    MovRFs(jAX, JitFsNurseryLimit);
+    MovRVar(jAX, JitVarNurseryLimit);
     AluRR($39, jR9, jAX, True); L4 := JccFwd(ccAE);
     MovRR(jDI, jDX);
     CallAbs(@Remember);
@@ -6227,7 +6346,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     { its prototype this realm's Array.prototype (rdx) }
     MovRM(jDX, jCX, PtrInt(@PObj(nil)^.Shape));
     MovRM(jDX, jDX, PtrInt(@PShape(nil)^.Proto));
-    MovRFs(jR9, JitFsArrayProto);
+    MovRVar(jR9, JitVarArrayProto);
     AluRR($39, jDX, jR9, True); AddG(JccFwd(ccNE));
     AluRR($21, jDX, jR8, True);
     TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
@@ -6240,7 +6359,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     CmpBMI(jR9, PtrInt(@PShape(nil)^.HasIndexKeys), 0); AddG(JccFwd(ccNE));
     { its prototype Object.prototype (r9) }
     MovRM(jR9, jR9, PtrInt(@PShape(nil)^.Proto));
-    MovRFs(jR10, JitFsObjectProto);
+    MovRVar(jR10, JitVarObjectProto);
     AluRR($39, jR9, jR10, True); AddG(JccFwd(ccNE));
     AluRR($21, jR9, jR8, True);
     TestBMI(jR9, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
@@ -6269,7 +6388,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     PatchHere(LNext);
   end;
 begin
-  JitLen := 0;
+  JitRewind(0);
   NSlow := 0;
   NGen := 0;
   NDone := 0;
@@ -6312,7 +6431,7 @@ begin
   CmpBMI(jCX, 4, ckObject); AddS(JccFwd(ccNE));
   LThisDone := JmpFwd;
   PatchHere(LG1); PatchHere(LG2); PatchHere(LG3);
-  MovRFs(jCX, JitFsGlobalObj);
+  MovRVar(jCX, JitVarGlobalObj);
   MovMR(jR13, 8, jCX);
   LThisDone2 := JmpFwd;
   PatchHere(L1);
@@ -6330,12 +6449,12 @@ begin
   MovsxdRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
   JRex(True, jR8, jDX, jCX); JB($8D); JB($04 or ((jR8 and 7) shl 3)); JB(((jDX and 7) shl 3) or (jCX and 7));  { lea r8, [rcx + rdx] }
   AluRI(7, jR8, STACK_MAX - 4, True); AddS(JccFwd(ccAE));      { (the callee's fill may write 3 slots past it) }
-  Mov32RFs(jR9, JitFsFrameTop);
+  Mov32RVar(jR9, JitVarFrameTop);
   JitCmpFrameLimit(jR9, jR10); AddS(JccFwd(ccGE));
-  MovRFs(jR11, JitFsStackFloor);
+  MovRVar(jR11, JitVarStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   { the frame record Frames[FrameTop] }
-  MovRFs(jAX, JitFsFrames);
+  MovRVar(jAX, JitVarFrames);
   ImulRRI(jR10, jR9, SizeOf(TFrame));
   AluRR($01, jAX, jR10, True);
   MovRM(jR10, jR13, 0);
@@ -6352,12 +6471,12 @@ begin
   Mov32MR(jAX, PtrInt(@PFrame(nil)^.Argc), jR11);
   Mov8MI(jAX, PtrInt(@PFrame(nil)^.Kind), 0);
   AluRI(0, jR9, 1, False);
-  Mov32FsR(JitFsFrameTop, jR9);
+  Mov32VarR(JitVarFrameTop, jR9);
   { StackTop: the callee's registers' end, never below the caller's (a collection scans those) }
-  Mov32RFs(jR10, JitFsStackTop);
+  Mov32RVar(jR10, JitVarStackTop);
   AluRR($39, jR8, jR10, False);                                    { cmp r8d, r10d }
   JRex(False, jR8, 0, jR10); JB($0F); JB($4C); JModRR(jR8, jR10);  { cmovl r8d, r10d }
-  Mov32FsR(JitFsStackTop, jR8);
+  Mov32VarR(JitVarStackTop, jR8);
   { the callee's code: R', its entry, the frame, nested (1) }
   MovRM(jR11, jSI, PtrInt(@PFuncTemplate(nil)^.JitCall));
   MovRR(jSI, jDI);
@@ -6371,7 +6490,7 @@ begin
   MovRM(jR10, jR12, PtrInt(@PFrame(nil)^.Tpl));
   Mov32RM(jCX, jR10, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
   JRex(False, jCX, 0, jR12); JB($03); JMem(jCX, jR12, PtrInt(@PFrame(nil)^.Base));   { add ecx, Base }
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   AluRR($31, jAX, jAX, False);
   LRet0 := JmpFwd;
   PatchHere(L1);
@@ -6406,14 +6525,11 @@ begin
   end;
   for K := 0 to 2 do
   begin
-    { cmp byte fs:[the threadvar], 0 }
-    JB($64); JB($80); JB($3C); JB($25);
     case K of
-      0: JD(Cardinal(JitFsInstrCounted));
-      1: JD(Cardinal(JitFsCoverageOn));
-      2: JD(Cardinal(JitFsProfileOn));
+      0: CmpVar8I(JitVarInstrCounted, 0);
+      1: CmpVar8I(JitVarCoverageOn, 0);
+      2: CmpVar8I(JitVarProfileOn, 0);
     end;
-    JB(0);
     GS[NGS] := JccFwd(ccNE); Inc(NGS);
   end;
   { under a frame bound XJitGenCall's (the interpreter's call can throw there: ADR 0276) }
@@ -6441,19 +6557,19 @@ begin
   AluRI(0, jR11, 4, True);
   ShiftRI(4, jR11, 3, True);
   AluRI(0, jR11, 16, True);
-  MovRFs(jCX, JitFsNurseryLimit);
-  MovRFs(jDX, JitFsNurseryStart);
+  MovRVar(jCX, JitVarNurseryLimit);
+  MovRVar(jDX, JitVarNurseryStart);
   AluRR($29, jCX, jDX, True);
   ShiftRI(5, jCX, 4, True);
   AluRR($39, jR11, jCX, True); GS[NGS] := JccFwd(ccA); Inc(NGS);
   { both cells bumped: the state array at rcx, the generator (64 bytes) at rcx + r11 }
-  MovRFs(jCX, JitFsNurseryTop);
+  MovRVar(jCX, JitVarNurseryTop);
   MovRR(jR9, jCX);
   AluRR($01, jR9, jR11, True);
   AluRI(0, jR9, 64, True);
-  MovRFs(jDX, JitFsNurseryLimit);
+  MovRVar(jDX, JitVarNurseryLimit);
   AluRR($39, jR9, jDX, True); GS[NGS] := JccFwd(ccA); Inc(NGS);
-  MovFsR(JitFsNurseryTop, jR9);
+  MovVarR(JitVarNurseryTop, jR9);
   { the state array: its header, Cap and Len (MaxRegs + 4), the registers undefined }
   MovRI(jDX, QWord(ckValueArray) shl 32);
   AluRR($09, jDX, jR11, True);
@@ -6537,7 +6653,7 @@ begin
   MovRM(jR10, jR12, PtrInt(@PFrame(nil)^.Tpl));
   Mov32RM(jCX, jR10, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
   JRex(False, jCX, 0, jR12); JB($03); JMem(jCX, jR12, PtrInt(@PFrame(nil)^.Base));   { add ecx, Base }
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   AluRR($31, jAX, jAX, False);
   AddD(JmpFwd);
   for K := 0 to NGS - 1 do PatchHere(GS[K]);
@@ -6662,13 +6778,13 @@ begin
   CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
   MovRI(jDX, QWord(PtrUInt(@RootCheck)));
   CmpBMI(jDX, 0, 0); AddS(JccFwd(ccNE));
-  MovRFs(jCX, JitFsCurNewTarget);
+  MovRVar(jCX, JitVarCurNewTarget);
   MovRI(jDX, VUndefined);
   AluRR($39, jCX, jDX, True); AddS(JccFwd(ccNE));
-  Mov32RFs(jCX, JitFsJitDepth);
-  Mov32RFs(jDX, JitFsJitDepthMax);
+  Mov32RVar(jCX, JitVarJitDepth);
+  Mov32RVar(jDX, JitVarJitDepthMax);
   AluRR($39, jCX, jDX, False); AddS(JccFwd(ccGE));              { cmp ecx, edx: JitDepth >= JitDepthMax }
-  MovRFs(jR11, JitFsStackFloor);
+  MovRVar(jR11, JitVarStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   { this: undefined for the flag }
   JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000 }
@@ -6677,9 +6793,9 @@ begin
   PatchHere(L1);
   { [rsp + 24] the StackTop to restore, [rsp + 16] the collection count, [rsp + 8] the arguments' end (StackTop
     while it runs), [rsp] the result (undefined): rsp stays 16-byte aligned }
-  Mov32RFs(jCX, JitFsStackTop);
+  Mov32RVar(jCX, JitVarStackTop);
   JB($51);                                                         { push rcx }
-  Mov32RFs(jCX, JitFsGCEpoch);
+  Mov32RVar(jCX, JitVarGCEpoch);
   JB($51);                                                         { push rcx }
   MovsxdRM(jCX, jR12, PtrInt(@PFrame(nil)^.Base));
   AluRR($01, jCX, jR15, True);
@@ -6689,12 +6805,12 @@ begin
   JB($51);                                                         { push rcx }
   MovRI(jDX, VUndefined);
   JB($52);                                                         { push rdx }
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   Mov32RM(jCX, jAX, PtrInt(@PObj(nil)^.Pad));
   AluRI(4, jCX, MAX_NATIVE_DATA, False);
-  Mov32FsR(JitFsNativeData, jCX);
+  Mov32VarR(JitVarNativeData, jCX);
   MovRM(jCX, jR13, 0);
-  MovFsR(JitFsNativeSelf, jCX);
+  MovVarR(JitVarNativeSelf, jCX);
   MovRM(jR11, jAX, PtrInt(@PObj(nil)^.Native));
   LeaRM(jDI, jR13, 8);                                             { the this and arguments: @R[A + 1] }
   JB($41); JB($0F); JB($B7); JB($F6);                              { movzx esi, r14w: Argc }
@@ -6704,11 +6820,11 @@ begin
   JB($5A);                                                         { pop rdx: the arguments' end }
   JB($5E);                                                         { pop rsi: the collection count }
   JB($5F);                                                         { pop rdi: the StackTop }
-  Mov32FsR(JitFsStackTop, jDI);
+  Mov32VarR(JitVarStackTop, jDI);
   { the call collected: the caller's registers past the arguments, which it skipped, cleared (as the
     interpreter's XFastNative does, ClearDeadAfterNative): what its frames left there would otherwise stay alive
     as this frame's registers }
-  Mov32RFs(jR8, JitFsGCEpoch);
+  Mov32RVar(jR8, JitVarGCEpoch);
   AluRR($39, jR8, jSI, False);                                     { cmp r8d, esi }
   L1 := JccFwd(ccE);
   JB($50); JB($51);                                                { push rax; push rcx }
@@ -6718,14 +6834,14 @@ begin
   JB($59); JB($58);                                                { pop rcx; pop rax }
   PatchHere(L1);
   MovRI(jDX, VUndefined);
-  MovFsR(JitFsCurNewTarget, jDX);
+  MovVarR(JitVarCurNewTarget, jDX);
   JB($84); JB($C0);                                                { test al, al }
   LNatThrow := JccFwd(ccE);
   MovMR(jR13, 0, jCX);
   AluRR($31, jAX, jAX, False);
   { the interpreter's checkpoint after a native call: with Interrupt set, XJitAfterNative (0 goes on, -1 the
     cancellation's throw) }
-  JB($64); JB($83); JB($3C); JB($25); JD(Cardinal(JitFsInterrupt)); JB(0);   { cmp dword fs:[Interrupt], 0 }
+  AluVar32I(7, JitVarInterrupt, 0);
   L1 := JccFwd(ccE);
   CallAbs(@XJitAfterNative);
   JB($89); JB($C0);                                                { mov eax, eax }
@@ -6975,7 +7091,7 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     AluRI(7, jR8, 9, False); AddF(JccFwd(ccBE));
     PatchHere(LZero);
     { the cache's entry for (shape, key) }
-    MovRFs(jR9, JitFsMegaICTab);
+    MovRVar(jR9, JitVarMegaICTab);
     AluRR($85, jR9, jR9, True); AddF(JccFwd(ccE));
     MovRM(jR10, jDI, PtrInt(@PObj(nil)^.Shape));
     MovRR(jAX, jR10); ShiftRI(5, jAX, 4, True);
@@ -6991,7 +7107,7 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     CmpRM(jR10, jR9, PtrInt(@PICEntry(nil)^.Shape)); AddF(JccFwd(ccNE));
   end;
 begin
-  JitLen := 0;
+  JitRewind(0);
   NF := 0;
   MovRM(jR10, jDI, PtrInt(@PObj(nil)^.Shape));
   LeaRM(jR9, jSI, PtrInt(@PPropIC(nil)^.Poly0));
@@ -7058,7 +7174,7 @@ end;
 procedure JitBuildGetterStub;
 var L1, L2, L3, LAcc, LCall, LSlow, LGet: Integer; P: PByte;
 begin
-  JitLen := 0;
+  JitRewind(0);
   JB($56);                                                         { push rsi: the instruction (rsp aligned) }
   { al 2: the machine-code ICGetHit found a compiled getter (rcx) }
   JB($3C); JB($02);                                                { cmp al, 2 }
@@ -7132,7 +7248,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
   LFiThrow: Integer; P: PByte;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
 begin
-  JitLen := 0;
+  JitRewind(0);
   NSlow := 0;
   { not a bytecode function (a built-in constructor, a proxy, not callable): straight to XJitNew }
   MovRMIdx(jAX, jBX, jCX, 0);
@@ -7192,11 +7308,11 @@ begin
   MovRR(jR11, jR10);
   ShiftRI(4, jR11, 3, True);
   AluRI(0, jR11, 64, True);                                        { r11: the size }
-  MovRFs(jCX, JitFsNurseryTop);
+  MovRVar(jCX, JitVarNurseryTop);
   JRex(True, jDX, jR11, jCX); JB($8D); JB($04 or ((jDX and 7) shl 3)); JB(((jR11 and 7) shl 3) or (jCX and 7));  { lea rdx, [rcx + r11] }
-  MovRFs(jR9, JitFsNurseryLimit);
+  MovRVar(jR9, JitVarNurseryLimit);
   AluRR($39, jDX, jR9, True); AddS(JccFwd(ccA));
-  MovFsR(JitFsNurseryTop, jDX);
+  MovVarR(JitVarNurseryTop, jDX);
   MovRI(jDX, QWord(ckObject) shl 32);
   AluRR($09, jDX, jR11, True);
   MovMR(jCX, 0, jDX);
@@ -7256,12 +7372,12 @@ begin
   MovsxdRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
   JRex(True, jR8, jDX, jCX); JB($8D); JB($04 or ((jR8 and 7) shl 3)); JB(((jDX and 7) shl 3) or (jCX and 7));  { lea r8, [rcx + rdx] }
   AluRI(7, jR8, STACK_MAX - 4, True); AddS(JccFwd(ccAE));      { (the callee's fill may write 3 slots past it) }
-  Mov32RFs(jR9, JitFsFrameTop);
+  Mov32RVar(jR9, JitVarFrameTop);
   JitCmpFrameLimit(jR9, jR10); AddS(JccFwd(ccGE));
-  MovRFs(jR11, JitFsStackFloor);
+  MovRVar(jR11, JitVarStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   { the frame record Frames[FrameTop]: Kind 1, new.target the constructor }
-  MovRFs(jAX, JitFsFrames);
+  MovRVar(jAX, JitVarFrames);
   ImulRRI(jR10, jR9, SizeOf(TFrame));
   AluRR($01, jAX, jR10, True);
   MovRM(jR10, jR13, 0);
@@ -7275,12 +7391,12 @@ begin
   Mov32MR(jAX, PtrInt(@PFrame(nil)^.Argc), jR14);
   Mov8MI(jAX, PtrInt(@PFrame(nil)^.Kind), 1);
   AluRI(0, jR9, 1, False);
-  Mov32FsR(JitFsFrameTop, jR9);
+  Mov32VarR(JitVarFrameTop, jR9);
   { StackTop: the callee's registers' end, never below the caller's (a collection scans those) }
-  Mov32RFs(jR10, JitFsStackTop);
+  Mov32RVar(jR10, JitVarStackTop);
   AluRR($39, jR8, jR10, False);                                    { cmp r8d, r10d }
   JRex(False, jR8, 0, jR10); JB($0F); JB($4C); JModRR(jR8, jR10);  { cmovl r8d, r10d }
-  Mov32FsR(JitFsStackTop, jR8);
+  Mov32VarR(JitVarStackTop, jR8);
   { the constructor's code: R', its entry, the frame, nested (1) }
   MovRM(jR11, jSI, PtrInt(@PFuncTemplate(nil)^.JitCall));
   MovRR(jSI, jDI);
@@ -7294,7 +7410,7 @@ begin
   MovRM(jR10, jR12, PtrInt(@PFrame(nil)^.Tpl));
   Mov32RM(jCX, jR10, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
   JRex(False, jCX, 0, jR12); JB($03); JMem(jCX, jR12, PtrInt(@PFrame(nil)^.Base));   { add ecx, Base }
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   AluRR($31, jAX, jAX, False);
   LRet0 := JmpFwd;
   PatchHere(L1);
@@ -7362,9 +7478,9 @@ begin
     L1 := JccFwd(ccNE);
     { nor where the generic step's frame would be refused (FramesFull: at the frame bound, or an abort that dropped
       it to 0): the normal path's checks then leave the step to JitGenStep, which throws as the interpreter does }
-    Mov32RFs(jR11, JitFsFrameLimit);
+    Mov32RVar(jR11, JitVarFrameLimit);
     AluRI(5, jR11, 2, False);
-    Mov32RFs(jR8, JitFsFrameTop);
+    Mov32RVar(jR8, JitVarFrameTop);
     AluRR($39, jR8, jR11, False);
     L2 := JccFwd(ccGE);
   end;
@@ -7384,17 +7500,17 @@ begin
   MovRM(jR11, jR11, PtrInt(@PFuncTemplate(nil)^.JitTable));
   MovRMIdx(jR10, jR11, jR10, 0);
   AluRR($85, jR10, jR10, True); AddF(JccFwd(ccE));
-  Mov32RFs(jR9, JitFsStackTop);
+  Mov32RVar(jR9, JitVarStackTop);
   LeaRM(jR11, jR9, MR + 4);
   AluRI(7, jR11, STACK_MAX, True); AddF(JccFwd(ccGE));
-  Mov32RFs(jR11, JitFsFrameLimit);
+  Mov32RVar(jR11, JitVarFrameLimit);
   AluRI(5, jR11, 2, False);
-  Mov32RFs(jR8, JitFsFrameTop);
+  Mov32RVar(jR8, JitVarFrameTop);
   AluRR($39, jR8, jR11, False); AddF(JccFwd(ccGE));            { FramesFull }
-  Mov32RFs(jR11, JitFsJitDepth);
-  Mov32RFs(jR8, JitFsJitDepthMax);
+  Mov32RVar(jR11, JitVarJitDepth);
+  Mov32RVar(jR8, JitVarJitDepthMax);
   AluRR($39, jR11, jR8, False); AddF(JccFwd(ccGE));            { JitTooDeep }
-  MovRFs(jR11, JitFsStackFloor);
+  MovRVar(jR11, JitVarStackFloor);
   LeaRM(jR8, jSP, -64);
   AluRR($39, jR8, jR11, True); AddF(JccFwd(ccB));
   { r8: the frame's RetIdx (Fr^.Base + A); rsi: the state array }
@@ -7422,9 +7538,9 @@ begin
   begin
     AluRR($85, jCX, jCX, True);
     L1 := JccFwd(ccE);
-    MovRFs(jDX, JitFsHandlers);
+    MovRVar(jDX, JitVarHandlers);
     AluRR($85, jDX, jDX, True); AddF(JccFwd(ccE));
-    Mov32RFs(jR11, JitFsHandlerTop);
+    Mov32RVar(jR11, JitVarHandlerTop);
     AluRR($01, jR11, jCX, True);
     AluRI(5, jR11, 1, True);
     CmpRM(jR11, jDX, -8); AddF(JccFwd(ccG));                     { the last one past High(Handlers) }
@@ -7436,7 +7552,7 @@ begin
   MovRR(jR13, jCX);
   { rbx: R = @VStack[Base]; its MR registers from the state array (as the generic path: past the suspension's live
     ones the array holds values the collector may see, in registers written before they are read) }
-  MovRFs(jBX, JitFsVStack);
+  MovRVar(jBX, JitVarVStack);
   MovRR(jDX, jR9);
   ShiftRI(4, jDX, 3, True);
   AluRR($01, jBX, jDX, True);
@@ -7466,8 +7582,8 @@ begin
   MovMRIdx(jBX, jR11, -8, jDI);
   PatchHere(L1); PatchHere(L2);
   { r12: the frame Frames[FrameTop], as the generic path's }
-  Mov32RFs(jCX, JitFsFrameTop);
-  MovRFs(jR12, JitFsFrames);
+  Mov32RVar(jCX, JitVarFrameTop);
+  MovRVar(jR12, JitVarFrames);
   ImulRRI(jR11, jCX, SizeOf(TFrame));
   AluRR($01, jR12, jR11, True);
   MovRM(jR11, jAX, PtrInt(@PObj(nil)^.Aux1));
@@ -7488,11 +7604,11 @@ begin
     MovRR(jR14, jCX);
     AluRR($85, jR13, jR13, True);
     L1 := JccFwd(ccE);
-    MovRFs(jDI, JitFsHandlers);
-    Mov32RFs(jDX, JitFsHandlerTop);
+    MovRVar(jDI, JitVarHandlers);
+    Mov32RVar(jDX, JitVarHandlerTop);
     MovRR(jR11, jDX);
     AluRR($01, jR11, jR13, False);
-    Mov32FsR(JitFsHandlerTop, jR11);
+    Mov32VarR(JitVarHandlerTop, jR11);
     ShiftRI(4, jDX, 4, True);
     AluRR($01, jDI, jDX, True);                                      { rdi: Handlers[the old HandlerTop] }
     LeaRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data) + (MR + 3) * 8);
@@ -7514,16 +7630,16 @@ begin
     PatchHere(L1);
   end;
   AluRI(0, jCX, 1, False);
-  Mov32FsR(JitFsFrameTop, jCX);
+  Mov32VarR(JitVarFrameTop, jCX);
   { StackTop the registers' end; the generator running (SetKindFlags 2); GenYielded false; one level deeper }
   LeaRM(jCX, jR9, MR);
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   MovzxBRM(jCX, jAX, PtrInt(@PObj(nil)^.OFlags));
   AluRI(4, jCX, ofObjectBits, False);
   AluRI(1, jCX, 2, False);
   JB($88); JMem(jCX, jAX, PtrInt(@PObj(nil)^.OFlags));             { mov [rax + OFlags], cl }
-  JB($64); JB($C6); JB($04); JB($25); JD(Cardinal(JitFsGenYielded)); JB(0);   { mov byte fs:[GenYielded], 0 }
-  JB($64); JB($83); JB($04); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { add dword fs:[JitDepth], 1 }
+  MovVar8I(JitVarGenYielded, 0);
+  AluVar32I(0, JitVarJitDepth, 1);
   { the stub's slots: the old top, the frame }
   MovMR(jSP, 48, jR9);
   MovMR(jSP, 56, jR12);
@@ -7550,7 +7666,7 @@ var Slow: array[0..15] of Integer; NSlow, K, L1, L2, LRet, LOld, LNot5, LFailed:
   procedure PushAll; begin JB($53); JB($55); JB($41); JB($54); JB($41); JB($55); JB($41); JB($56); JB($41); JB($57); end;
   procedure PopAll; begin JB($41); JB($5F); JB($41); JB($5E); JB($41); JB($5D); JB($41); JB($5C); JB($5D); JB($5B); end;
 begin
-  JitLen := 0;
+  JitRewind(0);
   NSlow := 0;
   { a generator whose template's code has its own resume entry (JitEmitResume): Fr, A, B and the generator saved,
     a slot for the old top, the entry called with rax the generator's object; its -5 (suspended) is 0 with
@@ -7577,9 +7693,9 @@ begin
   PatchHere(L1);
   AluRI(7, jAX, -5, False);
   LNot5 := JccFwd(ccNE);
-  JB($64); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { sub dword fs:[JitDepth], 1 }
+  AluVar32I(5, JitVarJitDepth, 1);
   Mov32RM(jCX, jSP, 0);
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   AluRI(0, jSP, 40, True);
   AluRR($31, jAX, jAX, False);
   JB($C3);                                                           { ret }
@@ -7587,7 +7703,7 @@ begin
   AluRI(7, jAX, -6, False);
   LFailed := JccFwd(ccE);
   { JitGenStepAfter(Fr, A, B, the frame, its template, Res, the old top at [rsp]) }
-  JB($64); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { sub dword fs:[JitDepth], 1 }
+  AluVar32I(5, JitVarJitDepth, 1);
   Mov32RR(jR9, jAX);
   MovRM(jCX, jSP, 8);
   MovRM(jR8, jCX, PtrInt(@PFrame(nil)^.Tpl));
@@ -7624,19 +7740,19 @@ begin
   MovRMIdx(jR10, jR10, jAX, 0);                                      { r10: the entry at its suspension }
   AluRR($85, jR10, jR10, True); AddS(JccFwd(ccE));
   MovsxdRM(jR8, jBP, PtrInt(@PFuncTemplate(nil)^.MaxRegs));          { r8: MR }
-  Mov32RFs(jR9, JitFsStackTop);                                      { r9: Base, the old top }
+  Mov32RVar(jR9, JitVarStackTop);                                      { r9: Base, the old top }
   MovRR(jAX, jR9);
   AluRR($01, jAX, jR8, True);
   AluRI(0, jAX, 4, True);
   AluRI(7, jAX, STACK_MAX, True); AddS(JccFwd(ccGE));
-  Mov32RFs(jAX, JitFsFrameLimit);
+  Mov32RVar(jAX, JitVarFrameLimit);
   AluRI(5, jAX, 2, False);
-  Mov32RFs(jCX, JitFsFrameTop);
+  Mov32RVar(jCX, JitVarFrameTop);
   AluRR($39, jCX, jAX, False); AddS(JccFwd(ccGE));                   { FramesFull }
-  Mov32RFs(jAX, JitFsJitDepth);
-  Mov32RFs(jCX, JitFsJitDepthMax);
+  Mov32RVar(jAX, JitVarJitDepth);
+  Mov32RVar(jCX, JitVarJitDepthMax);
   AluRR($39, jAX, jCX, False); AddS(JccFwd(ccGE));                   { JitTooDeep }
-  MovRFs(jAX, JitFsStackFloor);
+  MovRVar(jAX, JitVarStackFloor);
   AluRR($39, jSP, jAX, True); AddS(JccFwd(ccB));
   MovRM(jDX, jBX, PtrInt(@PObj(nil)^.Aux2));
   AluRR($21, jDX, jR11, True);                                       { rdx: the state array }
@@ -7654,21 +7770,21 @@ begin
     pushes), when they fit without growing it; nothing exits from here on. rdx the state array again after }
   AluRR($85, jAX, jAX, True);
   L1 := JccFwd(ccE);
-  MovRFs(jDI, JitFsHandlers);
+  MovRVar(jDI, JitVarHandlers);
   AluRR($85, jDI, jDI, True); AddS(JccFwd(ccE));
-  Mov32RFs(jCX, JitFsHandlerTop);
+  Mov32RVar(jCX, JitVarHandlerTop);
   MovRR(jR11, jCX);
   AluRR($01, jR11, jAX, True);
   AluRI(5, jR11, 1, True);
   CmpRM(jR11, jDI, -8); AddS(JccFwd(ccG));                           { the last one past High(Handlers) }
   MovRR(jDX, jCX);
   AluRR($01, jDX, jAX, False);
-  Mov32FsR(JitFsHandlerTop, jDX);
+  Mov32VarR(JitVarHandlerTop, jDX);
   ShiftRI(4, jCX, 4, True);                                          { (SizeOf(THandler)) }
   AluRR($01, jDI, jCX, True);                                        { rdi: Handlers[HandlerTop] }
   LeaRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data) + 24);            { r11: its words MR + 3 + J * 2, MR + 4 + J * 2 }
   L2 := JitLen;
-  Mov32RFs(jCX, JitFsFrameTop);
+  Mov32RVar(jCX, JitVarFrameTop);
   Mov32MR(jDI, PtrInt(@THandler(nil^).Frame), jCX);
   Mov32RM(jDX, jR11, 0);
   Mov32RR(jCX, jDX);
@@ -7694,7 +7810,7 @@ begin
   MovRR(jCX, jR8);                                                   { rcx: MR }
   MovsxdRM(jR11, jSI, PtrInt(@PValueArray(nil)^.Data));
   LeaRM(jSI, jDX, PtrInt(@PValueArray(nil)^.Data));
-  MovRFs(jAX, JitFsVStack);
+  MovRVar(jAX, JitVarVStack);
   MovRR(jDI, jR9);
   ShiftRI(4, jDI, 3, True);
   AluRR($01, jDI, jAX, True);
@@ -7737,8 +7853,8 @@ begin
   MovMRIdx(jDI, jR11, -8, jCX);
   PatchHere(L1); PatchHere(L2);
   { the frame Frames[FrameTop] (rax), as XGenInline's }
-  Mov32RFs(jCX, JitFsFrameTop);
-  MovRFs(jAX, JitFsFrames);
+  Mov32RVar(jCX, JitVarFrameTop);
+  MovRVar(jAX, JitVarFrames);
   ImulRRI(jR11, jCX, SizeOf(TFrame));
   AluRR($01, jAX, jR11, True);
   MovRM(jR11, jBX, PtrInt(@PObj(nil)^.Aux1));
@@ -7754,19 +7870,19 @@ begin
   Mov32MI(jAX, PtrInt(@PFrame(nil)^.Argc), 0);
   Mov8MI(jAX, PtrInt(@PFrame(nil)^.Kind), 4);
   AluRI(0, jCX, 1, False);
-  Mov32FsR(JitFsFrameTop, jCX);
+  Mov32VarR(JitVarFrameTop, jCX);
   { StackTop the registers' end; the generator running (SetKindFlags 2); GenYielded false; one level deeper }
   MovRR(jCX, jR9);
   AluRR($01, jCX, jR8, False);
-  Mov32FsR(JitFsStackTop, jCX);
+  Mov32VarR(JitVarStackTop, jCX);
   MovzxBRM(jCX, jBX, PtrInt(@PObj(nil)^.OFlags));
   AluRI(4, jCX, ofObjectBits, False);
   AluRI(1, jCX, 2, False);
   JB($88); JMem(jCX, jBX, PtrInt(@PObj(nil)^.OFlags));             { mov [rbx + OFlags], cl }
-  JB($64); JB($C6); JB($04); JB($25); JD(Cardinal(JitFsGenYielded)); JB(0);   { mov byte fs:[GenYielded], 0 }
-  Mov32RFs(jCX, JitFsJitDepth);
+  MovVar8I(JitVarGenYielded, 0);
+  Mov32RVar(jCX, JitVarJitDepth);
   AluRI(0, jCX, 1, False);
-  Mov32FsR(JitFsJitDepth, jCX);
+  Mov32VarR(JitVarJitDepth, jCX);
   { the body's code (R, its entry, the frame, 2: a generator step); rbx the frame and r15 Base across it }
   MovRR(jBX, jAX);
   MovRR(jR15, jR9);
@@ -7775,12 +7891,12 @@ begin
   MovRI(jCX, 2);
   MovRM(jAX, jBP, PtrInt(@PFuncTemplate(nil)^.Jit));
   JB($FF); JB($D0);                                                  { call rax }
-  Mov32RFs(jCX, JitFsJitDepth);
+  Mov32RVar(jCX, JitVarJitDepth);
   AluRI(5, jCX, 1, False);
-  Mov32FsR(JitFsJitDepth, jCX);
+  Mov32VarR(JitVarJitDepth, jCX);
   AluRI(7, jAX, -5, False);
   L1 := JccFwd(ccNE);
-  Mov32FsR(JitFsStackTop, jR15);
+  Mov32VarR(JitVarStackTop, jR15);
   AluRR($31, jAX, jAX, False);
   LRet := JmpFwd;
   { anything else: JitGenStepAfter(Fr, A, B, the frame, T, Res, Base) }
@@ -8146,9 +8262,9 @@ begin
   AluRI(0, jAX, 1, True);
   LeaRM(jR8, jAX, T^.MaxRegs);
   AluRI(7, jR8, STACK_MAX - 4, True); AddS(JccFwd(ccAE));      { (the fill may write 3 slots past it) }
-  Mov32RFs(jR9, JitFsFrameTop);
+  Mov32RVar(jR9, JitVarFrameTop);
   JitCmpFrameLimit(jR9, jR10); AddS(JccFwd(ccGE));
-  MovRFs(jR11, JitFsStackFloor);
+  MovRVar(jR11, JitVarStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   MovRI(jR10, QWord(PtrUInt(T)));
   MovRM(jR10, jR10, PtrInt(@PFuncTemplate(nil)^.JitTable));
@@ -8179,12 +8295,12 @@ begin
     CmpBMI(jR11, 4, ckObject); AddS(JccFwd(ccNE));
     LDone := JmpFwd;
     PatchHere(L1); PatchHere(L2); PatchHere(L3);
-    MovRFs(jR11, JitFsGlobalObj);
+    MovRVar(jR11, JitVarGlobalObj);
     MovMR(jDI, 8, jR11);
     PatchHere(LDone);
   end;
   { the frame record Frames[FrameTop] (rdx) }
-  MovRFs(jDX, JitFsFrames);
+  MovRVar(jDX, JitVarFrames);
   ImulRRI(jR11, jR9, SizeOf(TFrame));
   AluRR($01, jDX, jR11, True);
   MovRM(jR11, jDI, 0);
@@ -8201,12 +8317,12 @@ begin
   Mov32MR(jDX, PtrInt(@PFrame(nil)^.Argc), jR11);
   Mov8MI(jDX, PtrInt(@PFrame(nil)^.Kind), 0);
   AluRI(0, jR9, 1, False);
-  Mov32FsR(JitFsFrameTop, jR9);
+  Mov32VarR(JitVarFrameTop, jR9);
   { StackTop: the callee's registers' end, never below the caller's (a collection scans those) }
-  Mov32RFs(jR11, JitFsStackTop);
+  Mov32RVar(jR11, JitVarStackTop);
   AluRR($39, jR8, jR11, False);                                    { cmp r8d, r11d }
   JRex(False, jR8, 0, jR11); JB($0F); JB($4C); JModRR(jR8, jR11);  { cmovl r8d, r11d }
-  Mov32FsR(JitFsStackTop, jR8);
+  Mov32VarR(JitVarStackTop, jR8);
   AluRI(0, jDI, 8, True);                                          { R' }
   MovRR(jAX, jR10);                                                { the entry's code, past the fill (rsi after) }
   L4 := JmpFwd;
@@ -8802,7 +8918,7 @@ begin
   Entry := JitTypedDirect(G, Y, InSet, DNative, NoChange, True, False);
   if Entry < 0 then
   begin
-    JitLen := Start;
+    JitRewind(Start);
     JitIGFixN := 0;
     JitIGAftN := 0;
     Exit;
@@ -8907,7 +9023,7 @@ begin
             MovsxdRM(jCX, jDX, PtrInt(@PFrame(nil)^.Base));
             MovsxdRM(jDX, jSP, 24 + 32);
             AluRR($01, jCX, jDX, True);
-            MovRFs(jAX, JitFsVStack);
+            MovRVar(jAX, JitVarVStack);
             MovMRIdx(jAX, jCX, 0, jSI);
             { the suspension's words (as JitYieldFast's: its resume register, every register live) and its PC; its
               words for handlers and upvalues are 0 already (every suspension of a template without handlers or
@@ -9045,6 +9161,7 @@ begin
   { a generator's body runs compiled, and so do its yields and returns where the code can make them
     (JitSuspendCode, JitGenStepAfter); an async body is the interpreter's }
   if (T^.Lazy <> nil) or (T^.CodeLen = 0) or T^.IsAsync then Exit;
+  if not JitCompiled then JitCompilerStart;
   if JitCallStub = nil then JitBuildCallStub;
   if JitICGetHitCode = nil then JitBuildICGetHit;
   if JitNewStub = nil then JitBuildNewStub;
@@ -9088,7 +9205,7 @@ begin
   end;
 LCompile:
   JitBlocks(T);
-  JitLen := 0;
+  JitRewind(0);
   JitFixCount := 0;
   JitYieldLiveT := nil;
   JitDeferCount := 0;
@@ -9377,12 +9494,11 @@ function XJitRun(Fr: PFrame; PC: Integer): Integer; noinline;
 var T: PFuncTemplate;
 begin
   T := Fr^.Tpl;
-  { compiled on the main thread only (the emitter's buffers are shared); the code itself runs on any }
   if T^.JitState = 0 then
   begin
     Inc(T^.JitCount);
     if T^.JitCount < JitHot then Exit(PC);
-    if GetCurrentThreadId = JitMainThread then JitCompile(T) else Exit(PC);
+    JitCompile(T);
   end;
   { (OptMaybe tries no region under an instruction count or a frame bound) }
   if (T^.Opt <> nil) and ((POptInfo(T^.Opt)^.Count <= 0) or (POptInfo(T^.Opt)^.Deopts > OPT_MAX_DEOPTS)) then
@@ -9408,94 +9524,125 @@ begin
   if JitHot < 1 then JitHot := 1;
 end;
 
+{ the engine's first compilation: it takes part in what the thread's engines share, and the compiler's variables that
+  rest at -1 are set }
+procedure JitCompilerStart; noinline;
+begin
+  JitCompiled := True;
+  Inc(JitEngines);
+  if JitEngines > 1 then Exit;
+  JitCurPC := -1; JitPairPC := -1; JitSlowJump := -1; JitIterY := -1; JitIterOnceD := -1; JitIterClearD := -1;
+  OLeaveFbPC := -1; OLeaveNoteReg := -1;
+end;
+
+{ what the thread's engines share: the stubs' code and the compiler's buffers }
+procedure JitCompilerFree;
+var I: Integer;
+begin
+  JitEngines := 0;
+  JitCallStub := nil; JitCallStubObj := nil; JitICGetHitCode := nil; JitKeyedGetCode := nil; JitCallPost := nil;
+  JitNewStub := nil; JitGetterStub := nil; JitGenStepStub := nil;
+  for I := 0 to JitStubMappingCount - 1 do Fpmunmap(JitStubMappings[I].Address, JitStubMappings[I].Size);
+  FillChar(JitStubMappings, SizeOf(JitStubMappings), 0);
+  JitStubMappingCount := 0;
+  JitCap := 0;
+  JitDefCaches := nil; JitSlowList := nil; JitDefer := nil; JitDeferJumps := nil; JitYieldLiveOf := nil;
+  JitDFix := nil; JitDYield := nil; JitIGFix := nil; JitIGAft := nil; JitBuf := nil; JitFixes := nil;
+  JitNative := nil; JitExitOf := nil; JitTakenAt := nil; JitLoopHead := nil; JitHeadEntry := nil; JitLeader := nil;
+  JitBlockEnd := nil; JitExitR := nil; JitExitRN := nil; JitFixDest := nil; JitChargeFails := nil;
+  JitVarRefs := nil; JitVarRefCount := 0;
+  ON := nil; OB := nil; OBlockOf := nil; OExit := nil; OEmbed := nil; OTypeofAtom := nil; OEmbedNode := nil;
+  OElemSpec := nil; OCaptured := nil; OCapList := nil; OPropSlot := nil; OPropShape := nil; OPropKind := nil;
+  OPropVK := nil; OPropNew := nil; OAllocCap := nil; ODefSlot := nil; ODefShape := nil; ODefNew := nil;
+  OFactCap := nil; OEndCap := nil; OFactInl := nil; OEndInl := nil; OSpecMemo := nil; OValId := nil; OObjVal := nil;
+  OLd := nil; OEndValId := nil; OEndLd := nil; OPropIC := nil; OPropAcc := nil; OMathSpec := nil; ODVSpec := nil;
+  OPropNat := nil; OInlMax := nil; OElemChecked := nil; OElemTA := nil; OElemFrom := nil; OElemTAW := nil;
+  OShapeChk := nil; OShapeChkKind := nil; OShapeChkPC := nil; OShapeChkCap := nil; OHoldE := nil; OHoldPC := nil;
+  OHoldChk := nil; OFChk := nil; OAsmShape := nil; OAsmKind := nil; OAsmInl := nil; OAsmFb := nil; OTASlot := nil;
+  OTAKMax := nil; OTADisp := nil; OLTC := nil; OLTCOf := nil; OLoopOnce := nil; OOnceOf := nil; OOnceClr := nil;
+  OOnceCallee := nil; OOnceGuardW := nil; OFactShape := nil; OFactKind := nil; OEndShape := nil; OEndKind := nil;
+  OVCode := nil; OVTpl := nil; OVPC := nil; OVFb := nil; OVRole := nil; OVSite := nil; OVFrame := nil;
+  OSites := nil; OInlBan := nil; OFS := nil; OPhiArg := nil; ORepl := nil; OOrder := nil; OSiteTop := nil;
+  OElided := nil; OVDesc := nil; OVDropReg := nil; OLive := nil; OTplLive := nil; OHandlerLive := nil;
+  OTplLiveTryPC := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
+  OUpvNode := nil; OUpvEp := nil; OUpvBlk := nil; OGuards := nil; OGuardJumps := nil; OGJ := nil; OCold := nil;
+  OBranchFix := nil;
+end;
+
+{ the engine is gone, and with the thread's last one that compiled what they share }
+procedure JitCompilerDone;
+begin
+  if not JitCompiled then Exit;
+  JitCompiled := False;
+  Dec(JitEngines);
+  if JitEngines = 0 then JitCompilerFree;
+end;
+
 function JitOn: Boolean;
 {$IFDEF LINUX}var Cmds: TSysResult;{$ENDIF}
 begin
-  JitMainThread := GetCurrentThreadId;
   { JitPublish's barrier: registered once for the process, where the kernel has it }
   {$IFDEF LINUX}
   Cmds := Do_SysCall(syscall_nr_membarrier, MEMBARRIER_CMD_QUERY, 0, 0);
   JitSyncCore := (Cmds > 0) and ((Cmds and MEMBARRIER_CMD_PRIVATE_EXPEDITED_SYNC_CORE) <> 0) and
     (Do_SysCall(syscall_nr_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED_SYNC_CORE, 0, 0) = 0);
   {$ENDIF}
-  JitFsVStack := PtrInt(PtrUInt(@VStack) - JitFsBase);
-  JitFsGlobalObj := PtrInt(PtrUInt(@GlobalObj) - JitFsBase);
-  JitFsGLexCells := PtrInt(PtrUInt(@GLexCells) - JitFsBase);
-  JitFsNurseryStart := PtrInt(PtrUInt(@NurseryStart) - JitFsBase);
-  JitFsNurseryLimit := PtrInt(PtrUInt(@NurseryLimit) - JitFsBase);
-  JitFsNurseryTop := PtrInt(PtrUInt(@NurseryTop) - JitFsBase);
-  JitFsArrayIterNext := PtrInt(PtrUInt(@ArrayIterNextFn) - JitFsBase);
-  JitFsGenNext := PtrInt(PtrUInt(@GenNextFn) - JitFsBase);
-  JitFsGenStepRet := PtrInt(PtrUInt(@GenStepRet) - JitFsBase);
-  JitFsFrames := PtrInt(PtrUInt(@Frames) - JitFsBase);
-  JitFsFrameTop := PtrInt(PtrUInt(@FrameTop) - JitFsBase);
-  JitFsStackTop := PtrInt(PtrUInt(@StackTop) - JitFsBase);
-  JitFsJitDepth := PtrInt(PtrUInt(@JitDepth) - JitFsBase);
-  JitFsJitDepthMax := PtrInt(PtrUInt(@JitDepthMax) - JitFsBase);
-  JitFsStackFloor := PtrInt(PtrUInt(@JitStackFloor) - JitFsBase);
-  JitFsFrameLimit := PtrInt(PtrUInt(@FrameLimit) - JitFsBase);
-  JitFsGenYielded := PtrInt(PtrUInt(@GenYielded) - JitFsBase);
-  JitFsCurNewTarget := PtrInt(PtrUInt(@CurNewTarget) - JitFsBase);
-  JitFsNativeData := PtrInt(PtrUInt(@NativeData) - JitFsBase);
-  JitFsNativeSelf := PtrInt(PtrUInt(@NativeSelf) - JitFsBase);
-  JitFsMegaICTab := PtrInt(PtrUInt(@MegaICTab) - JitFsBase);
-  JitFsInterrupt := PtrInt(PtrUInt(@Interrupt) - JitFsBase);
-  JitFsGCEpoch := PtrInt(PtrUInt(@GCEpoch) - JitFsBase);
-  JitFsArrayProto := PtrInt(PtrUInt(@ArrayProto) - JitFsBase);
-  JitFsObjectProto := PtrInt(PtrUInt(@ObjectProto) - JitFsBase);
-  JitFsHandlers := PtrInt(PtrUInt(@Handlers) - JitFsBase);
-  JitFsHandlerTop := PtrInt(PtrUInt(@HandlerTop) - JitFsBase);
-  JitFsOpenUpvals := PtrInt(PtrUInt(@OpenUpvals) - JitFsBase);
-  JitFsOpenCount := PtrInt(PtrUInt(@OpenCount) - JitFsBase);
-  JitFsInstrCounted := PtrInt(PtrUInt(@InstrCounted) - JitFsBase);
-  JitFsFunctionProto := PtrInt(PtrUInt(@FunctionProto) - JitFsBase);
-  JitFsHIFPShape := PtrInt(PtrUInt(@HIFPShape) - JitFsBase);
-  JitFsGeneratorProto := PtrInt(PtrUInt(@GeneratorProto) - JitFsBase);
-  JitFsIteratorProto := PtrInt(PtrUInt(@IteratorProto) - JitFsBase);
-  JitFsIterSelf := PtrInt(PtrUInt(@IterSelfFn) - JitFsBase);
-  JitFsGIShapeGP := PtrInt(PtrUInt(@GIShapeGP) - JitFsBase);
-  JitFsGIShapeIP := PtrInt(PtrUInt(@GIShapeIP) - JitFsBase);
-  JitFsGISlotGP := PtrInt(PtrUInt(@GISlotGP) - JitFsBase);
-  JitFsGISlotIP := PtrInt(PtrUInt(@GISlotIP) - JitFsBase);
-  JitFsGIOkGP := PtrInt(PtrUInt(@GIOkGP) - JitFsBase);
-  JitFsGIOkIP := PtrInt(PtrUInt(@GIOkIP) - JitFsBase);
-  JitFsMapIterNext := PtrInt(PtrUInt(@MapIterNextFn) - JitFsBase);
-  JitFsMapProto := PtrInt(PtrUInt(@MapProto) - JitFsBase);
-  JitFsMapIterProto := PtrInt(PtrUInt(@MapIterProto) - JitFsBase);
-  JitFsMapIterFn := PtrInt(PtrUInt(@MapIterFnPublic) - JitFsBase);
-  JitFsMSIShape0 := PtrInt(PtrUInt(@MSIShape[0]) - JitFsBase);
-  JitFsMSIShape1 := JitFsMSIShape0 + SizeOf(MSIShape[0]);   { (element 1: element 0's address and a constant, not @MSIShape[1]) }
-  JitFsMSIVer0 := PtrInt(PtrUInt(@MSIVer[0]) - JitFsBase);
-  JitFsMSIVer1 := JitFsMSIVer0 + SizeOf(MSIVer[0]);   { (element 1: element 0's address and a constant, not @MSIVer[1]) }
-  JitFsMSISlot0 := PtrInt(PtrUInt(@MSISlot[0]) - JitFsBase);
-  JitFsMSISlot1 := JitFsMSISlot0 + SizeOf(MSISlot[0]);   { (element 1: element 0's address and a constant, not @MSISlot[1]) }
-  JitFsMapIterShape := PtrInt(PtrUInt(@MapSetIterShapes[0]) - JitFsBase);
-  JitFsCoverageOn := PtrInt(PtrUInt(@CoverageOn) - JitFsBase);
-  JitFsProfileOn := PtrInt(PtrUInt(@ProfileOn) - JitFsBase);
-  JitFsInstrLeft := PtrInt(PtrUInt(@InstrLeft) - JitFsBase);
-  JitFsFrameLimitBase := PtrInt(PtrUInt(@FrameLimitBase) - JitFsBase);
-  { the code's fs-relative loads take a signed 32-bit displacement }
-  if (Abs(JitFsVStack) > $7FFFFFF0) or (Abs(JitFsNurseryStart) > $7FFFFFF0) or (Abs(JitFsNurseryLimit) > $7FFFFFF0) or
-     (Abs(JitFsNurseryTop) > $7FFFFFF0) or (Abs(JitFsArrayIterNext) > $7FFFFFF0) or (Abs(JitFsGenNext) > $7FFFFFF0) or (Abs(JitFsFrames) > $7FFFFFF0) or (Abs(JitFsFrameTop) > $7FFFFFF0) or
-     (Abs(JitFsStackTop) > $7FFFFFF0) or (Abs(JitFsJitDepth) > $7FFFFFF0) or
-     (Abs(JitFsJitDepthMax) > $7FFFFFF0) or (Abs(JitFsStackFloor) > $7FFFFFF0) or (Abs(JitFsGlobalObj) > $7FFFFFF0) or
-     (Abs(JitFsGLexCells) > $7FFFFFF0) or (Abs(JitFsCurNewTarget) > $7FFFFFF0) or
-     (Abs(JitFsNativeData) > $7FFFFFF0) or (Abs(JitFsNativeSelf) > $7FFFFFF0) or (Abs(JitFsMegaICTab) > $7FFFFFF0) or
-     (Abs(JitFsInterrupt) > $7FFFFFF0) or (Abs(JitFsGCEpoch) > $7FFFFFF0) or (Abs(JitFsArrayProto) > $7FFFFFF0) or
-     (Abs(JitFsObjectProto) > $7FFFFFF0) or (Abs(JitFsHandlers) > $7FFFFFF0) or (Abs(JitFsHandlerTop) > $7FFFFFF0) or
-     (Abs(JitFsOpenUpvals) > $7FFFFFF0) or (Abs(JitFsOpenCount) > $7FFFFFF0) or
-     (Abs(JitFsInstrCounted) > $7FFFFFF0) or (Abs(JitFsCoverageOn) > $7FFFFFF0) or (Abs(JitFsProfileOn) > $7FFFFFF0) or
-     (Abs(JitFsFunctionProto) > $7FFFFFF0) or (Abs(JitFsHIFPShape) > $7FFFFFF0) or
-     (Abs(JitFsGeneratorProto) > $7FFFFFF0) or (Abs(JitFsIteratorProto) > $7FFFFFF0) or (Abs(JitFsIterSelf) > $7FFFFFF0) or
-     (Abs(JitFsGIShapeGP) > $7FFFFFF0) or (Abs(JitFsGIShapeIP) > $7FFFFFF0) or (Abs(JitFsGISlotGP) > $7FFFFFF0) or
-     (Abs(JitFsGISlotIP) > $7FFFFFF0) or (Abs(JitFsGIOkGP) > $7FFFFFF0) or (Abs(JitFsGIOkIP) > $7FFFFFF0) or
-     (Abs(JitFsMapIterNext) > $7FFFFFF0) or (Abs(JitFsMapProto) > $7FFFFFF0) or (Abs(JitFsMapIterProto) > $7FFFFFF0) or
-     (Abs(JitFsMapIterFn) > $7FFFFFF0) or (Abs(JitFsMSIShape0) > $7FFFFFF0) or (Abs(JitFsMSIShape1) > $7FFFFFF0) or
-     (Abs(JitFsMSIVer0) > $7FFFFFF0) or (Abs(JitFsMSIVer1) > $7FFFFFF0) or (Abs(JitFsMSISlot0) > $7FFFFFF0) or
-     (Abs(JitFsMSISlot1) > $7FFFFFF0) or (Abs(JitFsMapIterShape) > $7FFFFFF0) or
-     (Abs(JitFsInstrLeft) > $7FFFFFF0) or (Abs(JitFsFrameLimit) > $7FFFFFF0) or (Abs(JitFsFrameLimitBase) > $7FFFFFF0) or
-     (Abs(JitFsGenYielded) > $7FFFFFF0) or (Abs(JitFsGenStepRet) > $7FFFFFF0) then
-    JitEnabled := 0;
+  JitVarVStack := PtrInt(PtrUInt(@VStack) - JitVarBase);
+  JitVarGlobalObj := PtrInt(PtrUInt(@GlobalObj) - JitVarBase);
+  JitVarGLexCells := PtrInt(PtrUInt(@GLexCells) - JitVarBase);
+  JitVarNurseryStart := PtrInt(PtrUInt(@NurseryStart) - JitVarBase);
+  JitVarNurseryLimit := PtrInt(PtrUInt(@NurseryLimit) - JitVarBase);
+  JitVarNurseryTop := PtrInt(PtrUInt(@NurseryTop) - JitVarBase);
+  JitVarArrayIterNext := PtrInt(PtrUInt(@ArrayIterNextFn) - JitVarBase);
+  JitVarGenNext := PtrInt(PtrUInt(@GenNextFn) - JitVarBase);
+  JitVarGenStepRet := PtrInt(PtrUInt(@GenStepRet) - JitVarBase);
+  JitVarFrames := PtrInt(PtrUInt(@Frames) - JitVarBase);
+  JitVarFrameTop := PtrInt(PtrUInt(@FrameTop) - JitVarBase);
+  JitVarStackTop := PtrInt(PtrUInt(@StackTop) - JitVarBase);
+  JitVarJitDepth := PtrInt(PtrUInt(@JitDepth) - JitVarBase);
+  JitVarJitDepthMax := PtrInt(PtrUInt(@JitDepthMax) - JitVarBase);
+  JitVarStackFloor := PtrInt(PtrUInt(@JitStackFloor) - JitVarBase);
+  JitVarFrameLimit := PtrInt(PtrUInt(@FrameLimit) - JitVarBase);
+  JitVarGenYielded := PtrInt(PtrUInt(@GenYielded) - JitVarBase);
+  JitVarCurNewTarget := PtrInt(PtrUInt(@CurNewTarget) - JitVarBase);
+  JitVarNativeData := PtrInt(PtrUInt(@NativeData) - JitVarBase);
+  JitVarNativeSelf := PtrInt(PtrUInt(@NativeSelf) - JitVarBase);
+  JitVarMegaICTab := PtrInt(PtrUInt(@MegaICTab) - JitVarBase);
+  JitVarInterrupt := PtrInt(PtrUInt(@Interrupt) - JitVarBase);
+  JitVarGCEpoch := PtrInt(PtrUInt(@GCEpoch) - JitVarBase);
+  JitVarArrayProto := PtrInt(PtrUInt(@ArrayProto) - JitVarBase);
+  JitVarObjectProto := PtrInt(PtrUInt(@ObjectProto) - JitVarBase);
+  JitVarHandlers := PtrInt(PtrUInt(@Handlers) - JitVarBase);
+  JitVarHandlerTop := PtrInt(PtrUInt(@HandlerTop) - JitVarBase);
+  JitVarOpenUpvals := PtrInt(PtrUInt(@OpenUpvals) - JitVarBase);
+  JitVarOpenCount := PtrInt(PtrUInt(@OpenCount) - JitVarBase);
+  JitVarInstrCounted := PtrInt(PtrUInt(@InstrCounted) - JitVarBase);
+  JitVarFunctionProto := PtrInt(PtrUInt(@FunctionProto) - JitVarBase);
+  JitVarHIFPShape := PtrInt(PtrUInt(@HIFPShape) - JitVarBase);
+  JitVarGeneratorProto := PtrInt(PtrUInt(@GeneratorProto) - JitVarBase);
+  JitVarIteratorProto := PtrInt(PtrUInt(@IteratorProto) - JitVarBase);
+  JitVarIterSelf := PtrInt(PtrUInt(@IterSelfFn) - JitVarBase);
+  JitVarGIShapeGP := PtrInt(PtrUInt(@GIShapeGP) - JitVarBase);
+  JitVarGIShapeIP := PtrInt(PtrUInt(@GIShapeIP) - JitVarBase);
+  JitVarGISlotGP := PtrInt(PtrUInt(@GISlotGP) - JitVarBase);
+  JitVarGISlotIP := PtrInt(PtrUInt(@GISlotIP) - JitVarBase);
+  JitVarGIOkGP := PtrInt(PtrUInt(@GIOkGP) - JitVarBase);
+  JitVarGIOkIP := PtrInt(PtrUInt(@GIOkIP) - JitVarBase);
+  JitVarMapIterNext := PtrInt(PtrUInt(@MapIterNextFn) - JitVarBase);
+  JitVarMapProto := PtrInt(PtrUInt(@MapProto) - JitVarBase);
+  JitVarMapIterProto := PtrInt(PtrUInt(@MapIterProto) - JitVarBase);
+  JitVarMapIterFn := PtrInt(PtrUInt(@MapIterFnPublic) - JitVarBase);
+  JitVarMSIShape0 := PtrInt(PtrUInt(@MSIShape[0]) - JitVarBase);
+  JitVarMSIShape1 := JitVarMSIShape0 + SizeOf(MSIShape[0]);   { (element 1: element 0's address and a constant, not @MSIShape[1]) }
+  JitVarMSIVer0 := PtrInt(PtrUInt(@MSIVer[0]) - JitVarBase);
+  JitVarMSIVer1 := JitVarMSIVer0 + SizeOf(MSIVer[0]);   { (element 1: element 0's address and a constant, not @MSIVer[1]) }
+  JitVarMSISlot0 := PtrInt(PtrUInt(@MSISlot[0]) - JitVarBase);
+  JitVarMSISlot1 := JitVarMSISlot0 + SizeOf(MSISlot[0]);   { (element 1: element 0's address and a constant, not @MSISlot[1]) }
+  JitVarMapIterShape := PtrInt(PtrUInt(@MapSetIterShapes[0]) - JitVarBase);
+  JitVarCoverageOn := PtrInt(PtrUInt(@CoverageOn) - JitVarBase);
+  JitVarProfileOn := PtrInt(PtrUInt(@ProfileOn) - JitVarBase);
+  JitVarInstrLeft := PtrInt(PtrUInt(@InstrLeft) - JitVarBase);
+  JitVarFrameLimitBase := PtrInt(PtrUInt(@FrameLimitBase) - JitVarBase);
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }
   if JitEnabled = 1 then JitReadHot;

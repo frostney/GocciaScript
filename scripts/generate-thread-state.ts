@@ -13,6 +13,11 @@
  *                             and is in no image (ThreadStateAddContext)
  *   { thread-owned: <why> }   the thread's, whichever engine it runs: nothing saves it (ThreadStateAddOwned)
  *
+ * and one after the word `threadvar` itself, for every threadvar of that section:
+ *
+ *   threadvar { thread-scratch: <why> }   what a call fills for itself and no later one reads: nothing saves it
+ *                                         (ThreadStateAddScratch)
+ *
  * Threadvars in an include file (`{$I x.inc}`) belong to the unit
  * that includes it, under the conditions around the include.
  *
@@ -41,13 +46,14 @@ const SECTION_END = new Set([
 const CALLING = new Set(["cdecl", "stdcall", "register", "pascal", "safecall", "oldfpccall", "mwpascal", "varargs"]);
 
 type Token = { kind: "directive" | "mark" | "string" | "word" | "symbol"; text: string };
-type Mark = "pre-engine" | "thread-owned";
+type Mark = "pre-engine" | "thread-owned" | "thread-scratch";
 export type ThreadVar = { name: string; conditions: string[]; mark: Mark | null };
 
 const REGISTER: Record<Mark | "engine", string> = {
   engine: "ThreadStateAdd",
   "pre-engine": "ThreadStateAddContext",
   "thread-owned": "ThreadStateAddOwned",
+  "thread-scratch": "ThreadStateAddScratch",
 };
 
 function tokenize(src: string): Token[] {
@@ -62,7 +68,7 @@ function tokenize(src: string): Token[] {
       const body = src.slice(i + 1, j);
       if (body.startsWith("$")) out.push({ kind: "directive", text: src.slice(i, j + 1) });
       else {
-        const m = /^\s*(pre-engine|thread-owned):\s*\S/.exec(body);
+        const m = /^\s*(pre-engine|thread-owned|thread-scratch):\s*\S/.exec(body);
         if (m) out.push({ kind: "mark", text: m[1] });
       }
       i = j + 1;
@@ -134,6 +140,7 @@ export function scanUnit(
   // declares threadvars, and one that opens or ends a section leaves it so for the text after it
   let inSection = false;
   let mark: Mark | null = null;
+  let scratch = false;
 
   const walk = (tokens: Token[], file: string, depth: number) => {
     if (depth > 16) throw new Error(`${file}: includes nested too deeply`);
@@ -177,6 +184,8 @@ export function scanUnit(
       if (lower === "threadvar") {
         inSection = true;
         mark = null;
+        scratch = tokens[i + 1]?.kind === "mark" && tokens[i + 1].text === "thread-scratch";
+        if (scratch) i++;
         i++;
         continue;
       }
@@ -185,6 +194,8 @@ export function scanUnit(
         continue;
       }
       if (t.kind === "mark") {
+        if (scratch || t.text === "thread-scratch")
+          throw new Error(`${file}: a thread-scratch mark covers a whole section, right after \`threadvar\``);
         mark = t.text as Mark;
         i++;
         continue;
@@ -218,7 +229,7 @@ export function scanUnit(
         i++;
         if (tokens[i]?.text === ";") i++;
       }
-      for (const name of names) vars.push({ name, conditions: conditions(), mark });
+      for (const name of names) vars.push({ name, conditions: conditions(), mark: scratch ? "thread-scratch" : mark });
       mark = null;
     }
   };
@@ -345,6 +356,10 @@ implementation
 {$I part.inc}
 {$ENDIF}
 var G: Integer;
+threadvar { thread-scratch: a pass's own }
+  S1: Integer;
+  { and its list }
+  S2: array of Byte;
 threadvar Z: array[0..3] of array of Byte;
 initialization
 end.`;
@@ -363,6 +378,8 @@ end.`;
     "Pending||",
     "Q||",
     "P1|{$IF DEFINED(FOO)}|",
+    "S1||thread-scratch",
+    "S2||thread-scratch",
     "Z||",
   ];
   if (r.unit !== "A.B" || JSON.stringify(got) !== JSON.stringify(want)) {
@@ -372,7 +389,7 @@ end.`;
   const text = renderInclude("A.B", r.vars);
   if (!text.includes("{$IFDEF UNIX}{$ELSE}ThreadStateAdd(R, SizeOf(R), 'A.B.R');{$ENDIF}"))
     throw new Error(`self-test: render\n${text}`);
-  if (!text.includes("ThreadStateAddOwned(Run, ") || !text.includes("ThreadStateAddContext(Files, "))
+  if (!text.includes("ThreadStateAddOwned(Run, ") || !text.includes("ThreadStateAddScratch(S2, ") || !text.includes("ThreadStateAddContext(Files, "))
     throw new Error(`self-test: kinds\n${text}`);
   console.log("self-test passed");
 }

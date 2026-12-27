@@ -1,8 +1,8 @@
 program SandboxHostJitTest;
 
-{ TGocciaSandboxHost.CompileRootRuns (ADR 0276): the root run's thread claims the JIT, so its hot code runs compiled
-  under the instruction cap and deadline the host sets, and stops at either in time; a runScript child, on a thread
-  of its own, stays interpreted; the claim is free again once the run ends. Without the option the root run is
+{ TGocciaSandboxHost.CompileRootRuns (ADR 0276): the root run's hot code runs compiled under the instruction cap and
+  deadline the host sets, and stops at either in time; a runScript child, on a thread of its own, stays interpreted;
+  root runs at the same time all compile. Without the option the root run is
   interpreted. The same holds when every engine is a clone of an engine template's image (OnEngineTemplate, ADR 0274).
   Prints "Sandbox host JIT: passed". }
 
@@ -128,9 +128,23 @@ begin
       R.ErrorMessage]));
 end;
 
+type
+  TSideRun = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Outcome: TGocciaSandboxRunResult;
+  end;
+
+procedure TSideRun.Execute;
+var Took: QWord;
+begin
+  Outcome := RunCase(True, MAIN, 10000, 1000000000, Took);
+end;
+
 { every case, on the engines RunCase gives (Template's clones, or built) }
 procedure RunCases(const AEngines: string);
-var R: TGocciaSandboxRunResult; Took: QWord; Compiled: string;
+var R: TGocciaSandboxRunResult; Took: QWord; Compiled: string; Sides: array[1..4] of TSideRun; I: Integer;
 begin
   {$IFDEF GOCCIA_JIT}Compiled := 'compiled';{$ELSE}Compiled := 'interpreted';{$ENDIF}
   if GetEnvironmentVariable('GOCCIA_JIT') = '0' then Compiled := 'interpreted';
@@ -142,11 +156,15 @@ begin
   R := RunCase(False, MAIN, 10000, 1000000000, Took);
   Expect(AEngines + ', no CompileRootRuns', R, 'root interpreted 12512500' + LineEnding +
     'child interpreted 12512500');
-  { the claim went back after each run }
-  {$IFDEF GOCCIA_JIT}
-  if not JitClaimThread then Fail(AEngines + ': the root run kept the JIT claim')
-  else JitReleaseThread;
-  {$ENDIF}
+  { root runs side by side: each compiles }
+  for I := Low(Sides) to High(Sides) do Sides[I] := TSideRun.Create(False);
+  for I := Low(Sides) to High(Sides) do
+  begin
+    Sides[I].WaitFor;
+    Expect(Format('%s, side by side %d', [AEngines, I]), Sides[I].Outcome, 'root ' + Compiled + ' 12512500' +
+      LineEnding + 'child interpreted 12512500');
+    Sides[I].Free;
+  end;
   { a compiled loop that allocates nothing stops at the deadline, and at the cap }
   R := RunCase(True, TIGHT, 300, 1000000000000, Took);
   if R.FailureKind <> sfkTimeout then

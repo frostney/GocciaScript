@@ -98,7 +98,6 @@ type
 procedure TLeakingEngineThread.Execute;
 begin
   try
-    JitTakeThread;
     { the engine is never freed }
     CodeAddress := RunFixture(TGocciaEngine.Create, 'jit-thread.js');
     RunThreadvarCleanups;
@@ -119,7 +118,6 @@ begin
   finally
     Thread.Free;
   end;
-  JitTakeThread;
 end;
 
 begin

@@ -72,7 +72,6 @@ procedure TGocciaREPLThread.Execute;
 begin
   try
     try
-      JitTakeThread;
       FApp.RunSession;
     except
       on E: Exception do

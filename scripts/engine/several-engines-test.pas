@@ -1541,6 +1541,7 @@ begin
   end;
   for V in ThreadContextVars do WriteLn('pre-engine ', V.Offset, ' ', V.Size, ' ', V.Name);
   for V in ThreadOwnedVars do WriteLn('thread-owned ', V.Offset, ' ', V.Size, ' ', V.Name);
+  for V in ThreadScratchVars do WriteLn('thread-scratch ', V.Offset, ' ', V.Size, ' ', V.Name);
   for V in EngineSwitchRanges do WriteLn('moves ', V.Offset, ' ', V.Size, ' ');
 end;
 

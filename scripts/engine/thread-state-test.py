@@ -68,7 +68,7 @@ def main():
         entry = registered.get(offset - base)
         start = offset - base
         moved = sum(max(0, min(start + size, till) - max(start, first)) for first, till in moves)
-        if moved != (size if entry and entry[0] != "thread-owned" else 0):
+        if moved != (size if entry and entry[0] not in ("thread-owned", "thread-scratch") else 0):
             problems.append(f"{unit}: {name}: a change of engine moves {moved} of its {size} bytes")
         if not unit.startswith("GOCCIA."):
             if unit not in RUNTIME_UNITS:
@@ -89,7 +89,8 @@ def main():
     if not moves or kinds.count("engine") < 500 or kinds.count("thread-owned") < 10:
         sys.exit(f"the program lists only {len(registered)} threadvars")
     print(f"Thread state: {len(registered)} threadvars registered, none missing "
-          f"({kinds.count('engine')} engine, {kinds.count('pre-engine')} pre-engine, {kinds.count('thread-owned')} thread-owned)")
+          f"({kinds.count('engine')} engine, {kinds.count('pre-engine')} pre-engine, {kinds.count('thread-owned')} thread-owned, "
+          f"{kinds.count('thread-scratch')} thread-scratch)")
 
 
 if __name__ == "__main__":

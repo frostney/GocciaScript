@@ -177,6 +177,9 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
   classes), gets a `{ thread-owned: why }` comment directly above it, and is never copied. It must not name an
   engine's memory. A large table that does not differ between engines belongs here, since every byte that moves takes
   time at each change of engine.
+- What a call fills for itself and no later call reads, such as the JIT's code buffer and its lists for the template
+  it compiles, is a section of its own, `threadvar { thread-scratch: why }`: never copied either, and free to hold
+  what another engine left.
 - Nothing may keep an engine's threadvar's address where another engine can be used in between: after the change the
   address is the other one's. What another thread stores into, such as a stop, is pointed at the saved copy while the
   engine is away (`MoveStops` in `Goccia.VM`).

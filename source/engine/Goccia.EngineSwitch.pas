@@ -124,7 +124,7 @@ const
   Free Pascal's can lie, which nobody registers }
 procedure MakeRanges;
 var
-  Owned: TArray<TThreadStateVar>;
+  Stays: TArray<TThreadStateVar>;
   List: TArray<TThreadStateVar>;
   Found: TArray<TRange>;
   V: TThreadStateVar;
@@ -150,7 +150,7 @@ var
     From := ABefore.Offset + ABefore.Size;
     if AVar.Offset = From then Exit(True);
     if (AVar.Offset - From >= SAVED_ALIGN) or (UnitOf(ABefore) <> UnitOf(AVar)) then Exit(False);
-    for W in Owned do
+    for W in Stays do
       if (W.Offset < AVar.Offset) and (W.Offset + W.Size > From) then Exit(False);
     Result := True;
   end;
@@ -158,7 +158,7 @@ begin
   EnterCriticalSection(RangesLock);
   try
     if Ranges <> nil then Exit;
-    Owned := ThreadOwnedVars;
+    Stays := Concat(ThreadOwnedVars, ThreadScratchVars);
     Base := ThreadStateBase;
     List := ThreadContextVars;
     N := Length(List);

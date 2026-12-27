@@ -8,9 +8,8 @@ program JitLimitsTest;
   (GOCCIA_JIT=0) and the JIT's (GOCCIA_JIT_HOT=1) must be equal: jit-limits-test.py compares them. With clone, every
   engine is a clone of one engine template's image (ADR 0274) and the last line says how many were.
 
-  jit-limits-test stops: on a thread that claims the JIT (JitClaimThread), stops compiled loops that allocate
-  nothing by their deadline, by an abort handle requested from another thread and by an instruction cap, each in
-  time, and checks that the claim is one thread's at a time and goes back on release.
+  jit-limits-test stops: on a thread of its own, stops compiled loops that allocate nothing by their deadline, by an
+  abort handle requested from another thread and by an instruction cap, each in time.
 
   jit-limits-test threshold N: sets the compile threshold to N (JitSetCompileThreshold) and runs a counted program
   whose function and loop are entered 60 times.
@@ -18,9 +17,9 @@ program JitLimitsTest;
   jit-limits-test reuse: one engine runs a generator function uncounted, then counts a second run that starts it
   past the optimizing tier's threshold, and prints that run's line, which must be the interpreter's.
 
-  jit-limits-test handoff: an engine on the main thread compiles code with define and private-member caches, another
-  thread claims the JIT, compiles, runs and frees an engine of its own and releases the claim, the freed memory is
-  reused, and the first engine's compiled code then runs again with its own caches intact. }
+  jit-limits-test between: an engine on the main thread compiles code with define and private-member caches, another
+  thread compiles, runs and frees an engine of its own, the freed memory is reused, and the first engine's compiled
+  code then runs again with its own caches intact. }
 
 {$mode delphiunicode}{$H+}
 { the builds with the JIT (Goccia.Checks.inc) }
@@ -299,15 +298,15 @@ end;
 
 const
   { object literals (opDefProp) and private members (opGetPriv, opSetPriv) in a function compiled on its first calls }
-  HANDOFF_SETUP = 'class P { #x; constructor(v) { this.#x = v; } get x() { return this.#x; } }' + LineEnding +
+  BETWEEN_SETUP = 'class P { #x; constructor(v) { this.#x = v; } get x() { return this.#x; } }' + LineEnding +
     'function mk(i) { const o = { a: i, b: i + 1, c: new P(i) }; return o.a + o.b + o.c.x; }' + LineEnding +
     'globalThis.again = () => { let t = 0; for (let i = 0; i < 200; i++) t += mk(i); return t; };' + LineEnding +
     'console.log(String(again()));';
-  HANDOFF_AGAIN = 'console.log(String(again()));';
+  BETWEEN_AGAIN = 'console.log(String(again()));';
   { 60 calls of hot and 60 back edges of the loop: compiled under a threshold of 50, not under one of 100 }
   THRESHOLD_SOURCE = 'function hot(i) { return (i * 3 + 1) | 0; }' + LineEnding +
     'let s = 0; for (let i = 0; i < 60; i++) s = (s + hot(i)) | 0; console.log(String(s));';
-  HANDOFF_SUM = '59900';
+  BETWEEN_SUM = '59900';
   { a generator function compiled in an uncounted run, then started 3000 times in a counted one: its entry count
     runs out at a generator start (XJitGenStart), which must not build a region under the count }
   REUSE_SETUP = 'globalThis.g = function* (n = 3) { for (let i = 0; i < n; i++) { const v = i * i; yield v + 1; } };' +
@@ -317,53 +316,48 @@ const
     'console.log(String(t));';
 
 type
-  THandoffThread = class(TThread)
+  TBetweenThread = class(TThread)
   protected
     procedure Execute; override;
   public
     Failure: string;
   end;
 
-procedure THandoffThread.Execute;
+procedure TBetweenThread.Execute;
 var Engine: TGocciaEngine; Sink: TSink;
 begin
   try
-    {$IFDEF GOCCIA_JIT}Check(JitClaimThread, 'the second thread could not claim the JIT');{$ENDIF}
+    Sink := TSink.Create;
+    Sink.Lines := TStringList.Create;
     try
-      Sink := TSink.Create;
-      Sink.Lines := TStringList.Create;
+      Engine := NewEngine(Sink);
       try
-        Engine := NewEngine(Sink);
-        try
-          Engine.Run('second.js', HANDOFF_SETUP);
-        finally
-          Engine.Free;
-        end;
-        Check((Sink.Lines.Count = 1) and (Sink.Lines[0] = HANDOFF_SUM), 'the second engine printed ' + Sink.Lines.Text);
+        Engine.Run('second.js', BETWEEN_SETUP);
       finally
-        Sink.Lines.Free;
-        Sink.Free;
+        Engine.Free;
       end;
+      Check((Sink.Lines.Count = 1) and (Sink.Lines[0] = BETWEEN_SUM), 'the second engine printed ' + Sink.Lines.Text);
     finally
-      {$IFDEF GOCCIA_JIT}JitReleaseThread;{$ENDIF}
+      Sink.Lines.Free;
+      Sink.Free;
     end;
   except
     on E: Exception do Failure := E.Message;
   end;
 end;
 
-{ the first engine's compiled caches outlive another thread's engine that held the JIT meanwhile }
-procedure RunHandoff;
+{ the first engine's compiled caches outlive another thread's engine that compiled meanwhile }
+procedure RunBetween;
 var
-  Engine: TGocciaEngine; Sink: TSink; Second: THandoffThread; Blocks: array of Pointer; I, J, Size, Changed: Integer;
+  Engine: TGocciaEngine; Sink: TSink; Second: TBetweenThread; Blocks: array of Pointer; I, J, Size, Changed: Integer;
 begin
   Sink := TSink.Create;
   Sink.Lines := TStringList.Create;
   try
     Engine := NewEngine(Sink);
     try
-      Engine.Run('first.js', HANDOFF_SETUP);
-      Second := THandoffThread.Create(True, 64 * 1024 * 1024);
+      Engine.Run('first.js', BETWEEN_SETUP);
+      Second := TBetweenThread.Create(True, 64 * 1024 * 1024);
       try
         Second.Start;
         Second.WaitFor;
@@ -379,7 +373,7 @@ begin
         Blocks[I] := GetMem(Size);
         FillChar(Blocks[I]^, Size, $A5);
       end;
-      Engine.Run('again.js', HANDOFF_AGAIN);
+      Engine.Run('again.js', BETWEEN_AGAIN);
       { a cache freed under the first engine's code would be filled again by that code, into these blocks }
       Changed := 0;
       for I := 0 to High(Blocks) do
@@ -397,7 +391,7 @@ begin
     finally
       Engine.Free;
     end;
-    Check((Sink.Lines.Count = 2) and (Sink.Lines[0] = HANDOFF_SUM) and (Sink.Lines[1] = HANDOFF_SUM),
+    Check((Sink.Lines.Count = 2) and (Sink.Lines[0] = BETWEEN_SUM) and (Sink.Lines[1] = BETWEEN_SUM),
       'the first engine printed ' + Sink.Lines.Text);
   finally
     Sink.Lines.Free;
@@ -430,22 +424,10 @@ begin
   end;
 end;
 
-var
-  ClaimSeen: Integer = 0;
-
 procedure TStopsThread.Execute;
 begin
   try
-    {$IFDEF GOCCIA_JIT}
-    Check(JitClaimThread, 'the run thread could not claim the JIT');
-    { held: no other thread takes it }
-    InterLockedExchange(ClaimSeen, 1);
-    {$ENDIF}
-    try
-      RunStops;
-    finally
-      {$IFDEF GOCCIA_JIT}JitReleaseThread;{$ENDIF}
-    end;
+    RunStops;
   except
     on E: Exception do Failure := E.Message;
   end;
@@ -477,26 +459,17 @@ begin
       Stops := TStopsThread.Create(True, 64 * 1024 * 1024);
       try
         Stops.Start;
-        {$IFDEF GOCCIA_JIT}
-        while (ClaimSeen = 0) and not Stops.Finished do Sleep(1);
-        if ClaimSeen = 1 then Check(not JitClaimThread, 'a second thread claimed the JIT while it was held');
-        {$ENDIF}
         Stops.WaitFor;
         Check(Stops.Failure = '', Stops.Failure);
       finally
         Stops.Free;
       end;
-      {$IFDEF GOCCIA_JIT}
-      { released: the claim is free again }
-      Check(JitClaimThread, 'the claim was not released');
-      JitReleaseThread;
-      {$ENDIF}
       WriteLn('stops ok');
     end
-    else if ParamStr(1) = 'handoff' then
+    else if ParamStr(1) = 'between' then
     begin
-      RunHandoff;
-      WriteLn('handoff ok');
+      RunBetween;
+      WriteLn('between ok');
     end
     else if ParamStr(1) = 'reuse' then WriteLn('reuse ', RunReuse)
     else if ParamStr(1) = 'threshold' then
@@ -508,7 +481,7 @@ begin
     end
     else
     begin
-      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | handoff | reuse | threshold N');
+      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | between | reuse | threshold N');
       Halt(2);
     end;
   except

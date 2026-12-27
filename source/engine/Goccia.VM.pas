@@ -184,8 +184,8 @@ threadvar
   InstrLeft: Int64;
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
-  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
-    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, has
+    requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
     does not keep. The baseline's code keeps every limit: while
     InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
     and checks FrameLimit at calls }
@@ -340,25 +340,13 @@ procedure VMInit;
   engine (the register and frame stacks, whether the JIT runs here) made again; VMAttachedVars lists those threadvars }
 procedure VMAttachClone;
 function VMAttachedVars: TArray<Pointer>;
-{ the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
-  host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
-  A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
-  limits are armed or disarmed. }
-procedure JitTakeThread;
 { Intrinsic and host installation run in the interpreter without counting entries toward compilation.
   Pass the previous block returned by BeginJitSetup to EndJitSetup in a finally block. }
 function BeginJitSetup: Boolean;
 procedure EndJitSetup(WasBlocked: Boolean);
-{ the JIT for the calling thread while it holds the claim (one holder at a time in the process): True when this
-  thread took it, False when another thread holds it or the build has no JIT (then this thread's runs are
-  interpreted). Call it before the thread makes its engine; JitReleaseThread, after that engine is freed, hands
-  compiling back to the thread that held it before. A host that claims must not run script code on the previous
-  holder meanwhile. }
-function JitClaimThread: Boolean;
-procedure JitReleaseThread;
-{ True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
-  (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
-  decides }
+{ True: this thread's code runs in the interpreter from its next engine or limits on (a host that wants the interpreter
+  for a run, as a differential against the JIT, or whose engines end too soon to earn their compiling back); False,
+  as every thread starts: the JIT compiles what runs hot there, whatever other threads do }
 procedure JitInterpretThread(AOn: Boolean);
 { this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
 function JitRunsHere: Boolean;
@@ -1399,6 +1387,8 @@ threadvar
   NestingFloor: Integer;
   { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
   JitSetupDepth: Integer;
+  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
+  JitInterpretOnly: Boolean;
 
 { Recheck eligibility whenever the thread, setup state or run restrictions change. }
 function JitBlockedNow: Boolean; forward;
@@ -11285,35 +11275,6 @@ begin
   FollowStackGuard;
 end;
 
-procedure JitTakeThread;
-begin
-  {$IFDEF GOCCIA_JIT}
-  JitMainThread := GetCurrentThreadId;
-  {$ENDIF}
-  { an engine this thread already made runs its next code compiled }
-  JitBlocked := JitBlockedNow;
-end;
-
-var
-  JitClaim: LongInt = 0;             { JitClaimThread's holder: 1 while a thread holds the claim }
-  {$IFDEF GOCCIA_JIT}JitClaimPrev: TThreadID;{$ENDIF}   { the thread that compiled before the claim }
-
-function JitClaimThread: Boolean;
-begin
-  {$IFDEF GOCCIA_JIT}
-  Result := InterlockedCompareExchange(JitClaim, 1, 0) = 0;
-  if not Result then Exit;
-  JitClaimPrev := JitMainThread;
-  JitTakeThread;
-  {$ELSE}
-  Result := False;
-  {$ENDIF}
-end;
-
-threadvar
-  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
-  JitInterpretOnly: Boolean;   { JitInterpretThread }
-
 procedure JitInterpretThread(AOn: Boolean);
 begin
   JitInterpretOnly := AOn;
@@ -11334,16 +11295,6 @@ begin
   {$ENDIF}
 end;
 
-procedure JitReleaseThread;
-begin
-  {$IFDEF GOCCIA_JIT}
-  if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
-  JitMainThread := JitClaimPrev;
-  JitBlocked := JitBlockedNow;
-  InterLockedExchange(JitClaim, 0);
-  {$ENDIF}
-end;
-
 function JitBlockedNow: Boolean;
 begin
   if JitSetupDepth <> 0 then Exit(True);
@@ -11351,7 +11302,6 @@ begin
   if ProfileOn then Exit(True);
   if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
-  if GetCurrentThreadId <> JitMainThread then Exit(True);
   { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
     regions runs a counted or frame-bounded run in the interpreter }
   if OptInstalled then
@@ -14150,11 +14100,12 @@ begin
   end;
   JitCodeMappings := nil;
   JitCodeMappingCount := 0;
+  JitNextCode := nil;
 end;
 {$ENDIF}
 
-{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes.
-  The compiling thread keeps the shared executable stubs for the next engine. }
+{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes. The stubs its thread's
+  engines share go with the last of them that compiled. }
 procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
 var I: Integer;
@@ -14169,6 +14120,7 @@ begin
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
   OptReleaseCells;
   JitFreeInstOf;
+  JitCompilerDone;
 end;
 {$ELSE}
 begin
@@ -14531,6 +14483,7 @@ begin
   JitReleaseCodeMappings;
   OptReleaseCells;
   JitFreeInstOf;
+  JitCompilerFree;
   {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;

@@ -4,7 +4,7 @@
 Runs `jit-limits-test counts DIR` with the interpreter (GOCCIA_JIT=0) and with every template compiled on its first
 entry (GOCCIA_JIT_HOT=1), on built engines and on engines cloned from an engine image, and requires the same line
 for every run: how it ended, its instruction count and its output. The JIT's runs must have compiled code (their
-jitmap on stderr). Then `jit-limits-test stops` and `jit-limits-test handoff` in both modes, `jit-limits-test reuse`
+jitmap on stderr). Then `jit-limits-test stops` and `jit-limits-test between` in both modes, `jit-limits-test reuse`
 in both modes, and `jit-limits-test threshold` under two thresholds.
 """
 
@@ -61,11 +61,11 @@ for env in ({"GOCCIA_JIT": "0"}, {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1"}):
     sys.stdout.write(run(["stops"], env).stdout)
 
 # a compiled engine's define and private-member caches outlive another thread's engine that held the JIT meanwhile
-sys.stdout.write(run(["handoff"], {"GOCCIA_JIT": "0"}).stdout)
-handoff = run(["handoff"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
-if sum(1 for line in handoff.stderr.splitlines() if line.startswith("jitmap ") and " base " in line) < 2:
-    sys.exit("the handoff compiled less than both engines' code")
-sys.stdout.write(handoff.stdout)
+sys.stdout.write(run(["between"], {"GOCCIA_JIT": "0"}).stdout)
+between = run(["between"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
+if sum(1 for line in between.stderr.splitlines() if line.startswith("jitmap ") and " base " in line) < 2:
+    sys.exit("the between compiled less than both engines' code")
+sys.stdout.write(between.stdout)
 
 # a counted run on an engine whose earlier, uncounted run compiled its code: the interpreter's count, and no
 # optimized region tried (the uncounted run is too short to try one, so any attempt the log shows was counted)

@@ -25,6 +25,13 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
+#if defined(__linux__) && defined(__x86_64__)
+#define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
+#include <asm/prctl.h>
+#include <signal.h>
+#include <sys/syscall.h>
+#include <time.h>
+#endif
 
 /* ---- the library's temporary exports (source/library/GocciaLibrary.dpr) ---- */
 
@@ -489,6 +496,158 @@ static void floating_point_settings(void) {
   THREADS(pthread_join(thread, NULL));
 }
 
+/* what both tiers compile, with a result that S decides: a class with a getter, a generator, a closure called in a hot
+   loop and a typed array */
+#define HOT_SCRIPT                                                                                        \
+  "{ const S = %d; class Point { constructor(x) { this.x = x; } get far() { return this.x + S; } }\n"     \
+  "const { count } = { *count(n) { for (let i = 0; i < n; i++) yield i * S; } };\n"                           \
+  "const add = (a, b) => a + b; const floats = new Float64Array(32);\n"                                   \
+  "const loop = (n) => { let s = 0; for (let i = 0; i < n; i++) s = add(s, i %% 7); return s; };\n"       \
+  "let far = 0, steps = 0, sums = 0;\n"                                                                   \
+  "for (let i = 0; i < 300; i++) far += new Point(i).far;\n"                                              \
+  "for (let k = 0; k < 40; k++) for (const v of count(10)) steps += v;\n"                                 \
+  "for (let k = 0; k < %d; k++) sums += loop(700);\n"                                                     \
+  "for (let k = 0; k < 40; k++) for (let i = 0; i < 32; i++) floats[i] += i * 0.5 + S;\n"                 \
+  "[S, far, steps, sums, floats[31]].join() }"
+
+static void run_hot(void *engine, int s, int rounds) {
+  char source[1024], text[128];
+  snprintf(source, sizeof source, HOT_SCRIPT, s, rounds);
+  snprintf(text, sizeof text, "%d,%d,%d,%d,%d", s, 300 * 299 / 2 + 300 * s, 45 * 40 * s, rounds * 2100, 620 + 40 * s);
+  expect(engine, COMPLETED, source, text);
+}
+
+/* engines come and go on every thread while the others run compiled code: none of them takes away another's */
+static void *work_compiled(void *number) {
+  int i, id = (int)(intptr_t)number + 1;
+  for (i = 0; i < 8; i++) {
+    void *engine = create(), *second;
+    if (i == 0) meet(); /* the first compilations are at the same time */
+    run_hot(engine, id * 100 + i, 20 * id);
+    second = create();
+    run_hot(second, id * 1000 + i, 20);
+    destroy(engine);
+    run_hot(second, id * 1000 - i, 40);
+    destroy(second);
+  }
+  return NULL;
+}
+
+static void compiled_code_on_several_threads(void) { run_threads(TOGETHER, work_compiled); }
+
+#ifdef HAS_JIT
+static int jit_wanted(void) {
+  const char *off = getenv("GOCCIA_JIT");
+  return !off || strcmp(off, "0") != 0;
+}
+
+static void *jit_on_a_thread(void *unused) {
+  void *engine = create();
+  int on = lib.goccia_engine_jit(engine);
+  (void)unused;
+  if (on != jit_wanted()) fail("goccia_engine_jit gave %d, not %d", on, jit_wanted());
+  destroy(engine);
+  return NULL;
+}
+
+static void jit_is_on(void) {
+  jit_on_a_thread(NULL);
+  run_threads(TOGETHER, jit_on_a_thread);
+}
+
+/* calls goccia_engine_run with the registers that a function gives back as it found them full of known values, and
+   writes what they hold afterwards to `after` */
+int run_with_registers(int (*run)(void *, const char *, size_t), void *engine, const char *source, size_t length,
+                       uint64_t *after);
+__asm__(
+    ".text\n.globl run_with_registers\n.type run_with_registers, @function\nrun_with_registers:\n"
+    "pushq %rbx\npushq %rbp\npushq %r12\npushq %r13\npushq %r14\npushq %r15\npushq %r8\n"
+    "movq %rdi, %rax\nmovq %rsi, %rdi\nmovq %rdx, %rsi\nmovq %rcx, %rdx\n"
+    "movabsq $0x1111111111111111, %rbx\nmovabsq $0x2222222222222222, %rbp\nmovabsq $0x3333333333333333, %r12\n"
+    "movabsq $0x4444444444444444, %r13\nmovabsq $0x5555555555555555, %r14\nmovabsq $0x6666666666666666, %r15\n"
+    "call *%rax\n"
+    "popq %r8\nmovq %rbx, (%r8)\nmovq %rbp, 8(%r8)\nmovq %r12, 16(%r8)\nmovq %r13, 24(%r8)\nmovq %r14, 32(%r8)\n"
+    "movq %r15, 40(%r8)\n"
+    "popq %r15\npopq %r14\npopq %r13\npopq %r12\npopq %rbp\npopq %rbx\nret\n"
+    ".size run_with_registers, .-run_with_registers\n");
+
+static uint64_t gs(void) {
+  uint64_t base = 0;
+  if (syscall(SYS_arch_prctl, ARCH_GET_GS, &base) != 0) fail("arch_prctl(ARCH_GET_GS)");
+  return base;
+}
+
+/* what the thread's own gs holds, which its signal handler checks */
+static __thread uint64_t host_gs;
+static __thread volatile sig_atomic_t signals, wrong_signals;
+
+static void on_signal(int number) {
+  (void)number;
+  signals++;
+  if (gs() != host_gs) wrong_signals++;
+}
+
+/* a host that uses gs itself, on a thread that a timer interrupts again and again while compiled code runs */
+static void *use_registers(void *number) {
+  static const uint64_t HELD[6] = {0x1111111111111111u, 0x2222222222222222u, 0x3333333333333333u,
+                                   0x4444444444444444u, 0x5555555555555555u, 0x6666666666666666u};
+  uint64_t own[4], before = gs(), after[6];
+  struct sigevent event;
+  struct itimerspec times = {{0, 200000}, {0, 200000}}, never = {{0, 0}, {0, 0}};
+  timer_t timer;
+  char source[1024], text[128];
+  size_t length;
+  int i, k, s = 7 + (int)(intptr_t)number;
+  void *engine;
+  if (syscall(SYS_arch_prctl, ARCH_SET_GS, own) != 0) fail("arch_prctl(ARCH_SET_GS)");
+  host_gs = (uint64_t)own;
+  signals = wrong_signals = 0;
+  memset(&event, 0, sizeof event);
+  event.sigev_notify = SIGEV_THREAD_ID;
+  event.sigev_signo = SIGUSR1;
+#ifndef sigev_notify_thread_id
+#define sigev_notify_thread_id _sigev_un._tid
+#endif
+  event.sigev_notify_thread_id = (pid_t)syscall(SYS_gettid);
+  if (timer_create(CLOCK_MONOTONIC, &event, &timer) != 0 || timer_settime(timer, 0, &times, NULL) != 0)
+    fail("no timer");
+  engine = create();
+  if (gs() != host_gs) fail("creating an engine changed the host's gs");
+  snprintf(source, sizeof source, HOT_SCRIPT, s, 600);
+  snprintf(text, sizeof text, "%d,%d,%d,%d,%d", s, 300 * 299 / 2 + 300 * s, 45 * 40 * s, 600 * 2100, 620 + 40 * s);
+  for (i = 0; i < 20; i++) {
+    int status = run_with_registers(lib.goccia_engine_run, engine, source, strlen(source), after);
+    const char *got = lib.goccia_engine_text(engine, &length);
+    check_run("", source, COMPLETED, text, strlen(text), status, got, length);
+    for (k = 0; k < 6; k++)
+      if (after[k] != HELD[k]) fail("a run gave register %d back as %llx", k, (unsigned long long)after[k]);
+    if (gs() != host_gs) fail("a run changed the host's gs");
+  }
+  expect(engine, THREW, "null.missing", "TypeError: Cannot read properties of null (reading 'missing')");
+  if (gs() != host_gs) fail("a script's error changed the host's gs");
+  destroy(engine);
+  if (gs() != host_gs) fail("freeing the engine changed the host's gs");
+  timer_settime(timer, 0, &never, NULL);
+  timer_delete(timer);
+  if (signals < 20) fail("only %d signals came while scripts ran", (int)signals);
+  if (wrong_signals) fail("%d of %d signal handlers saw another gs than the host's", (int)wrong_signals, (int)signals);
+  if (number == NULL) printf("  %d signals while compiled code ran\n", (int)signals);
+  if (syscall(SYS_arch_prctl, ARCH_SET_GS, before) != 0) fail("arch_prctl(ARCH_SET_GS)");
+  return NULL;
+}
+
+static void registers_and_signals(void) {
+  struct sigaction action, old;
+  memset(&action, 0, sizeof action);
+  action.sa_handler = on_signal;
+  action.sa_flags = SA_RESTART;
+  if (sigaction(SIGUSR1, &action, &old) != 0) fail("sigaction");
+  use_registers(NULL);
+  run_threads(TOGETHER, use_registers);
+  if (sigaction(SIGUSR1, &old, NULL) != 0) fail("sigaction");
+}
+#endif
+
 static void *use_engine_once(void *unused) {
   void *engine = create();
   (void)unused;
@@ -584,6 +743,11 @@ static const struct {
     {"an engine stays on its thread", engine_stays_on_its_thread},
     {"several threads at the same time", threads_at_the_same_time},
     {"floating-point results and settings", floating_point_settings},
+    {"compiled code on several threads", compiled_code_on_several_threads},
+#ifdef HAS_JIT
+    {"the JIT is on", jit_is_on},
+    {"the host's registers and signals", registers_and_signals},
+#endif
     {"nothing stays behind", nothing_stays_behind},
 #ifndef LINKED
     {"unload and load again", unload_and_load_again},
