@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, ENGINE_PREFIX } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -143,6 +143,26 @@ console.log("rankSections()...");
   assertEqual(rankSections([[], []], "1").length, 0, "no procedure, nothing ranked");
 }
 
+console.log("sectionsToMove()...");
+{
+  const section = (name: string) => ({ name: `.text.n_${name}`, alignAt: 0 });
+  const objects = [
+    [section("system_$$_a"), section("system_$$_b")],
+    [section("goccia.vm$_$tlimittimer_$__$$_run"), section("goccia.vm_$$_first"), section("goccia.vm_$$_fastloop")],
+    [section("goccia.embed_$$_c")],
+  ];
+  const names = (sections: Array<Array<{ name: string }>>) => sections.map((object) => object.map(({ name }) => name.slice(8)));
+  assertEqual(
+    names(sectionsToMove(objects)),
+    [["system_$$_a", "system_$$_b"], ["goccia.vm$_$tlimittimer_$__$$_run", "goccia.vm_$$_first"], []],
+    "nothing behind the interpreter's first procedure, so every layout moves the interpreter",
+  );
+  assertEqual(names(sectionsToMove([objects[0], objects[2]])), names([objects[0], objects[2]]), "a program without the engine: any procedure");
+  // The prefix is the interpreter unit's name: without it every procedure could be picked again, and nothing would say so.
+  const unit = /^unit ([\w.]+);/m.exec(readFileSync(join(import.meta.dir, "..", "source", "engine", "Goccia.VM.pas"), "utf8"))?.[1];
+  assertEqual(ENGINE_PREFIX, `.text.n_${unit?.toLowerCase()}_$$_`, "the interpreter's unit has the name its procedures are found by");
+}
+
 console.log("shiftSection()...");
 {
   const { bytes, alignAt } = elfObject([
@@ -223,7 +243,10 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     // A space in the path: FPC then quotes the object in its link script.
     const build = join(dir, "build dir");
     mkdirSync(build);
-    const procedures = Array.from({ length: 40 }, (_, i) => `.section .text.n_p${i},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
+    // p20 is the interpreter's first procedure, so a layout may move p0 to p20's section only.
+    const engineAt = 20;
+    const section = (i: number) => (i === engineAt ? ".text.n_goccia.vm_$$_p20" : `.text.n_p${i}`);
+    const procedures = Array.from({ length: 40 }, (_, i) => `.section ${section(i)},"ax",@progbits\n.globl p${i}\np${i}: ret\n.skip ${(i * 7) % 40}, 0x90\n`);
     writeFileSync(
       join(build, "t.s"),
       `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
@@ -233,8 +256,9 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
     // FPC's link scripts add to ld's default script, as this one does.
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
+    const seeds = ["1", "2", "3", "4", "5", "6"];
     const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
-      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: "1 2 3", TMPDIR: build },
+      env: { ...process.env, GOCCIA_LAYOUT_SEEDS: seeds.join(" "), TMPDIR: build },
     });
     assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
     const symbols = (file: string) =>
@@ -249,19 +273,20 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
       );
     const base = symbols(program);
     assertEqual(base.size, 40, "the program has its 40 procedures");
-    const layouts = ["1", "2", "3"].map((seed) => `${program}-layout${seed}`);
-    const moves: string[] = [];
+    const layouts = seeds.map((seed) => `${program}-layout${seed}`);
+    const moves: number[] = [];
     for (const layout of layouts) {
       assertEqual(String(textAddress(readFileSync(layout))), String(textAddress(readFileSync(program))), `${layout}: .text starts where it did`);
       const laid = symbols(layout);
       const moved = [...base.keys()].filter((name) => laid.get(name) !== base.get(name));
       assert(moved.length > 0, `${layout}: some code moved`);
-      const first = Number(moved[0].slice(1));
+      const first = Math.min(...moved.map((name) => Number(name.slice(1))));
       assert([...base.keys()].every((name) => (Number(name.slice(1)) < first) === (laid.get(name) === base.get(name))), `${layout}: code before the moved procedure stays, and from it on moves`);
+      assert(first <= engineAt, `${layout}: the interpreter moved (from p${first} on)`);
       assertEqual(spawnSync([layout]).exitCode, 0, `${layout} runs`);
-      moves.push(moved[0]);
+      moves.push(first);
     }
-    assertEqual(new Set(moves).size, 3, "each seed moves code from another procedure");
+    assertEqual(new Set(moves).size, seeds.length, "each seed moves code from another procedure");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

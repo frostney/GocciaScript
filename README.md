@@ -654,7 +654,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Test Framework API](docs/testing-api.md) | Assertions, mocks, lifecycle hooks, async patterns |
 | [Custom Matchers](docs/testing-custom-matchers.md) | `expect.extend`, its asymmetric form, and the `equals` a matcher is given |
 | [Benchmarks](docs/benchmarks.md) | Benchmark runner, output formats, writing benchmarks |
-| [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where the linker put the code |
+| [Code Placement](docs/code-placement.md) | Code layouts and hardware counters: telling a benchmark delta's work from where its code and stack sit |
 | [Build System](docs/build-system.md) | Build commands, compiler configuration, CI/CD |
 | [WebAssembly](docs/webassembly.md) | Building the applications as `wasm32-wasip1` modules, and what a WASI host lacks |
 | [Profiling](docs/profiling.md) | Bytecode VM profiling: opcodes, functions, the compile profile, output formats |

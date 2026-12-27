@@ -11,9 +11,10 @@
 // build/GocciaBenchmarkRunner-layout1 to -layout4.
 //
 // FPC puts each procedure in a section of its own (.text.n_<name>). For a
-// seed, one procedure section of all the objects FPC links, the one whose
-// name hashes lowest with the seed, asks for a 4096-byte alignment, and the
-// output .text starts where it did in the program as linked. The linker then
+// seed, one procedure section of the objects FPC links up to the interpreter
+// (below), the one whose name hashes lowest with the seed, asks for a
+// 4096-byte alignment, and the output .text starts where it did in the
+// program as linked. The linker then
 // pads in front of that procedure, by 0 to 4095 bytes depending on where it
 // falls, which moves it and all code after it to other offsets in their
 // cache lines and pages, and leaves all code before it where it was. That is
@@ -27,6 +28,12 @@
 // seeds gives the same binaries. A procedure that already sits on a 4096-byte
 // boundary moves nothing, and one an earlier seed took gives that seed's
 // layout again, so a seed then takes the next procedure in its order.
+//
+// A program that has the engine takes its procedures from those linked up to
+// the first one of the interpreter and the JIT (Goccia.VM), so every layout
+// moves those two: most of a program's code is linked behind them, and a
+// procedure there would leave the code that nearly every benchmark runs where
+// it was (ADR 0397).
 //
 // Only that section's header changes: a copy of its object is written to a
 // temporary directory with its sh_addralign rewritten, and a copy of FPC's
@@ -46,6 +53,8 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const SECTION_PREFIX = '.text.n_';
+// The interpreter's and the JIT's procedures.
+const ENGINE_PREFIX = `${SECTION_PREFIX}goccia.vm_$$_`;
 const SHIFT_ALIGNMENT = 4096n;
 
 // FNV-1a over the seed and the section name: the same choice in every build.
@@ -110,7 +119,7 @@ function textSection(bytes) {
 // Where a linked program's .text starts.
 const textAddress = (bytes) => textSection(bytes).addr;
 
-// The procedure sections in the order a seed tries them, of all the objects'
+// The procedure sections in the order a seed tries them, of the given objects'
 // sections: by how low each name hashes with the seed, so the same procedure
 // comes first in every build that has it.
 function rankSections(objects, seed) {
@@ -119,6 +128,19 @@ function rankSections(objects, seed) {
     for (const section of sections) ranked.push({ key: hash(`${seed}:${section.name}`), object, ...section });
   });
   return ranked.sort((a, b) => a.key - b.key || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+// The objects' sections a seed may take its procedure from: those up to the
+// interpreter's first, in the order they are linked, or all of a program
+// without the engine.
+function sectionsToMove(objects) {
+  const engine = objects.findIndex((sections) => sections.some(({ name }) => name.startsWith(ENGINE_PREFIX)));
+  if (engine < 0) return objects;
+  const first = objects[engine].findIndex(({ name }) => name.startsWith(ENGINE_PREFIX));
+  return objects.map((sections, object) => {
+    if (object < engine) return sections;
+    return object === engine ? sections.slice(0, first + 1) : [];
+  });
 }
 
 // A copy of an object whose section, by its sh_addralign offset, asks for
@@ -224,6 +246,7 @@ function linkLayouts(linker, args, seeds) {
       return [];
     }
   });
+  const movable = sectionsToMove(sections);
   // The address .text has in the program as linked, so a layout's code
   // before its procedure stays where it was: the linker would otherwise align
   // .text itself to the picked section's 4096 bytes.
@@ -233,7 +256,7 @@ function linkLayouts(linker, args, seeds) {
   try {
     for (const seed of seeds) {
       const output = `${args[outputAt]}-layout${seed}`;
-      const candidates = rankSections(sections, seed).filter((section) => !taken.has(section.name));
+      const candidates = rankSections(movable, seed).filter((section) => !taken.has(section.name));
       let laidOut = null;
       for (const picked of candidates.slice(0, MAX_TRIES)) {
         const dir = fs.mkdtempSync(path.join(work, `${seed}-`));
@@ -285,4 +308,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { procedureSections, textAddress, textSection, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, SHIFT_ALIGNMENT };
+module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, ENGINE_PREFIX, SHIFT_ALIGNMENT };
