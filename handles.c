@@ -42,6 +42,8 @@ static int32_t CC host_pointer(uint64_t e, void *d, const value *t, const value 
   r->a = a[2].a; r->b = (t->b >> 32 << 32) | (uint32_t)a[2].b; return 0;
 }
 int main(int argc, char **argv) {
+  /* `nothing-returned`: without the functions that return the struct; `returned`: only the library's own */
+  int returns = argc < 3 || !strcmp(argv[2], "returned"), only = argc > 2 && returns;
 #ifdef _WIN32
   HMODULE h = LoadLibraryA(argv[1]);
 #define SYM(n) *(void **)&n = (void *)GetProcAddress(h, #n)
@@ -61,10 +63,11 @@ int main(int argc, char **argv) {
     v3(E, a, b, c, "x", 77, &r); is("v3", r, mix(mix(mixh(mixh(mixh(mix(3, E), a), b), c), 'x'), 77));
     v4(E, -5, a, d, b, -6, &r); is("v4", r, mix(mixh(mix(mixh(mix(mix(4, E), (uint64_t)-5), a), bits), b), (uint64_t)-6));
     v5(E, 1, -2, 3, -4, c, -9, &r); is("v5", r, mix(mixh(mix(mix(mix(mix(mix(5, E), 1), (uint64_t)-2), 3), (uint64_t)-4), c), (uint64_t)-9));
-    value got = r1(E, (uint32_t)i, 0xFFFFFFF0u); is("r1", mixh(0, got), mixh(0, (value){E, (UINT64_C(0xFFFFFFF0) << 32) | (uint32_t)i}));
+    if (returns) { value got = r1(E, (uint32_t)i, 0xFFFFFFF0u); is("r1", mixh(0, got), mixh(0, (value){E, (UINT64_C(0xFFFFFFF0) << 32) | (uint32_t)i})); }
+    if (only) continue;
     one_number s = {b.b}; s1(E, s, -3, &r); is("s1", r, mix(mix(mix(6, E), s.id), (uint64_t)-3));
     p3(E, &a, &b, &c, "x", 77, &r); is("p3", r, mix(mix(mixh(mixh(mixh(mix(3, E), a), b), c), 'x'), 77));
-    is("c1", c1(host_value, &bad), 0); is("c2", c2(host_returns), 0); is("c3", c3(host_pointer, &bad), 0);
+    is("c1", c1(host_value, &bad), 0); if (returns) is("c2", c2(host_returns), 0); is("c3", c3(host_pointer, &bad), 0);
   }
   printf("%s: %d-bit, %s, sizeof %d\n", bad ? "DISAGREE" : "agree", (int)sizeof(void *) * 8,
 #ifdef _MSC_VER

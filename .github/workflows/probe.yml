@@ -46,7 +46,12 @@ jobs:
         run: |
           for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
           call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vc }}
-          cl /nologo /Od /Fe:mo0.exe handles.c && mo0.exe handles.dll && cl /nologo /O2 /Fe:mo2.exe handles.c && mo2.exe handles.dll
+          cl /nologo /Od /Fe:mo0.exe handles.c && mo0.exe handles.dll nothing-returned && cl /nologo /O2 /Fe:mo2.exe handles.c && mo2.exe handles.dll nothing-returned || exit /b 1
+          mo0.exe handles.dll returned
+          echo a struct returned, -Od: %errorlevel%
+          mo2.exe handles.dll returned
+          echo a struct returned, -O2: %errorlevel%
+          exit /b 0
       - name: The header after windows.h
         if: ${{ !cancelled() }}
         shell: cmd
