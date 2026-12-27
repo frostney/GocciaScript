@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-27
 **Area:** `compiler`, `gc`, `bytecode`
-**Related:** [Garbage Collector](../garbage-collector.md#collections), [ADR 0209](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md), [#3687](https://github.com/frostney/GocciaScript/issues/3687), [#3692](https://github.com/frostney/GocciaScript/issues/3692), [#3695](https://github.com/frostney/GocciaScript/issues/3695), [#3697](https://github.com/frostney/GocciaScript/issues/3697)
+**Related:** [Garbage Collector](../garbage-collector.md#collections), [ADR 0209](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md), [#3687](https://github.com/frostney/GocciaScript/issues/3687), [#3692](https://github.com/frostney/GocciaScript/issues/3692), [#3695](https://github.com/frostney/GocciaScript/issues/3695), [#3697](https://github.com/frostney/GocciaScript/issues/3697), [#3704](https://github.com/frostney/GocciaScript/issues/3704)
 
 ## Context
 
@@ -102,6 +102,9 @@ explanation, untested, is that an object no register keeps no longer escapes).
     ([#3695](https://github.com/frostney/GocciaScript/issues/3695)).
   - The temporaries of an expression whose value is used, such as a condition, an initializer or a `switch` head
     ([#3697](https://github.com/frostney/GocciaScript/issues/3697)).
+  - The argument of a script function called through a bound `Function.prototype.call` that reads a native getter of
+    it; no register the caller wrote holds it
+    ([#3704](https://github.com/frostney/GocciaScript/issues/3704)).
   - The script's completion value is not discarded where it is kept: in eval code and when a host asks for the
     script's result, such as `GocciaRunner --output=json`.
 - `tests/built-ins/Goccia/gc/discarded-result/` runs each shape in a loop in one frame under a 64 MiB limit; on

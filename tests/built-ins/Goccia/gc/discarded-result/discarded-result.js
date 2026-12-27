@@ -79,20 +79,20 @@ describe("a discarded result", () => {
   });
 
   test("of an argument to a call through Function.prototype.call", () => {
-    const size = (buffer) => buffer.byteLength;
+    const slice = ArrayBuffer.prototype.slice;
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { size.call(null, new ArrayBuffer(SIZE)); } catch (error) { refused++; }
+      try { slice.call(new ArrayBuffer(SIZE), 0, 0); } catch (error) { refused++; }
       try { [new ArrayBuffer(SIZE)]; } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
   });
 
   test("of an argument to a bound Function.prototype.call", () => {
-    const size = Function.prototype.call.bind((buffer) => buffer.byteLength);
+    const slice = Function.prototype.call.bind(ArrayBuffer.prototype.slice);
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { size(null, new ArrayBuffer(SIZE)); } catch (error) { refused++; }
+      try { slice(new ArrayBuffer(SIZE), 0, 0); } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
   });
