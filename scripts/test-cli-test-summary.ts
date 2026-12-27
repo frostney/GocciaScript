@@ -493,7 +493,7 @@ function verifySoftPromiseMatchers(binary: string, tmp: string): void {
 /**
  * Every --max-memory from the one the set-up does not fit under to the one the file runs under (#3557): a refused file
  * names the limit's RangeError, never an empty reason or "the test suites did not finish", and a file the report
- * counts ran whole. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the file
+ * counts ran whole, or failed its test with that RangeError. Where those limits lie depends on the build, so a coarse pass finds the lowest limit the file
  * reports under and a fine pass sweeps the 20 KB below it, where the suites are refused (about 12 KB on Linux
  * x86-64); a coarse pass whose first limit already reports starts above the refusals and fails. A refusal that came
  * through Engine.RunTests (RunTestsEntered), in the suites, carries its text and no type, which tells it from one in
@@ -533,10 +533,15 @@ function verifyMemoryRefusalReasons(binary: string, tmp: string): void {
       const refused = r.report.ok === false && entry.errorMessage === refusal &&
         JSON.stringify(entry.failedTests) === JSON.stringify([`${file.name}: ${refusal}`]);
       if (refused && entry.error?.type === "") refusedInSuites++;
+      // a refusal that comes while the test runs is a catchable RangeError at its next call (docs/errors.md), which
+      // fails that test alone. Whether the test's own allocations lie in this window depends on the build: on i386
+      // Windows one limit in it refuses inside the test, and on every build a test that allocates a few KB more does
+      const refusedInTest = file.counts === "1/1/0/0" && r.counts === "1/0/1/0" && entry.errorMessage === "" &&
+        entry.failedTests.length === 1 && entry.failedTests[0].startsWith(`Test "t": ${refusal}`);
       const expectedExit = file.counts === "1/1/0/0" && ranWhole(r) ? 0 : 1;
-      if (!(ranWhole(r) || refused) || r.exitCode !== expectedExit)
+      if (!(ranWhole(r) || refused || refusedInTest) || r.exitCode !== expectedExit)
         throw new Error(`--max-memory=${limit} ${file.name}: exit ${r.exitCode}, ${JSON.stringify(r.report.files[0])} ` +
-          `(counts ${r.counts}; want the whole file's report or the limit's ${refusal})`);
+          `(counts ${r.counts}; want the whole file's report, or the limit's ${refusal} for the file or its test)`);
     }
     if (refusedInSuites === 0)
       throw new Error(`No --max-memory from ${reports - 20_000} to ${reports + 2_500} refused ${file.name} in its suites`);
