@@ -800,8 +800,6 @@ begin
         Arguments.Add(Name);
     end;
     AOutput.Add('  begin');
-    for Name in Cleared do
-      AOutput.Add('    ' + Name);
     if TakesEngine(AItem) then
       AOutput.Add('    Engine := EngineOf(AEngine);');
     for Parameter in AItem.Parameters do
@@ -827,6 +825,15 @@ begin
     AOutput.Add('');
     AOutput.Add('begin');
     AOutput.Add('  Result := Guarded(Run, AError);');
+    { not before the call: a program may take the result into the variable that an argument is read from }
+    if Cleared.Count > 0 then
+    begin
+      AOutput.Add('  if Result <> GOCCIA_OK then');
+      AOutput.Add('  begin');
+      for Name in Cleared do
+        AOutput.Add('    ' + Name);
+      AOutput.Add('  end;');
+    end;
     AOutput.Add('end;');
     AOutput.Add('');
   finally

@@ -223,7 +223,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_config_set_deterministic(goccia_conf
 GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_new(const goccia_config *config, goccia_engine *engine,
     goccia_error **error);
 
-/* Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED inside a callback. */
+/* Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED while the engine is
+   inside a call, also in a callback of another engine. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_free(goccia_engine engine, goccia_error **error);
 
 /* Whether this engine compiles code that runs often to machine code. Without that an interpreter runs everything, with

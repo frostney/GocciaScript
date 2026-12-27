@@ -503,6 +503,10 @@ function HostExceptionHeld: Boolean;
 procedure EndHostExceptionAbort;
 { raises the exception when there is one, once HostExceptionLeaves has seen it }
 procedure RaiseHostException;
+{ the same without raising it, nil when there is none: for one that goes on in another engine, which HoldHostException
+  gives it to as CarryHostException would }
+function TakeHostException(out AAddr: CodePointer): TObject;
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -511,6 +515,9 @@ var HostExceptionLeaves: procedure = nil;
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
   the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
 procedure HoldHostCancellation;
+{ a memory refusal no script could catch (the host's own parse of a data file before an entry) ends the armed work as
+  the memory limit's end does (AbortKind 3, past every handler), unless an abort is recorded }
+procedure EndOnMemoryRefusal;
 
 type
   { the capability decisions an engine reports to its host (Goccia.Embed OnAudit): a Function constructor's, a
@@ -663,8 +670,6 @@ function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
-  { the longest string a native builder makes (V8's String::kMaxLength): longer is RangeError 'Invalid string length' }
-  MAX_STRING_LENGTH = MAX_TEXT_LENGTH;
   { the most bits a BigInt has (V8's BigInt::kMaxLengthBits): more is RangeError 'Maximum BigInt size exceeded' }
   MAX_BIGINT_BITS = 1 shl 30;
 function BindGlobalImport(Key: PStr; Cell: TValue): Boolean;
@@ -775,9 +780,16 @@ function ReserveHeap(Bytes: Int64): Boolean;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
-{ Goccia.Core's ConcatStrings, else ThrowMemoryLimit: A + B, whose buffer is refused before it is made when not even
-  the result fits. Collects }
+{ Goccia.Core's ConcatStrings, else its refusal thrown (ConcatRefused): A + B, a RangeError 'Invalid string length'
+  when it would be longer than MAX_STRING_LENGTH, and its buffer refused before it is made when not even the result
+  fits. Collects }
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
+{ throws ConcatStrings' refusal R: RangeError 'Invalid string length' for VHole (the result past MAX_STRING_LENGTH),
+  ThrowMemoryLimit for VUndefined (the memory limit). False }
+function ConcatRefused(R: TValue): Boolean;
+{ Goccia.Core's ArrayPushReserved, else ThrowMemoryLimit: a push in a native loop that pushes as many values as the
+  script's input decides, whose growth is refused before it is made. Collects }
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -982,6 +994,27 @@ type
     Frames, Handlers, Stack, Roots, Realm, Nesting: Integer;
   end;
 function ActivationNow: TActivation;
+
+{ ---- a thread that changes engine (Goccia.EngineSwitch) ---- }
+type
+  { the nested calls counted where the native stack's bounds do not say how deep the thread is: entries into the
+    interpreter (GOCCIA_HIDDEN_CALL_STACK) and activations of compiled code }
+  TNesting = record
+    Entries, Compiled: Integer;
+  end;
+function CountNesting: TNesting;
+procedure SetNesting(const N: TNesting);
+{ how many entries an engine set up on this thread starts from (0 unless that is inside another engine's call); the
+  number until now }
+function SetNestingFloor(AEntries: Integer): Integer;
+{ the two threadvars through which another thread stops this one's engine }
+procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
+{ the running engine's threadvars were copied and it is about to leave the thread: its deadline and its abort handle
+  stop it at the copies of the two words from now on }
+procedure StopsLeaveThread(AInterrupt, AFrameLimit: PLongInt);
+{ the reverse, once its threadvars are back; AInterrupt is the copy that they were taken from }
+procedure StopsTakeThread(AInterrupt: PLongInt);
+
 { an exception of the host's (its console, a native function of its) left the engine through the script that called it:
   the calls it cut short end here, as those an uncaught error leaves do, with no handler or finally block run }
 procedure UnwindActivation(const Kept: TActivation);
@@ -1366,6 +1399,8 @@ begin
 end;
 
 threadvar
+  { thread-owned: how deep the engine is that the running one is used inside of (SetNestingFloor) }
+  NestingFloor: Integer;
   { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
   JitSetupDepth: Integer;
 
@@ -2257,6 +2292,21 @@ begin
   Result := MemRefusals + HeapRefusals;
 end;
 
+procedure EndOnMemoryRefusal;
+begin
+  if AbortKind <> 0 then Exit;
+  { the message names what was refused: a collection's figure over the limit (MemoryLimitHit, since the limits were
+    armed); else a reservation's size, which may exceed the limit itself (a data file's one long string); else no
+    figure, since what is live now, once the refused work is dropped, may be under the limit }
+  LimitRefusedBytes := 0;
+  if (LimitHeapBytes = 0) and (HeapRefusedBytes > 0) then LimitRefusedBytes := HeapRefusedBytes;
+  MemRefusePending := False;
+  AbortKind := 3;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
+end;
+
 function MemoryRefusalOutstanding: Boolean;
 begin
   Result := MemRefusePending or (AbortKind = 3);
@@ -2274,6 +2324,8 @@ begin
     Exit('An allocation of ' + IntToStr(LimitRefusedBytes) + ' bytes does not fit under the memory limit of ' +
       IntToStr(HeapCeiling) + ' bytes');
   Bytes := LimitHeapBytes;
+  { (no collection's figure: a refusal that ended a set-up step, EndOnMemoryRefusal) }
+  if Bytes <= 0 then Exit('The live heap exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes');
   Result := 'Live heap of ' + IntToStr(Bytes) + ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) +
     ' bytes';
 end;
@@ -2368,9 +2420,18 @@ threadvar
 procedure CarryHostException;
 begin
   { the first one stays the cause }
-  if HostException <> nil then Exit;
-  HostExceptionAddr := ExceptAddr;
-  HostException := TObject(AcquireExceptionObject);
+  if HostException = nil then HoldHostException(TObject(AcquireExceptionObject), ExceptAddr);
+end;
+
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+begin
+  if HostException <> nil then
+  begin
+    AException.Free;
+    Exit;
+  end;
+  HostExceptionAddr := AAddr;
+  HostException := AException;
   HostExceptionAborts := AbortKind = 0;
   HostAbort('A host callback raised an exception');
 end;
@@ -2399,16 +2460,23 @@ begin
   JitBlocked := MemRefusePending or JitBlockedNow;
 end;
 
-procedure RaiseHostException;
-var E: TObject;
+function TakeHostException(out AAddr: CodePointer): TObject;
 begin
-  if HostException = nil then Exit;
+  AAddr := nil;
+  if HostException = nil then Exit(nil);
   if Assigned(HostExceptionLeaves) then HostExceptionLeaves;
   EndHostExceptionAbort;
   Pending := VUndefined;
-  E := HostException;
+  Result := HostException;
   HostException := nil;
-  raise E at HostExceptionAddr;
+  AAddr := HostExceptionAddr;
+end;
+
+procedure RaiseHostException;
+var E: TObject; Addr: CodePointer;
+begin
+  E := TakeHostException(Addr);
+  if E <> nil then raise E at Addr;
 end;
 
 procedure DropHostException;
@@ -2666,6 +2734,8 @@ begin
   MemStrikes := 0;
   MemStrikeBytes := 0;
   LimitRefusedBytes := 0;
+  LimitHeapBytes := 0;
+  HeapRefusedBytes := 0;
   ReserveRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := JitBlockedNow;
@@ -4344,27 +4414,66 @@ begin
 end;
 
 threadvar
-  { the global lexical bindings the host injected into the thread's engine, as their key atoms: they go with that
-    engine's heap, so VMDone empties the list }
+  { the global lexical bindings the host injected into the thread's engine, as their key atoms in a table hashed as
+    GLexHash is (empty slots nil, filled at most half): they go with that engine's heap, so VMDone empties it. A file
+    of many names looks each one up once, not through all the names before it }
   InjectedGLex: array of PStr;
+  InjectedGLexCount: Integer;
+
+function InjectedGLexHas(Key: PStr): Boolean;
+var J, M: Integer; KP: ^PStr;
+begin
+  Result := False;
+  KP := Pointer(InjectedGLex);
+  if KP = nil then Exit;
+  M := High(InjectedGLex);
+  J := AtomSlot(Key, M);
+  while KP[J] <> nil do
+  begin
+    if KP[J] = Key then Exit(True);
+    J := (J + 1) and M;
+  end;
+end;
+
+procedure InjectedGLexAdd(Key: PStr);
+var Old: array of PStr; I, J, N: Integer;
+begin
+  N := InjectedGLexCount + 1;
+  if N * 2 > Length(InjectedGLex) then
+  begin
+    Old := InjectedGLex;
+    I := 16;
+    while I < N * 4 do I := I * 2;
+    InjectedGLex := nil;
+    SetLength(InjectedGLex, I);
+    for I := 0 to High(Old) do
+      if Old[I] <> nil then
+      begin
+        J := AtomSlot(Old[I], High(InjectedGLex));
+        while InjectedGLex[J] <> nil do J := (J + 1) and High(InjectedGLex);
+        InjectedGLex[J] := Old[I];
+      end;
+  end;
+  J := AtomSlot(Key, High(InjectedGLex));
+  while InjectedGLex[J] <> nil do J := (J + 1) and High(InjectedGLex);
+  InjectedGLex[J] := Key;
+  InjectedGLexCount := N;
+end;
 
 function InjectGlobalBinding(const Name: UnicodeString; V: TValue): Boolean;
-var I, J: Integer; Key: PStr; U: PUpval; Injected: Boolean;
+var I: Integer; Key: PStr; U: PUpval;
 begin
   Key := AtomOf(Name);
   I := GLexFind(Key);
-  Injected := False;
-  for J := 0 to High(InjectedGLex) do
-    if InjectedGLex[J] = Key then Injected := True;
-  if ((I >= 0) and not Injected) or ((I < 0) and IsObject(GlobalObj) and
+  { a binding the host injected before may be injected again; one the script or the engine declared may not }
+  if ((I >= 0) and not InjectedGLexHas(Key)) or ((I < 0) and IsObject(GlobalObj) and
      (ShapeLookup(ObjOf(GlobalObj)^.Shape, Key) >= 0)) then
     Exit(ThrowTypeError('Cannot override built-in global "' + Name + '" via globals injection.'));
   PushRoot(V);
   if I < 0 then
   begin
     I := GLexAdd(Key, True);
-    SetLength(InjectedGLex, Length(InjectedGLex) + 1);
-    InjectedGLex[High(InjectedGLex)] := Key;
+    InjectedGLexAdd(Key);
   end;
   U := NewUpval;
   U^.Value := RootAt(TempTop - 1);
@@ -4737,10 +4846,22 @@ begin
   Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
 end;
 
+function ConcatRefused(R: TValue): Boolean;
+begin
+  if R = VHole then Exit(ThrowError('RangeError', 'Invalid string length'));
+  Result := ThrowMemoryLimit;
+end;
+
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
   Res := ConcatStrings(A, B);
-  Result := (Res <> VUndefined) or ThrowMemoryLimit;
+  { a result is a pointer; a refusal (VUndefined) and a length past the maximum (VHole) are not: one test for both }
+  Result := ((Res shr 48) = TAG_PTR_HI) or ConcatRefused(Res);
+end;
+
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
+begin
+  Result := ArrayPushReserved(A, V) or ThrowMemoryLimit;
 end;
 
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -10715,12 +10836,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..88] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef, opArgCount);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -11173,9 +11294,6 @@ end;
 procedure JitTakeThread;
 begin
   {$IFDEF GOCCIA_JIT}
-  { instanceof's cache holds the shapes of the previous holder's engine, which can end while this thread holds the
-    JIT and leave its addresses to this thread's objects: the new holder starts it empty }
-  if GetCurrentThreadId <> JitMainThread then FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := GetCurrentThreadId;
   {$ENDIF}
   { an engine this thread already made runs its next code compiled }
@@ -11226,8 +11344,6 @@ procedure JitReleaseThread;
 begin
   {$IFDEF GOCCIA_JIT}
   if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
-  { (instanceof's cache: this thread's shapes, which the thread the JIT goes back to never had) }
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := JitClaimPrev;
   JitBlocked := JitBlockedNow;
   InterLockedExchange(JitClaim, 0);
@@ -12223,10 +12339,11 @@ LReload:
           else if IsString(VA) and IsString(VB) then
           begin
             V := ConcatStrings(StrOf(VA), StrOf(VB));
-            if V = VUndefined then
+            { not a pointer: refused (VUndefined) or past the longest string (VHole) }
+            if (V shr 48) <> TAG_PTR_HI then
             begin
               Fr^.PC := PC;
-              ThrowMemoryLimit;
+              ConcatRefused(V);
               goto LThrow;
             end;
             R[A] := V;
@@ -13414,6 +13531,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
+      opArgCount: R[A] := MkInt(Fr^.Argc);
       opSuperCallUp:
         begin
           Fr^.PC := PC;
@@ -14041,7 +14159,7 @@ begin
 end;
 {$ENDIF}
 
-{ Release the engine's compiled code and clear the instanceof cache before HeapDone frees its shapes.
+{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes.
   The compiling thread keeps the shared executable stubs for the next engine. }
 procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
@@ -14056,9 +14174,7 @@ begin
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
   OptReleaseCells;
-  { the caches only the JIT's thread's code reads and writes }
-  if GetCurrentThreadId <> JitMainThread then Exit;
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitFreeInstOf;
 end;
 {$ELSE}
 begin
@@ -14105,7 +14221,7 @@ begin
   ResetRealmSlots;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
-  InjectedGLex := nil;
+  InjectedGLex := nil; InjectedGLexCount := 0;
   GVarHash := nil; GVarCount := 0;
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
@@ -14136,14 +14252,82 @@ begin
   {$ENDIF}
 end;
 
+{ ---- a thread that changes engine ---- }
+
+function CountNesting: TNesting;
+begin
+  Result.Entries := {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth{$ELSE}0{$ENDIF};
+  Result.Compiled := {$IFDEF GOCCIA_JIT}JitDepth{$ELSE}0{$ENDIF};
+end;
+
+procedure SetNesting(const N: TNesting);
+begin
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth := N.Entries;{$ENDIF}
+  {$IFDEF GOCCIA_JIT}JitDepth := N.Compiled;{$ENDIF}
+end;
+
+function SetNestingFloor(AEntries: Integer): Integer;
+begin
+  Result := NestingFloor;
+  NestingFloor := AEntries;
+end;
+
+procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
+begin
+  AInterrupt := @Interrupt;
+  AFrameLimit := @FrameLimit;
+end;
+
+{ where a stop of the engine's arrives from now on: its two words at the addresses AInterrupt and AFrameLimit, and one
+  that reached the old ones since they were copied carried over. The timer thread stores with its lock held, and the
+  abort signal stores a request it has again when it is bound }
+procedure MoveStops(AOldInterrupt, AInterrupt, AFrameLimit: PLongInt);
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
+begin
+  {$IFNDEF GOCCIA_NO_THREADS}
+  { a host without threads looks at the clock itself, for the engine that runs }
+  T := LimitTimer;
+  if T <> nil then
+  begin
+    LockLimitTimer(T);
+    T.PInterrupt := AInterrupt;
+    T.PFrameLimit := AFrameLimit;
+    { both words, also when the copy of the interrupt has it: a stop that came during the copy can have missed the
+      frame limit's }
+    if AOldInterrupt^ <> 0 then
+    begin
+      AInterrupt^ := 1;
+      AFrameLimit^ := 0;
+    end;
+    LeaveCriticalSection(T.Lock);
+  end;
+  {$ENDIF}
+  if ActiveRunAbort <> nil then ActiveRunAbort.Bind(AInterrupt, AFrameLimit);
+end;
+
+procedure StopsLeaveThread(AInterrupt, AFrameLimit: PLongInt);
+begin
+  MoveStops(@Interrupt, AInterrupt, AFrameLimit);
+end;
+
+procedure StopsTakeThread(AInterrupt: PLongInt);
+begin
+  MoveStops(AInterrupt, @Interrupt, @FrameLimit);
+  { the JIT can have gone to another thread meanwhile }
+  if JitBlockedNow then JitBlocked := True;
+end;
+
 procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
   FollowStackGuard;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
-  NativeDepth := 0;
+  { a new engine nests from where the thread is (NestingFloor), whatever an exception that left the counted entries
+    kept counted }
+  NativeDepth := NestingFloor;
   NativeDepthLent := 0;
   {$ENDIF}
   GCDescribeNative := @DescribeTemplate;
@@ -14352,6 +14536,7 @@ begin
   {$IFDEF GOCCIA_JIT}
   JitReleaseCodeMappings;
   OptReleaseCells;
+  JitFreeInstOf;
   {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
@@ -14378,6 +14563,7 @@ begin
   RealmPtrSlots := nil;
   RealmIntSlots := nil;
   InjectedGLex := nil;
+  InjectedGLexCount := 0;
   SymbolKeys := nil;
   PreludePriv := nil;
   CovFile := nil;

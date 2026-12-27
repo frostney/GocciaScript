@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Check formatting
         run: ./format.pas --check
@@ -149,7 +149,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -204,7 +204,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build benchmark runner
         run: ./build.pas --prod benchmarkrunner
@@ -248,7 +248,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build the fault-injection applications
         env:
@@ -292,7 +292,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: i386-win32
 
@@ -374,9 +374,10 @@ jobs:
           bun run scripts/check-runtime-suggestions.ts --self-test
           bun run scripts/check-runtime-suggestions.ts
 
-      - name: Check that every threadvar an engine image restores is registered
-        # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274);
-        # --check fails on a stale or missing one, so a new threadvar is registered or marked thread-owned
+      - name: Check that every threadvar is registered
+        # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274
+        # and 0387); --check fails on a stale or missing one, so a new threadvar is sorted: the engine's without a mark,
+        # and pre-engine or thread-owned with one
         run: |
           bun run scripts/generate-thread-state.ts --self-test
           bun run scripts/generate-thread-state.ts --check
@@ -461,7 +462,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: wasm32-wasip1
 

@@ -430,14 +430,6 @@ static void deep_recursion(void) {
   destroy(engine);
 }
 
-static void one_engine_per_thread(void) {
-  goccia_engine engine = create(), second = 1;
-  FAILS(GOCCIA_REFUSED, goccia_engine_new, NULL, &second);
-  if (second) fail("a refused engine has number %llu", (unsigned long long)second);
-  expect(engine, GOCCIA_OK, "'still ' + 'here'", "still here");
-  destroy(engine);
-}
-
 /* ---- cases: the interface ---- */
 
 #define SIZED(literal) literal, sizeof literal - 1
@@ -903,6 +895,254 @@ static void wake_and_stop(void) {
   destroy(shared.engine);
 }
 
+/* ---- cases: several engines on a thread ---- */
+
+/* four engines on this thread, used in turn and freed in an order that `round` picks: what one's script did is not in
+   the others, and each keeps its own until it is freed */
+static void engines_in_turn(void) {
+  static int round;
+  goccia_engine engines[4];
+  goccia_value values[4];
+  char source[256], text[32];
+  int i, turn, first = round++ % 4;
+  for (i = 0; i < 4; i++) {
+    engines[i] = create();
+    snprintf(source, sizeof source,
+             "var own = %d, calls = 0; Array.prototype.own = own; "
+             "var all = Array.from({ length: 2000 }, (_, i) => ({ i })); String([].own)",
+             i);
+    snprintf(text, sizeof text, "%d", i);
+    expect(engines[i], GOCCIA_OK, source, text);
+    values[i] = evaluate(engines[i], "[own, 'kept'].join()");
+  }
+  for (turn = 1; turn <= 3; turn++)
+    for (i = 3; i >= 0; i--) {
+      snprintf(text, sizeof text, "%d,%d,1999000", i, turn);
+      expect(engines[i], GOCCIA_OK, "[[].own, ++calls, all.reduce((n, o) => n + o.i, 0)].join()", text);
+    }
+  expect(engines[1], GOCCIA_THROWN, "null.missing", "TypeError: Cannot read properties of null (reading 'missing')");
+  for (i = 0; i < 4; i++) {
+    int freed = (first + i * 3) % 4;
+    destroy(engines[freed]);
+    if (lib.goccia_unref(values[freed]) != GOCCIA_OK) fail("a freed engine's value could not be let go of");
+    for (turn = i + 1; turn < 4; turn++) {
+      int left = (first + turn * 3) % 4;
+      snprintf(text, sizeof text, "%d,%d", left, 4 + i);
+      expect(engines[left], GOCCIA_OK, "[own, ++calls].join()", text);
+      snprintf(text, sizeof text, "%d,kept", left);
+      expect_text(engines[left], values[left], text, strlen(text));
+      expect_held(engines[left], 1);
+    }
+  }
+}
+
+/* two engines, the first freed first or last; what one has left to do is its own */
+static void two_engines(int first_goes_first) {
+  goccia_engine first = create(), second = create(), left = first_goes_first ? second : first;
+  goccia_value value, none = {0}, result = {1, 1};
+  goccia_pending pending;
+  goccia_type type;
+  if (first == second) fail("two engines have one number");
+  lib.goccia_unref(evaluate(first, "var log = []; setTimeout(() => log.push('first'), 1)"));
+  WORKS(goccia_pending_state, second, &pending, NULL);
+  if (pending != GOCCIA_PENDING_NONE) fail("a timer of one engine is state %d of the other", pending);
+  WORKS(goccia_run_pending, second, -1);
+  WORKS(goccia_pending_state, first, &pending, NULL);
+  if (pending != GOCCIA_PENDING_WORK) fail("the engine with the timer is in state %d", pending);
+  WORKS(goccia_run_pending, first, -1);
+  expect(first, GOCCIA_OK, "log.join()", "first");
+  /* one engine's value is nothing to the other */
+  value = evaluate(first, "() => 1");
+  FAILS(GOCCIA_OTHER_ENGINE, goccia_type_of, second, value, &type);
+  FAILS(GOCCIA_OTHER_ENGINE, goccia_get, second, value, SIZED("name"), &result);
+  FAILS(GOCCIA_OTHER_ENGINE, goccia_call, second, value, none, NULL, 0, &result);
+  if (memcmp(&result, &none, sizeof none)) fail("a refused call left a result");
+  WORKS(goccia_call, first, value, none, NULL, 0, &result);
+  if (lib.goccia_unref(value) != GOCCIA_OK || lib.goccia_unref(result) != GOCCIA_OK) fail("goccia_unref failed");
+  destroy(first_goes_first ? first : second);
+  FAILS(GOCCIA_ENGINE_ENDED, goccia_run, first_goes_first ? first : second, SIZED("x"), SIZED("1"), GOCCIA_SOURCE_SCRIPT,
+        NULL);
+  expect(left, GOCCIA_OK, "[1, 2].map((n) => n * 2).join()", "2,4");
+  expect_held(left, 0);
+  if (lib.goccia_shutdown() != GOCCIA_REFUSED) fail("goccia_shutdown took the other engine away");
+  destroy(left);
+}
+
+static void several_engines_on_a_thread(void) {
+  int i;
+  two_engines(1);
+  two_engines(0);
+  for (i = 0; i < 4; i++) engines_in_turn();
+  expect_steady("four engines at a time on a thread", engines_in_turn, 2, 8, 4096);
+}
+
+/* runs the text of its first argument in the engine that `data` names, and gives its result as text */
+static goccia_status ask(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                         size_t count, goccia_value *result, goccia_error **error) {
+  goccia_engine asked = *(goccia_engine *)data;
+  goccia_value value;
+  char *text;
+  size_t length;
+  goccia_status status = lib.goccia_to_text(engine, arguments[0], &text, &length, error);
+  (void)self, (void)count;
+  if (status) return status;
+  status = lib.goccia_run(asked, SIZED("asked.js"), text, length, GOCCIA_SOURCE_SCRIPT, &value, error);
+  lib.goccia_free(text);
+  if (status) return status;
+  status = lib.goccia_to_text(asked, value, &text, &length, error);
+  lib.goccia_unref(value);
+  if (status) return status;
+  status = lib.goccia_new_string(engine, text, length, result, error);
+  lib.goccia_free(text);
+  return status;
+}
+
+/* what a callback of one engine may do with one that is inside a call further up, whose function it calls. `data` is
+   that engine */
+static goccia_status use_the_outer(goccia_engine engine, void *data, const goccia_value *self,
+                                   const goccia_value *arguments, size_t count, goccia_value *result,
+                                   goccia_error **error) {
+  goccia_engine outer = *(goccia_engine *)data;
+  goccia_value global, function, value, none = {0};
+  goccia_pending left;
+  int32_t jit, own_jit;
+  double number;
+  (void)self, (void)arguments, (void)count;
+  FAILS(GOCCIA_REFUSED, goccia_engine_free, outer);
+  FAILS(GOCCIA_REFUSED, goccia_run, outer, SIZED("x"), SIZED("1"), GOCCIA_SOURCE_SCRIPT, NULL);
+  FAILS(GOCCIA_REFUSED, goccia_run_pending, outer, 0);
+  FAILS(GOCCIA_REFUSED, goccia_pending_state, outer, &left, NULL);
+  FAILS(GOCCIA_REFUSED, goccia_engine_free, engine);
+  WORKS(goccia_uses_jit, outer, &jit);
+  WORKS(goccia_uses_jit, engine, &own_jit);
+  if (jit != own_jit) fail("one engine of the thread has the JIT and the other not");
+  WORKS(goccia_global, outer, &global);
+  WORKS(goccia_get, outer, global, SIZED("twice"), &function);
+  WORKS(goccia_new_number, outer, 21, &value);
+  /* the result may take the place of an argument */
+  WORKS(goccia_call, outer, function, none, &value, 1, &value);
+  WORKS(goccia_to_number, outer, value, &number);
+  return lib.goccia_new_number(engine, number, result, error);
+}
+
+/* makes an engine, uses it and frees it */
+static goccia_status make_another(goccia_engine engine, void *data, const goccia_value *self,
+                                  const goccia_value *arguments, size_t count, goccia_value *result,
+                                  goccia_error **error) {
+  goccia_engine another = create();
+  (void)data, (void)self, (void)arguments, (void)count;
+  expect(another, GOCCIA_OK, "typeof ask + [1, 2, 3].length", "undefined3");
+  destroy(another);
+  return lib.goccia_new_string(engine, SIZED("made"), result, error);
+}
+
+/* frees the engine that `data` names */
+static goccia_status free_the_other(goccia_engine engine, void *data, const goccia_value *self,
+                                    const goccia_value *arguments, size_t count, goccia_value *result,
+                                    goccia_error **error) {
+  (void)engine, (void)self, (void)arguments, (void)count, (void)result;
+  return lib.goccia_engine_free(*(goccia_engine *)data, error);
+}
+
+static void define_for(goccia_engine engine, const char *name, goccia_function function, goccia_engine *data) {
+  goccia_value global = {0}, made;
+  goccia_value set = evaluate(engine, "(value) => { globalThis[value.name] = value; }");
+  WORKS(goccia_new_function, engine, name, GOCCIA_NUL_TERMINATED, 0, function, data, NULL, &made);
+  WORKS(goccia_call, engine, set, global, &made, 1, NULL);
+  lib.goccia_unref(made);
+  lib.goccia_unref(set);
+}
+
+static void engine_in_a_callback(void) {
+  static goccia_engine outer, inner;
+  outer = create();
+  inner = create();
+  define_for(outer, "ask", ask, &inner);
+  define_for(outer, "makeAnother", make_another, NULL);
+  define_for(outer, "freeInner", free_the_other, &inner);
+  define_for(inner, "useTheOuter", use_the_outer, &outer);
+  expect(outer, GOCCIA_OK, "var where = 'outer', twice = (n) => n * 2; where", "outer");
+  expect(inner, GOCCIA_OK, "var where = 'inner'; where", "inner");
+  expect(outer, GOCCIA_OK, "[where, ask('where'), where, ask('typeof ask'), typeof useTheOuter].join()",
+         "outer,inner,outer,undefined,undefined");
+  /* many changes of engine inside one loop, with garbage in both */
+  expect(outer, GOCCIA_OK,
+         "let sum = 0; for (let i = 0; i < 2000; i++) sum += Number(ask(`[${i}, 1].map((n) => ({ n })).length`)); sum",
+         "4000");
+  /* back into the engine that is inside a call: its functions can be called, and it cannot be run or freed */
+  expect(outer, GOCCIA_OK, "ask('useTheOuter()')", "42");
+  expect(outer, GOCCIA_OK, "makeAnother() + where", "madeouter");
+  /* what the inner engine's script throws is an Error here, and both go on */
+  expect(outer, GOCCIA_OK,
+         "try { ask('null.missing') } catch (e) { `${e instanceof Error} ${e.name} ${e.message}` }",
+         "true Error Cannot read properties of null (reading 'missing')");
+  expect(outer, GOCCIA_THROWN, "ask('throw new RangeError(`too far`)')", "Error: too far");
+  expect(outer, GOCCIA_OK, "ask('where') + where", "innerouter");
+  /* the inner engine is in no call, so it can be freed from inside the outer one's */
+  expect(outer, GOCCIA_OK, "freeInner(); where", "outer");
+  FAILS(GOCCIA_ENGINE_ENDED, goccia_run, inner, SIZED("x"), SIZED("1"), GOCCIA_SOURCE_SCRIPT, NULL);
+  expect(outer, GOCCIA_ENGINE_ENDED, "try { ask('1') } catch { }", "The engine was freed, or never made");
+  expect(outer, GOCCIA_OK, "where + ' goes on'", "outer goes on");
+  expect_held(outer, 0);
+  destroy(outer);
+}
+
+/* asks the other engine to run without end, and gives the status of that */
+static goccia_status ask_for_a_loop(goccia_engine engine, void *data, const goccia_value *self,
+                                    const goccia_value *arguments, size_t count, goccia_value *result,
+                                    goccia_error **error) {
+  goccia_status status = lib.goccia_run(*(goccia_engine *)data, SIZED("asked.js"), SIZED("for (;;) {}"),
+                                        GOCCIA_SOURCE_SCRIPT, NULL, NULL);
+  (void)self, (void)arguments, (void)count;
+  return lib.goccia_new_number(engine, status, result, error);
+}
+
+static void limits_of_two_engines(void) {
+  static goccia_engine outer, inner;
+  goccia_config *config;
+  goccia_error *error;
+  goccia_status status;
+  pthread_t thread;
+  outer = create();
+  inner = create();
+  define_for(outer, "askForALoop", ask_for_a_loop, &inner);
+  /* the inner engine's ticket ends its call, and the outer one's script goes on */
+  shared.engine = inner;
+  WORKS(goccia_make_stoppable, inner, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  expect(outer, GOCCIA_OK, "askForALoop()", "20");
+  THREADS(pthread_join(thread, NULL));
+  /* so does a stop between the two: the ticket is for one engine's next call, whatever the other does meanwhile */
+  WORKS(goccia_make_stoppable, inner, &shared.ticket);
+  if (lib.goccia_stop(inner, shared.ticket) != GOCCIA_OK) fail("goccia_stop failed");
+  if (lib.goccia_stop(outer, shared.ticket) != GOCCIA_OK) fail("goccia_stop with another engine's ticket failed");
+  expect(outer, GOCCIA_OK, "1 + 1", "2");
+  expect(inner, GOCCIA_STOPPED, "1 + 1", "Execution was cancelled by the host");
+  expect(inner, GOCCIA_OK, "1 + 1", "2");
+  destroy(inner);
+  /* a time limit of the inner engine's */
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_time_limit, config, 100);
+  inner = create_with(config);
+  expect(outer, GOCCIA_OK, "askForALoop() + ' and on'", "17 and on");
+  destroy(inner);
+  /* and a stop of the outer one's while the inner one runs: it ends once the callback is back */
+  inner = create();
+  shared.engine = outer;
+  define_for(outer, "ask", ask, &inner);
+  WORKS(goccia_make_stoppable, outer, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  status = lib.goccia_run(outer, SIZED("x"), SIZED("ask('const end = Date.now() + 300; while (Date.now() < end) {} globalThis.done = 1'); for (;;) {}"),
+                          GOCCIA_SOURCE_SCRIPT, NULL, &error);
+  THREADS(pthread_join(thread, NULL));
+  if (status != GOCCIA_STOPPED) fail("a stop of the outer engine's gave %d", status);
+  lib.goccia_error_free(error);
+  expect(inner, GOCCIA_OK, "done", "1");
+  expect(outer, GOCCIA_OK, "typeof ask", "function");
+  destroy(outer);
+  destroy(inner);
+}
+
 /* everything but the three functions for any thread is refused, and changes nothing */
 static void *use_foreign_engine(void *unused) {
   goccia_engine engine = shared.engine;
@@ -1192,7 +1432,6 @@ static const struct {
     {"results and errors", results_and_errors},
     {"language features and embedded data", language_and_data},
     {"deep recursion", deep_recursion},
-    {"one engine per thread", one_engine_per_thread},
     {"version and statuses", version_and_statuses},
     {"text in and out", text_in_and_out},
     {"values and scopes", values_and_scopes},
@@ -1201,6 +1440,9 @@ static const struct {
     {"callbacks", callbacks},
     {"pending work", pending_work},
     {"waking and stopping", wake_and_stop},
+    {"several engines on a thread", several_engines_on_a_thread},
+    {"an engine used in another one's callback", engine_in_a_callback},
+    {"a stop and a time limit end their own engine's call", limits_of_two_engines},
     {"an engine stays on its thread", engine_stays_on_its_thread},
     {"values let go of on other threads", release_from_other_threads},
     {"several threads at the same time", threads_at_the_same_time},

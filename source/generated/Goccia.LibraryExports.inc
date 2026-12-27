@@ -72,7 +72,6 @@ function GocciaConfigNew(AConfig: PGocciaLibraryConfig;
   var
     GivenConfig: TGocciaLibraryConfig;
   begin
-    ClearResult(AConfig, SizeOf(AConfig^));
     NeedPointer(AConfig, 'config');
     DoConfigNew(GivenConfig);
     AConfig^ := GivenConfig;
@@ -80,6 +79,10 @@ function GocciaConfigNew(AConfig: PGocciaLibraryConfig;
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AConfig, SizeOf(AConfig^));
+  end;
 end;
 
 function GocciaConfigSetLanguage(AConfig: TGocciaLibraryConfig; AName: PAnsiChar; ANameLength: PtrUInt;
@@ -115,7 +118,6 @@ function GocciaEngineNew(AConfig: TGocciaLibraryConfig; AEngine: PGocciaLibraryE
   var
     GivenEngine: TGocciaLibraryEngine;
   begin
-    ClearResult(AEngine, SizeOf(AEngine^));
     NeedPointer(AEngine, 'engine');
     DoEngineNew(AConfig, GivenEngine);
     AEngine^ := GivenEngine;
@@ -123,6 +125,10 @@ function GocciaEngineNew(AConfig: TGocciaLibraryConfig; AEngine: PGocciaLibraryE
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AEngine, SizeOf(AEngine^));
+  end;
 end;
 
 function GocciaEngineFree(AEngine: TGocciaLibraryEngine;
@@ -148,7 +154,6 @@ function GocciaUsesJit(AEngine: TGocciaLibraryEngine; AResult: PInt32;
     Engine: TLibraryEngine;
     GivenResult: Boolean;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoUsesJit(Engine, GivenResult);
@@ -157,6 +162,10 @@ function GocciaUsesJit(AEngine: TGocciaLibraryEngine; AResult: PInt32;
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaRun(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength: PtrUInt; ASource: PAnsiChar;
@@ -168,7 +177,6 @@ function GocciaRun(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength:
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     DoRun(Engine, TakeText(AName, ANameLength, 'name'), TakeText(ASource, ASourceLength, 'source'),
       TakeNumber(AKind, 0, 2, 'kind'), GivenResult);
@@ -177,6 +185,10 @@ function GocciaRun(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength:
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaPendingState(AEngine: TGocciaLibraryEngine; AState: PGocciaLibraryPending; ADueMs: PInt64;
@@ -188,8 +200,6 @@ function GocciaPendingState(AEngine: TGocciaLibraryEngine; AState: PGocciaLibrar
     GivenState: TGocciaLibraryPending;
     GivenDueMs: Int64;
   begin
-    ClearResult(AState, SizeOf(AState^));
-    ClearResult(ADueMs, SizeOf(ADueMs^));
     Engine := EngineOf(AEngine);
     NeedPointer(AState, 'state');
     DoPendingState(Engine, GivenState, GivenDueMs);
@@ -199,6 +209,11 @@ function GocciaPendingState(AEngine: TGocciaLibraryEngine; AState: PGocciaLibrar
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AState, SizeOf(AState^));
+    ClearResult(ADueMs, SizeOf(ADueMs^));
+  end;
 end;
 
 function GocciaRunPending(AEngine: TGocciaLibraryEngine; ATimeoutMs: Int64;
@@ -224,7 +239,6 @@ function GocciaMakeStoppable(AEngine: TGocciaLibraryEngine; ATicket: PUInt64;
     Engine: TLibraryEngine;
     GivenTicket: UInt64;
   begin
-    ClearResult(ATicket, SizeOf(ATicket^));
     Engine := EngineOf(AEngine);
     NeedPointer(ATicket, 'ticket');
     DoMakeStoppable(Engine, GivenTicket);
@@ -233,6 +247,10 @@ function GocciaMakeStoppable(AEngine: TGocciaLibraryEngine; ATicket: PUInt64;
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(ATicket, SizeOf(ATicket^));
+  end;
 end;
 
 function GocciaRef(AValue: TGocciaLibraryValue; AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
@@ -254,7 +272,6 @@ function GocciaScopeOpen(AEngine: TGocciaLibraryEngine; AScope: PGocciaLibrarySc
     Engine: TLibraryEngine;
     GivenScope: TGocciaLibraryScope;
   begin
-    ClearResult(AScope, SizeOf(AScope^));
     Engine := EngineOf(AEngine);
     NeedPointer(AScope, 'scope');
     DoScopeOpen(Engine, GivenScope);
@@ -263,6 +280,10 @@ function GocciaScopeOpen(AEngine: TGocciaLibraryEngine; AScope: PGocciaLibrarySc
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AScope, SizeOf(AScope^));
+  end;
 end;
 
 function GocciaScopeClose(AEngine: TGocciaLibraryEngine; AScope: TGocciaLibraryScope;
@@ -288,7 +309,6 @@ function GocciaHeldCount(AEngine: TGocciaLibraryEngine; ACount: PInt64;
     Engine: TLibraryEngine;
     GivenCount: Int64;
   begin
-    ClearResult(ACount, SizeOf(ACount^));
     Engine := EngineOf(AEngine);
     NeedPointer(ACount, 'count');
     DoHeldCount(Engine, GivenCount);
@@ -297,6 +317,10 @@ function GocciaHeldCount(AEngine: TGocciaLibraryEngine; ACount: PInt64;
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(ACount, SizeOf(ACount^));
+  end;
 end;
 
 function GocciaNewNumber(AEngine: TGocciaLibraryEngine; ANumber: Double; AResult: PGocciaLibraryValue;
@@ -307,7 +331,6 @@ function GocciaNewNumber(AEngine: TGocciaLibraryEngine; ANumber: Double; AResult
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoNewNumber(Engine, ANumber, GivenResult);
@@ -316,6 +339,10 @@ function GocciaNewNumber(AEngine: TGocciaLibraryEngine; ANumber: Double; AResult
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaNewString(AEngine: TGocciaLibraryEngine; AText: PAnsiChar; ATextLength: PtrUInt;
@@ -326,7 +353,6 @@ function GocciaNewString(AEngine: TGocciaLibraryEngine; AText: PAnsiChar; ATextL
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoNewString(Engine, TakeText(AText, ATextLength, 'text'), GivenResult);
@@ -335,6 +361,10 @@ function GocciaNewString(AEngine: TGocciaLibraryEngine; AText: PAnsiChar; ATextL
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaNewStringUtf16(AEngine: TGocciaLibraryEngine; AText: PWord; ATextLength: PtrUInt;
@@ -345,7 +375,6 @@ function GocciaNewStringUtf16(AEngine: TGocciaLibraryEngine; AText: PWord; AText
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoNewStringUtf16(Engine, TakeCodeUnits(AText, ATextLength, 'text'), GivenResult);
@@ -354,6 +383,10 @@ function GocciaNewStringUtf16(AEngine: TGocciaLibraryEngine; AText: PWord; AText
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaTypeOf(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue; AType: PGocciaLibraryType;
@@ -364,7 +397,6 @@ function GocciaTypeOf(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
     Engine: TLibraryEngine;
     GivenType: TGocciaLibraryType;
   begin
-    ClearResult(AType, SizeOf(AType^));
     Engine := EngineOf(AEngine);
     NeedPointer(AType, 'type');
     DoTypeOf(Engine, AValue, GivenType);
@@ -373,6 +405,10 @@ function GocciaTypeOf(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AType, SizeOf(AType^));
+  end;
 end;
 
 function GocciaToNumber(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue; AResult: PDouble;
@@ -383,7 +419,6 @@ function GocciaToNumber(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryVal
     Engine: TLibraryEngine;
     GivenResult: Double;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoToNumber(Engine, AValue, GivenResult);
@@ -392,6 +427,10 @@ function GocciaToNumber(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryVal
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaToText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue; AText: PPAnsiChar;
@@ -402,8 +441,6 @@ function GocciaToText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
     Engine: TLibraryEngine;
     GivenText: UnicodeString;
   begin
-    ClearResult(AText, SizeOf(AText^));
-    ClearResult(ATextLength, SizeOf(ATextLength^));
     Engine := EngineOf(AEngine);
     NeedPointer(AText, 'text');
     NeedPointer(ATextLength, 'text_length');
@@ -413,6 +450,11 @@ function GocciaToText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AText, SizeOf(AText^));
+    ClearResult(ATextLength, SizeOf(ATextLength^));
+  end;
 end;
 
 function GocciaToUtf16(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue; AText: PPWord;
@@ -423,8 +465,6 @@ function GocciaToUtf16(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValu
     Engine: TLibraryEngine;
     GivenText: UnicodeString;
   begin
-    ClearResult(AText, SizeOf(AText^));
-    ClearResult(ATextLength, SizeOf(ATextLength^));
     Engine := EngineOf(AEngine);
     NeedPointer(AText, 'text');
     NeedPointer(ATextLength, 'text_length');
@@ -434,6 +474,11 @@ function GocciaToUtf16(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValu
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AText, SizeOf(AText^));
+    ClearResult(ATextLength, SizeOf(ATextLength^));
+  end;
 end;
 
 function GocciaGlobal(AEngine: TGocciaLibraryEngine; AResult: PGocciaLibraryValue;
@@ -444,7 +489,6 @@ function GocciaGlobal(AEngine: TGocciaLibraryEngine; AResult: PGocciaLibraryValu
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoGlobal(Engine, GivenResult);
@@ -453,6 +497,10 @@ function GocciaGlobal(AEngine: TGocciaLibraryEngine; AResult: PGocciaLibraryValu
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaGet(AEngine: TGocciaLibraryEngine; AObject: TGocciaLibraryValue; AName: PAnsiChar;
@@ -464,7 +512,6 @@ function GocciaGet(AEngine: TGocciaLibraryEngine; AObject: TGocciaLibraryValue; 
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(AResult, 'result');
     DoGet(Engine, AObject, TakeText(AName, ANameLength, 'name'), GivenResult);
@@ -473,6 +520,10 @@ function GocciaGet(AEngine: TGocciaLibraryEngine; AObject: TGocciaLibraryValue; 
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaCall(AEngine: TGocciaLibraryEngine; AFunction: TGocciaLibraryValue; ASelf: TGocciaLibraryValue;
@@ -484,7 +535,6 @@ function GocciaCall(AEngine: TGocciaLibraryEngine; AFunction: TGocciaLibraryValu
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     DoCall(Engine, AFunction, ASelf,
       Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), GivenResult);
@@ -493,6 +543,10 @@ function GocciaCall(AEngine: TGocciaLibraryEngine; AFunction: TGocciaLibraryValu
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaNewFunction(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength: PtrUInt;
@@ -504,7 +558,6 @@ function GocciaNewFunction(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANam
     Engine: TLibraryEngine;
     GivenResult: TGocciaLibraryValue;
   begin
-    ClearResult(AResult, SizeOf(AResult^));
     Engine := EngineOf(AEngine);
     NeedPointer(@ACallback, 'callback');
     NeedPointer(AResult, 'result');
@@ -515,6 +568,10 @@ function GocciaNewFunction(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANam
 
 begin
   Result := Guarded(Run, AError);
+  if Result <> GOCCIA_OK then
+  begin
+    ClearResult(AResult, SizeOf(AResult^));
+  end;
 end;
 
 function GocciaThrow(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue;

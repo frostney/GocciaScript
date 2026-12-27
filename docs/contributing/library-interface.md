@@ -53,7 +53,7 @@ name   : text
 result : out value?
 ```
 
-- `out T` is a pointer that the function writes to. It is set to 0, NULL or no value first, also when the call fails.
+- `out T` is a pointer that the function writes to. When the call fails, it is set to 0, NULL or no value.
 - `?` after a type means that the pointer may be NULL. Without it, NULL is `GOCCIA_INVALID_ARGUMENT`.
 - `returns T` after a function's name replaces `goccia_status`. `any-thread` says that any thread may call it.
 - `enum`, `handle`, `struct` and `opaque` make a type, and `callback` a function pointer type. `prefix P` after an `enum` replaces the prefix of its members.

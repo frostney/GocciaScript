@@ -37,6 +37,8 @@ type
     function Transitive(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function InjectsGlobals(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function Slow(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+    function DefinesInStep(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+    function InjectsValues(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
   end;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -126,6 +128,40 @@ begin
   Result := False;
 end;
 
+{ defines a module while a set-up step imports this one (a set-up call inside a set-up step), then answers }
+function TProvider.DefinesInStep(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Err: UnicodeString;
+begin
+  Inc(Calls);
+  if not Engine.DefineInlineVirtualModule('host:in-step=export const inner = 2;', '', Err) then
+    SetupError := Err;
+  AAnswer.Kind := mpaSource;
+  AAnswer.Source := 'export const x = 1;';
+  Result := True;
+end;
+
+{ injects a value the memory limit refuses to parse, then a plain text one, during a run, recording what each call
+  answered in SetupError }
+function TProvider.InjectsValues(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Big, Err: UnicodeString;
+  I: Integer;
+begin
+  Inc(Calls);
+  Big := '[';
+  for I := 1 to 300000 do Big := Big + '[1],';
+  Big := Big + '1]';
+  Err := '';
+  if Engine.InjectInlineGlobal('big', Big, Err) then SetupError := 'big accepted;'
+  else if Pos('memory limit', Err) = 0 then SetupError := 'big: ' + Err + ';';
+  Err := '';
+  if not Engine.InjectInlineGlobal('plain', 'plain text', Err) then SetupError := SetupError + 'plain: ' + Err;
+  AAnswer.Kind := mpaSource;
+  AAnswer.Source := 'export const x = 1;';
+  Result := True;
+end;
+
 { tries InjectModuleGlobals inside the run, then answers }
 function TProvider.InjectsGlobals(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
 var
@@ -172,8 +208,8 @@ begin
   Result := False;
 end;
 
-{ the bytecode file of ASource compiled as a module, for the address ASpecifier, by an engine of its own (one engine
-  per thread at a time: before the engine under test exists); AOtherProfile flips one compatibility flag }
+{ the bytecode file of ASource compiled as a module, for the address ASpecifier, by an engine of its own;
+  AOtherProfile flips one compatibility flag }
 function CompileModule(const ASpecifier: string; const ASource: UnicodeString; AOtherProfile: Boolean): TBytes;
 var
   Engine: TGocciaEngine;
@@ -490,6 +526,103 @@ begin
     Provider.Free;
     Lines.Free;
     DeleteFile(Manifest);
+  end;
+end;
+
+{ a provider that defines a module while a globals module imports its own (a set-up step inside a set-up step) leaves
+  the globals module under the run's limits: the loop after the import still ends at the timeout, which names the
+  globals module (ADR 0367) }
+procedure CheckSetUpStepInStep;
+var
+  Engine: TGocciaEngine;
+  Provider: TProvider;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+  Path: string;
+  Lines: TStringList;
+begin
+  Provider := TProvider.Create;
+  Path := IncludeTrailingPathDelimiter(ExtractFileDir(ExpandFileName(ParamStr(0)))) + 'provider-step-globals.mjs';
+  Lines := TStringList.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Lines.Text := 'import { x } from "host:step"; export const fromStep = x;' + LineEnding +
+      'for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}';
+    Lines.SaveToFile(Path);
+    Provider.Engine := Engine;
+    Engine.ResultForm := grfString;
+    Engine.TimeoutMs := 300;
+    Check(Engine.DefineModuleProvider('host:step', Provider.DefinesInStep, ErrorText), ErrorText);
+    ErrorText := '';
+    Check(not Engine.InjectModuleGlobals(UnicodeString(Path), ErrorText) and (Engine.SetupAborted = gaTimeout),
+      'a set-up call inside a globals module''s import took its timeout away: ' + ErrorText);
+    Check((Provider.Calls = 1) and (Provider.SetupError = ''),
+      'the provider did not define its module during the step: ' + Provider.SetupError);
+    Check(Engine.SetupAbortFile = UnicodeString(ExpandFileName(Path)),
+      'the spent timeout named ' + Engine.SetupAbortFile + ', not the globals module');
+    // the step's limits are disarmed after it: a run gets its own
+    Engine.TimeoutMs := 0;
+    RunResult := Engine.Run('/after-step.js', '1 + 1;');
+    Check(RunResult.Ok and (RunResult.ResultText = '2'), 'a run after the step failed: ' + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+    Provider.Free;
+    Lines.Free;
+    DeleteFile(Path);
+  end;
+end;
+
+{ a value the memory limit refused to parse inside a run (a set-up step under the run's limits) fails that call
+  alone: the next value the provider injects is text again, not refused with it }
+procedure CheckRefusedValueInRun;
+var
+  Engine: TGocciaEngine;
+  Provider: TProvider;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+begin
+  Provider := TProvider.Create;
+  Engine := TGocciaEngine.Create;
+  try
+    Provider.Engine := Engine;
+    Engine.ResultForm := grfString;
+    Engine.SourceKind := gskModule;
+    Engine.MaxMemory := 8 * 1024 * 1024;
+    Check(Engine.DefineModuleProvider('host:values', Provider.InjectsValues, ErrorText), ErrorText);
+    RunResult := Engine.Run('/values.mjs', 'import { x } from "host:values"; typeof globalThis.big + ":" + plain;');
+    Check((Provider.Calls = 1) and (Provider.SetupError = ''), 'a refused value inside a run: ' + Provider.SetupError);
+    Check(RunResult.Ok and (RunResult.ResultText = 'undefined:plain text'),
+      'the run after a refused value: ' + RunResult.ResultText + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+    Provider.Free;
+  end;
+end;
+
+{ a set-up step between a test file's entry and its suites runs under the suites' limits: it does not disarm them,
+  so the endless test still ends at the timeout }
+procedure CheckStepBeforeSuites;
+var
+  Engine: TGocciaEngine;
+  ErrorText, Report: UnicodeString;
+  RunResult: TGocciaRunResult;
+  Aborted: TGocciaAbort;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskModule;
+    Engine.TestMode := True;
+    Engine.TimeoutMs := 1000;
+    Check(Engine.PrepareHost(ErrorText), ErrorText);
+    Check(InstallTestingAPI(ErrorText), ErrorText);
+    RunResult := Engine.Run('/endless.test.mjs', 'const endless = { [Symbol.iterator]: () => ({ next: () => ' +
+      '({ done: false }) }) }; test("ends", () => { for (const _ of endless); });');
+    Check(RunResult.Ok, 'the test file: ' + RunResult.ErrorMessage);
+    Check(Engine.InjectInlineGlobal('between', '1', ErrorText), 'the step between: ' + ErrorText);
+    Check(not Engine.RunTests(Report, ErrorText, Aborted) and (Aborted = gaTimeout),
+      'a step between a test file and its suites dropped their timeout: ' + ErrorText + Report);
+  finally
+    Engine.Free;
   end;
 end;
 
@@ -867,7 +1000,6 @@ var
   Started: QWord;
   PackedModule: TBytes;
 begin
-  // (a thread runs one engine at a time)
   PackedModule := CompileModule('host:packed', 'import { b } from "host:b"; export const packed = b + 1;', False);
   Engine := TGocciaEngine.Create;
   Work := TLaterWork.Create(Engine);
@@ -1009,12 +1141,13 @@ begin
       'globalThis.store = new AsyncLocalStorage(); (await store.run("mine", () => import("host:context"))).seen;');
     Check(R.Ok and (R.ResultText = 'mine'), 'a later module''s async context: ' + R.ResultText + R.ErrorMessage);
 
-    // an entry's own imports cannot wait: the run fails with an error that names the module
+    // nothing brings the module an entry imports: the run fails with an error that names it (late-modules-test has the
+    // rest)
     Work.Define('host:never-there', 'export const n = 1;');
     Work.Bring([]);
     R := Engine.Run('/static.mjs', 'import { n } from "host:never-there"; n;');
     Check(not R.Ok and
-      (Pos('The module ''host:never-there'' is not loaded yet: only an import() can wait for it', R.ErrorText) > 0),
+      (Pos('The module ''host:never-there'' never came, and nothing is left that could supply it', R.ErrorText) > 0),
       'a static import of a later module: ' + R.ErrorName + ': ' + R.ErrorText);
     Check(R.ErrorName = 'RuntimeError', 'a static import of a later module is a ' + R.ErrorName);
 
@@ -1022,8 +1155,8 @@ begin
     Work.Define('host:nests', '@host:never-there');
     Work.Arrived.Add('host:nests');
     R := Engine.Run('/nests.mjs', 'await import("host:nests").catch((e) => e.name + ": " + e.message);');
-    Check(R.Ok and (R.ResultText = 'TypeError: The module ''host:never-there'' is not loaded yet: only an import() ' +
-      'can wait for it') and not Engine.ImportsWaiting,
+    Check(R.Ok and (R.ResultText = 'TypeError: The module ''host:never-there'' comes later, and nothing ' +
+      'can wait for it here') and not Engine.ImportsWaiting,
       'a load inside a provider: ' + R.ResultText + R.ErrorMessage);
 
     // nobody brings the module: the run ends as one that waits for nothing, and its import is dropped
@@ -1216,6 +1349,9 @@ begin
   CheckSetupImport;
   CheckConfigSetupImport;
   CheckNestedSetup;
+  CheckSetUpStepInStep;
+  CheckRefusedValueInRun;
+  CheckStepBeforeSuites;
   CheckRecordHash;
   CheckTransitiveLoad;
   CheckGlobalsInsideRun;

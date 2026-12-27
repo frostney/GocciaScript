@@ -648,6 +648,7 @@ begin
 end;
 
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   VarMaskCache: TClassMaskCache;
 const
   VarMaskClasses: array[0..15] of TClass = (
@@ -855,6 +856,7 @@ begin
 end;
 
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   LexMaskCache: TClassMaskCache;
 const
   LexMaskClasses: array[0..10] of TClass = (

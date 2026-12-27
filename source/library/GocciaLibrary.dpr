@@ -30,6 +30,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.EngineFault,
+  Goccia.EngineSwitch,
   Goccia.FloatingPoint,
   Goccia.Handles,
   Goccia.TextEncoding,
@@ -390,7 +391,7 @@ begin
     end;
   end;
   HostSettings := Outer;
-  if not ThreadHasEngine then
+  if EnginesOnThread = 0 then
     ReleaseThread;
   LeaveGocciaFloatingPointScope(Host);
 end;
@@ -717,9 +718,6 @@ procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaL
 var
   Engine: TLibraryEngine;
 begin
-  { until #3513 }
-  if ThreadHasEngine then
-    raise ELibraryFailure.Create(GOCCIA_REFUSED, 'This thread already has an engine');
   Engine := TLibraryEngine.Create;
   try
     Engine.Thread := GetCurrentThreadId;
@@ -747,7 +745,7 @@ procedure DoEngineFree(AEngine: TLibraryEngine);
 var
   Ended: TGocciaEngine;
 begin
-  { it refuses inside a callback, and is whole then }
+  { it refuses inside a call of the engine's, and is whole then }
   Ended := AEngine.Engine;
   Ended.Free;
   AEngine.Engine := nil;
@@ -758,7 +756,7 @@ end;
 
 procedure DoUsesJit(AEngine: TLibraryEngine; out AResult: Boolean);
 begin
-  AResult := JitRunsHere;
+  AResult := AEngine.Engine.UsesJit;
 end;
 
 { the engine's kept timers (Goccia.VM) are the only threads that outlive an engine }

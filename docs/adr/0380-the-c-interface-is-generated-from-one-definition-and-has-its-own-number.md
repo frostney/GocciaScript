@@ -22,9 +22,9 @@ another language's.
 They are committed, `lwpt build` runs the generator first, and CI fails when one of them is out of date.
 
 **The generator also writes each function's guard.** Free Pascal has no macros, so a hand-written guard is copied for
-every function and forgotten once. The generated one sets the results to nothing, finds the engine and checks the thread,
-checks and converts the parameters, calls the body, and turns any exception into a status. It runs the body under the
-engine's floating-point settings and gives the host its own back.
+every function and forgotten once. The generated one finds the engine and checks the thread, checks and converts the
+parameters, calls the body, turns any exception into a status, and sets the results to nothing when there was one. It
+runs the body under the engine's floating-point settings and gives the host its own back.
 
 **The interface has a version and a level, apart from GocciaScript's version.** The version goes up when something can
 break, and is in the library's file name. The level goes up when something is added. Both can be read at run time, and

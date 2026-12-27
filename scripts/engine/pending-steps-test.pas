@@ -98,6 +98,8 @@ var
   { of the native that calls into the engine from inside it }
   Nested: THost;
   NestedErrors: string;
+  { the running call's deadline, as noteDeadline() found it }
+  NotedDeadline: QWord;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -250,6 +252,14 @@ begin
   Result := True;
 end;
 
+{ noteDeadline(): notes the deadline the running call has }
+function NoteDeadlineNative(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  NotedDeadline := LimitDeadline;
+  AValue := VUndefined;
+  Result := True;
+end;
+
 constructor THost.Create(ADeterministic: Boolean; const ATransport: IGocciaFetchTransport);
 var Err: UnicodeString; Profile: TLangProfile;
 begin
@@ -268,6 +278,7 @@ begin
   DefineNative(GlobalObj, 'sleep', @SleepNative, 1);
   DefineNative(GlobalObj, 'enter', @EnterNative, 0);
   DefineNative(GlobalObj, 'setContext', @SetContextNative, 1);
+  DefineNative(GlobalObj, 'noteDeadline', @NoteDeadlineNative, 0);
 end;
 
 destructor THost.Destroy;
@@ -671,19 +682,36 @@ end;
 procedure CheckLimits;
 const
   ENTRY = 'globalThis.endless = () => { while (true) {} }; globalThis.one = () => 1;' +
+    'globalThis.noted = () => { noteDeadline(); endless(); };' +
     'globalThis.later = () => { setTimeout(() => console.log("dropped"), 1); };' +
     'globalThis.endlessThen = () => { Promise.resolve().then(endless); };' +
     'globalThis.endlessTimer = () => { setTimeout(endless, 0); setTimeout(() => console.log("dropped"), 1); };';
 var Host: THost; R: TGocciaRunResult; Thread: TLater; Value: TValue; Began: Double; Stop: IGocciaAbortHandle;
-  Work: TWork; Err: UnicodeString; Raised: Boolean;
+  Work: TWork; Err: UnicodeString; Raised: Boolean; CallBegan, CallEnded: QWord;
 
+  { the engine still runs calls and has no work left. Off the time limit in force, which it is not about and which a
+    busy machine can spend before a call ends (#3683) }
   procedure CheckUsable(const AWhat: string);
+  var Limit: Int64;
   begin
+    Limit := Host.Engine.TimeoutMs;
+    Host.Engine.TimeoutMs := 0;
     R := Host.Call('one', VUndefined, Value);
     CheckDone(R, 'the engine after ' + AWhat);
     Check(Value = MkInt(1), 'the engine after ' + AWhat + ' runs calls');
     CheckDone(Host.Engine.RunPending(0), 'the engine after ' + AWhat);
     Expect(Host.Printed, '', 'the work before ' + AWhat + ' is gone');
+    Host.Engine.TimeoutMs := Limit;
+  end;
+
+  { a call that starts a timer for the case that follows: off the time limit in force, as CheckUsable }
+  procedure StartTimer(const AName, AWhat: string);
+  var Limit: Int64;
+  begin
+    Limit := Host.Engine.TimeoutMs;
+    Host.Engine.TimeoutMs := 0;
+    CheckOk(Host.Call(AName, VUndefined, Value), AWhat);
+    Host.Engine.TimeoutMs := Limit;
   end;
 
 begin
@@ -694,27 +722,36 @@ begin
 
     { a time limit }
     Host.Engine.TimeoutMs := 100;
-    CheckOk(Host.Call('later', VUndefined, Value), 'a call that starts a timer');
-    Began := Milliseconds;
-    R := Host.Call('endless', VUndefined, Value);
+    StartTimer('later', 'a call that starts a timer');
+    { by the limit's own clock, GetTickCount64: on Windows it moves 10 to 16 ms at a time, so by a finer one a
+      limit that was kept can look some ms short }
+    CallBegan := GetTickCount64;
+    R := Host.Call('noted', VUndefined, Value);
+    CallEnded := GetTickCount64;
     CheckAborted(R, gaTimeout, 'a call without an end');
-    Check((Milliseconds - Began >= 99) and (Value = VUndefined), 'a call ends at its time limit');
+    Check(NotedDeadline >= CallBegan + 100,
+      Format('a call with a time limit of 100 ms got its deadline %d ms after it began', [Int64(NotedDeadline - CallBegan)]));
+    Check((CallEnded >= NotedDeadline) and (Value = VUndefined),
+      Format('a call ended %d ms before its deadline', [Int64(NotedDeadline - CallEnded)]));
     CheckUsable('a call its time limit ended');
     CheckAborted(Host.Call('endlessThen', VUndefined, Value), gaTimeout, 'a call whose promise callback has no end');
     CheckUsable('a promise callback its time limit ended');
-    CheckOk(Host.Call('endlessTimer', VUndefined, Value), 'a call that starts an endless timer');
+    StartTimer('endlessTimer', 'a call that starts an endless timer');
     CheckAborted(Host.Engine.RunPending(-1), gaTimeout, 'a timer callback without an end');
     CheckUsable('a timer callback its time limit ended');
-    { the limit is each entry's own, and a wait is not on it }
+    { the limit is each entry's own, and a wait is not on it. The start is not what this is about, and starts without
+      the limit, which a slow or busy machine could spend before it ends (#3683) }
+    Host.Engine.TimeoutMs := 0;
     CheckOk(Host.Engine.Start('/wait.js', 'setTimeout(() => console.log("fired"), 400);'),
       'a timer past the time limit');
+    Host.Engine.TimeoutMs := 100;
     R := Host.Engine.RunPending(-1);
     while R.Ok and R.HasPending do R := Host.Engine.RunPending(-1);
     CheckDone(R, 'a wait longer than the time limit');
     Expect(Host.Printed, 'fired', 'a wait longer than the time limit');
     { a native function that runs past the time limit, with no script after it }
     Host.Engine.TimeoutMs := 50;
-    CheckOk(Host.Call('later', VUndefined, Value), 'a call that starts a timer');
+    StartTimer('later', 'a call that starts a timer');
     CheckAborted(Host.Call('sleep', MkInt(200), Value), gaTimeout, 'a native function past the time limit');
     CheckUsable('a native function its time limit ended');
     Host.Engine.TimeoutMs := 0;
@@ -778,10 +815,10 @@ begin
 
     { a timer's callback that a limit ends leaves neither its async context nor its nesting level behind, after which a
       zero delay is four milliseconds }
-    Host.Engine.TimeoutMs := 50;
     CheckOk(Host.Engine.Start('/nested.js', '{ let level = 0; setContext(5);' +
       'const next = () => { if (++level === 9) while (true) {} setTimeout(next, 0); }; setTimeout(next, 0);' +
       'setContext(undefined); }'), 'nested timers');
+    Host.Engine.TimeoutMs := 50;
     CheckAborted(RunAll(Host), gaTimeout, 'a nested timer without an end');
     Host.Engine.TimeoutMs := 0;
     Check(GetAsyncContext = VUndefined, 'the async context of a callback that was stopped');
@@ -944,11 +981,12 @@ begin
   Ref := Transport;
   Host := THost.Create(False, Ref);
   try
-    { shorter than the answer takes }
-    Host.Engine.TimeoutMs := 50;
     CheckOk(Host.Engine.Start('/fetch.js',
       'globalThis.get = () => { fetch("http://example.test/").then((r) => r.text()).then((t) => console.log(t)); };' +
       'globalThis.one = () => 1;'), 'the function that fetches');
+    { shorter than the answer takes. The calls and the wait are what this is about, and the start that defines them is
+      not, so it is not on the limit: a busy machine can keep a thread from a processor longer than the limit (#3683) }
+    Host.Engine.TimeoutMs := 50;
     R := Host.Call('get', VUndefined, Value);
     Check(R.Ok and R.HasPending and (R.NextDueMs = -1) and (Transport.Held <> nil), 'a call that starts a fetch: ' +
       Describe(R));
@@ -963,19 +1001,22 @@ begin
     CheckDone(R, 'the fetch');
     Expect(Host.Printed, 'the answer', 'the fetch');
     Finish(Thread);
-    { one whose signal has a time of its own }
+    { one whose signal has a time of its own, longer than the limit: the wait for it is not on the limit either. Its
+      start is not what this is about, so it is not on the limit either (#3683) }
+    Host.Engine.TimeoutMs := 0;
     R := Host.Engine.Start('/signal.js',
       'fetch("http://example.test/", { signal: AbortSignal.timeout(60) }).catch((e) => console.log(e.name));');
     Check(R.Ok and R.HasPending and (R.NextDueMs >= 0) and (R.NextDueMs <= 61), 'a fetch with a timeout: ' +
       Describe(R));
+    Host.Engine.TimeoutMs := 50;
     while R.Ok and R.HasPending do R := Host.Engine.RunPending(-1);
     CheckDone(R, 'a fetch with a timeout');
     Expect(Host.Printed, 'TimeoutError', 'a fetch with a timeout');
+    Host.Engine.TimeoutMs := 0;
     { what a callback starts waits for the next turn, however long the callback takes }
     CheckOk(Host.Engine.Start('/turn.js',
       'fetch("data:,x").then(() => { console.log("task"); setTimeout(() => console.log("timer"), 0); sleep(20); });' +
       'setTimeout(() => console.log("later"), 15);'), 'an answer whose callback starts a timer');
-    Host.Engine.TimeoutMs := 0;
     Turns := 0;
     repeat
       R := Host.Engine.RunPending(0);

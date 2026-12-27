@@ -254,7 +254,8 @@ config : const-config?
 engine : out engine
 
 function goccia_engine_free
-| Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED inside a callback.
+| Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED while the engine is
+| inside a call, also in a callback of another engine.
 engine : engine
 
 function goccia_uses_jit
