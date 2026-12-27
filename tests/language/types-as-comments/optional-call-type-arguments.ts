@@ -4,6 +4,9 @@ features: [types-as-comments]
 ---*/
 
 const id = (v: any): any => v;
+// An ambient class is erased whole; its head is read as TypeScript reads it.
+declare class C extends id?.<<T>(x: T) => T>(1) {}
+declare class D extends id?.<string>(1) {}
 const o: any = { f: id, g: { h: id }, n: null };
 
 describe("an optional call's type arguments", () => {
@@ -61,5 +64,10 @@ describe("an optional call's type arguments", () => {
     expect(arrows(16)).toBe(16);
     expect(fallback()).toEqual([17, 18]);
     expect(generic()).toBe(19);
+  });
+
+  test("an ambient class's heritage takes the list, one that opens with << too", () => {
+    expect(typeof C).toBe("undefined");
+    expect(typeof D).toBe("undefined");
   });
 });

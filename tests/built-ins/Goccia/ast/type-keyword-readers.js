@@ -35,8 +35,9 @@ const forms = (word) => [
 
 // The places a type reads a word. A mapped type's key and the modifiers
 // before one are left out: where the word is no binding name or no
-// `readonly`, the `[` opens a computed name that holds an expression,
-// `{ [true in K]: 1 }`, which a type argument list does not read.
+// `readonly`, the `[` opens a computed name that holds an expression other
+// than a word and its members, `{ [true in K]: 1 }`, which a type argument
+// list does not read (docs/type-annotations.md).
 const PLACES = [
   (w) => w,
   (w) => `${w}[]`,
@@ -63,6 +64,15 @@ const PLACES = [
   (w) => `{ ${w}: 1 }`,
   (w) => `{ ${w} a: 1 }`,
   (w) => `{ ${w} a(): 1 }`,
+  (w) => `{ public ${w} a: 1 }`,
+  (w) => `{ ${w} get a(): 1 }`,
+  (w) => `{ ${w}(): 1 }`,
+  (w) => `{ [${w}]: 1 }`,
+  (w) => `{ [${w}.a]: 1 }`,
+  (w) => `<const ${w} T>() => 1`,
+  (w) => `(${w} a: 1) => 2`,
+  (w) => `(public ${w} a: 1) => 2`,
+  (w) => `A extends infer V ? ${w} : D`,
   (w) => `{ [K in T]: ${w} }`,
   (w) => `${w}.A`,
   (w) => `A.${w}`,
@@ -109,5 +119,33 @@ describe("the type grammar and a call's type arguments read each word alike", ()
       }
     }
     expect(differences).toEqual([]);
+  });
+
+  // What TypeScript 5.9.3's parser reports for each, apart from the reader
+  // test above: each is read alike by the two, and as TypeScript reads it.
+  test.each([
+    ["any", true],
+    ["\\u0061ny", false],
+    ["\\u0061ny.A", true],
+    ["keyof \\u0069s.B", true],
+    ["[debugger]", false],
+    ["{ public a: 1 }", true],
+    ["{ public get a(): 1 }", false],
+    ["{ static static a: 1 }", false],
+    ["{ export default: 1 }", false],
+    ["{ export type: 1 }", false],
+    ["{ default abstract class: 1 }", true],
+    ["{ \\u006eew(): 1 }", false],
+    ["{ \\u0073tatic a: 1 }", false],
+    ["{ [\\u006eumber]: 1 }", true],
+    ["{ [break]: 1 }", false],
+    ["(public a: 1) => 2", true],
+    ["<const export T>() => 1", true],
+    ["<\\u0069n T>() => 1", false],
+    ["U extends infer V ? class : 1", true],
+    ["U extends V ? class : 1", false],
+  ])("%s", (type, valid) => {
+    expect(reads(`let x: Foo<${type}>;`) !== "SyntaxError").toBe(valid);
+    expect(reads(`f<${type}>(1);`) === "CallExpression").toBe(valid);
   });
 });

@@ -190,17 +190,26 @@ function StartsExpressionConstraint(const AToken: TGocciaToken): Boolean;
 function IsTypeNameToken(const ATokenType: TGocciaTokenType): Boolean;
 
 // Whether a token is a modifier word, as TypeScript's isModifierKind reads
-// it: `const`, `default`, `export`, `in` and `static`, which lex as keywords
-// only when written plainly, and the contextual words such as `readonly`,
-// `public` and `out`, however written.
+// it, however written: `const`, `default`, `export`, `in` and `static`, and
+// the contextual words such as `readonly`, `public` and `out`.
 function IsTypeModifierToken(const AToken: TGocciaToken): Boolean;
 
+// The token type a modifier word has to TypeScript's scanner: that of the
+// keyword for `const`, `default`, `export`, `in` and `static` written with an
+// escape, which lex as identifiers here; else the token's own.
+function TypeModifierKind(const AToken: TGocciaToken): TGocciaTokenType;
+
 // nextTokenCanFollowModifier: whether ANext, the token after a modifier word
-// of type AModifier, lets that word act as a modifier. ABreakBefore says a
-// line break comes between them; APermitConst, as in a type parameter list,
-// takes `const` on the terms every other modifier is.
+// of type AModifier (TypeModifierKind), lets that word act as a modifier.
+// ABreakBefore says a line break comes between them; APermitConst, as in a
+// type parameter list, takes `const` on the terms every other modifier is.
+// AAfterNext and AThird, the two tokens after ANext or nil, are read after
+// `export` and `default` only: `export default`, `export type` and
+// `default abstract class` are read as TypeScript reads them.
 function TokenCanFollowModifier(const AModifier: TGocciaTokenType;
-  const ANext: TGocciaToken; const ABreakBefore, APermitConst: Boolean): Boolean;
+  const ANext: TGocciaToken; const ABreakBefore, APermitConst: Boolean;
+  const AAfterNext: TGocciaToken = nil;
+  const AThird: TGocciaToken = nil): Boolean;
 
 // Whether ATokens[AStartIndex] up to, not including, ATokens[AEndIndex] read
 // as one type. ADefaults holds the first ADefaultCount defaults in the run,
@@ -344,6 +353,8 @@ type
     FExpressionsRead: Boolean;
     // The run's top took `x is` as a type predicate's start.
     FTookPredicate: Boolean;
+    // The token index after the last `infer V` read with no constraint.
+    FBareInferEnd: Integer;
 
     function TypeAt: TGocciaTokenType; inline;
     function TypeAfter: TGocciaTokenType; inline;
@@ -382,7 +393,6 @@ type
       Boolean;
     function NextCanFollowModifierAhead(const APermitConst: Boolean):
       Boolean;
-    function CanFollowModifier: Boolean;
     function StartsMappedType: Boolean;
     function StartsMappedTypeAhead: Boolean;
     function IsUnambiguouslyIndexSignature: Boolean;
@@ -393,7 +403,9 @@ type
     procedure ExpectStartOfType;
     procedure RefuseExpressionConstraint;
     function IsLiteralPropertyName(const ATokenType: TGocciaTokenType): Boolean;
-    procedure SkipModifiers(const ARefuseEscaped: Boolean = True);
+    procedure SkipModifiers(const ARefuseEscaped: Boolean = True;
+      const APermitConst: Boolean = False);
+    procedure RefuseNoTypeMemberStart;
     procedure RefuseReservedName;
     procedure NextName;
     function IsEscapedWord(const AWord: string): Boolean;
@@ -622,6 +634,7 @@ begin
   FScratch := nil;
   FDefaults := nil;
   FTookPredicate := False;
+  FBareInferEnd := -1;
   FStart := AStartIndex;
   FEnd := AEndIndex;
   if FEnd > FTokens.Count then
@@ -811,7 +824,7 @@ end;
 
 function IsTypeModifierToken(const AToken: TGocciaToken): Boolean;
 begin
-  case AToken.TokenType of
+  case TypeModifierKind(AToken) of
     gttConst, gttDefault, gttExport, gttIn, gttStatic:
       Result := True;
     gttIdentifier:
@@ -821,6 +834,23 @@ begin
   end;
 end;
 
+function TypeModifierKind(const AToken: TGocciaToken): TGocciaTokenType;
+begin
+  Result := AToken.TokenType;
+  if (Result <> gttIdentifier) or not AToken.ContainsEscape then
+    Exit;
+  if AToken.Lexeme = KEYWORD_CONST then
+    Result := gttConst
+  else if AToken.Lexeme = KEYWORD_DEFAULT then
+    Result := gttDefault
+  else if AToken.Lexeme = KEYWORD_EXPORT then
+    Result := gttExport
+  else if AToken.Lexeme = KEYWORD_IN then
+    Result := gttIn
+  else if AToken.Lexeme = KEYWORD_STATIC then
+    Result := gttStatic;
+end;
+
 // canFollowModifier, for the token after a modifier.
 function CanFollowModifierToken(const ATokenType: TGocciaTokenType): Boolean;
 begin
@@ -828,8 +858,37 @@ begin
     gttHash, gttString, gttNumber, gttBigInt]) or (ATokenType in WORD_TOKENS);
 end;
 
+function IsContextualWordToken(const AToken: TGocciaToken;
+  const AWord: string): Boolean;
+begin
+  Result := Assigned(AToken) and (AToken.TokenType = gttIdentifier) and
+    (AToken.Lexeme = AWord);
+end;
+
+// nextTokenCanFollowDefaultKeyword, from the token after `default`.
+function CanFollowDefaultModifier(const ANext, AAfterNext: TGocciaToken): Boolean;
+begin
+  Result := Assigned(ANext) and
+    ((ANext.TokenType in [gttClass, gttFunction, gttAt]) or
+     IsContextualWordToken(ANext, KEYWORD_INTERFACE) or
+     (Assigned(AAfterNext) and not LineTerminatorBetween(ANext, AAfterNext) and
+      ((IsContextualWordToken(ANext, KEYWORD_ABSTRACT) and
+        (AAfterNext.TokenType = gttClass)) or
+       (IsContextualWordToken(ANext, KEYWORD_ASYNC) and
+        (AAfterNext.TokenType = gttFunction)))));
+end;
+
+// canFollowExportModifier.
+function CanFollowExportModifier(const ANext: TGocciaToken): Boolean;
+begin
+  Result := Assigned(ANext) and ((ANext.TokenType = gttAt) or
+    (not (ANext.TokenType in [gttStar, gttAs, gttLeftBrace]) and
+     CanFollowModifierToken(ANext.TokenType)));
+end;
+
 function TokenCanFollowModifier(const AModifier: TGocciaTokenType;
-  const ANext: TGocciaToken; const ABreakBefore, APermitConst: Boolean): Boolean;
+  const ANext: TGocciaToken; const ABreakBefore, APermitConst: Boolean;
+  const AAfterNext: TGocciaToken; const AThird: TGocciaToken): Boolean;
 begin
   if APermitConst and (AModifier = gttConst) then
     Exit(not ABreakBefore and CanFollowModifierToken(ANext.TokenType));
@@ -837,12 +896,14 @@ begin
     gttConst:
       Result := ANext.TokenType = gttEnum;
     gttDefault:
-      Result := (ANext.TokenType in [gttClass, gttFunction, gttAt]) or
-        ((ANext.TokenType = gttIdentifier) and
-         SameWord(ANext.Lexeme, KEYWORD_INTERFACE));
+      Result := CanFollowDefaultModifier(ANext, AAfterNext);
     gttExport:
-      Result := not (ANext.TokenType in [gttStar, gttAs, gttLeftBrace]) and
-        CanFollowModifierToken(ANext.TokenType);
+      if TypeModifierKind(ANext) = gttDefault then
+        Result := CanFollowDefaultModifier(AAfterNext, AThird)
+      else if IsContextualWordToken(ANext, KEYWORD_TYPE) then
+        Result := CanFollowExportModifier(AAfterNext)
+      else
+        Result := CanFollowExportModifier(ANext);
     gttStatic:
       Result := CanFollowModifierToken(ANext.TokenType);
   else
@@ -1190,12 +1251,6 @@ begin
     (ATokenType in [gttString, gttNumber, gttBigInt]);
 end;
 
-// canFollowModifier, for the current token.
-function TTypeGrammarReader.CanFollowModifier: Boolean;
-begin
-  Result := CanFollowModifierToken(TypeAt);
-end;
-
 // nextTokenCanFollowModifier, from a modifier at the current token. With
 // APermitConst, as in a type parameter list, a `const` is a modifier on the
 // terms every other modifier is.
@@ -1215,24 +1270,48 @@ function TTypeGrammarReader.NextCanFollowModifierAhead(
   const APermitConst: Boolean): Boolean;
 var
   Modifier: TGocciaTokenType;
+  AfterNext, Third: TGocciaToken;
 begin
-  Modifier := TypeAt;
+  Modifier := TypeModifierKind(FTokens.At(FPosition));
   Next;
   if AtEnd then
     Exit(False);
+  AfterNext := nil;
+  Third := nil;
+  if Modifier in [gttDefault, gttExport] then
+  begin
+    if FPosition + 1 < FEnd then
+      AfterNext := FTokens.At(FPosition + 1);
+    if FPosition + 2 < FEnd then
+      Third := FTokens.At(FPosition + 2);
+  end;
   Result := TokenCanFollowModifier(Modifier, FTokens.At(FPosition),
-    BreakBefore, APermitConst);
+    BreakBefore, APermitConst, AfterNext, Third);
 end;
 
 // parseModifiers without decorators. A look ahead steps over a modifier
-// written with an escape, as TypeScript's does, and reports nothing.
-procedure TTypeGrammarReader.SkipModifiers(const ARefuseEscaped: Boolean);
+// written with an escape, as TypeScript's does, and reports nothing. A
+// `static` after one is no modifier (tryParseModifier): `{ static static: T }`
+// is a member named `static`. APermitConst as for NextCanFollowModifier.
+procedure TTypeGrammarReader.SkipModifiers(const ARefuseEscaped: Boolean;
+  const APermitConst: Boolean);
+var
+  SeenStatic: Boolean;
 begin
-  while IsModifierWord and NextCanFollowModifier do
+  SeenStatic := False;
+  while IsModifierWord and NextCanFollowModifier(APermitConst) do
+  begin
+    if TypeModifierKind(FTokens.At(FPosition)) = gttStatic then
+    begin
+      if SeenStatic then
+        Exit;
+      SeenStatic := True;
+    end;
     if ARefuseEscaped then
       NextKeyword
     else
       Next;
+  end;
 end;
 
 // A name the run takes as a binding or a reference, which lexes as an
@@ -1500,7 +1579,7 @@ end;
 // parseType.
 procedure TTypeGrammarReader.ReadType;
 var
-  SavedDisallow: Boolean;
+  SavedDisallow, BareInfer: Boolean;
 begin
   // A type that is one name or literal before what closes or separates it,
   // as each argument of `Map<string, number>`: every level below would step
@@ -1541,10 +1620,13 @@ begin
       FDisallowConditional := True;
       ReadType;
       FDisallowConditional := False;
+      BareInfer := FBareInferEnd = CurrentIndex;
       Expect(gttQuestion, '"?"', 'after a conditional type''s extends clause');
       // The true branch starts a type, else TypeScript reads the '?' as a
-      // postfix of the extends clause's type, and then misses its '?'.
-      ExpectStartOfType;
+      // postfix of the extends clause's type, and then misses its '?'. No
+      // postfix follows an `infer V` (parseInferType), which takes any.
+      if not BareInfer then
+        ExpectStartOfType;
       ReadType;
       Expect(gttColon, '":"', 'after a conditional type''s true branch');
       ReadType;
@@ -1579,11 +1661,13 @@ begin
       begin
         Taken := Mark;
         Reset(Start);
+        // Set before the refusals below, so an annotation that fails as a
+        // predicate is read again as a type: `keyof \u0069s.B` names `is`.
+        FTookPredicate := FDepth = 0;
         RefuseReservedName;
         Next;
         NextKeyword;
         Reset(Taken);
-        FTookPredicate := FDepth = 0;
       end;
     end
     else
@@ -1705,7 +1789,10 @@ begin
     FailExpected('a name', 'after "infer"');
   NextName;
   if TypeAt <> gttExtends then
+  begin
+    FBareInferEnd := CurrentIndex;
     Exit;
+  end;
   BeforeExtends := Mark;
   Next;
   SavedDisallow := FDisallowConditional;
@@ -1713,7 +1800,10 @@ begin
   ReadType;
   FDisallowConditional := SavedDisallow;
   if not FDisallowConditional and (TypeAt = gttQuestion) then
+  begin
     Reset(BeforeExtends);
+    FBareInferEnd := CurrentIndex;
+  end;
 end;
 
 // parsePostfixTypeOrHigher. A postfix '?' is a JSDoc type, refused, except
@@ -2135,13 +2225,16 @@ begin
     ReadMemberEnd(-1);
     Exit;
   end;
-  if (TypeAt = gttNew) and (TypeAfter in [gttLeftParen, gttLess]) then
+  if ((TypeAt = gttNew) or IsEscapedWord(KEYWORD_NEW)) and
+     (TypeAfter in [gttLeftParen, gttLess]) then
   begin
-    Next;
+    NextKeyword;
     ReadSignature(True);
     ReadMemberEnd(-1);
     Exit;
   end;
+  if IsModifierWord then
+    RefuseNoTypeMemberStart;
   SkipModifiers;
   // An accessor, when what follows `get` or `set` can name it.
   if IsWord(KEYWORD_GET) or IsWord(KEYWORD_SET) then
@@ -2186,6 +2279,36 @@ begin
       RefuseInitializer;
   end;
   ReadMemberEnd(Name);
+end;
+
+// isTypeMemberStart, for a member that starts with a modifier word.
+// TypeScript steps over every modifier word there, whatever follows it, and
+// over one name, and reads a member only where a '(', '<', '?', ':', ',' or
+// the member's end follows: `{ public get a(): T }` is no member, though
+// `{ get a(): T }` and `{ public get(): T }` are.
+procedure TTypeGrammarReader.RefuseNoTypeMemberStart;
+var
+  Start: TTypeGrammarMark;
+begin
+  Start := Mark;
+  while not AtEnd and IsModifierWord do
+    Next;
+  if not AtEnd and IsLiteralPropertyName(TypeAt) then
+    Next
+  else if TypeAt = gttLeftBracket then
+  begin
+    Reset(Start);
+    Exit;
+  end;
+  if AtEnd or BreakBefore or (TypeAt in [gttLeftParen, gttLess, gttQuestion,
+     gttColon, gttComma, gttSemicolon, gttRightBrace]) then
+  begin
+    Reset(Start);
+    Exit;
+  end;
+  Fail(Format('Unexpected %s after the member "%s"',
+    [DescribeUnexpected(CurrentIndex), FTokens[CurrentIndex - 1].Lexeme]),
+    SSuggestCodeAfterType);
 end;
 
 // A signature's type parameters, parameters and return type: a call or
@@ -2339,7 +2462,6 @@ begin
   FailAfterType;
 end;
 
-// parseTypeParameters: `<const T extends U = V, in out W>`.
 // A type parameter's constraint that TypeScript reads as an expression
 // (StartsExpressionConstraint). In every other place a type reference's name
 // may be any word.
@@ -2353,6 +2475,7 @@ begin
   FailExpected('a type', 'after "extends"');
 end;
 
+// parseTypeParameters: `<const T extends U = V, in out W>`.
 procedure TTypeGrammarReader.ReadTypeParameters(const AAllowEmpty: Boolean);
 begin
   Next;
@@ -2369,8 +2492,7 @@ begin
     // so another reserved word is no modifier here: `<export T>` is refused.
     if not (TypeAt in [gttIn, gttConst] + BINDING_TOKENS) then
       FailExpected('a type parameter''s name', 'here');
-    while IsModifierWord and NextCanFollowModifier(True) do
-      NextKeyword;
+    SkipModifiers(True, True);
     if not (TypeAt in BINDING_TOKENS) then
       FailExpected('a type parameter''s name', 'here');
     NextName;

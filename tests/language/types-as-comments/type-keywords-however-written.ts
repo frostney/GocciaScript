@@ -37,4 +37,27 @@ describe("words in types, however written", () => {
     expect(f<{ static a: 1 }>(5)).toBe(5);
     expect(f<<readonly T>() => 1>(6)).toBe(6);
   });
+
+  test("modifiers before a parameter's name, and a member's modifiers read across their words", () => {
+    let p: (public a: 1, readonly b: 2) => 3 = () => 3;
+    let o: { default abstract class: 1; declare d: 2 } = { class: 1, d: 2 };
+    expect(p(1, 2)).toBe(3);
+    expect(o.class).toBe(1);
+    expect(f<(public a: 1) => 2>(7)).toBe(7);
+    expect(f<<const export T>() => 1>(8)).toBe(8);
+  });
+
+  test("a computed key that is a word, an escaped is after keyof, and any branch after a bare infer", () => {
+    let a: keyof \u0069s.B = 1;
+    let b: readonly \u0069s[] = [2];
+    type C<U> = U extends infer V ? class : 1;
+    expect([a, b]).toEqual([1, [2]]);
+    expect(f<{ [\u006eumber]: 1 }>(9)).toBe(9);
+    expect(f<U extends infer V ? class : 1>(10)).toBe(10);
+  });
+
+  test("a list that holds a word the grammar refuses is a comparison", () => {
+    const any = 5;
+    expect(f<\u0061ny>(1)).toBe(false);
+  });
 });

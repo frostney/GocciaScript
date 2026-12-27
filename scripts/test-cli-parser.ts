@@ -17827,6 +17827,27 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     // A type parameter starts with `in`, `const` or a name (isListElement).
     ["a type parameter after export", "let a: <export T>() => 1;", { message: "Expected a type parameter's name here, found \"export\"", line: 1, column: 9 }],
     ["a member after const", "let a: { const a: 1 };", { message: 'Unexpected "a" after the member "const"', line: 1, column: 16 }],
+    // isTypeMemberStart: after the modifier words, one name and then a '(',
+    // '<', '?', ':', ',' or the member's end; and a second `static` is a name.
+    ["an accessor after a modifier", "let a: { public get a(): 1 };", { message: 'Unexpected "a" after the member "get"', line: 1, column: 21 }],
+    ["an accessor after a modifier on the line before", "let a: { public\n get a(): 1 };", { message: 'Unexpected "a" after the member "get"', line: 2, column: 6 }],
+    ["a second static", "let a: { static static a: 1 };", { message: 'Unexpected "a" after the member "static"', line: 1, column: 24 }],
+    ["a second static before a type parameter", "let a: <static static T>() => 1;", { message: 'Unexpected "T" after the type "static"', line: 1, column: 23 }],
+    // nextTokenCanFollowModifier reads past `export` to `default` and `type`.
+    ["export before default", "let a: { export default: 1 };", { message: 'Unexpected "default" after the member "export"', line: 1, column: 17 }],
+    ["export before type", "let a: { export type: 1 };", { message: 'Unexpected "type" after the member "export"', line: 1, column: 17 }],
+    ["an escaped new that starts a construct signature", "let a: { \\u006eew(): 1 };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped static before a line break", "let a: { \\u0073tatic\n a: 1 };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped in before a type parameter", "let a: <\\u0069n T>() => 1;", { message: escaped, line: 1, column: 9 }],
+    ["an escaped intrinsic as an alias's type", "type A = \\u0069ntrinsic;", { message: escaped, line: 1, column: 10 }],
+    ["a modifier before a this parameter", "let a: (public this: 1) => 2;", { message: 'A modifier cannot be applied to a "this" parameter, found "public"', line: 1, column: 9 }],
+    ["a computed name that is a statement keyword", "let a: { [break]: 1 };", { message: "Expected expression", line: 1, column: 11 }],
+    // TypeScript reads a postfix '?' after the constraint, so the branch has
+    // to start a type.
+    ["a first branch after an infer with a constraint", "type A<U> = U extends infer V extends string ? class : 1;", { message: '"class" is not valid type syntax', line: 1, column: 48 }],
+    // A value's list that holds a word the grammar refuses is a comparison,
+    // and the ';' has no operand before it.
+    ["a value's list that holds an escaped predefined type", "const f = (x: any) => x;\nconst g = f<\\u0061ny>;", { message: "Expected expression", line: 2, column: 22 }],
     // #3708: a class expression's head that does not close is still refused
     // where it goes wrong.
     ["an implements list with no name in an arrow's default", "interface I<T> {} const g = (C = class implements I<number>, {}) => C;", { message: 'Expected interface name after ","', line: 1, column: 62 }],
@@ -17859,6 +17880,34 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         assertSyntaxError("", `${desc} (.${extension})`, [path], { messageIncludes: 'Expected property name after "."', line: 2, column });
       }
 
+    // An optional call takes type arguments in a TypeScript file only, a
+    // `.cts` file being JavaScript here, and a '(' must follow them (#3680).
+    for (const [extension, source] of [
+      ["js", "const f = (x) => x;\nf?.<string>(1);\n"],
+      ["jsx", "const f = (x) => x;\nf?.<string>(1);\n"],
+      ["cts", "const f = (x) => x;\nf?.<string>(1);\n"],
+      ["ts", "const f = (x: any) => x;\nf?.<string>;\n"],
+    ] as const) {
+      const path = join(tmp, `optional.${extension}`);
+      writeFileSync(path, source);
+      assertSyntaxError("", `an optional call's type arguments (.${extension})`, [path], { messageIncludes: 'Expected property name after "."', line: 2, column: 4 });
+    }
+    const mts = join(tmp, "optional.mts");
+    writeFileSync(mts, "const f = (x: any) => x;\nconsole.log(f?.<string>(1));\n");
+    const ranMts = runLoaderJson("", [mts]);
+    if (ranMts.exitCode !== 0 || ranMts.json.ok !== true || !JSON.stringify(ranMts.json.output).includes("1"))
+      throw new Error(`an optional call's type arguments should run in a .mts file, got exit ${ranMts.exitCode} ${JSON.stringify(ranMts.json.error ?? ranMts.json.output)}`);
+    // In a .tsx file a generic function type in an optional call's list before
+    // a template reads as an element: TypeScript's checker refuses the form
+    // (TS1358), and JavaScript refuses a template after `?.`.
+    const tsxTemplate = join(tmp, "template.tsx");
+    writeFileSync(tsxTemplate, "const h = (x: any) => x;\nh?.<string, <T>(x: T) => T>`t`;\n");
+    assertSyntaxError("", "an optional call's generic list before a template (.tsx)", [tsxTemplate], { messageIncludes: "JSX: Element <T> has no closing tag </T>", line: 2, column: 13 });
+    // A number's '.' is no member's: `1..<div />` is, and refused.
+    const numberDot = join(tmp, "number.jsx");
+    writeFileSync(numberDot, "const h = 1..<div />;\n");
+    assertSyntaxError("", "an element after a number's member '.' (.jsx)", [numberDot], { messageIncludes: 'Expected property name after "."', line: 1, column: 14 });
+
     // #3686: nested computed names in a type read in time that grows with
     // their depth, as they did before #3668, wherever the parser collects the
     // type: an annotation, a class field's, a parameter's and an assertion's.
@@ -17873,6 +17922,13 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
         unit: "levels",
       }, 250, { bound: 2.5, timeout: 180_000 });
     }
+    // A generic arrow as the key, whose constraint holds the next key: the
+    // probe that asks whether a list starts there built the text of every
+    // list inside it. On main one read of 4,000 levels took about 650 ms.
+    expectGrowsLinearly("nested computed names that are generic arrows", tmp, {
+      ...parseWork({ before: "let v: ", open: "{ [<U extends ", inner: "T", close: ">(x) => x]: 1 }", after: ";\n" }, { typescript: true, fileName: "t.ts" }),
+      unit: "levels",
+    }, 250, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

@@ -46,4 +46,11 @@ describe("a class expression's head in an arrow function's default", () => {
     expect(new (withBody())().m(1)).toBe(2);
     expect(named()).toEqual([1, 2]);
   });
+
+  test("a heritage list that opens with <<, and a class in the head", () => {
+    const shifted = (D = class implements I<<T>(x: T) => T>, J<number> {}) => D;
+    const inner = (D = class extends class {} implements I<number>, J<number> {}, e = 2) => [typeof D, e];
+    expect(typeof shifted()).toBe("function");
+    expect(inner()).toEqual(["function", 2]);
+  });
 });
