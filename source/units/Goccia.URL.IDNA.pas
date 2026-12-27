@@ -2,7 +2,7 @@ unit Goccia.URL.IDNA;
 
 {$I Goccia.inc}
 
-// UTS #46 Unicode IDNA Compatibility Processing (revision 35, Unicode 17.0.0)
+// UTS #46 Unicode IDNA Compatibility Processing (revision 36, Unicode 18.0.0)
 // for the URL parser's host parser. Its loops whose work grows with the
 // square of a label's length poll the run's limits (CheckNativeWork), and a
 // refusal raises ENativeWorkStopped through its callers.
