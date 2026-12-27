@@ -824,13 +824,14 @@ end;
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
   each lookup and addition is a probe or two, with no allocation, growth or storage charge (#3605). The names come
   from the file, so the hash takes a seed chosen when the process starts and mixes every bit into the slot: a file
-  cannot choose names that all fall into one run of slots. }
+  cannot choose names that all fall into one run of slots. A table holds each name's text without a reference of
+  its own: every name it is given is a string of the record, which outlives the check. }
 var
   NameHashSeed: Cardinal;
 
 type
   TNameTable = record
-    Names: array of UnicodeString;
+    Names: array of Pointer; { the text of a name of the record, not counted as a reference }
     Values: array of Integer;
     Slots: array of Integer; { 1 + an index into Names; 0 for an empty slot }
     Count, Mask: Integer;
@@ -865,7 +866,7 @@ begin
   while T.Slots[Result] <> 0 do
   begin
     Index := T.Slots[Result] - 1;
-    if T.Names[Index] = Name then Exit;
+    if UnicodeString(T.Names[Index]) = Name then Exit;
     Result := (Result + 1) and T.Mask;
   end;
   Index := -1;
@@ -886,7 +887,7 @@ begin
   Slot := NameTableProbe(T, Name, Index);
   Result := Index < 0;
   if not Result then Exit;
-  T.Names[T.Count] := Name;
+  T.Names[T.Count] := Pointer(Name);
   T.Values[T.Count] := Value;
   Inc(T.Count);
   T.Slots[Slot] := T.Count;
