@@ -324,6 +324,30 @@ check mem-reserve --max-memory=32MiB 'RangeError' \
 # script at the next key, where a native that did not poll ran a full collection for every nursery it filled
 check mem-own-entries --max-memory=32MiB 'RangeError' \
   'try { Object.entries("x".repeat(2000000)); console.log("returned"); } catch (e) { console.log(e.name); }'
+# a concatenation longer than the engine's longest string (536,870,888 code units, V8's) throws RangeError 'Invalid
+# string length' before anything is reserved or allocated, as repeat does (#3569): for + and +=, interpreted and
+# compiled, an operand converted first (each in the specification's order: an object's toString, then the
+# concatenation; concat converts its arguments one at a time), concat with one and several arguments, and a template
+# literal. A string of half that length used twice is the least heap that reaches it: 537 MB, under a 640 MiB limit,
+# where making the result would be refused by the limit instead.
+HALF='const s = "a".repeat(268435445);'
+LONG='RangeError: Invalid string length'
+check long-plus --max-memory=640MiB "$LONG" \
+  "$HALF try { const t = s + s; console.log('made ' + t.length); } catch (e) { console.log(e.name + ': ' + e.message); }" 60
+check long-plus-assign --max-memory=640MiB "$LONG" \
+  "$HALF let t = s; try { t += s; console.log('made ' + t.length); } catch (e) { console.log(e.name + ': ' + e.message); }" 60
+for hot in 1 ''; do
+  GOCCIA_JIT_HOT=$hot check "long-plus-compiled${hot:+-hot}" --max-memory=640MiB "$LONG" \
+    "$HALF const add = (a, b) => a + b; for (let i = 0; i < 50; i++) add('x', 'y'); try { const t = add(s, s); console.log('made ' + t.length); } catch (e) { console.log(e.name + ': ' + e.message); }" 60
+done
+check long-plus-converted --max-memory=640MiB "1 $LONG" \
+  "$HALF let n = 0; try { const t = s + { toString() { n++; return s; } }; console.log('made ' + t.length); } catch (e) { console.log(n + ' ' + e.name + ': ' + e.message); }" 60
+check long-concat --max-memory=640MiB "$LONG" \
+  "$HALF try { const t = s.concat(s); console.log('made ' + t.length); } catch (e) { console.log(e.name + ': ' + e.message); }" 60
+check long-concat-several --max-memory=640MiB "1 $LONG" \
+  "$HALF let n = 0; try { const t = s.concat({ toString() { n++; return s; } }, { toString() { n++; return 'x'; } }); console.log('made ' + t.length); } catch (e) { console.log(n + ' ' + e.name + ': ' + e.message); }" 60
+check long-template --max-memory=640MiB "$LONG" \
+  "$HALF try { const t = \`\${s}\${s}\`; console.log('made ' + t.length); } catch (e) { console.log(e.name + ': ' + e.message); }" 60
 # a limit below what the engine's own set-up needs ends before the script as a spent limit does: the fatal line and
 # exit 1, in script mode and with --test (the set-up a test file adds runs under the limit too)
 setup_fatal() { printf "Fatal error: The engine's set-up does not fit under the memory limit of %s bytes" "$1"; }

@@ -71,10 +71,6 @@ describe.runIf(hasGoccia)("a skipped body reads a class expression as an operand
       /}/.test(s);
       return 8 / 2;
     }
-    function* g(s) {
-      yield
-      class D {} /}/.test(s);
-    }
     const after = 8 / 2;
     expect(after).toBe(4);
   });

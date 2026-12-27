@@ -479,4 +479,15 @@ describe("ast.parse abstract classes", () => {
       ["MethodDefinition", "g() {}"],
     ]);
   });
+
+  test("a class index signature is not a member", () => {
+    const source =
+      "class C { [k: string]: number; static readonly [s: symbol]: unknown; größe = 1; [\\u006B: number]: string; m() {} }\n";
+    const [declaration] = parse(source, { fileName: "types.ts", expressions: true }).root.children;
+
+    expect(declaration.children.map((node) => [node.kind, source.slice(node.start, node.end)])).toEqual([
+      ["PropertyDefinition", "größe = 1;"],
+      ["MethodDefinition", "m() {}"],
+    ]);
+  });
 });
