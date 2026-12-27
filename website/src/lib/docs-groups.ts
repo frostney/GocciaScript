@@ -62,6 +62,10 @@ const USE: DocsGroup[] = [
         text: "Create an engine, add your own functions, set limits and handle errors, in Pascal.",
       },
       {
+        path: "docs/running-in-steps.md",
+        text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
+      },
+      {
         path: "docs/webassembly.md",
         text: "The engine as a WebAssembly module: how it gets files, network and locale data.",
       },

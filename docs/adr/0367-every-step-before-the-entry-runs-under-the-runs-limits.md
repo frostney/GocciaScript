@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-26
 **Area:** `engine`, `embedding`, `cli`
-**Related:** refines [ADR 0277](0277-a-runs-deadline-covers-its-compile.md) and [ADR 0242](0242-every-abort-leaves-cut-short-module-evaluations-to-load-again.md); [ADR 0207](0207-a-runs-limits-live-in-the-engine.md), [#3624](https://github.com/frostney/GocciaScript/issues/3624), [#3625](https://github.com/frostney/GocciaScript/issues/3625), [#3626](https://github.com/frostney/GocciaScript/issues/3626)
+**Related:** refines [ADR 0277](0277-a-runs-deadline-covers-its-compile.md), [ADR 0242](0242-every-abort-leaves-cut-short-module-evaluations-to-load-again.md) and [ADR 0359](0359-pending-work-in-steps.md), which held a manifest and a config to the limits only once steps had left work; [ADR 0207](0207-a-runs-limits-live-in-the-engine.md), [#3624](https://github.com/frostney/GocciaScript/issues/3624), [#3625](https://github.com/frostney/GocciaScript/issues/3625), [#3626](https://github.com/frostney/GocciaScript/issues/3626)
 
 ## Context
 
@@ -26,11 +26,12 @@ deadline of their own, of the same length as the entry's, armed when they start.
 
 - **Every step is armed.** `TGocciaEngine`'s set-up methods (`InjectModuleGlobals`, `InjectDataGlobals`,
   `InjectInlineGlobal`, `DefineModuleManifestVirtualModules`, `DefineManifestVirtualModules`,
-  `DefineConfigVirtualModules` and `DefineInlineVirtualModule`) run through one pair, `BeginSetUpStep` and
-  `EndSetUpStep`; `Run` arms the host environment module's load with the same limits itself. A step called from
+  `DefineConfigVirtualModules` and `DefineInlineVirtualModule`) run through one pair, `BeginSetUp` and
+  `EndSetUp`; `Run` arms the host environment module's load with the same limits itself. A step called from
   inside an entry, or from a callback of another step (a module provider that defines a module), runs under the
   limits in force, arms nothing of its own and leaves the outer step's record of a spent limit alone.
-  `InjectModuleGlobals` stays refused inside an entry and is allowed from another step's callback. A step called
+  A step under the limits runs as an entry does ([ADR 0359](0359-pending-work-in-steps.md)'s one way in), so
+  `InjectModuleGlobals`, refused inside an entry, is refused inside another step's callback too. A step called
   between a test or benchmark file's entry and its suites also runs under the limits in force, the ones the entry
   left armed for the suites. Every step puts back the audit hook it found.
 - **Time and instructions: one window per step.** Each step gets a deadline and an instruction budget of its own, of
