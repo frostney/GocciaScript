@@ -299,7 +299,7 @@ implementation
 uses
   Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
-  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
+  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
@@ -372,6 +372,10 @@ threadvar
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
+  { the testing prelude's stall callback (work.stalled), called once when the event loop has nothing left to run
+    while a test waits; set for this thread's engine of StallRootedGen only }
+  StallV: TValue;
+  StallRootedGen: Integer;
   ReportJson, ReportErr: UnicodeString;
   ReportDone: Boolean;
 
@@ -2201,7 +2205,8 @@ end;
 procedure TakeFallbackName(const Name, Spec, Importer: UnicodeString);
 var Entry: TFallbackName; Charged: Int64;
 begin
-  if FallbackNames = nil then FallbackNames := TDictionary<UnicodeString, TFallbackName>.Create;
+  if FallbackNames = nil then
+    FallbackNames := TDictionary<UnicodeString, TFallbackName>.Create(TSeededUnicodeStringComparer.Create);
   if IdleFallbackName <> Name then DropFallbackName(IdleFallbackName);
   IdleFallbackName := '';
   if not FallbackNames.TryGetValue(Name, Entry) then Entry := Default(TFallbackName);
@@ -2351,7 +2356,8 @@ begin
     ThrowTypeError('The provided module ' + Key + ' is still being supplied');
     Exit(-1);
   end;
-  if LateModules = nil then LateModules := TDictionary<UnicodeString, TLateModule>.Create;
+  if LateModules = nil then
+    LateModules := TDictionary<UnicodeString, TLateModule>.Create(TSeededUnicodeStringComparer.Create);
   Late := Default(TLateModule);
   { another import waits for the answer that the host owes }
   Owed := LateModules.TryGetValue(Key, Late) and (Late.State = lmAsked);
@@ -3642,7 +3648,8 @@ end;
 { the first specifier a module is imported by names it in its load errors (specifierOf) }
 procedure NoteImportSpecifier(const Resolved, Spec: UnicodeString);
 begin
-  if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
+  if ImportSpecifiers = nil then
+    ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
   CountModuleRecordLookup(1);
   ImportSpecifiers.TryAdd(Resolved, Spec);
 end;
@@ -5393,6 +5400,31 @@ begin
   Result := True;
 end;
 
+{ work.stalled(f): f is called once, with no arguments, when the event loop has nothing left to run, and nothing can
+  settle what the test it waits for waits on; undefined takes it back }
+function Work_Stalled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if FirstInEngine(StallRootedGen) then AddRoot(@StallV);
+  if (Argc >= 1) and IsCallable(Args[1]) then StallV := Args[1] else StallV := VUndefined;
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ the event loop has nothing left: the stall callback, when one waits, taken and called (True), so the loop goes on
+  with the jobs it queued; Failed when it threw or met a limit }
+function StallCalled(out Failed: Boolean): Boolean;
+var F, R: TValue;
+begin
+  Failed := False;
+  if not SameEngine(StallRootedGen) or not IsCallable(StallV) then Exit(False);
+  F := StallV;
+  StallV := VUndefined;
+  PushRoot(F);
+  Failed := not CallValue(F, VUndefined, nil, 0, R);
+  PopRoots(1);
+  Result := True;
+end;
+
 { work.collected(): the suites are collected; from now on a job that throws is only recorded }
 function Work_Collected(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -5434,7 +5466,7 @@ begin
     1: begin Res := V; Result := True; end;
     2: begin Pending := V; Result := False; end;
   else
-    Result := ThrowError('Error', 'runTests did not finish: a test waits on work that never comes');
+    Result := ThrowError('Error', 'runTests did not finish: a hook or callback waits on work that never comes');
   end;
 end;
 
@@ -5498,6 +5530,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
+  DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
   DefineOwn(SharedV, AtomOf('work'), RootAt(TempTop - 1), pfDefault);
   PopRoots(1);
   DefineOwn(SharedV, AtomOf('moduleOnly'), MkBool(TestModuleOnly), pfDefault);
@@ -5609,7 +5642,8 @@ begin
     ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
-  if not Assigned(MockModules) then MockModules := TDictionary<UnicodeString, UnicodeString>.Create;
+  if not Assigned(MockModules) then
+    MockModules := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
   { an address the list holds twice keeps its first entry, as the list's lookup did }
   for I := 0 to High(Mocks) do
     if not MockModules.ContainsKey(MockKey(UnicodeString(Mocks[I].Address))) then
@@ -5705,7 +5739,8 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle, StallFailed: Boolean;
+  IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -5823,14 +5858,24 @@ begin
       if not PumpEmbedderWork(EmbedderWorkWait) then Exit(False);
       Continue;
     end;
-    if not IsObject(FireNextV) then Exit(True);
     { nothing left to run: while a FinalizationRegistry cell still waits on its target, the host collects once
       (it may at any time, 9.13), so a target that died while nothing allocated still has its cleanup run (a
       sandbox caller's, whose nested run, an engine of its own, collects nothing of the caller's) }
-    if not WeakCellsWaiting then Exit(True);
-    CollectMinor;
-    CollectMajor;
-    if not WeakCleanupPending then Exit(True);
+    if IsObject(FireNextV) and WeakCellsWaiting then
+    begin
+      CollectMinor;
+      CollectMajor;
+      if WeakCleanupPending then Continue;
+    end;
+    { a test that waits on what nothing left can settle is told so (work.stalled), and the run goes on; only in a
+      loop that runs intervals (the suites' own, Test_Settle's), as one that does not (Test_CallWithin's, under
+      --test-timeout) ends with an interval still waiting }
+    if Intervals and StallCalled(StallFailed) then
+    begin
+      if StallFailed then Exit(False);
+      Continue;
+    end;
+    Exit(True);
   end;
 end;
 

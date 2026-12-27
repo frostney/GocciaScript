@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, report, layoutFor } = require("./benchmark-ab.js");
+const { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, report, layoutFor, stackPlacement } = require("./benchmark-ab.js");
 
 let passed = 0;
 
@@ -66,6 +66,23 @@ console.log("layoutFor()...");
 {
   assertEqual([0, 1, 2, 3, 4].map((r) => layoutFor(["l0", "l1", "l2"], r)), ["l0", "l1", "l2", "l0", "l1"], "repetition r runs layout r, wrapping around");
   assertEqual(layoutFor(["only"], 3), "only", "one binary runs every repetition");
+}
+
+console.log("stackPlacement()...");
+{
+  const env = { PATH: "/bin" };
+  assertEqual(stackPlacement(0, env), env, "the first repetition runs the program as it starts by itself");
+  const shifts = [1, 2, 3, 4].map((r) => Number(/^glibc\.rtld\.optional_static_tls=(\d+)$/.exec(stackPlacement(r, env).GLIBC_TUNABLES)?.[1]) - 512);
+  assert(shifts.every((shift) => shift > 0 && shift < 4096 && shift % 64 === 0), `whole cache lines within a page: ${shifts}`);
+  const places = [0, ...shifts].sort((a, b) => a - b);
+  assert(places.every((place, i) => (places[i + 1] ?? 4096) - place >= 768), `five places far from each other: ${places}`);
+  assertEqual(stackPlacement(1, { GLIBC_TUNABLES: "glibc.malloc.arena_max=1" }).GLIBC_TUNABLES, "glibc.malloc.arena_max=1:glibc.rtld.optional_static_tls=1344", "the caller's own tunables stay");
+  assertEqual(
+    stackPlacement(1, { GLIBC_TUNABLES: "glibc.rtld.optional_static_tls=2048:glibc.malloc.arena_max=1" }).GLIBC_TUNABLES,
+    "glibc.rtld.optional_static_tls=2048:glibc.malloc.arena_max=1:glibc.rtld.optional_static_tls=2880",
+    "the caller's own size is where the first repetition starts, and the shift adds to it",
+  );
+  assertEqual(stackPlacement(1, env).PATH, "/bin", "and the rest of the environment");
 }
 
 console.log("benchmarkFiles()...");
@@ -198,7 +215,8 @@ console.log("mergeRepetitions()...");
 }
 
 // The driver end to end: each stand-in layout reports its own index as its
-// throughput, so a build's runs show which layout each repetition ran.
+// throughput, so a build's runs show which layout each repetition ran, and
+// notes where glibc was told to start its threads' stacks.
 if (process.platform !== "win32") {
   console.log("benchmark-ab.js over layouts...");
   const dir = mkdtempSync(join(tmpdir(), "goccia-bench-ab-test-"));
@@ -209,6 +227,7 @@ if (process.platform !== "win32") {
         file,
         `#!/usr/bin/env node\nconst out = process.argv.find((a) => a.startsWith("--output=")).slice(9);\n` +
           `const b = { suite: "s", name: "x", opsPerSec: ${ops} };\n` +
+          `require("fs").appendFileSync(${JSON.stringify(join(dir, `${name.replace(/\d$/, "")}.stacks`))}, (process.env.GLIBC_TUNABLES ?? "") + "\\n");\n` +
           `require("fs").writeFileSync(out, JSON.stringify({ files: [{ fileName: process.argv[2], ok: true, benchmarks: [b], timing: { total_ns: 1 } }] }));\n`,
       );
       chmodSync(file, 0o755);
@@ -225,6 +244,9 @@ if (process.platform !== "win32") {
     assertEqual(runs("main.json"), [1, 2, 3, 1, 2], "main's repetitions run its layouts in turn");
     assertEqual(runs("pr.json"), [10, 20, 30, 10, 20], "and the PR's, repetition r on layout r of both");
     assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 3, "the report records the layouts");
+    const stacks = (build: string) => require("fs").readFileSync(join(dir, `${build}.stacks`), "utf8").trimEnd().split("\n");
+    assertEqual(new Set(stacks("main")).size, 5, "each repetition starts its stack at another place");
+    assertEqual(stacks("pr"), stacks("main"), "the same one for both builds");
     const fewer = spawnSync(["node", ...args.slice(0, -3), "--repetitions", "1", benchFile]);
     assertEqual(fewer.exitCode, 0, `one repetition over three layouts runs: ${fewer.stderr.toString()}`);
     assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 1, "and records the one layout it ran");

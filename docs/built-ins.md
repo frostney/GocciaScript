@@ -368,7 +368,7 @@ Current default shims:
 
 **`goccia:semver` module**
 
-The SemVer 2.0.0 API is provided by the CLI host as the named-export-only module `goccia:semver` (`source/engine/prelude/semver.js` over `Goccia.Semver`). It is not part of the bare host, not a property of `Goccia`, and not installed as a global. Use either named imports or a namespace import:
+The SemVer 2.0.0 API is provided by the CLI host as the named-export-only module `goccia:semver` (`source/engine/prelude/semver.js` over lwpt's `semver` package, which `Goccia.HostSemver` binds). It is not part of the bare host, not a property of `Goccia`, and not installed as a global. Use either named imports or a namespace import:
 
 ```javascript
 import { valid, SemVer } from "goccia:semver";
@@ -388,6 +388,8 @@ There is no default export. The module exposes an API modeled after the main `no
 | `functions` | `object` | Aliases for the documented function-level exports (`valid`, `clean`, `compare`, `inc`, etc.) |
 | `ranges` | `object` | Aliases for the documented range helpers (`gtr`, `ltr`, `maxSatisfying`, `valid`, etc.) |
 
+Results are those of `node-semver` 7.8.6, with these differences: a range with a number too large for `node-semver` is refused where `node-semver` may read only some of its digits, numeric prerelease identifiers compare exactly at any size, and the message for some malformed ranges is worded differently.
+
 Top-level methods follow `node-semver` naming and nullability conventions. The currently exposed main-export surface is:
 
 `valid`, `clean`, `parse`, `inc`, `prerelease`, `major`, `minor`, `patch`, `intersects`, `gt`, `gte`, `lt`, `lte`, `eq`, `neq`, `cmp`, `compare`, `rcompare`, `compareBuild`, `compareLoose`, `diff`, `sort`, `rsort`, `validRange`, `satisfies`, `maxSatisfying`, `minSatisfying`, `minVersion`, `gtr`, `ltr`, `outside`, `simplifyRange`, `subset`, `toComparators`, `coerce`.
@@ -396,8 +398,8 @@ The constructor-backed objects mirror the `node-semver` public fields and core i
 
 | Constructor | Instance fields | Instance methods |
 |-------------|-----------------|------------------|
-| `new semver.SemVer(version, options?)` | `raw`, `version`, `major`, `minor`, `patch`, `prerelease`, `build`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `compare(other)`, `compareMain(other)`, `comparePre(other)`, `compareBuild(other)`, `inc(releaseType, identifier?)` |
-| `new semver.Comparator(comparator, options?)` | `operator`, `semver`, `value`, `options`, `loose` | `toString()`, `test(version)`, `intersects(other, options?)` |
+| `new semver.SemVer(version, options?)` | `raw`, `version`, `major`, `minor`, `patch`, `prerelease`, `build`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `compare(other)`, `compareMain(other)`, `comparePre(other)`, `compareBuild(other)`, `inc(releaseType, identifier?, identifierBase?)` |
+| `new semver.Comparator(comparator, options?)`, `semver.Comparator.ANY` | `operator`, `semver`, `value`, `options`, `loose` | `toString()`, `test(version)`, `intersects(other, options?)` |
 | `new semver.Range(range, options?)` | `raw`, `range`, `set`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `test(version)`, `intersects(other, options?)` |
 
 **Global functions:**
@@ -950,7 +952,7 @@ describe("group name", () => {
 - `describe.each(table)(name, fn)` expands one suite per table row and passes its row as `test.each` does; both take `.skip`, `.only` and `.todo` (`test.skip.each(…)`)
 - `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` read the table through its `forEach` alone and pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
-- `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
+- `test.todo(name)` and `test.todo(name, fn)` register a placeholder test that is reported as todo, counted with the skipped tests, and never executed; `describe.todo(name, fn)` calls `fn` while the file is collected and reports each test in it as todo, except one with a mode of its own (`test.skip`, `test.only`)
 
 **Matchers:**
 

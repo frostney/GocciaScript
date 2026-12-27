@@ -1265,7 +1265,7 @@ begin
 end;
 
 begin
-  { build.pas snapshots the compiled preludes from a run with
+  { the build snapshots the compiled preludes from a run with
     GOCCIA_SNAPSHOT_OUT set: a host's, as the other apps take them }
   if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
   begin

@@ -16,6 +16,7 @@ uses
   SysUtils,
 
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.ICU;
 

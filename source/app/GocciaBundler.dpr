@@ -3,7 +3,7 @@ program GocciaBundler;
   base class and GocciaBundler.dpr's planning), each file compiled by a
   TGocciaEngine on a thread of its own (Goccia.Embed CompileArtifact) into a
   bytecode file (Goccia.Artifact), which GocciaRunner runs as an entry or
-  imports with --prefer-bytecode. `./build.pas bundler` builds it as
+  imports with --prefer-bytecode. `lwpt build bundler` builds it as
   build/GocciaBundler. }
 
 {$I Goccia.inc}
@@ -27,6 +27,7 @@ uses
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.SourceMaps,
   Goccia.CLI.Stdin,
@@ -270,7 +271,7 @@ begin
   NoUnsafe := [];
   Engine := TGocciaEngine.Create;
   try
-    { build.pas snapshots the compiled preludes from a run of an empty file with GOCCIA_SNAPSHOT_OUT set: the host's
+    { the build snapshots the compiled preludes from a run of an empty file with GOCCIA_SNAPSHOT_OUT set: the host's
       are compiled too, so the snapshot holds what the other apps' have }
     if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
       Engine.PrepareHost(SnapshotErr);

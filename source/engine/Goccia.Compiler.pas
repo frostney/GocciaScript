@@ -54,9 +54,15 @@ function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaA
   const SourceName: UnicodeString): PFuncTemplate;
 
 const
-  ModNamespace = '*namespace*';   { an import or indirect export of a whole module namespace }
-  ModDeferNamespace = '*defernamespace*';   { import defer * as ns: the deferred namespace (Deferring Module Evaluation) }
-  ModSource = '*source*';   { import source x: the module's source object (Source Phase Imports) }
+  { The kinds of import that are not of a name, held in an entry's ImportName where a name would be. Each starts with
+    a lone surrogate, which no import name holds: a string name in source must be well-formed Unicode (an early error
+    says so) and a bytecode file's that is not is refused (ReadModuleInfo refuses one of these texts, VerifyModuleInfo
+    any other), so a string import name "*namespace*" imports the export of that name (#3660). A bytecode file holds
+    them in another form (Goccia.Artifact's FileImportName). }
+  ModNamespace = #$D800'namespace';   { an import or indirect export of a whole module namespace }
+  ModDeferNamespace = #$D800'defernamespace';   { import defer * as ns: the deferred namespace (Deferring Module
+    Evaluation) }
+  ModSource = #$D800'source';   { import source x: the module's source object (Source Phase Imports) }
 
 type
   TModEntry = record
@@ -194,7 +200,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths;
+  Goccia.DiagnosticPaths, Goccia.StringHash;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -560,6 +566,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ExprKinds: TKindCache;
 const
   ExprClasses: array[0..23] of TClass = (TGocciaLiteralExpression, TGocciaIdentifierExpression,
@@ -1139,11 +1146,10 @@ type
     destructor Destroy; override;
   end;
 
+{ seeded, so that a script cannot choose names that share a slot (#3661) }
 function NameHash(const N: UnicodeString): Cardinal; inline;
-var I: Integer;
 begin
-  Result := 2166136261;
-  for I := 1 to Length(N) do Result := (Result xor Ord(N[I])) * 16777619;
+  Result := HashUnicodeString(N);
 end;
 
 function TFuncState.FindUpvalName(const N: UnicodeString): Integer;
@@ -1221,9 +1227,10 @@ begin
   end;
   Mask := High(Index);
   I := Integer(H and Cardinal(Mask));
+  { the hashed index: its bucket, one probe, so that the count does not depend on the seed }
+  if Prof <> nil then Prof.Count(ccLocalLookupProbes);
   while Index[I] <> 0 do
   begin
-    if Prof <> nil then Prof.Count(ccLocalLookupProbes);
     if (Pointer(Bindings[Index[I] - 1].Name) = Pointer(N)) or (Bindings[Index[I] - 1].Name = N) then
       Exit(Index[I] - 1);
     I := (I + 1) and Mask;
@@ -3806,7 +3813,7 @@ begin
       ParamNames := nil;
       VarTypes := nil;
       try
-        if ProfileStrictTypes then VarTypes := TVarTypes.Create;
+        if ProfileStrictTypes then VarTypes := TVarTypes.Create(TSeededUnicodeStringComparer.Create);
         for I := 0 to Nodes.Count - 1 do CollectVarNames(Nodes[I], Names, VarTypes);
         if not T^.SimpleParams then
         begin
@@ -4154,6 +4161,7 @@ end;
 { ---------------- hoisting ---------------- }
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   VarNameKinds: TKindCache;
 const
   VarNameClasses: array[0..11] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
@@ -4165,6 +4173,7 @@ const
   string temporaries cost an exception frame per call }
 { the let / const / class names a statement list declares (its function declarations are not included) }
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   LexNameKinds, AnnexBKinds: TKindCache;
 const
   { the nodes LexNamesOf reads a name from }
@@ -4939,6 +4948,7 @@ end;
 { declare the block's lexical names up front, so closures created earlier in the block resolve them,
   and create hoisted function declarations first }
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   HoistMaskCache: TClassMaskCache;
 const
   HoistMaskClasses: array[0..6] of TClass = (
@@ -6759,6 +6769,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   StmtKinds: TKindCache;
 const
   StmtClasses: array[0..19] of TClass = (TGocciaExpressionStatement, TGocciaVariableDeclaration,
@@ -6769,6 +6780,7 @@ const
     TGocciaEmptyStatement, TGocciaASTNode);
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ModuleDeclKinds: TKindCache;
 const
   { the import and export declarations, which only a module may contain }
@@ -11122,7 +11134,7 @@ begin
     if Result < 0 then Probes := FList.Count else Probes := Result + 1;
     Exit;
   end;
-  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create;
+  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create(TSeededRawByteStringComparer.Create);
   { the strings added since the last search; the first index of a string stays its answer }
   for I := FIndexed to FList.Count - 1 do
     if not FMap.ContainsKey(FList[I]) then FMap.Add(FList[I], I);
@@ -11716,7 +11728,7 @@ begin
                ReqKey := ModuleRequestKey(ModulePath, AttributeType);
                MI.AddRequest(ReqKey, DeclLine, DeclColumn);
                MI.AddEager(ReqKey);
-               if IsStarExport and (NamespaceName = '') then
+               if IsStarExport and not HasNamespaceName then
                begin
                  if StarCount >= Length(MI.StarExports) then
                    SetLength(MI.StarExports, StarCount * 2 + 4);
@@ -12148,13 +12160,6 @@ end;
   finalize a threadvar, and every engine thread leaves its strings, arrays and objects behind otherwise }
 procedure GocciaCompilerThreadvarCleanup;
 begin
-  ExprKinds := Default(TKindCache);
-  VarNameKinds := Default(TKindCache);
-  StmtKinds := Default(TKindCache);
-  LexNameKinds := Default(TKindCache);
-  AnnexBKinds := Default(TKindCache);
-  ModuleDeclKinds := Default(TKindCache);
-  HoistMaskCache := Default(TClassMaskCache);
   EvalOuterDesc := '';
 end;
 

@@ -190,8 +190,8 @@ console.log("buildBenchmarkComparison() over code layouts...");
   const main = report("benchmarks/a.js", [bench("a", "x", 100, 99, 101)]);
   const laid = buildBenchmarkComparison({ bytecodeData: withProtocol(pr, 5), bytecodeMain: withProtocol(main, 5) }).body;
   assert(laid.includes("5 interleaved runs each, the runs cycling through 5 code layouts of each build"), "the header says the runs cycle through the layouts");
-  assert(laid.includes("how far the layouts moved the benchmark") && laid.includes("#1917"), "the floor line says the range includes placement");
-  assert(laid.includes("docs/adr/0243"), "the footnote names the layouts ADR");
+  assert(laid.includes("starts its stack at another place") && laid.includes("how far both moved the benchmark") && laid.includes("#1917"), "the floor line says the range includes placement");
+  assert(laid.includes("docs/adr/0243") && laid.includes("docs/adr/0397"), "the footnote names the ADRs on layouts and stack places");
   // A file the budget cut short after three runs: its rows say they ran three layouts.
   const runs = (ops: number[]) => ({ ...bench("a", "x", ops[1], Math.min(...ops), Math.max(...ops)), repetitionOpsPerSec: ops });
   const cut = buildBenchmarkComparison({

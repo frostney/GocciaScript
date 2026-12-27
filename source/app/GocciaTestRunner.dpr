@@ -3,7 +3,7 @@ program GocciaTestRunner;
 { GocciaTestRunner: the command line, configs, trust and capability policy (the base
   class), each test file run by a TGocciaEngine in test mode (Goccia.Embed TestMode,
   the testing API of prelude/testing.js) on a thread of its own, its suites
-  reported by Goccia.HostAPI RunTestSuites. `./build.pas testrunner` builds it
+  reported by Goccia.HostAPI RunTestSuites. `lwpt build testrunner` builds it
   as build/GocciaTestRunner.
 
   Not yet supported: snapshots, heap snapshots, coverage, --globals and --global,
@@ -35,6 +35,7 @@ uses
   Goccia.CLI.FileEngine,
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.CLI.Stdin,
   Goccia.CLI.Trust,

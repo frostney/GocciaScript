@@ -293,7 +293,12 @@ describe("the XMLHttpRequest device", () => {
     expect(attempts).toEqual(["203.0.113.1"]);
   });
 
-  const makeNodeRedirectTransport = (statusCode: number) => ({
+  const makeNodeRedirectTransport = (
+    statusCode: number,
+    redirectHeaders: Record<string, string> = {
+      location: "http://93.184.216.35/target",
+    },
+  ) => ({
     request(opts: {
       host: string;
       method: string;
@@ -318,8 +323,8 @@ describe("the XMLHttpRequest device", () => {
           if (opts.host === "93.184.216.34") {
             res.statusCode = statusCode;
             res.statusMessage = "Redirect";
-            res.headers = { location: "http://93.184.216.35/target" };
-            res.rawHeaders = ["Location", "http://93.184.216.35/target"];
+            res.headers = redirectHeaders;
+            res.rawHeaders = Object.entries(redirectHeaders).flat();
             res[Symbol.asyncIterator] = async function* () {};
           } else {
             res.statusCode = 200;
@@ -548,6 +553,65 @@ describe("the XMLHttpRequest device", () => {
       seen[status] = decoder.decode(answer.body);
     }
     expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
+  });
+
+  test("Node WASI host refuses a redirect without a Location in error mode, and one to a URL with userinfo", async () => {
+    const answering = (location: Record<string, string>) => {
+      const redirecting = makeNodeRedirectTransport(302, location);
+      return { transports: { http: redirecting, https: redirecting } };
+    };
+    await expect(
+      performNodeFetch(
+        { ...nodeRedirectBaseRequest(), redirect: "error" },
+        answering({}),
+      ),
+    ).rejects.toThrow('the request\'s redirect mode is "error"');
+    await expect(
+      performNodeFetch(
+        nodeRedirectBaseRequest(),
+        answering({ location: "http://u:p@93.184.216.35/target" }),
+      ),
+    ).rejects.toThrow("userinfo is not allowed");
+  });
+
+  test("Node WASI host drops every header about the body when a redirect becomes GET", async () => {
+    const names = [
+      "content-digest",
+      "content-disposition",
+      "content-encoding",
+      "content-language",
+      "content-location",
+      "content-md5",
+      "content-range",
+      "content-type",
+      "digest",
+      "last-modified",
+      "repr-digest",
+    ];
+    const sent: string[][] = [];
+    const redirecting = makeNodeRedirectTransport(303);
+    const transport = {
+      request(options: Parameters<typeof redirecting.request>[0]) {
+        sent.push(Object.keys(options.headers));
+        return redirecting.request(options);
+      },
+    };
+    await performNodeFetch(
+      {
+        ...nodeRedirectBaseRequest(),
+        headers: [...names, "x-keep"].map((name) => [name, "x"]) as [
+          string,
+          string,
+        ][],
+      },
+      { transports: { http: transport, https: transport } },
+    );
+    expect(
+      sent.map(
+        (headers) => names.filter((name) => headers.includes(name)).length,
+      ),
+    ).toEqual([11, 0]);
+    expect(sent[1]).toContain("x-keep");
   });
 
   test("Node WASI host states the length of an empty body on PUT and PATCH, and none on DELETE", async () => {
@@ -894,6 +958,8 @@ describe("the XMLHttpRequest device", () => {
 });
 
 describe("the constants the hosts share with the engine", () => {
+  /** The sources of lwpt's HTTP client, as lwpt installs them. */
+  const CLIENT_SOURCE = ".lwpt/modules/httpclient/packages/httpclient/source";
   /** A constant's value in a Pascal unit of the repository. */
   const pascalConstant = (file: string, name: string) => {
     const source = readFileSync(
@@ -926,20 +992,23 @@ describe("the constants the hosts share with the engine", () => {
   });
   test("the Node host asks for and undoes the content codings the built-in client does", () => {
     const source = readFileSync(
-      path.join(import.meta.dir, "../../../source/shared/ContentCoding.pas"),
+      path.join(
+        import.meta.dir,
+        "../../..",
+        CLIENT_SOURCE,
+        "HTTPClient.ContentCodings.pas",
+      ),
       "utf8",
     );
-    const text = (name: string) =>
-      source.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)';`))?.[1];
-    expect(text("ACCEPTED_CONTENT_CODINGS_HTTPS")).toBe(
-      ACCEPTED_CONTENT_CODINGS_HTTPS,
-    );
-    expect(text("ACCEPTED_CONTENT_CODINGS_HTTP")).toBe(
-      ACCEPTED_CONTENT_CODINGS_HTTP,
-    );
+    const [, http, httpsOnly] =
+      source.match(
+        /Result := '([^']*)';\s+if AIsHTTPS then\s+Result := Result \+ '([^']*)';/,
+      ) ?? [];
+    expect(http).toBe(ACCEPTED_CONTENT_CODINGS_HTTP);
+    expect(`${http}${httpsOnly}`).toBe(ACCEPTED_CONTENT_CODINGS_HTTPS);
     expect(
       pascalConstant(
-        "source/shared/ContentCoding.pas",
+        `${CLIENT_SOURCE}/HTTPClient.ContentCodings.pas`,
         "MAXIMUM_CONTENT_CODINGS",
       ),
     ).toBe(MAXIMUM_CONTENT_CODINGS);
@@ -950,7 +1019,10 @@ describe("the constants the hosts share with the engine", () => {
   });
   test("the Node host follows as many redirects as the built-in client", () => {
     expect(
-      pascalConstant("source/shared/HTTPClient.pas", "MAX_REDIRECTS"),
+      pascalConstant(
+        `${CLIENT_SOURCE}/HTTPClient.Types.pas`,
+        "DEFAULT_MAXIMUM_REDIRECTS",
+      ),
     ).toBe(MAX_REDIRECTS);
   });
 });

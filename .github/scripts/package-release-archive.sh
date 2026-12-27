@@ -142,11 +142,11 @@ if [ "$target" = "wasm32-wasip1" ]; then
   # they run in a WASI host, not as executables.
   mkdir -p "$pkg_dir"
   for module in "${wasm_modules[@]}"; do
-    if [ ! -f "$artifact_dir/$module" ]; then
-      echo "::error::Missing WebAssembly module $module in $artifact_dir"
+    if [ ! -f "$artifact_dir/wasm32-wasip1/$module" ]; then
+      echo "::error::Missing WebAssembly module $module in $artifact_dir/wasm32-wasip1"
       exit 1
     fi
-    cp "$artifact_dir/$module" "$pkg_dir/$module.wasm"
+    cp "$artifact_dir/wasm32-wasip1/$module" "$pkg_dir/$module.wasm"
   done
   # ci.yml's wasm job uploads them from build/wasm-icu (scripts/build-wasm-icu.sh)
   icu_data=("$artifact_dir"/wasm-icu/icudt*l.dat)
