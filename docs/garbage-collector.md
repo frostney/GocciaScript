@@ -66,7 +66,8 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 The roots (`ScanRoots` in `Goccia.VM`) are the value stack up to its top, each frame's closure and `new.target`, the open
 upvalues, the global lexical bindings of every realm, each realm's intrinsics, every slot registered with `AddRoot`
 or `AddRootRange`, the global object, the pending exception, the current and constructing `new.target`, and whatever
-the host's `HostRootScanner` visits. `Goccia.Core` adds the temporary roots natives push (`TempRoots`) and, in a minor
+the host's `HostRootScanner` visits: the values an embedder [holds through handles](embedding.md#values)
+(`Goccia.Handles`), of which a minor collection visits only those taken since the last one. `Goccia.Core` adds the temporary roots natives push (`TempRoots`) and, in a minor
 collection, the remembered cells and every shape's prototype.
 
 The value stack past its top is not a root, but it is not empty either. A return sets the top to the end of the caller's

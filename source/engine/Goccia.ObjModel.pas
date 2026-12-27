@@ -28,6 +28,7 @@ type
 const
   ofElemGuard = 64;     { element writes go through the checked path }
   ofLenReadOnly = 128;  { an array's length is not writable }
+  ENUMERATE_KEYS = 0;   { EnumerableOwn's Kind; 1 the values, 2 the entries }
 
 { 6.2.6.5 ToPropertyDescriptor; the descriptor's values are rooted by the caller }
 function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
@@ -49,8 +50,14 @@ function ObjectDefineProperties(O, Props: TValue): Boolean;
 function SetIntegrityLevel(O: TValue; Frozen: Boolean; var Ok: Boolean): Boolean;
 { 7.3.16 TestIntegrityLevel }
 function TestIntegrityLevel(O: TValue; Frozen: Boolean; var Res: Boolean): Boolean;
+{ 7.2.2 IsArray: a proxy is what its target is, a revoked one a TypeError }
+function IsArrayV(V: TValue; var R: Boolean): Boolean;
 { [[PreventExtensions]] }
 function PreventExtensionsV(O: TValue; var Ok: Boolean): Boolean;
+{ [[Delete]] of the object O: Ok False when the property stays }
+function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
+{ 7.3.23 EnumerableOwnProperties of the object O, as an array: Kind ENUMERATE_KEYS, or its values or entries }
+function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean;
 { [[OwnPropertyKeys]] as an array: integer keys ascending, strings in order, then symbols }
 function OwnPropertyKeysV(O: TValue; var Res: TValue): Boolean;
 { 7.1.18 ToObject }
@@ -852,8 +859,6 @@ begin
   Ext := (ObjOf(O)^.OFlags and 8) = 0;
   Result := True;
 end;
-
-function EnumerableOwn(O: TValue; Kind: Integer; var Res: TValue): Boolean; forward;
 
 { a proxy's string keys, through its ownKeys trap }
 function Obj_StringKeys(PV: TValue; var Res: TValue): Boolean;
@@ -1736,17 +1741,34 @@ begin
   Result := GetFromObject(ObjOf(Args[1]), K, Rcv, Res);
 end;
 
+function IsArrayV(V: TValue; var R: Boolean): Boolean;
+begin
+  R := False;
+  while IsObject(V) do
+  begin
+    if ObjOf(V)^.OKind = okArray then begin R := True; Break; end;
+    if ObjOf(V)^.OKind <> okProxy then Break;
+    if not IsObject(ObjOf(V)^.Aux2) then
+      Exit(ThrowTypeError('Cannot perform ''IsArray'' on a proxy that has been revoked'));
+    V := ObjOf(V)^.Aux1;
+  end;
+  Result := True;
+end;
+
+function DeletePropertyV(O: TValue; Key: PStr; var Ok: Boolean): Boolean;
+begin
+  if ObjOf(O)^.OKind = okProxy then Exit(ProxyDelete(O, Key, Ok));
+  Ok := DeleteIfConfigurable(ObjOf(O), Key);
+  Result := True;
+end;
+
 { 28.1.4 Reflect.deleteProperty }
 function Reflect_DeleteProperty2(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Ok: Boolean;
 begin
   if not NeedTarget(Args, Argc, 'deleteProperty') then Exit(False);
   if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
-  if ObjOf(Args[1])^.OKind = okProxy then
-  begin
-    if not ProxyDelete(Args[1], K, Ok) then Exit(False);
-  end
-  else Ok := DeleteIfConfigurable(ObjOf(Args[1]), K);
+  if not DeletePropertyV(Args[1], K, Ok) then Exit(False);
   Res := MkBool(Ok);
   Result := True;
 end;

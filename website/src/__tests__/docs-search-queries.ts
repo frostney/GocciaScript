@@ -16,22 +16,25 @@ export const WORKED: Queries = [
     "evaluate a string of javascript",
     /^(embedding|embedding#(quick-start|running-a-script-or-a-module|building-an-embedding|minimal-embedding-checklist)|embedding#reading-return-values)$/,
   ],
-  ["get the return value of a script", /^(embedding#reading-return-values)$/],
+  [
+    "get the return value of a script",
+    /^(embedding#reading-return-values|embedding#values)$/,
+  ],
   [
     "pass data to a script",
-    /^(embedding#injecting-custom-globals|embedding#injecting-a-native-function|embedding#sharing-native-bytes-with-a-script)$/,
+    /^(embedding#injecting-custom-globals|embedding#injecting-a-native-function|raw-values#sharing-native-bytes-with-a-script)$/,
   ],
   [
     "pass an object to javascript",
-    /^(embedding#injecting-custom-globals|embedding#injecting-a-native-function)$/,
+    /^(embedding#injecting-custom-globals|embedding#injecting-a-native-function|embedding#values)$/,
   ],
   [
     "return an array from pascal",
-    /^(embedding#injecting-a-native-function|embedding#sharing-native-bytes-with-a-script|embedding#native-modules)$/,
+    /^(embedding#injecting-a-native-function|raw-values#sharing-native-bytes-with-a-script|embedding#native-modules)$/,
   ],
   [
     "catch a javascript error in pascal",
-    /^(embedding#error-handling|errors#embedding)$/,
+    /^(embedding#error-handling|errors#embedding|embedding#when-a-use-fails)$/,
   ],
   [
     "kill a runaway script",
@@ -70,11 +73,11 @@ export const WORKED: Queries = [
   ["capture console output", /^(embedding#console-output-capture)$/],
   [
     "convert a value to a pascal string",
-    /^(embedding#reading-return-values|embedding#injecting-a-native-function)$/,
+    /^(embedding#reading-return-values|embedding#injecting-a-native-function|embedding#making-reading-and-converting)$/,
   ],
   [
     "call a javascript function from pascal",
-    /^(embedding#(calling-a-script-function|reading-a-closure))$/,
+    /^(embedding#(calling-a-script-function|values)|raw-values#reading-a-closure)$/,
   ],
   [
     "expose a class to scripts",
@@ -88,11 +91,14 @@ export const WORKED: Queries = [
     "custom module loader",
     /^(embedding#(native-modules|provided-modules|virtual-modules|custom-content-provider|module-resolution)|virtual-modules(#.*)?)$/,
   ],
-  ["return a promise from native code", /^(embedding#asynchronous-host-work)$/],
+  [
+    "return a promise from native code",
+    /^(raw-values#asynchronous-host-work)$/,
+  ],
   ["event loop", /^(embedding#event-loop)$/],
   [
     "memory leak",
-    /^(embedding#(garbage-collector|memory-limit)|garbage-collector(#.*)?)$/,
+    /^(embedding#(garbage-collector|holding-and-letting-go|memory-limit)|garbage-collector(#.*)?)$/,
   ],
   [
     "host object",
@@ -100,7 +106,7 @@ export const WORKED: Queries = [
   ],
   [
     "wrap a pascal record",
-    /^(embedding#(injecting-a-native-function|native-modules|sharing-native-bytes-with-a-script))$/,
+    /^(embedding#(injecting-a-native-function|native-modules)|raw-values#sharing-native-bytes-with-a-script)$/,
   ],
   [
     "which units do i need",
@@ -140,23 +146,23 @@ export const WORKED: Queries = [
   ],
   [
     "call js function from pascal",
-    /^(embedding#calling-a-script-function|embedding#long-lived-engine)$/,
+    /^(embedding#calling-a-script-function|embedding#long-lived-engine|embedding#values)$/,
   ],
   [
     "pass object to script",
-    /^(embedding#injecting-custom-globals|embedding#calling-a-script-function|embedding#sharing-native-bytes-with-a-script)$/,
+    /^(embedding#injecting-custom-globals|embedding#calling-a-script-function|raw-values#sharing-native-bytes-with-a-script|embedding#values|embedding#making-reading-and-converting)$/,
   ],
   [
     "return array from js",
-    /^(embedding#reading-return-values|embedding#calling-a-script-function)$/,
+    /^(embedding#reading-return-values|embedding#calling-a-script-function|embedding#values)$/,
   ],
   [
     "convert js value to string",
-    /^(embedding#reading-return-values|value-system#type-conversion|embedding#injecting-a-native-function)$/,
+    /^(embedding#reading-return-values|value-system#type-conversion|embedding#injecting-a-native-function|embedding#making-reading-and-converting)$/,
   ],
   [
     "catch js exception in pascal",
-    /^(embedding#error-handling|errors#embedding)$/,
+    /^(embedding#error-handling|errors#embedding|embedding#when-a-use-fails)$/,
   ],
   [
     "script error line number",
@@ -196,7 +202,7 @@ export const WORKED: Queries = [
   ],
   [
     "promises await from host",
-    /^(embedding#asynchronous-host-work|embedding#event-loop)$/,
+    /^(raw-values#asynchronous-host-work|embedding#event-loop)$/,
   ],
   [
     "event loop setTimeout",
@@ -212,7 +218,7 @@ export const WORKED: Queries = [
   ],
   [
     "garbage collection native objects",
-    /^(embedding#garbage-collector|core-patterns#rooting-values-across-allocation|embedding#sharing-native-bytes-with-a-script)$/,
+    /^(embedding#garbage-collector|core-patterns#rooting-values-across-allocation|raw-values#sharing-native-bytes-with-a-script|raw-values#rooting)$/,
   ],
   [
     "static linking no dll",

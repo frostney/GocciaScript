@@ -98,6 +98,10 @@ _Avoid_: Package manifest, lock (unqualified).
 The engine-owned module that supplies JavaScript-observable time, time zone, and randomness. Hosts may inject its clock and RNG adapters; infrastructure timing is not part of the host environment.
 _Avoid_: Runtime surface, global clock, `Goccia.TimingUtils` when referring to script-visible values.
 
+**Value handle**:
+A host's counted hold on one value of one engine (`TGocciaHandle`, `Goccia.Handles`). The value lives until its last hold is released, and every build checks the handle's engine, thread and lifetime at each use. See [Embedding](docs/embedding.md#values).
+_Avoid_: Reference (unqualified), root, raw value (a `TValue`, which nothing keeps alive).
+
 **Capability audit event**:
 A versioned structured host event emitted when source reaches a capability boundary. It records the capability kind, allow-or-deny decision, subject, reason, and active source location. The decision describes capability policy, not the eventual success of the requested operation.
 _Avoid_: Console log, operation result, security policy callback.
