@@ -16,6 +16,7 @@ uses
   Goccia.HostFileLock,
   Goccia.SHA256,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextEncoding,
 
   Goccia.Capabilities,

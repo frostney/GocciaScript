@@ -35,13 +35,13 @@ Read-only first, one approval checkpoint, then apply, then hand off:
 
 ### 1. Preflight
 - Apply `git-workflow`'s clean-worktree and fresh-base preflight; stop if it fails.
-- `build.pas` retries a target once from a clean unit directory when FPC reports stale compiled state, so a build failure that survives that retry is a source failure; do not clean pre-emptively after a merge, branch switch, or generated-resource change (see `docs/contributing/tooling.md` § Stale FPC Build Artifacts).
+- A build never needs cleaning after a merge, branch switch, or generated-resource change (see `docs/contributing/tooling.md` § Stale FPC Build Artifacts).
 
 ### 2. Verify green — the DEFINITION_OF_DONE gate (reused, not restated)
 ```bash
-./build.pas testrunner
+lwpt build testrunner
 ./build/GocciaTestRunner -P tests
-./format.pas --check
+lwpt format --check
 ```
 When the website is in scope, also run its configured checks: `cd website` then `bun test`, the Biome lint, and `tsc --noEmit` (see `website/package.json` scripts). **Read `website/AGENTS.md` first — this is _not_ the Next.js you know; consult `node_modules/next/dist/docs/` before any website edit.** A red gate is a hard blocker → stop.
 

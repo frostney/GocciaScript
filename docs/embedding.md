@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 950 -->
+<!-- doc-length-limit: 970 -->
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
@@ -18,13 +18,54 @@ Embedding is GocciaScript's primary goal ([Vision](../VISION.md#primary-an-engin
 ## Building an Embedding
 
 <!-- search: compile, compiler version, unit paths -->
-The engine needs FPC 3.3.1 from fpc-toolchain; `build.pas` refuses an older compiler. Delphi cannot build it yet ([Which compilers does it support?](questions.md#which-compilers-does-it-support)). A program that embeds the engine compiles with the paths `build.pas` passes for its own engine programs (`GocciaArgs`):
+The engine needs FPC 3.3.1 from fpc-toolchain; lwpt refuses another version (`version` in `lwpt.toml`). Delphi cannot build it yet ([Which compilers does it support?](questions.md#which-compilers-does-it-support)). A project that embeds it is built with [lwpt](https://github.com/frostney/lwpt) 1.0 or later and depends on the engine's source. GocciaScript 0.23.0 is the first release that can be a dependency. This `lwpt.toml` builds the program of the [quick start](#quick-start), saved as `source/Hello.pas`, with `lwpt install` and `lwpt build --mode release`:
 
-- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`);
-- includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include that says `0.0.0-dev`, so a checkout compiles without running `build.pas` first (`build.pas` writes a snapshot and a version include of its own, which FPC finds first);
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+units = ["source"]
+
+# lwpt.toml has to be among the files: it names the engine's unit directories and its own dependencies.
+[dependencies]
+gocciascript = { source = "frostney/GocciaScript", version = "^0.23.0", include = ["lwpt.toml", "source/**", "scripts/hooks/prelude-snapshot.pas"], exclude = ["**/*.Test.pas"] }
+
+[compiler]
+default = "fpc"
+
+# The engine uses lwpt's cli and httpclient packages with Unicode strings, and does not compile without these defines.
+[compiler.profiles.fpc]
+driver = "fpc"
+version = "3.3.1"
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
+
+# The program without a snapshot, which the prebuild script below runs once to record one.
+[build.hello-recorder]
+source = "source/Hello.pas"
+output = "build/recorders/hello"
+default = false
+target = { os = "{platform.os}", architecture = "{platform.arch}" }
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-"]
+
+[build.hello]
+source = "source/Hello.pas"
+output = "build/hello"
+depends = ["hello-recorder"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/snapshots/hello"]
+prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/gocciascript/scripts/hooks/prelude-snapshot.pas", "build/recorders/hello", "build/snapshots/hello"] } }
+```
+
+The engine is not written for the range, overflow and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
+
+A program compiled without lwpt needs the same defines and flags, and these paths:
+
+- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
+- includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
-`Goccia.PreludeSnapshot.inc` holds the preludes compiled ahead of time (`Goccia.Snapshot`). `build.pas` makes it per program: it compiles the program, runs it once with `GOCCIA_SNAPSHOT_OUT` set, writes what the run recorded as an include of that name in a directory of its own, ahead of `source/generated` on the include path, and compiles again. A program compiled with the empty snapshot also works and compiles its preludes each time an engine is created. The run records only the preludes its engine loads: `<goccia:sandbox>` only when the sandbox is active, so `build.pas` runs `GocciaRunner` with `--sandbox` for its snapshot, and a program that embeds `TGocciaSandboxHost` needs the sandbox active in its snapshot run too, or each sandboxed engine compiles that prelude from source.
+### Prelude snapshot
+
+`Goccia.PreludeSnapshot.inc` holds the preludes compiled ahead of time (`Goccia.Snapshot`). The `prebuild` script `scripts/hooks/prelude-snapshot.pas` makes it per program: it runs the recorder, a build of the same program without a snapshot, once with `GOCCIA_SNAPSHOT_OUT` set, and writes what the run recorded as an include of that name in a directory of its own. The program is then compiled with that directory ahead of `source/generated` on the include path. A program compiled with the empty snapshot also works and compiles its preludes each time an engine is created. The run records only the preludes its engine loads: `<goccia:sandbox>` only when the sandbox is active, so the script runs `GocciaRunner` with `--sandbox` for its snapshot (options after the directory go to the run), and a program that embeds `TGocciaSandboxHost` needs the sandbox active in its snapshot run too, or each sandboxed engine compiles that prelude from source.
 
 ## Quick Start
 
@@ -837,7 +878,7 @@ limits, a shared one included, without spending an instruction.
 ## Fetch Transport
 
 <!-- search: use your own HTTP client, mock, intercept or replay requests -->
-Without a transport, `fetch` (`Goccia.Fetch`) performs each network request on a worker thread with the shared network client (`HTTPClient`), at most 16 of an engine's requests in flight, and checks the `net` capability on every hop before the name is looked up and again against the resolved address. A host that must keep scripts off the network leaves `net` ungranted; `fetch` then rejects a network destination with `PermissionDenied` ([`data:` URLs](built-ins-fetch.md#data-urls) need no network). See [Fetch](built-ins-fetch.md).
+Without a transport, `fetch` (`Goccia.Fetch`) performs each network request on a worker thread with lwpt's HTTP client (`HTTPClient`), at most 16 of an engine's requests in flight, and checks the `net` capability on every hop before the name is looked up and again against the resolved address. A host that must keep scripts off the network leaves `net` ungranted; `fetch` then rejects a network destination with `PermissionDenied` ([`data:` URLs](built-ins-fetch.md#data-urls) need no network). See [Fetch](built-ins-fetch.md).
 
 A host that answers requests itself, to record what a run received and replay it without the network, to route requests through its own client, or to give a test fixed answers, sets `TGocciaEngine.FetchTransport` (`IGocciaFetchTransport`, `Goccia.FetchTransport`) before the host is prepared ([ADR 0146](adr/0146-embedder-fetch-transport.md)). It belongs to the engine, as the capability set does: a sandbox `runScript` child gets none unless its host gives it one, and the next engine on a pooled thread gets only its own.
 
@@ -846,7 +887,7 @@ A host that answers requests itself, to record what a run received and replay it
 - **The answer.** `IGocciaFetchResponder.Respond` gives the final response and `Fail` a network error (`TypeError`), or with a denied scope a refusal by the capability (`PermissionDenied`). Either may be called inside `Fetch` or later from any thread; the first answer wins, and a later one returns `False`. The promise settles at the engine's next completion pump on its own thread, after the script's microtasks, never inside the `fetch()` call, and the run waits for an unanswered request as for a network one, until its deadline or the request's signal ends the wait. A signal whose deadline passed is observed before an answer is delivered, so an answer that came too late rejects with the signal's reason. An answer the script never receives (the run ended before it was delivered) leaves the responder cancelled; the engine drops its copy of an answer once it is delivered or dropped.
 - **The response rules.** A status from 200 to 599, status text that is a reason phrase, header names that are tokens, header values without NUL, CR, LF or a character past U+00FF, a final URL that is an absolute http(s) URL, and a body within the ceiling; anything else rejects with `TypeError`. The script reads the body as the transport gives it: a transport that asks for a [compressed response](built-ins-fetch.md#compressed-responses) decodes it, as `FetchOverNetwork` does, and may leave `Content-Encoding` in the headers. Header values lose their surrounding tabs and spaces, a `HEAD` response's and a 204, 205 or 304 response's body is dropped, and `Response.url` is the final URL normalized as the built-in client's is, or the request's URL.
 - **Leaving.** A request holds its slot until it leaves the pending set: settled, aborted by its signal, or discarded when the run fails or the engine ends. An abort or a discard cancels the responder (`IsCancelled`), even when an answer was taken but not yet settled, and an answer given after that is refused. A transport that raises from `Fetch` cancels its request, which rejects with `TypeError` (`fetch failed: <message>`).
-- **Forwarding.** `FetchOverNetwork` (`Goccia.Fetch`) performs a request as a worker does, with the hop and address checks, the ceiling, the timeout and the redirect mode, and answers a responder; it blocks, so a recording transport calls it from a thread of its own and wraps the responder to record what it answers. The hops it allows are not audited, the destination it refuses is (as any transport's refusal is), and an abort does not stop it: the request runs to its own deadline, and its answer is refused once the responder is cancelled, unless the caller passes a `TNetworkCancellation` and cancels it. Each request closes its connection when it ends, and asks the server to when it can follow no redirect; a host that passes `CreateHTTPConnections` (`HTTPClient`) lets its requests share them, also across engines ([ADR 0315](adr/0315-requests-share-idle-connections-within-an-engine.md)), and several at once when a server speaks HTTP/2 ([ADR 0316](adr/0316-requests-to-one-origin-share-an-http-2-connection.md)); engines that share them must trust each other, because a request's time shows which servers another one used, and a server that signs in a connection rather than a request (NTLM, Negotiate) takes a later request on it for the same user. To show what the request did, it takes an optional event (`THTTPExchangeEvent`, `HTTPTypes`) that it calls once for every hop, a failed or refused one included, before it answers the responder; the last hop carries the error of a request that failed ([ADR 0313](adr/0313-the-http-client-reports-each-hop-it-makes-to-its-caller.md)). `THTTPExchange` carries the hop's URL and method, the header fields as they were sent, those that arrived (their names in lower case), the address connected to, whether the connection was reused, the response's protocol, the sizes of the headers and the bodies before decoding, when the hop started, and how long the lookup, the connection, the TLS handshake, the send, the wait for the first byte and the receive each took, from which a host can write a HAR entry (its `connect` includes the handshake). The event runs on the calling thread, one that raises fails the request, and the record carries credentials and cookies as they were sent. A script sees none of it.
+- **Forwarding.** `FetchOverNetwork` (`Goccia.Fetch`) performs a request as a worker does, with the hop and address checks, the ceiling, the timeout and the redirect mode, and answers a responder; it blocks, so a recording transport calls it from a thread of its own and wraps the responder to record what it answers. The hops it allows are not audited, the destination it refuses is (as any transport's refusal is), and an abort does not stop it: the request runs to its own deadline, and its answer is refused once the responder is cancelled, unless the caller passes a `TNetworkCancellation` and cancels it. Each hop opens a connection of its own, asks the server to close it and closes it when it ends; a host that passes a `THTTPConnectionPool` (`HTTPClient.Connections`) lets its requests share them, also across engines ([ADR 0315](adr/0315-requests-share-idle-connections-within-an-engine.md)), and several at once when a server speaks HTTP/2 ([ADR 0316](adr/0316-requests-to-one-origin-share-an-http-2-connection.md)); engines that share them must trust each other, because a request's time shows which servers another one used, and a server that signs in a connection rather than a request (NTLM, Negotiate) takes a later request on it for the same user. To show what the request did, it takes an optional event (`THTTPExchangeEvent`, `HTTPClient.Types`) that it calls once for every hop, a failed or refused one included, before it answers the responder; the last hop carries the error of a request that failed ([ADR 0313](adr/0313-the-http-client-reports-each-hop-it-makes-to-its-caller.md)). `THTTPExchange` carries the hop's URL and method, the header fields as they were sent, those that arrived (their names in lower case), the address connected to, whether the connection was reused, the response's protocol, the sizes of the headers and the bodies before decoding, when the hop started, and how long the lookup, the connection, the TLS handshake, the send, the wait for the first byte and the receive each took, from which a host can write a HAR entry (its `connect` includes the handshake). The event runs on the calling thread, one that raises fails the request, and the record carries credentials and cookies as they were sent. A script sees none of it.
 - **What the transport owns.** A transport that performs I/O itself checks every redirect hop and resolved address against `Capabilities`, bounds the request by `TimeoutMilliseconds`, and stops when `IsCancelled` turns true; the worker's guarantees ([Fetch](built-ins-fetch.md#runtime-behavior-and-limits)) are the worker's.
 
 A transport's request records the `net.fetch` name check and the `net.dispatch` that `fetch` makes before the hand-over. The hops a transport allows are not audited; a destination it refuses (`Fail` with a denied scope) is, as a `net.fetch` deny of the scope's host when the answer settles, with the message as its reason ([Capability Audit](capability-audit.md)). `scripts/engine/fetch-transport-test.sh` exercises the contract.

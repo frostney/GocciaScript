@@ -10,9 +10,7 @@
  * The faults come from the fault build, which no shipped target makes
  * (Goccia.FaultInjection):
  *
- *   GOCCIA_VARIANT=FaultInjection GOCCIA_FPC_FLAGS=-dGOCCIA_FAULT_INJECTION \
- *     ./build.pas runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness \
- *       tomlcompliancerunner yamlcompliancerunner
+ *   lwpt build --mode release $(python3 scripts/lwpt-flags.py --names faults)
  *
  * writes build/GocciaRunnerFaultInjection and the others. The shipped binaries
  * in build/ are read too, to show that they carry no trace of the hook.

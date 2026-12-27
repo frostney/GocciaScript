@@ -15,6 +15,7 @@ uses
 
   Goccia.CLI.ConfigFile,
   Goccia.CLI.Options,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Permissions,
   Goccia.SourcePipeline;
 

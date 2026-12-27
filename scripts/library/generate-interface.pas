@@ -389,7 +389,7 @@ begin
     Names.CaseSensitive := True;
     for I := 0 to Items.Count - 1 do
       case ItemAt(I).Kind of
-        ikSection: ;
+        ikSection:;
         ikFunction: Take(ItemAt(I).Name);
         ikConstant: Take('GOCCIA_' + ItemAt(I).Name);
       else

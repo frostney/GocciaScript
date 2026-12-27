@@ -7,11 +7,12 @@ uses
   SysUtils,
 
   CLI.Options,
-  CLI.Parser,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Capabilities,
   Goccia.CLI.Application,
+  Goccia.CLI.Arguments,
   Goccia.CLI.ConfigFile,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,

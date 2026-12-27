@@ -16,7 +16,7 @@
 // to make one appear.
 //
 // Run:
-//   ./build.pas runner
+//   lwpt build runner
 //   ./build/GocciaRunner examples/_experimental/blank-lines.mjs \
 //     --experimental-ast --copy <your-source-dir>=/src
 //

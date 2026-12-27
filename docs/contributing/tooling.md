@@ -6,7 +6,7 @@
 
 ## Executive Summary
 
-- **Auto-formatter** — `./format.pas` auto-fixes uses clauses, PascalCase naming, parameter prefixes, and stray spaces; runs via Lefthook pre-commit hook
+- **Auto-formatter** — `lwpt format` auto-fixes uses clauses, PascalCase naming, parameter prefixes, and stray spaces; runs via Lefthook pre-commit hook
 - **Editor config** — `.editorconfig` + VSCode/Cursor extensions for zero-config formatting on save
 - **Platform pitfalls** — the engine builds with FPC 3.3.1 while the code outside `source/engine` also builds on FPC 3.2.2 and 3.2.4, stale FPC artifacts after branch changes, FPC 3.2.2 `Int64`→`Double` conversion bugs (all platforms + AArch64-specific) and FPC 3.2.4 integer arguments resolving to `Single` overloads, endian-dependent byte indexing, `Int64` loop counters and lengths on 32-bit targets
 - **Fuzzing and probes** — `GocciaFuzzHarness` fuzzes single inputs and the scheduled run checks memory safety; `scripts/depth-probe.ts` is a manual, memory-capped probe of the runner's depth limits
@@ -14,7 +14,7 @@
 
 ## Auto-Formatting
 
-The project includes `./format.pas`, an instantfpc script that formats Pascal source files. It runs automatically as a pre-commit hook via [Lefthook](https://github.com/evilmartians/lefthook) and can also be invoked manually — no build step needed.
+`lwpt format` formats the Pascal source files that `[format]` and `units` in `lwpt.toml` name. It runs automatically as a pre-commit hook via [Lefthook](https://github.com/evilmartians/lefthook) and can also be invoked manually.
 
 ### Setup
 
@@ -24,13 +24,13 @@ Install Lefthook as described in [Workflow — Local setup](workflow.md#local-se
 
 ```bash
 # Format all project Pascal files
-./format.pas
+lwpt format
 
 # Format specific files
-./format.pas source/units/Goccia.Parser.pas
+lwpt format source/units/Goccia.Parser.pas
 
 # Check only (exit 1 if changes needed)
-./format.pas --check
+lwpt format --check
 ```
 
 ### What It Enforces
@@ -65,26 +65,26 @@ Open the project and accept the "Install Recommended Extensions" prompt, or inst
 | Extension | ID | Purpose |
 |-----------|----|---------|
 | Pascal | `alefragnani.pascal` | Syntax highlighting, code navigation, and symbol search for Pascal/Delphi |
-| Run on Save | `emeraldwalk.RunOnSave` | Triggers `./format.pas` automatically when a `.pas` or `.dpr` file is saved |
+| Run on Save | `emeraldwalk.RunOnSave` | Triggers `lwpt format` automatically when a `.pas` or `.dpr` file is saved |
 | EditorConfig | `editorconfig.editorconfig` | Applies `.editorconfig` rules (indent size, line endings, etc.) |
 
 These are declared in `.vscode/extensions.json` so VSCode/Cursor will prompt to install them on first open.
 
 #### Format on Save
 
-`.vscode/settings.json` configures the [Run on Save](https://marketplace.visualstudio.com/items?itemName=emeraldwalk.RunOnSave) extension to run `./format.pas` on every `.pas` and `.dpr` file when saved. This keeps code style consistent without manual intervention — the formatter fixes uses clause ordering, PascalCase naming, parameter prefixes, and stray spaces in the background.
+`.vscode/settings.json` configures the [Run on Save](https://marketplace.visualstudio.com/items?itemName=emeraldwalk.RunOnSave) extension to run `lwpt format` on every `.pas` and `.dpr` file when saved. This keeps code style consistent without manual intervention — the formatter fixes uses clause ordering, PascalCase naming, parameter prefixes, and stray spaces in the background.
 
 The `runOnSave` command runs silently (`"runIn": "backend"`), so it will not open a terminal or interrupt your workflow. The file is re-read by the editor after formatting, so changes appear immediately.
 
-> **Note:** This requires `instantfpc` (ships with FreePascal) to be on your `PATH`. It is after the steps in [Build from source](../../README.md#build-from-source), once their `export PATH` line is in your shell's profile.
+> **Note:** This requires `lwpt` to be on your `PATH`. It is after the steps in [Build from source](../../README.md#build-from-source), once their `export PATH` line is in your shell's profile.
 
 #### How the Layers Work Together
 
 | Layer | When it runs | What it does |
 |-------|-------------|--------------|
 | `.editorconfig` | While typing | Sets indent size, line endings, trailing whitespace, charset |
-| `runOnSave` | On file save | Runs `./format.pas` to auto-fix code conventions |
-| Lefthook pre-commit | On `git commit` | Runs `./format.pas` on staged files as a safety net |
+| `runOnSave` | On file save | Runs `lwpt format` to auto-fix code conventions |
+| Lefthook pre-commit | On `git commit` | Runs `lwpt format` on staged files as a safety net |
 | CI `--check` | On push / PR | Fails the build if any file needs formatting |
 
 All four layers enforce the same rules, providing defence in depth. The typical developer experience is: EditorConfig handles whitespace while you type, format-on-save fixes everything else when you save, and the pre-commit hook and CI catch anything that slips through.
@@ -98,52 +98,29 @@ The pre-commit `lint-markdown` check runs `markdownlint-cli2` on the staged Mark
 ### Focused Builds and Tests
 
 Use the [Build System's focused workflow](../build-system.md#build-specific-components)
-for explicit targets, test selection, parallelism and scoped cleaning.
+for explicit targets, test selection and parallelism.
 
 ### FPC 3.2.2 and 3.2.4
 
-CI builds with FPC 3.3.1 from fpc-toolchain (the build [`toolchain.lock`](../../toolchain.lock) pins), which the engine in `source/engine` needs (see [Build System — How `build.pas` Works](../build-system.md#how-buildpas-works)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Three RTL interfaces differ between those two, and `Goccia.inc` defines a symbol for each on 3.2.2 only:
+CI builds with FPC 3.3.1 from fpc-toolchain (the build [`toolchain.lock`](../../toolchain.lock) pins), which the engine in `source/engine` needs (see [Build System — Prerequisites](../build-system.md#prerequisites)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Two RTL interfaces differ between those two, and `Goccia.inc` defines a symbol for each on 3.2.2 only:
 
 - `GOCCIA_FPC_CONSTREF_COMPARERS` — `Generics.Defaults` comparers take `constref` arguments on 3.2.2 and `const` on 3.2.4 (and Delphi). Declare a comparison function as `{$IFDEF GOCCIA_FPC_CONSTREF_COMPARERS}constref{$ELSE}const{$ENDIF} A, B: T`.
 - `GOCCIA_FPC_CONSTREF_COLLECTION_NOTIFY` — a `Generics.Collections` list's virtual `Notify` takes its value as `constref` on 3.2.2 and `const` on 3.2.4 (and Delphi); an override declares it the same way (`TUnicodeStringList`).
-- `GOCCIA_FPC_OPENSSL_DLL_NAMES` — the `openssl` unit's `DLLSSLName` and `DLLUtilName` are `BaseSSLName` and `BaseCryptoName` on 3.2.4.
 
 Workarounds for 3.2.2 compiler bugs stay while 3.2.2 is supported, including those 3.2.4 fixes, such as the inlined threadvar accessor ([#1699](https://github.com/frostney/GocciaScript/issues/1699)).
 
 ### Stale FPC Build Artifacts
 
-FPC can report stale compiled state as misleading internal compiler
-errors or resource-list errors, for example after a branch switch, merge, PR
-sync, or generated resource update.
-
-`build.pas` retries this itself. When an FPC invocation fails and its output
-contains a stale-state symptom (`Internal error`, `Compilation raised exception
-internally`, `Error while compiling resources`, or a missing `.reslst`), it
-prints one line, `FPC reported a stale-state error for <target>; retrying once
-from a clean unit directory`, deletes the compiled units of that target's own
-unit directory (the same files `--clean` removes), and compiles that target
-once more. The retry happens at most once per compile, and an ordinary compile
-error (a real `Error:` in source without those symptoms) is never retried.
-
-If the retry also fails, `build.pas` reports the retry's output and exits
-non-zero. The retry already rebuilt that target from an empty unit directory,
-so diagnose the reported Pascal source line. Use `--clean` to rebuild selected
-targets from empty unit directories on purpose:
-
-```bash
-./build.pas --clean loaderbare
-./build.pas --clean testrunner
-./build.pas --clean tests --test=Goccia.TimingUtils
-```
-
-Switching compilers needs no `--clean` either. FPC gives every build of one
-release the same unit version, so it would reuse the units another build of
-that release compiled (3.3.1+6's units under 3.3.1+7, miscompiles included).
-Each unit directory holds `compiler-identity.txt`, the `fpc -iWD` output of
-the compiler that filled it (such as `3.3.1+7 2026/11/24`). When the selected
-compiler's differs, or the file is missing, `build.pas` empties that directory
-first and prints `Units in <directory> were made by FPC <old>: compiling them
-again with <new>`.
+FPC can report stale compiled state as misleading internal compiler errors or
+resource-list errors, for example when a unit directory holds units from before
+a branch switch, or from another build of the same compiler release (3.3.1+6's
+units under 3.3.1+7, miscompiles included). lwpt compiles into a directory of
+its own for each run and takes a cached unit only when the compiler, the
+options and every source it came from are the same, so neither happens there
+and nothing needs cleaning. `scripts/engine/unit-fpc.sh` empties its directory
+in `build/units` when the compiler or the flags change, but not when the
+sources do. Delete it, or any other directory you give `fpc` yourself, when a
+compile there fails that way.
 
 ### Website Checks Are Inert Without Its Dependencies
 
@@ -179,10 +156,8 @@ check — confirm the checker actually executed, not merely that it reported.
 FPC 3.2.2 aborts with `Fatal: Internal error 200611011` when a second program
 is compiled against the `.ppu` files another program left in a shared `-FU`
 unit-output directory (the inliner trips while recompiling a unit it loaded
-from the first program's build). This is why `build.pas` compiles every target,
-including the TOML compliance runner, into its own
-`build/compiled/targets/<target>` directory. Any script that compiles more than
-one program with `fpc @config.cfg` must use a separate `-FU` directory per
+from the first program's build). lwpt keeps programs apart itself. A script that
+compiles more than one program with `fpc` must use a separate `-FU` directory per
 program.
 
 ### `Int64` to `Double` Conversion on FPC 3.2.2
@@ -305,7 +280,7 @@ begin
 end;
 ```
 
-`./build.pas listingscan` compiles every engine program for the build's target
+`bash scripts/engine/listing-scan.sh` compiles every engine program for the target
 with assembler listings and fails when `scripts/engine/flagscan.py` finds an
 add or subtract on memory followed directly by a conditional jump whose
 condition, read from the source, has an `and`: however the mask is spelled or
@@ -329,7 +304,7 @@ PushRoot(Result); for ...`). The stale value depends on the code that ran
 before, so unrelated changes move the symptom: in
 [#2232](https://github.com/frostney/GocciaScript/issues/2232) a line that never
 ran in `FastLoop` broke `TakeRejections` on x86_64-darwin. Give such a function
-one exit (`if Ready then begin ... end`). `./build.pas listingscan` also runs
+one exit (`if Ready then begin ... end`). The listing scan also runs
 `scripts/engine/resultscan.py`, which follows each function's control flow in
 its listing and fails when a return can be reached with the result in more
 than one place (x86 and aarch64).
@@ -378,8 +353,8 @@ locale's code page, from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
 set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or -15
 for those codesets, and UTF-8 otherwise. The command line and the environment
 are in that code page too, which `ParamStr` and `GetEnvironmentVariable` miss:
-read text with `CLI.Parser`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
-and a path from its own bytes as UTF-8 with `CLI.Parser` (`NamesHostPath`,
+read text with `Goccia.CLI.Arguments`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
+and a path from its own bytes as UTF-8 with `Goccia.CLI.Arguments` (`NamesHostPath`,
 `ModuleNameBeforeEquals`, positionals), `ParamHostPath`, `EnvironmentHostPath` or
 `HostTempDirectory`. `TChildProcess` gives a child its program, directory,
 parameters and `AddEnvironmentPath` paths as UTF-8, other environment text in
@@ -451,11 +426,7 @@ it; every program that links `source/shared/Goccia.FileUtils.pas` embeds it on W
 (every shipped program does). `scripts/generate-windows-manifest.js` writes it,
 with no other tool; `node scripts/generate-windows-manifest.js --check` fails
 when the committed file differs from what it would write, and CI's
-`test-structure` job runs that check. A unit FPC reuses from its `.ppu` looks
-for its resource in its unit directory, so `build.pas` copies
-`source/shared/*.res` there for every program and test, and
-`source/generated/*.res` for the engine programs, again whenever the bytes
-differ.
+`test-structure` job runs that check.
 
 ## Fuzzing and Memory Safety
 
@@ -479,7 +450,7 @@ nonzero. That is what makes a nonzero exit a finding rather than noise.
 ### Building and running
 
 ```bash
-./build.pas fuzzharness
+lwpt build fuzzharness
 ./build/GocciaFuzzHarness --verbose path/to/input.js
 ```
 
@@ -516,8 +487,7 @@ and access to GitHub, a C compiler and make:
 scripts/afl/build-afl.sh
 export PATH="$PWD/build/afl:$PATH"
 unset AFL_MAP_SIZE AFL_MAPSIZE
-AFL_PATH= GOCCIA_VARIANT=Afl GOCCIA_FPC_FLAGS="-gl -Ct -Cr -Sa -B -Aas -FDscripts/afl" \
-  ./build.pas fuzzharness
+AFL_PATH= lwpt build fuzzharness-afl
 afl-fuzz -i build/fuzz/corpus -o build/fuzz/out -- ./build/GocciaFuzzHarnessAfl @@
 ```
 
@@ -560,9 +530,9 @@ a fresh output directory, stops it after the given seconds of fuzzing (1 to
 3600) and fails a run that ends any other way, unless it stopped on a crash
 it saved.
 
-The build is the scheduled workflow's: `build.pas` builds the variant
-(`GOCCIA_VARIANT`) in a unit cache of its own, as `build/GocciaFuzzHarnessAfl`,
-with `GOCCIA_FPC_FLAGS` after its own options, so it keeps their `-O4`. The
+The build is the scheduled workflow's: `lwpt.toml`'s `fuzzharness-afl` entry
+writes `build/GocciaFuzzHarnessAfl` with the harness's `-O4` and FPC's checks
+through the compiler profile `afl`, which passes the two options. The
 engine calls each procedural threadvar through a local copy: FPC 3.3.1's GNU
 assembler output writes a direct call of the variable otherwise, which ld
 refuses or which jumps into the thread's data, and the build's threadvar check
@@ -648,18 +618,16 @@ gone.
 ### Memory safety
 
 The scheduled [fuzz workflow](../../.github/workflows/fuzz.yml) runs the full
-JavaScript suite under two tools that answer different questions:
+JavaScript suite under two tools that answer different questions. Build the
+library the FFI tests load once in a new checkout, with
+`bash fixtures/ffi/build.sh`:
 
 | Tool | Catches | Invocation |
 |------|---------|-----------|
-| **heaptrc** (`-gh`) | FPC-level leaks, double frees, unfreed blocks with allocation sites | `GOCCIA_VARIANT=Heaptrc GOCCIA_FPC_FLAGS="-gh -gl" ./build.pas testrunner`, which writes `build/GocciaTestRunnerHeaptrc`, then `HEAPTRC=log=build/heaptrc.log ./build/GocciaTestRunnerHeaptrc -P tests` |
+| **heaptrc** (`-gh`) | FPC-level leaks, double frees, unfreed blocks with allocation sites | `lwpt build testrunner-heaptrc`, which writes `build/GocciaTestRunnerHeaptrc`, then `HEAPTRC=log=build/heaptrc.log ./build/GocciaTestRunnerHeaptrc -P tests` |
 | **Valgrind memcheck** | Invalid reads/writes the allocator never sees, uninitialised values | `bash scripts/valgrind/strip-debug-symbols.sh build/GocciaTestRunner`, then `valgrind --tool=memcheck --error-exitcode=42 --suppressions=scripts/valgrind/fpc-rtl.supp ./build/GocciaTestRunner -P --jobs=1 --timeout=55m tests` |
 
-`GOCCIA_VARIANT` gives the build a unit-output directory of its own
-(`build/compiled/targets/testrunner-dev-heaptrc`, or `testrunner-heaptrc` with `--prod`), since FPC does not
-recompile a unit for new options (an engine program's variant has its own prelude snapshot too, so it can build beside
-the plain build), and `GOCCIA_FPC_FLAGS` comes after `build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
-`source/app`) and to `tomlcompliancerunner` and `yamlcompliancerunner`; CI's fault build uses it with `-dGOCCIA_FAULT_INJECTION`
+The `-faults` entries of `lwpt.toml` build the same way with `-dGOCCIA_FAULT_INJECTION`
 ([Testing](../testing.md#cli-behavior-tests-ci-integration)). `HEAPTRC=log=FILE` matters: FPC
 3.3.1's heaptrc leaves its report unflushed when stderr is a regular file, so
 `2> FILE` can capture nothing.
@@ -714,7 +682,7 @@ certain at run time, except for an object a normal run still has young when the 
 | `GOCCIA_LAZY_SETUP=0` (environment) | Sets up Temporal and Intl with the engine instead of on their first use, the host modules with the host instead of on their first import, and the web platform's globals with the host instead of on their first use (`Goccia.LazySetup`, [ADR 0266](../adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md), [ADR 0267](../adr/0267-host-modules-are-set-up-on-their-first-import.md), [ADR 0269](../adr/0269-the-web-platform-is-set-up-on-its-first-use.md)): the engine as it was in what a script sees and in instruction counts, which `scripts/engine/lazy-setup-test.pas` compares against, though not in memory ([Embedding — Memory Limit](../embedding.md#memory-limit)) nor in the few instructions ADR 0267 and ADR 0269 move in the host modules and the web platform, which they move in both modes. |
 
 ```bash
-./build.pas engine testrunner
+lwpt build engine testrunner
 GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify script.js
 GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P tests/built-ins/Promise/prototype/then.js
 ```
@@ -762,8 +730,7 @@ test.runIf(deepNestRuns)("a read through 100,000 nested Proxies throws RangeErro
 });
 ```
 
-`./build.pas --gc-stress` built the previous engine's stress variant and now
-stops with an error that names these run-time switches. The scheduled
+The scheduled
 [GC-stress workflow](../../.github/workflows/gc-stress.yml) runs
 `scripts/engine/gc-stress-ci.py`: `tests/` through `gcstress-tests.py`, the
 regression scripts at 16, 64 and 128 KB nurseries, and the GC-sensitive
@@ -786,7 +753,7 @@ when you change recursion, stack limits, Proxy forwarding, the parser's
 nesting, or the collector, and when you investigate a depth crash.
 
 ```bash
-./build.pas --prod runner
+lwpt build --mode release runner
 bun scripts/depth-probe.ts build/GocciaRunner            # the whole catalog
 npx tsx scripts/depth-probe.ts build/GocciaRunner --list  # probes, growth class, default depths
 bun scripts/depth-probe.ts build/GocciaRunner --probe=proxy-getOwnPropertyDescriptor --depth=30000
@@ -795,7 +762,7 @@ bun scripts/depth-probe.ts build/GocciaRunner --fuzz --seed=1234 --index=17
 ```
 
 The engine's production and development builds differ only in debug information
-(`GocciaArgs` in `build.pas` gives both `-dPRODUCTION`), and the engine's units
+(their entries in `lwpt.toml` give both `-dPRODUCTION`), and the engine's units
 compile without FPC's stack checking in both. The engine guards the native
 stack itself: a call that native code makes once that stack runs low
 (`NativeStackLow`) is refused with `RangeError: Maximum call stack size
