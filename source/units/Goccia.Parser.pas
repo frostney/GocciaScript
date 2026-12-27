@@ -1102,7 +1102,9 @@ type
       const AStopsByKind: Boolean): Boolean;
     function HeadSearchTypeBeforePrevious: TGocciaTokenType;
     procedure RememberSearchedGroup(const AOpen: THeadSearchOpen;
-      const ACloseType: TGocciaTokenType; const ACloseIndex: Integer);
+      const ACloseType: TGocciaTokenType; const ACloseIndex: Integer;
+      const ACounted: Boolean);
+    procedure RememberGroupAtStop(const ACloseType: TGocciaTokenType);
     procedure SkipToSearchedGroupClose(const AOpenIndex: Integer;
       const AStopsByKind: Boolean);
     procedure RememberGroupsToEnd(const AEndOffset: Integer);
@@ -11642,7 +11644,8 @@ end;
 // passes through the handler of every head around it, and each searches its
 // whole head, which holds the heads inside it; so each search steps over the
 // groups and template literals that an earlier one passed whole (#3642), and
-// a nest of failing heads is searched in time linear in its size.
+// a nest of failing heads is searched in time linear in its size, except one
+// each of whose levels lacks a closing bracket (ADR 0388).
 //
 // From the state a scan is in after an opening bracket, which is the same
 // after each, and the kind of group it took the bracket to open, it reads the
@@ -11665,11 +11668,12 @@ end;
 // A search records each group as it reads it: one whose closing bracket is of
 // another kind than its opening one, or one holding such a pair, is kept with
 // what it does to the counts, and one still open where the search ends is
-// kept as reaching the end. The groups open where a search stops at a
-// closing bracket with none of its kind open are not kept, since a search
-// with more open reads on there; the next search reads them and keeps them.
-// So whatever follows the error, each part of the nest is read a bounded
-// number of times.
+// kept as reaching the end. Where a search stops at a closing bracket with
+// none of its kind open, which a search with more open reads on past, that
+// bracket ends the last group still open, which is kept so; the groups
+// around it are read again by the next search, which keeps them. So a nest
+// each of whose levels lacks a closing bracket is still read in part again
+// by each search.
 //
 // The searches of the heads around a failing one each find the same tokens
 // lexed in a group: those the parse lexed before it failed, which no search
@@ -11774,7 +11778,7 @@ begin
     Exit;
   Dec(FHeadSearchOpenCount);
   Open := FHeadSearchOpen[FHeadSearchOpenCount];
-  RememberSearchedGroup(Open, AType, AIndex);
+  RememberSearchedGroup(Open, AType, AIndex, True);
   // The counts inside the group and after its closing bracket are counts
   // inside the group around it.
   if FHeadSearchOpenCount > FHeadSearchOpenBase then
@@ -11806,11 +11810,13 @@ begin
   Result := True;
 end;
 
-// After the closing bracket at ACloseIndex, of type ACloseType, which ends the
+// At the closing bracket at ACloseIndex, of type ACloseType, which ends the
 // group AOpen opens: the group is kept by its source offsets, with what the
 // tokens between change in the counts and the least the counts reach there.
+// ACounted says that the counts have taken the closing bracket already.
 procedure TGocciaParser.RememberSearchedGroup(const AOpen: THeadSearchOpen;
-  const ACloseType: TGocciaTokenType; const ACloseIndex: Integer);
+  const ACloseType: TGocciaTokenType; const ACloseIndex: Integer;
+  const ACounted: Boolean);
 var
   Group: TGocciaHeadSearchGroup;
   K: Integer;
@@ -11830,8 +11836,21 @@ begin
     Group.Low[K] := AOpen.Low[K] - AOpen.Counts[K];
   end;
   // The closing bracket itself is not between the two.
-  Inc(Group.Change[HeadSearchCountIndex(ACloseType)]);
+  if ACounted then
+    Inc(Group.Change[HeadSearchCountIndex(ACloseType)]);
   KeepSearchedGroup(AOpen.Index, Group, ACloseIndex);
+end;
+
+// Where the search for a head's own `;` stops at the closing bracket at the
+// cursor, of type ACloseType, with none of its kind open: that bracket ends
+// the last group still open, for a search with more of its kind open, which
+// reads on past it, so that group is kept as ending there. The groups around
+// it are not: their ends lie past where this search stopped.
+procedure TGocciaParser.RememberGroupAtStop(const ACloseType: TGocciaTokenType);
+begin
+  if FHeadSearchOpenCount > FHeadSearchOpenBase then
+    RememberSearchedGroup(FHeadSearchOpen[FHeadSearchOpenCount - 1],
+      ACloseType, FCurrent, False);
 end;
 
 // Where a head search ends at the end of the source, at AEndOffset, or at a
@@ -12152,13 +12171,22 @@ begin
             end;
           gttRightParen:
             if AtHeadDepth or (FHeadSearchCounts[0] = 0) then
+            begin
+              RememberGroupAtStop(CurrentType);
               Exit(False);
+            end;
           gttRightBracket:
             if FHeadSearchCounts[1] = 0 then
+            begin
+              RememberGroupAtStop(CurrentType);
               Exit(False);
+            end;
           gttRightBrace:
             if FHeadSearchCounts[2] = 0 then
+            begin
+              RememberGroupAtStop(CurrentType);
               Exit(False);
+            end;
         end;
 
         AtOperatorWord := AtHeadDepth and ScanState.NeedsOperand and

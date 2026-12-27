@@ -3,9 +3,10 @@
 **Date:** 2026-12-27
 **Area:** `parser`
 **Refines:** [ADR 0365](0365-a-for-head-is-read-once-by-the-parse.md). Its decision that a head the parse refuses is
-searched once for a `;` of its own, and a `var x = init in obj` head for its `in`, stands. This ADR makes the searches
-of the heads around a failing one cost no more than one search of the outermost, and states which declarations named
-`let` its rule on such a declaration covers.
+searched once for a `;` of its own, and a `var x = init in obj` head for its `in`, stands. This ADR lets the searches
+of the heads around a failing one step over what an earlier search passed, so that in the shapes listed under
+Consequences they cost about as much as one search of the outermost, and states which declarations named `let` its
+rule on such a declaration covers.
 **Related:** [#3642](https://github.com/frostney/GocciaScript/issues/3642),
 [Language — Traditional `for(init; test; update)` Loop](../language.md#traditional-forinit-test-update-loop)
 
@@ -33,8 +34,10 @@ inner search passed whole gives an outer search the same result.
   when no test that ends that search can hold in between: the search for a head's own `;` stops inside a group only
   at a closing bracket with none of its kind open, which the least counts rule out, and the B.3.5 search stops only
   outside every bracket. It steps by the token record when that bracket is lexed, or by moving the lexer to its offset
-  when it is not, and takes the group's change to its counts. Only the groups open where a search stops at a closing
-  bracket with none of its kind open are kept by no search; the next search reads them.
+  when it is not, and takes the group's change to its counts. Where the search for a head's own `;` stops at a
+  closing bracket with none of its kind open, that bracket ends the last group still open for a later search with more
+  of its kind open, and that group is kept so. The groups around it end past where the search stopped, so no search
+  keeps them, and the next search reads them.
 - **Only what reads the same is stepped over.** Of the tokens a search finds lexed, only a `/`, a `/=` or a regular
   expression can read otherwise under another goal. A group keeps which of these were lexed in it before its search
   began, each by a serial the token list gives it when it is added and never gives again. A later search steps over the
@@ -44,7 +47,14 @@ inner search passed whole gives an outer search the same result.
   too. A search at a deeper nesting depth than the one that kept a group searches it again, so the nesting limit is
   met where it was.
 - **The error is the one it was.** A search still only picks which of two errors a head that is a `SyntaxError` gets.
-  The message, line and column of each error, and whether warning recovery skips a loop, stay what they were.
+  The message, line and column of each error, and whether warning recovery skips a loop, stay what they were, with
+  one exception. On `main` a search that lexed to the end of the source without lexing a `/` or a template's end left
+  those tokens lexed, and a template literal that is never closed, read later in a head around it, met that end token
+  and was reported as `Expected template continuation` at the end of the source. A search that steps over a group by
+  moving the lexer puts the lexer back when it ends, so the template is lexed again, its end is the lexer's error, and
+  the head gets the error of a head with no `;` of its own at its own place. In non-strict code with functions and
+  `var` on, ``for(a=`${function(){for(var a=[{f(a:A<>=1}}}`` was that error at the end of the source and is now
+  `Expected "of" or "in" after the left-hand side of a for loop` at its `=`.
 - **ADR 0365's rule on a declaration named `let` covers the first binding of a `let` or `const` declaration, and of
   a `var` one in strict code.** In non-strict code `for (var let = 0; ; )` is a valid head: it runs with the loop's
   option, is skipped under warning recovery and is that loop's `SyntaxError` at `for` otherwise. A later binding named
@@ -59,8 +69,12 @@ inner search passed whole gives an outer search the same result.
   of its levels is never closed, and where the error is followed by a closing bracket with none of its kind open, a
   pair of brackets of two kinds, a token that does not scan or a string that is never closed. So is a `for...in` loop
   that is off deep in a nest of `var x = init in obj` heads, with no loop option.
-  `scripts/test-cli-parser.ts` compares one parse of 200 levels with eight of 25 for each shape, and checks the error
-  and its place.
+  `scripts/test-cli-parser.ts` compares one parse of 200 levels with eight of 25 for each of these shapes, and checks
+  the error and its place.
+- A nest each of whose levels lacks one of its closing brackets, or ends at a lone `}`, is not among them. Each search
+  stops at a closing bracket of its own level that pairs with none, and the next reads the groups around that bracket
+  again, so the time still grows faster than the source: doubling such a nest from 120 levels to 240 took about 2.4
+  to 3.5 times as long with this change, against about 3.1 to 3.8 times before it.
 - The lexer is moved past a remembered group only inside a search, and is put back when the search ends, as it was for
   a search that lexed a `/`.
 - A group a search stepped over by its offsets, or one around it, is not recorded in the token list's own record of

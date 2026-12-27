@@ -12380,11 +12380,13 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // reported in time that grows with the size of the source, with the loop
     // options and under warning recovery: also where a group holds a `/` the
     // parse read and another that each search lexes, which it gives back; in
-    // a nest that is never closed; and whatever follows the error: a closing
-    // bracket with none of its kind open, a pair of brackets of two kinds, or
-    // a token that does not scan, where each search ends. On `main` before
-    // #3642 one parse of the larger source took about 4 to 7 times as long as
-    // the eight of the smaller for each row.
+    // a nest that is never closed; and where the error is followed by a
+    // closing bracket with none of its kind open, a pair of brackets of two
+    // kinds, a token that does not scan or a string that is never closed. A
+    // nest each of whose levels lacks one of its closing brackets is not among
+    // them: each search reads part of it again (docs/language.md). On `main`
+    // before #3642 one parse of the larger source took at least about 3.9
+    // times as long as the eight of the smaller for each row.
     // The error each reports, and its place, is the one `main` reported: the
     // array's at the inner `0 0`, or the for-of head's at the outermost `=`
     // where the inner text ends the nest's reading before that.
@@ -12447,6 +12449,13 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
       {
         desc: "the nest of loops with a token that does not scan after the error",
         nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0 #", close: "]; ;) {} }", after: ";\n" },
+        flags: [] as string[],
+        error: atOuterAssign,
+        unflagged: atOuterAssign,
+      },
+      {
+        desc: "the nest of loops with a string that is never closed after the error",
+        nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0 '", close: "]; ;) {} }", after: ";\n" },
         flags: [] as string[],
         error: atOuterAssign,
         unflagged: atOuterAssign,
@@ -12564,11 +12573,11 @@ const work = (text) => { try { parse(text, { compat: ${JSON.stringify(compat)} }
   }
 }
 
+// A reserved word as written with one \u escape, as the engine reads it.
+const unescapeWord = (word: string) => word.replace(/\\u(\w{4})/, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 // The source with a name where `@` stands in a template, and the line and
 // column of that name; and a body in an async arrow function. The two
 // sections on a binding named `let` through an escape share them.
-// A reserved word as written with one \u escape, as the engine reads it.
-const unescapeWord = (word: string) => word.replace(/\\u(\w{4})/, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
 const placeName = (template: string, name: string) => {
   const at = template.indexOf("@");
   return {
