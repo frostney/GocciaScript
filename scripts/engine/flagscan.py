@@ -45,7 +45,7 @@ CONDITION_END = {'if': ('then',), 'while': ('do',), 'until': (';', 'end', 'else'
 # how far past its line a condition is looked for
 CONDITION_LINES = 200
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SOURCE_DIRS = ('source', os.path.join('build', 'engine', 'gen'))
+SOURCE_DIRS = ('source', os.path.join('build', 'engine', 'gen'), os.path.join('.lwpt', 'modules'))
 
 
 def source_index(root=ROOT):
