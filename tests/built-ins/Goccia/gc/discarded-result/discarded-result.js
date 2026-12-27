@@ -59,10 +59,12 @@ describe("a discarded result", () => {
   });
 
   test("of a call, before a statement that writes its register last", () => {
-    const make = () => new ArrayBuffer(SIZE);
+    // a native call, which leaves nothing but its result: what a script function's own registers leave in its
+    // caller's is #3695's
+    const length = Math.floor(Goccia.gc.maxBytes * 0.3);
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { make(); } catch (error) { refused++; }
+      try { "x".repeat(length); } catch (error) { refused++; }
       try { [new ArrayBuffer(SIZE)]; } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
