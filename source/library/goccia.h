@@ -7,7 +7,8 @@
    their last parameter. Pass NULL when the status is enough. Otherwise *error is NULL after a call that went well, and
    after one that failed it is an error with the details, which you free with goccia_error_free. It is NULL when there
    was no memory for one, or when a callback of yours failed without giving one. The call overwrites *error and does not
-   free what was there. What a failed call would have given is 0, NULL or no value. Treat a status you do not know as a failure: later versions add some.
+   free what was there. What a failed call would have given is 0, NULL or no value. Treat a status you do not know as a
+   failure: later versions add some.
 
    An engine belongs to the thread that made it, and a thread can have several. On another thread, a function that takes
    an engine or a value returns GOCCIA_WRONG_THREAD and does nothing, except the three that any thread may call:
@@ -75,9 +76,10 @@ GOCCIA_API const char *GOCCIA_CALL goccia_version(void);
 
 /* What a call returns. 1 to 15 say that it was refused, and are mistakes in how the library is used; script may have
    run before one was found. 16 to 999 say what ended the script. The library never makes a status of 1000 or more:
-   those are for your callbacks. After any status the engine goes on. A limit or a stop of its own, 17 to 20, drops the
-   work it had left once the source had begun to compile or a script to run: promise callbacks, timers, fetches and
-   modules that wait. After any other status that work stays. */
+   those are for your callbacks. After any status the engine goes on. A limit or a stop, 17 to 20, drops the work that
+   the engine has left: promise callbacks, timers, fetches and modules that wait. A stop that came before its call
+   began leaves it. A call that returns your callback's status drops it too when a limit or a stop had been reached by
+   then. After any other status that work stays. */
 typedef int32_t goccia_status;
 #define GOCCIA_OK 0 /* it did what you asked */
 #define GOCCIA_WRONG_THREAD 1 /* the engine belongs to another thread */

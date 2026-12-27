@@ -943,6 +943,38 @@ static void stop_a_call(goccia_engine engine) {
   lib.goccia_unref(holder);
 }
 
+/* fails with a status of its own, after the time limit of the call that it is in */
+static goccia_status fail_late(goccia_engine engine, void *data, const goccia_value *self,
+                               const goccia_value *arguments, size_t count, goccia_value *result, goccia_error **error) {
+  (void)engine, (void)data, (void)self, (void)arguments, (void)count, (void)result, (void)error;
+  nap(500);
+  return 1000;
+}
+
+static void expect_pending(goccia_engine engine, const char *after, goccia_pending expected) {
+  goccia_pending left;
+  WORKS(goccia_pending_state, engine, &left, NULL);
+  if (left != expected) fail("%s left state %d and not %d", after, left, expected);
+}
+
+/* a stop before a call began leaves the work, and one while it waits drops it */
+static void stop_with_work_left(goccia_engine engine) {
+  goccia_status status;
+  pthread_t thread;
+  lib.goccia_unref(evaluate(engine, "setTimeout(() => {}, 100000)"));
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  if (lib.goccia_stop(engine, shared.ticket) != GOCCIA_OK) fail("an early goccia_stop failed");
+  status = lib.goccia_run_pending(engine, -1, NULL);
+  if (status != GOCCIA_STOPPED) fail("a goccia_run_pending stopped before it began gave %d", status);
+  expect_pending(engine, "a stop before the call", GOCCIA_PENDING_WORK);
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  status = lib.goccia_run_pending(engine, -1, NULL);
+  THREADS(pthread_join(thread, NULL));
+  if (status != GOCCIA_STOPPED) fail("a goccia_run_pending stopped in its wait gave %d", status);
+  expect_pending(engine, "a stop during the wait", GOCCIA_PENDING_NONE);
+}
+
 static void wake_and_stop(void) {
   goccia_config *config;
   pthread_t thread;
@@ -962,12 +994,23 @@ static void wake_and_stop(void) {
   if (lib.goccia_stop(shared.engine, shared.ticket) != GOCCIA_OK) fail("a late goccia_stop failed");
   expect(shared.engine, GOCCIA_OK, "typeof after", "undefined");
   stop_a_call(shared.engine);
+  stop_with_work_left(shared.engine);
   destroy(shared.engine);
   WORKS(goccia_config_new, &config);
   WORKS(goccia_config_set_time_limit, config, 300);
   shared.engine = create_with(config);
   expect(shared.engine, GOCCIA_TIMEOUT, "for (;;) {}", "Execution timed out after 300ms");
   expect(shared.engine, GOCCIA_OK, "1 + 1", "2");
+  /* a callback's failure leaves the work, and drops it once the time limit has passed */
+  define(shared.engine, "refuse", refuse, NULL);
+  define(shared.engine, "failLate", fail_late, NULL);
+  if (lib.goccia_run(shared.engine, SIZED("x"), SIZED("setTimeout(() => {}, 100000); refuse(1)"),
+                     GOCCIA_SOURCE_SCRIPT, NULL, NULL) != 1000)
+    fail("a callback's status was not returned");
+  expect_pending(shared.engine, "a callback's failure", GOCCIA_PENDING_WORK);
+  if (lib.goccia_run(shared.engine, SIZED("x"), SIZED("failLate()"), GOCCIA_SOURCE_SCRIPT, NULL, NULL) != 1000)
+    fail("a late callback's status was not returned");
+  expect_pending(shared.engine, "a callback's failure after the time limit", GOCCIA_PENDING_NONE);
   destroy(shared.engine);
 }
 
