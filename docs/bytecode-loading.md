@@ -42,6 +42,14 @@ A bytecode file is untrusted input. Before reading, a file over 64 MiB (`GOCCIA_
 - bounds every length and count against the bytes left, nesting to 256 functions, and rejects unknown flags, constant kinds, opcodes and trailing bytes
 - rebuilds constants from explicit kinds, so a file cannot forge a pointer or a hole
 - verifies every template (`Goccia.ArtifactVerify.inc`): operands, an inline cache for each instruction of its own (but for the pairs the compiler makes for one reference), jump targets, a terminator at the end, consistent exception handler depth, the prologues, and direct-eval descriptions
+- refuses a module record (`VerifyModuleInfo`) whose parts disagree, in ways the compiler never writes:
+  - a request that is malformed, named twice or named by nothing; an import, re-export, `export *` or evaluation-order entry naming a request the module does not have;
+  - an evaluation order that names a request twice in one phase, leaves out a request an entry needs, or defers a request no deferred namespace import names (it does not check the order of its entries, which links in any order);
+  - an import outside cell *n* of the *n*th import, under a name another import has, or with an export name; a local export of an imported name, with a request, an import name or a place, or in a cell other than the one the compiler gives its binding (the next after the imports for each new binding); a re-export with a local name or a cell; an export name declared twice;
+  - a cell count other than the one those entries add up to, or above the compiler's limit (`MODCELL_CONST`); a name that is not well-formed UTF-16; a request, import or re-export with no place, or a place that is negative or half given;
+  - a module function that is not a generator, or whose top-level `await` disagrees with the record.
+
+  Linking then refuses a module whose code makes no cell for one of its local exports, naming the file, before a namespace or an importer reads it
 
 Instructions whose safety depends on a register holding a particular kind of value are checked at run time in code read from a file. [Bytecode VM § Binary Format](bytecode-vm.md#binary-format) describes the layout and the checks.
 

@@ -1,14 +1,14 @@
 { The steps a linked program still needs, by its target. lwpt runs it after each engine program and test program links
   (postbuild hooks with link-files), before the program is published or run:
 
-  - 32-bit Windows: writes and checks the program's SafeSEH table (docs/contributing/win32-safeseh.md). The link map and
+  - 32-bit Windows, programs: writes and checks the program's SafeSEH table (docs/contributing/win32-safeseh.md). The link map and
     the receipt of the inputs go to build/maps/<mode>, for safeseh.pas --check on a copy of the program.
-  - x86-64 Linux, engine programs: fails on a threadvar reference that is not relative to the thread
+  - x86-64 Linux, engine programs and the shared library: fails on a threadvar reference that is not relative to the thread
     (scripts/engine/tlsscan.py). It is skipped, with a note, where python3 or binutils is missing.
   - WebAssembly, release builds: runs Binaryen's wasm-opt on the module (ADR 0256). GOCCIA_WASM_OPT=0 turns that off,
     1 requires wasm-opt on PATH, and any other value names the program. Unset, a missing wasm-opt is skipped.
 
-    instantfpc -Fusource/shared -Fisource/shared scripts/hooks/finish-program.pas [--engine] }
+    instantfpc -Fusource/shared -Fisource/shared scripts/hooks/finish-program.pas [--engine | --library] }
 
 {$mode delphi}
 {$H+}
@@ -145,14 +145,17 @@ begin
     GetEnvironmentVariable('LWPT_BUILD_TARGET_OS');
   try
     if Target = 'i386-win32' then
-      WriteSafeSEH(Linked)
+    begin
+      if ParamStr(1) <> '--library' then
+        WriteSafeSEH(Linked);
+    end
     else if Target = 'wasm32-wasip1' then
     begin
       if GetEnvironmentVariable('LWPT_BUILD_MODE') = 'release' then
         OptimizeModule(Linked);
     end
     {$IF DEFINED(LINUX) AND DEFINED(CPUX86_64)}
-    else if (Target = 'x86_64-linux') and (ParamStr(1) = '--engine') then
+    else if (Target = 'x86_64-linux') and ((ParamStr(1) = '--engine') or (ParamStr(1) = '--library')) then
       CheckThreadVarRelocations(GetEnvironmentVariable('LWPT_BUILD_OBJECT_DIR'))
     {$ENDIF};
   except

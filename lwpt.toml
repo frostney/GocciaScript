@@ -62,7 +62,7 @@ finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared
 
 # The engine keeps its own style: renamed parameters would break its nested routines and with blocks.
 [format]
-include = ["*.pas", "scripts/*.pas", "scripts/hooks/*.pas"]
+include = ["*.pas", "scripts/*.pas", "scripts/hooks/*.pas", "source/library/*.dpr"]
 exclude = ["source/engine/**"]
 group-uses = true
 sort-uses = true
@@ -205,6 +205,16 @@ depends = ["engine-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/engine"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/engine", "build/snapshots/engine"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
+
+# The engine as a shared library, a test bed that no release contains (docs/build-system.md, Shared Library). The name in
+# the source's first line has to be the output's.
+[build.goccia]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/goccia"
+kind = "library"
+default = false
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
 
 [build.tomlcompliancerunner]
 source = "source/app/compliance/GocciaTOMLComplianceRunner.dpr"

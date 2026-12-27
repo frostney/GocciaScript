@@ -105,6 +105,9 @@ type
 
 implementation
 
+uses
+  Goccia.TextEncoding;
+
 class function TGocciaSourceSpan.FromOffsets(const AStartOffset,
   AEndOffset: Integer): TGocciaSourceSpan;
 begin
@@ -253,6 +256,7 @@ var
   P: PChar;
   C: Char;
 begin
+  CheckTextLength(Length(ASource));
   inherited Create;
   FSource := ASource;
   SetLength(FLineOffsets, 16);

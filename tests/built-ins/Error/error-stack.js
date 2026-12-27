@@ -74,6 +74,33 @@ test("stack includes function names", () => {
   expect(error.stack.includes("namedFunction")).toBe(true);
 });
 
+test("a trace reads the same at every length its text reaches", () => {
+  // The engine writes a trace's text into 512 characters and moves it when it
+  // outgrows them. A built-in's frame shows its name: names of 1 to 1,200
+  // characters put that move at every place in the text after the name. Every
+  // trace is made from the same call, so all the frames below it are the same.
+  const getTime = Date.prototype.getTime;
+  const original = Object.getOwnPropertyDescriptor(getTime, "name");
+  const traceFor = (length) => {
+    const name = "f".repeat(length);
+    Object.defineProperty(getTime, "name", { value: name });
+    let stack = "";
+    try {
+      getTime.call({});
+    } catch (e) {
+      stack = e.stack;
+    }
+    return stack.replace(`    at ${name} (native)`, "    at NAME (native)");
+  };
+  try {
+    const traces = Array.from({ length: 1200 }, (_, i) => i + 1).map(traceFor);
+    expect(traces[0].split("\n")[1]).toBe("    at NAME (native)");
+    expect(traces.filter((trace) => trace !== traces[0])).toEqual([]);
+  } finally {
+    Object.defineProperty(getTime, "name", original);
+  }
+});
+
 test("stack from caught runtime error has trace", () => {
   let stack = "";
   try {

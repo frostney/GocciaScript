@@ -1375,6 +1375,7 @@ function SplitSourceLines(const AText: string; const ASplitsAtLineSeparators: Bo
 var
   Lines: TSourceTextStringList;
 begin
+  CheckTextLength(Length(AText));
   Lines := TSourceTextStringList.Create;
   try
     FillSourceLines(Lines, AText, ASplitsAtLineSeparators, AStep);
@@ -1492,6 +1493,7 @@ var
   Buffer: TStringBuffer;
   Start, Stop: Integer;
 begin
+  CheckTextLength(Length(AText));
   if not NeedsNewlineRewrite(AText, AStep) then
     Exit(AText);
   if not Assigned(AStep) then

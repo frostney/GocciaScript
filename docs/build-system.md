@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 960 -->
+<!-- doc-length-limit: 985 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -592,6 +592,26 @@ The `sandbox` config section, the removed `GocciaSandboxRunner` flags, and the
 rules for copy targets, entries, and write-back are in
 [Permissions — Sandbox mode](permissions.md#sandbox-mode).
 
+## Shared Library
+
+`lwpt build goccia` builds the engine as a shared library for programs in other languages. It is a test bed for
+[#823](https://github.com/frostney/GocciaScript/issues/823), not a product: its five exports are temporary,
+[#865](https://github.com/frostney/GocciaScript/issues/865) replaces them, and no release or nightly contains the
+library. To embed the engine today, use its [Pascal API](embedding.md).
+
+```bash
+lwpt build --mode release goccia           # build/library/libgoccia.so, libgoccia.dylib or goccia.dll
+scripts/library/library-test.sh            # use it from C; needs cc, or the compiler CC names
+```
+
+- **Not in a plain `lwpt build`.** The entry has `default = false`, so name it.
+- **Compared with the programs.** Its flags in [`lwpt.toml`](../lwpt.toml) are those of the engine's programs. Two things differ: the code is position-independent, as a library's has to be, and the library compiles the preludes each time it makes an engine, because it carries no prelude snapshot. On Linux x64 the build also checks the library's threadvar addresses, as [it does for the programs](engine/README.md#build). On 32-bit Windows the library has no SafeSEH table.
+- **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for the programs.
+- **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
+- **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
+- **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
+- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
+
 ## Build Output
 
 All compiled binaries go to the `build/` directory:
@@ -671,6 +691,7 @@ GocciaScript/
 │   │   ├── GocciaBenchmarkRunner.dpr   # Benchmark runner program source
 │   │   ├── GocciaBundler.dpr     # Bundler
 │   │   ├── Goccia.CLI.Application.pas  # CLI application base class
+│   ├── library/          # The shared library and its exports
 │   ├── shared/           # Shared infrastructure
 │   │   ├── Goccia.inc    # Compiler settings and defines
 │   │   ├── Goccia.CLI.Arguments.pas # Command line, over lwpt's cli package

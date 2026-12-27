@@ -147,15 +147,15 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
 
-      # A base from before the move to lwpt (ADR 0355) has no lwpt.toml and builds with its build.pas.
+      # A base from before the move to lwpt (ADR 0355) builds with its build.pas; its lwpt.toml has only the library.
       # Remove both conditions once no pull request has such a base.
       - name: Set up lwpt
-        if: hashFiles('lwpt.toml') != ''
+        if: hashFiles('build.pas') == ''
         uses: ./.github/actions/setup-lwpt
 
       - name: Build benchmark runner and GocciaRunner (main base)
         run: |
-          if [ -f lwpt.toml ]; then
+          if [ ! -f build.pas ]; then
             lwpt build --mode release benchmarkrunner runner
           else
             ./build.pas --prod benchmarkrunner runner
@@ -210,7 +210,7 @@ jobs:
 
       # As in build-main: a base from before the move to lwpt builds with its build.pas.
       - name: Set up lwpt
-        if: hashFiles('lwpt.toml') != ''
+        if: hashFiles('build.pas') == ''
         uses: ./.github/actions/setup-lwpt
 
       # build/GocciaBenchmarkRunner, and through the wrapper
@@ -218,7 +218,7 @@ jobs:
       - name: Build the benchmark runner and link its code layouts
         run: |
           export GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS"
-          if [ -f lwpt.toml ]; then
+          if [ ! -f build.pas ]; then
             lwpt build --mode release benchmarkrunner benchmarkrunner-layouts
             mv build/layouts/GocciaBenchmarkRunner-layout* build/
           else
