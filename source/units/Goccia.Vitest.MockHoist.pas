@@ -17,6 +17,7 @@ interface
 uses
   Classes,
 
+  Goccia.SourceMap,
   Goccia.SourcePipeline;
 
 type
@@ -54,8 +55,9 @@ uses
   Goccia.TextSemantics;
 
 const
-  { Local binding the generated mock module evaluates the factory into. Prefixed
-    so it cannot collide with a plausible export name. }
+  { The prefix of the locals the generated mock module binds an aliased export
+    to (the factory's result has a short binding of its own). Prefixed so it
+    cannot collide with a plausible export name. }
   MOCK_RESULT_BINDING = '__gocciaMockFactoryResult';
   MOCK_DEFAULT_KEY = 'default';
   MOCK_MEMBER_NAME = 'mock';
@@ -87,6 +89,9 @@ type
     FResolve: TGocciaMockResolveFunc;
     { the place in the test file of the `vi.mock` call whose module is built }
     FCallLine, FCallColumn: Integer;
+    { the parsed source's map to the test file when a preprocessor (JSX) made
+      it, else nil; not owned }
+    FSourceMap: TGocciaSourceMap;
     { the nodes left to visit before the next look at the run's limits (CheckCompileLimits) }
     FLimitSteps: Integer;
 
@@ -97,6 +102,7 @@ type
     function IsLastDirectiveForAddress(const AIndex: Integer): Boolean;
     procedure CollectCall(const ACall: TGocciaCallExpression;
       const AAtTopLevel: Boolean);
+    procedure Place(var ALine, AColumn: Integer);
     function TryResolveSpecifier(const ASpecifier: string;
       out AAddress: string): Boolean;
     procedure VisitClassDefinition(const ADefinition: TGocciaClassDefinition);
@@ -106,7 +112,8 @@ type
     procedure WarnNestedDirective(const AMemberName, ASpecifier: string;
       const ACall: TGocciaCallExpression);
   public
-    constructor Create(const ASourcePath: string; const AResolve: TGocciaMockResolveFunc);
+    constructor Create(const ASourcePath: string; const AResolve: TGocciaMockResolveFunc;
+      const ASourceMap: TGocciaSourceMap = nil);
 
     procedure Collect(const AProgram: TGocciaProgram);
     function MockModules: TGocciaMockModules;
@@ -246,12 +253,27 @@ end;
 { TGocciaVitestMockHoister }
 
 constructor TGocciaVitestMockHoister.Create(const ASourcePath: string;
-  const AResolve: TGocciaMockResolveFunc);
+  const AResolve: TGocciaMockResolveFunc; const ASourceMap: TGocciaSourceMap);
 begin
   inherited Create;
   FSourcePath := ASourcePath;
   FResolve := AResolve;
+  FSourceMap := ASourceMap;
   FDirectiveCount := 0;
+end;
+
+{ A place in the parsed source as the test file's: a preprocessor (the JSX
+  transform) may have moved the code after an element across lines }
+procedure TGocciaVitestMockHoister.Place(var ALine, AColumn: Integer);
+var
+  SourceLine, SourceColumn: Integer;
+begin
+  if Assigned(FSourceMap) and
+     FSourceMap.Translate(ALine, AColumn, SourceLine, SourceColumn) then
+  begin
+    ALine := SourceLine;
+    AColumn := SourceColumn;
+  end;
 end;
 
 procedure TGocciaVitestMockHoister.AddDirective(
@@ -289,7 +311,7 @@ var
   EmittedKeys: TStringList;
   Entry: TGocciaPropertySourceOrder;
   ExportsText, FactorySource, Key, Prefix: string;
-  I: Integer;
+  FactoryColumn, FactoryLine, I: Integer;
   ObjectLiteral: TGocciaObjectExpression;
 begin
   AliasCount := 0;
@@ -370,13 +392,20 @@ begin
       if ObjectLiteral.PropertySourceOrder[I].PropertyType = pstStatic then
         EmittedKeys.Add(ObjectLiteral.PropertySourceOrder[I].StaticKey);
 
-    ResultBinding := MOCK_RESULT_BINDING;
-    while EmittedKeys.IndexOf(ResultBinding) >= 0 do
-      ResultBinding := ResultBinding + '_';
-
-    AliasPrefix := ResultBinding + 'Alias';
+    AliasPrefix := MOCK_RESULT_BINDING + 'Alias';
     while AliasPrefixCollides(EmittedKeys, AliasPrefix) do
       AliasPrefix := AliasPrefix + '_';
+
+    { The factory's declaration goes in the columns before it on its own
+      line, which a short binding fits: one that is no export and that the
+      factory's text does not contain, so it names nothing the factory reads }
+    FactoryLine := AFactory.Span.StartLine;
+    FactoryColumn := AFactory.Span.StartColumn;
+    Place(FactoryLine, FactoryColumn);
+    ResultBinding := '_';
+    while (EmittedKeys.IndexOf(ResultBinding) >= 0) or
+          (Pos(ResultBinding, FactorySource) > 0) do
+      ResultBinding := ResultBinding + '_';
 
     EmittedKeys.Clear;
     for I := Low(ObjectLiteral.PropertySourceOrder) to
@@ -407,10 +436,10 @@ begin
 
       if Key = MOCK_DEFAULT_KEY then
         ExportsText := ExportsText + 'export default ' + ResultBinding +
-          '.' + MOCK_DEFAULT_KEY + ';' + LB
+          '.' + MOCK_DEFAULT_KEY + '; '
       else if IsBindableName(Key) then
         ExportsText := ExportsText + 'export const ' + Key + ' = ' +
-          ResultBinding + '.' + Key + ';' + LB
+          ResultBinding + '.' + Key + '; '
       else
       begin
         { A key that is identifier-like but not a BindingIdentifier — a
@@ -435,8 +464,8 @@ begin
         AliasLocal := AliasPrefix + IntToStr(AliasCount);
         ExportsText := ExportsText +
           'const ' + AliasLocal + ' = ' + ResultBinding + '.' + Key +
-            ';' + LB +
-          'export { ' + AliasLocal + ' as ' + Key + ' };' + LB;
+            '; ' +
+          'export { ' + AliasLocal + ' as ' + Key + ' }; ';
       end;
     end;
   finally
@@ -445,17 +474,20 @@ begin
 
   { the factory's text where it was written in the test file, its first line
     at its own column, so a location inside it is the test file's; the
-    declaration it is assigned in comes on the line before, and the import of
-    vi, which a module may write anywhere, after it }
-  if AFactory.Span.StartLine > 1 then
-    Prefix := PlacedAt(AFactory.Span.StartLine - 1, 1) + 'const ' +
-      ResultBinding + ' = (' + #10 + StringOfChar(' ',
-      AFactory.Span.StartColumn - 1)
-  else
-    Prefix := 'const ' + ResultBinding + ' = (';
+    declaration it is assigned in before it on that line (on the line before
+    when the columns are too few), and the exports and the import of vi,
+    which a module may write anywhere, after it on its last line, so the
+    module's code is on the lines of the `vi.mock` call (a coverage report
+    counts them as the test file's) }
+  Prefix := 'const ' + ResultBinding + '=(';
+  if FactoryColumn - 1 >= Length(Prefix) then
+    Prefix := PlacedAt(FactoryLine, 1) + Prefix +
+      StringOfChar(' ', FactoryColumn - 1 - Length(Prefix))
+  else if FactoryLine > 1 then
+    Prefix := PlacedAt(FactoryLine - 1, 1) + Prefix + #10 +
+      StringOfChar(' ', FactoryColumn - 1);
   Result :=
-    Prefix + FactorySource + ')();' + LB +
-    ExportsText +
+    Prefix + FactorySource + ')(); ' + ExportsText +
     'import { vi } from "vitest";' + LB +
     '// GocciaScript vi.mock factory module for "' +
       EscapeJavaScriptStringLiteral(ASpecifier) + '".' + LB;
@@ -555,6 +587,7 @@ begin
 
   FCallLine := ACall.Span.StartLine;
   FCallColumn := ACall.Span.StartColumn;
+  Place(FCallLine, FCallColumn);
   if ACall.Arguments.Count < 2 then
   begin
     AddDirective(vmdkMock, Address, Specifier,
@@ -1101,7 +1134,8 @@ begin
       end;
     end;
 
-    Hoister := TGocciaVitestMockHoister.Create(ASourcePath, AResolve);
+    Hoister := TGocciaVitestMockHoister.Create(ASourcePath, AResolve,
+      PipelineResult.SourceMap);
     try
       Hoister.Collect(PipelineResult.ProgramNode);
       Result := Hoister.MockModules;

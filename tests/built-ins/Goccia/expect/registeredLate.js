@@ -8,14 +8,14 @@ const IN_SUITE = "Calling the suite function inside test function is not allowed
 
 describe("registration inside a test", () => {
   test("test is refused", () => {
-    expect(() => test("late", () => {})).toThrow(IN_TEST);
-    expect(() => test.skip("late", () => {})).toThrow(IN_TEST);
-    expect(() => test.todo("late")).toThrow(IN_TEST);
-    expect(() => test.each([1])("late %i", () => {})).toThrow(IN_TEST);
+    expect(() => test("late", () => {})).toThrow(new Error(IN_TEST));
+    expect(() => test.skip("late", () => {})).toThrow(new Error(IN_TEST));
+    expect(() => test.todo("late")).toThrow(new Error(IN_TEST));
+    expect(() => test.each([1])("late %i", () => {})).toThrow(new Error(IN_TEST));
   });
   test("describe is refused", () => {
-    expect(() => describe("late suite", () => {})).toThrow(IN_SUITE);
-    expect(() => describe.todo("late todo")).toThrow(IN_SUITE);
+    expect(() => describe("late suite", () => {})).toThrow(new Error(IN_SUITE));
+    expect(() => describe.todo("late todo")).toThrow(new Error(IN_SUITE));
   });
 });
 

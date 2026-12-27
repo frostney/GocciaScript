@@ -5181,7 +5181,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run.
   That work runs above whatever frames are live when the native is entered, so the testing library enters it for a
   test as a job, with none live (underDeadline in prelude/testing.js); a describe callback (--describe-timeout) is
-  called where describe is. With a third argument, a function, the result is handed to it before the native returns
+  called as runTests collects the suites, once the file's code has run (collectSuite, ADR 0392). With a third argument, a function, the result is handed to it before the native returns
   and what it returns is the native's result: the code that awaits a job goes on only after the jobs queued when the
   job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;

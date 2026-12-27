@@ -40,7 +40,7 @@ describe("Feature Name", () => {
 });
 ```
 
-Nested `describe` blocks compose their suite names with ` > ` separators. In the example above, the nested test's suite name would be `"Feature Name > sub-feature"`. A `describe` function is not called where `describe` is, but once the file's own code and the work it left have run: each suite's function is called in the order the suites were registered, a nested suite's once its parent's has finished, as Vitest 4.1.10's collector calls them. A function that returns a promise, an `async` one say, is awaited before the next is called, so the tests and hooks it registers after an `await` are its suite's, in registration order ([ADR 0392](adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)). A function that throws or rejects fails the file, and none of it runs, as in Vitest. One that never settles, or that `--describe-timeout` ends, aborts its suite: its tests do not run, a suite error fails the file and the rest of the file runs (Vitest has no such timeout and waits for ever). A `test` or `describe` called inside a test or its `beforeEach` hook fails that test with Vitest's message (`Calling the test function inside another test function is not allowed…`), and one called anywhere else once the tests run throws, as it could never run.
+Nested `describe` blocks compose their suite names with ` > ` separators. In the example above, the nested test's suite name would be `"Feature Name > sub-feature"`. A `describe` function is not called where `describe` is, but once the file's own code and the work it left have run: each suite's function is called in the order the suites were registered, a nested suite's once its parent's has finished, as Vitest 4.1.10's collector calls them. A function that returns a promise, an `async` one say, is awaited before the next is called, so the tests and hooks it registers after an `await` are its suite's, in registration order ([ADR 0392](adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)). A function that throws or rejects fails the file, and none of it runs, as in Vitest. A suite that the work a function left registers is collected in turn. One that never settles, or that `--describe-timeout` ends, aborts its suite: its tests do not run, a suite error fails the file and the rest of the file runs (Vitest has no such timeout and waits for ever); a function that resumes after that still registers what it calls into the suite then being collected. Once a function's wait has run an interval, `--describe-timeout` no longer times it, as `--test-timeout` does not a test's, and the file's `--timeout` ends it. A `test` or `describe` called inside a test or its `beforeEach` hook fails that test with Vitest's message (`Calling the test function inside another test function is not allowed…`), and one called anywhere else once the tests run throws, as it could never run.
 
 ### Importing the API
 
@@ -93,7 +93,7 @@ if (results.failed > 0) {
 
 The library a `GocciaRunner` script imports uses the realm's own built-ins, captured before the script started, however the script changed them first: `Object.is = () => false; const { expect } = await import("goccia:test"); expect(1).toBe(1);` passes.
 
-Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts.
+Inside `GocciaTestRunner`, the global `runTests` is the prelude's own: it takes no options and returns a Promise of the result object (`totalTests`, `passed`, `failed`, `skipped`, `totalRunTests`, `assertions`, `suiteErrors`, and `failedTests` as `{ name, error }` records). The runner calls it once more after the file is evaluated, so tests a file runs itself also run again in the runner's pass, which is the one that counts. Until the promise settles, `test` and `describe` throw, so a file that does not await it registers nothing after the call.
 
 ### Available Assertions
 
@@ -302,7 +302,7 @@ fn("a", "b");
 fn.mock.calls;      // [[1, 2], ["a", "b"]]
 fn.mock.results;    // [{ type: "return", value: undefined }, ...]
 fn.mock.contexts;   // [this values for each call]
-fn.mock.instances;  // always [] — a mock is not a constructor (see note below)
+fn.mock.instances;  // [this values for each call; for `new`, the object it made] (see note below)
 fn.mock.lastCall;   // ["a", "b"]
 
 // Configure behavior
@@ -787,7 +787,7 @@ test("a timer settles the awaited promise", async () => {
 });
 ```
 
-A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads, after a test body and after its hooks run intervals only while a timer that is not an interval is still pending, and every drain is bounded by [the timer limit](errors.md#the-timer-limit), which the load (the `describe` functions and what they start with it), each test with its `beforeEach` hooks, each drain after its body or a hook, and the hooks from there to the next test have anew. A test, or its `beforeEach` hook, that waits while timers spend that limit, an interval's ticks included, fails alone with the limit's error, with `--test-timeout` or without it ([ADR 0393](adr/0393-a-test-that-waits-while-timers-spend-the-limit-fails-alone.md)); the timers it started go with it, while an interval the file's own code started keeps running into the next test. A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
+A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads, after a test body and after its hooks run intervals only while a timer that is not an interval is still pending, and every drain is bounded by [the timer limit](errors.md#the-timer-limit), which the load (the `describe` functions and what they start with it), each test with its `beforeEach` hooks, each drain after its body or a hook, and the hooks from there to the next test have anew. A test, or its `beforeEach` hook, that waits while timers spend that limit, an interval's ticks included, fails alone with the limit's error, with `--test-timeout` or without it ([ADR 0393](adr/0393-a-test-that-waits-while-timers-spend-the-limit-fails-alone.md)); the timers it started go with it, and the file's own, an interval its top level started say, are left to the next drain, which drops them as after any test. A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
 
 Eight more rules make real mode predictable:
 
@@ -862,7 +862,6 @@ expect(set).toEqual(new Set([2, 1]));
 | Emoji identifiers | Supported | Not supported by V8/Rollup |
 | Global `parseInt`, `isNaN`, etc. | Available as shims; prefer `Number.*` | Available as global functions |
 | `mock()` / `spyOn()` | Standalone globals | `vi.fn()` / `vi.spyOn()` (Vitest) or `jest.fn()` / `jest.spyOn()` (Jest) |
-| `new` on a mock | `TypeError`; `mock.instances` is always empty | Constructs, and `mock.instances` records the instance |
 | `describe.skip.for`, `describe.only.for`, `describe.todo.for` | Skip, focus or mark the suites todo, as `test.skip.for` and the others do, each calling its function | Vitest 4.1.10 ignores the modifier and registers the suites as `describe.for` does |
 | `vi.mock` factories | Must directly return an object literal; no automock, no spread-based partial mock | Any factory shape; automock and `importOriginal` partial mocks supported |
 | Missing export on a mock | Reported eagerly at link time as a `SyntaxError`, before any module evaluates | Reported lazily, at property access |

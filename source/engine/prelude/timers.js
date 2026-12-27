@@ -363,9 +363,9 @@
   // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its
   // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'
   // API's to run. It has a budget of its own, and so have the hooks that run after it
-  // collected: the drain once the suites are collected, which goes on with the load's budget, since the suites' callbacks
-  // ran while the file loaded before (ADR 0392): a chain the load stopped at the limit goes on with the tests, and what
-  // is left once nothing else runs stays queued, an interval the file started say
+  // collected: the drain once the suites are collected (ADR 0392), which starts with what is left of the budget instead
+  // of a whole one, so a chain the load stopped at the limit is not started again before the tests; what is left once
+  // nothing else runs stays queued, an interval the file started say
   async function drainTest(collected = false) {
     if (!collected) refill();
     for (let waits = 0; ;) {
@@ -607,6 +607,8 @@
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
   shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),
+    // whether the run's budget is spent (a describe's deadline that ends with the limit's error)
+    spent: () => budget === 0,
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

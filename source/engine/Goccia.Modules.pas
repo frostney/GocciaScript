@@ -1459,6 +1459,8 @@ begin
   begin
     if not Assigned(HostModules) then Exit(ModuleReadFailed(Address.Path));
     K := CallHostModules(Address.Path, '', True, V);
+    { (the name a mock module's source is located under: a typed module locates nothing) }
+    HostSourceDiagPath := '';
     if K = -1 then Exit(False);
     if K = HOST_MODULE_LATER then Exit(SourceComesLater(Address.Path));
     if K <> 2 then Exit(ModuleReadFailed(Address.Path));
@@ -4783,6 +4785,7 @@ begin
   SitePath := '';
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';
+  HostSourceDiagPath := '';
 end;
 
 initialization

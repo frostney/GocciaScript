@@ -11717,8 +11717,8 @@ await section("TestRunner: a file that fails with work still queued does not rea
 
     // A describe body whose queued job throws fails the file, and the tests
     // still run. The body runs when the suites are collected (ADR 0392), and
-    // what it left runs then too, as under Vitest 4.1.10: the first test,
-    // which pumps timers, is not handed any of it.
+    // what it left runs then too, as under Vitest 4.1.10: all of it before
+    // the first test starts, so that test, which pumps timers, is handed none.
     const collection = join(tmp, "collection.test.js");
     writeFileSync(
       collection,
@@ -11729,9 +11729,9 @@ await section("TestRunner: a file that fails with work still queued does not rea
         '  queueMicrotask(() => { throw new Error("job from a describe body"); });',
         '  queueMicrotask(() => console.log("collected " + "job ran"));',
         '  test("runs", async () => {',
+        '    console.log("first " + "test started");',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
         '    expect(await (await fetch("data:,b")).text()).toBe("b");',
-        '    console.log("first " + "test ran");',
         "  });",
         "});",
         "",
@@ -11742,7 +11742,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const collectionOutput = collectionProc.stdout.toString() + collectionProc.stderr.toString();
-    const firstTest = collectionOutput.indexOf("first test ran");
+    const firstTest = collectionOutput.indexOf("first test started");
     const beforeFirstTest = ["job", "fetch", "timer"].every((what) => {
       const at = collectionOutput.indexOf(`collected ${what} ran`);
       return at >= 0 && at < firstTest;
@@ -13685,11 +13685,11 @@ await section("TestRunner: a test that spends the budget of virtual timers fails
       `test("waits", async () => { ${endless} await new Promise(() => {}); });`,
       'test("has its own budget", async () => { await new Promise((resolve) => setTimeout(resolve, 1)); console.log("SECOND " + "TEST"); });',
     ];
-    // Without a deadline of its own the test ends the file; with one, only
-    // the test fails and the next one runs.
+    // With a deadline of its own or without one, only the test fails and the
+    // next one runs (ADR 0393).
     const file = run("waits.test.js", waiting);
-    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers"))
-      throw new Error(`TestRunner should name the timer limit, got exit ${file.exitCode}:\n${file.out}`);
+    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers") || !containsLine(file.out, "SECOND TEST"))
+      throw new Error(`TestRunner should name the timer limit and run the next test, got exit ${file.exitCode}:\n${file.out}`);
     const single = run("deadline.test.js", waiting, "--test-timeout=60000");
     if (single.exitCode !== 1 || !single.out.includes("Timer limit reached: 10000 timers") || !containsLine(single.out, "SECOND TEST"))
       throw new Error(`TestRunner should fail only the test that spent its timers, got exit ${single.exitCode}:\n${single.out}`);
@@ -13815,9 +13815,12 @@ test("next", async () => {
   }
 });
 
-await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
+await section("TestRunner: a describe a timer callback registers is collected after the load, and a describe's timer callback --describe-timeout ends leaves the timers working...", async () => {
   const tmp = makeTmp();
   try {
+    // The describe registered in the interval's callback is collected once
+    // the load has run (ADR 0392), where its deadline aborts it; the load's
+    // timers ran in order.
     const file = join(tmp, "described.test.js");
     writeFileSync(
       file,
@@ -13843,6 +13846,25 @@ setTimeout(() => console.log("ORDER " + ran.join(" ")), 100);
     const failures: string[] = JSON.parse(readFileSync(reportFile, "utf8")).files[0].failedTests;
     if (failures.length !== 1 || !failures[0].includes("describe timed out after 60ms") || !output.includes("ORDER tick 5 15 tick 25 tick 35 45"))
       throw new Error(`TestRunner should end the describe and go on with the timers in order: ${JSON.stringify(failures)}\n${output}`);
+    // A deadline that ends a describe's own timer callback mid-run puts the
+    // timers right (timers.interrupted): the next test's timer fires.
+    const inTimer = join(tmp, "in-timer.test.js");
+    writeFileSync(
+      inTimer,
+      [
+        'describe("hangs in a timer", async () => {',
+        "  await new Promise(() => setTimeout(() => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} }, 0));",
+        "});",
+        'test("after", async () => { await new Promise((resolve) => setTimeout(resolve, 5)); console.log("AFTER " + "RAN"); });',
+        "",
+      ].join("\n"),
+    );
+    const inTimerProc = spawnSync([resolve(TESTRUNNER), "-P", inTimer, "--no-progress", "--describe-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const inTimerOutput = inTimerProc.stdout.toString() + inTimerProc.stderr.toString();
+    if (inTimerProc.exitCode !== 1 || !inTimerOutput.includes('Describe "hangs in a timer": describe timed out after 60ms') || !containsLine(inTimerOutput, "AFTER RAN"))
+      throw new Error(`TestRunner should abort the describe its timer callback hung and run the next test: ${inTimerOutput}`);
   } finally {
     clean(tmp);
   }

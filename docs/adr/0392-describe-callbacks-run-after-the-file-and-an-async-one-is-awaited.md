@@ -30,15 +30,18 @@ registration order.
   timers its load ran have run, in Vitest's order. One suite is collected at a time, so the current suite stays right
   across an `await`. A callback that returns an object or a function is awaited before the next one is called; one
   that returns anything else is not, so a file whose callbacks are synchronous is collected in one synchronous pass.
-- **The work the callbacks leave runs before the first test**: the jobs they queued, then the timers they started. An
-  interval stays, as one the file's own code started does.
+- **The work the callbacks leave runs before the first test**: the jobs they queued, then the fetch tasks and timers
+  they started. An interval stays, as one the file's own code started does. A suite that work registers is collected
+  in turn, and so on until a pass calls no callback, as Vitest collects it.
 - **A callback that throws, or whose promise rejects, fails the file** and none of it runs, as a callback that threw
   did before and as Vitest discards the file. A job a callback queued that throws fails the file too, but the rest of
   what the callbacks left still runs before the first test, as under Vitest; while the file loaded, such a job dropped
   it.
 - **A callback that waits on work that never comes, or that `--describe-timeout` ends, aborts its suite**: its tests do
-  not run, a suite error names it and fails the file, and the rest of the file runs. Vitest has no describe timeout and
-  waits for ever on such a callback; this is the behaviour `--help` documents.
+  not run, a suite error names it and fails the file on every `runTests()`, and the rest of the file runs, with the
+  whole timer limit (an exception a timer of the suite threw is reported first). Vitest has no describe timeout and
+  waits for ever on such a callback; `--help` says the timeout "aborts the suite and continues", and a callback that
+  never settles is treated alike.
 - **A `test` or `describe` registered once the tests run is refused**, since it could never run: inside a test or its
   `beforeEach` hook with Vitest's message, elsewhere with one that says why. Vitest ignores the second kind. A hook
   registered inside a test is accepted as before, as Vitest accepts it.
@@ -62,5 +65,11 @@ Not chosen:
 - The collection is part of the run, so the run's duration (`Test Duration`, `runTests`' `duration`) now includes the
   callbacks, which the file's load counted before. The test report keeps its fields: a separate collection time would
   add one to the report `goccia --test` prints and an embedder reads.
+- An aborted callback that resumes later, on a promise another suite's callback awaits say, still registers what it
+  calls then, into the suite being collected: nothing of the aborted one is left to tell it apart.
+- `--describe-timeout` does not time the rest of a callback's wait once that wait has run an interval, as
+  `--test-timeout` does not a test's; the file's `--timeout` still ends it.
+- A file's `runTests()` that is not awaited closes registration until it settles, so a `test` the file calls after it
+  throws.
 - The collection is a pass over the suites in the run itself. A file of synchronous callbacks takes as long to collect
   as before, measured on 9,000 suites.

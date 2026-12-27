@@ -559,7 +559,7 @@ Host work is attributed as the old library does: a rejection or a throwing job a
 that unit (`Goccia.Promise` rejection marks, recorded job errors), and so does a timer it started that throws. A failed
 hook gives up the timers and jobs it left, and work left after the last suite still runs: an exception it throws or a
 rejection it leaves fails the file. `--describe-timeout` bounds each describe callback through the same native, called
-where `describe` is, since a describe callback registers its tests before `describe` returns. The console report's
+as the suites are collected once the file's code has run ([ADR 0392](../adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)). The console report's
 per-test lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
 frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a test's `import()` resolves through its file's resolver.
 Globals and virtual modules apply as in GocciaRunner (`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.

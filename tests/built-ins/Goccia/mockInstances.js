@@ -42,7 +42,7 @@ describe("mock instances and contexts", () => {
   test("a construction that throws records undefined", () => {
     class Throws { constructor() { throw new Error("x"); } }
     const T = mock(Throws);
-    expect(() => new T()).toThrow("x");
+    expect(() => new T()).toThrow(new Error("x"));
     expect(T.mock.instances.length).toBe(1);
     expect(T.mock.instances[0]).toBe(undefined);
     expect(T.mock.contexts[0]).toBe(undefined);

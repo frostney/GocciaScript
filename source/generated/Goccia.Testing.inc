@@ -292,9 +292,10 @@ const
     '    // a suite and what it registers: its callback (factory) is not called here but once the file''s own code has run'#10 +
     '    // (collectSuites), as Vitest 4.1.10''s collector calls it'#10 +
     '    function registerSuite(title, fn, mode) {'#10 +
-    '      refuseLate(''suite'');'#10 +
+    '      if (registration !== ''open'') refuseLate(''suite'');'#10 +
     '      const s = newSuite(title, current, mode);'#10 +
     '      s.factory = fn;'#10 +
+    '      pendingFactories++;'#10 +
     '      append(current.children, { kind: ''suite'', suite: s });'#10 +
     '      if (mode === ''only'') hasOnly = true;'#10 +
     '    }'#10 +
@@ -303,6 +304,9 @@ const
     '    // beforeEach hook registers with these messages). runTests of the module-only API opens it again when it returns'#10 +
     '    let registration = ''open'';'#10 +
     '    let inTest = false;'#10 +
+    '    // the suites whose callback was not called yet, and how many callbacks were: a suite the work of a callback'#10 +
+    '    // registers once that callback has ended is collected by another pass (runRegistered)'#10 +
+    '    let pendingFactories = 0, factoriesCalled = 0;'#10 +
     '    function refuseLate(kind) {'#10 +
     '      if (registration === ''open'') return;'#10 +
     '      if (inTest) throw new Error(kind === ''test'''#10 +
@@ -316,13 +320,15 @@ const
     '    // so current names it across the await. A callback that returns no object is not awaited: a file whose callbacks'#10 +
     '    // are synchronous is collected in one synchronous pass. undefined when the pass ended, else a promise of its end'#10 +
     '    const describeTimeoutMs = shared && shared.deadline ? shared.deadline.describeTimeoutMs : 0;'#10 +
+    '    // A suite already collected is walked for one registered into it later; an aborted one is not'#10 +
     '    function collectSuites(suite, from) {'#10 +
     '      const c = suite.children;'#10 +
     '      for (let i = from; i < c.length; i++) {'#10 +
     '        if (collectionError !== null) return undefined;'#10 +
-    '        if (c[i].kind !== ''suite'' || c[i].suite.factory === null) continue;'#10 +
+    '        if (c[i].kind !== ''suite'') continue;'#10 +
     '        const s = c[i].suite;'#10 +
-    '        const left = collectSuite(s);'#10 +
+    '        if (s.aborted || (s.factory === null && s.children.length === 0)) continue;'#10 +
+    '        const left = s.factory !== null ? collectSuite(s) : collectSuites(s, 0);'#10 +
     '        if (left !== undefined) return (async () => { await left; return collectSuites(suite, i + 1); })();'#10 +
     '      }'#10 +
     '      return undefined;'#10 +
@@ -330,24 +336,43 @@ const
     '    // a suite whose callback met its deadline or waits on work that never comes is aborted: its tests do not run, a suite'#10 +
     '    // error fails the file, and the file goes on with the next suite (GocciaTestRunner --help: "Aborts the suite and'#10 +
     '    // continues"); one that threw or rejected fails the file, and nothing of it runs (Vitest discards it whole)'#10 +
+    '    // An aborted suite''s stored snapshots are kept, as a skipped test''s are'#10 +
     '    function pruneAborted(suite) {'#10 +
-    '      const kept = filterList(suite.children, (c) => c.kind !== ''suite'' || !c.suite.aborted);'#10 +
+    '      const kept = [];'#10 +
+    '      const c = suite.children;'#10 +
+    '      for (let i = 0; i < c.length; i++) {'#10 +
+    '        if (c[i].kind === ''suite'' && c[i].suite.aborted) {'#10 +
+    '          if (snapshotNatives) snapshotNatives.preserve(fullName(c[i].suite));'#10 +
+    '          continue;'#10 +
+    '        }'#10 +
+    '        append(kept, c[i]);'#10 +
+    '        if (c[i].kind === ''suite'') pruneAborted(c[i].suite);'#10 +
+    '      }'#10 +
     '      suite.children = kept;'#10 +
-    '      for (let i = 0; i < kept.length; i++) if (kept[i].kind === ''suite'') pruneAborted(kept[i].suite);'#10 +
     '    }'#10 +
     '    function abortSuite(s, why) {'#10 +
     '      s.aborted = true;'#10 +
-    '      append(suiteErrors, `Describe "${fullName(s)}": ${why}`);'#10 +
-    '      // what its callback left on the real timers goes with it; the file''s own stay'#10 +
-    '      if (shared && shared.timers) shared.timers.abandonOwn();'#10 +
+    '      const name = fullName(s);'#10 +
+    '      if (shared && shared.timers) {'#10 +
+    '        // an exception a timer of its threw comes first, as a stuck test reports it'#10 +
+    '        const threw = shared.timers.takeError();'#10 +
+    '        if (threw !== null)'#10 +
+    '          append(suiteErrors, `Describe "${name}": Uncaught exception in a timer callback: ${describeRejection(threw.error)}`);'#10 +
+    '        // what its callback left on the real timers goes with it, the file''s own stay, and the next suite has the'#10 +
+    '        // whole limit'#10 +
+    '        shared.timers.abandonOwn();'#10 +
+    '        shared.timers.refill();'#10 +
+    '      }'#10 +
+    '      append(suiteErrors, `Describe "${name}": ${why}`);'#10 +
     '    }'#10 +
     '    // the end of a suite''s callback: the suite that was current comes back, and what the callback rejected belongs to'#10 +
     '    // no test (checked when the run starts)'#10 +
-    '    function endCollect(saved, mark) {'#10 +
+    '    // (a callback its deadline ended: its promise, rejected by the expired deadline, is no second failure)'#10 +
+    '    function endCollect(saved, mark, keep) {'#10 +
     '      current = saved;'#10 +
     '      if (work) {'#10 +
     '        const taken = work.take(mark);'#10 +
-    '        for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);'#10 +
+    '        if (keep) for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);'#10 +
     '      }'#10 +
     '    }'#10 +
     '    function collectThrew(s, e) {'#10 +
@@ -356,27 +381,32 @@ const
     '    function collectSuite(s) {'#10 +
     '      const fn = s.factory;'#10 +
     '      s.factory = null;'#10 +
+    '      pendingFactories--;'#10 +
+    '      factoriesCalled++;'#10 +
     '      const saved = current;'#10 +
     '      current = s;'#10 +
     '      const mark = work ? work.mark() : 0;'#10 +
     '      if (shared && shared.timers) shared.timers.begin();'#10 +
-    '      let r;'#10 +
+    '      let r, timedOut = false;'#10 +
     '      try {'#10 +
     '        // --describe-timeout: the callback (the suite''s registration) under a deadline of its own, the work it waits on'#10 +
-    '        // run inside it'#10 +
+    '        // run inside it; that work spending the timer limit aborts the suite, as it does without the option'#10 +
     '        if (describeTimeoutMs > 0) {'#10 +
     '          const outer = shared.timers ? shared.timers.running() : null;'#10 +
     '          const d = shared.deadline.callWithin(FunctionPrototypeBind(fn, undefined, test), describeTimeoutMs);'#10 +
     '          if (d[0] === ''timeout'') {'#10 +
+    '            timedOut = true;'#10 +
     '            if (shared.timers) shared.timers.interrupted(outer);'#10 +
     '            abortSuite(s, `describe timed out after ${describeTimeoutMs}ms`);'#10 +
-    '          } else if (d[0] === ''threw'') collectThrew(s, d[1]);'#10 +
-    '          else r = d[1];'#10 +
+    '          } else if (d[0] === ''threw'') {'#10 +
+    '            if (shared.timers && shared.timers.spent() && isError(d[1])) abortSuite(s, describeThrown(d[1]));'#10 +
+    '            else collectThrew(s, d[1]);'#10 +
+    '          } else r = d[1];'#10 +
     '        } else r = fn(test);'#10 +
     '      } catch (e) { collectThrew(s, e); }'#10 +
     '      if (r === null || (typeof r !== ''object'' && typeof r !== ''function'') || s.aborted || collectionError !== null) {'#10 +
-    '        endCollect(saved, mark);'#10 +
-    '        return s.aborted || collectionError !== null ? undefined : collectSuites(s, 0);'#10 +
+    '        endCollect(saved, mark, !timedOut);'#10 +
+    '        return s.aborted || collectionError !== null || s.children.length === 0 ? undefined : collectSuites(s, 0);'#10 +
     '      }'#10 +
     '      return (async () => {'#10 +
     '        stuckTest = false;'#10 +
@@ -386,14 +416,14 @@ const
     '          abortSuite(s, stuckReason !== undefined ? describeThrown(stuckReason) : ''describe did not finish: it waits on work that never comes'');'#10 +
     '          stuckReason = undefined;'#10 +
     '        }'#10 +
-    '        endCollect(saved, mark);'#10 +
+    '        endCollect(saved, mark, true);'#10 +
     '        if (s.aborted || collectionError !== null) return undefined;'#10 +
     '        return collectSuites(s, 0);'#10 +
     '      })();'#10 +
     '    }'#10 +
     '    function addTest(args, name, mode) {'#10 +
     '      requireRegistration(args, name);'#10 +
-    '      refuseLate(''test'');'#10 +
+    '      if (registration !== ''open'') refuseLate(''test'');'#10 +
     '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: arg(args, 1), mode, runMode: mode, suite: current });'#10 +
     '      if (mode === ''only'') hasOnly = true;'#10 +
     '    }'#10 +
@@ -2781,6 +2811,9 @@ const
     '    }'#10 +
     '    // the two sides a failure carries for the runner, as Vitest''s assertion error carries them (runnerReads)'#10 +
     '    const assertionSides = new WeakMapCtor();'#10 +
+    '    // expect(actual, message): the text an assertion error of the expectation''s own starts with, as Vitest 4.1.10''s'#10 +
+    '    // chai starts it ("message: ..."); no prefix for an empty one'#10 +
+    '    function prefixed(message, text) { return message ? message + '': '' + text : text; }'#10 +
     '    function failed(message, sides) {'#10 +
     '      const e = new AssertionError(message);'#10 +
     '      if (sides !== undefined) WeakMapPrototypeSet(assertionSides, e, sides);'#10 +
@@ -3724,7 +3757,7 @@ const
     '    // Vitest''s probeExpectedSnapshot names the key before the comparison, so when an asymmetricMatch takes a snapshot'#10 +
     '    // and then fails, Vitest marks the key the inner snapshot used and leaves the next one unchecked, where this marks'#10 +
     '    // the next key'#10 +
-    '    function snapshotText(actual, properties, hasProperties, hint, inline) {'#10 +
+    '    function snapshotText(actual, properties, hasProperties, hint, inline, message) {'#10 +
     '      const check = (keepExternal) => snapshotNatives.check(snapshotTestName, hint, keepExternal);'#10 +
     '      let value = actual;'#10 +
     '      if (hasProperties) {'#10 +
@@ -3736,7 +3769,7 @@ const
     '        try { matched = partialMatch(actual, properties); } catch (e) { check(false); throw e; }'#10 +
     '        if (!matched) {'#10 +
     '          check(false);'#10 +
-    '          failed(''Snapshot properties mismatched'');'#10 +
+    '          failed(prefixed(message, ''Snapshot properties mismatched''));'#10 +
     '        }'#10 +
     '        value = mergePropertyShape(actual, properties);'#10 +
     '      }'#10 +
@@ -3771,14 +3804,11 @@ const
     '      return actual;'#10 +
     '    }'#10 +
     ''#10 +
-    '    // expect(actual, message): the message an assertion error of the expectation''s matchers starts with (withMessage)'#10 +
-    '    let messageOf;'#10 +
     '    class Expectation {'#10 +
     '      #actual; #not; #rejection; #message;'#10 +
     '      constructor(actual, negated, rejection, message) {'#10 +
     '        this.#actual = actual; this.#not = negated; this.#rejection = rejection; this.#message = message;'#10 +
     '      }'#10 +
-    '      static { messageOf = (x) => { try { return x.#message; } catch { return undefined; } }; }'#10 +
     '      get not() { return new Expectation(this.#actual, true, this.#rejection, this.#message); }'#10 +
     '      get resolves() { return new PromiseExpectation(thenable(this.#actual, ''resolves''), this.#not, ''resolves'', this.#message); }'#10 +
     '      get rejects() { return new PromiseExpectation(thenable(this.#actual, ''rejects''), this.#not, ''rejects'', this.#message); }'#10 +
@@ -3792,11 +3822,13 @@ const
     '        let sides;'#10 +
     '        // (a read that throws ends the message the text began)'#10 +
     '        try { sides = vitest === undefined ? undefined : vitest(this.#not); } catch (e) { endMessage(); throw e; }'#10 +
-    '        failed(text, sides);'#10 +
+    '        this.#fail(text, sides);'#10 +
     '      }'#10 +
+    '      // a failure of the expectation''s own, its message first (expect(actual, message))'#10 +
+    '      #fail(text, sides) { failed(prefixed(this.#message, text), sides); }'#10 +
     '      #mock(name) {'#10 +
     '        if (isMock(this.#actual)) return this.#actual.mock;'#10 +
-    '        failed(''Value must be a mock or spy function'');'#10 +
+    '        this.#fail(''Value must be a mock or spy function'');'#10 +
     '      }'#10 +
     ''#10 +
     '      toBe(...args) {'#10 +
@@ -3829,9 +3861,9 @@ const
     '          else if (typeof arg(args, 0) === ''string'') hint = arg(args, 0);'#10 +
     '        }'#10 +
     '        if (args.length > 1 && typeof arg(args, 0) !== ''string'' && arg(args, 1)) hint = String(arg(args, 1));'#10 +
-    '        const received = snapshotText(this.#actual, properties, hasProperties, hint, false);'#10 +
+    '        const received = snapshotText(this.#actual, properties, hasProperties, hint, false, this.#message);'#10 +
     '        const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received), ok = outcome[0], message = outcome[1];'#10 +
-    '        if (!ok) failed(message);'#10 +
+    '        if (!ok) this.#fail(message);'#10 +
     '      }'#10 +
     '      toMatchInlineSnapshot(...args) {'#10 +
     '        if (this.#not) throw new Error(''toMatchInlineSnapshot cannot be used with "not"'');'#10 +
@@ -3850,17 +3882,17 @@ const
     '          } else if (a) throw new Error(''toMatchInlineSnapshot inline snapshot must be a string'');'#10 +
     '        }'#10 +
     '        if (args.length > 2 && arg(args, 2)) hint = String(arg(args, 2));'#10 +
-    '        const received = snapshotText(this.#actual, properties, hasProperties, hint, true);'#10 +
+    '        const received = snapshotText(this.#actual, properties, hasProperties, hint, true, this.#message);'#10 +
     '        const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, argumentIndex);'#10 +
     '        const ok = outcome[0], message = outcome[1];'#10 +
-    '        if (!ok) failed(message);'#10 +
+    '        if (!ok) this.#fail(message);'#10 +
     '      }'#10 +
     '      toContainEqual(...args) {'#10 +
     '        requireExactly(args, 1, ''toContainEqual'');'#10 +
     '        const a = this.#actual, e = arg(args, 0);'#10 +
     '        if (!isArray(a) && !isSet(a)) {'#10 +
     '          if (this.#not) return;'#10 +
-    '          return failed(''Expected an array or a Set but received '' + show(a));'#10 +
+    '          return this.#fail(''Expected an array or a Set but received '' + show(a));'#10 +
     '        }'#10 +
     '        const items = isSet(a) ? setMembers(a) : a;'#10 +
     '        let found = false;'#10 +
@@ -3888,10 +3920,10 @@ const
     '      toMatch(...args) {'#10 +
     '        requireExactly(args, 1, ''toMatch'');'#10 +
     '        const a = this.#actual, e = arg(args, 0);'#10 +
-    '        if (typeof a !== ''string'') return this.#not ? undefined : failed(''Expected a string but received '' + show(a));'#10 +
+    '        if (typeof a !== ''string'') return this.#not ? undefined : this.#fail(''Expected a string but received '' + show(a));'#10 +
     '        const regExp = isRegExp(e);'#10 +
     '        if (typeof e !== ''string'' && !regExp)'#10 +
-    '          return this.#not ? undefined : failed(''Expected a string pattern or RegExp but received '' + show(e));'#10 +
+    '          return this.#not ? undefined : this.#fail(''Expected a string pattern or RegExp but received '' + show(e));'#10 +
     '        const description = regExp ? String(e) : e;'#10 +
     '        this.#check(regExp ? firstMatch(e, a) : StringPrototypeIncludes(a, e), (n) => `Expected ${show(a)}${n} to match ${description}`,'#10 +
     '          () => chaiFailure(''#{this} #{exp}'', a, [e, a]));'#10 +
@@ -4010,7 +4042,7 @@ const
     '        if (args.length < 1 || args.length > 2)'#10 +
     '          throw new Error(`toHaveProperty expects between 1 and 2 arguments but got ${args.length}`);'#10 +
     '        const a = this.#actual, path = arg(args, 0);'#10 +
-    '        if (!isObject(a)) return this.#not ? undefined : failed(''Expected an object but received '' + show(a));'#10 +
+    '        if (!isObject(a)) return this.#not ? undefined : this.#fail(''Expected an object but received '' + show(a));'#10 +
     '        if (typeof path !== ''string'' && typeof path !== ''number'' && !isArray(path))'#10 +
     '          throw new TypeError(''toHaveProperty expects a string or number path, or an array of path segments'');'#10 +
     '        const segments = pathSegments(path);'#10 +
@@ -4052,9 +4084,9 @@ const
     '          hasExpectation ? e : undefined, this.#not, named, scripted);'#10 +
     '        const subject = this.#rejection ? ''the rejected promise'' : ''the function'';'#10 +
     '        const what = hasExpectation ? '' to throw '' + throwExpectation(e) : '' to throw an exception'';'#10 +
-    '        if (this.#not) failed(`Expected ${subject} not${what} but it threw: ${describeThrown(thrown)}`, sides);'#10 +
-    '        if (threw) failed(`Expected ${subject}${what} but it threw: ${describeThrown(thrown)}`, sides);'#10 +
-    '        failed(`Expected ${subject}${what} but it did not throw`, sides);'#10 +
+    '        if (this.#not) this.#fail(`Expected ${subject} not${what} but it threw: ${describeThrown(thrown)}`, sides);'#10 +
+    '        if (threw) this.#fail(`Expected ${subject}${what} but it threw: ${describeThrown(thrown)}`, sides);'#10 +
+    '        this.#fail(`Expected ${subject}${what} but it did not throw`, sides);'#10 +
     '      }'#10 +
     '      toBeCloseTo(...args) {'#10 +
     '        if (args.length < 1) throw new Error(''toBeCloseTo expects at least 1 argument but got 0'');'#10 +
@@ -4085,14 +4117,14 @@ const
     '        if ((calls > 0) !== this.#not) return;'#10 +
     '        // Vitest''s message for a mock that was called lists each call'#10 +
     '        if (this.#not) callsReads(recorded, undefined);'#10 +
-    '        failed(this.#not ? `Expected mock not to have been called but it was called ${calls} time(s)`'#10 +
+    '        this.#fail(this.#not ? `Expected mock not to have been called but it was called ${calls} time(s)`'#10 +
     '          : ''Expected mock to have been called but it was not called'');'#10 +
     '      }'#10 +
     '      toHaveBeenCalledOnce(...args) {'#10 +
     '        requireExactly(args, 0, ''toHaveBeenCalledOnce'');'#10 +
     '        const calls = this.#mock().calls.length;'#10 +
     '        if ((calls === 1) !== this.#not) return;'#10 +
-    '        failed(this.#not ? ''Expected mock not to have been called exactly once'''#10 +
+    '        this.#fail(this.#not ? ''Expected mock not to have been called exactly once'''#10 +
     '          : `Expected mock to have been called exactly once but was called ${calls} time(s)`);'#10 +
     '      }'#10 +
     '      toHaveBeenCalledTimes(...args) {'#10 +
@@ -4101,7 +4133,7 @@ const
     '        if (!positiveInt(arg(args, 0), 0)) throw new TypeError(''toHaveBeenCalledTimes expects a non-negative integer'');'#10 +
     '        const n = Number(arg(args, 0)), calls = state.calls.length;'#10 +
     '        if ((calls === n) !== this.#not) return;'#10 +
-    '        failed(this.#not ? `Expected mock not to have been called ${n} time(s)`'#10 +
+    '        this.#fail(this.#not ? `Expected mock not to have been called ${n} time(s)`'#10 +
     '          : `Expected mock to have been called ${n} time(s) but was called ${calls} time(s)`);'#10 +
     '      }'#10 +
     '      toHaveBeenCalledWith(...args) {'#10 +
@@ -4112,7 +4144,7 @@ const
     '        if (!quietReads(args)) objDisplay(args);'#10 +
     '        if (found !== this.#not) return;'#10 +
     '        callsReads(calls, args);'#10 +
-    '        failed(this.#not ? ''Expected mock not to have been called with the specified arguments'''#10 +
+    '        this.#fail(this.#not ? ''Expected mock not to have been called with the specified arguments'''#10 +
     '          : `Expected mock to have been called with the specified arguments (${calls.length} call(s) recorded)`);'#10 +
     '      }'#10 +
     '      // as toHaveBeenCalledWith, which Vitest''s compares every call as, and the mock called exactly once'#10 +
@@ -4122,7 +4154,7 @@ const
     '        if (!quietReads(args)) objDisplay(args);'#10 +
     '        if (found !== this.#not) return;'#10 +
     '        callsReads(calls, args);'#10 +
-    '        failed(this.#not ? ''Expected mock not to have been called exactly once with the specified arguments'''#10 +
+    '        this.#fail(this.#not ? ''Expected mock not to have been called exactly once with the specified arguments'''#10 +
     '          : `Expected mock to have been called exactly once with the specified arguments (${calls.length} call(s) recorded)`);'#10 +
     '      }'#10 +
     '      toHaveBeenLastCalledWith(...args) {'#10 +
@@ -4154,7 +4186,7 @@ const
     '        requireExactly(args, 0, ''toHaveReturned'');'#10 +
     '        const ok = someList(this.#mock().results, returned);'#10 +
     '        if (ok !== this.#not) return;'#10 +
-    '        failed(this.#not ? ''Expected mock not to have returned'' : ''Expected mock to have returned at least once'');'#10 +
+    '        this.#fail(this.#not ? ''Expected mock not to have returned'' : ''Expected mock to have returned at least once'');'#10 +
     '      }'#10 +
     '      toHaveReturnedTimes(...args) {'#10 +
     '        const state = this.#mock();'#10 +
@@ -4162,7 +4194,7 @@ const
     '        if (!positiveInt(arg(args, 0), 0)) throw new TypeError(''toHaveReturnedTimes expects a non-negative integer'');'#10 +
     '        const n = Number(arg(args, 0)), count = filterList(state.results, returned).length;'#10 +
     '        if ((count === n) !== this.#not) return;'#10 +
-    '        failed(this.#not ? `Expected mock not to have returned ${n} time(s)`'#10 +
+    '        this.#fail(this.#not ? `Expected mock not to have returned ${n} time(s)`'#10 +
     '          : `Expected mock to have returned ${n} time(s) but returned ${count} time(s)`);'#10 +
     '      }'#10 +
     '      toHaveReturnedWith(...args) {'#10 +
@@ -4175,7 +4207,7 @@ const
     '        // Vitest''s message prints the expected value and diffs each result against it'#10 +
     '        objDisplay(e);'#10 +
     '        returnsReads(state.results, e);'#10 +
-    '        failed(`Expected mock${this.#not ? '' not'' : ''''} to have returned with ${show(e)}`);'#10 +
+    '        this.#fail(`Expected mock${this.#not ? '' not'' : ''''} to have returned with ${show(e)}`);'#10 +
     '      }'#10 +
     '      toHaveLastReturnedWith(...args) {'#10 +
     '        const results = this.#mock().results;'#10 +
@@ -4257,7 +4289,7 @@ const
     '            }'#10 +
     '          }, reject]);'#10 +
     '        });'#10 +
-    '        put(Expectation.prototype, name, withMessage(function (...args) {'#10 +
+    '        put(Expectation.prototype, name, function (...args) {'#10 +
     '          const callArgs = [this.#actual];'#10 +
     '          for (let i = 0; i < args.length; i++) append(callArgs, args[i]);'#10 +
     '          const r = apply(fn, extendContext(this.#not), callArgs);'#10 +
@@ -4273,11 +4305,11 @@ const
     '            const realm = holder === PromisePrototype;'#10 +
     '            const thenable = realm || typeof r.then === ''function'';'#10 +
     '            if (thenable) {'#10 +
-    '              const negated = this.#not;'#10 +
+    '              const negated = this.#not, own = this.#message;'#10 +
     '              const settle = (v) => {'#10 +
     '                const outcome = matcherOutcome(v);'#10 +
     '                if (!!outcome.pass === negated) {'#10 +
-    '                  const e = new AssertionError(message(outcome));'#10 +
+    '                  const e = new AssertionError(prefixed(own, message(outcome)));'#10 +
     '                  WeakMapPrototypeSet(assertionSides, e, outcome.sides);'#10 +
     '                  throw e;'#10 +
     '                }'#10 +
@@ -4289,7 +4321,7 @@ const
     '          }'#10 +
     '          const outcome = matcherOutcome(r);'#10 +
     '          this.#check(!!outcome.pass, () => message(outcome), () => outcome.sides);'#10 +
-    '        }));'#10 +
+    '        });'#10 +
     '        forwardPromiseMatcher(name);'#10 +
     '      }; }'#10 +
     '    }'#10 +
@@ -4297,31 +4329,6 @@ const
     '    const ALIASES = [[''toBeCalled'', ''toHaveBeenCalled''], [''toBeCalledTimes'', ''toHaveBeenCalledTimes''],'#10 +
     '      [''toBeCalledWith'', ''toHaveBeenCalledWith''], [''toThrowError'', ''toThrow'']];'#10 +
     '    for (let i = 0; i < ALIASES.length; i++) put(Expectation.prototype, ALIASES[i][0], Expectation.prototype[ALIASES[i][1]]);'#10 +
-    '    // expect(actual, message): an assertion error a matcher of the expectation throws, or its promise rejects with,'#10 +
-    '    // starts with the message, as Vitest 4.1.10''s chai prefixes it ("message: ..."); an empty one adds nothing. What is'#10 +
-    '    // no assertion error (an argument the matcher refuses) is left as it is'#10 +
-    '    function withMessage(method) {'#10 +
-    '      const prefixed = (e, m) => {'#10 +
-    '        if (isAssertionError(e)) put(e, ''message'', m + '': '' + e.message);'#10 +
-    '        return e;'#10 +
-    '      };'#10 +
-    '      return function (...args) {'#10 +
-    '        const m = messageOf(this);'#10 +
-    '        if (!m) return apply(method, this, args);'#10 +
-    '        let r;'#10 +
-    '        try { r = apply(method, this, args); } catch (e) { throw prefixed(e, m); }'#10 +
-    '        if (isPromise(r)) return settledByState(r, [(v) => v, (e) => { throw prefixed(e, m); }]);'#10 +
-    '        return r;'#10 +
-    '      };'#10 +
-    '    }'#10 +
-    '    {'#10 +
-    '      const names = ObjectGetOwnPropertyNames(Expectation.prototype);'#10 +
-    '      for (let i = 0; i < names.length; i++) {'#10 +
-    '        const name = names[i];'#10 +
-    '        if (name !== ''constructor'' && name !== ''not'' && name !== ''resolves'' && name !== ''rejects'')'#10 +
-    '          put(Expectation.prototype, name, withMessage(Expectation.prototype[name]));'#10 +
-    '      }'#10 +
-    '    }'#10 +
     ''#10 +
     '    // expect(promise).resolves / .rejects: each matcher waits for the outcome, then runs on the value or the reason'#10 +
     '    // (made in its static block, as Expectation''s custom matchers are: a script reaches the class through the'#10 +
@@ -4409,7 +4416,7 @@ const
     ''#10 +
     '    // each call counts for expect.assertions and expect.hasAssertions before anything else runs, as Vitest counts its'#10 +
     '    // expect calls: whatever the matcher then does, passes, fails, throws or is never called'#10 +
-    '    // expect(actual, message): Vitest 4.1.10''s second argument, the message its failures start with (withMessage);'#10 +
+    '    // expect(actual, message): Vitest 4.1.10''s second argument, the message its failures start with (prefixed);'#10 +
     '    // what follows it is ignored, as Vitest ignores it'#10 +
     '    function expect(...args) {'#10 +
     '      assertionCount++;'#10 +
@@ -4842,14 +4849,23 @@ const
     '      if (work) work.collected();'#10 +
     '      // the suites'' callbacks, now that the file''s own code has run (collectSuites)'#10 +
     '      registration = ''open'';'#10 +
-    '      const pass = collectSuites(root, 0);'#10 +
-    '      if (pass !== undefined) await pass;'#10 +
-    '      if (shared && shared.timers) {'#10 +
-    '        // the jobs the callbacks queued, then the timers they started, run before the first test, as what the file''s'#10 +
-    '        // own code left ran while it loaded; the intervals stay, and an exception a callback threw is no test''s'#10 +
-    '        while (work && work.pendingJobs() > 0) await undefined;'#10 +
-    '        const threw = shared.timers.count() > 0 ? await shared.timers.drainTest(true) : shared.timers.takeError();'#10 +
-    '        if (threw !== null) outsideATest(threw.error);'#10 +
+    '      for (let first = true; first || pendingFactories > 0; first = false) {'#10 +
+    '        const called = factoriesCalled;'#10 +
+    '        const pass = collectSuites(root, 0);'#10 +
+    '        if (pass !== undefined) await pass;'#10 +
+    '        // (what is left pending is in aborted suites, which never run)'#10 +
+    '        if (!first && factoriesCalled === called) break;'#10 +
+    '        if (shared && shared.timers) {'#10 +
+    '          // the jobs the callbacks queued, then the fetch tasks and timers they started, run before the first test, as'#10 +
+    '          // what the file''s own code left ran while it loaded; the intervals stay, and an exception a callback threw is'#10 +
+    '          // no test''s. A suite that work registers is collected by the next pass'#10 +
+    '          // (fetch is set up when a script first reads it, so its tasks are looked up now)'#10 +
+    '          while (work && work.pendingJobs() > 0) await undefined;'#10 +
+    '          const fetchTasks = shared.fetchTasks;'#10 +
+    '          const threw = shared.timers.count() > 0 || (fetchTasks !== undefined && fetchTasks.pending())'#10 +
+    '            ? await shared.timers.drainTest(true) : shared.timers.takeError();'#10 +
+    '          if (threw !== null) outsideATest(threw.error);'#10 +
+    '        }'#10 +
     '      }'#10 +
     '      registration = ''running'';'#10 +
     '      for (let i = 0; i < suiteErrors.length; i++) {'#10 +
@@ -4862,7 +4878,6 @@ const
     '        resetModes(root);'#10 +
     '        hasOnly = someOnly(root);'#10 +
     '      }'#10 +
-    '      suiteErrors.length = 0;'#10 +
     '      if (collectionError !== null) {'#10 +
     '        result.suiteErrors++;'#10 +
     '        append(result.failedTests, { name: collectionError, error: '''' });'#10 +
@@ -5048,7 +5063,7 @@ const
     '              // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test'#10 +
     '              // (an exception a timer of its threw first, as the drain it did not reach reports one). A wait whose'#10 +
     '              // timers spent the limit fails with the limit''s error, and only the timers the test started go: an'#10 +
-    '              // interval the file''s own code started keeps running in the next test (#3694)'#10 +
+    '              // interval the file''s own code started is left to the next drain, which drops it as after any test (#3694)'#10 +
     '              const reason = stuckReason;'#10 +
     '              stuckReason = undefined;'#10 +
     '              if (shared.timers) {'#10 +
