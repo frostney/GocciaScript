@@ -559,6 +559,15 @@ static void values_and_scopes(void) {
   FAILS(GOCCIA_NO_VALUE, goccia_ref, none);
   FAILS(GOCCIA_NO_VALUE, goccia_get, engine, none, TEXT("x"), &value);
   WORKS(goccia_global, engine, &global);
+  /* of a script's declarations, var and function are properties of the global object */
+  lib.goccia_unref(evaluate(engine, "var a = 1; function b() {} let c = 1; const d = 1; class e {}"));
+  for (i = 0; i < 5; i++) {
+    char declared[2] = {(char)('a' + i), 0};
+    WORKS(goccia_get, engine, global, declared, 1, &value);
+    WORKS(goccia_type_of, engine, value, &type);
+    if ((type != GOCCIA_TYPE_UNDEFINED) != (i < 2)) fail("the global object's %s is of type %d", declared, type);
+    lib.goccia_unref(value);
+  }
   WORKS(goccia_get, engine, global, TEXT("point"), &value);
   WORKS(goccia_get, engine, value, TEXT("name"), &kept);
   expect_text(engine, kept, TEXT("here"));

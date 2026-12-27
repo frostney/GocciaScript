@@ -79,7 +79,7 @@ THROWN = 16           | the script threw: goccia_error_value has what
 TIMEOUT = 17          | the config's time limit
 INSTRUCTION_LIMIT = 18 | the config's instruction limit
 MEMORY_LIMIT = 19     | the config's memory limit
-STOPPED = 20          | goccia_stop, or an audit callback that failed
+STOPPED = 20          | goccia_stop
 NOT_COMPILED = 21     | the source has a syntax error, and none of it ran
 CALLBACK_FAILED = 22  | a callback of yours ended the script (goccia_function)
 
@@ -504,7 +504,8 @@ json   : out text-or-null
 section Properties
 
 function goccia_global
-| The global object. The functions and variables that a script left are its properties.
+| The global object. What a script assigns to globalThis is a property of it, and so are its `var` and function
+| declarations. Its `let`, `const` and `class` are not.
 engine : engine
 result : out value
 
@@ -715,7 +716,8 @@ line   : text
 
 function goccia_on_console
 | Where console lines go. This and the functions below replace what was set before; NULL for `callback` takes it away. A
-| callback that returns anything but GOCCIA_OK ends the script, as one of a goccia_function does.
+| callback that returns anything but GOCCIA_OK ends the script past every catch, and the call that ran the script
+| returns that status with the callback's error (goccia_fail).
 engine   : engine
 callback : callback console?
 data     : pointer
@@ -723,7 +725,7 @@ clean_up : callback clean_up?
 
 callback audit
 | A decision on something that the script wanted to reach, as a JSON object (docs/capability-audit.md). Return anything
-| but GOCCIA_OK when you could not record it: the script then ends with GOCCIA_STOPPED.
+| but GOCCIA_OK when you could not record it: the script then ends, as for goccia_on_console, and gets nothing.
 engine : engine
 data   : pointer
 event  : text

@@ -399,8 +399,6 @@ end;
 function TakesError(AItem: TItem): Boolean;
 begin
   Result := (AItem.Returns = 'status') and not AItem.AnyThread and (AItem.Name <> 'goccia_error_status');
-  if AItem.Kind = ikCallback then
-    Result := AItem.Name = 'function';
 end;
 
 function ParameterList(AItem: TItem; AForPascal: Boolean): TStringList;

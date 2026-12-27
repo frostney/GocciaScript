@@ -81,7 +81,7 @@ typedef int32_t goccia_status;
 #define GOCCIA_TIMEOUT 17 /* the config's time limit */
 #define GOCCIA_INSTRUCTION_LIMIT 18 /* the config's instruction limit */
 #define GOCCIA_MEMORY_LIMIT 19 /* the config's memory limit */
-#define GOCCIA_STOPPED 20 /* goccia_stop, or an audit callback that failed */
+#define GOCCIA_STOPPED 20 /* goccia_stop */
 #define GOCCIA_NOT_COMPILED 21 /* the source has a syntax error, and none of it ran */
 #define GOCCIA_CALLBACK_FAILED 22 /* a callback of yours ended the script (goccia_function) */
 
@@ -399,7 +399,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_to_json(goccia_engine engine, goccia
 
 /* ---- Properties ---- */
 
-/* The global object. The functions and variables that a script left are its properties. */
+/* The global object. What a script assigns to globalThis is a property of it, and so are its `var` and function
+   declarations. Its `let`, `const` and `class` are not. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_global(goccia_engine engine, goccia_value *result,
     goccia_error **error);
 
@@ -533,17 +534,18 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_promise_result(goccia_engine engine,
 
 /* A line that the script wrote. `method` is the console method, such as "log" or "error". */
 typedef goccia_status (GOCCIA_CALL *goccia_console)(goccia_engine engine, void *data, const char *method,
-    size_t method_length, const char *line, size_t line_length);
+    size_t method_length, const char *line, size_t line_length, goccia_error **error);
 
 /* Where console lines go. This and the functions below replace what was set before; NULL for `callback` takes it away. A
-   callback that returns anything but GOCCIA_OK ends the script, as one of a goccia_function does. */
+   callback that returns anything but GOCCIA_OK ends the script past every catch, and the call that ran the script
+   returns that status with the callback's error (goccia_fail). */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_console(goccia_engine engine, goccia_console callback,
     void *data, goccia_clean_up clean_up, goccia_error **error);
 
 /* A decision on something that the script wanted to reach, as a JSON object (docs/capability-audit.md). Return anything
-   but GOCCIA_OK when you could not record it: the script then ends with GOCCIA_STOPPED. */
+   but GOCCIA_OK when you could not record it: the script then ends, as for goccia_on_console, and gets nothing. */
 typedef goccia_status (GOCCIA_CALL *goccia_audit)(goccia_engine engine, void *data, const char *event,
-    size_t event_length);
+    size_t event_length, goccia_error **error);
 
 /* Set it before the engine's first run. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_audit(goccia_engine engine, goccia_audit callback, void *data,
@@ -551,7 +553,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_audit(goccia_engine engine, gocci
 
 /* A promise was rejected with `reason` and nothing handled it. */
 typedef goccia_status (GOCCIA_CALL *goccia_rejection)(goccia_engine engine, void *data,
-    const goccia_value *reason);
+    const goccia_value *reason, goccia_error **error);
 
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_unhandled_rejection(goccia_engine engine,
     goccia_rejection callback, void *data, goccia_clean_up clean_up, goccia_error **error);

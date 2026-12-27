@@ -76,11 +76,12 @@ type
     AArguments: PGocciaLibraryValue; AArgumentsCount: PtrUInt; AResult: PGocciaLibraryValue;
     AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
   TGocciaLibraryConsole = function(AEngine: TGocciaLibraryEngine; AData: Pointer; AMethod: PAnsiChar;
-    AMethodLength: PtrUInt; ALine: PAnsiChar; ALineLength: PtrUInt): TGocciaLibraryStatus; cdecl;
+    AMethodLength: PtrUInt; ALine: PAnsiChar; ALineLength: PtrUInt;
+    AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
   TGocciaLibraryAudit = function(AEngine: TGocciaLibraryEngine; AData: Pointer; AEvent: PAnsiChar;
-    AEventLength: PtrUInt): TGocciaLibraryStatus; cdecl;
+    AEventLength: PtrUInt; AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
   TGocciaLibraryRejection = function(AEngine: TGocciaLibraryEngine; AData: Pointer;
-    AReason: PGocciaLibraryValue): TGocciaLibraryStatus; cdecl;
+    AReason: PGocciaLibraryValue; AError: PGocciaLibraryError): TGocciaLibraryStatus; cdecl;
   TGocciaLibraryFault = procedure(AData: Pointer; AMessage: PAnsiChar; AMessageLength: PtrUInt); cdecl;
 
 const
@@ -103,6 +104,6 @@ const
     (Status: 17; Text: 'the config''s time limit'),
     (Status: 18; Text: 'the config''s instruction limit'),
     (Status: 19; Text: 'the config''s memory limit'),
-    (Status: 20; Text: 'goccia_stop, or an audit callback that failed'),
+    (Status: 20; Text: 'goccia_stop'),
     (Status: 21; Text: 'the source has a syntax error, and none of it ran'),
     (Status: 22; Text: 'a callback of yours ended the script (goccia_function)'));
