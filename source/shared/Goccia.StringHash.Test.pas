@@ -152,9 +152,10 @@ end;
 
 procedure TStringHashTests.TestPairsOfUnits80ApartSpread;
 begin
-  { "A" and U+00C1 differ only in bit 7, which the next block's pair takes back in the low 8 bits, so FNV-1a without
-    the finish gives every name of these blocks the same low 8 bits under any seed, and at most 256 values of the
-    low 16. With the finish, 1,024 names took at least 979 values under each of 8,000 seeds tried }
+  { "A" and U+00C1 differ only in bit 7, and each U+00C1 in place of an "A" flips bit 7 of FNV-1a's low 8 bits and
+    leaves the rest, so FNV-1a without the finish gives the names of these blocks two values of the low 8 bits under
+    any seed, and at most 512 values of the low 16. With the finish, 1,024 names took at least 979 values under each
+    of 8,000 seeds tried }
   Expect<Boolean>(DistinctLow16(BlockNames('A', #$00C1, 10)) > 900).ToBe(True);
 end;
 

@@ -15,8 +15,8 @@ took time in n squared: a module exporting 32,768 names built from blocks of `"A
 hash, took 27.6 seconds to import where ordinary names take 0.3. FNV-1a's bit k depends only on bits 0 to k of the
 code units it takes in, and its step carries a difference only upward. So names built from blocks of `"AB"` and of
 U+8041 U+8042 share its low 16 bits and fall together in the atom table, and names built from blocks of `"A"` and of
-U+00C1, whose units differ only in bit 7, share its low 8 bits from any offset basis: the second unit of each pair
-takes back in those bits what the first put there. Seeding the linker's maps alone would have left compiling quadratic: the bundler took
+U+00C1, whose units differ only in bit 7, take two values of its low 8 bits from any offset basis: each U+00C1 in
+place of an `"A"` flips bit 7 of those bits and leaves the rest. Seeding the linker's maps alone would have left compiling quadratic: the bundler took
 7.4 seconds to compile the same module.
 
 ## Decision
@@ -29,7 +29,7 @@ takes back in those bits what the first put there. Seeding the linker's maps alo
   before.
 - **The high half is added to the low half at the end** (`StringHashFinish`). Names whose units differ in pairs by
   0x80 then spread over a table's low bits too: 1,024 names of blocks of `"A"` and U+00C1 took at least 979 of the
-  65,536 values of the low 16 bits under each of 8,000 seeds tried, where FNV-1a alone gives them at most 256.
+  65,536 values of the low 16 bits under each of 8,000 seeds tried, where FNV-1a alone gives them at most 512.
 - **No stronger mixer.** Names that differ only in their last characters, such as `key0`, `key1` and so on, land a
   fixed number of slots apart, as they did under the fixed FNV-1a, and the addition keeps that. With MurmurHash3's
   finalizer after the loop, which this change first used, 200,000 `Map.get` calls in key order took 30 per cent

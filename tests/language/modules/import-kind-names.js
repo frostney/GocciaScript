@@ -3,7 +3,7 @@ description: >
   A string import or export name is an ordinary name whatever its text (#3660): "*namespace*",
   "*defernamespace*" and "*source*" give the binding exported under that name, as imports, re-exports, local
   exports of imported bindings and `export * as` names, beside a namespace import and a deferred namespace import
-  of the same module. "*default*" and "" are ordinary names too. tests/language/modules/source-phase-experimental/import-kind-names.js
+  of the same module. "*default*" and "" are ordinary names too, "" also as the name of `export * as`. tests/language/modules/source-phase-experimental/import-kind-names.js
   covers a source phase import beside them.
 features: [modules, namespace-imports, import-defer]
 ---*/
@@ -23,6 +23,8 @@ import {
 import {
   "*namespace*" as starNs, "*defernamespace*" as starDns, "*source*" as starSrc,
 } from "./helpers/import-kind-names/re-exporter-star.js";
+import { "" as starEmpty } from "./helpers/import-kind-names/re-exporter-star-empty.js";
+import * as starEmptyNs from "./helpers/import-kind-names/re-exporter-star-empty.js";
 
 describe("string names that spell the texts of import kinds", () => {
   test("imports give the binding exported under the name", () => {
@@ -59,6 +61,11 @@ describe("string names that spell the texts of import kinds", () => {
     expect(starNs).toBe(ns);
     expect(starDns).toBe(ns);
     expect(starSrc).toBe(ns);
+  });
+
+  test("export * as \"\" exports the namespace under the empty name, not every name of the module", () => {
+    expect(starEmpty).toBe(ns);
+    expect(Object.keys(starEmptyNs)).toEqual([""]);
   });
 
   test("local exports of imported bindings keep each binding", () => {

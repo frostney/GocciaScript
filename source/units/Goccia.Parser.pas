@@ -13734,6 +13734,7 @@ var
   ErasedListStart: Integer;
   SpecifierStart: Integer;
   NamespaceNameOffset: Integer;
+  HasNamespaceName: Boolean;
   AsyncLine, AsyncColumn: Integer;
   I: Integer;
 
@@ -14087,7 +14088,8 @@ begin
     Advance;
     NamespaceName := '';
     NamespaceNameOffset := 0;
-    if Match(gttAs) then
+    HasNamespaceName := Match(gttAs);
+    if HasNamespaceName then
     begin
       NamespaceName := ConsumeModuleExportName(
         'Expected namespace export name after "as"',
@@ -14107,6 +14109,7 @@ begin
       SourceSpanAtPosition(Line, Column), True, NamespaceName, AttributeType);
     TGocciaReExportDeclaration(Result).NamespaceNameOffset :=
       NamespaceNameOffset;
+    TGocciaReExportDeclaration(Result).HasNamespaceName := HasNamespaceName;
     RecordModuleSpecifier(Result);
     Exit;
   end;

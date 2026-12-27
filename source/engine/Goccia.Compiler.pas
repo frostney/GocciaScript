@@ -11602,7 +11602,7 @@ begin
                ReqKey := ModuleRequestKey(ModulePath, AttributeType);
                MI.AddRequest(ReqKey, DeclLine, DeclColumn);
                MI.AddEager(ReqKey);
-               if IsStarExport and (NamespaceName = '') then
+               if IsStarExport and not HasNamespaceName then
                begin
                  if StarCount >= Length(MI.StarExports) then
                    SetLength(MI.StarExports, StarCount * 2 + 4);

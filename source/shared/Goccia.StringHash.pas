@@ -13,9 +13,10 @@ unit Goccia.StringHash;
   Without the fold, a unit's high byte could never reach the low bits a table indexes by: names that differ only
   there, such as blocks of "AB" and of U+8041 U+8042, would share their low 16 bits under any seed. Without the
   finish, names built from pairs of units 0x80 apart in their low byte, such as blocks of "AB" and of U+8041 U+8042
-  again, or of "A" and of U+00C1, would share their low 8 bits under any seed: the second unit of a pair takes back
-  in those bits what the first put there, and the difference left above bit 7 stays there. The finish brings bits
-  16 and up, which the seeds decide, into the bits a table indexes by.
+  again, would share their low 8 bits under any seed: the second unit of a pair takes back in those bits what the
+  first put there, and the difference left above bit 7 stays there. Blocks of single units 0x80 apart, such as "A"
+  and U+00C1, would take two values of the low 8 bits: each U+00C1 in place of an "A" flips bit 7 of those bits and
+  leaves the rest. The finish brings bits 16 and up, which the seeds decide, into the bits a table indexes by.
 
   The finish adds rather than mixes: names that differ only in their last character, such as key0, key1 and so on,
   then land a fixed number of slots apart, as under an unseeded FNV-1a, and a large table's lookups in key order
