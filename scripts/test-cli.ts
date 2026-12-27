@@ -4811,9 +4811,9 @@ console.log("Assertion failure text...");
         ["toHaveNthReturnedWith", "const m = mock(() => 1); m(); expect(m).toHaveNthReturnedWith(1, boom());", "Expected return 1 to be Error: boom"],
         ["toBeOneOf", "expect(boom()).toBeOneOf([1, new Error('other')]);", "Expected Error: boom to be one of [ 1, Error: other ]"],
         ["toSatisfy", "expect(boom()).toSatisfy(() => false);", "Expected Error: boom to satisfy the predicate"],
-        ["resolves, not a Promise", "await expect(boom()).resolves.toBe(1);", "Expected a Promise but received Error: boom"],
-        ["rejects, resolved", "await expect(Promise.resolve(boom())).rejects.toBe(1);", "Expected Promise to reject but it resolved with: Error: boom"],
-        ["resolves, rejected", "await expect(Promise.reject(boom())).resolves.toBe(1);", "Expected Promise to resolve but it rejected with: Error: boom"],
+        ["resolves, not a Promise", "await expect(boom()).resolves.toBe(1);", "Promise rejected: TypeError: You must provide a Promise to expect() when using .resolves, not 'object'."],
+        ["rejects, resolved", "await expect(Promise.resolve(boom())).rejects.toBe(1);", "promise resolved \"Error: boom\" instead of rejecting"],
+        ["resolves, rejected", "await expect(Promise.reject(boom())).resolves.toBe(1);", "promise rejected \"Error: boom\" instead of resolving"],
         ["rejects.toBe", "await expect(Promise.reject(boom())).rejects.toBe(1);", "Expected Error: boom to be 1"],
       ]],
       ["shapes", [

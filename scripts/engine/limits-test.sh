@@ -459,10 +459,10 @@ for kind in pass broken; do
     fails=$((fails + 1))
   fi
 done
-# suites that end with no error to name (a test whose promise never settles): the suite error says so
+# a test whose promise never settles fails alone, once nothing is left to run, and the suites finish with the report
 printf '%s\n' 'test("pending", () => new Promise(() => {}));' > "$D/reason-pending.test.js"
 got=$(timeout 20 "$ENGINE" --test "$D/reason-pending.test.js" 2>&1); rc=$?
-if [ "$got" != '__GOCCIATEST__ {"suiteError":"the test suites did not finish"}' ] || [ $rc -ne 0 ]; then
+if [ "$got" != '__GOCCIATEST__ {"totalTests":1,"passed":0,"failed":1,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[{"name":"Test \"pending\": Test did not finish: it waits on work that never comes","error":""}]}' ] || [ $rc -ne 0 ]; then
   echo "FAIL test-pending-reason (--test): exit $rc, output: $got"; fails=$((fails + 1))
 fi
 
@@ -666,7 +666,7 @@ got=$("$ENGINE" 2>&1); rc=$?
 
 # pre-parser nesting limit and native stack guard (#2817). In lazy mode, the default, the pre-parser reads the whole
 # file first and the parser then skips the bodies of functions not yet called, so only the pre-parser bounds those.
-# Each generated case is refused with the nesting limit's message and exit status 2. Two kinds:
+# Each generated case is refused with the nesting limit's message and exit status 1. Two kinds:
 # - 100,000 levels or more, most at the top level and some inside a function, a method or a class body: the pre-parser
 #   stops with the error instead of overflowing the native stack.
 # - preparse-at-limit-*: one level past the parser's limit, in a function that is never called. A pre-parser that
@@ -764,8 +764,8 @@ PY
 ) || { echo "FAIL preparse: the case generator failed"; fails=$((fails + 1)); }
 for name in $PREPARSE_CASES; do
   got=$(timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
-  if [ "$got" != "$NEST_MSG" ] || [ $rc -ne 2 ]; then
-    echo "FAIL $name: exit $rc, output: $got (want exit 2: $NEST_MSG)"
+  if [ "$got" != "$NEST_MSG" ] || [ $rc -ne 1 ]; then
+    echo "FAIL $name: exit $rc, output: $got (want exit 1: $NEST_MSG)"
     fails=$((fails + 1))
   fi
 done
@@ -774,20 +774,92 @@ if [ "$got" != "SyntaxError: Nesting exceeds the supported limit of 1024 levels"
   echo "FAIL preparse-import-module: exit $rc, output: $got"
   fails=$((fails + 1))
 fi
+# Cover grammars (#2857): an arrow function's parameters, an async arrow's, an array or object pattern being assigned, a
+# for-in or for-of head and a pattern that is a target inside another pattern are read first as an expression and then
+# again as what they turn out to be. The pre-parser remembers each first reading that sits inside another, so a
+# default holding the next level is not read twice per level (2^40 readings for 40 levels). Each form, nested in the
+# default or in the target, and mixtures of them, nested 40 levels deep runs at once; a pre-parser that doubles again
+# does not finish within the 20 seconds. Past the nesting limit each form is refused with the limit's message, as the
+# generated cases above are.
+python3 - "$D" <<'PY'
+import os, sys
+d = sys.argv[1]
+EXPR = {
+    "arrow": "(a = %s) => 1",
+    "async": "async (a = %s) => 1",
+    "array": "([a = %s] = [])",
+    "object": "({a = %s} = {})",
+    "narray": "([[a = %s]] = [[]])",
+    "nobject": "({x: {a = %s}} = {x: {}})",
+}
+STMT = {
+    "forof": "for ([a = () => { %s }] of []);",
+    "forin": "for ({a = () => { %s }} in {});",
+    "fornest": "for ([[a = () => { %s }]] of [[[]]]);",
+    "arrow": "((a = () => { %s }) => 1);",
+    "async": "(async (a = () => { %s }) => 1);",
+    "array": "([a = () => { %s }] = []);",
+    "object": "({a = () => { %s }} = {});",
+    "narray": "([[a = () => { %s }]] = [[]]);",
+    "nobject": "({x: {a = () => { %s }}} = {x: {}});",
+}
+MIXES = {
+    "mix": ["arrow", "async", "array", "object", "narray", "nobject"],
+    "formix": ["forof", "forin", "fornest"],
+    "stmix": ["forof", "arrow", "forin", "async", "array", "fornest", "object", "narray", "nobject"],
+}
+
+def program(form, n):
+    if form == "target":
+        # the pattern nests in the target, not in the default: [[[a = []] = []] = []] = []
+        t = "a"
+        for i in range(n):
+            t = "[" + t + " = []]"
+        return "let a;\n" + t + " = [];\nconsole.log(\"ran\");\n"
+    if form in STMT and form not in EXPR or form in ("formix", "stmix"):
+        s = "0;"
+        for i in range(n):
+            s = STMT[MIXES[form][i % len(MIXES[form])] if form in MIXES else form] % s
+        return "let a;\n" + s + "\nconsole.log(\"ran\");\n"
+    s = "1"
+    for i in range(n):
+        s = EXPR[MIXES[form][i % len(MIXES[form])] if form in MIXES else form] % s
+    return "let a;\nconst x = " + s + ";\nconsole.log(typeof x);\n"
+
+FORMS = ["arrow", "async", "array", "object", "narray", "nobject", "target", "mix", "forof", "forin", "fornest",
+         "formix", "stmix"]
+for form in FORMS:
+    open(os.path.join(d, "cover-" + form + ".js"), "w").write(program(form, 40))
+    open(os.path.join(d, "cover-" + form + "-past-limit.js"), "w").write(program(form, 1100))
+PY
+for case in arrow:function async:function array:object object:object narray:object nobject:object target:ran \
+    mix:object forof:ran forin:ran fornest:ran formix:ran stmix:ran; do
+  name=cover-${case%%:*} want=${case#*:}
+  got=$(timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
+  if [ "$got" != "$want" ] || [ $rc -ne 0 ]; then
+    echo "FAIL $name (40 levels): exit $rc, output: $got (want exit 0: $want)"
+    fails=$((fails + 1))
+  fi
+  got=$(timeout 20 "$ENGINE" "$D/$name-past-limit.js" 2>&1); rc=$?
+  if [ "$got" != "$NEST_MSG" ] || [ $rc -ne 1 ]; then
+    echo "FAIL $name-past-limit: exit $rc, output: $got (want exit 1: $NEST_MSG)"
+    fails=$((fails + 1))
+  fi
+done
 # On a small stack. Once the pre-parser refuses a file, the parser reads it and prints its own error, so the message
 # is the parser's. Measured on macOS arm64: every case below prints the stack guard's message. Without the
 # pre-parser's stack guard the four 1 MiB cases still pass, since the pre-parser reaches the 1,024-level limit within
 # 1 MiB there; only the 512 KiB case shows the guard, as a segmentation fault without it.
 for name in preparse-parens preparse-blocks preparse-unary-bang preparse-new-chain; do
   got=$( (ulimit -s 1024 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
-  if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
-    echo "FAIL $name (ulimit -s 1024): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+  if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 1 ]; then
+    echo "FAIL $name (ulimit -s 1024): exit $rc, output: $got (want exit 1: nesting limit or stack guard)"
     fails=$((fails + 1))
   fi
 done
 got=$( (ulimit -s 512 && timeout 20 "$ENGINE" "$D/preparse-parens.js") 2>&1 ); rc=$?
-if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
-  echo "FAIL preparse-parens (ulimit -s 512): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 1 ]; then
+  echo "FAIL preparse-parens (ulimit -s 512): exit $rc, output: $got (want exit 1: nesting limit or stack guard)"
   fails=$((fails + 1))
 fi
 # Accepted by an 8 MiB stack, too tall for these: the passes after the parse recurse once per link of a chain, which the
@@ -804,15 +876,15 @@ PY
 for name in stack-sum stack-calls; do
   for kib in 1536 1024 512 128; do
     got=$( (ulimit -s "$kib" && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
-    if [ "$got" != "$STACK_MSG" ] || [ $rc -ne 2 ]; then
-      echo "FAIL $name (ulimit -s $kib): exit $rc, output: $got (want exit 2: $STACK_MSG)"
+    if [ "$got" != "$STACK_MSG" ] || [ $rc -ne 1 ]; then
+      echo "FAIL $name (ulimit -s $kib): exit $rc, output: $got (want exit 1: $STACK_MSG)"
       fails=$((fails + 1))
     fi
   done
   timeout 20 "$ENGINE" "$D/$name.js" > /dev/null 2>&1 || { echo "FAIL $name (default stack)"; fails=$((fails + 1)); }
 done
 # These take more stack per level after the parse than in it, so there are depths the parse lets through and a later pass
-# has to refuse: the compiler (exit 3) for the first two, the parser's look at a match pattern's names for the last.
+# has to refuse (exit 1): the compiler for the first two, the parser's look at a match pattern's names for the last.
 for depth in 60 100 150 200 250 300 400 500 650 800 1000; do
   python3 - "$D" $depth <<'PY'
 import sys
@@ -829,7 +901,7 @@ PY
       got=$( (ulimit -s "$kib" && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
       case "$rc:$got" in
         0:) ;;
-        2:"$STACK_MSG" | 3:"compile ${STACK_MSG#parse }") ;;
+        1:"$STACK_MSG" | 1:"compile ${STACK_MSG#parse }") ;;
         *) echo "FAIL $name ($depth deep, ulimit -s $kib): exit $rc, output: $got"; fails=$((fails + 1)) ;;
       esac
     done

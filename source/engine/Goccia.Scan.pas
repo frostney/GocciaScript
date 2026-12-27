@@ -116,7 +116,8 @@ function TokName(K: TTok): string;
 implementation
 
 uses
-  Goccia.Identifier, Goccia.NativeLimits, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.NumericText;
+  Goccia.Identifier, Goccia.NativeLimits, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.NumericText,
+  Goccia.StringHash;
 
 const
   LS = #$2028;
@@ -589,8 +590,9 @@ procedure TScanner.ScanIdentOrKeyword;
 var Start, L, Steps: Integer; C: WideChar; H: UInt32;
 begin
   Start := FPos;
-  { Goccia.Core's HashChars, as the characters go by }
-  H := 2166136261;
+  { Goccia.Core's HashChars before its finish, as the characters go by: below U+0100 StringHashUnit is the character
+    itself; AtomOfCharsHashed finishes it }
+  H := StringHashStart;
   Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do
   begin
@@ -599,7 +601,7 @@ begin
     C := FSrc[FPos];
     if (CCls(C) and ccPart) <> 0 then
     begin
-      H := (H xor Ord(C)) * 16777619;
+      H := (H xor Ord(C)) * STRING_HASH_PRIME;
       Inc(FPos);
     end
     else if (C = '\') or (Ord(C) >= $80) then

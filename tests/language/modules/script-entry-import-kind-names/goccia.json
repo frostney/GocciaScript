@@ -1,0 +1,8 @@
+{
+  "source-type": "script",
+  "permissions": {
+    "allow-read": [
+      "../helpers"
+    ]
+  }
+}

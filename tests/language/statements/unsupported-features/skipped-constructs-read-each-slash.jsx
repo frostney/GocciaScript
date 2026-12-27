@@ -1,7 +1,8 @@
 /*---
 description: >
-  A construct that warning mode skips is stepped over in a JSX file, with a
-  slash in an element's attribute, text and expression container.
+  A construct that warning mode skips is read as the parser reads it with the
+  construct's option on in a JSX file, with a slash in an element's attribute,
+  text and expression container.
 features: [parser-warnings, unsupported-features, jsx]
 ---*/
 

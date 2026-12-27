@@ -5,10 +5,10 @@ unit Goccia.CLI.SandboxHost;
   of its own with a fresh engine, nests the children, classifies how a run
   ended, and renders the filesystem diff.
 
-  An engine's state is its thread's, so a nested run cannot share its
-  caller's thread: the caller's thread waits in the runScript native while
-  the child runs on a new one, and the child's completion value comes back
-  as text (Goccia.Sandbox EncodeSandboxValue) that the caller decodes.
+  A nested run gets a thread as every run does: the caller's thread waits
+  in the runScript native while the child runs on a new one. Values belong
+  to their engine, so the child's completion value comes back as text
+  (Goccia.Sandbox EncodeSandboxValue) that the caller decodes.
 
   What an engine may do is not decided here. The application configures each
   engine through OnConfigureEngine and formats a failed run's error through
@@ -41,6 +41,17 @@ const
 
 type
   TGocciaSandboxHost = class;
+
+  { what OnConfigureEngine raises when a set-up step of the run's engine (the command line's --modules and --module)
+    spent a limit (TGocciaEngine.SetupAborted, or --max-memory's first refusal left uncaught): the run ends as the
+    same limit spent by its code ends it;
+    Location, for the root run only, is the line that names the file that spent it, which a nested run's caller does
+    not see (it names a host path) }
+  EGocciaSandboxSetUpAbort = class(Exception)
+  public
+    Aborted: TGocciaAbort;
+    Location: string;
+  end;
 
   { One program's run: its context, entry and engine, its parent run (nil
     for the root), and the console lines it printed. }
@@ -171,6 +182,7 @@ uses
 
   Goccia.CapabilityAudit,
   Goccia.EngineFault,
+  {$IFDEF GOCCIA_NO_THREADS}Goccia.Core, Goccia.EngineSwitch,{$ENDIF}
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
   Goccia.HostEnvironment,
@@ -178,6 +190,7 @@ uses
   Goccia.Sandbox.Modules,
   Goccia.TextSemantics,
   Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState,
   Goccia.VM;
 
 const
@@ -193,7 +206,7 @@ const
 
 threadvar
   { the run this thread is carrying out: a nested run's parent }
-  { thread-owned: set before the run's engine exists }
+  { pre-engine: set before the run's engine exists }
   CurrentRun: TGocciaSandboxRun;
 
 type
@@ -209,6 +222,9 @@ type
     AuditFailed: Boolean;
   protected
     procedure Execute; override;
+  private
+    { the run ended by a spent limit or a host abort (AKind), whose error text is AErrorText }
+    procedure EndOnAbort(AKind: TGocciaAbort; const AErrorText: string);
   end;
 
 function EnsureSandboxAbsolute(const APath: string): string;
@@ -356,6 +372,53 @@ end;
 
 { TGocciaSandboxRunThread }
 
+procedure TGocciaSandboxRunThread.EndOnAbort(AKind: TGocciaAbort; const AErrorText: string);
+begin
+  case AKind of
+    gaTimeout:
+      begin
+        Result.ErrorMessage := Format('file timed out after %dms',
+          [Host.TimeoutMilliseconds]);
+        Result.FailureKind := sfkTimeout;
+      end;
+    gaInstructionLimit:
+      begin
+        Result.ErrorMessage := Format(
+          'Execution exceeded instruction limit of %d',
+          [Host.MaxInstructions]);
+        Result.FailureKind := sfkResourceLimit;
+      end;
+    gaMemoryLimit:
+      begin
+        Result.ErrorMessage := 'memory limit exceeded: ' + AErrorText;
+        Result.FailureKind := sfkResourceLimit;
+      end;
+    gaHostAbort:
+      { a ceiling of the sandbox's or the embedder's natives, a capability audit (this run's or a nested
+        run's) that could not be delivered, or else the embedder's own abort }
+      if TakeSandboxCeiling then
+      begin
+        Result.ErrorMessage := AErrorText;
+        Result.FailureKind := sfkResourceLimit;
+      end
+      else if TakeSandboxAuditFailure or Run.Engine.AuditDeliveryFailed then
+      begin
+        { a capability audit the sink could not take: the host's
+          failure, raised in the caller }
+        AuditFailed := True;
+        AuditFailure := AErrorText;
+      end
+      else
+      begin
+        { the embedder's own abort (an abort handle it captured
+          in OnConfigureEngine): the run ends, as the embedder
+          asked, and the embedder knows why }
+        Result.ErrorMessage := AErrorText;
+        Result.FailureKind := sfkHostError;
+      end;
+  end;
+end;
+
 procedure TGocciaSandboxRunThread.Execute;
 var
   Resolver: TGocciaSandboxModuleResolver;
@@ -435,48 +498,8 @@ begin
           else
           begin
             { each kind the guest can steer is named before the script error }
-            case R.Aborted of
-              gaTimeout:
-                begin
-                  Result.ErrorMessage := Format('file timed out after %dms',
-                    [Host.TimeoutMilliseconds]);
-                  Result.FailureKind := sfkTimeout;
-                end;
-              gaInstructionLimit:
-                begin
-                  Result.ErrorMessage := Format(
-                    'Execution exceeded instruction limit of %d',
-                    [Host.MaxInstructions]);
-                  Result.FailureKind := sfkResourceLimit;
-                end;
-              gaMemoryLimit:
-                begin
-                  Result.ErrorMessage := 'memory limit exceeded: ' + R.ErrorText;
-                  Result.FailureKind := sfkResourceLimit;
-                end;
-              gaHostAbort:
-                { a ceiling of the sandbox's or the embedder's natives, a capability audit (this run's or a nested
-                  run's) that could not be delivered, or else the embedder's own abort }
-                if TakeSandboxCeiling then
-                begin
-                  Result.ErrorMessage := R.ErrorText;
-                  Result.FailureKind := sfkResourceLimit;
-                end
-                else if TakeSandboxAuditFailure or Run.Engine.AuditDeliveryFailed then
-                begin
-                  { a capability audit the sink could not take: the host's
-                    failure, raised in the caller }
-                  AuditFailed := True;
-                  AuditFailure := R.ErrorText;
-                end
-                else
-                begin
-                  { the embedder's own abort (an abort handle it captured
-                    in OnConfigureEngine): the run ends, as the embedder
-                    asked, and the embedder knows why }
-                  Result.ErrorMessage := R.ErrorText;
-                  Result.FailureKind := sfkHostError;
-                end;
+            if R.Aborted <> gaNone then
+              EndOnAbort(R.Aborted, R.ErrorText)
             else
               if (R.ErrorSuggestion = SSuggestMemoryLimitExceeded) or
                  (R.ErrorSuggestion = SSuggestStackMemoryLimitExceeded) then
@@ -495,9 +518,17 @@ begin
                 Result.ErrorMessage := Message_;
                 Result.FailureKind := sfkScriptError;
               end;
-            end;
           end;
         except
+          on E: EGocciaSandboxSetUpAbort do
+          begin
+            { a set-up step spent the limit before the entry ran: the run's own abort, as above }
+            Result.Ok := False;
+            Result.ExitCode := 1;
+            EndOnAbort(E.Aborted, E.Message);
+            if (E.Location <> '') and (Result.ErrorMessage <> '') then
+              Result.ErrorMessage := Result.ErrorMessage + sLineBreak + E.Location;
+          end;
           on E: EOutOfMemory do
           begin
             { a nested run's engine the process has no memory for (on a 32-bit build the nesting limit's engines,
@@ -714,12 +745,14 @@ begin
         Run.TimeoutMilliseconds := Remaining;
     end;
     {$IFDEF GOCCIA_NO_THREADS}
-    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, and a nested run's engine there
-      would share the caller's thread and so its engine state (one engine per thread): a ceiling of the host's, as
-      the nesting depth is }
+    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, inside the call that waits for it,
+      and this host does not nest runs on one thread: a ceiling of the host's, as the nesting depth is }
     if AParent <> nil then
       raise EGocciaSandboxNestingLimitExceeded.Create(
         'sandbox runScript nesting limit exceeded: this host has no threads for a nested run');
+    { the run's end tears down what its thread has }
+    if ThreadHasEngine or (EnginesOnThread > 0) then
+      raise Exception.Create('A sandbox run needs a thread without an engine, and this host has only the one');
     {$ENDIF}
     try
       Thread := TGocciaSandboxRunThread.Create(True, RUN_THREAD_STACK);
@@ -843,5 +876,8 @@ begin
     ChildContext.Free;
   end;
 end;
+
+initialization
+  {$I Goccia.CLI.SandboxHost.ThreadState.inc}
 
 end.

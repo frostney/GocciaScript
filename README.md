@@ -595,7 +595,7 @@ flowchart LR
     AST --> Compiler["Bytecode Compiler"] --> VM["VM"] --> Result["Result"]
 ```
 
-Every value is one NaN-boxed 64-bit `TValue`: numbers never allocate, and strings, objects and the other heap things are cells in a generational heap with a moving nursery and a mark-and-sweep old space (`Goccia.Core`). Objects keep their properties in shapes shared through a transition tree, which inline caches key on. The VM interprets the bytecode (`Execute`, with `FastLoop` for the hot instructions); on Linux x86-64 a baseline JIT and an optimizing tier compile hot functions. Hosts drive the engine through `TGocciaEngine` (`Goccia.Embed`), one engine per thread. Releases up to 0.14 also offered a tree-walk interpreter as a second execution mode; GocciaScript 0.15.0 removed it ([ADR 0138](docs/adr/0138-bytecode-is-the-only-way-gocciascript-executes.md)).
+Every value is one NaN-boxed 64-bit `TValue`: numbers never allocate, and strings, objects and the other heap things are cells in a generational heap with a moving nursery and a mark-and-sweep old space (`Goccia.Core`). Objects keep their properties in shapes shared through a transition tree, which inline caches key on. The VM interprets the bytecode (`Execute`, with `FastLoop` for the hot instructions); on Linux x86-64 a baseline JIT and an optimizing tier compile hot functions. Hosts drive the engine through `TGocciaEngine` (`Goccia.Embed`); an engine stays on the thread that made it. Releases up to 0.14 also offered a tree-walk interpreter as a second execution mode; GocciaScript 0.15.0 removed it ([ADR 0138](docs/adr/0138-bytecode-is-the-only-way-gocciascript-executes.md)).
 
 See [Architecture](docs/architecture.md) for the pipeline and layers, [Bytecode VM](docs/bytecode-vm.md) for bytecode execution, [Core patterns](docs/core-patterns.md) for implementation patterns, and [GocciaScript Context](CONTEXT.md) for canonical terminology.
 
@@ -604,7 +604,7 @@ See [Architecture](docs/architecture.md) for the pipeline and layers, [Bytecode 
 - **Explicitness**: Modules, classes, methods, and properties use explicit, descriptive names even at the cost of verbosity. Shortcuts are avoided.
 - **OOP over everything**: Rely on type safety of specialized classes rather than generic data structures.
 - **Define vs Assign**: `Define` creates a new variable binding; `Assign` changes an existing one. These are distinct operations throughout the codebase (see [Core patterns](docs/core-patterns.md#define-vs-assign)).
-- **One engine per thread**: The engine's state (heap, shapes, built-ins, job queue) lives in threadvars, so a thread runs at most one engine and values never cross threads; code outside the engine keeps its state in parameters and objects.
+- **An engine belongs to its thread**: The engine's state (heap, shapes, built-ins, job queue) lives in threadvars, so values never cross threads. A thread can have several engines, and a call on one makes it current; code outside the engine keeps its state in parameters and objects.
 - **Root values across allocations**: The collector moves young cells, so native code keeps the values it needs on the temporary root stack (`PushRoot`, `RootAt`, `PopRoots`) instead of in Pascal locals.
 
 See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.md) for the design rationale.
@@ -642,7 +642,9 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Module Resolution](docs/module-resolution.md) | Resolution order, opt-in `node_modules` lookup, and the deviations from Node |
 | [Provider Imports](docs/provider-imports.md) | `github:` import-map entries, `goccia.lock.json`, the `.goccia` cache, and verify on load |
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
+| [Several Engines on One Thread](docs/several-engines.md) | Pascal hosts with more than one engine on a thread: calls between them, limits and what is refused |
 | [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
+| [Modules the Host Supplies Later](docs/late-modules.md) | Pascal hosts whose modules take time to arrive, or have names not known in advance |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
 | [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |

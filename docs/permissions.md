@@ -967,14 +967,14 @@ Limits are settings, not capabilities. Each takes a unit:
 
 | Option | Value | `0` means |
 |---|---|---|
-| `--timeout` | a duration: `500ms`, `5s`, `2m`, or plain milliseconds, counted from the moment the file is handed to the engine, so its compile counts too | no timeout |
+| `--timeout` | a duration: `500ms`, `5s`, `2m`, or plain milliseconds, counted from the moment the file is handed to the engine, so its compile counts too; each step before the entry (a manifest, a globals module) has a window of its own ([Virtual Modules § Limits](virtual-modules.md#limits)) | no timeout |
 | `--max-memory` | a size: `64MiB`, `1GiB`, or plain bytes | the default: half the memory available, at most 8 GB (700 MB on a 32-bit build) |
 | `--max-instructions` | a count | no limit |
 | `--max-stack` | a count | no limit |
 | `--max-fetch-bytes` | a size (default `8MiB`) | the default |
 | `--max-fs-bytes`, `--max-fs-nodes` (sandbox) | a size (default `16MiB`) / a count (default 4096) | rejected |
 
-fetch also runs at most 16 requests at once on each host thread. The cap is
+fetch also runs at most 16 requests at once in each engine. The cap is
 not a setting: later requests wait their turn, in call order, and their
 storage counts against `--max-memory` (see
 [fetch's runtime limits](built-ins-fetch.md#runtime-behavior-and-limits)).

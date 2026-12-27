@@ -66,8 +66,16 @@ const USE: DocsGroup[] = [
         text: "Work on the engine's own values in Pascal: rooting, fast functions, shared bytes, closures.",
       },
       {
+        path: "docs/several-engines.md",
+        text: "More than one engine on a thread: calls between them, their limits, and what is refused.",
+      },
+      {
         path: "docs/running-in-steps.md",
         text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
+      },
+      {
+        path: "docs/late-modules.md",
+        text: "Supply modules when they arrive, such as from a network, and answer for names you did not list.",
       },
       {
         path: "docs/webassembly.md",

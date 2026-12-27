@@ -82,6 +82,22 @@ values this collection would otherwise leave pointing at moved or freed cells (`
 every frame's end, such as a compiled field initializer's frame placed past its constructor's registers, writes the
 slots it exposes instead ([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
 
+Below the top, every register of a live frame is a root, also a temporary the frame will not read again. So the
+compiler empties what an expression evaluated only for its effects leaves: an expression statement, a `for` head's
+init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what the
+VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a binding
+declared outside the expression or of a constant wrote is left, as the binding holds the same value. A loop that
+discards what it allocates then keeps nothing it made from one turn while the next allocates (`ExprDiscard` in
+`Goccia.Compiler`,
+[ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). Not emptied: a temporary that
+copied a binding which has changed since, the temporaries of an assignment that is the whole expression
+([#3692](https://github.com/frostney/GocciaScript/issues/3692)), the registers a returned call's frame used inside
+its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)), the temporaries of an expression whose
+value is used ([#3697](https://github.com/frostney/GocciaScript/issues/3697)), the argument of a script function
+called through a bound `Function.prototype.call` that reads a native getter of it
+([#3704](https://github.com/frostney/GocciaScript/issues/3704)), and the script's completion value where eval code or
+the host keeps it.
+
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
 
@@ -342,14 +358,16 @@ the same, nor anything [outside the heap](#heap-layout).
 `EngineDone` (`Goccia.Engine`) frees the thread's engine: `VMDone` releases the VM's stacks and roots, then `HeapDone`
 frees every page, large cell, the nursery, the atoms, the key atoms and every shape, without running anything per
 cell. Function templates and lazy sources go after it. Nothing from the engine may be used afterwards, and the
-thread's next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
+next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
 
 ### Threading model
 
-Every piece of engine state, the heap included, is a threadvar, so a thread that calls `EngineInit` has an engine and
-a heap of its own, and values never cross threads ([Engine README](engine/README.md)). Each thread has its own `HeapCeiling`:
+Every piece of engine state, the heap included, is a threadvar, so values never cross threads
+([Engine README](engine/README.md)). A thread can have several engines, each with a heap, roots and limit of its own:
+those of an engine that is not current are saved with it, and a collection only ever sees the current engine's
+([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). Each engine has its own `HeapCeiling`:
 GocciaTestRunner's workers each set the limit for the file they run, and an agent thread (`Goccia.Agent`) takes its
-starter's. The limit is per thread, so N workers may hold up to N times it.
+starter's. The limit is per engine, so N workers may hold up to N times it.
 
 `HeapExternalBytes` is the exception: it is one process-wide counter, updated with interlocked adds, because a
 SharedArrayBuffer block is shared between threads and released when its last holder lets go. Every thread's limit

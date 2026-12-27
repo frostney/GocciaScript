@@ -47,8 +47,11 @@ function LoadRulesOf(ModuleId: Integer): TLoadRules;
   the jobs it leaves are the entry's. It loads by the rules SetHostLoadRules set }
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
 { whether the entry RunModuleFile ran, or the imports StartScriptImports did, are still evaluating: a top-level await
-  waits on what nothing settled }
+  waits on what nothing settled, or a static import on a module that comes later }
 function EntryEvaluationPending: Boolean;
+{ when that entry or those imports wait for a module that comes later (HOST_MODULE_LATER) and nothing is left that could
+  supply it: True with the error that says so pending, located at the import declaration, and the wait is over }
+function EndEntryWait: Boolean;
 { that entry's or those imports' evaluation promise, undefined when they did not load, for a host that runs them in steps
   and reports how they end: the event loop no longer looks at it, and the caller roots it }
 function TakeEntryEvaluation: TValue;
@@ -88,16 +91,17 @@ type
     file at FilePath otherwise. 1 with Exp an array of the module's export names and values, interleaved (a
     synthetic module, evaluated at once), 2 with Exp the module's JavaScript source text, 3 with the module's
     bytecode file handed over through SetHostModuleArtifact (loaded and checked as an imported .gbc file is), 4
-    when the host is still fetching the module (HOST_MODULE_LATER), 0 when the host has no such module (a file is then
+    when the host supplies the module later (HOST_MODULE_LATER), 0 when the host has no such module (a file is then
     read as JavaScript), -1 with an error pending. A SourceOnly lookup asks for source text for a typed import and must
     not initialize a native factory or ask a provider. }
   THostModuleHook = function(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 const
   { THostModuleHook's answer of a bytecode file (SetHostModuleArtifact) }
   HOST_MODULE_BYTECODE = 3;
-  { THostModuleHook's answer for a module it has asked for and does not have yet. An import() waits: the rest of its
-    graph is still asked for, and it tries again at ResumeWaitingImports. A load nothing can wait in (an entry's static
-    imports, a module a host evaluates, a load a host callback starts) fails with an error that names the module. }
+  { THostModuleHook's answer for a module it does not have yet. An import(), a PreloadModule and an entry (RunModuleFile,
+    StartScriptImports) wait: the rest of the graph is still asked for, and the load goes on at ResumeWaitingImports. A
+    load nothing can wait in (LoadMayWait: a module a host evaluates, a load a host callback starts) fails with an error
+    that names the module. }
   HOST_MODULE_LATER = 4;
 type
   THostModuleKeyHook = function(const Key: UnicodeString): Boolean;
@@ -113,7 +117,9 @@ procedure SetHostModuleArtifact(const Bytes: RawByteString);
 { instead of the bytes: why the host refused the answer before handing it over (the load records it as the file's
   error, as it records a file that fails verification) }
 procedure SetHostModuleArtifactRefusal(const Reason: UnicodeString);
-{ whether an import() of this thread waits for a module the host answered HOST_MODULE_LATER for }
+{ for a THostModuleHook: whether the load that asks it can wait for a module that comes later }
+function LoadMayWait: Boolean;
+{ whether an import() or an entry of this thread waits for a module the host answered HOST_MODULE_LATER for }
 function ImportsWaiting: Boolean;
 { the waiting imports try again, each in a job of its own (none runs before this returns): the host calls it when it has
   one of those modules, or knows that it cannot have it }
@@ -124,10 +130,11 @@ procedure ResumeWaitingImports;
 function PreloadModule(const Specifier: UnicodeString): TValue;
 { drops the waiting imports, their promises unsettled, with the jobs a failed run leaves (DiscardFailedRunWork) }
 procedure DiscardWaitingImports;
-{ the count of import() calls so far: DiscardWaitingImportsFrom(ImportMark) later drops the waiting ones made since }
+{ the count of import() calls and waiting entries so far: DiscardWaitingImportsFrom(ImportMark) later drops the waiting
+  ones made since }
 function ImportMark: Int64;
 procedure DiscardWaitingImportsFrom(Mark: Int64);
-{ the waiting import()s as a list to put back once their jobs are dropped unrun: the caller roots it }
+{ the waiting imports as a list to put back once their jobs are dropped unrun: the caller roots it }
 function WaitingImportList: TValue;
 procedure PutBackWaitingImports(List: TValue);
 { this thread's host module hook (nil: none) }
@@ -219,18 +226,19 @@ var
 function ImportSiteNow(out Path: UnicodeString; out Line, Column: Integer): Boolean;
 function EntryCompletion: TValue;
 type
-  { a host's file system for this thread's engine: the bytes of the file at Path, False when there is none (a
-    sandbox's virtual file system) }
+  { a host's file system for an engine: the bytes of the file at Path, False when there is none (a sandbox's virtual
+    file system) }
   TFileReadHook = function(const Path: UnicodeString; var B: RawByteString): Boolean;
-{ this thread's file reader (nil: the host's files) }
+{ the file reader (nil: the host's files) of the thread's current engine, or, on a thread without an engine, of the one it
+  makes first. An engine that is made beside others starts with none: set it once it is there }
 procedure SetFileReadHook(Hook: TFileReadHook);
 type
-  { a host's file system for this thread's engine: when the file at Path was last modified, False when it cannot
-    say (a sandbox's virtual file system) }
+  { a host's file system for an engine: when the file at Path was last modified, False when it cannot say (a sandbox's
+    virtual file system) }
   TFileTimeHook = function(const Path: UnicodeString; out Modified: TDateTime): Boolean;
-{ this thread's file clock (nil: the host's files); set with the file reader }
+{ its file clock (nil: the host's files), set with the file reader }
 procedure SetFileTimeHook(Hook: TFileTimeHook);
-{ the bytes of the file at Path through this thread's file reader; False when there is none }
+{ the bytes of the file at Path through the engine's file reader; False when there is none }
 function ReadFileBytes(const Path: UnicodeString; var B: RawByteString): Boolean;
 { reads the resolved file for a data module, with the same content check as other imports }
 function ReadModuleBytes(const Path, FilePath: UnicodeString; var B: RawByteString): Boolean;
@@ -291,7 +299,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, Goccia.TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, Goccia.SHA256,
-  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics;
+  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics, Goccia.StringHash;
 
 
 const
@@ -396,13 +404,16 @@ threadvar
   AsyncEvalCount: Int64;   { IncrementModuleAsyncEvaluationCount }
   EvalStarts: Int64;       { the evaluations InnerModuleEvaluation started (TModRec.EvalStart) }
   ModRoots: TValue;     { a rooted array: RS slots per module }
-  ImportsMade: Int64;       { the import() calls so far (ImportMark) }
-  { a rooted array of [job, async context] per import() that waits for a module's source (HOST_MODULE_LATER) }
+  ImportsMade: Int64;       { the import() calls and waiting entries so far (ImportMark) }
+  { a rooted array of [job, async context] per import() or entry that waits for a module's source (HOST_MODULE_LATER) }
   WaitingImports: TValue;
-  { the attempts to load an import()'s graph so far; the one running now, 0 for a load nothing can wait in; and whether
-    the load that just failed did because a source comes later, with no error pending }
+  { the attempts to load the graph of an import() or an entry so far; the one running now, 0 for a load nothing can wait
+    in; and whether the load that just failed did because a source comes later, with no error pending }
   LoadPasses, LoadPass: Int64;
   LoadWaits: Boolean;
+  { an entry's last attempt, once nothing is left that could supply what it waits for (EndEntryWait); and what the host
+    module hook is told (LoadMayWait) }
+  LastAttempt, HookMayWait: Boolean;
   AMSCtor: TValue;        { the realm's %AbstractModuleSource% (made when first asked for) }
   HostModSource: TValue;  { the realm's source object of the host's source module }
   { GocciaScript's experimental JavaScript module source objects (--experimental-js-module-source): each source
@@ -481,21 +492,24 @@ threadvar
   HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
-  { thread-owned: the thread's file source (SetFileReadHook: a sandbox, an embedder), set before its engine exists }
+  { pre-engine: the file source (SetFileReadHook: a sandbox, an embedder), which a host may set before its engine exists }
   FileRead: TFileReadHook;
-  { thread-owned: set with FileRead }
+  { pre-engine: set with FileRead }
   FileTime: TFileTimeHook;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
 function CallHostModules(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
-var H: THostModuleHook; Pass: Int64;
+var H: THostModuleHook; Pass: Int64; MayWait: Boolean;
 begin
   H := HostModules;
-  { a load the host starts in here cannot wait }
+  { a load the host starts in here cannot wait, and comes back here with an answer of its own to that }
   Pass := LoadPass;
+  MayWait := HookMayWait;
+  HookMayWait := (Pass <> 0) or LastAttempt;
   LoadPass := 0;
   Result := H(Key, FilePath, SourceOnly, Exp);
+  HookMayWait := MayWait;
   LoadPass := Pass;
 end;
 
@@ -1126,7 +1140,8 @@ threadvar
     the records were made (Mods): RecordTable's by RecordKey (NextByKey), PathTable's by the name each was loaded under,
     Address.Path (NextByPath). RecordCodePage is the code page RecordKey folded the keys under. RecordTable is a
     TDictionary because its keys are byte strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16
-    strings, and THashMap a string key's address }
+    strings, and THashMap a string key's address. It hashes with Goccia.StringHash's seed, as every table of names a
+    program or a file chooses does (#3661) }
   RecordTable: TDictionary<RawByteString, TModRec>;
   RecordCodePage: TSystemCodePage;
   PathTable: TOrderedStringMap<TModRec>;
@@ -1197,7 +1212,7 @@ end;
 procedure RebuildRecordTable;
 var M: TModRec;
 begin
-  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create
+  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create(TSeededRawByteStringComparer.Create)
   else RecordTable.Clear;
   RecordCodePage := DefaultSystemCodePage;
   for M in Mods do
@@ -1383,12 +1398,21 @@ begin
   Result := M.HostOwned or (M.Id < EntryModuleMark);
 end;
 
-{ the host answered HOST_MODULE_LATER for Path: the import() whose graph is loading waits, any other load fails }
+function LoadMayWait: Boolean;
+begin
+  Result := HookMayWait;
+end;
+
+{ the host answered HOST_MODULE_LATER for Path: the import() or entry whose graph is loading waits, any other load
+  fails }
 function SourceComesLater(const Path: UnicodeString): Boolean;
 begin
+  if LastAttempt then
+    Exit(ThrowTypeError('The module ' + QuotedStr(StackSourceForDisplay(Path)) +
+      ' never came, and nothing is left that could supply it'));
   if LoadPass = 0 then
     Exit(ThrowTypeError('The module ' + QuotedStr(StackSourceForDisplay(Path)) +
-      ' is not loaded yet: only an import() can wait for it'));
+      ' comes later, and nothing can wait for it here'));
   LoadWaits := True;
   Result := False;
 end;
@@ -1497,7 +1521,7 @@ begin
   { Validate before allocating cells or publishing the module record. }
   N := E^.Len div 2;
   SetLength(Entries, N);
-  Names := TDictionary<UnicodeString, Byte>.Create;
+  Names := TDictionary<UnicodeString, Byte>.Create(TSeededUnicodeStringComparer.Create);
   try
     for I := 0 to N - 1 do
     begin
@@ -3313,13 +3337,22 @@ begin
     until Done;
 end;
 
-{ Evaluate(): the promise of the module's evaluation (its cycle root's) }
-function EvaluateModule(M: TModRec): TValue;
+{ whether M's evaluation has begun: it has its promise }
+function EvaluationBegan(M: TModRec): Boolean;
+begin
+  if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
+  Result := HasCap(M);
+end;
+
+{ Evaluate(): the promise of the module's evaluation (its cycle root's), P when the caller has one for an evaluation that
+  has not begun }
+function EvaluateModule(M: TModRec; P: TValue = VUndefined): TValue;
 var Stack: TList<TModRec>; Index, I: Integer;
 begin
   if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
   if HasCap(M) then Exit(GetRoot(M, rCap));
-  SetRoot(M, rCap, NewPendingPromise);
+  if not IsObject(P) then P := NewPendingPromise;
+  SetRoot(M, rCap, P);
   Stack := TList<TModRec>.Create;
   try
     Index := 0;
@@ -3377,6 +3410,62 @@ begin
   if Result and (M.Status = msNew) then Result := Link(M);
 end;
 
+type
+  { what an attempt to load a graph that can wait changes for its time (BeginAttempt, EndAttempt) }
+  TLoadAttempt = record
+    HostLoading, Waits: Boolean;
+    Rules: TLoadRules;
+    Pass: Int64;
+  end;
+
+procedure BeginAttempt(out A: TLoadAttempt; ForHost: Boolean; Rules: TLoadRules);
+begin
+  A.HostLoading := HostLoading;
+  A.Rules := LoadRules;
+  A.Pass := LoadPass;
+  A.Waits := LoadWaits;
+  HostLoading := ForHost;
+  LoadRules := Rules;
+  Inc(LoadPasses);
+  LoadPass := LoadPasses;
+  LoadWaits := False;
+end;
+
+{ whether the attempt ended because a source comes later }
+function EndAttempt(const A: TLoadAttempt): Boolean;
+begin
+  Result := LoadWaits;
+  HostLoading := A.HostLoading;
+  LoadRules := A.Rules;
+  LoadPass := A.Pass;
+  LoadWaits := A.Waits;
+end;
+
+function LoadBesideWaits(Root: TModRec): Boolean; forward;
+function WaitForEntry(M: TModRec): TValue; forward;
+
+{ an entry's module (or the one of a Script's imports) loaded and linked. When one of its static imports comes later,
+  what is there is loaded and Evaluation is the promise of the evaluation that begins once the rest has come
+  (ContinueEntry); else Evaluation is undefined, and the caller evaluates M }
+function LoadEntry(const Address: TModuleAddress; const CompanionSource: UnicodeString; out M: TModRec;
+  out Evaluation: TValue): Boolean;
+var A: TLoadAttempt; Waits: Boolean;
+begin
+  Evaluation := VUndefined;
+  M := nil;
+  BeginAttempt(A, HostLoading, LoadRules);
+  try
+    Result := LoadAndLink(Address, M, CompanionSource);
+    if not Result and LoadWaits then LoadBesideWaits(M);
+  finally
+    Waits := EndAttempt(A);
+  end;
+  if Result or not Waits then Exit;
+  if M = nil then Exit(ThrowTypeError('Cannot find module ' + QuotedStr(StackSourceForDisplay(Address.Path))));
+  Evaluation := WaitForEntry(M);
+  Result := True;
+end;
+
 { the host's entry point: the module loaded, linked and evaluated, its evaluation's jobs run until it settles }
 function RunModuleFile(const Path: UnicodeString; var Phase: Integer): Boolean;
 var M: TModRec; P, R: TValue; Entry: TModuleAddress;
@@ -3391,12 +3480,13 @@ begin
   else Entry := ResolvePath(Path, '');
   EntryEvalPromise := VUndefined;
   try
-    if not LoadAndLink(Entry, M) then Exit(False);
+    if not LoadEntry(Entry, '', M, P) then Exit(False);
   finally
     ClearParsedEntryModule;
   end;
   Phase := 1;
-  PushRoot(EvaluateModule(M));
+  if not IsObject(P) then P := EvaluateModule(M);
+  PushRoot(P);
   EntryEvalPromise := RootAt(TempTop - 1);
   if PromiseStatus(RootAt(TempTop - 1), R) = 0 then
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
@@ -3468,9 +3558,10 @@ begin
   Address.ScriptName := ScriptName;
   { its requests resolve from the entry's real file (NewScriptReferrer) }
   Address.ImportBase := ScriptBaseOf(ScriptId);
-  if not LoadAndLink(Address, M, Source) then Exit(False);
+  if not LoadEntry(Address, Source, M, R) then Exit(False);
   Imports := M;
-  PushRoot(EvaluateModule(M));
+  if not IsObject(R) then R := EvaluateModule(M);
+  PushRoot(R);
   EntryEvalPromise := RootAt(TempTop - 1);
   if PromiseStatus(RootAt(TempTop - 1), R) = 0 then
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
@@ -3589,15 +3680,15 @@ const
   { ImportPhase of import.source() and import.defer() (Goccia.VM), 0 for a plain import() }
   IMPORT_PHASE_SOURCE = 1;
   IMPORT_PHASE_DEFER = 2;
-  { an import()'s record, a value array: only the natives of its job and of the reactions that settle it name it (their
-    Aux1), so it goes with the last of them, whether they ran or were dropped }
+  { the record of an import(), or of an entry that waits, a value array: only the natives of its job and of the
+    reactions that settle it name it (their Aux1), so it goes with the last of them, whether they ran or were dropped }
   IMPORT_PROMISE = 0;      { undefined once settled }
   IMPORT_REFERRER = 1;     { the referrer's path, or its module's or Script's id }
   IMPORT_SPECIFIER = 2;
   IMPORT_FLAGS = 3;
   IMPORT_STACK = 4;        { the frames of the call (StackFramesNow): its failure, found in a job, is located there }
   IMPORT_NUMBER = 5;       { which import() of the engine it is (ImportsMade) }
-  IMPORT_MODULE = 6;       { the module's id, once it is linked }
+  IMPORT_MODULE = 6;       { the module's id, once it is linked; an entry's, from the start }
   IMPORT_DEPS_LEFT = 7;    { import.defer(): the asynchronous dependencies still evaluating }
   IMPORT_FIELDS = 8;
   { IMPORT_FLAGS }
@@ -3605,6 +3696,7 @@ const
   IMPORT_DEFER = 2;        { import.defer() }
   IMPORT_COMPUTED = 4;     { a specifier computed at run time }
   IMPORT_PRELOADS = 8;     { a PreloadModule }
+  IMPORT_ENTRY = 16;       { an entry whose static imports come later (WaitForEntry): IMPORT_PROMISE is its evaluation's }
 
 function ImportField(Rec, Field: Integer): TValue;
 begin
@@ -3638,10 +3730,15 @@ begin
   if Ok then ResolvePendingPromise(P, V) else RejectPendingPromise(P, V);
 end;
 
-{ fulfilledClosure: the namespace (deferred for import.defer()) }
+{ fulfilledClosure: the namespace (deferred for import.defer()), nothing for an entry }
 procedure ImportFulfilled(Rec: Integer);
 var M: TModRec; NS: TValue;
 begin
+  if ImportHas(Rec, IMPORT_ENTRY) then
+  begin
+    SettleImport(Rec, True, VUndefined);
+    Exit;
+  end;
   M := Mods[IntOf(ImportField(Rec, IMPORT_MODULE))];
   if ImportHas(Rec, IMPORT_DEFER) then NS := GetDeferredNamespace(M) else NS := GetNamespace(M);
   SettleImport(Rec, True, NS);
@@ -3778,47 +3875,115 @@ end;
 
 function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
 
+{ the import whose record is rooted at Rec tries again at ResumeWaitingImports: as it was made, in this realm and async
+  context, with this record }
+procedure WaitForSource(Rec: Integer);
+begin
+  PushRoot(NewDataNative(ImportJob, 0, RootAt(Rec)));
+  ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
+  ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
+  PopRoots(1);
+end;
+
+{ the entry's module M waits for its static imports; the promise of its evaluation }
+function WaitForEntry(M: TModRec): TValue;
+var R: PValueArray; Rec: Integer;
+begin
+  PushRoot(NewPendingPromise);
+  R := NewValueArray(IMPORT_FIELDS);
+  R^.Len := IMPORT_FIELDS;
+  Rec := TempTop;
+  PushRoot(MkPtr(R));
+  SetImportField(Rec, IMPORT_PROMISE, RootAt(Rec - 1));
+  SetImportField(Rec, IMPORT_FLAGS, MkInt(IMPORT_ENTRY));
+  SetImportField(Rec, IMPORT_NUMBER, MkNumber(ImportsMade));
+  SetImportField(Rec, IMPORT_MODULE, MkInt(M.Id));
+  Inc(ImportsMade);
+  WaitForSource(Rec);
+  Result := RootAt(Rec - 1);
+  PopRoots(2);
+end;
+
+{ what M's graph still lacks loaded, and M linked }
+function LoadRest(M: TModRec): Boolean;
+begin
+  Result := (not RequestsUnloaded(M) or LinkRequests(M)) and ((M.Status <> msNew) or Link(M));
+end;
+
+{ the entry whose record is rooted at Rec tries again: it evaluates once its static imports are there }
+procedure ContinueEntry(Rec: Integer);
+var A: TLoadAttempt; M: TModRec; Loaded, Waits: Boolean; P: TValue;
+begin
+  M := Mods[IntOf(ImportField(Rec, IMPORT_MODULE))];
+  { an entry's modules are its own, whatever was loaded since (IsHostOwnedModule) }
+  BeginAttempt(A, False, lrEngine);
+  try
+    ImportComputed := False;
+    Loaded := LoadRest(M);
+    if not Loaded and LoadWaits then LoadBesideWaits(M);
+  finally
+    Waits := EndAttempt(A);
+  end;
+  if not Loaded then
+  begin
+    if Waits then WaitForSource(Rec)
+    else
+    begin
+      P := Pending;
+      Pending := VUndefined;
+      SettleImport(Rec, False, P);
+    end;
+    Exit;
+  end;
+  { an import() that reached the entry's module first has begun its evaluation }
+  if EvaluationBegan(M) then ThenImport(EvaluateModule(M), ImportFulfilledFn, Rec)
+  else
+  begin
+    P := ImportField(Rec, IMPORT_PROMISE);
+    SetImportField(Rec, IMPORT_PROMISE, VUndefined);
+    EvaluateModule(M, P);
+  end;
+end;
+
 { loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
   imports (a PreloadModule); its record is rooted at Rec }
 procedure ContinueImport(Rec: Integer);
 var J: Integer; M: TModRec; Ref, Spec, Text, LinkSource, CallFrames: UnicodeString; G: TRecordSet; R, St: TValue;
-  Loaded, SavedHostLoading, SavedWaits, Waits, FromSource, Preloads: Boolean; SavedPass: Int64;
-  Address: TModuleAddress; LinkLine, LinkColumn: Integer; Rules, SavedRules: TLoadRules;
+  Loaded, ForHost, Waits, FromSource, Preloads: Boolean; A: TLoadAttempt;
+  Address: TModuleAddress; LinkLine, LinkColumn: Integer; Rules: TLoadRules;
 begin
+  if ImportHas(Rec, IMPORT_ENTRY) then
+  begin
+    ContinueEntry(Rec);
+    Exit;
+  end;
   FromSource := ImportHas(Rec, IMPORT_SOURCE);
   Preloads := ImportHas(Rec, IMPORT_PRELOADS);
   R := ImportField(Rec, IMPORT_REFERRER);
   Spec := StrToUnicode(StrOf(ImportField(Rec, IMPORT_SPECIFIER)));
   { a host module's import loads modules for the host }
-  SavedHostLoading := HostLoading;
   Rules := lrEngine;
   if IsString(R) then
   begin
     { a base found when the import was made (#0 first, #1 for one of a host-owned module), or the source name of the
       code that made it }
     Ref := StrToUnicode(StrOf(R));
-    HostLoading := (Ref <> '') and (Ref[1] = #1);
+    ForHost := (Ref <> '') and (Ref[1] = #1);
     if (Ref <> '') and (Ref[1] <= #1) then Delete(Ref, 1, 1) else Ref := ReferrerFilePath(Ref);
   end
   else if IntOf(R) < 0 then
   begin
     Ref := ScriptBaseOf(IntOf(R));
-    HostLoading := False;
+    ForHost := False;
   end
   else
   begin
     M := Mods[IntOf(R) - 1];
     Ref := M.Address.ReferrerPath;
-    HostLoading := IsHostOwnedModule(M);
+    ForHost := IsHostOwnedModule(M);
     Rules := ImportRulesOf(M);
   end;
-  SavedRules := LoadRules;
-  LoadRules := Rules;
-  SavedPass := LoadPass;
-  SavedWaits := LoadWaits;
-  Inc(LoadPasses);
-  LoadPass := LoadPasses;
-  LoadWaits := False;
+  BeginAttempt(A, ForHost, Rules);
   try
     ImportComputed := ImportHas(Rec, IMPORT_COMPUTED);
     { the source phase (Source Phase Imports, ContinueDynamicImport): the module loaded, not linked or evaluated }
@@ -3838,19 +4003,11 @@ begin
     else Loaded := LoadAndLink(Address, M);
     if not Loaded and LoadWaits and not FromSource then LoadBesideWaits(M);
   finally
-    HostLoading := SavedHostLoading;
-    LoadRules := SavedRules;
-    Waits := LoadWaits;
-    LoadPass := SavedPass;
-    LoadWaits := SavedWaits;
+    Waits := EndAttempt(A);
   end;
   if not Loaded and Waits then
   begin
-    { again as it was made: in this realm and async context, with this job's record }
-    PushRoot(NewDataNative(ImportJob, 0, RootAt(Rec)));
-    ArrayPush(ObjOf(WaitingImports), RootAt(TempTop - 1));
-    ArrayPush(ObjOf(WaitingImports), GetAsyncContext);
-    PopRoots(1);
+    WaitForSource(Rec);
     Exit;
   end;
   if not Loaded then
@@ -3923,7 +4080,7 @@ begin
   end;
 end;
 
-{ the job of an import() or a PreloadModule }
+{ the job of an import(), a PreloadModule or a waiting entry }
 function ImportJob(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   ContinueImport(PushImportRecord);
@@ -3961,6 +4118,39 @@ begin
     Inc(Kept);
   end;
   ArraySetLength(ObjOf(WaitingImports), Kept * 2);
+end;
+
+function EndEntryWait: Boolean;
+var I, J, N, Rec: Integer; E: PValueArray; M: TModRec; SavedLast: Boolean;
+begin
+  Result := False;
+  if not ImportsWaiting or not EntryEvaluationPending then Exit;
+  Rec := TempTop;
+  PushRoot(VUndefined);
+  N := ArrayLen(ObjOf(WaitingImports)) div 2;
+  for I := 0 to N - 1 do
+  begin
+    E := ObjOf(WaitingImports)^.Elements;
+    TempRoots[Rec] := ObjOf(E^.Data[I * 2])^.Aux1;
+    if not ImportHas(Rec, IMPORT_ENTRY) or (ImportField(Rec, IMPORT_PROMISE) <> EntryEvalPromise) then Continue;
+    Result := True;
+    for J := I * 2 to N * 2 - 3 do ValueArrayStore(E, J, E^.Data[J + 2]);
+    ArraySetLength(ObjOf(WaitingImports), N * 2 - 2);
+    Break;
+  end;
+  if Result then
+  begin
+    M := Mods[IntOf(ImportField(Rec, IMPORT_MODULE))];
+    SavedLast := LastAttempt;
+    LastAttempt := True;
+    try
+      { the module that never came is where this one fails (SourceComesLater) }
+      if LoadRest(M) then ThrowTypeError('await: Promise did not settle');
+    finally
+      LastAttempt := SavedLast;
+    end;
+  end;
+  PopRoots(1);
 end;
 
 { ResumeWaitingImports starts a new list and leaves this one as it was }
@@ -4592,7 +4782,7 @@ initialization
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   HostExceptionLeaves := @SupersedeCutShortModules;
   InitCriticalSection(StoredArtifactsLock);
-  StoredArtifacts := TDictionary<RawByteString, Byte>.Create;
+  StoredArtifacts := TDictionary<RawByteString, Byte>.Create(TSeededRawByteStringComparer.Create);
   StoredArtifactOrder := TQueue<RawByteString>.Create;
 
 finalization
