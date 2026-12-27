@@ -1,0 +1,15 @@
+# CLI — option parser, subcommand dispatch, help text, interactive prompts.
+#
+# Shared with GocciaScript (CLI.Options + CLI.Parser + CLI.Help); LWPT-canonical per ADR-0017
+# with LWPT-original units bolted on (CLI.Subcommands + CLI.Prompts).
+# Established as an in-monorepo LWPT package per ADR-0014. The
+# previously-named-exception treatment (TGoccia prefix stripped, dead
+# code dropped) moves with the units to this package.
+#
+# Bundles StringBuffer as a transitive dep (used by CLI.Help) per
+# ADR-0014's "bundled shared utils" decision.
+
+[package]
+name    = "cli"
+version = "0.15.0"
+units   = ["source"]

@@ -7,8 +7,8 @@ uses
 
   TestingPascalLibrary,
 
-  Goccia.RegExp.&Program,
-  Goccia.RegExp.Compiler;
+  Goccia.RegExp.Compiler,
+  Goccia.RegExp.&Program;
 
 type
   TRegExpCompilerTests = class(TTestSuite)

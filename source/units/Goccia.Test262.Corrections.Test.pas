@@ -13,8 +13,10 @@ uses
 
   Goccia.ChildProcess,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.Base64,
+  Goccia.ProcessEncoding,
   Goccia.Test262.Corrections;
 
 const
@@ -489,7 +491,7 @@ const
   CP_LATIN1 = 28591;
 var
   Outer, Suite: string;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Outcome: TTest262CorrectionOutcome;
 begin
   Outer := IncludeTrailingPathDelimiter(FRoot) + 'outer-d' + Char($00E9);
@@ -497,11 +499,12 @@ begin
   Expect<Boolean>(ForceDirectories(Outer)).ToBe(True);
   Git(Outer, ['init', '-q', '.']);
   WriteSuiteFile(Suite, TEST_PATH, ORIGINAL_TEST);
-  Saved := UseProcessCodePage(CP_LATIN1);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_LATIN1);
   try
     Outcome := ApplyTest262Correction(Suite, Correction(CORRECTION_PATCH));
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
   Expect<Boolean>(Outcome = tcoApplied).ToBe(True);
   Expect<string>(ReadSuiteFile(Suite, TEST_PATH)).ToBe(CORRECTED_TEST);

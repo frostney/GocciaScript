@@ -13,7 +13,7 @@ program ProviderDeadlineTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils, Sockets,
-  HTTPClient, HTTPTypes, Goccia.SHA256,
+  HTTPClient, HTTPClient.Types, Goccia.SHA256,
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
@@ -77,17 +77,16 @@ var
 
 function TFixtureRequest.Send: THTTPResponse;
 var
-  Headers: THTTPHeaders;
-  RequestPolicy: THTTPRequestPolicy;
+  RequestOptions: THTTPRequestOptions;
 begin
   if Serve = sStall then
   begin
-    SetLength(Headers, 0);
     { the request's own cancellation is kept: the run's end cancels it }
-    RequestPolicy := Policy;
-    RequestPolicy.DenyPrivateRanges := False;
-    RequestPolicy.HostCheck := nil;
-    Exit(HTTPGet('https://127.0.0.1:' + IntToStr(Port) + '/', Headers, nil, TimeoutMilliseconds, RequestPolicy));
+    RequestOptions := Options;
+    RequestOptions.Destination.AllowedHosts := ['127.0.0.1'];
+    RequestOptions.Destination.PrivateAddressPolicy := papAllow;
+    RequestOptions.HostCheck := nil;
+    Exit(HTTPGet('https://127.0.0.1:' + IntToStr(Port) + '/', nil, RequestOptions));
   end;
   if Serve = sLookup then InterlockedIncrement(LookupsStarted);
   Sleep(Delay);

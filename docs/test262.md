@@ -209,14 +209,14 @@ CI's on the same commit and the same pinned checkout
   `Time zone:     UTC`.
 - **The corrections are applied.** Before discovery the coordinator applies
   each correction in `scripts/test262-patches`, compiled byte for byte into the
-  runner by `build.pas`, to `--suite-dir` with `git apply`, and prints a
+  runner by its build, to `--suite-dir` with `git apply`, and prints a
   `Correction:` line saying whether it applied it, found it already applied,
   or found the suite has none of the directories it changes files in (a
   partial suite, such as a synthetic one in a test). A correction that neither
   applies nor is already there stops the run with exit 1, naming it, and so
   does one the checkout's `HEAD` already has, whatever its working tree or
   index hold. A correction whose embedding is not valid base64 stops the run
-  too, naming it: rebuild the runner with `build.pas`. Runners started at
+  too, naming it: rebuild the runner. Runners started at
   once on one suite take turns. A suite that has such a directory needs `git`
   on the `PATH`, which the runner runs with `core.autocrlf=false` whatever the
   machine's git configuration, so a corrected file has exactly the bytes the
@@ -600,7 +600,7 @@ full conformance run:
 1. Run locally, from the repository root:
 
    ```bash
-   ./build.pas test262runner
+   lwpt build test262runner
    ./build/GocciaTest262Runner --suite-dir=<checkout> \
      --output=local-results.json
    ```
@@ -630,7 +630,9 @@ tc39/test262 pull request corrects it, `scripts/test262-patches/` holds that
 pull request's diff, named after it, with paths relative to the suite's root
 (`gh pr diff <number> --repo tc39/test262`), each file with a `--- a/` or
 `+++ b/` header and an unquoted path; `.gitattributes` keeps its bytes as
-committed. The runner applies it to every
+committed. Every build writes the patches to
+`source/generated/Goccia.Test262Corrections.inc`; commit it with a changed
+patch, as CI checks it. The runner applies them to every
 suite it runs ([What a run pins](#what-a-run-pins)), in CI and locally alike.
 A run stops once the pin includes the pull request, because the checkout's
 commit then has the correction or a changed test it no longer applies to:

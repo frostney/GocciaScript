@@ -30,8 +30,8 @@ uses
   Classes,
   SysUtils,
 
-  HTTPTypes,
-  NetworkCancellation;
+  HTTPClient.Cancellation,
+  HTTPClient.Types;
 
 const
   { Bounds one request, connect through body. }
@@ -77,9 +77,8 @@ type
     FCancellation: TNetworkCancellation;
     FURL: string;
     FPinnedHost: string;
-    FAllowedHosts: TStringList;
     FTimeoutMilliseconds: Integer;
-    FPolicy: THTTPRequestPolicy;
+    FOptions: THTTPRequestOptions;
     FResponse: THTTPResponse;
     FFailed: Boolean;
     FErrorMessage: string;
@@ -108,9 +107,8 @@ type
     property Done: PRTLEvent read FDone;
     property URL: string read FURL;
     property PinnedHost: string read FPinnedHost;
-    property AllowedHosts: TStringList read FAllowedHosts;
     property TimeoutMilliseconds: Integer read FTimeoutMilliseconds;
-    property Policy: THTTPRequestPolicy read FPolicy;
+    property Options: THTTPRequestOptions read FOptions;
     { Read once Finished. }
     property Response: THTTPResponse read FResponse;
     property Failed: Boolean read FFailed;
@@ -140,6 +138,7 @@ uses
 
   Goccia.CriticalSections,
   Goccia.EngineFault,
+  Goccia.HTTP,
   Goccia.NativeLimits,
   Goccia.ThreadLaunch;
 
@@ -169,15 +168,17 @@ begin
   FURL := AURL;
   FPinnedHost := LowerCase(APinnedHost);
   FTimeoutMilliseconds := ATimeoutMilliseconds;
-  FAllowedHosts := TStringList.Create;
-  FAllowedHosts.Add(FPinnedHost);
   FCancellation := TNetworkCancellation.Create;
   FDone := RTLEventCreate;
-  FPolicy := DefaultHTTPPolicy;
-  FPolicy.DenyPrivateRanges := True;
-  FPolicy.MaxResponseBytes := AMaxBytes;
-  FPolicy.HostCheck := CheckHost;
-  FPolicy.Cancellation := FCancellation;
+  FOptions := GocciaHTTPRequestOptions(ATimeoutMilliseconds);
+  FOptions.MaxResponseBodyBytes := AMaxBytes;
+  { never an empty list, which would allow every host: an empty name in it
+    allows none }
+  FOptions.Destination.AllowedHosts := [FPinnedHost];
+  FOptions.Destination.PrivateAddressPolicy := papDeny;
+  FOptions.Destination.RequireHTTPS := True;
+  FOptions.HostCheck := CheckHost;
+  FOptions.Cancellation := FCancellation;
 end;
 
 { also after a constructor that failed part way }
@@ -187,7 +188,6 @@ begin
     RTLEventDestroy(FDone);
   if FCancellation <> nil then
     FCancellation.Release;
-  FAllowedHosts.Free;
   inherited Destroy;
 end;
 
@@ -222,12 +222,8 @@ begin
 end;
 
 function TGocciaProviderRequest.Send: THTTPResponse;
-var
-  Headers: THTTPHeaders;
 begin
-  SetLength(Headers, 0);
-  Result := HTTPGet(FURL, Headers, FAllowedHosts, FTimeoutMilliseconds,
-    FPolicy);
+  Result := HTTPGet(FURL, WithGocciaUserAgent(nil), FOptions);
 end;
 
 procedure TGocciaProviderRequest.Perform;
@@ -349,7 +345,7 @@ var
   Worker: TGocciaProviderWorker;
 begin
   try
-    Parsed := ParseHTTPURL(AURL);
+    Parsed := ParseHTTPRequestURL(AURL);
   except
     on E: Exception do
     begin

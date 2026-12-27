@@ -14,6 +14,7 @@ uses
   Goccia.ChildProcess,
   Goccia.ProcessEncoding,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TimingUtils;
 
 type
@@ -210,7 +211,7 @@ begin
   DeleteFile(FPath);
 end;
 
-{ build.pas and Goccia.FPCSafeSEH start their compilers through RunCommand, which
+{ Goccia.FPCSafeSEH starts the compiler through RunCommand, which
   creates DefaultTProcess; this is also the check that runs on Windows. }
 procedure TChildProcessTests.TestRunCommandStartsAChildProcess;
 begin
@@ -398,27 +399,30 @@ procedure TChildProcessTests.TestAChildGetsTheLocalesBytes;
 const
   CP_LATIN1 = 28591;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
 begin
-  Saved := UseProcessCodePage(CP_UTF8);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_UTF8);
   try
     Expect<string>(ChildBytes('d' + Char($00E9) + Char($20AC))).ToBe(
       '64 c3 a9 e2 82 ac 20 64 c3 a9 e2 82 ac');
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
-  Saved := UseProcessCodePage(CP_LATIN1);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_LATIN1);
   try
     Expect<string>(ChildBytes('d' + Char($00E9) + Char($20AC))).ToBe(
       '64 c3 a9 e2 82 ac 20 64 e9 3f');
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
-  Saved := UseProcessCodePage(CP_ASCII);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_ASCII);
   try
     Expect<string>(ChildBytes('d' + Char($00E9))).ToBe('64 c3 a9 20 64 3f');
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -429,12 +433,13 @@ procedure TChildProcessTests.TestAChildGetsAPathEntryAsUTF8;
 const
   CP_LATIN1 = 28591;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Child: TChildProcess;
   Name: string;
 begin
   Name := 'd' + Char($00E9);
-  Saved := UseProcessCodePage(CP_LATIN1);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_LATIN1);
   try
     Child := TChildProcess.Create(nil);
     try
@@ -450,7 +455,7 @@ begin
       Child.Free;
     end;
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -475,7 +480,7 @@ end;
   there, and an entry Environment holds replaces the inherited one. }
 procedure TChildProcessTests.TestAChildGetsTheInheritedBytes;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Child: TGivenEnvironmentChildProcess;
   Entries: array[0..4] of RawByteString;
   Pointers: array[0..5] of PAnsiChar;
@@ -489,7 +494,8 @@ begin
   for I := 0 to High(Entries) do
     Pointers[I] := PAnsiChar(Entries[I]);
   Pointers[High(Pointers)] := nil;
-  Saved := UseProcessCodePage(CP_ASCII);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_ASCII);
   try
     Child := TGivenEnvironmentChildProcess.Create(nil);
     try
@@ -505,7 +511,7 @@ begin
       Child.Free;
     end;
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -537,14 +543,15 @@ procedure TChildProcessTests.TestAChildStartsInADirectoryTheLocaleNames;
 const
   CP_LATIN1 = 28591;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Parent, Directory, Name: string;
   Child: TChildProcess;
 begin
   Name := 'd' + Char($00E9);
   Parent := FPath + '-dir';
   Directory := IncludeTrailingPathDelimiter(Parent) + Name;
-  Saved := UseProcessCodePage(CP_LATIN1);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_LATIN1);
   try
     Expect<Boolean>(ForceDirectories(Directory)).ToBe(True);
     Child := TChildProcess.Create(nil);
@@ -568,7 +575,7 @@ begin
     end;
   finally
     RemoveTempTree(Parent);
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -579,7 +586,7 @@ procedure TChildProcessTests.TestAProgramTheLocaleNamesStarts;
 const
   CP_LATIN1 = 28591;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Parent, Program_: string;
   Script: TStringList;
   Child: TChildProcess;
@@ -587,7 +594,8 @@ var
 begin
   Parent := FPath + '-dir';
   Program_ := IncludeTrailingPathDelimiter(Parent) + 'run-' + Char($00E9);
-  Saved := UseProcessCodePage(CP_LATIN1);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_LATIN1);
   try
     Expect<Boolean>(ForceDirectories(Parent)).ToBe(True);
     Script := TStringList.Create;
@@ -614,7 +622,7 @@ begin
     end;
   finally
     RemoveTempTree(Parent);
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 

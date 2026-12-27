@@ -64,26 +64,24 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Build AFL++
         run: |
           scripts/afl/build-afl.sh
           echo "$PWD/build/afl" >> "$GITHUB_PATH"
 
       - name: Build fuzz harness
-        run: ./build.pas fuzzharness
+        run: lwpt build fuzzharness
 
       - name: Build the AFL-instrumented harness
-        # build.pas builds the engine's variant (GOCCIA_VARIANT) in a unit cache
-        # of its own and writes build/GocciaFuzzHarnessAfl; GOCCIA_FPC_FLAGS
-        # follow its own options. -B rebuilds every unit of this repository
-        # through scripts/afl/as; FPC's own runtime library stays
-        # uninstrumented. It keeps build.pas's -O4: at -O- the engine's
+        # lwpt.toml's afl compiler profile assembles every unit of this
+        # repository through scripts/afl/as; FPC's own runtime library stays
+        # uninstrumented. It keeps the harness's -O4: at -O- the engine's
         # harness runs about a third slower, and calibrating the seeds alone
         # took 19 minutes.
-        env:
-          GOCCIA_VARIANT: Afl
-          GOCCIA_FPC_FLAGS: -gl -Ct -Cr -Sa -B -Aas -FDscripts/afl
-        run: ./build.pas fuzzharness
+        run: lwpt build fuzzharness-afl
 
       - name: Verify the instrumented harness reports coverage
         # Guards against an instrumented build whose coverage map is empty
@@ -202,6 +200,9 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Install Valgrind
         run: |
           sudo apt-get update
@@ -214,20 +215,15 @@ jobs:
           echo "$PWD/build/afl" >> "$GITHUB_PATH"
 
       - name: Build fuzz harness
-        run: ./build.pas fuzzharness
+        run: lwpt build fuzzharness
 
       - name: Build the AFL-instrumented harness
-        # build.pas builds the engine's variant (GOCCIA_VARIANT) in a unit cache
-        # of its own and writes build/GocciaFuzzHarnessAfl; GOCCIA_FPC_FLAGS
-        # follow its own options. -B rebuilds every unit of this repository
-        # through scripts/afl/as; FPC's own runtime library stays
-        # uninstrumented. It keeps build.pas's -O4: at -O- the engine's
+        # lwpt.toml's afl compiler profile assembles every unit of this
+        # repository through scripts/afl/as; FPC's own runtime library stays
+        # uninstrumented. It keeps the harness's -O4: at -O- the engine's
         # harness runs about a third slower, and calibrating the seeds alone
         # took 19 minutes.
-        env:
-          GOCCIA_VARIANT: Afl
-          GOCCIA_FPC_FLAGS: -gl -Ct -Cr -Sa -B -Aas -FDscripts/afl
-        run: ./build.pas fuzzharness
+        run: lwpt build fuzzharness-afl
 
       - name: Verify the instrumented harness reports coverage
         # Guards against an instrumented build whose coverage map is empty
@@ -254,11 +250,7 @@ jobs:
           fi
 
       - name: Build the harness with heaptrc
-        # build/GocciaFuzzHarnessHeaptrc, a variant in its own unit cache
-        env:
-          GOCCIA_VARIANT: Heaptrc
-          GOCCIA_FPC_FLAGS: -gh -gl
-        run: ./build.pas fuzzharness
+        run: lwpt build fuzzharness-heaptrc
 
       - name: Write the seed snapshots
         run: ./build/GocciaFuzzHarness --write-heap-snapshot-seeds build/fuzz/heap-snapshot-corpus
@@ -388,6 +380,9 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Install Valgrind
         run: |
           sudo apt-get update
@@ -396,12 +391,12 @@ jobs:
       - name: Build test runner with heaptrc
         # -gh links the heaptrc unit; the trailing summary goes to stderr on
         # exit and names every unfreed block with its allocation site.
-        # build.pas builds the heaptrc variant (GOCCIA_VARIANT) in a unit cache of
-        # its own, as build/GocciaTestRunnerHeaptrc. The engine's own heap is
-        # outside FPC's memory manager, so heaptrc covers the Pascal side.
-        run: |
-          ./build.pas testrunner
-          GOCCIA_VARIANT=Heaptrc GOCCIA_FPC_FLAGS="-gh -gl" ./build.pas testrunner
+        # The engine's own heap is outside FPC's memory manager, so heaptrc
+        # covers the Pascal side.
+        run: lwpt build testrunner testrunner-heaptrc
+
+      - name: Build FFI fixture library
+        run: ./fixtures/ffi/build.sh
 
       - name: Run suite under heaptrc
         id: heaptrc

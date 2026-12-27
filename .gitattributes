@@ -25,3 +25,6 @@ fixtures/modules/malformed-jsonc-cr.jsonc -text
 
 # the test262 corrections: git applies them byte for byte, so a checkout must not convert their line breaks
 scripts/test262-patches/*.patch -text
+
+# lwpt's copies of the packages lwpt.lock names, collapsed in reviews
+.lwpt/** linguist-generated=true
