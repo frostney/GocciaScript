@@ -79,8 +79,8 @@ begin
   Expect<Double>(WholePart(LAST_FRACTION)).ToBe(4503599627370495.0);
   Expect<Double>(WholePart(-LAST_FRACTION)).ToBe(-4503599627370495.0);
   Expect<Double>(WholePart(1e300)).ToBe(1e300);
-  Expect<Boolean>(WholePart(Infinity) = Infinity).ToBe(True);
-  Expect<Boolean>(WholePart(NegInfinity) = NegInfinity).ToBe(True);
+  Expect<UInt64>(DoubleToBits(WholePart(Infinity))).ToBe(DoubleToBits(Infinity));
+  Expect<UInt64>(DoubleToBits(WholePart(NegInfinity))).ToBe(DoubleToBits(NegInfinity));
   Expect<Boolean>(IsNaN(WholePart(NaN))).ToBe(True);
 
   Expect<Boolean>(IsWhole(0.0)).ToBe(True);

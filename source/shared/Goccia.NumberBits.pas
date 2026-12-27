@@ -26,11 +26,11 @@ function IsWhole(const AValue: Double): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
 implementation
 
-{$IFDEF CPUX86_64}
 const
-  // from here on, a double has no fraction
-  FRACTION_LIMIT = 4503599627370496.0;
-{$ENDIF}
+  SIGN_BIT = UInt64(1) shl 63;
+  INFINITY_BITS = UInt64($7FF) shl 52;
+  // 2^52: no double from here on has a fraction
+  FRACTION_LIMIT_BITS = UInt64($433) shl 52;
 
 function Int64ToDouble(const AValue: Int64): Double;
 begin
@@ -65,11 +65,11 @@ end;
 function WholePart(const AValue: Double): Double;
 begin
   {$IFDEF CPUX86_64}
-  // false for a NaN too
-  if Abs(AValue) < FRACTION_LIMIT then
+  // the bits decide, since comparing a NaN raises an exception where the program has not masked it
+  if (DoubleToBits(AValue) and not SIGN_BIT) < FRACTION_LIMIT_BITS then
   begin
     Result := Trunc(AValue);
-    PUInt64(@Result)^ := PUInt64(@Result)^ or (PUInt64(@AValue)^ and (UInt64(1) shl 63));
+    PUInt64(@Result)^ := PUInt64(@Result)^ or (DoubleToBits(AValue) and SIGN_BIT);
   end
   else
     Result := AValue;
@@ -80,8 +80,7 @@ end;
 
 function IsWhole(const AValue: Double): Boolean;
 begin
-  // an infinity less itself is a NaN
-  Result := AValue - WholePart(AValue) = 0;
+  Result := ((DoubleToBits(AValue) and INFINITY_BITS) <> INFINITY_BITS) and (WholePart(AValue) = AValue);
 end;
 
 end.
