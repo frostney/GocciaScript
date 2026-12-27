@@ -450,6 +450,10 @@ threadvar
     adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
     the native recovers from, retrying smaller, still counts }
   HeapRefusals: Int64;
+  { the bytes of the last reservation HeapReserve refused after its collection, of any size (0: none since Goccia.VM's
+    LimitsArm or LimitsDisarm): the memory limit's message when a refusal no script could catch ends a set-up step
+    (Goccia.VM EndOnMemoryRefusal) }
+  HeapRefusedBytes: Int64;
 { weak references: GCWeakHook runs after marking/evacuation in every collection, before old space is swept.
   In it, GCSurvives says whether a cell lives on and updates P when the cell moved. The hook must not allocate. }
 var GCWeakHook: procedure = nil;
@@ -2128,7 +2132,11 @@ begin
     ReserveCollecting := False;
   end;
   Result := HeapHasRoom(Bytes);
-  if not Result then Inc(HeapRefusals);
+  if not Result then
+  begin
+    Inc(HeapRefusals);
+    if ReportBytes > 0 then HeapRefusedBytes := ReportBytes else HeapRefusedBytes := Bytes;
+  end;
   ReserveRefusedBytes := 0;
   { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
     room for is recorded, so that a refusal the script then gets counts (a request larger than the limit itself never
