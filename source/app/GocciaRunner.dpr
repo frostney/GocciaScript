@@ -321,6 +321,8 @@ begin
         if IsEngineFault(E) then
           AbortOnEngineFault(FEntryPath, E);
         FFailure := E.Message;
+        if FFailure = '' then
+          FFailure := E.ClassName;
       end;
     end;
   finally

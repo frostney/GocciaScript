@@ -1079,10 +1079,11 @@ begin
 end;
 
 function NativeStackHolds(Bytes: PtrUInt): Boolean;
-var Here: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
+var Here: Byte; Limit: PtrUInt; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
 begin
-  Result := (NativeStackLimit = 0) or
-    (PtrUInt(@Here) >= NativeStackLimit + NativeStackShare(NESTING_CHECK_MARGIN - NATIVE_STACK_MARGIN) + Bytes);
+  Limit := NativeStackLimit;
+  Result := (Limit = 0) or
+    (PtrUInt(@Here) >= Limit + NativeStackShare(NESTING_CHECK_MARGIN - NATIVE_STACK_MARGIN) + Bytes);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   Depth := NativeDepth;
   if Depth + NATIVE_DEPTH_LOAN >= NativeDepthLimit then Result := False;
