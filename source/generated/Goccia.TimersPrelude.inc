@@ -155,7 +155,7 @@ const
     '  // conversion (truncated, then taken modulo 2^32 into the signed range, NaN and the infinities 0)'#10 +
     '  function toLong(v) { return (typeof v === ''number'' ? v : +v) | 0; }'#10 +
     '  // a timeout: converted by ToNumber as a long is, then negative and NaN are 0, and past the 32-bit range it is 1, as'#10 +
-    '  // Node and Vitest''s fake timers have it, where a long would wrap modulo 2^32 (#3645)'#10 +
+    '  // Node, Bun and Vitest''s fake timers have it, where a long would wrap modulo 2^32 (ADR 0384)'#10 +
     '  function delayOf(ms) {'#10 +
     '    let d = typeof ms === ''number'' ? ms : +ms;'#10 +
     '    if (!(d > 0)) d = 0;   // NaN, negative and -0 alike'#10 +
