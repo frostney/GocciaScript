@@ -17,6 +17,9 @@ program JitLimitsTest;
   jit-limits-test reuse: one engine runs a generator function uncounted, then counts a second run that starts it
   past the optimizing tier's threshold, and prints that run's line, which must be the interpreter's.
 
+  jit-limits-test uncounted: the other way round, one engine counts a run that compiles its functions and then calls
+  them in a run that counts nothing. It prints the lines of both runs.
+
   jit-limits-test between: an engine on the main thread compiles code with define and private-member caches, another
   thread compiles, runs and frees an engine of its own, the freed memory is reused, and the first engine's compiled
   code then runs again with its own caches intact. }
@@ -424,6 +427,41 @@ begin
   end;
 end;
 
+{ a counted run, then an uncounted one that calls the functions it compiled, whose code has its charges inline and
+  has to skip them: both runs' lines }
+function RunUncounted: string;
+const
+  SETUP: UnicodeString = 'globalThis.add = (a, b) => a + b; globalThis.Point = class { constructor(x) { this.x = x; } get far() { return this.x + 1; } }; ' +
+    'globalThis.steps = { *count(n) { for (let i = 0; i < n; i++) yield i; } }; ' +
+    'globalThis.work = (n) => { let s = 0; for (let i = 0; i < n; i++) { s = add(s, i % 7); if (i % 3 === 0) s += new Point(i).far; } ' +
+    'for (const v of steps.count(20)) s += v; try { null.missing; } catch { s++; } return s; }; ' +
+    'for (let k = 0; k < 60; k++) work(30); console.log(work(50));';
+  AGAIN: UnicodeString = 'for (let k = 0; k < 60; k++) work(30); console.log(work(50), work(500));';
+var Engine: TGocciaEngine; Sink: TSink; Counted, Plain: TGocciaRunResult;
+begin
+  Sink := TSink.Create;
+  Sink.Lines := TStringList.Create;
+  try
+    Engine := NewEngine(Sink);
+    try
+      Engine.MeasureInstructions := True;
+      Counted := Engine.Run('counted.js', SETUP);
+      Check(Counted.Ok, 'the counted run failed');
+      Engine.MeasureInstructions := False;
+      Plain := Engine.Run('uncounted.js', AGAIN);
+      Check(Plain.Ok, 'the uncounted run failed');
+      Check(not Plain.HasInstructionCount, 'the uncounted run was counted');
+      Result := Format('count=%d lines=%d out=%s', [Counted.InstructionCount, Sink.Lines.Count,
+        IntToHex(OutputHash(Sink.Lines), 16)]);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Sink.Lines.Free;
+    Sink.Free;
+  end;
+end;
+
 procedure TStopsThread.Execute;
 begin
   try
@@ -472,6 +510,7 @@ begin
       WriteLn('between ok');
     end
     else if ParamStr(1) = 'reuse' then WriteLn('reuse ', RunReuse)
+    else if ParamStr(1) = 'uncounted' then WriteLn('uncounted ', RunUncounted)
     else if ParamStr(1) = 'threshold' then
     begin
       { a host's compile threshold (JitSetCompileThreshold): with GOCCIA_JITMAP, jit-limits-test.py sees what it
@@ -481,7 +520,7 @@ begin
     end
     else
     begin
-      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | between | reuse | threshold N');
+      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | between | reuse | uncounted | threshold N');
       Halt(2);
     end;
   except

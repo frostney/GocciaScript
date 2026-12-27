@@ -540,7 +540,9 @@ end;
   N units off InstrLeft, and with too few left the cold block (JitCompile), where JitChargeSlow charges them as the
   interpreter would, or the exit to PC when the cap refuses one }
 procedure JitCharge(PC, N: Integer);
+var Past: Integer;
 begin
+  Past := 0;
   { nothing counted (InstrCounted False): no charge, and no read-modify-write of InstrLeft on the way. The charge
     sits on the path the code was compiled for: inline when compiled during a counted run, else out of line with
     the uncounted path falling through }
@@ -549,7 +551,7 @@ begin
   JitChargeFails[JitChargeFailCount].OutOfLine := not JitChargeInline;
   if JitChargeInline then
   begin
-    JB($74); JB(10 + 6);                                             { je: past the charge }
+    JB($74); JB(0); Past := JitLen;                                  { je: past the charge }
     JitSubInstrLeft(N);
     JB($0F); JB($8C);                                                { jl: the cold block }
   end
@@ -559,6 +561,7 @@ begin
   end;
   JitChargeFails[JitChargeFailCount].At := JitLen;
   JD(0);
+  if JitChargeInline then JitBuf[Past - 1] := Byte(JitLen - Past);
   JitChargeFails[JitChargeFailCount].Resume := JitLen;
   JitChargeFails[JitChargeFailCount].N := N;
   JitChargeFails[JitChargeFailCount].PC := PC;
@@ -5973,8 +5976,8 @@ asm
 end;
 
 { Size writable bytes where code can name the thread's variables: within a signed 32-bit displacement of them. nil when
-  there is no such place, and then the engine asks for none again (JitNoPlace). The kernel takes an address as a wish: it gives another one when that place is taken, which
-  serves as well when it is near }
+  there is no such place, and then the engine asks for none again (JitNoPlace). The kernel takes an address as a wish:
+  it gives another one when that place is taken, which serves as well when it is near }
 function JitMapNear(Size: PtrUInt): Pointer;
 var Vars, Wish: PtrUInt; Step: Integer;
 begin
