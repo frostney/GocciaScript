@@ -3,6 +3,12 @@ description: A '/' after type arguments or an asserted type divides in declarati
 features: [types-as-comments]
 ---*/
 
+// First in the file: scripts/check-test-structure.ts looks for the test with a
+// scan that knows no type syntax and loses its place at a '/' further down.
+test("the code after the declarations runs", () => {
+  expect(ran).toBe(3);
+});
+
 export type Key = { [new Box<number> / 2]: string };
 
 export interface Members {
@@ -22,7 +28,3 @@ declare module "shapes" {
 }
 
 const ran = 6 / 2;
-
-test("the code after the declarations runs", () => {
-  expect(ran).toBe(3);
-});
