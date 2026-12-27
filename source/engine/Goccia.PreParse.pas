@@ -2292,7 +2292,7 @@ begin
       begin
         S.Next(sgRegExp);
         ParseAssignTarget;
-        if S.Kind = tkAssign then ErrHere('Rest element may not have a default initializer');
+        if S.Kind = tkAssign then ErrHere(SErrorRestElementDefault);
         if S.Kind <> tkRBracket then ErrHere('Rest element must be last element');
         Break;
       end;
@@ -2321,7 +2321,7 @@ begin
       if (X.K in [xObject, xArray]) and not X.Paren then
         Err('`...` must be followed by an assignable reference in assignment contexts', Pos);
       CheckSimpleTarget(X, tgPattern, Pos);
-      if S.Kind = tkAssign then ErrHere('Rest element may not have a default initializer');
+      if S.Kind = tkAssign then ErrHere(SErrorRestElementDefault);
       if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
       Break;
     end;

@@ -21,6 +21,7 @@ COVER='parse error: Cover initialized names are only valid in destructuring patt
 TARGET='parse error: Invalid destructuring target'
 REST='parse error: Rest element may not have a default initializer'
 QUANT='compile error: Invalid regular expression: /(quantifier bound too large/: Unterminated capturing group'
+QUANT_THEN='compile error: Invalid regular expression: /a{99999999}(/: Unterminated capturing group'
 
 # refused NAME BODY EXPECTED: BODY, inside each kind of function that is never called, is the error EXPECTED
 refused() {
@@ -49,6 +50,19 @@ refused() {
       fi
     done
     i=$((i + 1))
+  done
+}
+
+# refused_file NAME SOURCE EXPECTED: the whole file SOURCE is the error EXPECTED, lazily and eagerly
+refused_file() {
+  local name=$1 src=$2 want=$3 got lazy
+  printf '%s\n' "$src" > "$D/$name.js"
+  for lazy in 1 0; do
+    got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
+    if [ "$got" != "$want" ] || [ $rc -ne 1 ]; then
+      echo "FAIL $name GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 1: $want)"
+      fails=$((fails + 1))
+    fi
   done
 }
 
@@ -89,27 +103,26 @@ refused rest-pattern '[...[r] = []] = [];' "$REST"
 refused rest-for-of 'for ([...o.x = 1] of [[]]);' "$REST"
 refused rest-object-member '({...o.x = 1} = {});' "$REST"
 refused rest-object-name 'let r; ({...r = 1} = {});' "$REST"
-printf 'class C {\n  #x;\n  m() { [...this.#x = 1] = []; }\n  n() { ({ ...this.#x = 1 } = {}); }\n}\nconsole.log("ran");\n' > "$D/rest-private.js"
-for lazy in 1 0; do
-  got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/rest-private.js" 2>&1); rc=$?
-  if [ "$got" != "$REST" ] || [ $rc -ne 1 ]; then
-    echo "FAIL rest-private GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 1: $REST)"
-    fails=$((fails + 1))
-  fi
-done
+# a private target, one form per file: the first error stops the parse
+refused_file rest-private-array 'class C {
+  #x;
+  m() { [...this.#x = 1] = []; }
+}
+console.log("ran");' "$REST"
+refused_file rest-private-object 'class C {
+  #x;
+  n() { ({ ...this.#x = 1 } = {}); }
+}
+console.log("ran");' "$REST"
 
 # #3122: the pattern's own words do not decide whether its error is early
 refused regexp-words '/(quantifier bound too large/;' "$QUANT"
 refused regexp-words-dead 'if (false) { /(quantifier bound too large/; }' "$QUANT"
 refused regexp-words-try 'try { /(quantifier bound too large/; } catch (e) {}' "$QUANT"
-printf 'if (false) { /(quantifier bound too large/; }\nconsole.log("ran");\n' > "$D/regexp-top.js"
-for lazy in 1 0; do
-  got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/regexp-top.js" 2>&1); rc=$?
-  if [ "$got" != "$QUANT" ] || [ $rc -ne 1 ]; then
-    echo "FAIL regexp-top GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 1: $QUANT)"
-    fails=$((fails + 1))
-  fi
-done
+refused_file regexp-top 'if (false) { /(quantifier bound too large/; }
+console.log("ran");' "$QUANT"
+# a count beyond the limit does not hide a syntax error after it
+refused regexp-limit-then-error '/a{99999999}(/;' "$QUANT_THEN"
 
 # the valid neighbours
 runs cover-pattern 'const f = () => { let y; [{y = 1}] = [{}]; return y; };
@@ -126,6 +139,8 @@ runs rest-member-target 'const f = () => { const o = {}; [...o.x] = [1, 2]; retu
 console.log(f());' '2'
 runs rest-object-target 'const f = () => { let r; ({...r} = {a: 6}); return r.a; };
 console.log(f());' '6'
+runs rest-plain-expressions 'const f = () => { let r; const a = [...r = [8]]; const b = ({...r = {c: 9}}); return a[0] + b.c; };
+console.log(f());' '17'
 runs rest-pattern-target 'const f = () => { let a; [...[a]] = [7]; return a; };
 console.log(f());' '7'
 # the repetition-count limit: no early error, thrown when the literal is evaluated

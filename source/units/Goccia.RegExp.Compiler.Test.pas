@@ -192,6 +192,10 @@ begin
   // #3122: a pattern that holds the limit's words is an ordinary SyntaxError
   Expect<string>(CompileErrorKind('(quantifier bound too large', '')).ToBe('syntax');
   Expect<string>(CompileErrorKind('quantifier bound too large{2,1}', 'u')).ToBe('syntax');
+  { a syntax error after the limit is still a syntax error }
+  Expect<string>(CompileErrorKind('a{99999999}(', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{99999999})', 'u')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{99999999}b{2,99999999}', '')).ToBe('limit');
   Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 

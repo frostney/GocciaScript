@@ -17842,16 +17842,26 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     ["the words in an arrow function that is never called", "const f = () => /(quantifier bound too large/u;\n", QUANTIFIER("u"), 1, 17],
     ["the words in a try block of a method", "class C {\n  m() {\n    try { /(quantifier bound too large/; } catch (e) {}\n  }\n}\n",
       QUANTIFIER(""), 3, 11],
+    // A count past the limit does not hide a syntax error after it.
+    ["a count past the limit before a syntax error", "if (false) {\n  /a{99999999}(/;\n}\n",
+      "Invalid regular expression: /a{99999999}(/: Unterminated capturing group", 2, 3],
+    // A parenthesized assignment is not a rest element's initializer, and no
+    // simple target either.
+    ["a parenthesized assignment as a rest element's target", "let r;\n[...(r = 1)] = [];\n",
+      "Parenthesized destructuring target", 2, 8],
   ];
   for (const [desc, source, message, line, column] of cases)
     assertSyntaxError(source, desc, [], { message, line, column });
 
-  // The neighbours run: a rest element without an initializer, a parenthesized
-  // assignment's value, and a repetition count past the RegExp compiler's limit,
-  // which throws only when the literal is evaluated.
+  // The neighbours run: a rest element without an initializer, a cover-initialized
+  // object read as a pattern, a spread of an assignment in an array or object
+  // literal that is no pattern, and a repetition count past the RegExp
+  // compiler's limit, which throws only when the literal is evaluated.
   const runs: ReadonlyArray<readonly [string, string, string]> = [
     ["a rest element whose target is a pattern with a default", "let a;\n[...[a = 1]] = [];\nconsole.log(a);\n", "1\n"],
     ["a cover-initialized object read as a pattern", "let y;\n[{ y = 2 }] = [{}];\nconsole.log(y);\n", "2\n"],
+    ["a spread of an assignment in literals that are no pattern",
+      "let r;\nconst a = [...r = [8]];\nconst b = ({ ...r = { c: 9 } });\nconsole.log(a[0] + b.c);\n", "17\n"],
     ["a repetition count past the limit, never evaluated", "if (false) {\n  /a{99999999}/;\n}\nconsole.log(\"ran\");\n", "ran\n"],
     ["a repetition count past the limit, evaluated",
       "let r;\ntry {\n  /a{99999999}/;\n  r = \"made\";\n} catch (e) {\n  r = e.name;\n}\nconsole.log(r);\n", "SyntaxError\n"],

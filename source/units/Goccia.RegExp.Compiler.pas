@@ -205,6 +205,10 @@ type
     FAltStackDepth: Integer;
     FModifier: TModifierState;
     FUnicode: Boolean;
+    { a repetition count beyond REGEXP_MAX_QUANTIFIER_BOUND was read: Compile
+      raises ERegExpQuantifierLimit once the rest of the pattern has compiled,
+      so a syntax error anywhere in the pattern is reported as one (#3122) }
+    FQuantifierLimitHit: Boolean;
     FUnicodeSets: Boolean;
     // CompileRegExp's AMatchCodePoints: the program reads code points, as
     // FUnicode's does, with FUnicode's syntax and case folding left off.
@@ -3836,8 +3840,11 @@ begin
   end;
   if (MinCount > REGEXP_MAX_QUANTIFIER_BOUND) or
      (MaxCount > REGEXP_MAX_QUANTIFIER_BOUND) then
-    raise ERegExpQuantifierLimit.Create(
-      'Invalid regular expression: quantifier bound too large');
+  begin
+    { the atom stays as one copy; the program is never used }
+    FQuantifierLimitHit := True;
+    Exit;
+  end;
   try
     CheckTableResize(0, BodyLen, SizeOf(UInt32));
     SetLength(BodyCode, BodyLen);
@@ -4369,6 +4376,9 @@ begin
   PreScanNamedGroups;
   ValidateNamedGroups;
   CompilePattern;
+  if FQuantifierLimitHit then
+    raise ERegExpQuantifierLimit.Create(
+      'Invalid regular expression: quantifier bound too large');
   SetLength(FCode, FCodeLen);
   { from zeroed memory, padding included (see ClearStartCheck) }
   Result := Default(TRegExpProgram);

@@ -26661,8 +26661,8 @@ begin
 end;
 
 { the target of an AssignmentRestElement or AssignmentRestProperty written with an initializer (`...t = v`): an
-  assignment to a name, a member, a private member or a pattern, not in parentheses (13.15.5.1: neither rest form has
-  an Initializer) }
+  assignment to a name, a member, a private member or a pattern, not in parentheses (ES2026 §13.15.5: neither rest
+  form has an Initializer) }
 function IsRestTargetWithDefault(const AArgument: TGocciaExpression): Boolean;
 begin
   Result := Assigned(AArgument) and not AArgument.Parenthesized and
