@@ -440,7 +440,7 @@ static void one_engine_per_thread(void) {
 
 /* ---- cases: the interface ---- */
 
-#define TEXT(literal) literal, sizeof literal - 1
+#define SIZED(literal) literal, sizeof literal - 1
 
 static goccia_value evaluate(goccia_engine engine, const char *source) {
   goccia_value value;
@@ -485,31 +485,31 @@ static void text_in_and_out(void) {
   goccia_value value;
   uint16_t *units;
   size_t length;
-  WORKS(goccia_new_string, engine, TEXT("a\0\xc3\xa4\xf0\x9f\x98\x80"), &value);
-  expect_text(engine, value, TEXT("a\0\xc3\xa4\xf0\x9f\x98\x80"));
+  WORKS(goccia_new_string, engine, SIZED("a\0\xc3\xa4\xf0\x9f\x98\x80"), &value);
+  expect_text(engine, value, SIZED("a\0\xc3\xa4\xf0\x9f\x98\x80"));
   WORKS(goccia_to_utf16, engine, value, &units, &length);
   if (length != 5 || units[1] != 0 || units[2] != 0xe4 || units[3] != 0xd83d || units[4] != 0xde00 || units[5] != 0)
     fail("goccia_to_utf16 gave %lu units", (unsigned long)length);
   lib.goccia_free(units);
   lib.goccia_unref(value);
   WORKS(goccia_new_string, engine, "to the NUL", GOCCIA_NUL_TERMINATED, &value);
-  expect_text(engine, value, TEXT("to the NUL"));
+  expect_text(engine, value, SIZED("to the NUL"));
   lib.goccia_unref(value);
   WORKS(goccia_new_string, engine, NULL, 0, &value);
-  expect_text(engine, value, TEXT(""));
+  expect_text(engine, value, SIZED(""));
   lib.goccia_unref(value);
   /* an unpaired surrogate is exact in UTF-16 and U+FFFD in UTF-8 */
   WORKS(goccia_new_string_utf16, engine, UNITS, 6, &value);
   WORKS(goccia_to_utf16, engine, value, &units, &length);
   if (length != 6 || memcmp(units, UNITS, sizeof UNITS) != 0) fail("unpaired surrogates did not come back");
   lib.goccia_free(units);
-  expect_text(engine, value, TEXT("a\xef\xbf\xbd\0\xef\xbf\xbd\xf0\x9f\x98\x80"));
+  expect_text(engine, value, SIZED("a\xef\xbf\xbd\0\xef\xbf\xbd\xf0\x9f\x98\x80"));
   lib.goccia_unref(value);
   /* a lone byte, an overlong form, a surrogate and a character cut short */
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, TEXT("a\xff"), &value);
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, TEXT("\xc0\x80"), &value);
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, TEXT("\xed\xa0\x80"), &value);
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, TEXT("\xe2\x82"), &value);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, SIZED("a\xff"), &value);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, SIZED("\xc0\x80"), &value);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, SIZED("\xed\xa0\x80"), &value);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, SIZED("\xe2\x82"), &value);
   expect_held(engine, 0);
   destroy(engine);
 }
@@ -536,10 +536,10 @@ static void values_and_scopes(void) {
   WORKS(goccia_type_of, engine, object, &type);
   if (type != GOCCIA_TYPE_OBJECT) fail("an object's type is %d", type);
   WORKS(goccia_scope_open, engine, &outer);
-  WORKS(goccia_get, engine, object, TEXT("name"), &value);
+  WORKS(goccia_get, engine, object, SIZED("name"), &value);
   WORKS(goccia_scope_open, engine, &inner);
   WORKS(goccia_new_number, engine, 0.5, &value);
-  WORKS(goccia_get, engine, object, TEXT("x"), &kept);
+  WORKS(goccia_get, engine, object, SIZED("x"), &kept);
   expect_held(engine, 4);
   WORKS(goccia_scope_close, engine, inner, kept);
   expect_held(engine, 3);
@@ -557,7 +557,7 @@ static void values_and_scopes(void) {
   FAILS(GOCCIA_RELEASED, goccia_ref, kept);
   if (lib.goccia_unref(none) != GOCCIA_OK) fail("letting go of no value failed");
   FAILS(GOCCIA_NO_VALUE, goccia_ref, none);
-  FAILS(GOCCIA_NO_VALUE, goccia_get, engine, none, TEXT("x"), &value);
+  FAILS(GOCCIA_NO_VALUE, goccia_get, engine, none, SIZED("x"), &value);
   WORKS(goccia_global, engine, &global);
   /* of a script's declarations, var and function are properties of the global object */
   lib.goccia_unref(evaluate(engine, "var a = 1; function b() {} let c = 1; const d = 1; class e {}"));
@@ -568,9 +568,9 @@ static void values_and_scopes(void) {
     if ((type != GOCCIA_TYPE_UNDEFINED) != (i < 2)) fail("the global object's %s is of type %d", declared, type);
     lib.goccia_unref(value);
   }
-  WORKS(goccia_get, engine, global, TEXT("point"), &value);
-  WORKS(goccia_get, engine, value, TEXT("name"), &kept);
-  expect_text(engine, kept, TEXT("here"));
+  WORKS(goccia_get, engine, global, SIZED("point"), &value);
+  WORKS(goccia_get, engine, value, SIZED("name"), &kept);
+  expect_text(engine, kept, SIZED("here"));
   lib.goccia_unref(kept);
   lib.goccia_unref(value);
   lib.goccia_unref(global);
@@ -588,14 +588,14 @@ static void mistakes(void) {
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_number, engine, 1, NULL);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, NULL, 3, &value);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, NULL, GOCCIA_NUL_TERMINATED, &value);
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_run, engine, TEXT("x"), TEXT("1"), 3, NULL);
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_function, engine, TEXT("f"), 0, NULL, NULL, NULL, &value);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_run, engine, SIZED("x"), SIZED("1"), 3, NULL);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_function, engine, SIZED("f"), 0, NULL, NULL, NULL, &value);
   old = evaluate(engine, "({})");
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_to_text, engine, old, NULL, &length);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_call, engine, old, old, NULL, 1, &result);
   /* the script's own mistake is no refusal */
   FAILS(GOCCIA_THROWN, goccia_call, engine, old, old, NULL, 0, &result);
-  FAILS(GOCCIA_THROWN, goccia_run, engine, TEXT("x"), TEXT("null.x"), GOCCIA_SOURCE_SCRIPT, NULL);
+  FAILS(GOCCIA_THROWN, goccia_run, engine, SIZED("x"), SIZED("null.x"), GOCCIA_SOURCE_SCRIPT, NULL);
   destroy(engine);
   FAILS(GOCCIA_ENGINE_ENDED, goccia_to_number, engine, old, &number);
   if (number != 0) fail("a failed call left %g as its result", number);
@@ -611,7 +611,7 @@ static void mistakes(void) {
   FAILS(GOCCIA_OTHER_ENGINE, goccia_to_number, engine, old, &number);
   destroy(engine);
   WORKS(goccia_config_new, &config);
-  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_language, config, TEXT("compat-everything"), 1);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_language, config, SIZED("compat-everything"), 1);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_time_limit, config, -1);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_set_time_limit, NULL, 1);
   lib.goccia_config_free(config);
@@ -630,7 +630,7 @@ static void errors_in_detail(void) {
   goccia_error *error = NULL, *later = NULL;
   goccia_value value, message;
   pthread_t thread;
-  goccia_status status = lib.goccia_run(engine, TEXT("made.js"), TEXT("const make = () => {\n  throw new RangeError('too far');\n};\nmake();"),
+  goccia_status status = lib.goccia_run(engine, SIZED("made.js"), SIZED("const make = () => {\n  throw new RangeError('too far');\n};\nmake();"),
                                         GOCCIA_SOURCE_SCRIPT, NULL, &error);
   if (status != GOCCIA_THROWN || lib.goccia_error_status(error) != status) fail("the run returned %d", status);
   if (strcmp(lib.goccia_error_name(error, NULL), "RangeError") || strcmp(lib.goccia_error_message(error, NULL), "too far"))
@@ -641,17 +641,17 @@ static void errors_in_detail(void) {
     fail("the error was made in %s:%d:%d", lib.goccia_error_file(error, NULL), lib.goccia_error_line(error),
          lib.goccia_error_column(error));
   /* later calls change nothing about it, and its value is held by it alone */
-  FAILS(GOCCIA_NOT_COMPILED, goccia_run, engine, TEXT("x"), TEXT("let = ;"), GOCCIA_SOURCE_SCRIPT, NULL);
+  FAILS(GOCCIA_NOT_COMPILED, goccia_run, engine, SIZED("x"), SIZED("let = ;"), GOCCIA_SOURCE_SCRIPT, NULL);
   expect_held(engine, 1);
   lib.goccia_error_value(error, &value);
-  WORKS(goccia_get, engine, value, TEXT("message"), &message);
-  expect_text(engine, message, TEXT("too far"));
+  WORKS(goccia_get, engine, value, SIZED("message"), &message);
+  expect_text(engine, message, SIZED("too far"));
   lib.goccia_unref(message);
   start(&thread, free_error, error);
   THREADS(pthread_join(thread, NULL));
   expect_held(engine, 0);
   /* something else than an error is thrown, and the error lives longer than its engine */
-  status = lib.goccia_run(engine, TEXT("x"), TEXT("throw 42"), GOCCIA_SOURCE_SCRIPT, NULL, &later);
+  status = lib.goccia_run(engine, SIZED("x"), SIZED("throw 42"), GOCCIA_SOURCE_SCRIPT, NULL, &later);
   destroy(engine);
   if (status != GOCCIA_THROWN || *lib.goccia_error_name(later, NULL) || strcmp(lib.goccia_error_message(later, NULL), "42"))
     fail("throw 42 gave %d and %s", status, lib.goccia_error_message(later, NULL));
@@ -696,10 +696,10 @@ static goccia_status call_first(goccia_engine engine, void *data, const goccia_v
 static goccia_status refuse(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
                             size_t count, goccia_value *result, goccia_error **error) {
   (void)self, (void)arguments, (void)data, (void)result;
-  if (count == 0) return lib.goccia_fail(TEXT("the disk is full"), error);
+  if (count == 0) return lib.goccia_fail(SIZED("the disk is full"), error);
   if (count == 1) return 1000; /* a status of the program's own, and no error */
   if (count == 2) return lib.goccia_throw(engine, arguments[1], error);
-  if (count == 3) return lib.goccia_throw_error(engine, TEXT("RangeError"), TEXT("not that far"), error);
+  if (count == 3) return lib.goccia_throw_error(engine, SIZED("RangeError"), SIZED("not that far"), error);
   return GOCCIA_THROWN; /* without having thrown */
 }
 
@@ -710,7 +710,7 @@ static goccia_status meddle(goccia_engine engine, void *data, const goccia_value
   counter->kept = arguments[0];
   WORKS(goccia_ref, counter->kept);
   FAILS(GOCCIA_REFUSED, goccia_engine_free, engine);
-  FAILS(GOCCIA_REFUSED, goccia_run, engine, TEXT("x"), TEXT("1"), GOCCIA_SOURCE_SCRIPT, NULL);
+  FAILS(GOCCIA_REFUSED, goccia_run, engine, SIZED("x"), SIZED("1"), GOCCIA_SOURCE_SCRIPT, NULL);
   FAILS(GOCCIA_REFUSED, goccia_run_pending, engine, 0);
   return GOCCIA_OK;
 }
@@ -825,7 +825,7 @@ static void stop_a_call(goccia_engine engine) {
   holder = evaluate(engine, "({ get slow() { return 1 }, get never() { for (;;) {} } })");
   /* what is read for the call before it leaves it its ticket */
   WORKS(goccia_make_stoppable, engine, &shared.ticket);
-  WORKS(goccia_get, engine, holder, TEXT("slow"), &result);
+  WORKS(goccia_get, engine, holder, SIZED("slow"), &result);
   lib.goccia_unref(result);
   WORKS(goccia_call, engine, function, self, NULL, 0, &result);
   lib.goccia_unref(result);
@@ -846,7 +846,7 @@ static void stop_a_call(goccia_engine engine) {
   lib.goccia_error_free(error);
   WORKS(goccia_make_stoppable, engine, &shared.ticket);
   start(&thread, stop_soon, NULL);
-  status = lib.goccia_get(engine, holder, TEXT("never"), &result, NULL);
+  status = lib.goccia_get(engine, holder, SIZED("never"), &result, NULL);
   THREADS(pthread_join(thread, NULL));
   if (status != GOCCIA_STOPPED) fail("a stopped getter gave %d", status);
   /* the call that it was read for is stopped before it begins, and the one after that runs */
@@ -898,7 +898,7 @@ static void *use_foreign_engine(void *unused) {
   char *text;
   size_t length;
   (void)unused;
-  FAILS(GOCCIA_WRONG_THREAD, goccia_run, engine, TEXT("x"), TEXT("1"), GOCCIA_SOURCE_SCRIPT, &result);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_run, engine, SIZED("x"), SIZED("1"), GOCCIA_SOURCE_SCRIPT, &result);
   if (memcmp(&result, &none, sizeof none)) fail("a refused run left a result");
   FAILS(GOCCIA_WRONG_THREAD, goccia_run_pending, engine, 0);
   FAILS(GOCCIA_WRONG_THREAD, goccia_pending_state, engine, &left, NULL);
@@ -908,11 +908,11 @@ static void *use_foreign_engine(void *unused) {
   FAILS(GOCCIA_WRONG_THREAD, goccia_scope_open, engine, &scope);
   FAILS(GOCCIA_WRONG_THREAD, goccia_held_count, engine, &count);
   FAILS(GOCCIA_WRONG_THREAD, goccia_new_number, engine, 1, &result);
-  FAILS(GOCCIA_WRONG_THREAD, goccia_new_string, engine, TEXT("a"), &result);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_new_string, engine, SIZED("a"), &result);
   FAILS(GOCCIA_WRONG_THREAD, goccia_type_of, engine, value, &type);
   FAILS(GOCCIA_WRONG_THREAD, goccia_to_number, engine, value, &number);
   FAILS(GOCCIA_WRONG_THREAD, goccia_to_text, engine, value, &text, &length);
-  FAILS(GOCCIA_WRONG_THREAD, goccia_get, engine, value, TEXT("a"), &result);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_get, engine, value, SIZED("a"), &result);
   FAILS(GOCCIA_WRONG_THREAD, goccia_call, engine, value, none, NULL, 0, &result);
   FAILS(GOCCIA_WRONG_THREAD, goccia_engine_free, engine);
   return NULL;
@@ -924,7 +924,7 @@ static void engine_stays_on_its_thread(void) {
   shared.value = evaluate(shared.engine, "'the owner\\'s'");
   start(&thread, use_foreign_engine, NULL);
   THREADS(pthread_join(thread, NULL));
-  expect_text(shared.engine, shared.value, TEXT("the owner's"));
+  expect_text(shared.engine, shared.value, SIZED("the owner's"));
   expect_held(shared.engine, 1);
   expect(shared.engine, GOCCIA_OK, "2 + 2", "4");
   destroy(shared.engine);
@@ -965,7 +965,7 @@ static void release_from_other_threads(void) {
   expect_held(shared.engine, MANY);
   for (i = 0; i < TOGETHER; i++) start(&threads[i], let_go, (void *)(intptr_t)i);
   for (i = 0; i < MANY; i++) {
-    WORKS(goccia_new_string, shared.engine, TEXT("meanwhile"), &value);
+    WORKS(goccia_new_string, shared.engine, SIZED("meanwhile"), &value);
     if (lib.goccia_unref(value) != GOCCIA_OK) fail("goccia_unref failed");
   }
   for (i = 0; i < TOGETHER; i++) THREADS(pthread_join(threads[i], NULL));
