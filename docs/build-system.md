@@ -625,7 +625,7 @@ lwpt compiles in its own per-user cache directory, outside the checkout, and kee
 | Strip symbols, smart linking | — | `-Xs`, `-CX -XX` |
 | Define | — | `-dPRODUCTION` |
 
-The Pascal test programs and the TOML compliance runner take the mode's flags as they are. The engine is not written for the development checks, so its programs' entries add `-O4 -dPRODUCTION -Ct- -Cr- -Sa-` in both modes. An entry's flags must not ask for debug info: FPC strips nothing from a program that has any, so a release build would grow from 15 to 50 MB. A WebAssembly entry adds `-g- -Xs-`, since `wasm-ld` cannot link FPC's debug info ([WebAssembly](webassembly.md#building)). `python3 scripts/lwpt-flags.py <entry>` prints an entry's flags.
+The Pascal test programs and the TOML compliance runner take the mode's flags as they are. The engine is not written for the development checks, so its programs' entries add `-O4 -dPRODUCTION -Ct- -Cr- -Sa-` in both modes. An entry's flags must not ask for debug info: FPC strips nothing from a program that has any, so a release build would grow from 15 to 50 MB. A WebAssembly entry adds `-g- -Xs`, since `wasm-ld` cannot link FPC's debug info ([WebAssembly](webassembly.md#building)). `python3 scripts/lwpt-flags.py <entry>` prints an entry's flags.
 
 ### `Goccia.inc`
 

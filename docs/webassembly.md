@@ -34,8 +34,9 @@ them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnr
 RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
 links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
 dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
-leaves out the functions, data and imports nothing references, and keeps the name section, so a trap names its
-functions; the module carries no DWARF, since `wasm-ld` cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
+leaves out the functions, data and imports nothing references. The module carries no DWARF, since `wasm-ld` cannot read
+the symbols FreePascal writes for it, and no name section, since `--compress-relocations` needs a stripped module, so a
+trap names its functions by number only. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
 
 The entries pass `--compress-relocations` and `-O2` to `wasm-ld`. Release builds (`--mode release`) also run Binaryen's

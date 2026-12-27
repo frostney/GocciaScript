@@ -940,7 +940,7 @@ const
   SErrorMapGroupByRequiresIterable = 'Map.groupBy requires an iterable as first argument';
   SErrorMapGroupByRequiresCallback = 'Map.groupBy requires a callback function as second argument';
   SErrorMathClampInvalidRange = 'Invalid range in Math.clamp';
-  SErrorSemverInvalidIncrement = 'invalid increment';
+  SErrorSemverInvalidIncrement = 'invalid increment argument: %s';
   SErrorJSON5StringifyError = 'JSON5.stringify error: %s';
 
   // GC memory limit

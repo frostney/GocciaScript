@@ -357,7 +357,8 @@ flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas"], link-files = true } }
 
 # The WebAssembly programs (docs/webassembly.md), with ICU from scripts/build-wasm-icu.sh build/wasm-icu. wasm-ld cannot
-# read the symbols FPC writes for its debug information, so they have none and keep the names section instead.
+# read the symbols FPC writes for its debug information, so they have none, and --compress-relocations needs a stripped
+# module, so they have no function names either (-Xs).
 
 [build.runner-wasm]
 source = "source/app/GocciaRunner.dpr"
@@ -365,7 +366,7 @@ output = "build/wasm32-wasip1/GocciaRunner"
 default = false
 depends = ["runner-recorder"]
 target = { os = "wasip1", architecture = "wasm32" }
-flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs-", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-Flbuild/wasm-icu/lib"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-Flbuild/wasm-icu/lib"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
@@ -375,6 +376,6 @@ output = "build/wasm32-wasip1/GocciaTestRunner"
 default = false
 depends = ["testrunner-recorder"]
 target = { os = "wasip1", architecture = "wasm32" }
-flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs-", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-Flbuild/wasm-icu/lib"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-Flbuild/wasm-icu/lib"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/testrunner", "build/snapshots/testrunner"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
