@@ -431,11 +431,11 @@ end;
   has to skip them: both runs' lines }
 function RunUncounted: string;
 const
-  SETUP: UnicodeString = 'globalThis.add = (a, b) => a + b; globalThis.Point = class { constructor(x) { this.x = x; } get far() { return this.x + 1; } }; ' +
+  SETUP: UnicodeString = 'const add = (a, b) => a + b; globalThis.Point = class { constructor(x) { this.x = x; } get far() { return this.x + 1; } }; ' +
     'globalThis.steps = { *count(n) { for (let i = 0; i < n; i++) yield i; } }; ' +
-    'globalThis.work = (n) => { let s = 0; for (let i = 0; i < n; i++) { s = add(s, i % 7); if (i % 3 === 0) s += new Point(i).far; } ' +
+    'const work = (n) => { let s = 0; for (let i = 0; i < n; i++) { s = add(s, i % 7); if (i % 3 === 0) s += new Point(i).far; } ' +
     'for (const v of steps.count(20)) s += v; try { null.missing; } catch { s++; } return s; }; ' +
-    'for (let k = 0; k < 60; k++) work(30); console.log(work(50));';
+    'globalThis.work = work; for (let k = 0; k < 60; k++) work(30); console.log(work(50));';
   AGAIN: UnicodeString = 'for (let k = 0; k < 60; k++) work(30); console.log(work(50), work(500));';
 var Engine: TGocciaEngine; Sink: TSink; Counted, Plain: TGocciaRunResult;
 begin
