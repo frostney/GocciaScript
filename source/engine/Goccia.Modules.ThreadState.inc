@@ -16,6 +16,8 @@ ThreadStateAdd(WaitingImports, SizeOf(WaitingImports), 'Goccia.Modules.WaitingIm
 ThreadStateAdd(LoadPasses, SizeOf(LoadPasses), 'Goccia.Modules.LoadPasses');
 ThreadStateAdd(LoadPass, SizeOf(LoadPass), 'Goccia.Modules.LoadPass');
 ThreadStateAdd(LoadWaits, SizeOf(LoadWaits), 'Goccia.Modules.LoadWaits');
+ThreadStateAdd(LastAttempt, SizeOf(LastAttempt), 'Goccia.Modules.LastAttempt');
+ThreadStateAdd(HookMayWait, SizeOf(HookMayWait), 'Goccia.Modules.HookMayWait');
 ThreadStateAdd(AMSCtor, SizeOf(AMSCtor), 'Goccia.Modules.AMSCtor');
 ThreadStateAdd(HostModSource, SizeOf(HostModSource), 'Goccia.Modules.HostModSource');
 ThreadStateAdd(JSModSources, SizeOf(JSModSources), 'Goccia.Modules.JSModSources');

@@ -31,6 +31,10 @@ first that answers:
    specifiers, resolved against the importing file's directory.
 4. **Bare specifiers** — a package name, resolved against `node_modules` only
    when the capability below has been granted.
+5. **The embedding host's callback** — a name none of these knows goes to
+   `Engine.ModuleFallback`, when the host set one. Beside a module that is no
+   file it is asked before the resolver; see
+   [A callback for every name](late-modules.md#a-callback-for-every-name).
 
 Steps 2–4 all end in the same extension probe: the exact path first, then the
 TypeScript source candidates for a `.js`-style specifier, then each configured

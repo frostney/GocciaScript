@@ -3397,11 +3397,15 @@ begin
   PushRoot(MkPtr(NewArray(0, 4)));
   if not GetIterator(Arg(Args, Argc, 1), It) then begin PopRoots(2); Exit(False); end;
   PushRoot(It);
+  { as many values as the iterable yields, and a string's or an array's iterator runs no script code between them: each
+    step polls the limits, and the list's growth is reserved first, so that the list stays within the memory limit
+    (IteratorToList closes no iterator on an abrupt end, and neither does a limit) }
   while True do
   begin
+    if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     if not IteratorStep(RootAt(TempTop - 1), V, Done) then begin PopRoots(3); Exit(False); end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(3); Exit(False); end;
   end;
   DefineOwn(RootAt(TempTop - 3), AtomErrors, RootAt(TempTop - 2), pfHidden);
   Res := RootAt(TempTop - 3);
@@ -3749,12 +3753,25 @@ begin
   Result := MkPtr(O);
 end;
 
-procedure MapAppend(M, K, V: TValue);
-var E, NE, Ix: PValueArray; N, Cap: Integer;
+{ entry K, V appended to M. The entries' growth is reserved before it is made, and the index's after the entries
+  have grown, so that the new entries count and the old ones can be collected (HeapReserveCell, ADR 0202), and a
+  table an iterable fills stays within the memory limit: False, with M's contents unchanged (its entries may have
+  grown room) and the refusal recorded for the caller's RangeError (ThrowMemoryLimit), when one does not fit after a
+  full collection. Collects: M, K and V stay rooted }
+function MapAppend(M, K, V: TValue): Boolean;
+var E, NE, Ix: PValueArray; N, Cap, IxCap: Integer;
 begin
   PushRoot(M); PushRoot(K); PushRoot(V);
   E := MapEntries(M);
   N := E^.Len;
+  if (N + 2 > Integer(E^.Cap)) and
+    not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(E^.Cap) * 2 * SizeOf(TValue)) then
+  begin
+    PopRoots(3);
+    Exit(False);
+  end;
+  M := RootAt(TempTop - 3);
+  E := MapEntries(M);
   if N + 2 > Integer(E^.Cap) then
   begin
     NE := NewValueArray(E^.Cap * 2);
@@ -3768,9 +3785,20 @@ begin
     { the entries keep their places: an iterator in the old list goes on at the same index in the new one }
     if (E^.Hdr.Extra and MEL_ITERATED) <> 0 then MapListForward(E, NE, False);
   end;
-  { room in the index for one more entry, current for this GC epoch }
+  { room in the index for one more entry, current for this GC epoch; a larger index reserved first (MapRebuild's for
+    N div 2 + 1 entries) }
   Ix := MapIndex(RootAt(TempTop - 3));
   Cap := IntOf(Ix^.Data[MIX_MASK]) + 1;
+  if (N div 2 + 1) * 2 > Cap then
+  begin
+    IxCap := 8;
+    while IxCap < (N div 2 + 1) * 2 + 2 do IxCap := IxCap * 2;
+    if not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(MIX_SLOTS + IxCap) * SizeOf(TValue)) then
+    begin
+      PopRoots(3);
+      Exit(False);
+    end;
+  end;
   if not MapIndexValid(RootAt(TempTop - 3)) or ((N div 2 + 1) * 2 > Cap) then
   begin
     M := RootAt(TempTop - 3);
@@ -3786,6 +3814,7 @@ begin
   E^.Len := N + 2;
   MapIndexInsert(MapIndex(M), E, N div 2);
   SetMapCount(M, MapCount(M) + 1);
+  Result := True;
 end;
 
 { 24.1.1.2 AddEntriesFromIterable (Pairs: [key, value] entry objects) / 24.2.1.1 Set step 8: Adder called on
@@ -3807,6 +3836,10 @@ begin
   PushRoot(It); PushRoot(NextM);
   while True do
   begin
+    { as many entries as the iterable yields, and with a built-in iterator and adder no step reaches a back edge or a
+      call to script: each polls the limits, so that a collection that found the heap over the memory limit is refused
+      here rather than after the whole table is built (an abrupt completion, which closes the iterator) }
+    if not PollInterrupt then Exit(Fail(True));
     if not IteratorStepRec(RootAt(Base + 2), RootAt(Base + 3), V, Done) then Exit(Fail(False));
     if Done then Break;
     PushRoot(V);
@@ -3908,7 +3941,7 @@ begin
   if not MapKeyHashed(K) then Exit(False);
   I := MapFind(Args[0], K);
   if I >= 0 then ValueArrayStore(MapEntries(Args[0]), I + 1, Arg(Args, Argc, 2))
-  else MapAppend(Args[0], K, Arg(Args, Argc, 2));
+  else if not MapAppend(Args[0], K, Arg(Args, Argc, 2)) then Exit(ThrowMemoryLimit);
   Res := Args[0];
   Result := True;
 end;
@@ -3984,7 +4017,7 @@ begin
   K := Arg(Args, Argc, 1);
   if IsNumber(K) then begin if NumOf(K) = 0 then K := MkInt(0) else K := MkNumber(NumOf(K)); end;
   if not MapKeyHashed(K) then Exit(False);
-  if MapFind(Args[0], K) < 0 then MapAppend(Args[0], K, K);
+  if (MapFind(Args[0], K) < 0) and not MapAppend(Args[0], K, K) then Exit(ThrowMemoryLimit);
   Res := Args[0];
   Result := True;
 end;

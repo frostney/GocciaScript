@@ -784,23 +784,23 @@ console.log("What a decorator may be...");
 
 console.log("A body that warning mode skips...");
 {
-  // A body that --warning-unsupported-features skips is stepped over with the
-  // goal each token needs, which the tests under
+  // A body that --warning-unsupported-features skips is read by the parser
+  // as it reads one that runs, which the tests under
   // tests/language/statements/unsupported-features and
   // tests/language/asi/unsupported-features check. The step stays linear: one
   // parse of a body eight times as long takes about as long as eight of the
   // shorter one, in one process (scripts/test-cli/growth.ts). Function()
-  // parses with the warning policy of the run and skips the body of a
-  // `for (;;)` loop there, through the same step as a function's body; a
-  // function declaration it reads instead. On x86_64 Linux one parse of
-  // 4,000 lines took 1.16 times as long as eight of 500, and with a copy
-  // that looks back over every earlier token at each `(` 7.85 times;
-  // neither was measured on the macOS Intel runner.
+  // parses with the warning policy of the run and skips a `for (;;)` or
+  // `while` loop there; a function declaration it reads instead, so the nest
+  // of skipped functions is read through a ShadowRealm, which skips it. On
+  // x86_64 Linux the four checks below gave ratios from 0.50 to 1.15 (#3585);
+  // a read that grows with the square of its size gives about 8. None was
+  // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-skipped-body-");
   try {
     expectGrowsLinearly("a body that warning mode skips", tmp, {
       source: `const prepare = (size) =>
-  "for (;;) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); function* g() { yield /{/ }\\n".repeat(size) + "}\\n";
+  "for (;;) {\\n" + "a = b / 2; b /= 2; /[/{]/.test(\`\${a / 2}}\`); if (a) {} /}/.test(b); (function* g() { yield /{/ });\\n".repeat(size) + "}\\n";
 const work = (text) => Function("a", "b", text);`,
       unit: "lines",
       run: "parse",
@@ -808,9 +808,11 @@ const work = (text) => Function("a", "b", text);`,
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
     }, 500, { bound: 2.5, timeout: 180_000 });
     // A class expression's `extends` clause may hold another class, whose own
-    // clause holds another, and the step follows each from its `class` to the
+    // clause holds another, and the parse reads each from its `class` to the
     // `}` of its body once (#3547): a nest of classes in `extends` clauses,
-    // each level one more class, after which a `/` divides.
+    // each level one more class, after which a `/` divides. The nest stays
+    // under the parser's nesting limit, which a skipped body meets as one that
+    // runs does.
     expectGrowsLinearly("a nest of classes in extends clauses in a skipped body", tmp, {
       source: `const prepare = (size) =>
   "for (;;) { const C = " + "class extends ".repeat(size) + "Object" + " {}".repeat(size) + " / 2 }\\n";
@@ -819,10 +821,293 @@ const work = (text) => Function(text);`,
       run: "parse",
       runs: "parses",
       args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
-    }, 500, { bound: 2.5, timeout: 180_000 });
+    }, 60, { bound: 2.5, timeout: 180_000 });
+    // A skipped statement is read once, with its option on, so one skipped
+    // inside another is not read again for each statement around it (#3585):
+    // a nest of function declarations and a nest of `while` loops, each
+    // skipped at its outermost statement.
+    expectGrowsLinearly("a nest of skipped function declarations", tmp, {
+      source: `const prepare = (size) => "function g() { ".repeat(size) + "}".repeat(size);
+const realm = new ShadowRealm();
+const work = (text) => realm.evaluate(text);`,
+      unit: "functions",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-shadowrealm"],
+    }, 50, { bound: 2.5, timeout: 180_000 });
+    expectGrowsLinearly("a nest of skipped while loops", tmp, {
+      source: `const prepare = (size) => "while (a) ".repeat(size) + "a--;";
+const work = (text) => Function("a", text);`,
+      unit: "loops",
+      run: "parse",
+      runs: "parses",
+      args: ["--warning-unsupported-features", "--unsafe-function-constructor"],
+    }, 50, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
+}
+
+// -- A skipped statement is read as the parser reads it (#3585, #3589, #3630, #3637, #3083) --
+
+console.log("A skipped statement is read as the parser reads it...");
+{
+  // Under --warning-unsupported-features a statement of a kind that is off is
+  // read as the parser reads it with the options of the kinds it skips on,
+  // and dropped: where that parse refuses the source, warning recovery gives
+  // the same SyntaxError at the same place, and nothing of the source runs.
+  const compat = ["--compat-var", "--compat-function", "--compat-traditional-for-loop",
+    "--compat-for-in-loop", "--compat-while-loops", "--compat-label"];
+  for (const [desc, source, compatExtra, message, line, column] of [
+    ["a for(;;) body that begins no statement (#3637)",
+      'const o = {};\nfor (;;) ) {}\nconsole.log("after");\n', [], "Expected expression", 2, 10],
+    ["a for...in body that begins no statement (#3637)",
+      'const o = {};\nfor (const k in o) ) {}\nconsole.log("after");\n', [], "Expected expression", 2, 20],
+    ["a with body that begins no statement (#3637)",
+      'const o = {};\nwith (o) ]\nconsole.log("after");\n', ["--compat-non-strict-mode"],
+      "Expected expression", 2, 10],
+    ["a var statement that runs on into the next line without ASI",
+      'console.log("before");\nconst o = { n: 8 };\nvar a = o.n! / 2\nconsole.log("after");\n', [],
+      'Expected ";" after variable declaration', 4, 1],
+    ["a skipped function whose parameter list does not close",
+      'function f(a = () => { if (a) {} /)/.test("x"); ) {}\n', [], "Expected expression", 1, 49],
+    ["a name declared twice in a skipped function", "function f() { let a; let a; }\n", [],
+      "Identifier 'a' has already been declared", 1, 23],
+    ["a duplicate parameter in a skipped strict function", 'function f(a, a) { "use strict"; }\n', [],
+      "Duplicate parameter name not allowed", 1, 1],
+    ["a return outside a function in a skipped with statement", "with ({}) { return; }\n",
+      ["--compat-non-strict-mode"], "Illegal return statement", 1, 13],
+    ["an undeclared private name in a skipped function",
+      "class A { #x; m() { function g() { return this.#y; } } }\n", [],
+      "Private field '#y' must be declared in an enclosing class", 1, 49],
+    ["a lexical declaration after a stripped label", "L: let z = 1;\n", [],
+      "Invalid labeled declaration", 1, 1],
+    ["a skipped function declaration after a stripped label in strict code", "L: function f() {}\n", [],
+      "Invalid labeled declaration", 1, 1],
+    ["a skipped function declaration as a skipped loop's body", "for (const x of []) function f() {}\n", [],
+      "Function declarations cannot be used as unbraced statement bodies", 1, 1],
+    ["a yield after its line break in a skipped generator",
+      'function* g(s) {\n  yield\n  class D {} /}/.test(s);\n}\nconsole.log("after");\n', [],
+      "Expected expression", 3, 15],
+  ] as const) {
+    for (const [what, args] of [
+      ["--warning-unsupported-features", ["--warning-unsupported-features"]],
+      ["the --compat-* flags", [...compat, ...compatExtra]],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(source, [...args]);
+      if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+          json.error?.line !== line || json.error?.column !== column || json.output?.length)
+        throw new Error(`${desc} (${what}) should be "${message}" at ${line}:${column} before anything runs, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    }
+  }
+
+  // A skipped statement ends where the parse ends it, so the code after it
+  // runs and none of its own text does: a regular expression after the `)`
+  // of a head (#3630), in a parameter's default (#3589), and a division after
+  // a type or a non-null `!` in a loop's body (#3083).
+  for (const [desc, source, path, output] of [
+    ["a regular expression after an if head in a skipped var (#3630)",
+      'const H = () => { console.log("HIT") }; const f = (...c) => c;\nconst r = f(() => { var g = () => { if (1) /}}, H(), () => {{1/ - 1; }; });\nconsole.log(r.length);\n',
+      "case.js", "1\n"],
+    ["a regular expression after a block in a skipped function's default (#3589)",
+      'function f(p = () => { if (p) {} /[/]/.test("x"); }) {}\nfunction g(p = () => { function h() {} /=/.test("x"); }) {}\nconsole.log("after");\n',
+      "case.js", "after\n"],
+    ["a division after a type in a skipped loop's body (#3083)",
+      'const a: any = 8;\nfor (let j = 0; j < 1; j++) { const y = a as Array<number> / 2; }\nfor (const x in {}) { const y = a as Array<number> / 2; }\nconsole.log("after");\n',
+      "case.ts", "after\n"],
+  ] as const) {
+    const tmp = mkdtemp("goccia-skipped-read-");
+    try {
+      const file = join(tmp, path);
+      writeFileSync(file, source);
+      const { exitCode, json } = runLoaderJson("", ["--warning-unsupported-features", file]);
+      if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== output)
+        throw new Error(`${desc} should print ${JSON.stringify(output)}, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    } finally {
+      clean(tmp);
+    }
+  }
+
+  // A jump whose label warning recovery stripped is the jump without its
+  // label where that leaves the same statement (#3585), and otherwise an error
+  // that names labels and --compat-label: the program never runs with another
+  // meaning than --compat-label gives it.
+  for (const [desc, source, output, extra] of [
+    ["a break to the innermost loop", "L: for (const x of [1, 2]) { console.log(x); break L; }\n", "1\n"],
+    ["a continue to the innermost loop", "L: for (const x of [1, 2]) { console.log(x); continue L; }\n", "1\n2\n"],
+    ["a continue to the loop around a switch",
+      "L: for (const x of [1, 2]) { switch (x) { case 1: continue L; } console.log(x); }\n", "2\n"],
+    ["a break to a switch", "L: switch (1) { case 1: console.log(1); break L; }\n", "1\n"],
+    ["a jump to either of two labels", "A: B: for (const x of [1, 2]) { console.log(x); continue A; }\n", "1\n2\n"],
+    ["a jump to a contextual keyword label", "async: for (const x of [1, 2]) { console.log(x); break async; }\n", "1\n"],
+    // The loop runs nothing under warning recovery, and with --compat-label
+    // runs only with its own option on as well.
+    ["a jump inside a skipped loop", "L: for (const x of [1]) { while (0) { break L; } console.log(x); }\n", "1\n",
+      ["--compat-while-loops"]],
+  ] as const) {
+    for (const args of [["--warning-unsupported-features"], ["--compat-label", ...(extra ?? [])]]) {
+      const { exitCode, json } = runLoaderJson(source, args);
+      if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== output)
+        throw new Error(`${desc} (${args[0]}) should print ${JSON.stringify(output)}, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    }
+  }
+  for (const [desc, source, jump, line, column] of [
+    ["a break out of a labelled block", "L: { console.log(1); break L; }\n", "break L", 1, 28],
+    ["a break out of an inner loop",
+      "L: for (const x of [1]) { for (const y of [1]) { break L; } }\n", "break L", 1, 56],
+    ["a continue of an outer loop",
+      "L: for (const x of [1]) { for (const y of [1]) { continue L; } }\n", "continue L", 1, 59],
+    ["a break out of a switch to the loop around it",
+      "L: for (const x of [1]) { switch (x) { case 1: break L; } }\n", "break L", 1, 54],
+    ["a continue of the outer of two nested labelled loops",
+      "A: for (const x of [1]) B: for (const y of [1]) { continue A; }\n", "continue A", 1, 60],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const [keyword, label] = jump.split(" ");
+    const innermost = keyword === "break" ? "loop or switch" : "loop";
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.output?.length ||
+        json.error?.message !== `'${jump}' needs labeled statements (--compat-label): '${label}' is not a label of the innermost ${innermost} around it` ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be refused at ${line}:${column} with an error that names labels and --compat-label, got exit=${exitCode} json=${JSON.stringify({ output: json.output, error: json.error })}`);
+    const labelled = runLoaderJson(source, ["--compat-label"]);
+    if (labelled.exitCode !== 0 || labelled.json.ok !== true)
+      throw new Error(`${desc} should run with --compat-label, got exit=${labelled.exitCode} json=${JSON.stringify(labelled.json.error)}`);
+  }
+  // `break` at the end of a line takes no label, with and without ASI, as
+  // --compat-label reads it.
+  for (const args of [[], ["--compat-asi"]]) {
+    const source = "L: for (const x of [1, 2]) { console.log(x); break\nL; }\n";
+    const warned = runLoaderJson(source, ["--warning-unsupported-features", ...args]);
+    const labelled = runLoaderJson(source, ["--compat-label", ...args]);
+    if (JSON.stringify([warned.exitCode, warned.json.output, warned.json.error?.message, warned.json.error?.line,
+      warned.json.error?.column]) !==
+        JSON.stringify([labelled.exitCode, labelled.json.output, labelled.json.error?.message, labelled.json.error?.line,
+          labelled.json.error?.column]))
+      throw new Error(`break at the end of a line (${args.join(" ") || "no ASI"}) should read as --compat-label reads it, got ${JSON.stringify(warned.json)} and ${JSON.stringify(labelled.json)}`);
+  }
+
+  // A stripped label keeps the checks --compat-label gives it, and a
+  // function in an unbraced `if` keeps the parser's own check: warning
+  // recovery gives the same result as the options, error and place included.
+  for (const [desc, source, warned, compatible] of [
+    ["yield as a label in strict code", "yield: for (const x of [1]) { break yield; }\n", [], ["--compat-label"]],
+    ["a label on an async function", "L: async function f() {}\n", [], ["--compat-label", "--compat-function"]],
+    ["a label on a generator in non-strict code", "L: function* g() {}\n", ["--compat-non-strict-mode"],
+      ["--compat-label", "--compat-function", "--compat-non-strict-mode"]],
+    ["a break across a function boundary", "L: for (const x of [1]) { (() => { break L; })(); }\n", [],
+      ["--compat-label"]],
+    ["a continue to a labelled block", "L: { continue L; }\n", [], ["--compat-label"]],
+    ["a continue to a labelled switch", "L: switch (1) { case 1: for (const x of [1]) { continue L; } }\n", [],
+      ["--compat-label"]],
+    ["await as a label in a source detected as a module", 'export {};\nawait: for (const x of [1]) { break await; }\n',
+      [], ["--compat-label"]],
+    ["a function as an unbraced if body in strict code", "if (true) function f() {}\n", [], ["--compat-function"]],
+    ["a function as an unbraced else body in strict code", "if (false) {} else function f() {}\n", [],
+      ["--compat-function"]],
+  ] as const) {
+    const a = runLoaderJson(source, ["--warning-unsupported-features", ...warned]);
+    const b = runLoaderJson(source, [...compatible]);
+    const shown = (r: typeof a) =>
+      JSON.stringify([r.exitCode, r.json.output, r.json.error?.message, r.json.error?.line, r.json.error?.column]);
+    if (b.exitCode !== 1 || shown(a) !== shown(b))
+      throw new Error(`${desc}: warning recovery should give the SyntaxError the options give, got ${shown(a)} and ${shown(b)}`);
+  }
+  // An overload signature, which has no body, declares no function, so it may
+  // stand where a function declaration may not, as with --compat-function.
+  for (const [desc, source] of [
+    ["a loop body", 'for (const k of [1]) function f(a);\nconsole.log("after");\n'],
+    ["an unbraced if body", 'if (1) function f(a);\nconsole.log("after");\n'],
+    ["a labelled statement", 'L: function f(a);\nconsole.log("after");\n'],
+  ] as const) {
+    const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const compatible = runLoaderJson(source, ["--compat-function", "--compat-label"]);
+    if (warned.exitCode !== 0 || normalizeLineEndings(warned.json.output) !== "after\n" ||
+        compatible.exitCode !== 0 || normalizeLineEndings(compatible.json.output) !== "after\n")
+      throw new Error(`an overload signature as ${desc} should run on as with --compat-function, got ${JSON.stringify(warned.json.error)} and ${JSON.stringify(compatible.json.error)}`);
+  }
+  // A skipped statement is not compiled and declares nothing, so these
+  // exceptions to the options' result are skipped (ADR 0373).
+  for (const [desc, source] of [
+    ["new.target in a skipped loop", 'while (0) { new.target; }\nconsole.log("after");\n'],
+    ["super in a skipped var initializer", 'var f = () => super.x;\nconsole.log("after");\n'],
+    ["a var that a let around it declares too", 'let x; var x = 1;\nconsole.log("after");\n'],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(`${desc} should be skipped, got exit=${exitCode} json=${JSON.stringify(json)}`);
+  }
+  // A skipped `for` loop's head is read before the loop is known to be
+  // skipped, as warning recovery reads code that runs (ADR 0373): a label in
+  // a function there is stripped, and a `var` there is skipped.
+  {
+    const refused = runLoaderJson("for (const k in (() => { a: { break a; } return {}; })()) {}\n",
+      ["--warning-unsupported-features"]);
+    if (refused.exitCode !== 1 || !String(refused.json.error?.message).startsWith("'break a' needs labeled statements") ||
+        refused.json.error?.line !== 1 || refused.json.error?.column !== 37)
+      throw new Error(`a stripped label in a skipped for-in head should be refused at 1:37, got ${JSON.stringify(refused.json.error)}`);
+    const skipped = runLoaderJson('for (let i = (() => { let a; var a; })(); false;) {}\nconsole.log("after");\n',
+      ["--warning-unsupported-features"]);
+    if (skipped.exitCode !== 0 || normalizeLineEndings(skipped.json.output) !== "after\n")
+      throw new Error(`a var in a skipped for(;;) head should be skipped, got ${JSON.stringify(skipped.json)}`);
+  }
+  // A skipped statement meets the parser's nesting limit as code that runs
+  // does: 3,000 nested functions are the nesting error under both.
+  {
+    const source = "function g() { ".repeat(3000) + "}".repeat(3000) + "\n";
+    const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const compatible = runLoaderJson(source, ["--compat-function"]);
+    const shown = (r: typeof warned) => JSON.stringify([r.exitCode, r.json.error?.message, r.json.error?.line,
+      r.json.error?.column]);
+    if (warned.exitCode !== 1 || !String(warned.json.error?.message).startsWith("Nesting exceeds") ||
+        shown(warned) !== shown(compatible))
+      throw new Error(`3,000 nested skipped functions should be the nesting error --compat-function gives, got ${shown(warned)} and ${shown(compatible)}`);
+  }
+  // Without warning recovery a source with a `with` statement is refused for
+  // it while the goal is detected, and what its body holds does not change
+  // that goal: a body that does not parse, a top-level `await` or an
+  // `import.meta` in it.
+  for (const source of ["with ({}) ]\n", "with ({}) { return; }\n", "with ({}) { let a = ; }\n",
+    "with ({}) { await 1; }\n", "with ({}) { import.meta; }\n"]) {
+    const { exitCode, json } = runLoaderJson(source, []);
+    if (exitCode !== 1 || json.error?.message !== "'with' statements require --compat-non-strict-mode" ||
+        json.error?.line !== 1 || json.error?.column !== 1)
+      throw new Error(`${JSON.stringify(source)} without flags should be refused for its with statement at 1:1, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
+  }
+  // The refusal names the source's first `with`, when a later one's body
+  // does not parse.
+  for (const [source, message] of [
+    ["with ({}) {}\nwith ({}) { ) }\n", "'with' statements require --compat-non-strict-mode"],
+    ["with ({}) {}\nexport const z = 1;\nwith ({}) { ) }\n", "'with' statements are not allowed in strict mode"],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, []);
+    if (exitCode !== 1 || json.error?.message !== message || json.error?.line !== 1 || json.error?.column !== 1)
+      throw new Error(`${JSON.stringify(source)} without flags should be refused at its first with, 1:1, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
+  }
+  // A stripped label and a skipped function are checked as their options
+  // check them, so a source those refuse is refused, where main ran it.
+  for (const [source, flags] of [
+    ["a: { a: {} }\nconsole.log(\"after\");\n", ["--compat-label"]],
+    ["function f() { do { } while (0) f(); }\nconsole.log(\"after\");\n", ["--compat-function", "--compat-while-loops"]],
+  ] as const) {
+    const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+    const compatible = runLoaderJson(source, [...flags]);
+    const shown = (r: typeof warned) => JSON.stringify([r.exitCode, r.json.error?.message, r.json.error?.line,
+      r.json.error?.column]);
+    if (warned.exitCode !== 1 || shown(warned) !== shown(compatible))
+      throw new Error(`${JSON.stringify(source)} should be refused as ${flags.join(" ")} refuses it, got ${shown(warned)} and ${shown(compatible)}`);
+  }
+
+  // One warning stands for each skipped statement, at its first token, in
+  // source order: what is inside a skipped statement adds none.
+  const warned = runLoaderText(
+    'function f() { var a = 1; while (0) {} }\nvar b = 1;\nL: for (const x of [1]) { break L; }\n' +
+      'while (0) { var c; for (;;) {} 1 == 1; }\ndo { var d; } while (0);\nconsole.log("after");\n',
+    ["--warning-unsupported-features"]);
+  const places = normalizeLineEndings(warned.text).split("\n")
+    .filter((l) => l.trim().startsWith("-->")).map((l) => l.trim().replace(/^--> .*:(\d+:\d+)$/, "$1"));
+  if (warned.exitCode !== 0 || JSON.stringify(places) !== JSON.stringify(["1:1", "2:1", "3:1", "4:1", "5:1"]) ||
+      !containsLine(warned.text, "after"))
+    throw new Error(`a skipped function, var, label, while and do should give one warning each, at 1:1 to 5:1, got exit=${warned.exitCode} places=${JSON.stringify(places)} text=${warned.text}`);
 }
 
 // -- Strict-mode legacy octal literal rejection ---------------------------------
@@ -1545,11 +1830,13 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   const nonNullVarNoAsiRes = runLoaderJson(nonNullVarSource, [
     "--warning-unsupported-features",
   ]);
-  if (nonNullVarNoAsiRes.exitCode !== 0)
-    throw new Error(`warning recovery without ASI after var non-null division should skip to the next semicolon`);
-  if (normalizeLineEndings(nonNullVarNoAsiRes.json.output) !== "false\n")
+  // Without ASI the skipped `var` is read as --compat-var reads it, which
+  // needs a `;` before the next line (#3585).
+  if (nonNullVarNoAsiRes.exitCode !== 1 || nonNullVarNoAsiRes.json.output?.length ||
+      nonNullVarNoAsiRes.json.error?.message !== 'Expected ";" after variable declaration' ||
+      nonNullVarNoAsiRes.json.error?.line !== 4 || nonNullVarNoAsiRes.json.error?.column !== 1)
     throw new Error(
-      `Expected warning recovery without ASI output "false" after non-null division, got: ${nonNullVarNoAsiRes.json.output}`,
+      `warning recovery without ASI after var non-null division should be the --compat-var SyntaxError at 4:1, got exit=${nonNullVarNoAsiRes.exitCode} json=${JSON.stringify(nonNullVarNoAsiRes.json)}`,
     );
 
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
@@ -8665,8 +8952,8 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       throw new Error(`bracket suggestion: should not mention assertions: ${JSON.stringify(bracketSuggText)}`);
 
     // Under --warning-unsupported-features, an unbalanced bracket in a skipped
-    // function signature is a SyntaxError, while an unclosed body still ends
-    // with the block-skipper's `Expected "}"` message.
+    // function signature is a SyntaxError, and an unclosed body is the
+    // parser's `Expected "}"` after the function body.
     const warnSigPath = join(tmp, "warn-sig-unbalanced.ts");
     writeFileSync(warnSigPath, 'function foo(h: [) { return 1; }\nconsole.log("after");\n');
     assertSyntaxError(
@@ -8984,12 +9271,12 @@ console.log("A generic function type as the first type argument...");
     },
   ];
 
-  // The name of a declaration and the names of its `extends` and `implements`
-  // lists take their type arguments from a '<' alone, and before the '{' of
-  // the body TypeScript rejects a '<<' after them too; the text after the head
-  // is what the list holds, so its errors are the ones any list has. An
-  // interface and an `implements` clause ask for what follows a name, so they
-  // report the '<<' itself.
+  // Before the '{' of the body on the list's line TypeScript rejects a '<<'
+  // after the names of a declaration's `extends` and `implements` lists, and
+  // the name of a declaration takes its type parameters from a '<' alone; the
+  // text after the head is what the list holds, so its errors are the ones
+  // any list has. An interface and an `implements` clause ask for what follows
+  // a name, so they report the '<<' itself.
   const otherErrors = [
     {
       desc: "an extended class's type arguments",
@@ -9006,34 +9293,6 @@ console.log("A generic function type as the first type argument...");
     {
       desc: "an extended interface's type arguments",
       source: `interface J<F> { f?: F; } interface I extends J<${fn} { }\n`,
-      message: 'Expected "," or "{" after extended interface',
-      column: 48,
-    },
-    // TypeScript 5.9.3 accepts these four: it reads the '<<' by its rule
-    // for the type arguments of a call when a ',' or a line break follows the
-    // list. GocciaScript reads it as it does before the '{' of the body, which
-    // TypeScript rejects (docs/type-annotations.md).
-    {
-      desc: "an implemented interface's type arguments, a ',' after the list",
-      source: `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
-      message: 'Expected "," or "{" after implemented interface',
-      column: 63,
-    },
-    {
-      desc: "an implemented interface's type arguments, a line break after the list",
-      source: `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
-      message: 'Expected "," or "{" after implemented interface',
-      column: 47,
-    },
-    {
-      desc: "an extended interface's type arguments, a ',' after the list",
-      source: `interface J<F> { f?: F; } interface K { } interface I extends J<${fn}, K { }\n`,
-      message: 'Expected "," or "{" after extended interface',
-      column: 64,
-    },
-    {
-      desc: "an extended interface's type arguments, a line break after the list",
-      source: `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
       message: 'Expected "," or "{" after extended interface',
       column: 48,
     },
@@ -9078,33 +9337,38 @@ console.log("A generic function type as the first type argument...");
     },
   ];
 
+  // A ',' or a line break after a heritage type's list lets the '<<' open it
+  // there, as in TypeScript 5.9.3 (#3073).
+  const heritageLists = [
+    `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
+    `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
+    `interface J<F> { f?: F; } interface K { } interface I extends J<${fn}, K { }\n`,
+    `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
+  ];
+
   // The type arguments of a call, of `new`, of a tagged template and of an
-  // instantiation expression are not read this way ("Type Annotations" in
-  // docs/type-annotations.md): there the '<<' is still the shift operator.
+  // instantiation expression are read this way too, in a .ts file, as
+  // TypeScript reads them (#3073): the '<<' opens the list and the head.
   const callSites = [
     {
       desc: "a call's type arguments",
       source: `const id = <F,>(f: F): F => f; console.log(id<${fn}((x) => x)(3));\n`,
-      message: "An arrow function or yield expression must be parenthesized to be an operand",
-      column: 50,
+      output: "3\n",
     },
     {
       desc: "a constructor's type arguments",
       source: `class Box<F> { f?: F; } console.log(typeof new Box<${fn}());\n`,
-      message: "Expected expression",
-      column: 68,
+      output: "object\n",
     },
     {
       desc: "a tagged template's type arguments",
       source: "const tag = <F,>(s: TemplateStringsArray): number => s.length; console.log(tag<" + fn + "`a`);\n",
-      message: "An arrow function or yield expression must be parenthesized to be an operand",
-      column: 83,
+      output: "1\n",
     },
     {
       desc: "an instantiation expression",
       source: `const id = <F,>(f: F): F => f; const g = id<${fn}; console.log(typeof g);\n`,
-      message: "Expected expression",
-      column: 60,
+      output: "function\n",
     },
   ];
 
@@ -9199,21 +9463,23 @@ console.log("A generic function type as the first type argument...");
       assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
     for (const { desc, source, message, column } of leftAsAShiftAtTheLimit)
       assertSyntaxError("", `33 nested heads in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+    // A function that warning recovery skips is read as --compat-function
+    // reads it (#3585), so its signature meets the same limit.
     assertSyntaxError("", "33 nested heads in a function signature skipped under warnings",
       ["--warning-unsupported-features", ...typeScript(`function g(a: ${nested(33)}): void;\n`)],
-      { messageIncludes: 'Unexpected ">" in type syntax', line: 1, column: 25 });
+      { messageIncludes: nestingLimit, line: 1, column: 20 });
     assertSyntaxError("", "33 nested heads in a function declaration's type parameters",
       ["--compat-function", ...typeScript(`function g<F extends ${nested(33)}>(x: F) { return x; }\n`)],
       { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
     assertSyntaxError("", "33 nested heads in the type parameters of a function signature skipped under warnings",
       ["--warning-unsupported-features", ...typeScript(`function g<F extends ${nested(33)}>(x: F): void;\n`)],
-      { messageIncludes: "Expected expression", line: 1, column: 788 });
+      { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
     // Every bracket of this parameter's type has its partner, so the source is
     // read as an arrow function and the '<<' is reported (a guard).
     assertSyntaxError("", "'<<' between two names in an arrow function's parameter type",
       typeScript("const f = (a: A << B) => a;\n"), { messageIncludes: notTypeSyntax, line: 1, column: 17 });
     for (const { desc, source, message, column } of [
-      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors, ...callSites,
+      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors,
     ])
       assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
 
@@ -9234,6 +9500,11 @@ console.log("A generic function type as the first type argument...");
     for (const { desc, source, output } of shifts)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         expectOutput(`${desc} (${where})`, stdin, args, output);
+    for (const { desc, source, output } of callSites)
+      expectOutput(`'<<' in ${desc}`, "", typeScript(source), output);
+    for (const source of heritageLists)
+      expectOutput(`'<<' before a ',' or a line break (${source.slice(26, 60)})`, "",
+        typeScript(`${source}console.log("ran");\n`), "ran\n");
 
     // An arrow function is no operand of '>', so the one source that would
     // read both ways is invalid as an expression too.
@@ -9324,16 +9595,14 @@ console.log("A generic function type as the first type argument...");
     // A function's signature skipped under --warning-unsupported-features
     // reads the same lists; the signatures that hold a head are in
     // tests/language/types-as-comments/unsupported-function-annotations/
-    // generic-function-type-first-type-argument.ts. Such a signature is skipped unchecked, so a '<<' without a head stays in
-    // it, and the skip reads what the look for a head read as if nothing had:
-    // a '>=' the look split to close the type parameters is whole again, a
-    // '/' it read as the start of a regular expression divides again, and a
-    // string that never ends is reported where the skip meets it.
+    // generic-function-type-first-type-argument.ts. Such a signature is read
+    // as --compat-function reads it (#3585), so a '<<' without a head in it is
+    // the error that option gives.
     for (const parameters of ["a: A<<U>= 1", 'a: A<<T = /x>/.test("x>") ? 1 : 2', "a: A<<T = b / (c / 2)"])
-      expectOutput(`a skipped function signature with a '<<' that opens no head (${parameters})`, "",
-        ["--warning-unsupported-features",
-          ...typeScript(`function f(${parameters}) { return 1; }\nconsole.log("after");\n`)],
-        "after\n");
+      for (const option of ["--warning-unsupported-features", "--compat-function"])
+        assertSyntaxError("", `a function signature with a '<<' that opens no head (${parameters}, ${option})`,
+          [option, ...typeScript(`function f(${parameters}) { return 1; }\nconsole.log("after");\n`)],
+          { messageIncludes: notTypeSyntax, line: 1, column: 16 });
     assertSyntaxError("", "a string that never ends in a skipped function signature, after a '<<'",
       ["--warning-unsupported-features",
         ...typeScript('function f<X = A<<T>(x: "abc) { return 1; }\nconsole.log("after");\n')],
@@ -10964,8 +11233,15 @@ console.log("A for head with no ';' of its own...");
       `a skipped body whose conditional goes on after an arrow function's block body${asi}`, flags,
       [traditionalWarning, "after"]);
     // A type assertion's type ends where a type does, and at a conditional's `:`.
-    assertPrints('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
-      `a skipped body that ends after a type assertion${asi}`, flags, [traditionalWarning, "after"]);
+    // Without ASI the next line needs a `;` before it, as with the loop's own
+    // option (#3585).
+    if (asi)
+      assertPrints('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
+        `a skipped body that ends after a type assertion${asi}`, flags, [traditionalWarning, "after"]);
+    else
+      assertSyntaxError('let x, y;\nfor (; false; ) x = y as Array<string>\nconsole.log("after");\n',
+        "a skipped body that ends after a type assertion, without ASI", flags,
+        { messageIncludes: 'Unexpected "console" after a type', line: 3, column: 1 });
     assertPrints('let x, a, b, c;\nfor (; false; ) x = c ? a as number : b\n(console.log("ran", 1));\nconsole.log("after");\n',
       `a skipped body with an assertion in a conditional's first branch${asi}`, flags, [traditionalWarning, "after"]);
     // The block body of an async arrow at the statement's own level reads
@@ -11671,11 +11947,6 @@ console.log("A for head with no ';' of its own...");
       runs.push({ flags: loop.kind === "loop" ? [traditionalLoops] : [forInLoops, traditionalLoops], semicolonAfter: true });
     return runs;
   };
-  // One run is left out, of a loop that was misread before #3067 as well:
-  // warning recovery skips a for-in loop reading the `/` after the `>` of a
-  // cast as the start of a regular expression, which does not end (#3083).
-  const leftOut = (context: SlashContext | SlashIterable, { kind }: SlashLoop, flags: string[]) =>
-    kind === "in" && context.after === "the > of a cast" && !flags.includes(forInLoops);
   const drive = "const drive = (it, v) => { const s = it.next(v); if (!s.done) drive(it, s.value); };";
 
   const slashRows = [
@@ -11685,7 +11956,6 @@ console.log("A for head with no ';' of its own...");
   ];
   for (const { context, loop } of slashRows)
     for (const { flags, semicolonAfter } of slashRuns(context, loop)) {
-      if (leftOut(context, loop, flags)) continue;
       const declares = [context.declares, loop.declares].filter((text) => text !== undefined).join(" ");
       const end = semicolonAfter ? ";" : "";
       // In a generator the loop is the last statement, and only the brackets
@@ -17003,7 +17273,6 @@ console.log("Type argument lists with a form that is not read...");
       ["ts", "a destructured key with a ')' for a '[' in a template's substitution", "f<({ [`x${ [a) }y`]: c }: T) => void>(1);", 'Expected "]" after array elements', 14],
       ["ts", "a destructured key with a ';' in parentheses in an object type after satisfies", "f<({ [a satisfies { x: (1; b) }]: c }: T) => void>(1);", 'Unexpected ";" in type syntax', 26],
       ["js", "a destructured key of two expressions in a new expression's list", "new F<({ [a b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 13],
-      ["ts", "a generic function type right after the '<'", "f<<T>(x: T) => T>(1);", "An arrow function or yield expression must be parenthesized to be an operand", 6],
     ];
     for (const [extension, desc, source, message, column] of cases) {
       const path = join(dir, `case.${extension}`);
@@ -17326,6 +17595,190 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
           throw new Error(`${desc} (${asi.join(" ")}) should print function, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
       }
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #2832, #3640) --
+
+console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #2832, #3640)...");
+{
+  // Each row is the same SyntaxError on standard input and as `case.js` and
+  // `case.ts`: types as comments read these forms in every extension.
+  const rows: [string, string, { message: string; line: number; column: number }][] = [
+    // #2746: a getter or setter takes no type parameters (TS1094), in an
+    // object literal as in a class, reported at its name.
+    ["an object literal's getter", "const o = { get m<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["an object literal's setter", "const o = { set m<T>(v) {} };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["an object literal's computed getter", "const k = 'm'; const o = { get [k]<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 32 }],
+    ["an object literal's getter with a name that is not ASCII", "const o = { get größe<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["an object literal's getter with an escaped name", "const o = { get \\u006D<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["a class's getter", "class C { get m<T>() { return 1; } }", { message: "An accessor cannot have type parameters", line: 1, column: 15 }],
+    ["a class's static computed setter", "const k = 'm'; class C { static set [k]<T>(v) {} }", { message: "An accessor cannot have type parameters", line: 1, column: 37 }],
+    ["a class's getter with a name that is not ASCII", "class C { get größe<T>() { return 1; } }", { message: "An accessor cannot have type parameters", line: 1, column: 15 }],
+    ["a class's setter with an escaped name", "class C { set \\u006D<T>(v) {} }", { message: "An accessor cannot have type parameters", line: 1, column: 15 }],
+    ["an object literal's method with an empty type parameter list", "const o = { m<>() { return 1; } };", { message: "A type parameter list cannot be empty", line: 1, column: 15 }],
+    // #3644: a class's index signature runs no code, so a decorator before it
+    // would never run (TS1206); it ends as a field does.
+    ["a decorator before an index signature", "const d = (v) => v; class C { @d [k: string]: number; }", { message: "Decorators are not valid here", line: 1, column: 31 }],
+    ["a decorator before a static index signature", "const d = (v) => v; class C { @d static [k: string]: number; }", { message: "Decorators are not valid here", line: 1, column: 31 }],
+    ["a member on an index signature's line", "class C { [k: string]: number x = 1; }", { message: 'Unexpected "x" after the type "number"', line: 1, column: 31 }],
+    ["an index signature that does not close", "class C { [k: string", { message: 'Unclosed "[" in type syntax', line: 1, column: 11 }],
+    ["an index signature's parameter named debugger", "class C { [debugger: string]: number; }", { message: 'Unexpected reserved word "debugger"', line: 1, column: 12 }],
+    ["an index signature's parameter named an escaped this", "class C { [\\u0074his: string]: number; }", { message: "Keyword must not contain escaped characters", line: 1, column: 12 }],
+    // #3073: before the body's `{` or an `implements` on the list's line,
+    // TypeScript reads a `<<` after a heritage type as a shift.
+    ["a '<<' after an extends type before the body", "class B {}\nclass A extends B<<T>(x: T) => T> {}", { message: 'Expected "{" before class body', line: 2, column: 18 }],
+    ["a '<<' after an extends type before implements", "class B {}\nclass A extends B<<T>(x: T) => T> implements I {}", { message: 'Expected "{" before class body', line: 2, column: 18 }],
+    ["a '<<' after a class expression's extends type", "class B {}\nconst A = class extends B<<T>(x: T) => T> {};", { message: 'Expected "{" before class body', line: 2, column: 26 }],
+    ["a '<<' after a type that is not ASCII", "class Größe {}\nclass A extends Größe<<É>(x: É) => É> {}", { message: 'Expected "{" before class body', line: 2, column: 22 }],
+    ["a '<<' after an escaped type name", "class B {}\nclass A extends \\u0042<<T>(x: T) => T> {}", { message: 'Expected "{" before class body', line: 2, column: 23 }],
+    ["a '<<' after an implemented type", "class A implements I<<T>(x: T) => T> {}", { message: 'Expected "," or "{" after implemented interface', line: 1, column: 21 }],
+    ["a '<<' after an extended interface", "interface J extends I<<T>(x: T) => T> {}", { message: 'Expected "," or "{" after extended interface', line: 1, column: 22 }],
+    ["a '<<' after an ambient class's implemented type", "declare class A implements I<<T>(x: T) => T> {}", { message: 'Expected "," or "{" after implemented interface', line: 1, column: 29 }],
+    ["a '<<' after an ambient class's extends type", "declare class A extends B<<T>(x: T) => T> {}", { message: 'Expected "{" before class body', line: 1, column: 26 }],
+    // #2832: a predicate after `asserts` or `keyof` as a target needs its type.
+    ["an asserted function type's predicate with no type", "const f = (v) => v as () => asserts is;", { message: 'Expected a type before ";"', line: 1, column: 39 }],
+    ["an asserted function type's predicate on keyof with no type", "const f = (v) => v as () => keyof is;", { message: 'Expected a type before ";"', line: 1, column: 37 }],
+    // #3640: a binding name in type syntax is held to the rule outside a type.
+    ["a function type's parameter named debugger", "let f: (debugger: number) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a function type's parameter named an escaped debugger", "let f: (\\u0064ebugger: number) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a function type's parameter named an escaped break", "let f: (\\u0062reak: number) => void;", { message: "Keyword must not contain escaped characters", line: 1, column: 9 }],
+    ["a tuple element labelled debugger", "let t: [debugger: string];", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a tuple element labelled an escaped break", "let t: [\\u0062reak: string];", { message: "Keyword must not contain escaped characters", line: 1, column: 9 }],
+    ["an infer name debugger", "type U<T> = T extends Array<infer debugger> ? 1 : 0;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 35 }],
+    ["an asserts target debugger", "let f: (x: unknown) => asserts debugger;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 32 }],
+    ["a predicate target debugger", "let f: (x: unknown) => debugger is string;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 24 }],
+    ["a mapped type's key debugger", "type M = { [debugger in 'a']: 1 };", { message: 'Unexpected reserved word "debugger"', line: 1, column: 13 }],
+    ["a type parameter named debugger", "let f: <debugger>(x: number) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a type parameter named an escaped break", "type A<\\u0062reak> = 1;", { message: "Keyword must not contain escaped characters", line: 1, column: 8 }],
+    ["a binding pattern's shorthand debugger", "let f: ({ debugger }: object) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 11 }],
+    ["an ambient function's parameter named debugger", "declare function f(debugger: number): void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 20 }],
+    ["an ambient constant named debugger", "declare const debugger: number;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 15 }],
+    ["an ambient binding pattern's debugger", "declare let { debugger }: object;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 15 }],
+    ["an ambient class's computed name debugger", "declare class D { [debugger]: string; }", { message: 'Unexpected reserved word "debugger"', line: 1, column: 20 }],
+    ["an ambient class's computed name an escaped break", "declare class D { [\\u0062reak]: string; }", { message: "Keyword must not contain escaped characters", line: 1, column: 20 }],
+    ["an ambient initializer read from debugger", "declare const v = debugger.A;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 19 }],
+    ["an object type's index parameter named an escaped this", "let o: { [\\u0074his: string]: number };", { message: "Keyword must not contain escaped characters", line: 1, column: 11 }],
+    // A reserved word names no index signature's parameter and no mapped
+    // type's key; each is the computed name's error outside a type.
+    ["an object type's index parameter named true", "let o: { [true: string]: number };", { message: 'Expected "]" after computed property name', line: 1, column: 15 }],
+    ["an object type's index parameter named break", "let o: { [break: string]: number };", { message: "Expected expression", line: 1, column: 11 }],
+    ["an interface's index parameter named new", "interface I { [new: string]: number }", { message: "Expected expression", line: 1, column: 19 }],
+    ["a mapped type's key new", "type M = { [new in 'a']: 1 };", { message: "Expected expression", line: 1, column: 17 }],
+    ["a mapped type's key class", "type M = { [class in 'a']: 1 };", { message: "Expected class name", line: 1, column: 19 }],
+    ["a mapped type's key super", "type M = { [super in 'a']: 1 };", { message: "'super' keyword unexpected here", line: 1, column: 13 }],
+    ["a mapped type's key import", "type M = { [import in 'a']: 1 };", { message: 'Expected "." or "(" after "import" in expression context', line: 1, column: 20 }],
+    ["an object type's index parameter named class", "let o: { [class: string]: number };", { message: 'Expected "{" before class body', line: 1, column: 16 }],
+    ["an object type's index parameter named super", "let o: { [super: string]: number };", { message: 'Expected "]" after computed property name', line: 1, column: 16 }],
+    // The message the parser gives where it reads function expressions.
+    ["an object type's index parameter named function", "let o: { [function: string]: number };", { message: 'Expected "(" before function parameters', line: 1, column: 19 }],
+    // An optional parameter's `?` ends the name too.
+    ["an object type's optional index parameter named new", "let o: { [new?: string]: number };", { message: "Expected expression", line: 1, column: 14 }],
+    ["an object type's optional index parameter named true", "let o: { [true?: string]: number };", { message: "Expected expression", line: 1, column: 16 }],
+    // A second `static` is the member's name, as in TypeScript (TS1434).
+    ["two statics before an index signature", "class Q { static static [k: string]: number; }", { message: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration', line: 1, column: 25 }],
+    // #2832: a match pattern that goes on past a predicate's type was a match
+    // before the predicate was read; TypeScript's parser refuses it too.
+    ["a match pattern after a predicate's type", "const v = 5; v as (x: unknown) => x is 5 and 6;", { message: 'Unexpected "and" after the type "5"', line: 1, column: 42 }],
+  ];
+  const tmp = mkdtemp("goccia-type-syntax-erased-");
+  try {
+    for (const [desc, source, expected] of rows) refused(desc, source, [], expected, tmp);
+    // A `.tsx` file reads a heritage type's '<<' as a `.ts` file does, after
+    // the JSX pass (ADR 0370).
+    const tsxPath = join(tmp, "case.tsx");
+    for (const [desc, source, expected] of rows.filter(([, source]) => source.includes("<<"))) {
+      writeFileSync(tsxPath, `${source}\n`);
+      assertSyntaxError("", `${desc} (.tsx)`, [tsxPath], { messageIncludes: expected.message, line: expected.line, column: expected.column });
+    }
+    // An expression's type arguments hold binding names as an annotation
+    // does: a list with `debugger` or an escaped reserved word is no list, and
+    // the comparison it is then refuses the word.
+    for (const [desc, source, message, column] of [
+      ["a call's function type", "f<(debugger: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["a call's function type with an escaped break", "f<(\\u0062reak: number) => void>(1);", "Keyword must not contain escaped characters", 4],
+      ["a call's generic function type after '<<'", "f<<debugger>(x: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["new's function type", "new Map<string, (debugger: number) => void>();", 'Unexpected reserved word "debugger"', 18],
+      // A tuple label that is no name and starts no type, as in an annotation.
+      ["a call's tuple labelled debugger", "f<[debugger: string]>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["a call's tuple labelled an escaped break", "f<[\\u0062reak: string]>(1);", "Keyword must not contain escaped characters", 4],
+      ["new's tuple labelled debugger", "new Map<string, [debugger: string]>();", 'Unexpected reserved word "debugger"', 18],
+      ["a call's tuple labelled debugger before a non-ASCII label", "f<[debugger: 1, größe: 2]>(1);", 'Unexpected reserved word "debugger"', 4],
+    ] as const) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", `${desc} (.ts)`, [path], { messageIncludes: message, line: 1, column });
+    }
+    // An expression's type arguments take no '<<' before a '{' on their line,
+    // as in TypeScript, in `.ts` and `.tsx` alike.
+    for (const [desc, source, column] of [
+      ["a call", "const id = <F,>(f: F) => f; id<<T>(x: T) => T> {}", 35],
+      ["new", "class Box<F> {} new Box<<T>(x: T) => T> {}", 28],
+      ["a value", "const id = <F,>(f: F) => f; const g = id<<T>(x: T) => T> {}", 45],
+    ] as const)
+      for (const extension of ["ts", "tsx"]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, `${source}\n`);
+        assertSyntaxError("", `'<<' after ${desc} before a '{' on its line (.${extension})`, [path],
+          { messageIncludes: "An arrow function or yield expression must be parenthesized to be an operand", line: 1, column });
+      }
+
+    // In a JavaScript file a type right before the class body's `}` is a
+    // SyntaxError, as a field's is; a TypeScript file ends the signature there.
+    const closing = "class C { [k: string]: number }\nconsole.log('ran');\n";
+    refused("an index signature before the class body's '}' in JavaScript", closing, [], { message: 'Unexpected "}" in type syntax', line: 1, column: 31 });
+    const tsPath = join(tmp, "closing.ts");
+    writeFileSync(tsPath, closing);
+    const ran = runLoaderJson("", [tsPath]);
+    if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "ran\n")
+      throw new Error(`an index signature before the class body's '}' in TypeScript should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
+
+    // --strict-types checks nothing an index signature says: it is erased.
+    const strictPath = join(tmp, "strict.ts");
+    writeFileSync(strictPath, 'class C { [k: string]: number; }\nconst c = new C();\nc.x = "s";\nconsole.log(c.x);\n');
+    const strict = runLoaderJson("", ["--strict-types", strictPath]);
+    if (strict.exitCode !== 0 || normalizeLineEndings(strict.json.output) !== "s\n")
+      throw new Error(`a write past an index signature under --strict-types should run, got exit ${strict.exitCode} ${JSON.stringify(strict.json.error ?? strict.json.output)}`);
+
+    // Where TypeScript takes any word, an escaped reserved word is a name:
+    // a tuple element's label that starts a type, a rest element's label and
+    // a `this` parameter.
+    // A rest element's label is any word, as the `...` already starts a type,
+    // and so is a mapped type's key after a `+` or `-`.
+    for (const source of ["type K = 'a'; let m: { -readonly [debugger in K]: 1 };\nconsole.log('ran');\n", "type K = 'a'; let m: { +readonly [\\u0062reak in K]: 1 };\nconsole.log('ran');\n", "let t: [\\u0074rue: string];\nconsole.log('ran');\n", "let f: (\\u0074his: number) => void;\nconsole.log('ran');\n", "let o: { [größe: string]: number };\nconsole.log('ran');\n", "let t: [...debugger: string[]];\nconsole.log('ran');\n", "type A = [...\\u0062reak?: string[]];\nconsole.log('ran');\n", "let t: [...größe: string[]];\nconsole.log('ran');\n"]) {
+      const res = runLoaderJson(source);
+      if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "ran\n")
+        throw new Error(`${JSON.stringify(source)} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // Each look these forms add reads a bounded stretch of tokens: whether a
+    // class member's `[` opens an index signature, whose look stops at a
+    // second `static` or after more modifiers than there are kinds of them,
+    // whether an object literal's
+    // method has type parameters, whether a `<<` opens a call's or a heritage
+    // type's list, and whether a function type's return type is a predicate.
+    // A larger size eight times the smaller grows linearly.
+    for (const [label, open] of [
+      ["class index signatures and the members they look like", "[k: string]: number; [a ? b : c] = 1; [k]() {}\n"],
+      ["generic methods in an object literal", "m<T>(x: T) { return x; }, get g() { return 1; },\n"],
+      ["calls and heritage types whose type arguments open with '<<'", "id<<T>(x: T) => T>(f), class extends B<<T>(x: T) => T>\n{}, a << b,\n"],
+      ["predicates in asserted function types", "v as (x: unknown) => x is number, v as number is 5,\n"],
+    ]) {
+      const [before, after] = label.startsWith("class") ? ["class C {\n", "}\n"] : label.startsWith("generic") ? ["const o = {\n", "};\n"] : ["const r = [\n", "0];\n"];
+      expectGrowsLinearly(label, tmp, {
+        ...parseWork({ before, open, inner: "", close: "", after }, { typescript: true, fileName: "t.ts" }),
+        unit: "repeats",
+      }, 500, { bound: 2.5, timeout: 180_000 });
+    }
+    // Under ASI a run of `static` lines is a member for each two lines, and
+    // each member's look stops at the second `static`, the member's name.
+    expectGrowsLinearly("a run of static lines in a class body under ASI", tmp, {
+      ...parseWork({ before: "class C {\n", open: "static\n", inner: "", close: "", after: "}\n" },
+        { fileName: "t.js", compat: ["asi"] }),
+      unit: "lines",
+    }, 500, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

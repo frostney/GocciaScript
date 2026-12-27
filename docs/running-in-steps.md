@@ -52,10 +52,10 @@ Three fields say what an entry left. `Run` does not set them.
 | Field | Meaning |
 |-------|---------|
 | `HasPending` | Work is left for `RunPending` |
-| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch` and [the host's own work](raw-values.md#asynchronous-host-work) come without one |
-| `Waiting` | A module, or a Script's imports, waits at a top-level `await` |
+| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch`, [the host's own work](raw-values.md#asynchronous-host-work) and [a module that comes later](late-modules.md) come without one |
+| `Waiting` | A module, or a Script's imports, waits: at a top-level `await`, or for [a module the host supplies later](late-modules.md) |
 
-A module may still wait when `Start` returns. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
+A module may still wait when `Start` returns, also for its static imports. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
 
 ## Waiting for Work
 
