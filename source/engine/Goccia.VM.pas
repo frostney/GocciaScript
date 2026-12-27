@@ -14478,12 +14478,14 @@ procedure GocciaVMThreadvarCleanup;
 begin
   { FPC does not finalize managed threadvars: the budget reference goes, with what it holds back to the job }
   ReleaseSharedBudget;
-  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the engine }
+  { the code a thread's engine published and the closure cells it reads, when the thread ends without freeing the
+    engine. What the thread's engines share stays while another of them lives: these cleanups also run when one of
+    several ends (Goccia.EngineSwitch) }
   {$IFDEF GOCCIA_JIT}
   JitReleaseCodeMappings;
   OptReleaseCells;
   JitFreeInstOf;
-  JitCompilerFree;
+  JitCompilerDone;
   {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
