@@ -1,5 +1,5 @@
 /*---
-description: .resolves and .rejects settle a Promise by its own state, whatever a script put on Promise.prototype.constructor or Promise[Symbol.species]
+description: .resolves and .rejects settle a Promise by its own state, whatever a script put on Promise.prototype.constructor or Promise[Symbol.species], adopt a thenable, and fail with Vitest 4.1.10's messages
 features: [Goccia]
 ---*/
 
@@ -40,11 +40,11 @@ describe("a species on Promise.prototype.constructor", () => {
   });
 
   test("leaves .rejects on a resolved Promise failing", async () => {
-    expect(await underForgedConstructor(() => expect(PromiseCtor.resolve(2)).rejects.toBe(2))).toBe("Expected Promise to reject but it resolved with: 2");
+    expect(await underForgedConstructor(() => expect(PromiseCtor.resolve(2)).rejects.toBe(2))).toBe('promise resolved "2" instead of rejecting');
   });
 
   test("leaves .resolves on a rejected Promise failing", async () => {
-    expect(await underForgedConstructor(() => expect(rejected("no")).resolves.toBe(2))).toBe("Expected Promise to resolve but it rejected with: Error: no");
+    expect(await underForgedConstructor(() => expect(rejected("no")).resolves.toBe(2))).toBe('promise rejected "Error: no" instead of resolving');
   });
 });
 
@@ -71,18 +71,77 @@ test("a subclass of Promise settles by its state, its species constructed once, 
   expect(await outcome(expect(p).resolves.toBe(2))).toBe("passed");
 });
 
-test("a thenable is no Promise", async () => {
-  expect(await outcome(expect({ then: (resolve) => resolve(1) }).resolves.toBe(1))).toEqual(
-    expect.stringMatching(/^Expected a Promise but received /),
+test("a thenable is settled through its then, as Promise.resolve adopts it", async () => {
+  expect(await outcome(expect({ then: (resolve) => resolve(1) }).resolves.toBe(1))).toBe("passed");
+  expect(await outcome(expect({ then: (resolve, reject) => reject(2) }).rejects.toBe(2))).toBe("passed");
+  expect(await outcome(expect({ then: (resolve) => resolve(1) }).rejects.toBe(1))).toBe(
+    'promise resolved "1" instead of rejecting',
   );
 });
 
-test("a value that is no Promise fails .rejects", async () => {
-  expect(await outcome(expect(1).rejects.toBe(1))).toBe("Expected a Promise but received 1");
+test("reading .resolves or .rejects of a value whose then is not a function throws a TypeError", () => {
+  expect(() => expect(1).resolves).toThrow(
+    new TypeError("You must provide a Promise to expect() when using .resolves, not 'number'."),
+  );
+  expect(() => expect(null).rejects).toThrow(
+    new TypeError("You must provide a Promise to expect() when using .rejects, not 'object'."),
+  );
+  expect(() => expect({ then: 1 }).not.resolves).toThrow(
+    new TypeError("You must provide a Promise to expect() when using .resolves, not 'object'."),
+  );
+  expect(() => expect.soft("text").resolves).toThrow(
+    new TypeError("You must provide a Promise to expect() when using .resolves, not 'string'."),
+  );
 });
 
-test("an object that only inherits Promise.prototype throws at once", () => {
-  expect(() => expect(Object.create(PromiseCtor.prototype)).resolves.toBe(1)).toThrow(TypeError);
+test(".rejects calls no function it is given", () => {
+  let called = false;
+  expect(() => expect(() => { called = true; }).rejects).toThrow(
+    new TypeError("You must provide a Promise to expect() when using .rejects, not 'function'."),
+  );
+  expect(called).toBe(false);
+});
+
+test("an object that only inherits Promise.prototype is adopted through its then, which rejects", async () => {
+  const assertion = expect(Object.create(PromiseCtor.prototype)).resolves.toBe(1);
+  expect(await outcome(assertion)).toEqual(expect.stringMatching(/^promise rejected "TypeError: .*" instead of resolving$/));
+});
+
+test(".resolves on a rejected Promise fails with an AssertionError whose cause is the reason", async () => {
+  const reason = new Error("rejected");
+  let error;
+  try {
+    const p = PromiseCtor.reject(reason);
+    p.catch(() => {});
+    await expect(p).resolves.toBe(1);
+  } catch (e) {
+    error = e;
+  }
+  expect(error.name).toBe("AssertionError");
+  expect(error.message).toBe('promise rejected "Error: rejected" instead of resolving');
+  expect(error.cause).toBe(reason);
+});
+
+test("a reason or value is printed as chai's inspect prints it, cut at 40 characters", async () => {
+  const long = { alpha: 1, beta: "two", gamma: [3, 4, 5], delta: { epsilon: 6 } };
+  expect(await outcome(expect(PromiseCtor.resolve(long)).rejects.toBe(1))).toBe(
+    "promise resolved \"{ alpha: 1, beta: 'two', …(2) }\" instead of rejecting",
+  );
+  expect(await outcome(expect(PromiseCtor.resolve("text")).rejects.toBe(1))).toBe(
+    "promise resolved \"'text'\" instead of rejecting",
+  );
+});
+
+test(".not and an expect.extend matcher fail the same way when the Promise settles the other way", async () => {
+  expect.extend({
+    toBeOne(received) {
+      return { pass: received === 1, message: () => "expected one" };
+    },
+  });
+  expect(await outcome(expect(rejected("no")).not.resolves.toBe(2))).toBe('promise rejected "Error: no" instead of resolving');
+  expect(await outcome(expect(rejected("no")).resolves.toBeOne())).toBe('promise rejected "Error: no" instead of resolving');
+  expect(await outcome(expect(PromiseCtor.resolve(1)).rejects.toBeOne())).toBe('promise resolved "1" instead of rejecting');
+  expect(await outcome(expect(PromiseCtor.resolve(1)).resolves.toBeOne())).toBe("passed");
 });
 
 test("a Promise that never settles leaves the assertion pending", async () => {

@@ -247,8 +247,9 @@
   return () => {
 
     // ---------------- suites and tests ----------------
+    // mode: run, skip, todo or only, as registered; m: the mode of the current run (interpretModes)
     function newSuite(name, parent, mode) {
-      return { name, parent, mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
+      return { name, parent, mode, m: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };
     }
     const root = newSuite('', null, 'run');
     let collectionError = null;
@@ -310,7 +311,7 @@
     }
     function addTest(args, name, mode) {
       requireRegistration(args, name);
-      append(current.children, { kind: 'test', name: arg(args, 0), fn: arg(args, 1), mode, suite: current });
+      append(current.children, { kind: 'test', name: arg(args, 0), fn: arg(args, 1), mode, m: mode, suite: current });
       if (mode === 'only') hasOnly = true;
     }
 
@@ -749,8 +750,8 @@
           const arrayOnly = tableCall(cases, 'every', name, isArray);
           tableCall(cases, 'forEach', name, (row, index) => {
             const items = isArray(row) ? row : [row];
-            register(formatTitle(title, items, index),
-              arrayOnly ? () => apply(fn, undefined, items) : () => apply(fn, undefined, [row]));
+            register(formatTitle(title, items, index), todo && fn === undefined ? undefined
+              : arrayOnly ? () => apply(fn, undefined, items) : () => apply(fn, undefined, [row]));
           });
         };
       };
@@ -768,8 +769,8 @@
           const title = arg(regArgs, 0), fn = arg(regArgs, 1);
           tableCall(cases, 'forEach', name, (item, index) => {
             const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];
-            register(formatTitle(title, items, index),
-              kind === 'test' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));
+            register(formatTitle(title, items, index), kind === 'todo' && fn === undefined ? undefined
+              : kind === 'test' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));
           });
         };
       };
@@ -780,8 +781,14 @@
     function describe(...args) { addSuite(args, 'describe', 'run'); }
     put(describe, 'skip', (...args) => addSuite(args, 'describe.skip', 'skip'));
     put(describe, 'only', (...args) => addSuite(args, 'describe.only', 'only'));
-    put(describe, 'todo', (name) => {
-      append(current.children, { kind: 'suite', suite: newSuite(String(name), current, 'todo') });
+    // describe.todo(name, fn): fn is called while the file is collected, as any describe's, and what it registers is
+    // todo (Vitest 4.1.10's collector); without a function the suite is an empty todo suite
+    put(describe, 'todo', (...args) => {
+      if (args.length < 2 || arg(args, 1) === undefined) {
+        append(current.children, { kind: 'suite', suite: newSuite(String(arg(args, 0)), current, 'todo') });
+        return;
+      }
+      addSuite(args, 'describe.todo', 'todo');
     });
     put(describe, 'skipIf', (...args) => {
       requireExactly(args, 1, 'describe.skipIf');
@@ -794,19 +801,20 @@
     put(describe, 'each', makeEach('describe.each', (title, fn) => describe(title, fn)));
     put(describe.skip, 'each', makeEach('describe.each', (title, fn) => describe.skip(title, fn)));
     put(describe.only, 'each', makeEach('describe.each', (title, fn) => describe.only(title, fn)));
-    put(describe.todo, 'each', makeEach('describe.each', (title) => describe.todo(title), true));
+    put(describe.todo, 'each', makeEach('describe.each', (title, fn) => describe.todo(title, fn), true));
     put(describe, 'for', makeFor('describe.for', (title, fn) => describe(title, fn), 'suite'));
     put(describe.skip, 'for', makeFor('describe.for', (title, fn) => describe.skip(title, fn), 'suite'));
     put(describe.only, 'for', makeFor('describe.for', (title, fn) => describe.only(title, fn), 'suite'));
-    put(describe.todo, 'for', makeFor('describe.for', (title) => describe.todo(title), 'todo'));
+    put(describe.todo, 'for', makeFor('describe.for', (title, fn) => describe.todo(title, fn), 'todo'));
 
     function test(...args) { addTest(args, 'test', 'run'); }
     put(test, 'skip', (...args) => addTest(args, 'test.skip', 'skip'));
     put(test, 'only', (...args) => addTest(args, 'test.only', 'only'));
+    // test.todo(name, fn): a function given is kept by Vitest 4.1.10 and never called
     put(test, 'todo', (...args) => {
-      requireExactly(args, 1, 'test.todo');
+      if (args.length < 1 || args.length > 2) requireExactly(args, args.length < 1 ? 1 : 2, 'test.todo');
       if (typeof arg(args, 0) !== 'string') throw new TypeError('test.todo expects first argument to be a string');
-      append(current.children, { kind: 'test', name: arg(args, 0), fn: null, mode: 'todo', suite: current });
+      append(current.children, { kind: 'test', name: arg(args, 0), fn: null, mode: 'todo', m: 'todo', suite: current });
     });
     put(test, 'skipIf', (...args) => { requireExactly(args, 1, 'test.skipIf'); return arg(args, 0) ? test.skip : test; });
     put(test, 'runIf', (...args) => { requireExactly(args, 1, 'test.runIf'); return arg(args, 0) ? test : test.skip; });
@@ -3665,12 +3673,20 @@
       return settled;
     }
 
+    // the subject of .resolves or .rejects, as Vitest 4.1.10's (@vitest/expect) takes it when the property is read: a
+    // value whose then is not a function is refused. .rejects calls no function it is given, where Vitest's does
+    function thenable(actual, mode) {
+      if (typeof (actual === null || actual === undefined ? undefined : actual.then) !== 'function')
+        throw new TypeError(`You must provide a Promise to expect() when using .${mode}, not '${typeof actual}'.`);
+      return actual;
+    }
+
     class Expectation {
       #actual; #not; #rejection;
       constructor(actual, negated, rejection) { this.#actual = actual; this.#not = negated; this.#rejection = rejection; }
       get not() { return new Expectation(this.#actual, true, this.#rejection); }
-      get resolves() { return new PromiseExpectation(this.#actual, this.#not, 'resolves'); }
-      get rejects() { return new PromiseExpectation(this.#actual, this.#not, 'rejects'); }
+      get resolves() { return new PromiseExpectation(thenable(this.#actual, 'resolves'), this.#not, 'resolves'); }
+      get rejects() { return new PromiseExpectation(thenable(this.#actual, 'rejects'), this.#not, 'rejects'); }
       // a matcher's verdict: pass, or fail with the message for its polarity. vitest, when given, makes the reads
       // Vitest's message makes on that failure and returns the sides its error carries for the runner
       #check(ok, message, vitest) {
@@ -4196,18 +4212,28 @@
       get not() { return new PromiseExpectation(this.#actual, true, this.#mode); }
       static { runPromiseMatcher = (pe, name, args) => {
         const actual = pe.#actual, negated = pe.#not, mode = pe.#mode;
-        if (!isPromise(actual)) return PromiseReject(new AssertionError('Expected a Promise but received ' + show(actual)));
-        return settledByState(actual, [
+        // Vitest's messages: chai's inspect of the value, cut at 40 characters
+        const handlers = [
           (v) => {
-            if (mode === 'rejects') failed('Expected Promise to reject but it resolved with: ' + show(v));
+            if (mode === 'rejects')
+              failed(`promise resolved "${loupeText(v, 40)}" instead of rejecting`,
+                { actual: v, expected: new Error('rejected promise'), showDiff: true });
             const ex = new Expectation(v, negated, false);
             return apply(ex[name], ex, args);
           },
           (e) => {
-            if (mode === 'resolves') failed('Expected Promise to resolve but it rejected with: ' + show(e));
+            if (mode === 'resolves') {
+              const error = new AssertionError(`promise rejected "${loupeText(e, 40)}" instead of resolving`);
+              put(error, 'cause', e);
+              throw error;
+            }
             const ex = new Expectation(e, negated, true);
             return apply(ex[name], ex, args);
-          }]);
+          }];
+        // a Promise of the realm by its own state; anything else, a thenable or another realm's Promise, adopted as
+        // Vitest's Promise.resolve adopts it, through its then
+        if (isPromise(actual)) { try { return settledByState(actual, handlers); } catch {} }
+        return settledByState(new PromiseIntrinsic((resolve) => resolve(actual)), handlers);
       }; }
     }
     // expect.soft(value): expect(value)'s matchers, each of which records what it throws as a failure of the test the
@@ -4430,10 +4456,60 @@
     }
 
     // ---------------- running ----------------
-    function selected(suite) {
-      // a suite or test is focused when it or an ancestor is .only
-      for (let s = suite; s; s = s.parent) if (s.mode === 'only') return true;
+    // which tests run, as Vitest 4.1.10's interpretTaskModes (@vitest/runner) decides it once the file is collected,
+    // decided again at each run into m: a skip or todo suite makes each run test and suite in it skipped or todo, down
+    // to a suite with a mode of its own, whose tests do not run; with a .only anywhere in the file, the innermost
+    // .only of each suite runs and the rest is skipped; a suite none of whose children runs is skipped, so its hooks
+    // do not run
+    function resetModes(suite) {
+      suite.m = suite.mode;
+      const c = suite.children;
+      for (let i = 0; i < c.length; i++) {
+        if (c[i].kind === 'suite') resetModes(c[i].suite);
+        else c[i].m = c[i].mode === 'run' && typeof c[i].fn !== 'function' ? 'todo' : c[i].mode;
+      }
+    }
+    // Vitest's someTasksAreOnly: a .only in the suite, at any depth
+    function someOnly(suite) {
+      const c = suite.children;
+      for (let i = 0; i < c.length; i++)
+        if (c[i].kind === 'test' ? c[i].m === 'only' : c[i].suite.m === 'only' || someOnly(c[i].suite)) return true;
       return false;
+    }
+    // Vitest's skipAllTasks and todoAllTasks
+    function markAll(suite, to) {
+      const c = suite.children;
+      for (let i = 0; i < c.length; i++) {
+        const o = c[i].kind === 'test' ? c[i] : c[i].suite;
+        if (o.m !== 'run') continue;
+        o.m = to;
+        if (c[i].kind === 'suite') markAll(o, to);
+      }
+    }
+    function interpretModes(suite, parentIsOnly) {
+      const suiteIsOnly = parentIsOnly || suite.m === 'only';
+      const c = suite.children;
+      let hasSomeTasksOnly = false;
+      if (hasOnly) for (let i = 0; i < c.length && !hasSomeTasksOnly; i++)
+        hasSomeTasksOnly = c[i].kind === 'test' ? c[i].m === 'only' : c[i].suite.m === 'only' || someOnly(c[i].suite);
+      let running = false;
+      for (let i = 0; i < c.length; i++) {
+        const isSuite = c[i].kind === 'suite';
+        const o = isSuite ? c[i].suite : c[i];
+        const inner = hasOnly && isSuite && someOnly(o);
+        const include = hasSomeTasksOnly ? o.m === 'only' || inner : suiteIsOnly || o.m === 'only';
+        if (hasOnly) {
+          if (isSuite && (include || inner)) { if (o.m === 'only') o.m = 'run'; }
+          else if (o.m === 'run' && !include) o.m = 'skip';
+          else if (o.m === 'only') o.m = 'run';
+        }
+        if (isSuite) {
+          if (o.m === 'skip' || o.m === 'todo') markAll(o, o.m);
+          else interpretModes(o, include);
+        }
+        if (o.m === 'run') running = true;
+      }
+      if (suite.m === 'run' && c.length > 0 && !running) suite.m = 'skip';
     }
     async function runHooks(list) {
       for (let i = 0; i < list.length; i++) {
@@ -4506,6 +4582,25 @@
     // script made of Promise.prototype.constructor or Promise[Symbol.species]
     const fulfilled = testTimeoutMs > 0
       ? ObjectDefineProperty(PromiseResolve(), 'constructor', { __proto__: null, value: undefined }) : undefined;
+    // Waits on p as await does, and calls onStalled when the event loop has nothing left to run while p waits (the
+    // host's work.stalled): nothing can settle p then, so the test that waits on it fails alone and the run goes on,
+    // where Vitest's ends it at its timeout. p is read only by an await, which asks p's constructor and nothing else
+    // of a native promise; the promise returned is settled with no value, so no then is asked of p's result, and has
+    // its own constructor, so the caller's await reads nothing a script made of Promise.prototype.constructor. A
+    // primitive is returned as it is, and a host without the native has p alone
+    const stalled = work && typeof work.stalled === 'function' ? work.stalled : undefined;
+    function untilStalled(p, onStalled) {
+      if (stalled === undefined || p === null || (typeof p !== 'object' && typeof p !== 'function')) return p;
+      const waiting = new PromiseIntrinsic((resolve, reject) => {
+        stalled(() => { onStalled(); resolve(); });
+        (async () => {
+          try { await p; } catch (e) { stalled(undefined); reject(e); return; }
+          stalled(undefined);
+          resolve();
+        })();
+      });
+      return ObjectDefineProperty(waiting, 'constructor', { __proto__: null, value: PromiseIntrinsic });
+    }
     function underDeadline(run, ms, done) {
       const start = () => run();
       const job = FunctionPrototypeBind(shared.deadline.callWithin, undefined, start, ms, done);
@@ -4594,7 +4689,8 @@
         }
       }
       async function runSuite(suite, skipped) {
-        let skipAll = skipped || suite.mode === 'skip' || suite.mode === 'todo';
+        // a suite whose mode is not run (interpretModes) runs no hook and no test
+        let skipAll = skipped || suite.m !== 'run';
         let runnable = false;
         const items = suite.children;
         // a failed beforeAll skips the suite's tests and its descendants' tests
@@ -4609,13 +4705,12 @@
           result.totalRunTests++;
           const suiteName = fullName(suite);
           snapshotTestName = suiteName !== '' ? suiteName + ' > ' + item.name : String(item.name);
-          const focusedOut = hasOnly && item.mode !== 'only' && !selected(suite);
-          if (skipAll || item.mode === 'skip' || item.mode === 'todo' || focusedOut || typeof item.fn !== 'function') {
+          if (skipAll || item.m !== 'run') {
             result.skipped++;
             // a test that does not run keeps its snapshots
             if (snapshotNatives) snapshotNatives.preserve(snapshotTestName);
             const where = suiteName !== '' ? ` in ${suiteName}` : '';
-            if (item.mode === 'todo') reportLine(`    \u{1F4DD} ${item.name}${where}: TODO`);
+            if (item.m === 'todo') reportLine(`    \u{1F4DD} ${item.name}${where}: TODO`);
             else reportLine(`    \u23F8\uFE0F ${item.name}${where}: SKIPPED`);
             continue;
           }
@@ -4699,7 +4794,7 @@
               fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);
             if (!hard && needAssertions && assertionCount === 0) fail('Expected at least one assertion');
           };
-          let timedOut = false;
+          let timedOut = false, stuck = false;
           try {
             // --test-timeout: the body and the work it waits for run under the test's own deadline
             if (testTimeoutMs > 0) {
@@ -4719,10 +4814,17 @@
                   fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
                 } else if (r[0] === 'threw') thrownFailure(r[1]);
               });
-              if (r[0] === 'ok') await r[1];
+              // (the deadline's own loop ends once nothing is left, so a body still pending then waits for no time)
+              if (r[0] === 'ok') await untilStalled(r[1], () => { stuck = true; });
               // the jobs it had queued ran meanwhile, and the timers they started are its own too
               else if (timedOut && shared.timers) shared.timers.abandon();
-            } else await body();
+            } else await untilStalled(body(), () => { stuck = true; });
+            if (stuck) {
+              // what its body waited on stays unsettled, and what it left waiting for a turn ends with it, as after a
+              // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test
+              if (shared.timers) { shared.timers.abandon(); shared.timers.refill(); }
+              fail('Test did not finish: it waits on work that never comes');
+            }
           } catch (e) { thrownFailure(e); }
           const afterHooks = chainHooks(suite, 'afterEach');
           const afterError = await runEachHooks(afterHooks);
@@ -4770,6 +4872,8 @@
         }
         return runnable;
       }
+      resetModes(root);
+      interpretModes(root, false);
       await runSuite(root, false);
       // what a timer that beforeAll or the file's own code left threw later is no test's either
       const strays = shared && shared.timers ? shared.timers.strays : [];

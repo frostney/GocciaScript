@@ -2,7 +2,7 @@
 /** Human-readable test summaries must not coerce realm-less report arrays. */
 import { writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { TESTRUNNER } from "./test-cli/binaries";
+import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
@@ -50,6 +50,8 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     verifyMemoryRefusalReasons(binary, tmp);
     verifyLimitReasons(binary, tmp);
     verifyStoppedRunDiagnostics(binary, tmp);
+    verifyTodoSuites(binary, tmp);
+    verifyStalledTests(binary, tmp);
   } finally {
     clean(tmp);
   }
@@ -190,6 +192,89 @@ function verifyStoppedRunDiagnostics(binary: string, tmp: string): void {
     throw new Error(`Stopped run diagnostics mismatch (exit=${proc.exitCode}, ${reports} limit reports on stderr; ` +
       `want 2, and the read error on stdout):\nstderr: ${stderr}\nstdout: ${stdout}`);
   }
+}
+
+/**
+ * A todo suite's function is called and each test in it is reported todo (#3647): a 📝 line each, counted with the
+ * skipped tests in the summary and the JSON report, and an error its function throws fails the file as a describe's
+ * does.
+ */
+function verifyTodoSuites(binary: string, tmp: string): void {
+  const file = join(tmp, "todo-suite.js");
+  writeFileSync(file, [
+    'describe.todo("T", () => {',
+    '  test("inner", () => { throw new Error("ran"); });',
+    '  describe("n", () => { test("deep", () => { throw new Error("ran"); }); });',
+    '});',
+    'test.todo("tf", () => { throw new Error("ran"); });',
+    'test("after", () => {});',
+    '',
+  ].join("\n"));
+  const proc = spawnSync([resolve(binary), "-P", "--no-progress", file], { stdout: "pipe", stderr: "pipe" });
+  const output = normalizeLineEndings(proc.stdout.toString());
+  for (const line of ["    📝 inner in T: TODO", "    📝 deep in T > n: TODO", "    📝 tf: TODO",
+    "Test Results Run Tests: 4", "Test Results Passed: 1 (25.00%)", "Test Results Skipped: 3 (75.00%)"]) {
+    if (proc.exitCode !== 0 || !containsLine(output, line))
+      throw new Error(`Todo suite summary mismatch (exit=${proc.exitCode}, want "${line}"):\n${output}${proc.stderr.toString()}`);
+  }
+  const json = spawnSync([resolve(binary), "-P", "--no-progress", "--output=compact-json", file], { stdout: "pipe", stderr: "pipe" });
+  const report = JSON.parse(json.stdout.toString()) as { totalTests: number; passed: number; skipped: number; failed: number };
+  if (`${report.totalTests}/${report.passed}/${report.skipped}/${report.failed}` !== "4/1/3/0")
+    throw new Error(`Todo suite JSON mismatch: ${json.stdout.toString()}`);
+  const throwing = join(tmp, "todo-throws.js");
+  writeFileSync(throwing, 'describe.todo("T", () => { throw new Error("boom"); });\ntest("x", () => {});\n');
+  const thrown = spawnSync([resolve(binary), "-P", "--no-progress", throwing], { stdout: "pipe", stderr: "pipe" });
+  const thrownOutput = normalizeLineEndings(thrown.stdout.toString());
+  if (thrown.exitCode !== 1 || !containsLine(thrownOutput, 'Test Results Failed Tests: Describe "T": Error: boom'))
+    throw new Error(`Todo suite that throws mismatch (exit=${thrown.exitCode}):\n${thrownOutput}${thrown.stderr.toString()}`);
+}
+
+/**
+ * A test whose promise nothing can settle fails alone once the event loop has nothing left: the test reports that and
+ * its soft failure, its afterEach hook and onTestFinished callback run, and the next test runs (#3675).
+ * Under GocciaTestRunner with one file, with two files in two workers and under --test-timeout, whose deadline the
+ * test does not reach, and under GocciaRunner's module-only runTests.
+ */
+function verifyStalledTests(binary: string, tmp: string): void {
+  const body = (t: string) => [
+    'const log = [];',
+    '~afterEach(() => { log.push("afterEach"); });',
+    '~test("a", () => { log.push("a"); });',
+    '~test("never", async () => {',
+    '  ~onTestFinished(() => { log.push("finished"); });',
+    '  ~expect.soft(1).toBe(2);',
+    '  await new Promise(() => {});',
+    '});',
+    '~test("b", () => { ~expect(log).toEqual(["a", "afterEach", "afterEach", "finished"]); });',
+    '',
+  ].join("\n").replaceAll("~", t);
+  const stalled = 'Test "never": Expected 1 to be 2,Test "never": Test did not finish: it waits on work that never comes';
+  const first = join(tmp, "stalled-first.js");
+  const second = join(tmp, "stalled-second.js");
+  writeFileSync(first, body(""));
+  writeFileSync(second, body(""));
+  for (const [files, options] of [[[first], []], [[first, second], []], [[first], ["--test-timeout=60000"]]]) {
+    const proc = spawnSync([resolve(binary), "-P", "--no-progress", `--jobs=${files.length}`, ...options, ...files],
+      { stdout: "pipe", stderr: "pipe" });
+    const output = normalizeLineEndings(proc.stdout.toString());
+    const n = files.length;
+    if (proc.exitCode !== 1 ||
+        !containsLine(output, `Test Results Failed Tests: ${Array(n).fill(stalled).join(",")}`) ||
+        !containsLine(output, `Test Results Passed: ${2 * n} (66.67%)`) ||
+        !containsLine(output, `Test Results Failed: ${n} (33.33%)`)) {
+      throw new Error(`Stalled test mismatch (${n} files, ${options.join(" ")} exit=${proc.exitCode}):\n` +
+        `${output}${proc.stderr.toString()}`);
+    }
+  }
+  const script = join(tmp, "stalled-module.mjs");
+  writeFileSync(script, 'import * as g from "goccia:test";\n' + body("g.") +
+    'const r = g.runTests({ showTestResults: false });\nconsole.log(JSON.stringify([r.passed, r.failed, r.failedTests]));\n');
+  const proc = spawnSync([resolve(RUNNER), script], { stdout: "pipe", stderr: "pipe" });
+  const want = JSON.stringify([2, 1, stalled.split(",")]);
+  // the runner prints each failure and its timing around the script's own line
+  if (proc.exitCode !== 0 || !normalizeLineEndings(proc.stdout.toString()).split("\n").includes(want))
+    throw new Error(`Stalled test under runTests mismatch (exit=${proc.exitCode}, want ${want}):\n` +
+      `${proc.stdout.toString()}${proc.stderr.toString()}`);
 }
 
 /**
