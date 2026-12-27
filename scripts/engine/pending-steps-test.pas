@@ -677,13 +677,29 @@ const
 var Host: THost; R: TGocciaRunResult; Thread: TLater; Value: TValue; Began: Double; Stop: IGocciaAbortHandle;
   Work: TWork; Err: UnicodeString; Raised: Boolean;
 
+  { the engine still runs calls and has no work left. Off the time limit in force, which it is not about and which a
+    busy machine can spend before a call ends (#3683) }
   procedure CheckUsable(const AWhat: string);
+  var Limit: Int64;
   begin
+    Limit := Host.Engine.TimeoutMs;
+    Host.Engine.TimeoutMs := 0;
     R := Host.Call('one', VUndefined, Value);
     CheckDone(R, 'the engine after ' + AWhat);
     Check(Value = MkInt(1), 'the engine after ' + AWhat + ' runs calls');
     CheckDone(Host.Engine.RunPending(0), 'the engine after ' + AWhat);
     Expect(Host.Printed, '', 'the work before ' + AWhat + ' is gone');
+    Host.Engine.TimeoutMs := Limit;
+  end;
+
+  { a call that starts a timer for the case that follows: off the time limit in force, as CheckUsable }
+  procedure StartTimer(const AName, AWhat: string);
+  var Limit: Int64;
+  begin
+    Limit := Host.Engine.TimeoutMs;
+    Host.Engine.TimeoutMs := 0;
+    CheckOk(Host.Call(AName, VUndefined, Value), AWhat);
+    Host.Engine.TimeoutMs := Limit;
   end;
 
 begin
@@ -694,7 +710,7 @@ begin
 
     { a time limit }
     Host.Engine.TimeoutMs := 100;
-    CheckOk(Host.Call('later', VUndefined, Value), 'a call that starts a timer');
+    StartTimer('later', 'a call that starts a timer');
     Began := Milliseconds;
     R := Host.Call('endless', VUndefined, Value);
     CheckAborted(R, gaTimeout, 'a call without an end');
@@ -702,7 +718,7 @@ begin
     CheckUsable('a call its time limit ended');
     CheckAborted(Host.Call('endlessThen', VUndefined, Value), gaTimeout, 'a call whose promise callback has no end');
     CheckUsable('a promise callback its time limit ended');
-    CheckOk(Host.Call('endlessTimer', VUndefined, Value), 'a call that starts an endless timer');
+    StartTimer('endlessTimer', 'a call that starts an endless timer');
     CheckAborted(Host.Engine.RunPending(-1), gaTimeout, 'a timer callback without an end');
     CheckUsable('a timer callback its time limit ended');
     { the limit is each entry's own, and a wait is not on it. The start is not what this is about, and starts without
@@ -717,7 +733,7 @@ begin
     Expect(Host.Printed, 'fired', 'a wait longer than the time limit');
     { a native function that runs past the time limit, with no script after it }
     Host.Engine.TimeoutMs := 50;
-    CheckOk(Host.Call('later', VUndefined, Value), 'a call that starts a timer');
+    StartTimer('later', 'a call that starts a timer');
     CheckAborted(Host.Call('sleep', MkInt(200), Value), gaTimeout, 'a native function past the time limit');
     CheckUsable('a native function its time limit ended');
     Host.Engine.TimeoutMs := 0;

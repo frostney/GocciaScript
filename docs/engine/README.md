@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 825 -->
+<!-- doc-length-limit: 826 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -47,10 +47,10 @@ build/engine/goccia --help            # list the options (-h too)
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
-A command line that cannot be run (status `2` below) is refused before anything runs, with the error and usage line on
-stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never receives an
-empty argument: the runtime that splits the command line makes an argument only once it has a character for it, and
-reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
+A command line that cannot be run (status `2` below) is refused before anything runs, with the error, the usage line or
+both on stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never
+receives an empty argument: the runtime that splits the command line makes an argument only once it has a character for
+it, and reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
 
 Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
 
@@ -60,11 +60,12 @@ Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#ex
 | `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr); under `--test` too, a source too long to compile and a memory limit the engine's set-up does not fit under |
 | `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
 | `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
-| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog, which after N seconds prints the frames on the stack to stderr and ends the process, to see where a run hangs |
+| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog ended a run that went on for more than N seconds |
 | `70` | An engine fault: the engine found its own state broken (`Engine fault: ...` on stderr), or under `GOCCIA_ARTIFACT_ROUNDTRIP=1` a bytecode file it wrote did not read back (`artifact round trip: ...`) |
+| other | An exception that nothing handled, such as the runtime's `217` |
 
-`--max-memory=0` is the engine's default ceiling, as for `GocciaRunner`, and wins over a test file's `max-memory`;
-`--max-instructions=0` and `--timeout=0` set no limit, and `--max-stack=0` leaves the VM's own bound.
+Without `--max-memory`, or with `0`, the heap ceiling is the default, as for `GocciaRunner`, and the option wins over a
+test file's `max-memory`; `--max-instructions=0` and `--timeout=0` set no limit, `--max-stack=0` the VM's own bound.
 
 The `goccia` target brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles

@@ -16,8 +16,8 @@ unit Goccia.PreParse;
   its position, its kind and what of its context its reading depends on, when a reading around it is to be
   dropped too: met again, it goes straight to its second reading. What the first reading would have left is put
   back without it: the function flags it set where it was read, and the deepest level of nesting it reached,
-  past the limit of which it is read again, to stop where it stops. A cover is then read about once for each cover
-  around it, not twice for each (ADR 0379). }
+  past the limit of which it is read again, to stop where it stops. Where a chain's readings doubled with each
+  cover around them, a cover is then read about once for each (ADR 0379). }
 
 {$mode objfpc}{$H+}{$modeswitch advancedrecords}
 {$I Goccia.Checks.inc}
@@ -217,12 +217,18 @@ type
       FFirstReadings of FCoverStack, the innermost last }
     FFirstReadings: Integer;
     FCoverStack: array of TCoverReading;
-    { the first readings remembered, by TPreParser.CoverKey: open addressing, an empty slot's key 0; per slot the
-      deepest level its reading reached above the level it began at, and the function flags it set }
+    { the first readings remembered, the first FCoverCount in the order they were remembered: the key
+      (TPreParser.CoverKey), the deepest level the reading reached above the level it began at, and the function flags
+      it set. FCoverSlots finds them by key: open addressing, as many slots as FCoverMask + 1, each 0 (empty) or the
+      index of one plus one. The table is always as if each were put in it in order, so that taking the last ones out
+      in the reverse order leaves it as it was before them (ForgetCovers) }
     FCoverKeys: array of Int64;
     FCoverPeaks: array of Integer;
     FCoverUses: array of TFuncFlags;
+    FCoverSlots: array of Integer;
     FCoverCount, FCoverMask: Integer;
+    { FCoverCount when the first reading under way inside no other began }
+    FCoverTop: Integer;
     procedure EndContainer(Start, FirstRec, Stop: Integer);
     { errors }
     procedure Err(const Msg: string; Pos: Integer);
@@ -243,6 +249,7 @@ type
     { cover grammars read before }
     function CoverSlot(Key: Int64): Integer;
     procedure RememberCover(Key: Int64; Peak: Integer; UsedF: TFuncFlags);
+    procedure ForgetCovers(Count: Integer);
     function SkipCover(Site, Fl: Integer): Boolean;
     procedure EndCover(Remember: Boolean);
     function TokName: string;
@@ -782,7 +789,8 @@ end;
   and the expression flags Fl where the reading takes them (csPattern). InParams is not in it: a cover in an arrow's
   parameters is met first in the expression the arrow head is read as, and then in the parameters. Inside the
   parameters InParams refuses a yield or await expression, at the level of the context only, which the first meeting's
-  second reading read as parameters too and did not refuse }
+  second reading read as parameters too and did not refuse; and a pattern met again inside the parameters still has
+  its second reading, which meets the same yield or await and refuses it there }
 function CoverKey(const C: TFuncCtx; Pos, Site, Fl: Integer): Int64; inline;
 var Bits: Integer;
 begin
@@ -802,39 +810,45 @@ end;
 function TPreParser.CoverSlot(Key: Int64): Integer;
 begin
   Result := Integer((QWord(Key) * QWord($9E3779B97F4A7C15)) shr 33) and FCoverMask;
-  while (FCoverKeys[Result] <> 0) and (FCoverKeys[Result] <> Key) do Result := (Result + 1) and FCoverMask;
+  while (FCoverSlots[Result] <> 0) and (FCoverKeys[FCoverSlots[Result] - 1] <> Key) do
+    Result := (Result + 1) and FCoverMask;
 end;
 
 procedure TPreParser.RememberCover(Key: Int64; Peak: Integer; UsedF: TFuncFlags);
-var OldKeys: array of Int64; OldPeaks: array of Integer; OldUses: array of TFuncFlags; I, J: Integer;
+var I: Integer;
 begin
   if (FCoverCount + 1) * 2 > FCoverMask + 1 then
   begin
-    OldKeys := FCoverKeys;
-    OldPeaks := FCoverPeaks;
-    OldUses := FCoverUses;
+    { twice the slots, filled again in the order the readings were remembered }
     if FCoverMask = 0 then FCoverMask := 63 else FCoverMask := FCoverMask * 2 + 1;
-    FCoverKeys := nil;
-    FCoverPeaks := nil;
-    FCoverUses := nil;
-    SetLength(FCoverKeys, FCoverMask + 1);
-    SetLength(FCoverPeaks, FCoverMask + 1);
-    SetLength(FCoverUses, FCoverMask + 1);
-    for I := 0 to High(OldKeys) do
-      if OldKeys[I] <> 0 then
-      begin
-        J := CoverSlot(OldKeys[I]);
-        FCoverKeys[J] := OldKeys[I];
-        FCoverPeaks[J] := OldPeaks[I];
-        FCoverUses[J] := OldUses[I];
-      end;
+    FCoverSlots := nil;
+    SetLength(FCoverSlots, FCoverMask + 1);
+    for I := 0 to FCoverCount - 1 do FCoverSlots[CoverSlot(FCoverKeys[I])] := I + 1;
   end;
   I := CoverSlot(Key);
-  if FCoverKeys[I] <> 0 then Exit;
-  FCoverKeys[I] := Key;
-  FCoverPeaks[I] := Peak;
-  FCoverUses[I] := UsedF;
+  if FCoverSlots[I] <> 0 then Exit;
+  if FCoverCount > High(FCoverKeys) then
+  begin
+    SetLength(FCoverKeys, FCoverCount * 2 + 32);
+    SetLength(FCoverPeaks, Length(FCoverKeys));
+    SetLength(FCoverUses, Length(FCoverKeys));
+  end;
+  FCoverKeys[FCoverCount] := Key;
+  FCoverPeaks[FCoverCount] := Peak;
+  FCoverUses[FCoverCount] := UsedF;
   Inc(FCoverCount);
+  FCoverSlots[I] := FCoverCount;
+end;
+
+{ takes out the readings remembered after the first Count, the last first: open addressing takes a key out exactly when
+  none was put in after it }
+procedure TPreParser.ForgetCovers(Count: Integer);
+begin
+  while FCoverCount > Count do
+  begin
+    Dec(FCoverCount);
+    FCoverSlots[CoverSlot(FCoverKeys[FCoverCount])] := 0;
+  end;
 end;
 
 { at a cover grammar of kind Site: True when its first reading was remembered, has been put back, and is to be skipped
@@ -846,18 +860,29 @@ end;
 function TPreParser.SkipCover(Site, Fl: Integer): Boolean;
 var I: Integer; Key: Int64;
 begin
-  Key := CoverKey(Ctxs[F], S.TokStart, Site, Fl);
+  Key := 0;
   if FCoverCount > 0 then
   begin
-    I := CoverSlot(Key);
-    if (FCoverKeys[I] <> 0) and (FNestingDepth + FCoverPeaks[I] <= MAX_NESTING_DEPTH) then
+    Key := CoverKey(Ctxs[F], S.TokStart, Site, Fl);
+    I := FCoverSlots[CoverSlot(Key)] - 1;
+    if (I >= 0) and (FNestingDepth + FCoverPeaks[I] <= MAX_NESTING_DEPTH) then
     begin
       Ctxs[F].UsesF := Ctxs[F].UsesF + FCoverUses[I];
       if FNestingDepth + FCoverPeaks[I] > FPeak then FPeak := FNestingDepth + FCoverPeaks[I];
       Exit(True);
     end;
   end;
+  { a first reading inside no other is not remembered (EndCover), and so keeps nothing to put back: what it adds to the
+    context's flags and the peak stays. What is remembered inside it from here on is needed only by its second
+    reading }
+  if FFirstReadings = 0 then
+  begin
+    FCoverTop := FCoverCount;
+    FFirstReadings := 1;
+    Exit(False);
+  end;
   if FFirstReadings > High(FCoverStack) then SetLength(FCoverStack, Length(FCoverStack) * 2 + 16);
+  if Key = 0 then Key := CoverKey(Ctxs[F], S.TokStart, Site, Fl);
   FCoverStack[FFirstReadings].Key := Key;
   FCoverStack[FFirstReadings].Depth := FNestingDepth;
   FCoverStack[FFirstReadings].SavedPeak := FPeak;
@@ -874,8 +899,16 @@ procedure TPreParser.EndCover(Remember: Boolean);
 var C: ^TCoverReading;
 begin
   Dec(FFirstReadings);
+  if FFirstReadings = 0 then
+  begin
+    { inside no other first reading and with no second reading, what it read is not read again: what was remembered
+      in it goes, so that the table holds what can still be met (an array or object literal that is no pattern,
+      which most are, holds the arrow functions in it) }
+    if not Remember then ForgetCovers(FCoverTop);
+    Exit;
+  end;
   C := @FCoverStack[FFirstReadings];
-  if Remember and (FFirstReadings > 0) then RememberCover(C^.Key, FPeak - C^.Depth, Ctxs[F].UsesF);
+  if Remember then RememberCover(C^.Key, FPeak - C^.Depth, Ctxs[F].UsesF);
   Ctxs[F].UsesF := C^.SavedUses + Ctxs[F].UsesF;
   if C^.SavedPeak > FPeak then FPeak := C^.SavedPeak;
 end;

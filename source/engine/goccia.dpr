@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.EngineFault;
 
 type
   TSampler = class(TThread)
@@ -845,6 +845,8 @@ begin
     end;
   end;
   if TestMode then RunTestFile(FileName, SrcText, Limits, EntryProfile.AnnexB);
+  { without --max-memory, or with 0, the default ceiling, as GocciaRunner and --test (InstallHostGlobals) have it }
+  if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
   { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB (1 MiB on WebAssembly) }
   HeapInit(EngineNurseryBytes);
   VMInit;
@@ -923,6 +925,7 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then AbortOnEngineFault(FileName, E);
       { the run's limits stopped the parse, or its deadline passed before the parse failed on its own: the limit's
         exit, as RecordCompileFailure reports such a failure (the look reads the clock) }
       if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
@@ -960,6 +963,7 @@ begin
   except
     on E: Exception do
     begin
+      if IsEngineFault(E) then AbortOnEngineFault(FileName, E);
       if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(Limits);
       WriteLn('compile error: ', E.Message);
       Halt(1);
