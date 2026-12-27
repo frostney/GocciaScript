@@ -250,6 +250,38 @@ function verifyTodoSuites(binary: string, tmp: string): void {
         throw new Error(`Todo suite modes mismatch (only=${only}, exit=${run.exitCode}, want "${line}"):\n${text}${run.stderr.toString()}`);
     }
   }
+  // a todo suite's function runs under --describe-timeout as any describe's does
+  const slow = join(tmp, "todo-slow.js");
+  writeFileSync(slow, [
+    'describe.todo("T", () => {',
+    "  const end = Date.now() + 2000;",
+    "  for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() > end }) }) }) {}",
+    '  test("x", () => {});',
+    "});",
+    'test("y", () => {});',
+    "",
+  ].join("\n"));
+  const slowRun = spawnSync([resolve(binary), "-P", "--no-progress", "--describe-timeout=100", slow], { stdout: "pipe", stderr: "pipe" });
+  const slowText = normalizeLineEndings(slowRun.stdout.toString());
+  if (slowRun.exitCode !== 1 || !containsLine(slowText, 'Test Results Failed Tests: Describe "T": describe timed out after 100ms'))
+    throw new Error(`Todo suite under --describe-timeout mismatch (exit=${slowRun.exitCode}):\n${slowText}${slowRun.stderr.toString()}`);
+  // a second runTests() decides the modes again from what was registered, and gives the same result
+  const twice = join(tmp, "todo-twice.mjs");
+  writeFileSync(twice, [
+    'import * as g from "goccia:test";',
+    'g.describe.todo("T", () => { g.test("t1", () => {}); });',
+    'g.describe("D", () => { g.test.only("o", () => {}); g.test("r", () => {}); });',
+    'g.test("u", () => {});',
+    "const counts = (r) => JSON.stringify([r.totalTests, r.passed, r.skipped, r.failed]);",
+    "const a = g.runTests({ showTestResults: false });",
+    "const b = g.runTests({ showTestResults: false });",
+    'console.log(counts(a) + " " + counts(b));',
+    "",
+  ].join("\n"));
+  const twiceRun = spawnSync([resolve(RUNNER), twice], { stdout: "pipe", stderr: "pipe" });
+  if (twiceRun.exitCode !== 0 || !normalizeLineEndings(twiceRun.stdout.toString()).split("\n").includes("[4,1,3,0] [4,1,3,0]"))
+    throw new Error(`Todo suite under two runTests mismatch (exit=${twiceRun.exitCode}):\n` +
+      `${twiceRun.stdout.toString()}${twiceRun.stderr.toString()}`);
   const throwing = join(tmp, "todo-throws.js");
   writeFileSync(throwing, 'describe.todo("T", () => { throw new Error("boom"); });\ntest("x", () => {});\n');
   const thrown = spawnSync([resolve(binary), "-P", "--no-progress", throwing], { stdout: "pipe", stderr: "pipe" });
@@ -324,6 +356,27 @@ function verifyStalledTests(binary: string, tmp: string): void {
     if (hooked.exitCode !== 1 || !containsLine(hookedText, line))
       throw new Error(`Stalled hooks and timers mismatch (exit=${hooked.exitCode}, want "${line}"):\n${hookedText}${hooked.stderr.toString()}`);
   }
+  // a test whose deadline expired in its beforeEach, and whose hook settles while the next test runs, starts nothing
+  // more: the next test still fails alone when it stalls, and the one after it runs. (The wait keeps the event loop
+  // busy from A's deadline, at 1 s, to 1.5 s, half way to B's)
+  const late = join(tmp, "stalled-after-timeout.js");
+  writeFileSync(late, [
+    "const ia = new Int32Array(new SharedArrayBuffer(8));",
+    "let n = 0, release;",
+    "beforeEach(() => {",
+    "  if (n++ === 0) { Atomics.waitAsync(ia, 0, 0, 1500); return new Promise((r) => { release = r; }); }",
+    "});",
+    'test("A", () => new Promise(() => {}));',
+    'test("B", async () => { release(); await null; await new Promise(() => {}); });',
+    'test("C", () => {});',
+    "",
+  ].join("\n"));
+  const lateRun = spawnSync([resolve(binary), "-P", "--no-progress", "--test-timeout=1000", late], { stdout: "pipe", stderr: "pipe" });
+  const lateText = normalizeLineEndings(lateRun.stdout.toString());
+  for (const line of [`Test Results Failed Tests: Test "A": TIMEOUT after 1000ms,Test "B": ${never}`, "Test Results Passed: 1 (33.33%)"]) {
+    if (lateRun.exitCode !== 1 || !containsLine(lateText, line))
+      throw new Error(`Stalled test after a timeout mismatch (exit=${lateRun.exitCode}, want "${line}"):\n${lateText}${lateRun.stderr.toString()}`);
+  }
   const afterAllFile = join(tmp, "stalled-after-all.js");
   writeFileSync(afterAllFile, 'afterAll(() => new Promise(() => {}));\ntest("a", () => {});\n');
   const afterAllRun = spawnSync([resolve(binary), "-P", "--no-progress", afterAllFile], { stdout: "pipe", stderr: "pipe" });
@@ -343,7 +396,8 @@ function verifyStalledTests(binary: string, tmp: string): void {
 
 /**
  * A soft .resolves or .rejects that settles the other way records Vitest's message and the test goes on; the reason
- * .resolves cuts at 40 characters is printed whole on the line after, as Vitest's reporter prints the cause (#3648).
+ * .resolves cuts at 40 characters is printed whole on the line after when it is an object with a name, as Vitest's
+ * reporter prints the cause (#3648).
  */
 function verifySoftPromiseMatchers(binary: string, tmp: string): void {
   const file = join(tmp, "soft-promise.js");
@@ -364,6 +418,32 @@ function verifySoftPromiseMatchers(binary: string, tmp: string): void {
   const at = output.indexOf(want.join("\n"));
   if (proc.exitCode !== 1 || at < 0)
     throw new Error(`Soft promise matcher mismatch (exit=${proc.exitCode}):\n${output}${proc.stderr.toString()}`);
+  // a reason whose class's name getter throws is still a failure, soft or not, and keeps its plain name; a cause
+  // that is no object with a name has no line, as in Vitest's reporter
+  const causes = join(tmp, "soft-promise-causes.js");
+  writeFileSync(causes, [
+    'class BadName extends Error { static get name() { throw new RangeError("ctorname"); } }',
+    'test("soft", async () => { await expect.soft(Promise.reject(new BadName("real reason"))).resolves.toBe(1).catch(() => {}); });',
+    'test("plain", async () => { await expect(Promise.reject(new BadName("real reason"))).resolves.toBe(1); });',
+    'test("undef", async () => { await expect(Promise.reject(undefined)).resolves.toBe(1); });',
+    'test("str", async () => { await expect(Promise.reject("str")).resolves.toBe(1); });',
+    'test("obj", async () => { await expect(Promise.reject({ code: 404 })).resolves.toBe(1); });',
+    'test("after", () => {});',
+    "",
+  ].join("\n"));
+  const causeRun = spawnSync([resolve(binary), "-P", "--no-progress", causes], { stdout: "pipe", stderr: "pipe" });
+  const causeText = normalizeLineEndings(causeRun.stdout.toString());
+  const failures = causeText.split("\n").filter(line => line.startsWith("    \u274C ") || line.startsWith("      Caused by:"));
+  const wantFailures = [
+    '    \u274C soft: promise rejected "Error: real reason" instead of resolving', "      Caused by: Error: real reason",
+    '    \u274C plain: promise rejected "Error: real reason" instead of resolving', "      Caused by: Error: real reason",
+    '    \u274C undef: promise rejected "undefined" instead of resolving',
+    "    \u274C str: promise rejected \"'str'\" instead of resolving",
+    '    \u274C obj: promise rejected "{ code: 404 }" instead of resolving',
+  ];
+  if (causeRun.exitCode !== 1 || JSON.stringify(failures) !== JSON.stringify(wantFailures) ||
+      !containsLine(causeText, "Test Results Passed: 1 (16.67%)"))
+    throw new Error(`Promise matcher cause lines mismatch (exit=${causeRun.exitCode}):\n${causeText}${causeRun.stderr.toString()}`);
 }
 
 /**

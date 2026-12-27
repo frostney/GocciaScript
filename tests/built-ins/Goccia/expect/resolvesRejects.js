@@ -189,3 +189,17 @@ test("a getter of a fulfilled Promise's that throws fails .rejects with its own 
   }
   expect(thrownToo && thrownToo.message).toBe("odd");
 });
+
+test("a constructor getter that throws only when first read still fails the assertion with its error", async () => {
+  const p = PromiseCtor.resolve(1);
+  let reads = 0;
+  Object.defineProperty(p, "constructor", {
+    get() {
+      if (reads++ === 0) throw new Error("boom");
+      return Object;
+    },
+  });
+  let thrown;
+  try { await expect(p).resolves.toBe(1); } catch (e) { thrown = e; }
+  expect(thrown && thrown.message).toBe("boom");
+});

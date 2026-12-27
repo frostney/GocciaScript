@@ -258,6 +258,8 @@ const
     '    let collectionError = null;'#10 +
     '    // the host work each unit leaves (Goccia.HostAPI''s work natives): rejections with no handler, queued jobs that threw'#10 +
     '    const work = shared && shared.work;'#10 +
+    '    // a value''s promise state read from its slots (console.js, n.promiseState): undefined for one that is no Promise'#10 +
+    '    const promiseState = shared && typeof shared.promiseState === ''function'' ? shared.promiseState : undefined;'#10 +
     '    const describeRejections = [];'#10 +
     '    let current = root;'#10 +
     '    let hasOnly = false;'#10 +
@@ -789,8 +791,9 @@ const
     '    put(describe, ''skip'', (...args) => addSuite(args, ''describe.skip'', ''skip''));'#10 +
     '    put(describe, ''only'', (...args) => addSuite(args, ''describe.only'', ''only''));'#10 +
     '    // describe.todo(name, fn): fn is called while the file is collected, as any describe''s, and what it registers is'#10 +
-    '    // todo (Vitest 4.1.10''s collector). It takes Vitest''s other shapes, (name, fn, timeout) and (name, options, fn), and'#10 +
-    '    // names a function by its name, as Vitest''s formatName does; without a function the suite is an empty todo suite'#10 +
+    '    // todo (Vitest 4.1.10''s collector). It also takes (name, fn, timeout) and (name, options, fn), and names a function'#10 +
+    '    // by its name, as Vitest''s formatName does; without a function the suite is an empty todo suite. (Two functions,'#10 +
+    '    // which Vitest refuses, are taken as a function and the one it calls; describe.todo.each takes no options)'#10 +
     '    put(describe, ''todo'', (...args) => {'#10 +
     '      const name = arg(args, 0), second = arg(args, 1), third = arg(args, 2);'#10 +
     '      const fn = typeof second === ''function'' ? second : typeof third === ''function'' ? third : undefined;'#10 +
@@ -4243,12 +4246,11 @@ const
     '        // Vitest''s Promise.resolve adopts it, through its then'#10 +
     '        if (isPromise(actual)) {'#10 +
     '          try { return settledByState(actual, handlers); } catch (e) {'#10 +
-    '            // then refused a value that only inherits Promise.prototype, or a getter of a Promise''s (its constructor,'#10 +
-    '            // its species) threw: Promise.resolve gives a Promise of the realm back as it is, so that throw stands, as'#10 +
-    '            // Vitest''s Promise.resolve(obj).then throws it, and adopts anything else'#10 +
-    '            const adopted = PromiseResolve(actual);'#10 +
-    '            if (adopted === actual) throw e;'#10 +
-    '            return settledByState(adopted, handlers);'#10 +
+    '            // then refused a value that only inherits Promise.prototype, which is adopted; or a getter of a Promise''s'#10 +
+    '            // (its constructor, its species) threw, and that throw stands, as Vitest''s Promise.resolve(obj).then'#10 +
+    '            // throws it. Which of the two is told by the value''s own slots (promiseState), not by reading a getter again'#10 +
+    '            if (promiseState === undefined || promiseState(actual) !== undefined) throw e;'#10 +
+    '            return settledByState(PromiseResolve(actual), handlers);'#10 +
     '          }'#10 +
     '        }'#10 +
     '        return settledByState(new PromiseIntrinsic((resolve) => resolve(actual)), handlers);'#10 +
@@ -4515,7 +4517,7 @@ const
     '        const inner = hasOnly && isSuite && someOnly(o);'#10 +
     '        const include = hasSomeTasksOnly ? o.runMode === ''only'' || inner : suiteIsOnly || o.runMode === ''only'';'#10 +
     '        if (hasOnly) {'#10 +
-    '          if (isSuite && (include || inner)) { if (o.runMode === ''only'') o.runMode = ''run''; }'#10 +
+    '          if (isSuite && include) { if (o.runMode === ''only'') o.runMode = ''run''; }'#10 +
     '          else if (o.runMode === ''run'' && !include) o.runMode = ''skip'';'#10 +
     '          else if (o.runMode === ''only'') o.runMode = ''run'';'#10 +
     '        }'#10 +
@@ -4556,26 +4558,42 @@ const
     '    function describeRejection(v) {'#10 +
     '      const text = describeThrown(v);'#10 +
     '      if (!isObject(v) || isAsym(v)) return text;'#10 +
-    '      let name, message, ctor;'#10 +
-    '      try { name = v.name; message = v.message; ctor = v.constructor; } catch { return text; }'#10 +
-    '      if (typeof name !== ''string'' || typeof message !== ''string'' || name !== ''Error'') return text;'#10 +
-    '      let owner = v;'#10 +
-    '      while (owner !== null && !ObjectPrototypeHasOwnProperty(owner, ''name'')) owner = ObjectGetPrototypeOf(owner);'#10 +
-    '      if (owner !== Error.prototype) return text;'#10 +
-    '      if (typeof ctor === ''function'' && typeof ctor.name === ''string'' && ctor.name !== '''' &&'#10 +
-    '          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), ''class'')) return ctor.name + StringPrototypeSlice(text, 5);'#10 +
+    '      // (what a getter, trap or toString of the value''s throws leaves the text as it is: naming a reason never'#10 +
+    '      // replaces the failure it belongs to)'#10 +
+    '      try {'#10 +
+    '        const name = v.name, message = v.message, ctor = v.constructor;'#10 +
+    '        if (typeof name !== ''string'' || typeof message !== ''string'' || name !== ''Error'') return text;'#10 +
+    '        let owner = v;'#10 +
+    '        while (owner !== null && !ObjectPrototypeHasOwnProperty(owner, ''name'')) owner = ObjectGetPrototypeOf(owner);'#10 +
+    '        if (owner !== Error.prototype || typeof ctor !== ''function'') return text;'#10 +
+    '        const ctorName = ctor.name;'#10 +
+    '        if (typeof ctorName === ''string'' && ctorName !== '''' &&'#10 +
+    '            StringPrototypeStartsWith(FunctionPrototypeToString(ctor), ''class'')) return ctorName + StringPrototypeSlice(text, 5);'#10 +
+    '      } catch {}'#10 +
     '      return text;'#10 +
     '    }'#10 +
+    '    // the line Vitest''s reporter prints after an error whose cause is an object with a name (here an own data'#10 +
+    '    // property cause, as .resolves'' failure holds the rejection''s reason): the cause as a rejection is named; none for'#10 +
+    '    // any other cause, and none when asking for its name throws'#10 +
+    '    function causeLine(e) {'#10 +
+    '      const d = getOwnPropertyDescriptor(e, ''cause'');'#10 +
+    '      if (d === undefined || !ObjectPrototypeHasOwnProperty(d, ''value'')) return undefined;'#10 +
+    '      const cause = d.value;'#10 +
+    '      if (cause === null || typeof cause !== ''object'') return undefined;'#10 +
+    '      try { if (!(''name'' in cause)) return undefined; } catch { return undefined; }'#10 +
+    '      return describeRejection(cause);'#10 +
+    '    }'#10 +
     '    // a test''s beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and'#10 +
-    '    // jobs), and the first failure is the result (NONE when all passed); a beforeEach hook nothing can settle ends them'#10 +
-    '    async function runEachHooks(list, before) {'#10 +
+    '    // jobs), and the first failure is the result (NONE when all passed); a beforeEach hook nothing can settle ends'#10 +
+    '    // them, and so does a test that ended meanwhile (over: its deadline expired, and a later test runs now)'#10 +
+    '    async function runEachHooks(list, before, over) {'#10 +
     '      let first = NONE;'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
     '        const fn = list[i];'#10 +
     '        try {'#10 +
     '          if (before) {'#10 +
     '            await untilStalled(fn());'#10 +
-    '            if (stuckTest) return first;'#10 +
+    '            if (stuckTest || over()) return first;'#10 +
     '          } else await fn();'#10 +
     '        } catch (e) {'#10 +
     '          discardPendingWork();'#10 +
@@ -4765,7 +4783,7 @@ const
     '          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles'#10 +
     '          // later): until the file''s result is returned it fails the test there, as Vitest records it on the test'#10 +
     '          let ended = false, passedAtEnd = false;'#10 +
-    '          // causeText: a line of its own after the console line, as Vitest''s reporter prints an error''s cause'#10 +
+    '          // causeText: a line of its own after the console line (causeLine)'#10 +
     '          const fail = (consoleText, detailText, counted, soft, causeText) => {'#10 +
     '            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;'#10 +
     '            reportLine(`    \u274C ${item.name}${suiteName !== '''' ? '' in '' + suiteName : ''''}: ${consoleText}`);'#10 +
@@ -4789,12 +4807,10 @@ const
     '            else if (isAssertionError(e)) assertionFailure(e, soft);'#10 +
     '            else fail(throwValueDetail(e), undefined, false, soft);'#10 +
     '          };'#10 +
-    '          // an assertion''s message, and the cause it holds as its own data property (.resolves'' rejection reason), whose'#10 +
-    '          // message the assertion''s cuts at 40 characters'#10 +
+    '          // an assertion''s message, and the line naming its cause (.resolves'' rejection reason, which the message cuts'#10 +
+    '          // at 40 characters)'#10 +
     '          const assertionFailure = (e, soft) => {'#10 +
-    '            const cause = getOwnPropertyDescriptor(e, ''cause'');'#10 +
-    '            fail(e.message, undefined, true, soft,'#10 +
-    '              cause !== undefined && ObjectPrototypeHasOwnProperty(cause, ''value'') ? describeRejection(cause.value) : undefined);'#10 +
+    '            fail(e.message, undefined, true, soft, causeLine(e));'#10 +
     '          };'#10 +
     '          softFailure = (e) => {'#10 +
     '            if (reported) throw e;'#10 +
@@ -4810,9 +4826,11 @@ const
     '          };'#10 +
     '          const body = async () => {'#10 +
     '            // a failed beforeEach skips the body; the timers still pending run all the same'#10 +
-    '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''), true);'#10 +
+    '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''), true, () => timedOut);'#10 +
     '            if (hookError !== NONE) fail(''Callback threw an exception: '' + describeThrown(hookError));'#10 +
-    '            if (stuckTest) return;'#10 +
+    '            // a test whose deadline expired while it waited starts nothing more: the test that runs now owns the'#10 +
+    '            // stall wait and the timers'#10 +
+    '            if (stuckTest || timedOut) return;'#10 +
     '            if (hookError === NONE) {'#10 +
     '              let ret;'#10 +
     '              let threw = false;'#10 +
@@ -4829,7 +4847,7 @@ const
     '                    fail(''Returned Promise rejected: '' + reason, ''Promise rejected: '' + reason);'#10 +
     '                  }'#10 +
     '                }'#10 +
-    '                if (stuckTest) return;'#10 +
+    '                if (stuckTest || timedOut) return;'#10 +
     '              }'#10 +
     '            }'#10 +
     '            // the timers the test scheduled run before it ends; one a callback threw fails it'#10 +
