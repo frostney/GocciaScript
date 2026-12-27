@@ -24815,17 +24815,18 @@ await section("Memory budget: a read of a key no object holds keeps nothing (#36
 // `a.push([n, n])` 0.43 MB past 16 MiB; an index at the end, splice and
 // unshift of a chunk passed 16, 20 or 28 MiB by 0.15 to 0.87 MB. Each of
 // those, a spread into a new array and a longer length run until the limit
-// refuses a step. Each ends in the script's catch block with a
-// RangeError and the peak within the limit, or within the 64 KiB of the
-// nursery's used part that the collector's documentation allows. A refused
-// push of many values pushes none of them.
+// refuses a step: a longer length passed 56 MiB by 0.29 MB, and one spread of
+// an endless iterable into a literal 28 MiB by 0.86 MB. Each ends in the
+// script's catch block with a RangeError and the peak within the limit, or
+// within the 64 KiB of the nursery's used part that the collector's
+// documentation allows. A refused push of many values pushes none of them.
 await section("Memory budget: a script's loop that grows one array stays within the limit (#3655)...", async () => {
   const tmp = makeTmp();
   try {
     const failures: string[] = [];
     const NURSERY_SLACK = 64 * 1024;
-    // label, the loop's step, the limits
-    const loops: [label: string, step: string, limits: string[]][] = [
+    // label, the loop's step, the limits, or a whole script that prints what the loop's catch block does
+    const loops: [label: string, step: string, limits: string[], source?: string][] = [
       ["a.push(n)", "a.push(n);", ["20MiB", "28MiB", "56MiB"]],
       ["a.push([n, n])", "a.push([n, n]);", ["16MiB", "32MiB"]],
       ["a[a.length] = n", "a[a.length] = n;", ["20MiB", "28MiB"]],
@@ -24833,11 +24834,18 @@ await section("Memory budget: a script's loop that grows one array stays within 
       ["a.unshift(...chunk)", "a.unshift(...chunk);", ["16MiB", "28MiB"]],
       // a copy of the whole array at every step: one limit, a second's work
       ["a = [...a, ...chunk]", "a = [...a, ...chunk];", ["8MiB"]],
-      ["a.length += 100000", "a.length += 100000;", ["16MiB", "20MiB"]],
+      ["a.length += 100000", "a.length += 100000;", ["16MiB", "20MiB", "56MiB"]],
+      // one spread of an endless iterable, the literal's elements growing until refused
+      [
+        "[...endless]",
+        "",
+        ["28MiB"],
+        'try { const a = [...{ *[Symbol.iterator]() { while (true) { yield 0; } } }]; console.log("done " + a.length); } catch (e) { console.log(e.name + " true"); }',
+      ],
     ];
-    for (const [label, step, limits] of loops) for (const limit of limits) {
+    for (const [label, step, limits, source] of loops) for (const limit of limits) {
       const file = join(tmp, "grow.js");
-      writeFileSync(file, [
+      writeFileSync(file, source !== undefined ? source + "\n" : [
         "const chunk = new Array(1000).fill(0);",
         "let a = [];",
         "let n = 0;",
