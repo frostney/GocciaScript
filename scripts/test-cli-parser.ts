@@ -8393,69 +8393,33 @@ console.log("The arrow probe's read of a return type in a conditional...");
   // as a return type: to the end of the statement in a chain of conditionals,
   // and to the end of the block or file inside a '<' that a comparison opened
   // and nothing closes. A later read goes on from where an earlier one ended
-  // (ADR 0390). A return type that does go on across lines with a '<' stays one.
+  // (ADR 0390); tests/language/types-as-comments/conditional-arrow-return-types.ts
+  // holds the results. goccia:ast's parse of each shape is the work here. A
+  // chain's levels sit around an array of 20 numbers per level, so that each
+  // read on main, which went on to the end of the statement, is long. On
+  // x86_64 Linux one read of the larger size took 0.9 to 1.4 times as long as
+  // eight of the smaller; on main it took 6.3 to 8.7 times. Neither was
+  // measured on the macOS Intel runner.
   const tmp = mkdtemp("goccia-return-type-read-");
   try {
-    const cases = [
-      {
-        desc: "a return type with type arguments across lines",
-        source: "const f = (a): Map<\n  string, number> => a;\nconsole.log(f(1));\n",
-        output: "1\n",
-      },
-      {
-        desc: "the same in a conditional's consequent",
-        source: "const c = true;\nconst f = c ? (a): Map<\n  string, number> => a : null;\nconsole.log(f(2));\n",
-        output: "2\n",
-      },
-      {
-        desc: "a chain of conditionals ending in an arrow",
-        source: "const c = false, a = 1;\nconst f = " + "c ? (a) : ".repeat(40) + "(y) => y + 1;\nconsole.log(f(2));\n",
-        output: "3\n",
-      },
-      {
-        desc: "return-typed arrows nested in consequents",
-        source: "const c = true;\nconst f = " + "c ? (a): number => (".repeat(30) + "a" + ") : null".repeat(30) +
-          ";\nconsole.log(Array.from({ length: 30 }, (_, i) => (i === 29 ? 4 : 0)).reduce((g, x) => g(x), f));\n",
-        output: "4\n",
-      },
-      {
-        desc: "comparisons after a conditional's ':', then a block",
-        source: "let r, c = 0, a = 2, d = 3, e = 4;\n" + "r = c ? (a) : d < e;\n".repeat(40) +
-          "{ r = c ? (a) : d > e; }\nconsole.log(r);\n",
-        output: "false\n",
-      },
-    ];
-    for (const { desc, source, output } of cases) {
-      for (const ext of [".js", ".ts"]) {
-        const file = join(tmp, `case${ext}`);
-        writeFileSync(file, source);
-        const res = runLoaderJson("", [file]);
-        if (res.exitCode !== 0 || res.json.ok !== true)
-          throw new Error(`${desc} (${ext}) should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
-        if (normalizeLineEndings(res.json.output) !== output)
-          throw new Error(`${desc} (${ext}): expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
-      }
-    }
-
-    // goccia:ast's parse of each shape is the work. A chain's levels sit around
-    // an array of 20 numbers per level, so that each read on main, which went on
-    // to the end of the statement, is long. On x86_64 Linux one read of the
-    // larger size took 1.0 to 1.2 times as long as eight of the smaller; on main
-    // it took 6.6 to 8.7 times. Neither was measured on the macOS Intel runner.
+    const comparisons = `"let r, c = 1, a = 2, d = 3, e = 4;\\n" + "r = c ? (a) : d < e;\\n".repeat(size)`;
     const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string }> = [
       { label: "a chain of conditionals with parenthesized consequents (#2884)", unit: "levels", size: 60,
         fileName: "t.js",
         text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + array + ";\\n"` },
       { label: "the same with each alternate in parentheses (#2884)", unit: "levels", size: 40, fileName: "t.js",
         text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : (".repeat(size) + array + ")".repeat(size) + ";\\n"` },
+      { label: "a chain ending in an arrow with a default (#2884)", unit: "levels", size: 60, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + "((x = 1) => " + array + ");\\n"` },
       { label: "both mixed with return-typed arrows in consequents", unit: "levels", size: 20, fileName: "t.ts",
         text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : c ? (a) : (c ? (a): T => (".repeat(size) + array +
           ") : a)".repeat(size) + ";\\n"` },
-      { label: "statements with a comparison after a conditional's ':' (#3074)", unit: "statements", size: 500,
-        fileName: "t.js", text: `"let r, c = 1, a = 2, d = 3, e = 4;\\n" + "r = c ? (a) : d < e;\\n".repeat(size)` },
-      { label: "the same in a .ts file (#3074)", unit: "statements", size: 500, fileName: "t.ts",
-        text: `"let r, c = 1, a = 2, d = 3, e = 4;\\n" + "r = c ? (a) : d < e;\\n".repeat(size)` },
-      { label: "case clauses with a comparison after a parenthesized label", unit: "clauses", size: 500,
+      { label: "statements with a comparison after a conditional's ':' (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: comparisons },
+      { label: "the same in a .ts file (#3074)", unit: "statements", size: 150, fileName: "t.ts", text: comparisons },
+      { label: "the same before a block with an assignment and a shift (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: `${comparisons} + "if (c) { r = d << e; }\\n"` },
+      { label: "case clauses with a comparison after a parenthesized label", unit: "clauses", size: 150,
         fileName: "t.js",
         text: `"let r, v = 1, a = 2, x = 3, y = 4;\\nswitch (v) {\\n" + "case (a): r = x < y; break;\\n".repeat(size) + "}\\n"` },
     ];

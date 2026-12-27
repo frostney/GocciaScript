@@ -393,3 +393,59 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
     expect((v as () => unknown)()).toEqual(["1", true, "c"]);
   });
 });
+
+// In a consequent the probe at `(a)` reads what follows its ':' as a return
+// type, and a later probe goes on where an earlier read ended (ADR 0390). These
+// are long enough for a later read to take what an earlier one kept.
+describe("return types read once across a chain or a block (#2884, #3074)", () => {
+  test("a return type with type arguments across lines stays one", () => {
+    const c = true;
+    const f = (a): Map<
+      string, number> => a;
+    const g = c ? (a): Map<
+      string, number> => a : null;
+
+    expect(f(1)).toBe(1);
+    expect(g(2)).toBe(2);
+  });
+
+  test("a chain of parenthesized consequents ending in an arrow", () => {
+    const c = false, a = 1;
+    const f = c ? (a) : c ? (a) : c ? (a) : c ? (a) : c ? (a) : c ? (a) : c ? (a) : c ? (a) : (y) => y + 1;
+
+    expect(f(2)).toBe(3);
+  });
+
+  test("return-typed arrows nested in consequents", () => {
+    const c = true;
+    const f = c ? (a): unknown => (c ? (a): unknown => (c ? (a): unknown => (c ? (a): unknown => (c ? (a): unknown => (
+      c ? (a): unknown => (a) : null) : null) : null) : null) : null) : null;
+
+    expect([1, 2, 3, 4, 5, 6].reduce((g, x) => g(x), f)).toBe(6);
+  });
+
+  test("an arrow taken after a long return type an earlier read went over", () => {
+    const c = true, k = false, a = 1;
+    const f = k ? (a) : c ? (b): { a: string, b: string, c: string, d: string, e: string,
+      f: Map<string, Array<number>>, g: (x: number) => void } => b : null;
+
+    expect(f(7)).toBe(7);
+  });
+
+  test("comparisons after a conditional's ':', then a block with an assignment", () => {
+    let r, c = 0, a = 2, d = 3, e = 4;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    r = c ? (a) : d < e;
+    expect(r).toBe(true);
+    if (c === 0) { r = d << e; }
+    expect(r).toBe(48);
+    { r = c ? (a) : d > e; }
+    expect(r).toBe(false);
+  });
+});

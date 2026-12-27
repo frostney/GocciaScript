@@ -479,8 +479,7 @@ type
     FTypeReadPending: array of TGocciaTypeReadPending;
     FTypeReadPendingCount: Integer;
     // Counts what keeps a stretch from being kept: a nested level, a '/'
-    // given back or read, a template or an expression stepped over, a '<<',
-    // a '>' split off.
+    // given back or read, a template stepped over, a '>' split off.
     FTypeReadTaints: Integer;
     // By its source offset, each `class` or `function` whose head a scan
     // could not read up to a body, and each '<' of type parameters that no
@@ -16889,24 +16888,26 @@ const
   goes on where the kept stretch ended, with the state it ended in.
 
   A stretch is kept only where nothing in it depends on more than the point:
-  no '/' (whose tokens a probe gives back), no template, default or computed
-  key (which are read by other scans, with records of their own), no '<<', no
-  '>' split off, no nested level, no look at the '<' open below the stretch's
-  own, and no look back past where either read's type starts. It holds while
-  the token list keeps every token it read (TGocciaTokenList.KeptSince). }
+  no '/' and no template (whose tokens depend on the lexical goal, and which a
+  probe drops), no '>' split off, no nested level, no look at the '<' open
+  below the stretch's own, and no look back past where either read's type
+  starts. A default or a computed key is stepped over by a scan of its own
+  tokens (SkipTypeExpression), and a '<<' looks back only over the type name
+  before it, so either may be in a stretch. It holds while the token list
+  keeps every token it read (TGocciaTokenList.KeptSince). }
 function TGocciaParser.CollectArrowReturnType(out AQuestions, AColons: Integer;
   out AHasAssign: Boolean): Integer;
 var
   Start: Integer;
 
-  procedure CountTokens(const AFrom, ATo: Integer; out AQ, AC: Integer;
-    out AAssign: Boolean);
+  procedure CountTokens(const AFrom, ATo: Integer; out AQuestionCount,
+    AColonCount: Integer; out AAssign: Boolean);
   var
     I, Depth: Integer;
   begin
     Depth := 0;
-    AQ := 0;
-    AC := 0;
+    AQuestionCount := 0;
+    AColonCount := 0;
     AAssign := False;
     for I := AFrom to ATo - 1 do
       case FTokens[I].TokenType of
@@ -16916,10 +16917,10 @@ var
           Dec(Depth);
         gttQuestion:
           if Depth = 0 then
-            Inc(AQ);
+            Inc(AQuestionCount);
         gttColon:
           if Depth = 0 then
-            Inc(AC);
+            Inc(AColonCount);
         gttAssign:
           AAssign := True;
       end;
@@ -21259,6 +21260,9 @@ begin
           (FTokens[HeadIndex - 1].TokenType = gttDot) and
           IsIdentifierNameToken(FTokens[HeadIndex - 2].TokenType) do
       Dec(HeadIndex, 2);
+    // The one look back here that a dotted name can carry past the reach of
+    // a kept stretch of the arrow probe's read (TYPE_READ_REACH).
+    NoteTypeLookback(HeadIndex - 2);
     Exit((HeadIndex = ATypeStartIndex) or
       (FTokens[HeadIndex - 1].TokenType <> gttTypeof));
   end;
@@ -23064,18 +23068,18 @@ begin
           NoteTypeReadAngles(BracketStack, RIGHT_SHIFT_ANGLE_COUNT);
         gttUnsignedRightShift:
           NoteTypeReadAngles(BracketStack, UNSIGNED_RIGHT_SHIFT_ANGLE_COUNT);
-        gttLeftShift:
-          Inc(FTypeReadTaints);
       end;
     end;
     case StepTypeScannerToken(BracketStack, StartIndex, ARaiseOnBracketError,
            LeftShiftReading, SkippedStart) of
       tssrSkipped:
         begin
-          Inc(FTypeReadTaints);
           if FTokens[SkippedStart].TokenType in [gttTemplate,
               gttTemplateHead] then
           begin
+            // Its tokens depend on the lexical goal, and a probe that read
+            // them drops them.
+            Inc(FTypeReadTaints);
             if WasAtTopLevel then
               FunctionTypeStage := ftsNone;
             if FCurrent > SkippedStart then
