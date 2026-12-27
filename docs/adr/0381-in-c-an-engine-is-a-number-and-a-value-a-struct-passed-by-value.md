@@ -39,9 +39,11 @@ else.
 **A scope is one number too**, mixed with its engine's, so another engine's scope is not taken for an open one.
 
 **`goccia_stop` takes a ticket.** An abort handle belongs to one entry
-([ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md)). `goccia_make_stoppable` gives a number for the next call,
-and a stop with it does nothing once that call has ended. So a thread that decides late cannot stop the wrong call.
-A call that can be stopped does not use the JIT, which is why a host asks for it call by call.
+([ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md)). `goccia_make_stoppable` gives a number for the next run,
+turn or `goccia_call`, and a stop with it does nothing once that has ended. So a thread that decides late cannot stop the
+wrong one, as a stop that names only the engine could. A property read before that call, whose getter can loop, is
+stopped by the same ticket and does not use it up, because it is often made to get the call's arguments. For this
+`goccia_call` ends its handle, which a use of `Values` in Pascal does not.
 
 **Any thread may call `goccia_unref`, `goccia_wake` and `goccia_stop`.** They touch no thread variable and none of the
 engine's memory, so a thread that only lets go of values leaves nothing behind. Errors, text and bytes that a host is

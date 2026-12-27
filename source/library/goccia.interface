@@ -25,17 +25,22 @@ about
 | Every function that can fail returns a goccia_status, GOCCIA_OK or the reason. Most take a `goccia_error **error` as
 | their last parameter. Pass NULL when the status is enough. Otherwise *error is NULL after a call that went well, and
 | after one that failed it is an error with the details, which you free with goccia_error_free (NULL when there was no
-| memory for one). What a failed call would have given is 0, NULL or no value. Treat a status you do not know as a
-| failure: later versions add some.
+| memory for one). The call overwrites *error and does not free what was there. What a failed call would have given is
+| 0, NULL or no value. Treat a status you do not know as a failure: later versions add some.
 |
 | An engine belongs to the thread that made it, and a thread can have several. On another thread, a function that takes
 | an engine or a value returns GOCCIA_WRONG_THREAD and does nothing, except the three that any thread may call:
 | goccia_unref, goccia_wake and goccia_stop. The functions that take neither can be called on any thread; one config or
-| error is for one thread at a time.
+| error is for one thread at a time. Free an engine on its thread before that thread ends.
+|
+| Your callbacks run on the engine's thread, inside the call that led to them. There goccia_run, goccia_run_bytecode,
+| goccia_run_pending, goccia_pending_state and goccia_engine_free are GOCCIA_REFUSED, and goccia_call works. Text and
+| values that a callback is passed, and values that it takes, are good until it returns: goccia_ref a value to keep it.
+| When a function that takes `data` or another pointer with a `clean_up` fails, the pointer stays yours.
 |
 | A goccia_value names a value of the script and keeps it alive. Each one you are given is held once, by the innermost
-| open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second hold;
-| goccia_ref is.
+| open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second
+| hold; goccia_ref is.
 |
 | Text is UTF-8 with its length in bytes, so it can contain U+0000. Text that you pass is copied, and may say
 | GOCCIA_NUL_TERMINATED for its length. Text and bytes that you are given are yours: free them with goccia_free. Text
@@ -63,8 +68,10 @@ function goccia_version returns static-text
 section Statuses
 
 enum status prefix GOCCIA_
-| What a call returns. 1 to 15 say that it was refused, and are mistakes in how the library is used; script may have run
-| before one was found. 16 and up say what ended the script.
+| What a call returns. 1 to 15 say that it was refused, and are mistakes in how the library is used; script may have
+| run before one was found. 16 to 999 say what ended the script. The library never makes a status of 1000 or more:
+| those are for your callbacks. After 17 to 20 the engine goes on, but the work it had left is gone: promise callbacks,
+| timers, fetches and modules that wait. After any other status that work stays.
 OK = 0                | it did what you asked
 WRONG_THREAD = 1      | the engine belongs to another thread
 ENGINE_ENDED = 2      | the engine was freed, or never made
@@ -186,21 +193,30 @@ config       : config
 instructions : int64
 
 function goccia_config_set_memory_limit
-| The most bytes that the engine may hold for the script, or 0 for the default: half of the free memory, up to 8 GiB.
+| The most bytes that the engine may hold for the script, or 0 for the default: half of the memory that the machine has
+| or the process may use, at most 8 GiB, or 700 MB in a 32-bit program. At the limit the script gets a RangeError that
+| it can catch, so an uncaught one is GOCCIA_THROWN. One that goes on without letting go of anything ends with
+| GOCCIA_MEMORY_LIMIT.
 config : config
 bytes  : int64
 
 enum capability prefix GOCCIA_CAPABILITY_
 | What a script can be allowed to reach.
 READ = 1 | files. A scope is an absolute path and covers what is below it
-NET = 2  | the network through fetch. A scope is a host, "host:port", an address range or "private"
+NET = 2  | the network through fetch. A scope is a host, "host:port", "*.domain", an address range or "private"
 FFI = 3  | native libraries. A scope is an absolute path
 
 function goccia_config_allow
-| Lets the script reach what `scope` names, or all of it with a length of 0.
+| Lets the script reach what `scope` names. A scope that names nothing, such as "", is GOCCIA_INVALID_ARGUMENT.
 config     : config
 capability : capability
 scope      : text
+
+function goccia_config_allow_all
+| Lets the script reach all of it. For the network that leaves out private and local addresses, which need a scope that
+| names them: "private" or an address range.
+config     : config
+capability : capability
 
 function goccia_config_deny
 | Keeps the script from what `scope` names, whatever else allows it.
@@ -215,13 +231,15 @@ config  : config
 enabled : bool
 
 function goccia_config_set_memory_files
-| Gives the script a file system in memory, with "fs" and `runScript`, in place of the machine's files.
-config    : config
-max_bytes : int64
-max_files : int32
+| Gives the script a file system in memory in place of the machine's files, and the modules "fs" and "goccia" to use
+| it. `max_entries` counts files and directories. 0 is no limit, for either.
+config      : config
+max_bytes   : int64
+max_entries : int32
 
 function goccia_config_set_deterministic
-| Whether every run is the same: the clocks stand at 0, the time zone is UTC and Math.random repeats itself.
+| Whether every run is the same: the clocks start at 0, the time zone is UTC and Math.random repeats itself. Time then
+| passes only in goccia_run_pending, which moves the clock instead of waiting.
 config  : config
 enabled : bool
 
@@ -237,8 +255,8 @@ function goccia_engine_free
 engine : engine
 
 function goccia_uses_jit
-| Whether code that runs often is compiled to machine code. It is not where the library has no JIT, as on 32-bit Windows,
-| or where the system does not let the program have one, as on macOS without the entitlement for it.
+| Whether code that runs often is compiled to machine code. It is not where the library has no JIT, as on 32-bit
+| Windows, or where the system does not let the program have one, as on macOS without the entitlement for it.
 engine : engine
 result : out bool
 
@@ -257,6 +275,10 @@ MODULE = 2    | as a module
 function goccia_run
 | Runs source and the promise callbacks that are ready then. `result` is the value of its last expression statement, or
 | NULL when you do not want it. A module that waits at a top-level await has none, and goes on in goccia_run_pending.
+|
+| `name` is a file's path, which need not exist, and is what errors say. The source's relative imports are files next
+| to it, which the config has to allow. For source without files, import a module of goccia_define_module or
+| goccia_set_module_loader by its name.
 engine : engine
 name   : text
 source : text
@@ -273,7 +295,7 @@ result   : out value?
 enum pending
 | Whether an engine has something left to do.
 NONE = 0    | nothing
-WORK = 1    | goccia_run_pending will do it. This includes a promise of goccia_promise_new that you have not settled
+WORK = 1    | goccia_run_pending will do it or wait for it. This includes a promise of goccia_promise_new to be settled
 WAITING = 2 | a module waits at a top-level await, for something that only a call of yours can bring about
 
 function goccia_pending_state
@@ -285,9 +307,9 @@ due_ms : out int64?
 
 function goccia_run_pending
 | Waits until something is ready, at most `timeout_ms` milliseconds (0: not at all, negative: as long as it takes), and
-| runs what is. Timers fire in real time. It returns GOCCIA_OK at once when nothing is left, and when goccia_wake ends
-| the wait. An error that a callback of the script's did not catch comes back here, one for each call; the engine and
-| its other work go on.
+| runs what is. Timers fire in real time, but see goccia_config_set_deterministic. It returns GOCCIA_OK at once when
+| nothing is left, and when goccia_wake ends the wait. An error that a callback of the script's did not catch comes
+| back here, one for each call; the engine and its other work go on.
 engine     : engine
 timeout_ms : int64
 
@@ -296,8 +318,9 @@ function goccia_wake any-thread
 engine : engine
 
 function goccia_make_stoppable
-| Lets the next call into this engine be stopped, by the `ticket` it gives for that one call. Such a call does not use
-| the JIT.
+| Gives a `ticket` that stops one call: your next goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_call or
+| goccia_construct from outside a callback, with what other functions run for you before it. Another ticket replaces
+| it.
 engine : engine
 ticket : out uint64
 
@@ -596,8 +619,8 @@ value  : value
 section Functions
 
 function goccia_call
-| Calls a function, and runs the promise callbacks that are ready then. No value as `self` is undefined. `result` may be
-| NULL.
+| Calls a function, and runs the promise callbacks that are ready then. No value as `self` is undefined. `result` may
+| be NULL.
 |
 | A call from outside the script is an entry of its own, with limits and promise callbacks. To do many small things as
 | one entry, do them in a function of your own and call it with this.
@@ -615,12 +638,12 @@ arguments   : values
 result      : out value
 
 callback function
-| A function of yours that scripts call. `self` and `arguments` are held until it returns, and so is every value that it
-| takes: goccia_ref one to keep it. `*result` starts as no value, which the script gets as undefined.
+| A function of yours that scripts call. `self` and `arguments` are held until it returns, and so is every value that
+| it takes: goccia_ref one to keep it. `*result` starts as no value, which the script gets as undefined.
 |
 | Return GOCCIA_OK, or throw with `return goccia_throw(...)`. When a call of yours fails, return its status and give it
-| this `error`: what the script threw is then thrown on. Any status but GOCCIA_OK and GOCCIA_THROWN ends the script past
-| every catch, and the call that ran the script returns it with your error: use GOCCIA_CALLBACK_FAILED with
+| this `error`: what the script threw is then thrown on. Any status but GOCCIA_OK and GOCCIA_THROWN ends the script
+| past every catch, and the call that ran the script returns it with your error: use GOCCIA_CALLBACK_FAILED with
 | goccia_fail. Never leave by an exception or a longjmp.
 engine    : engine
 data      : pointer
@@ -674,14 +697,16 @@ pointer : out pointer
 section Promises
 
 function goccia_promise_new
-| A promise for a script, and the `settler` that you settle it with later. Until then it counts as pending work, unless
-| you let go of the settler.
+| A promise for a script, and the `settler` that you settle it with later. In a callback, goccia_ref the settler to
+| have it later. The promise counts as pending work until it is settled, or until the engine's next call after nothing
+| holds the settler any more.
 engine  : engine
 promise : out value
 settler : out value
 
 function goccia_promise_resolve
-| Resolves it, on the engine's thread. Another thread that has the answer calls goccia_wake. A second time does nothing.
+| Resolves it, on the engine's thread. Another thread that has the answer calls goccia_wake. A second time does
+| nothing.
 engine  : engine
 settler : value
 value   : value
@@ -699,7 +724,8 @@ FULFILLED = 1
 REJECTED = 2
 
 function goccia_promise_result
-| `result` is what it was fulfilled or rejected with. Asking about a rejected one counts as handling it.
+| `result` is what it was fulfilled or rejected with, or no value while it is pending. Asking about a rejected one
+| counts as handling it.
 engine  : engine
 promise : value
 state   : out promise_state
@@ -715,8 +741,8 @@ method : text
 line   : text
 
 function goccia_on_console
-| Where console lines go. This and the functions below replace what was set before; NULL for `callback` takes it away. A
-| callback that returns anything but GOCCIA_OK ends the script past every catch, and the call that ran the script
+| Where console lines go. This and the functions below replace what was set before; NULL for `callback` takes it away.
+| A callback that returns anything but GOCCIA_OK ends the script past every catch, and the call that ran the script
 | returns that status with the callback's error (goccia_fail).
 engine   : engine
 callback : callback console?
@@ -738,12 +764,13 @@ data     : pointer
 clean_up : callback clean_up?
 
 callback rejection
-| A promise was rejected with `reason` and nothing handled it.
+| A promise was rejected with `reason`, and nothing had handled it when the ready promise callbacks had run.
 engine : engine
 data   : pointer
 reason : value-pointer
 
 function goccia_on_unhandled_rejection
+| Without a callback nothing tells you of such a rejection.
 engine   : engine
 callback : callback rejection?
 data     : pointer
@@ -764,8 +791,12 @@ clean_up : callback clean_up?
 function goccia_set_fetch
 | Answers the script's fetch in place of the network, once the config has allowed the address. `handler` is a function
 | value. It is called with one object: method, url, headers (an array of [name, value]), body (a Uint8Array or null),
-| redirect and timeoutMs. It returns an object with status, statusText, headers, body (a string or bytes) and url, or a
-| promise of one. Set it before the engine's first run. No value takes it away.
+| redirect ("follow", "error" or "manual"), timeoutMs (0: none), maxResponseBytes and signal, an AbortSignal that
+| aborts when nobody wants the answer any more. It returns an object with status, statusText, headers, body (a string
+| or bytes) and url, or a promise of one. Set it before the engine's first run. No value takes it away.
+|
+| The engine has checked the host's name in `url` and no more. A handler that opens connections itself has to check
+| each redirect, and the address that a name stands for, or a script can reach your private network through it.
 engine  : engine
 handler : value
 
@@ -779,11 +810,12 @@ name    : text
 exports : value
 
 function goccia_set_module_loader
-| Answers for every module name that nothing else knows; a path never gets here. `loader` is a function value. It is
-| called with the name and the name of the module that imports it, "" when that has none, and returns the module's source
-| as a string, a file of GocciaBundler's as bytes, undefined when there is no such module, or a promise of one of these.
-| The imports then wait for the promise, those of the source you run too: goccia_run returns, and goccia_run_pending
-| goes on with it. No value takes the loader away.
+| Answers for every module name that nothing else knows. A path is a file and never gets here, but "./b.js" in a module
+| named "app:/a.js" is "app:/b.js" and does. `loader` is a function value. It is called with the name and with the name
+| or path of the module that imports it, "" when that has none, and returns the module's source as a string, a file of
+| GocciaBundler's as bytes, undefined when there is no such module, or a promise of one of these. The imports then wait
+| for the promise, those of the source you run too: goccia_run returns, and goccia_run_pending goes on with it. No
+| value takes the loader away.
 engine : engine
 loader : value
 

@@ -1013,17 +1013,25 @@ procedure DoCall(AEngine: TLibraryEngine; const AFunction: TGocciaLibraryValue; 
   const AArguments: array of TGocciaLibraryValue; out AResult: TGocciaLibraryValue);
 var
   None: TGocciaHandle;
+  Stop: IGocciaAbortHandle;
 begin
-  if ASelf.IsSet then
-  begin
-    AResult := AEngine.Values.Call(AFunction, ASelf, AArguments);
-    Exit;
-  end;
-  None := AEngine.Values.Undefined;
+  { only this thread sets it }
+  Stop := AEngine.Stop;
+  None := Default(TGocciaHandle);
   try
-    AResult := AEngine.Values.Call(AFunction, None, AArguments);
+    if ASelf.IsSet then
+      AResult := AEngine.Values.Call(AFunction, ASelf, AArguments)
+    else
+    begin
+      None := AEngine.Values.Undefined;
+      AResult := AEngine.Values.Call(AFunction, None, AArguments);
+    end;
   finally
-    AEngine.Values.Release(None);
+    if None.IsSet then
+      AEngine.Values.Release(None);
+    { from outside a callback, this was the call that the ticket is for }
+    if Stop <> nil then
+      AEngine.Engine.DropAbortHandle(Stop);
   end;
 end;
 

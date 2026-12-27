@@ -86,7 +86,7 @@ a release contains the library, both parts stay as they are.
 | Something removed, a parameter changed, a promise of the documentation broken | `interface` goes up and `level` starts at 0 |
 
 - **A break is allowed before GocciaScript 1.0**, and always gets a new number. The number is part of the library's file name, so a program never loads a library it does not fit, and two of them can be installed side by side.
-- **Values of enums and statuses are never reused.** The library may return a status that a program does not know, so the header tells programs to take it as a failure.
+- **Values of enums and statuses are never reused.** The library may return a status that a program does not know, so the header tells programs to take it as a failure. A status of the library's is below 1000: the others are the programs'.
 - **A function's meaning stays.** A new setting gets a function of its own with a default that is the behavior before it: a struct of settings would need its size checked, and every language would have to copy it field by field.
 - **`goccia_interface_version` stays as it is in every version**, because it is what a program asks before it knows anything else.
 

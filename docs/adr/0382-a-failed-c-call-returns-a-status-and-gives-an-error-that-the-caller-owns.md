@@ -18,7 +18,8 @@ two languages.
 
 **A function returns a `goccia_status`.** 1 to 15 are mistakes in the use of the library and 16 and up are what ended the
 script. The numbers are those of `TGocciaValueStatus`, with some more for what only C can do wrong or what an exception
-says in Pascal. A host may meet a number that it does not know and takes it as a failure.
+says in Pascal. A host may meet a number that it does not know and takes it as a failure. 1000 and up are the host's own
+for its callbacks, so a status added later cannot mean something else than a program's.
 
 **The details are an object that the caller asks for.** The last parameter is `goccia_error **error`. With NULL nothing
 is made. Otherwise the caller gets an error that is its own: it stays as it is whatever the engine does next, outlives

@@ -814,6 +814,48 @@ static void *stop_soon(void *unused) {
   return NULL;
 }
 
+/* runs a call that never ends until it is stopped, and is stopped with its ticket once more after it */
+static void stop_a_call(goccia_engine engine) {
+  goccia_value function, self = {0}, result, holder;
+  goccia_error *error;
+  goccia_status status;
+  pthread_t thread;
+  uint64_t late;
+  function = evaluate(engine, "globalThis.spin = () => { try { for (;;) {} } catch {} }; (() => 7)");
+  holder = evaluate(engine, "({ get slow() { return 1 }, get never() { for (;;) {} } })");
+  /* what is read for the call before it leaves it its ticket */
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  WORKS(goccia_get, engine, holder, TEXT("slow"), &result);
+  lib.goccia_unref(result);
+  WORKS(goccia_call, engine, function, self, NULL, 0, &result);
+  lib.goccia_unref(result);
+  late = shared.ticket;
+  /* that call used it up */
+  if (lib.goccia_stop(engine, late) != GOCCIA_OK) fail("a late goccia_stop failed");
+  WORKS(goccia_call, engine, function, self, NULL, 0, &result);
+  lib.goccia_unref(result);
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  lib.goccia_unref(function);
+  /* a call and a getter that do not end */
+  function = evaluate(engine, "spin");
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  status = lib.goccia_call(engine, function, self, NULL, 0, &result, &error);
+  THREADS(pthread_join(thread, NULL));
+  if (status != GOCCIA_STOPPED) fail("a stopped goccia_call gave %d", status);
+  lib.goccia_error_free(error);
+  WORKS(goccia_make_stoppable, engine, &shared.ticket);
+  start(&thread, stop_soon, NULL);
+  status = lib.goccia_get(engine, holder, TEXT("never"), &result, NULL);
+  THREADS(pthread_join(thread, NULL));
+  if (status != GOCCIA_STOPPED) fail("a stopped getter gave %d", status);
+  /* the call that it was read for is stopped before it begins, and the one after that runs */
+  if (lib.goccia_call(engine, function, self, NULL, 0, &result, NULL) != GOCCIA_STOPPED) fail("the call went on");
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  lib.goccia_unref(function);
+  lib.goccia_unref(holder);
+}
+
 static void wake_and_stop(void) {
   goccia_config *config;
   pthread_t thread;
@@ -836,6 +878,9 @@ static void wake_and_stop(void) {
   expect(shared.engine, GOCCIA_OK, "typeof after", "undefined");
   expect(shared.engine, GOCCIA_TIMEOUT, "for (;;) {}", "Execution timed out after 300ms");
   expect(shared.engine, GOCCIA_OK, "1 + 1", "2");
+  destroy(shared.engine);
+  shared.engine = create();
+  stop_a_call(shared.engine);
   destroy(shared.engine);
 }
 

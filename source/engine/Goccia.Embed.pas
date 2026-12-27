@@ -417,6 +417,9 @@ type
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
       handle targets that one entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
+    { For a host whose use of Values was what it captured AHandle for: a later request of it stops nothing. Without effect
+      while an entry or such a use is under way, and when AHandle is not the one captured last. }
+    procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     { Run for a bytecode file (a .gbc entry, Goccia.Artifact): its recorded goal unless SourceKind names one (a
       conflicting one is an error), its profile checked against the settings before anything of it runs, a
@@ -2036,6 +2039,12 @@ begin
   NeedUsable;
   FNextRunAbort := NewRunAbortSignal;
   Result := FNextRunAbort;
+end;
+
+procedure TGocciaEngine.DropAbortHandle(const AHandle: IGocciaAbortHandle);
+begin
+  NeedThread;
+  if (FEntryDepth = 0) and (AHandle = IGocciaAbortHandle(FNextRunAbort)) then FNextRunAbort := nil;
 end;
 
 { a run the host cancelled through its abort handle, reported the same whenever the request was observed }
