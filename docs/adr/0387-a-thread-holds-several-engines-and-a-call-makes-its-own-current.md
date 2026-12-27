@@ -5,7 +5,7 @@
 **Refines:** [ADR 0274](0274-engine-clone-from-a-verified-image.md), whose `thread-owned` threadvars are now sorted into
 the thread's and those a host sets before its engine exists; [ADR 0362](0362-a-host-holds-an-engine-s-values-through-counted-handles.md),
 whose handles now find their engine on a thread of several. Their other decisions stand.
-**Related:** [Several engines on one thread](../embedding.md#several-engines-on-one-thread),
+**Related:** [Several engines on one thread](../several-engines.md),
 [Thread state](../core-patterns.md#thread-state),
 [ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md),
 [#3513](https://github.com/frostney/GocciaScript/issues/3513), [#823](https://github.com/frostney/GocciaScript/issues/823)
@@ -46,13 +46,14 @@ the threadvars of the engine that is left in a block of memory and loads those o
 - **The native stack is the thread's.** An engine that is used inside another's call starts from how deep that one is,
   so calls back and forth end in a `RangeError` as recursion in one engine does.
 - **What cannot work is refused by an error**: to free an engine that is inside a call, to run an entry of one from
-  further inside, to make an engine current inside another one's call, and to use a raw `TValue` of an engine that is not
-  current. Calling a function of an engine further up the stack through its `Values` works, as it does from a function
-  of its own. An engine stays on the thread that made it.
+  further inside, to make an engine current inside another one's call, and to use a raw `TValue` of an engine that is
+  not current. Calling a function of an engine further up the stack through its `Values` works, as it does from a
+  function of its own. An engine stays on the thread that made it.
 - **No process-wide cache may name an engine's memory.** The compiled `instanceof`'s was one: it now belongs to the
   engine.
 
-`EngineInit`, which the engine's own programs use, still makes a thread's only engine, and refuses a thread that has one.
+`EngineInit`, which the engine's own programs use, still makes a thread's only engine, and refuses a thread that has
+one.
 
 ## Alternatives
 
@@ -61,18 +62,30 @@ the threadvars of the engine that is left in a block of memory and loads those o
 - **Give the thread back after every use**, also between two calls from outside. Two changes for every use of an engine
   other than the first, for a state that nobody reads.
 - **Skip what is clean.** Of the 14.3 KB that a change moves, 8.7 KB are zero for an engine that has run little. Finding
-  that out means reading every byte, which is most of what a copy does. Two other things made a change about six times
-  faster: the compiler's tables of Pascal classes, 60 KB that no engine differs in, stay with the thread, and threadvars
-  that lie side by side are copied as one range.
+  that out means reading every byte, which is most of what a copy does. Two other things made a change about five times
+  faster: the compiler's tables of Pascal classes, 60 KB that no engine differs in, stay with the thread, and a unit's
+  threadvars that lie side by side are copied as one range.
 - **A thread for each engine**, with calls handed over. It costs a wake-up for each call, and a script's host
   functions would run on a thread that is not the host's.
 
 ## Consequences
 
-@MEASURES@
+- A thread's only engine costs what it did. These are medians of 12 runs in turn with the engine before this change, of a
+  production build on a Linux x86-64 virtual machine, where single runs differ by up to a third:
+
+  | | Before | After |
+  | --- | --- | --- |
+  | `NewString` and `Release` | 296 ns | 281 ns |
+  | `GetProperty` and `Release` | 701 ns | 710 ns |
+  | `Call` of `(n) => n` and `Release` | 697 ns | 686 ns |
+  | `Run` of `1` | 12.6 µs | 12.6 µs |
+  | `Create` and `Free` | 0.86 ms | 0.83 ms |
+
+- A change of engine moves 14.3 KB in 24 parts and takes 0.6 µs there. A call that takes 0.8 µs in the current engine
+  takes 1.4 µs when two engines are called in turn.
 - A host that changes the engine at every call pays for it: grouping the calls of one engine, or making them in one host
   function or script, avoids it.
-- Each further engine on a thread keeps @BYTES@ KB for its threadvars beside its heap. Limits, collections and what is
+- Each further engine on a thread keeps about 14 KB for its threadvars beside its heap. Limits, collections and what is
   given back at the end are each engine's own.
 - An engine that is not freed before its thread ends is leaked: nothing else knows the saved copy.
 - `scripts/engine/several-engines-test.pas` walks at random through making, calling, collecting and freeing engines at

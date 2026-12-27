@@ -190,11 +190,11 @@ export const WORKED: Queries = [
   ],
   [
     "multiple threads one engine",
-    /^(embedding#threading|core-patterns#engines-and-threads|embedding#several-engines-on-one-thread)$/,
+    /^(embedding#threading|core-patterns#engines-and-threads|several-engines(#[a-z-]+)?)$/,
   ],
   [
     "thread safety contexts",
-    /^(embedding#threading|core-patterns#engines-and-threads|embedding#several-engines-on-one-thread|garbage-collector#threading-model)$/,
+    /^(embedding#threading|core-patterns#engines-and-threads|several-engines(#[a-z-]+)?|garbage-collector#threading-model)$/,
   ],
   [
     "import es modules",

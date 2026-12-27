@@ -642,6 +642,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Module Resolution](docs/module-resolution.md) | Resolution order, opt-in `node_modules` lookup, and the deviations from Node |
 | [Provider Imports](docs/provider-imports.md) | `github:` import-map entries, `goccia.lock.json`, the `.goccia` cache, and verify on load |
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
+| [Several Engines on One Thread](docs/several-engines.md) | Pascal hosts with more than one engine on a thread: calls between them, limits and what is refused |
 | [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |

@@ -163,7 +163,7 @@ is registered for that in a generated `<Unit>.ThreadState.inc`, which the unit i
 
 - After adding, removing or moving a threadvar, run `bun run scripts/generate-thread-state.ts`. CI runs it with
   `--check`, which fails on a stale or missing include, and `scripts/engine/thread-state-test.py`, which fails on a
-  threadvar of a linked program that no include registers.
+  threadvar of a linked program that no include registers or that would move although it is not the engine's.
 - A threadvar without a mark is the engine's: an image holds it, and it moves with its engine.
 - One that a host may set before the engine exists (a sandbox, a file source) gets a `{ pre-engine: why }` comment
   directly above it. It moves with its engine too, but no image holds it.
@@ -321,7 +321,7 @@ VHole      = TAG_SPECIAL or 4;
 
 Every piece of engine state — heap, atoms, shapes, value and frame stacks, built-ins, realms, module records, job queue, host hooks — is a threadvar (`Goccia.Engine`). An engine stays on the thread that made it and shares nothing with any other, so values never cross threads, and nothing is locked on the hot paths.
 
-- **A thread can have several `TGocciaEngine`s, and one of them is current**: the threadvars are its own. A call on another one saves them and loads that one's (`Goccia.EngineSwitch`, [Embedding](embedding.md#several-engines-on-one-thread)). Code inside the engine only ever sees its own engine. A thread's only engine is never copied. `EngineInit`, for programs that use the engine's units directly, makes an only engine.
+- **A thread can have several `TGocciaEngine`s, and one of them is current**: the threadvars are its own. A call on another one saves them and loads that one's (`Goccia.EngineSwitch`, [Embedding](several-engines.md)). Code inside the engine only ever sees its own engine. A thread's only engine is never copied. `EngineInit`, for programs that use the engine's units directly, makes an only engine.
 - **A thread for each file.** A host that runs several files at once runs each on its own thread; a nested run (a sandbox `runScript`) runs on a new thread while its caller waits, and is refused on a host without threads ([WebAssembly](webassembly.md)).
 - **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`, whose default the process environment's `GOCCIA_NURSERY_KB` sets first, and `GCVerify`, which `GOCCIA_GC_VERIFY` turns on), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
 - **Once-per-engine set-up** keeps the generation it ran for (`FirstInEngine`, `SameEngine`), so each engine on a thread runs it again.

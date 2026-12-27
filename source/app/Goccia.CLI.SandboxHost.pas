@@ -178,8 +178,8 @@ uses
   Goccia.Sandbox.Modules,
   Goccia.TextSemantics,
   Goccia.ThreadCleanupRegistry,
-  Goccia.VM,
-  Goccia.ThreadState;
+  Goccia.ThreadState,
+  Goccia.VM;
 
 const
   SANDBOX_ROOT = '/';

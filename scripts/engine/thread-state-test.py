@@ -6,7 +6,7 @@ An engine's state is its thread's threadvars, and a change of engine moves the r
 two of them mix. scripts/generate-thread-state.ts writes the registrations from the source text; this test
 compares them with what the compiler made, the TLS symbols of a linked program. It fails for a symbol of a Goccia
 unit that no registration covers, for one of a unit it does not know, and for a registration whose size is not the
-symbol's.
+symbol's. It fails too when a change of engine would move a threadvar that is not the engine's, or leave one that is.
 
     thread-state-test.py <program>
 
@@ -49,8 +49,12 @@ def main():
     program = sys.argv[1]
     listing = subprocess.run([program, "state"], capture_output=True, text=True, check=True).stdout
     registered = {}
+    moves = []
     for line in listing.splitlines():
         kind, offset, size, name = line.split(" ", 3)
+        if kind == "moves":
+            moves.append((int(offset), int(offset) + int(size)))
+            continue
         if int(offset) in registered:
             sys.exit(f"registered twice: {name} and {registered[int(offset)][2]}")
         registered[int(offset)] = kind, int(size), name
@@ -61,11 +65,15 @@ def main():
     problems = []
     covered = set()
     for (unit, name), (offset, size) in sorted(found.items()):
+        entry = registered.get(offset - base)
+        start = offset - base
+        moved = sum(max(0, min(start + size, till) - max(start, first)) for first, till in moves)
+        if moved != (size if entry and entry[0] != "thread-owned" else 0):
+            problems.append(f"{unit}: {name}: a change of engine moves {moved} of its {size} bytes")
         if not unit.startswith("GOCCIA."):
             if unit not in RUNTIME_UNITS:
                 problems.append(f"{unit}: {name} ({size} bytes) is a threadvar of a unit this test does not know")
             continue
-        entry = registered.get(offset - base)
         if entry is None:
             problems.append(f"{unit}: {name} ({size} bytes) is not registered")
             continue
@@ -78,7 +86,7 @@ def main():
         print("\n".join(problems), file=sys.stderr)
         sys.exit(1)
     kinds = [entry[0] for entry in registered.values()]
-    if kinds.count("engine") < 500 or kinds.count("thread-owned") < 10:
+    if not moves or kinds.count("engine") < 500 or kinds.count("thread-owned") < 10:
         sys.exit(f"the program lists only {len(registered)} threadvars")
     print(f"Thread state: {len(registered)} threadvars registered, none missing "
           f"({kinds.count('engine')} engine, {kinds.count('pre-engine')} pre-engine, {kinds.count('thread-owned')} thread-owned)")

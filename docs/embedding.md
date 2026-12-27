@@ -11,7 +11,7 @@
 - **Host surface** — The first run or use of `Values` (or `PrepareHost`) installs the CLI hosts' globals and `goccia:` modules; `Bare` leaves only the core language, and settings such as `ExposeTimers`, `ConfigJson`, `Profile` and `Capabilities` choose what else a script sees
 - **Sandboxing** — An immutable [capability set](permissions.md), empty by default, judges module reads, `fetch` and `FFI`; an `AuditSink` receives every decision; `TimeoutMs`, `MaxInstructions`, `MaxMemory` and `MaxFrames` bound a run; `TGocciaSandboxHost` runs scripts over an in-memory filesystem
 - **Globals and modules** — Inject globals from JSON, data files or Pascal functions; resolve imports through a `TGocciaModuleResolver` with aliases and import maps; define virtual modules; receive parse warnings through `OnWarning` and `OnModuleWarning`
-- **Engines and threads** — An engine stays on the thread that made it, and a thread can have [several](#several-engines-on-one-thread). Engines on different threads run side by side and share nothing but what the host gives them, such as a [shared instruction budget](#sharing-an-instruction-budget)
+- **Engines and threads** — An engine stays on the thread that made it, and a thread can have [several](several-engines.md). Engines on different threads run side by side and share nothing but what the host gives them, such as a [shared instruction budget](#sharing-an-instruction-budget)
 
 Embedding is GocciaScript's primary goal ([Vision](../VISION.md#primary-an-engine-for-embedding)). The engine ([overview](engine/README.md), [design](engine/design.md)): `Goccia.Compiler` compiles the front end's syntax tree (`Goccia.Parser`, `Goccia.SourcePipeline`) to register bytecode, `Goccia.VM` runs it in an interpreter, and on Linux x86-64 a baseline JIT and an optimizing tier compile hot code. `TGocciaEngine` in `Goccia.Embed` is the API the applications in `source/app` build on, and the one this page describes.
 
@@ -279,39 +279,12 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 ### Threading
 
 <!-- search: several threads, run scripts in parallel, concurrent, multithreaded, thread-safe, thread safety -->
-An engine belongs to the thread that made it, and a thread can have [several](#several-engines-on-one-thread); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
+An engine belongs to the thread that made it, and a thread can have [several](several-engines.md); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
 
 - The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
 - The baseline JIT compiles a function after 20 entries (calls and loop back edges) by default. Each engine counts afresh. Installing intrinsics and preparing the host do not count. A host can set the process-wide threshold with `JitSetCompileThreshold` (`Goccia.VM`) before any engine runs code. `GOCCIA_JIT_HOT` in the environment wins over it.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, on any stack of 128 KiB or more. The check keeps 512 KiB free, or a quarter of a stack of 1 MiB or less (all but 768 KiB of one between that and 1.25 MiB). A smaller stack than 128 KiB is not supported: a script can still end the process there. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches deeper there than on the main thread at the usual `ulimit -s` of 8 MiB.
 - `-dPRODUCTION` compiles `Goccia.NativeStackBounds` without Free Pascal's stack checking, and the VM may then use a thread's whole stack. Code compiled with stack checking raises `EStackOverflow` past the stack the Free Pascal runtime recorded for the thread: at most `ulimit -s` on Linux, and the executable's stack reserve on Windows, whatever the thread's size. Without `-dPRODUCTION` the VM's check therefore stops at that size too. A host that compiles its own units with stack checking has to keep its threads' stacks within that size: where the VM has gone deeper, a callback of the host raises `EStackOverflow`.
-
-### Several Engines on One Thread
-
-<!-- search: more than one engine per thread, second engine, multiple engines, plugins, switch engine, nested engines -->
-A thread can have any number of engines, made and freed in any order ([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). They share nothing but the thread: a host calls each one as if it were alone, and a host function of one may call another.
-
-```pascal
-{ evaluates its argument in the other engine }
-procedure Ask(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
-  const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
-var
-  Answer: TGocciaRunResult;
-begin
-  Answer := TGocciaEngine(AData).Run('ask.js', AValues.ToText(AArgs[0]));
-  if not Answer.Ok then
-    AValues.ThrowError('Error', Answer.ErrorMessage);
-  AResult := AValues.NewString(Answer.ResultText);
-end;
-```
-
-- **Which engine runs.** A call on an engine makes it the thread's current one. A call from inside another engine's gives the thread back as it ends. The thread's only engine is always current and pays nothing for this. With several, changing the engine costs about a microsecond ([measured](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)), so a host that calls them alternately in a tight loop groups the calls of each.
-- **Values stay apart.** A handle belongs to its engine, and another engine's `Values` refuses it (`gvsOtherEngine`). Pass text, numbers, bytes or JSON between them.
-- **Errors.** What a script of the inner engine throws arrives in the outer engine's script as an `Error` with its message, when the host's function lets it pass. An exception of the host's own ends the scripts of both.
-- **Limits.** Each engine has its own. A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once it goes on. A stop request, an instruction count and a memory limit never reach another engine.
-- **What is refused.** An engine that is inside a call cannot be freed, and no entry of it (`Run`, `Start`, `RunPending` and the others) can begin further inside; calling one of its functions through its `Values` works. `MakeCurrent` is refused inside another engine's call.
-- **Settings of the thread's.** `Engine.Sandbox` gives an engine its [sandbox filesystem](#sandbox-filesystem); `SetSandbox` is for a thread without an engine. A hook that belongs to the current engine, such as `SetFileReadHook`, is set after `Engine.MakeCurrent`, and so is everything on [Raw Engine Values](raw-values.md).
-- **The end.** Free every engine on its thread before the thread ends: one that is left keeps its memory until the process ends.
 
 ### Engine Templates
 

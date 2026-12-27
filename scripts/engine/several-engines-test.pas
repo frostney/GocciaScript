@@ -1044,7 +1044,7 @@ begin
   end;
 end;
 
-{ one line for each registered threadvar, for the comparison with the program's own list of them }
+{ one line for each registered threadvar and for each part that a change of engine moves, for the comparison with the program's own list of them }
 procedure ListState;
 var
   V: TThreadStateVar;
@@ -1057,6 +1057,7 @@ begin
   end;
   for V in ThreadContextVars do WriteLn('pre-engine ', V.Offset, ' ', V.Size, ' ', V.Name);
   for V in ThreadOwnedVars do WriteLn('thread-owned ', V.Offset, ' ', V.Size, ' ', V.Name);
+  for V in EngineSwitchRanges do WriteLn('moves ', V.Offset, ' ', V.Size, ' ');
 end;
 
 { ---- the model ---- }
@@ -1458,6 +1459,14 @@ begin
       if (ThreadStateBase + ThreadStateAt(I).Offset + J)^ = 0 then Inc(Result);
 end;
 
+function MovedBytes: Integer;
+var
+  V: TThreadStateVar;
+begin
+  Result := 0;
+  for V in EngineSwitchRanges do Inc(Result, V.Size);
+end;
+
 procedure MeasureChanges;
 const
   COUNT = 20000;
@@ -1513,7 +1522,7 @@ begin
       CallIt(B, G);
     end;
     WriteLn('a call, two engines in turn            ', (GetNanoseconds - Began) / COUNT / 2:0:1, ' ns');
-    WriteLn('bytes that a change saves and loads    ', EngineSwitchBytes);
+    WriteLn('bytes that a change saves and loads    ', MovedBytes, ' in ', Length(EngineSwitchRanges), ' parts');
     WriteLn('of them zero for the current engine    ', ZeroBytes);
   finally
     A.Free;

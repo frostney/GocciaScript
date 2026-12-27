@@ -19,6 +19,7 @@ unit Goccia.EngineSwitch;
 interface
 
 uses
+  Goccia.ThreadState,
   Goccia.VM;
 
 type
@@ -75,8 +76,8 @@ type
 function CurrentEngine: TEngineState; noinline;
 { the calling thread's engines, the saved ones included }
 function EnginesOnThread: Integer; noinline;
-{ the bytes of the threadvars that a change of engine saves, and as many it loads }
-function EngineSwitchBytes: PtrUInt;
+{ the parts of a thread's threadvars that a change of engine saves and loads, for a test (their names are empty) }
+function EngineSwitchRanges: TArray<TThreadStateVar>;
 
 implementation
 
@@ -84,11 +85,10 @@ uses
   SysUtils,
 
   Goccia.Core,
-  Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.ThreadCleanupRegistry;
 
 type
-  { threadvars that lie side by side, and the padding between them: At is their place in a saved block }
+  { threadvars that lie side by side: At is their place in a saved block }
   TRange = record
     Offset, Size, At: PtrInt;
   end;
@@ -110,9 +110,10 @@ var
 const
   SAVED_ALIGN = 16;
 
-{ the engine's threadvars in the order of their addresses, as few ranges as they need: one goes on over the padding
-  before the next threadvar, but over none of the thread's own, and most of a change's time is in how many there are.
-  scripts/engine/thread-state-test.py finds a threadvar that is not registered, which could be taken for padding }
+{ the engine's threadvars in the order of their addresses, as few ranges as they need, since most of a change's time is
+  in how many there are. One goes on over a gap between two threadvars of the same unit: every threadvar of a unit is
+  registered, so a gap that none of the thread's own is in is padding. Between two units one of the host's or of
+  Free Pascal's can lie, which nobody registers }
 procedure MakeRanges;
 var
   Owned: TArray<TThreadStateVar>;
@@ -130,12 +131,18 @@ var
         Exit(Ranges[K].At + Off - Ranges[K].Offset);
     raise Exception.Create('a threadvar that stops an engine is not registered');
   end;
-  function Padding(AFrom, ATill: PtrInt): Boolean;
-  var W: TThreadStateVar;
+  function UnitOf(const AVar: TThreadStateVar): string;
   begin
-    if ATill - AFrom >= SAVED_ALIGN then Exit(False);
+    Result := Copy(AVar.Name, 1, LastDelimiter('.', AVar.Name));
+  end;
+  function GoesOn(const ABefore, AVar: TThreadStateVar): Boolean;
+  var From: PtrInt; W: TThreadStateVar;
+  begin
+    From := ABefore.Offset + ABefore.Size;
+    if AVar.Offset = From then Exit(True);
+    if (AVar.Offset - From >= SAVED_ALIGN) or (UnitOf(ABefore) <> UnitOf(AVar)) then Exit(False);
     for W in Owned do
-      if (W.Offset < ATill) and (W.Offset + W.Size > AFrom) then Exit(False);
+      if (W.Offset < AVar.Offset) and (W.Offset + W.Size > From) then Exit(False);
     Result := True;
   end;
 begin
@@ -162,8 +169,10 @@ begin
     end;
     SetLength(Ranges, Length(List));
     N := 0;
-    for V in List do
-      if (N > 0) and Padding(Ranges[N - 1].Offset + Ranges[N - 1].Size, V.Offset) then
+    for I := 0 to High(List) do
+    begin
+      V := List[I];
+      if (I > 0) and GoesOn(List[I - 1], V) then
         Ranges[N - 1].Size := V.Offset + V.Size - Ranges[N - 1].Offset
       else
       begin
@@ -171,6 +180,7 @@ begin
         Ranges[N].Size := V.Size;
         Inc(N);
       end;
+    end;
     SetLength(Ranges, N);
     SavedBytes := 0;
     for I := 0 to N - 1 do
@@ -197,12 +207,17 @@ begin
   Result := EngineCount;
 end;
 
-function EngineSwitchBytes: PtrUInt;
+function EngineSwitchRanges: TArray<TThreadStateVar>;
 var I: Integer;
 begin
   MakeRanges;
-  Result := 0;
-  for I := 0 to High(Ranges) do Inc(Result, Ranges[I].Size);
+  Result := nil;
+  SetLength(Result, Length(Ranges));
+  for I := 0 to High(Ranges) do
+  begin
+    Result[I].Offset := Ranges[I].Offset;
+    Result[I].Size := Ranges[I].Size;
+  end;
 end;
 
 { the thread's threadvars as on a thread that never had an engine }

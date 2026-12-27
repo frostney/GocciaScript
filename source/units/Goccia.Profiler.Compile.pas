@@ -328,8 +328,8 @@ uses
 
   Goccia.JSON.Utils,
   Goccia.NumericText,
-  Goccia.TimingUtils,
-  Goccia.ThreadState;
+  Goccia.ThreadState,
+  Goccia.TimingUtils;
 
 const
   MAX_COMPILE_FUNCTIONS_DISPLAYED = 20;

@@ -158,8 +158,8 @@ implementation
 uses
   SysUtils,
 
-  Goccia.TimingUtils,
-  Goccia.ThreadState;
+  Goccia.ThreadState,
+  Goccia.TimingUtils;
 
 { TGocciaProfiler }
 
