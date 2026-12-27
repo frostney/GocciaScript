@@ -66,31 +66,42 @@ begin
     UInt64($7FF8000000000000));
 end;
 
+{ called with a variable: inlined with a constant, the compiler computes Trunc itself and refuses 1e300 }
+function WholePartOf(const AValue: Double): Double; noinline;
+begin
+  Result := WholePart(AValue);
+end;
+
+function IsWholeNumber(const AValue: Double): Boolean; noinline;
+begin
+  Result := IsWhole(AValue);
+end;
+
 procedure TNumberBitsTests.TestWholePartKnownValues;
 const
   LAST_FRACTION = 4503599627370495.5; { the largest double that has one }
   NEGATIVE_ZERO_BITS: UInt64 = UInt64(1) shl 63;
 begin
-  Expect<Double>(WholePart(2.75)).ToBe(2.0);
-  Expect<Double>(WholePart(-2.75)).ToBe(-2.0);
-  Expect<UInt64>(DoubleToBits(WholePart(0.0))).ToBe(0);
-  Expect<UInt64>(DoubleToBits(WholePart(-0.5))).ToBe(NEGATIVE_ZERO_BITS);
-  Expect<UInt64>(DoubleToBits(WholePart(BitsToDouble(NEGATIVE_ZERO_BITS)))).ToBe(NEGATIVE_ZERO_BITS);
-  Expect<Double>(WholePart(LAST_FRACTION)).ToBe(4503599627370495.0);
-  Expect<Double>(WholePart(-LAST_FRACTION)).ToBe(-4503599627370495.0);
-  Expect<Double>(WholePart(1e300)).ToBe(1e300);
-  Expect<UInt64>(DoubleToBits(WholePart(Infinity))).ToBe(DoubleToBits(Infinity));
-  Expect<UInt64>(DoubleToBits(WholePart(NegInfinity))).ToBe(DoubleToBits(NegInfinity));
-  Expect<Boolean>(IsNaN(WholePart(NaN))).ToBe(True);
+  Expect<Double>(WholePartOf(2.75)).ToBe(2.0);
+  Expect<Double>(WholePartOf(-2.75)).ToBe(-2.0);
+  Expect<UInt64>(DoubleToBits(WholePartOf(0.0))).ToBe(0);
+  Expect<UInt64>(DoubleToBits(WholePartOf(-0.5))).ToBe(NEGATIVE_ZERO_BITS);
+  Expect<UInt64>(DoubleToBits(WholePartOf(BitsToDouble(NEGATIVE_ZERO_BITS)))).ToBe(NEGATIVE_ZERO_BITS);
+  Expect<Double>(WholePartOf(LAST_FRACTION)).ToBe(4503599627370495.0);
+  Expect<Double>(WholePartOf(-LAST_FRACTION)).ToBe(-4503599627370495.0);
+  Expect<Double>(WholePartOf(1e300)).ToBe(1e300);
+  Expect<UInt64>(DoubleToBits(WholePartOf(Infinity))).ToBe(DoubleToBits(Infinity));
+  Expect<UInt64>(DoubleToBits(WholePartOf(NegInfinity))).ToBe(DoubleToBits(NegInfinity));
+  Expect<Boolean>(IsNaN(WholePartOf(NaN))).ToBe(True);
 
-  Expect<Boolean>(IsWhole(0.0)).ToBe(True);
-  Expect<Boolean>(IsWhole(-3.0)).ToBe(True);
-  Expect<Boolean>(IsWhole(1e300)).ToBe(True);
-  Expect<Boolean>(IsWhole(-0.5)).ToBe(False);
-  Expect<Boolean>(IsWhole(LAST_FRACTION)).ToBe(False);
-  Expect<Boolean>(IsWhole(Infinity)).ToBe(False);
-  Expect<Boolean>(IsWhole(NegInfinity)).ToBe(False);
-  Expect<Boolean>(IsWhole(NaN)).ToBe(False);
+  Expect<Boolean>(IsWholeNumber(0.0)).ToBe(True);
+  Expect<Boolean>(IsWholeNumber(-3.0)).ToBe(True);
+  Expect<Boolean>(IsWholeNumber(1e300)).ToBe(True);
+  Expect<Boolean>(IsWholeNumber(-0.5)).ToBe(False);
+  Expect<Boolean>(IsWholeNumber(LAST_FRACTION)).ToBe(False);
+  Expect<Boolean>(IsWholeNumber(Infinity)).ToBe(False);
+  Expect<Boolean>(IsWholeNumber(NegInfinity)).ToBe(False);
+  Expect<Boolean>(IsWholeNumber(NaN)).ToBe(False);
 end;
 
 { the whole part by the bits: those of the fraction cleared. Three mantissas for each exponent and sign }
