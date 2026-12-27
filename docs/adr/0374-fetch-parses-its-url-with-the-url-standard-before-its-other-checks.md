@@ -35,8 +35,9 @@ record: for a long URL the record is most of what such a call allocates.
 
 ## Consequences
 
-- A request that is not sent is never audited as allowed, and a URL `new URL()` refuses never reaches the client from
-  `fetch()`'s own URL.
+- A call that fails a conversion, a check or the URL's parse is never audited as allowed, and a URL `new URL()` refuses
+  never reaches the client from `fetch()`'s own URL. The allow does not say that the request was sent: one whose signal
+  is already aborted is judged, and audited, before it rejects.
 - A URL whose host the `net` capability refuses rejects with `PermissionDenied` even when the URL Standard would refuse
   the URL too: where Node gives a `TypeError`, the capability's refusal comes first. A refused request parses nothing.
 - A request that is sent parses its URL with the URL Standard once, besides the `net` layer's own parse, and calls

@@ -1133,7 +1133,7 @@ const
     '        // record (#2737). The host is judged first, without a method, which audits only a refusal: a URL the net layer'#10 +
     '        // cannot read is its TypeError, a host it refuses its PermissionDenied. A request it lets through is parsed'#10 +
     '        // with the URL Standard, which refuses some URLs the net layer reads, and only then judged with its method,'#10 +
-    '        // which audits the allow, so a request that is not sent is never audited as allowed'#10 +
+    '        // which audits the allow, so a call that fails a check or the URL''s parse is never audited as allowed'#10 +
     '        checked = true;'#10 +
     '        if (dataURL === null) {'#10 +
     '          n.fetchCheck(url);'#10 +

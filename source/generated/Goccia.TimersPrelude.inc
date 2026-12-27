@@ -198,9 +198,11 @@ const
     '  }'#10 +
     '  // fake timers installed or removed: the timers they replace are dropped, the host timers kept'#10 +
     '  function dropFaked() { MapPrototypeForEach(queue, (t) => { if (faked(t)) MapPrototypeDelete(queue, t.id); }); }'#10 +
-    '  // id: a Web IDL long (clearTimeout''s and clearInterval''s argument), converted once'#10 +
+    '  // id: a Web IDL long (clearTimeout''s and clearInterval''s argument), converted once; but once the realm has started'#10 +
+    '  // 2^31 timers its ids are past a long''s range, and such an id clears the timer it was given to'#10 +
     '  function clear(id) {'#10 +
-    '    MapPrototypeDelete(queue, toLong(id));'#10 +
+    '    const v = typeof id === ''number'' ? id : +id;'#10 +
+    '    MapPrototypeDelete(queue, v > 2147483647 && v < nextId ? v : toLong(v));'#10 +
     '    if (!fake) buildHeaps();'#10 +
     '  }'#10 +
     '  // the earliest timer due at or before limit (all of them without one), by due time and then: under real timers the'#10 +
