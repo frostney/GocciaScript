@@ -23,8 +23,12 @@
 #else
 #include <dlfcn.h>
 #endif
-#ifdef __APPLE__
+#if defined(__APPLE__)
 #include <mach/mach.h>
+#include <malloc/malloc.h>
+#elif defined(__linux__)
+#include <fcntl.h>
+#include <malloc.h>
 #endif
 
 #include "../../source/library/goccia.h"
@@ -291,20 +295,53 @@ static long memory(void) {
 #endif
 }
 
+/* the bytes that are taken from the system's heap and, but for Windows, those that the process has mapped. Exact, and
+   takes nothing itself, while no other thread runs */
+static long long taken(void) {
+#if defined(_WIN32)
+  PROCESS_HEAP_ENTRY entry;
+  long long bytes = 0;
+  entry.lpData = NULL;
+  while (HeapWalk(GetProcessHeap(), &entry))
+    if (entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) bytes += entry.cbData;
+  return bytes;
+#elif defined(__APPLE__)
+  task_vm_info_data_t info;
+  mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+  malloc_statistics_t heap;
+  if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) fail("task_info");
+  malloc_zone_statistics(NULL, &heap);
+  return (long long)(info.virtual_size + heap.size_in_use);
+#else
+  struct mallinfo2 heap = mallinfo2();
+  char text[32] = "";
+  int file = open("/proc/self/statm", O_RDONLY);
+  if (file < 0 || read(file, text, sizeof text - 1) < 1) fail("cannot read /proc/self/statm");
+  close(file);
+  return (long long)(heap.uordblks + heap.hblkhd) + atoll(text) * sysconf(_SC_PAGESIZE);
+#endif
+}
+
 /* runs `round` often enough that memory it keeps shows, and fails when the process grew by more than `allowed` KiB
-   after the first rounds, which fill what is made once. Returns that growth */
-static long expect_steady(const char *what, void (*round)(void), int first, int rounds, long allowed) {
+   after the first rounds, which fill what is made once. `end`, unless NULL, ends what the rounds started. What stays
+   behind makes the process grow every time, and the memory that the system's heap keeps for later, up to 15 MB on
+   Windows, does not: so only a third growth in a row fails */
+static void expect_steady(const char *what, void (*round)(void), void (*end)(void), int first, int rounds,
+                          long allowed) {
   long before, after;
-  int i;
-  for (i = 0; i < first; i++) round();
-  before = memory();
-  if (before <= 0) fail("%s: the system gave %ld KiB as the process's memory", what, before);
-  for (i = 0; i < rounds; i++) round();
-  after = memory();
-  printf("  %s: %ld KiB, and %ld KiB after %d more\n", what, before, after, rounds);
-  if (after - before > allowed)
-    fail("%s left %ld KiB behind in %d rounds, more than %ld", what, after - before, rounds, allowed);
-  return after - before;
+  int i, attempt;
+  for (attempt = 1;; attempt++) {
+    for (i = 0; i < first; i++) round();
+    before = memory();
+    if (before <= 0) fail("%s: the system gave %ld KiB as the process's memory", what, before);
+    for (i = 0; i < rounds; i++) round();
+    after = memory();
+    if (end) end();
+    printf("  %s: %ld KiB, and %ld KiB after %d more\n", what, before, after, rounds);
+    if (after - before <= allowed) return;
+    if (attempt == 3)
+      fail("%s left %ld KiB behind in %d rounds, more than %ld", what, after - before, rounds, allowed);
+  }
 }
 
 /* ---- the host's floating-point settings ---- */
@@ -1092,7 +1129,7 @@ static void several_engines_on_a_thread(void) {
   two_engines(1);
   two_engines(0);
   for (i = 0; i < 4; i++) engines_in_turn();
-  expect_steady("four engines at a time on a thread", engines_in_turn, 2, 8, 4096);
+  expect_steady("four engines at a time on a thread", engines_in_turn, NULL, 2, 8, 4096);
 }
 
 /* runs the text of its first argument in the engine that `data` names, and gives its result as text */
@@ -1342,11 +1379,16 @@ static void *let_go(void *part) {
   return NULL;
 }
 
+/* a thread that only lets go, wakes and stops takes no memory for the library: not the place of its thread variables,
+   82 KiB on Linux x64, which most systems make when a thread uses the first one, and no heap of its own */
 static void *let_go_once(void *unused) {
+  long long before = taken(), after;
   (void)unused;
   if (lib.goccia_unref(shared.value) || lib.goccia_wake(shared.engine) ||
       lib.goccia_stop(shared.engine, shared.ticket))
     fail("a function for any thread failed");
+  after = taken();
+  if (after != before) fail("letting go, waking and stopping took %lld bytes", after - before);
   return NULL;
 }
 
@@ -1370,7 +1412,7 @@ static void release_from_other_threads(void) {
   }
   for (i = 0; i < TOGETHER; i++) THREADS(pthread_join(threads[i], NULL));
   expect_held(shared.engine, 0);
-  expect_steady("threads that only let go of a value", threads_that_let_go, 40, 400, 4096);
+  expect_steady("threads that only let go of a value", threads_that_let_go, NULL, 40, 400, 4096);
   destroy(shared.engine);
 }
 
@@ -1499,14 +1541,8 @@ static struct {
   int idle, over;
 } pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0};
 
-struct job {
-  void *(*use)(void *);
-};
-static void *do_nothing(void *unused) { return unused; }
-static struct job uses_an_engine = {use_engine_once}, lets_go = {let_go_once}, does_nothing = {do_nothing};
-
-static void *use_and_stay(void *job) {
-  ((struct job *)job)->use(NULL);
+static void *use_and_stay(void *unused) {
+  use_engine_once(unused);
   THREADS(pthread_mutex_lock(&pool.lock));
   pool.idle++;
   THREADS(pthread_cond_broadcast(&pool.changed));
@@ -1519,21 +1555,11 @@ enum { POOL = 28 };
 static pthread_t pool_threads[POOL];
 static int pool_size;
 
-static void on_a_pool_thread(struct job *job) {
-  start(&pool_threads[pool_size++], use_and_stay, job);
+static void engine_on_a_pool_thread(void) {
+  start(&pool_threads[pool_size++], use_and_stay, NULL);
   THREADS(pthread_mutex_lock(&pool.lock));
   while (pool.idle < pool_size) THREADS(pthread_cond_wait(&pool.changed, &pool.lock));
   THREADS(pthread_mutex_unlock(&pool.lock));
-}
-
-static void engine_on_a_pool_thread(void) { on_a_pool_thread(&uses_an_engine); }
-
-static void pool_thread_that_does_nothing(void) { on_a_pool_thread(&does_nothing); }
-
-static void pool_thread_that_lets_go(void) {
-  WORKS(goccia_new_number, shared.engine, 1, &shared.value);
-  WORKS(goccia_make_stoppable, shared.engine, &shared.ticket);
-  on_a_pool_thread(&lets_go);
 }
 
 static void end_pool(void) {
@@ -1546,20 +1572,11 @@ static void end_pool(void) {
 }
 
 static void nothing_stays_behind(void) {
-  long idle;
-  expect_steady("engines one after another on a thread", engine_on_this_thread, 4, 16, 4096);
-  expect_steady("engines on threads that end, 4 at a time", engines_on_new_threads, 2, 6, 8192);
+  expect_steady("engines one after another on a thread", engine_on_this_thread, NULL, 4, 16, 4096);
+  expect_steady("engines on threads that end, 4 at a time", engines_on_new_threads, NULL, 2, 6, 8192);
   /* such a thread keeps the part of its stack that it used and the place of the library's thread variables, 56 and
      82 KiB on Linux x64, which the limit allows for */
-  expect_steady("engines on threads that live on", engine_on_a_pool_thread, 4, POOL - 4, 8192);
-  end_pool();
-  /* a thread that used one of the library's thread variables could keep the place of all, 82 KiB: 1968 KiB for 24 */
-  shared.engine = create();
-  idle = expect_steady("threads that do nothing and live on", pool_thread_that_does_nothing, 4, POOL - 4, 8192);
-  end_pool();
-  expect_steady("threads that let go, wake and stop, and live on", pool_thread_that_lets_go, 4, POOL - 4, idle + 1024);
-  end_pool();
-  destroy(shared.engine);
+  expect_steady("engines on threads that live on", engine_on_a_pool_thread, end_pool, 4, POOL - 4, 8192);
 }
 
 #ifndef LINKED
@@ -1575,7 +1592,7 @@ static void unload_and_load_again(void) {
   struct settings host = read_settings();
   unload();
   expect_settings("unloading the library", host);
-  expect_steady("loading, using and unloading the library", load_and_use, 2, 8, 8192);
+  expect_steady("loading, using and unloading the library", load_and_use, NULL, 2, 8, 8192);
   /* a thread that used the library and freed its engine may live on when the library goes */
   load(library_path);
   expect_settings("loading the library", host);
