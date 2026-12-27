@@ -10,7 +10,7 @@
 #endif
 /* the C side names two 64-bit fields where Pascal has one and two halves: the interface would, too */
 typedef struct { uint64_t a, b; } value;
-typedef struct { uint64_t id; } small;
+typedef struct { uint64_t id; } one_number;
 typedef int32_t(CC *by_value)(uint64_t, void *, value, value, size_t, value *);
 typedef value(CC *returns)(uint64_t, value, int32_t);
 typedef int32_t(CC *by_pointer)(uint64_t, void *, const value *, const value *, size_t, value *);
@@ -20,7 +20,7 @@ static int32_t(CC *v3)(uint64_t, value, value, value, const char *, size_t, uint
 static int32_t(CC *v4)(uint64_t, int32_t, value, double, value, int64_t, uint64_t *);
 static int32_t(CC *v5)(uint64_t, int32_t, int32_t, int32_t, int32_t, value, int32_t, uint64_t *);
 static value(CC *r1)(uint64_t, uint32_t, uint32_t);
-static int32_t(CC *s1)(uint64_t, small, int32_t, uint64_t *);
+static int32_t(CC *s1)(uint64_t, one_number, int32_t, uint64_t *);
 static int32_t(CC *p3)(uint64_t, const value *, const value *, const value *, const char *, size_t, uint64_t *);
 static int32_t(CC *c1)(by_value, void *);
 static int32_t(CC *c2)(returns);
@@ -62,7 +62,7 @@ int main(int argc, char **argv) {
     v4(E, -5, a, d, b, -6, &r); is("v4", r, mix(mixh(mix(mixh(mix(mix(4, E), (uint64_t)-5), a), bits), b), (uint64_t)-6));
     v5(E, 1, -2, 3, -4, c, -9, &r); is("v5", r, mix(mixh(mix(mix(mix(mix(mix(5, E), 1), (uint64_t)-2), 3), (uint64_t)-4), c), (uint64_t)-9));
     value got = r1(E, (uint32_t)i, 0xFFFFFFF0u); is("r1", mixh(0, got), mixh(0, (value){E, (UINT64_C(0xFFFFFFF0) << 32) | (uint32_t)i}));
-    small s = {b.b}; s1(E, s, -3, &r); is("s1", r, mix(mix(mix(6, E), s.id), (uint64_t)-3));
+    one_number s = {b.b}; s1(E, s, -3, &r); is("s1", r, mix(mix(mix(6, E), s.id), (uint64_t)-3));
     p3(E, &a, &b, &c, "x", 77, &r); is("p3", r, mix(mix(mixh(mixh(mixh(mix(3, E), a), b), c), 'x'), 77));
     is("c1", c1(host_value, &bad), 0); is("c2", c2(host_returns), 0); is("c3", c3(host_pointer, &bad), 0);
   }
