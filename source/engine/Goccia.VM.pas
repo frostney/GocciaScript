@@ -360,6 +360,8 @@ procedure JitReleaseThread;
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
   decides }
 procedure JitInterpretThread(AOn: Boolean);
+{ this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
+function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
   default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
   GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
@@ -10707,12 +10709,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..88] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef, opArgCount);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -11198,6 +11200,11 @@ procedure JitInterpretThread(AOn: Boolean);
 begin
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
+end;
+
+function JitRunsHere: Boolean;
+begin
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -13401,6 +13408,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
+      opArgCount: R[A] := MkInt(Fr^.Argc);
       opSuperCallUp:
         begin
           Fr^.PC := PC;

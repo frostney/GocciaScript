@@ -33,12 +33,12 @@ describe("fetch redirect option", () => {
   test.each(["", "Follow", "MANUAL", "deny", "null"])(
     "rejects with TypeError for %s",
     async (mode) => {
-      await rejectsWith(fetch(unreachable, { redirect: mode }), TypeError, /is not a valid redirect mode/);
+      await rejectsWith(fetch(unreachable, { redirect: mode }), TypeError, /is not a valid enum value of type RequestRedirect/);
     },
   );
 
   test("rejects with TypeError for null, which converts to \"null\"", async () => {
-    await rejectsWith(fetch(unreachable, { redirect: null }), TypeError, /'null' is not a valid redirect mode/);
+    await rejectsWith(fetch(unreachable, { redirect: null }), TypeError, /'null' is not a valid enum value of type RequestRedirect/);
   });
 
   test("names the refused value", async () => {
@@ -56,6 +56,6 @@ describe("fetch redirect option", () => {
     expect(() => {
       promise = fetch(unreachable, { redirect: "deny" });
     }).not.toThrow();
-    await rejectsWith(promise, TypeError, /is not a valid redirect mode/);
+    await rejectsWith(promise, TypeError, /is not a valid enum value of type RequestRedirect/);
   });
 });

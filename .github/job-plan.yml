@@ -65,6 +65,12 @@ groups:
     - scripts/engine/resultscan.py
     - scripts/test262-patches/**
     - fixtures/ffi/**
+  # What the shared library is built from besides the sources, and its C test (docs/build-system.md, Shared Library).
+  library:
+    - lwpt.toml
+    - lwpt.cfg
+    - lwpt.lock
+    - scripts/library/**
   # What a run of the JavaScript suite reads: the tests and the fixtures they import, read and load.
   suite:
     - tests/**
@@ -250,12 +256,13 @@ workflows:
       reads: ["@engine", scripts/test262-suite-sha.txt]
     engine:
       # the fetch tests start scripts/fetch_test_server.py through scripts/engine/run-with-fetch-server.sh
-      reads: ["@engine", scripts/engine/**, scripts/fetch_test_server.py]
+      reads: ["@engine", "@library", scripts/engine/**, scripts/fetch_test_server.py]
       # embedding-examples-test.py compiles and runs the guides' programs
       checks: [docs/embedding.md, docs/late-modules.md]
     platform-build:
-      # platform-test runs limit-timer-kept-test, pending-steps-test and value-handles-test, which this job builds
-      reads: ["@engine", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/unit-fpc.sh]
+      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test and the shared library's C
+      # test, which use what this job builds
+      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/unit-fpc.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]
