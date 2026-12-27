@@ -788,13 +788,13 @@ jobs:
 
       - name: Heap verification reports a pointer to a moved nursery cell where it is stored, rooted or scanned
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/gc-verify-stale-test scripts/engine/gc-verify-stale-test.pas
           bash scripts/engine/gc-verify-stale-test.sh build/gc-verify-stale-test
 
       - name: A failed compile gives back its templates and is not repeated
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/failed-compile-templates-test scripts/engine/failed-compile-templates-test.pas
           timeout 300 build/failed-compile-templates-test
 
