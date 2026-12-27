@@ -256,11 +256,12 @@ else
   pass_case guard-opt-trace-throw
 fi
 check_ok guard-opt-max-memory "a-ran" -- --max-memory=32MiB a.js
-# 0 is the default ceiling, as for GocciaRunner (#2858), and wins over a test file's goccia.json
+# 0 is the default ceiling, as for GocciaRunner (#2858), and wins over a test file's goccia.json: a test file, which
+# has the Goccia global that a plain run lacks, sees the default ceiling where its goccia.json asks for 1000 bytes
 check_ok guard-opt-max-memory-zero "a-ran" -- --max-memory=0 a.js
 mkdir "$D/tiny-memory"
 printf '{ "max-memory": 1000 }\n' > "$D/tiny-memory/goccia.json"
-printf 'test("ok", () => { expect(1 + 1).toBe(2); });\n' > "$D/tiny-memory/t.js"
+printf 'test("ok", () => { expect(Goccia.gc.maxBytes).toBe(Goccia.gc.suggestedMaxBytes); });\n' > "$D/tiny-memory/t.js"
 check_ok guard-opt-max-memory-zero-over-config '"passed":1,' -- --max-memory=0 --test tiny-memory/t.js
 check_ok guard-opt-timeout "a-ran" -- --timeout=5s a.js
 check_ok guard-opt-max-instructions "a-ran" -- --max-instructions=100000 a.js

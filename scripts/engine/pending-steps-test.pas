@@ -705,9 +705,12 @@ begin
     CheckOk(Host.Call('endlessTimer', VUndefined, Value), 'a call that starts an endless timer');
     CheckAborted(Host.Engine.RunPending(-1), gaTimeout, 'a timer callback without an end');
     CheckUsable('a timer callback its time limit ended');
-    { the limit is each entry's own, and a wait is not on it }
+    { the limit is each entry's own, and a wait is not on it. The start is not what this is about, and starts without
+      the limit, which a slow or busy machine could spend before it ends (#3683) }
+    Host.Engine.TimeoutMs := 0;
     CheckOk(Host.Engine.Start('/wait.js', 'setTimeout(() => console.log("fired"), 400);'),
       'a timer past the time limit');
+    Host.Engine.TimeoutMs := 100;
     R := Host.Engine.RunPending(-1);
     while R.Ok and R.HasPending do R := Host.Engine.RunPending(-1);
     CheckDone(R, 'a wait longer than the time limit');

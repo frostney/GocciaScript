@@ -148,12 +148,12 @@ begin
   ReportSuiteError(E);
 end;
 
-{ --test: the language profile and source type of the nearest goccia.json (Goccia.CLI.ConfigFile, as the CLIs find
-  it); without one, the recommended profile }
 var
   { --max-memory was given: its value, 0 for the default ceiling, wins over a test file's goccia.json }
   MaxMemoryGiven: Boolean;
 
+{ --test: the language profile and source type of the nearest goccia.json (Goccia.CLI.ConfigFile, as the CLIs find
+  it); without one, the recommended profile }
 procedure LoadTestConfig(const FileName: string; out Prof: TLangProfile; out SourceType: string;
   out ConfigJson: UnicodeString; out Caps: TGocciaCapabilities; out ModuleSources: Boolean);
 var Path, V, SizeErr, Scope: string; Entries: TConfigEntryArray; I, J: Integer; Done: TStringList;
@@ -505,7 +505,7 @@ const
     (Name: '--gc-stress';        ShortName: '';   ValueMetavar: '';           Description: 'Run a minor collection on every allocation (major every 8th)'),
     (Name: '--gc-verify';        ShortName: '';   ValueMetavar: '';           Description: 'Verify the GC heap before and after every collection'),
     (Name: '--trace-throw';      ShortName: '';   ValueMetavar: '';           Description: 'Trace thrown exceptions'),
-    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB)'),
+    (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB; 0 for the default)'),
     (Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit, its compile included (e.g. 500ms, 5s, 2m, or plain milliseconds)'),
     (Name: '--max-instructions'; ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum bytecode and native instruction units (0 disables)'),
     (Name: '--max-stack';        ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum call frame depth below entry (0 uses VM bound)')

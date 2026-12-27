@@ -746,43 +746,66 @@ if [ "$got" != "SyntaxError: Nesting exceeds the supported limit of 1024 levels"
   echo "FAIL preparse-import-module: exit $rc, output: $got"
   fails=$((fails + 1))
 fi
-# Cover grammars (#2857): an arrow function's parameters, an async arrow's, an array or object pattern being assigned and
-# a for-in or for-of head are read first as an expression and then again as what they turn out to be. The pre-parser
-# remembers each first reading that sits inside another, so a default holding the next level is not read twice per
-# level (2^40 readings for 40 levels). Each form, and mixtures of them, nested 40 levels deep runs at once; a
-# pre-parser that doubles again does not finish within the 20 seconds. Past the nesting limit each form is refused
-# with the limit's message, as the generated cases above are.
+# Cover grammars (#2857): an arrow function's parameters, an async arrow's, an array or object pattern being assigned, a
+# for-in or for-of head and a pattern that is a target inside another pattern are read first as an expression and then
+# again as what they turn out to be. The pre-parser remembers each first reading that sits inside another, so a
+# default holding the next level is not read twice per level (2^40 readings for 40 levels). Each form, nested in the
+# default or in the target, and mixtures of them, nested 40 levels deep runs at once; a pre-parser that doubles again
+# does not finish within the 20 seconds. Past the nesting limit each form is refused with the limit's message, as the
+# generated cases above are.
 python3 - "$D" <<'PY'
 import os, sys
 d = sys.argv[1]
-def level(form, s, i):
-    if form == "mix":
-        form = ["arrow", "async", "array", "object"][i % 4]
-    return {
-        "arrow": "(a = " + s + ") => 1",
-        "async": "async (a = " + s + ") => 1",
-        "array": "([a = " + s + "] = [])",
-        "object": "({a = " + s + "} = {})",
-    }[form]
+EXPR = {
+    "arrow": "(a = %s) => 1",
+    "async": "async (a = %s) => 1",
+    "array": "([a = %s] = [])",
+    "object": "({a = %s} = {})",
+    "narray": "([[a = %s]] = [[]])",
+    "nobject": "({x: {a = %s}} = {x: {}})",
+}
+STMT = {
+    "forof": "for ([a = () => { %s }] of []);",
+    "forin": "for ({a = () => { %s }} in {});",
+    "fornest": "for ([[a = () => { %s }]] of [[[]]]);",
+    "arrow": "((a = () => { %s }) => 1);",
+    "async": "(async (a = () => { %s }) => 1);",
+    "array": "([a = () => { %s }] = []);",
+    "object": "({a = () => { %s }} = {});",
+    "narray": "([[a = () => { %s }]] = [[]]);",
+    "nobject": "({x: {a = () => { %s }}} = {x: {}});",
+}
+MIXES = {
+    "mix": ["arrow", "async", "array", "object", "narray", "nobject"],
+    "formix": ["forof", "forin", "fornest"],
+    "stmix": ["forof", "arrow", "forin", "async", "array", "fornest", "object", "narray", "nobject"],
+}
+
 def program(form, n):
-    if form.startswith("for"):
+    if form == "target":
+        # the pattern nests in the target, not in the default: [[[a = []] = []] = []] = []
+        t = "a"
+        for i in range(n):
+            t = "[" + t + " = []]"
+        return "let a;\n" + t + " = [];\nconsole.log(\"ran\");\n"
+    if form in STMT and form not in EXPR or form in ("formix", "stmix"):
         s = "0;"
         for i in range(n):
-            kind = ["forof", "forin"][i % 2] if form == "formix" else form
-            if kind == "forof":
-                s = "for ([a = () => { " + s + " }] of []);"
-            else:
-                s = "for ({a = () => { " + s + " }} in {});"
+            s = STMT[MIXES[form][i % len(MIXES[form])] if form in MIXES else form] % s
         return "let a;\n" + s + "\nconsole.log(\"ran\");\n"
     s = "1"
     for i in range(n):
-        s = level(form, s, i)
+        s = EXPR[MIXES[form][i % len(MIXES[form])] if form in MIXES else form] % s
     return "let a;\nconst x = " + s + ";\nconsole.log(typeof x);\n"
-for form in ["arrow", "async", "array", "object", "mix", "forof", "forin", "formix"]:
+
+FORMS = ["arrow", "async", "array", "object", "narray", "nobject", "target", "mix", "forof", "forin", "fornest",
+         "formix", "stmix"]
+for form in FORMS:
     open(os.path.join(d, "cover-" + form + ".js"), "w").write(program(form, 40))
     open(os.path.join(d, "cover-" + form + "-past-limit.js"), "w").write(program(form, 1100))
 PY
-for case in arrow:function async:function array:object object:object mix:object forof:ran forin:ran formix:ran; do
+for case in arrow:function async:function array:object object:object narray:object nobject:object target:ran \
+    mix:object forof:ran forin:ran fornest:ran formix:ran stmix:ran; do
   name=cover-${case%%:*} want=${case#*:}
   got=$(timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
   if [ "$got" != "$want" ] || [ $rc -ne 0 ]; then

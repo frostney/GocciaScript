@@ -47,21 +47,21 @@ build/engine/goccia --help            # list the options (-h too)
 build/engine/goccia --test262 --help  # list the test262 host's options
 ```
 
-Unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file arguments exit
-with status `2` and print the error and usage line to stderr before running anything; `--` marks the end of options so
-files whose names start with `-` can still be run. On Windows the binary never receives an empty argument: the compiler
-runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
-character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
+A command line that cannot be run (status `2` below) is refused before anything runs, with the error and usage line on
+stderr; `--` ends the options, so a file whose name starts with `-` can run. On Windows the binary never receives an
+empty argument: the runtime that splits the command line makes an argument only once it has a character for it, and
+reads `""` as one quote character. `scripts/engine/cli-options-test.sh` checks every refusal and every option.
 
-The binary's exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes):
+Exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes); `4` and `9` are its own:
 
 | Status | When |
 |---|---|
-| `0` | The file ran to its end; `--help`; `--test` printed the file's report or its suite error, a failed test, a syntax error and a spent limit included |
-| `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr) |
+| `0` | The file ran to its end; `--help`; `--test` printed the file's report or its suite error, a failed test, a syntax error and a spent limit included; `--test262` printed the case's outcome record, whatever the outcome |
+| `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr); under `--test` too, a source too long to compile and a memory limit the engine's set-up does not fit under |
 | `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
 | `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
 | `9` | `GOCCIA_WATCHDOG=N`: the development watchdog, which after N seconds prints the frames on the stack to stderr and ends the process, to see where a run hangs |
+| `70` | An engine fault: the engine found its own state broken (`Engine fault: ...` on stderr), or under `GOCCIA_ARTIFACT_ROUNDTRIP=1` a bytecode file it wrote did not read back (`artifact round trip: ...`) |
 
 `--max-memory=0` is the engine's default ceiling, as for `GocciaRunner`, and wins over a test file's `max-memory`;
 `--max-instructions=0` and `--timeout=0` set no limit, and `--max-stack=0` leaves the VM's own bound.
