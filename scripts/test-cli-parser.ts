@@ -12376,10 +12376,13 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // for a `var x = init in obj` head of ES2026 B.3.5 in non-strict code,
     // for its `in`, and each such search holds every head inside it. Each
     // search steps over the groups and template literals an earlier one
-    // passed whole, so the error is reported in time that grows with the
-    // size of the source, with the loop options and under warning recovery.
-    // On `main` before #3642 one parse of the larger source took between 4
-    // and 5.3 times as long as the eight of the smaller for each row.
+    // passed whole, or read to the end of the source, so the error is
+    // reported in time that grows with the size of the source, with the loop
+    // options and under warning recovery: also where a group holds a `/` the
+    // parse read and another that each search lexes, which it gives back,
+    // and in a nest that is never closed. On `main` before #3642 one parse of
+    // the larger source took about 4 to 7 times as long as the eight of the
+    // smaller for each row.
     // The error each reports, and its place, is the one `main` reported.
     const refusedNests = [
       {
@@ -12408,8 +12411,23 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
         flags: [] as string[],
       },
       {
+        desc: "the same nest, each array opening with a division the parse reads, each head's test another",
+        nest: { before: "let n = 1; const f = ", open: `() => { for (let a = [n / 2, ${ones}`, inner: "0 0", close: "]; a < n / 2; ) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
+        desc: "the same nest, each array holding a regular expression before the inner loop and a template after it",
+        nest: { before: "let b = 0; const f = ", open: `() => { for (let a = [/a/, ${ones}`, inner: "0 0", close: ", `${b}`]; ;) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
         desc: "a nest of var x = init in obj heads in non-strict code",
         nest: { before: "var o = {}; var f = ", open: `function () { for (var a = [${ones}`, inner: "0 0", close: "] in o) {} }", after: ";\n" },
+        flags: ["--compat-function", "--compat-non-strict-mode", "--compat-var"],
+      },
+      {
+        desc: "a nest of var x = init in obj heads in non-strict code, each array holding a division before the inner head and after it",
+        nest: { before: "var n = 1, o = {}; var f = ", open: `function () { for (var a = [n / 2, ${ones}`, inner: "0 0", close: ", n / 2] in o) {} }", after: ";\n" },
         flags: ["--compat-function", "--compat-non-strict-mode", "--compat-var"],
       },
     ];
@@ -12439,6 +12457,32 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
         assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
           { message, line: 1, column });
       }
+    }
+
+    // The same nest never closed, read by goccia:ast: Function would close
+    // the innermost arrow function's body with the `}` it wraps the source
+    // in. Each search reads to the end of the source, so the next one steps
+    // from the group around it to the end. The error is a for-of head's, at
+    // the outermost `=`, as on `main`, where one parse of the larger source
+    // took about 4.5 times as long as the eight of the smaller.
+    const unclosed = { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "", after: "" };
+    for (const [name, compat, flags] of [
+      ["traditional and for-in loops", ["traditional-for-loop", "for-in-loop"], [traditionalLoops, forInLoops]],
+      ["no loop options", [], []],
+    ] as [string, string[], string[]][]) {
+      expectGrowsLinearly(`a nest of loops in arrow functions in loop heads, never closed (${name})`, growthTmp, {
+        source: `import { parse } from "goccia:ast";
+const shape = ${JSON.stringify(unclosed)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner;
+const work = (text) => { try { parse(text, { compat: ${JSON.stringify(compat)} }); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+        unit: "levels",
+        run: "read",
+        runs: "reads",
+        args: [traditionalLoops, "--experimental-ast"],
+      }, 25, { bound: 2.5, timeout: 180_000 });
+      const source = unclosed.before + unclosed.open.repeat(3) + unclosed.inner;
+      assertSyntaxError(source, `a nest of loops in arrow functions in loop heads, never closed, three levels deep (${name})`,
+        flags, { message: needsOfOrIn, line: 1, column: source.indexOf("=", source.indexOf("let a")) + 1 });
     }
 
     // Mixtures, with the loop options: heads in templates in class bodies,
@@ -12736,7 +12780,11 @@ console.log("An arrow function as a conditional's test, and a postfix update bef
     { desc: "a non-null assertion after a postfix ++", line: "x++!;", column: 4, message: afterUpdate('"!"'), ts: true },
     { desc: "a non-null assertion and a division after a postfix ++ in a parameter's default", line: "const g = (n: number = x++! / 2) => n;", column: 27, message: afterUpdate('"!"'), ts: true },
   ];
-  // Guards: each runs, and printed what is shown, before #3633 and #3593 too.
+  // Each runs and prints what is shown. Each but the last printed the same
+  // before #3633 and #3593 as well (guards). The last, a postfix update at a
+  // line break before a `[`, was read as `(x++)[0]` and failed at run time; the
+  // `[`, `(` and template forms are tested in
+  // tests/language/expressions/postfix-update-at-line-break.js.
   const valid: { line: string; prints: string; ts?: boolean; flags?: string[] }[] = [
     { line: "r = (v) => v ? 1 : 2; console.log(r(1));", prints: "1" },
     { line: "r = (() => {}) ? 1 : 2; console.log(r);", prints: "1" },

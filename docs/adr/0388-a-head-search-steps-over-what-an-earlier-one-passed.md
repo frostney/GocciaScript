@@ -23,14 +23,19 @@ inner search passed whole gives an outer search the same result.
 
 ## Decision
 
-- **A search remembers the groups it passed whole.** Each bracket group, by its opener's place, keeps where its closer
-  is, the type of its last inner token and its kind; each template literal with substitutions keeps where its tail is,
-  and the nesting depth it was read at. A later search that meets the same opener with the same kind steps to the
-  closer: by the token record when the closer is lexed, or by moving the lexer to the closer's offset when it is not.
-- **Only what reads the same is stepped over.** A group or template that holds a `/`, a `/=` or a regular expression
-  already lexed is searched again, since those are the tokens a search may read under another goal than the parse; every
-  other token reads the same for each reader. A template read at a smaller nesting depth than the search is searched
-  again, so the nesting limit is met where it was.
+- **A search remembers the groups it passed whole.** Each bracket group whose brackets pair up, by its opener's place,
+  keeps where its closer is, the type of its last inner token and its kind; each template literal with substitutions
+  keeps where its tail is. A group the search read to the end of the source without its closer keeps that end. A later
+  search that meets the same opener with the same kind steps to the closer or the end: by the token record when it is
+  lexed, or by moving the lexer to its offset when it is not.
+- **Only what reads the same is stepped over.** Of the tokens a search finds lexed, only a `/`, a `/=` or a regular
+  expression can read otherwise under another goal. A group keeps which of these were lexed in it before its search
+  began, each by a serial the token list gives it when it is added and never gives again. A later search steps over the
+  group only when it finds exactly those lexed in it, and so the same tokens before the last of them, and lexes the
+  rest as the first search did. The searches of the heads around a failing one all find the tokens the parse lexed
+  before it failed, which no search removes, so a group holding a division or a regular expression is stepped over
+  too. A search at a deeper nesting depth than the one that kept a group searches it again, so the nesting limit is
+  met where it was.
 - **The error is the one it was.** A search still only picks which of two errors a head that is a `SyntaxError` gets.
   The message, line and column of each error, and whether warning recovery skips a loop, stay what they were.
 - **ADR 0365's rule on a declaration named `let` covers `let` and `const`, and `var` in strict code.** In non-strict
@@ -40,11 +45,12 @@ inner search passed whole gives an outer search the same result.
 ## Consequences
 
 - An error deep in a nest of heads is reported in time that grows with the source, with the loop options and under
-  warning recovery. So is a `for...in` loop that is off deep in a nest of `var x = init in obj` heads, with no loop
-  option. `scripts/test-cli-parser.ts`
-  compares one parse of 200 levels with eight of 25 for each shape, and checks the error and its place.
+  warning recovery, also where its groups hold a `/` on both sides of the error and where the nest is never closed. So
+  is a `for...in` loop that is off deep in a nest of `var x = init in obj` heads, with no loop option.
+  `scripts/test-cli-parser.ts` compares one parse of 200 levels with eight of 25 for each shape, and checks the error
+  and its place.
 - The lexer is moved past a remembered group only inside a search, and is put back when the search ends, as it was for
   a search that lexed a `/`.
-- A group that holds a `/` the parse read before it failed is not stepped over by its offset. Its tokens stay in the
-  list, and the search steps over it by the list's own record of the group, so a nest whose groups each start with a
-  regular expression or a division is reported in time that grows with the source as well.
+- A group a search stepped over by its offsets, or one around it, is not recorded in the token list's own record of
+  groups, which says what a scan read token by token; nor is one around a template it stepped over, as for a template
+  it read.
