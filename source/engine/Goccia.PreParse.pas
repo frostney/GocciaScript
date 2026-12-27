@@ -348,7 +348,7 @@ type
     FuncCount: Integer;
     FreeNames: array of PStr;
     FreeCount: Integer;
-    constructor Create(ASrc: PWideChar; ALen: Integer; AGoal: TParseGoal; AStrict: Boolean);
+    constructor Create(ASrc: PWideChar; ALen: Int64; AGoal: TParseGoal; AStrict: Boolean);
     destructor Destroy; override;
     { the whole Script or Module; raises EScanError (Pos: the 0-based offset) on a syntax error }
     procedure ParseProgram;
@@ -537,7 +537,7 @@ end;
 
 { TPreParser: basics }
 
-constructor TPreParser.Create(ASrc: PWideChar; ALen: Integer; AGoal: TParseGoal; AStrict: Boolean);
+constructor TPreParser.Create(ASrc: PWideChar; ALen: Int64; AGoal: TParseGoal; AStrict: Boolean);
 begin
   inherited Create;
   { the atoms are looked up again: an engine's HeapInit after an earlier pre-parse starts a new atom table }

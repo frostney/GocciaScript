@@ -264,6 +264,21 @@ jobs:
       - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
         run: ./build.pas --prod engine runner bundler fuzzharness
 
+      # The shared library is built by lwpt, which build/lwpt is (docs/build-system.md, Shared Library)
+      - name: Restore lwpt
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/lwpt
+            build/lwpt.built-from
+          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
+
+      - name: Build the shared library and use it from C
+        run: |
+          scripts/library/install-lwpt.sh
+          build/lwpt build goccia --mode release
+          scripts/library/library-test.sh build/engine/goccia
+
       # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
       # when N is in memory (frostney/fpc-toolchain#23), and returns a function
       # result from a register it moved to after an early Exit (#2232,
@@ -1062,6 +1077,32 @@ jobs:
           FPC_TARGET_OS: ${{ matrix.os }}
         run: ./build.pas --prod engine
 
+      # The shared library is built by lwpt, which build/lwpt is (docs/build-system.md, Shared Library)
+      - name: Restore lwpt
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/lwpt
+            build/lwpt.built-from
+          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
+
+      # platform-test below uses it from C
+      - name: Build the shared library
+        env:
+          FPC_TARGET_CPU: ${{ matrix.cpu }}
+          FPC_TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          scripts/library/install-lwpt.sh
+          if [ "${{ matrix.target }}" = aarch64-linux ]; then
+            # the compiler with the downloaded glibc, as the testrunner step above gives it to build.pas
+            libraries=$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)
+            export LWPT_FPC="$RUNNER_TEMP/fpc-aarch64-linux"
+            printf '#!/bin/sh\nexec fpc -Xd "-Fl%s" "$@"\n' "$libraries" > "$LWPT_FPC"
+            chmod +x "$LWPT_FPC"
+          fi
+          build/lwpt build goccia --mode release
+
       # As the engine job's step, for this target. The masked-test scanner
       # finds nothing to report in aarch64 code (it has no je or jne); the
       # result scanner reads it.
@@ -1083,6 +1124,7 @@ jobs:
             build/pending-steps-test*
             build/value-handles-test*
             build/engine/goccia.exe
+            build/library/*goccia.*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -1152,6 +1194,15 @@ jobs:
       - name: Build FFI fixture library (Windows 64-bit)
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
+
+      - name: Use the shared library from C
+        if: matrix.target != 'i386-win32'
+        run: bash scripts/library/library-test.sh
+
+      - name: Use the shared library from C (Windows 32-bit)
+        if: matrix.target == 'i386-win32'
+        shell: msys2 {0}
+        run: CC=gcc scripts/library/library-test.sh build/engine/goccia.exe
 
       - name: Regress scripts under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
