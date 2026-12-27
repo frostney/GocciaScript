@@ -119,6 +119,11 @@ type
     FOwner: Word;
     FTemplateTokens: array of TGocciaToken;
     FTemplateValues: array of PGocciaTemplateTokenValue;
+    // The indices of the `/`, `/=` and regular expression tokens
+    // (SlashTokenBetween), in order.
+    FSlashTokens: array of Integer;
+    FSlashTokenCount: Integer;
+    procedure NoteSlashToken(const AType: TGocciaTokenType); inline;
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
     function FindTemplate(const AToken: TGocciaToken): PGocciaTemplateTokenValue;
@@ -153,6 +158,13 @@ type
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
+    // Whether a token after AAfter and before ABefore is a `/`, a `/=` or a
+    // regular expression: the tokens a scan lexes under the goal it guesses
+    // from the token before. Every other token reads the same for each
+    // reader (the part of a template after a substitution is lexed only
+    // under the template-tail goal), so where the list has none of these,
+    // any reading from the same place gives the same tokens.
+    function SlashTokenBetween(const AAfter, ABefore: Integer): Boolean;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -245,12 +257,43 @@ begin
   Inc(FCount);
 end;
 
+// Called by Add and AddTemplate once the token at FCount - 1 has its type.
+procedure TGocciaTokenList.NoteSlashToken(const AType: TGocciaTokenType);
+begin
+  if not (AType in [gttSlash, gttSlashAssign, gttRegex]) then
+    Exit;
+  if FSlashTokenCount = Length(FSlashTokens) then
+    SetLength(FSlashTokens, FSlashTokenCount * 2 + 16);
+  FSlashTokens[FSlashTokenCount] := FCount - 1;
+  Inc(FSlashTokenCount);
+end;
+
+function TGocciaTokenList.SlashTokenBetween(const AAfter,
+  ABefore: Integer): Boolean;
+var
+  Low, High, Middle: Integer;
+begin
+  // The first noted index above AAfter, by binary search.
+  Low := 0;
+  High := FSlashTokenCount;
+  while Low < High do
+  begin
+    Middle := (Low + High) div 2;
+    if FSlashTokens[Middle] <= AAfter then
+      Low := Middle + 1
+    else
+      High := Middle;
+  end;
+  Result := (Low < FSlashTokenCount) and (FSlashTokens[Low] < ABefore);
+end;
+
 function TGocciaTokenList.Add(const AType: TGocciaTokenType;
   const ALexeme: string; const AStartOffset, AEndOffset: Integer;
   const AContainsEscape: Boolean): TGocciaToken;
 begin
   Result := NewSlot;
   Result^.FType := AType;
+  NoteSlashToken(AType);
   Result^.FLexeme := ALexeme;
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
@@ -266,6 +309,7 @@ var
 begin
   Result := NewSlot;
   Result^.FType := AType;
+  NoteSlashToken(AType);
   Result^.FStartOffset := AStartOffset;
   Result^.FEndOffset := AEndOffset;
   New(V);
@@ -313,6 +357,8 @@ begin
     raise EListError.CreateFmt('TGocciaTokenList.Delete: only the last token (%d) can be deleted, not %d',
       [FCount - 1, AIndex]);
   T := At(AIndex);
+  if (FSlashTokenCount > 0) and (FSlashTokens[FSlashTokenCount - 1] = AIndex) then
+    Dec(FSlashTokenCount);
   ReleaseTemplate(T);
   T^.FLexeme := '';
   FillChar(T^, SizeOf(TGocciaTokenRec), 0);
@@ -328,6 +374,7 @@ begin
   for I := 0 to FCount - 1 do
     At(I)^.FLexeme := '';
   FCount := 0;
+  FSlashTokenCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
@@ -348,6 +395,7 @@ begin
     FillChar(At(I)^, SizeOf(TGocciaTokenRec), 0);
   end;
   FCount := 0;
+  FSlashTokenCount := 0;
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;

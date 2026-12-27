@@ -12371,6 +12371,76 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
       args: ["--unsafe-function-constructor"],
     }, shapes[1].small, { bound: 2.5, timeout: 180_000 });
 
+    // A SyntaxError deep in a nest of heads (#3642): the handler of each head
+    // around the failing one searches its own head for a `;` of its own, or,
+    // for a `var x = init in obj` head of ES2026 B.3.5 in non-strict code,
+    // for its `in`, and each such search holds every head inside it. Each
+    // search steps over the groups and template literals an earlier one
+    // passed whole, so the error is reported in time that grows with the
+    // size of the source, with the loop options and under warning recovery.
+    // On `main` before #3642 one parse of the larger source took between 4
+    // and 5.3 times as long as the eight of the smaller for each row.
+    // The error each reports, and its place, is the one `main` reported.
+    const refusedNests = [
+      {
+        desc: "a nest of loops in arrow functions in loop heads, with an error in the innermost",
+        nest: { before: "const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; ;) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
+        desc: "the same nest, each head's test a regular expression",
+        nest: { before: "let s = ''; const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; /a/.test(s); ) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
+        desc: "the same nest, each head's update a division",
+        nest: { before: "let i = 1; const f = ", open: `() => { for (let a = [${ones}`, inner: "0 0", close: "]; ; i /= 2) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
+        desc: "the same nest, each array opening with a regular expression the parse reads",
+        nest: { before: "const f = ", open: `() => { for (let a = [/a/, ${ones}`, inner: "0 0", close: "]; ;) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
+        desc: "the same nest, each initializer a template literal",
+        nest: { before: "const f = ", open: `() => { for (let a = \`\${[${ones}`, inner: "0 0", close: "]}`; ;) {} }", after: ";\n" },
+        flags: [] as string[],
+      },
+      {
+        desc: "a nest of var x = init in obj heads in non-strict code",
+        nest: { before: "var o = {}; var f = ", open: `function () { for (var a = [${ones}`, inner: "0 0", close: "] in o) {} }", after: ";\n" },
+        flags: ["--compat-function", "--compat-non-strict-mode", "--compat-var"],
+      },
+    ];
+    const refusingWork = (shape: NestedText, flags: string[]) => ({
+      source: `const shape = ${JSON.stringify(shape)};
+const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
+const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+      unit: "levels",
+      run: "parse",
+      runs: "parses",
+      args: [...flags, "--unsafe-function-constructor"],
+    });
+    const arrayError = 'Expected "]" after array elements';
+    for (const { desc, nest, flags } of refusedNests) {
+      const source = nest.before + nest.open.repeat(3) + nest.inner + nest.close.repeat(3) + nest.after;
+      const optionSets: [string, string[], string, number][] = [
+        ["traditional and for-in loops", [traditionalLoops, forInLoops], arrayError, source.indexOf(nest.inner) + 3],
+        ["warning recovery", [warningRecovery], arrayError, source.indexOf(nest.inner) + 3],
+      ];
+      // The B.3.5 nest is that for-in loop's SyntaxError at its outermost
+      // `for` while for-in loops are off, found by the same search.
+      if (flags.length > 0)
+        optionSets.push(["no loop options", [], forInDisabled, source.indexOf("for") + 1]);
+      for (const [name, options, message, column] of optionSets) {
+        expectGrowsLinearly(`${desc} (${name})`, growthTmp,
+          refusingWork(nest, [...flags, ...options]), 25, { bound: 2.5, timeout: 180_000 });
+        assertSyntaxError(source, `${desc}, three levels deep (${name})`, [...flags, ...options],
+          { message, line: 1, column });
+      }
+    }
+
     // Mixtures, with the loop options: heads in templates in class bodies,
     // and for-in loops whose iterables hold loops after `await`. Guards: they
     // grew linearly before #3091 as well.
@@ -12470,9 +12540,9 @@ console.log("A binding named let through an escape, in strict code...");
   // An import binding is a binding in module code, which is strict: each form
   // of it is refused with the message the other strict mode reserved words
   // get there. A type-only specifier binds no value, and TypeScript 5.9.3
-  // refuses it all the same (TS1214), so it is refused too. An erased
-  // `import type` statement checks none of its names yet (#3641). An export
-  // name is an IdentifierName and may be `let`.
+  // refuses it all the same (TS1214), so it is refused too, as it is in an
+  // erased `import type` statement (#3641; see the section after this one).
+  // An export name is an IdentifierName and may be `let`.
   const dir = mkdtemp("goccia-import-let-");
   try {
     writeFileSync(join(dir, "m.js"), "export const x = 1;\nexport default 2;\nexport { x as let, x as static, x as yield };\n");
@@ -12562,6 +12632,180 @@ console.log("A binding named let through an escape, in strict code...");
   // The name is reported where it is bound, before an error further on.
   assertSyntaxError(`let ${escaped} = 1;\nlet b = ;\n`, `a let declaration written ${escaped} before a later error`, [],
     { message: reservedLet, line: 1, column: 5 });
+}
+
+// -- A binding named let, or another reserved word, in an erased import (#3641)
+
+console.log("A reserved word as the binding of an import, erased or not...");
+{
+  // An import binding is a BindingIdentifier in module code, which is strict
+  // (ES2026 §13.1.1, §16.2.2), so `let` and the strict mode reserved words
+  // are refused where an import binds them, in an `import type` statement
+  // too, which binds no value and is erased: TypeScript 5.9.3 refuses each
+  // (TS1214), at the name. `let` is refused by name in each place, where it
+  // was `Expected "{" after "import"` or `Expected local name after "as"`;
+  // the other words were refused in every form but TypeScript's
+  // `import type A = require("m")`. An export name is an IdentifierName, so
+  // `export type { x as let }` stays valid.
+  const dir = mkdtemp("goccia-import-reserved-");
+  try {
+    writeFileSync(join(dir, "m.js"), "export const x = 1;\nexport default 2;\n");
+    const forms = [
+      "import @ from './m.js';",
+      "import * as @ from './m.js';",
+      "import { x as @ } from './m.js';",
+      "import d, * as @ from './m.js';",
+      "import d, { x as @ } from './m.js';",
+      "import type @ from './m.js';",
+      "import type * as @ from './m.js';",
+      "import type { x as @ } from './m.js';",
+      "import { type x as @ } from './m.js';",
+      "import type @ = require('./m.js');",
+    ];
+    for (const form of forms) {
+      for (const word of ["let", "yield", "static", "implements", "l\\u0065t", "st\\u0061tic"]) {
+        const { source, line, column } = placeName(form, word);
+        const path = join(dir, "entry.mts");
+        writeFileSync(path, `${source}\nconsole.log("after");\n`);
+        const name = word.replace(/\\u(\w{4})/, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        assertSyntaxError("", `${JSON.stringify(source)}`, [path],
+          { message: `Strict mode code must not bind reserved word '${name}'`, line, column });
+      }
+    }
+    // Guards: valid erased forms, and `eval` or `arguments` in a type-only
+    // import, which binds no variable (IsErasedEvalOrArgumentsSpecifier).
+    for (const source of [
+      "import type d from './m.js';",
+      "import type * as n from './m.js';",
+      "import type { x as y } from './m.js';",
+      "import type T = require('./m.js');",
+      "import type eval = require('./m.js');",
+      "export type { x as let } from './m.js';",
+    ]) {
+      const path = join(dir, "entry.mts");
+      writeFileSync(path, `${source}\nconsole.log("after");\n`);
+      const { exitCode, json } = runLoaderJson("", [path]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+        throw new Error(`${JSON.stringify(source)} should be valid, got exit=${exitCode} ${JSON.stringify(json.error)}`);
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
+// -- Operands ECMAScript refuses: an arrow function before `?` (#3633), and a
+//    postfix update before a member access, a call or a template (#3593) ------
+
+console.log("An arrow function as a conditional's test, and a postfix update before a member access, call or template...");
+{
+  // ES2026 §13.14: the test of a ConditionalExpression is a
+  // ShortCircuitExpression, and an ArrowFunction or AsyncArrowFunction is an
+  // AssignmentExpression only (§15.3, §15.9), so it is refused there as it is
+  // before a binary operator. ES2026 §13.4: `LeftHandSideExpression ++` is an
+  // UpdateExpression, which no member access, call, optional chain or tagged
+  // template continues, and TypeScript 5.9.3 puts no non-null `!` after it
+  // either (TS1005). Each is refused, with its message and place, wherever
+  // code is read: in a script, a module and a TypeScript file, in an arrow
+  // function's body, which is compiled when it is first called, in the body
+  // of a loop warning recovery skips, and in source goccia:ast reads.
+  const arrowOperand = "An arrow function or yield expression must be parenthesized to be an operand";
+  const afterUpdate = (what: string, op = "++") => `${what} cannot follow a postfix "${op}"`;
+  const pre = "let x = 0, a = 1, b = { c: 1 }, r; const f = (v) => v;";
+  type Row = { desc: string; line: string; column: number; message: string; ts?: boolean };
+  const refused: Row[] = [
+    { desc: "an arrow function as a conditional's test", line: "r = () => {} ? 1 : 2;", column: 5, message: arrowOperand },
+    { desc: "an async arrow function as a conditional's test", line: "r = async () => { return 1; } ? 1 : 2;", column: 5, message: arrowOperand },
+    { desc: "an async arrow function with a parameter as a conditional's test", line: "r = async (v) => {} ? 1 : 2;", column: 5, message: arrowOperand },
+    { desc: "an arrow function before a conditional's `?.5`", line: "r = () => {} ?.5 : 1;", column: 5, message: arrowOperand },
+    { desc: "an arrow function as the test of an if statement's conditional", line: "if (() => {} ? 1 : 2) {}", column: 5, message: arrowOperand },
+    { desc: "an arrow function as a conditional's test in an array", line: "r = [() => {} ? 1 : 2];", column: 6, message: arrowOperand },
+    // V8 accepts this one; the grammar has no ShortCircuitExpression there
+    // either, and TypeScript refuses it (TS1005).
+    { desc: "an arrow function as the test of a conditional in an alternate", line: "r = a ? 1 : () => {} ? 2 : 3;", column: 13, message: arrowOperand },
+    { desc: "a return-typed arrow function as a conditional's test", line: "r = (): void => {} ? 1 : 2;", column: 5, message: arrowOperand, ts: true },
+    { desc: "a member access after a postfix ++", line: "x++.toString;", column: 4, message: afterUpdate('"."') },
+    { desc: "an index after a postfix ++", line: "x++[0];", column: 4, message: afterUpdate('"["') },
+    { desc: "a call after a postfix ++", line: "x++();", column: 4, message: afterUpdate('"("') },
+    { desc: "a template after a postfix ++", line: "x++`t`;", column: 4, message: afterUpdate("A template") },
+    { desc: "a template with a substitution after a postfix ++", line: "x++`${1}`;", column: 4, message: afterUpdate("A template") },
+    { desc: "an optional chain after a postfix ++", line: "x++?.c;", column: 4, message: afterUpdate('"?."') },
+    { desc: "a member access after a postfix --", line: "x--.y;", column: 4, message: afterUpdate('"."', "--") },
+    { desc: "a call after a postfix --", line: "x--(1);", column: 4, message: afterUpdate('"("', "--") },
+    { desc: "a member access after a postfix ++ on a member", line: "b.c++.d;", column: 6, message: afterUpdate('"."') },
+    { desc: "an index after a postfix ++ in a call's argument", line: "r = f(x++[0]);", column: 10, message: afterUpdate('"["') },
+    { desc: "a non-null assertion after a postfix ++", line: "x++!;", column: 4, message: afterUpdate('"!"'), ts: true },
+    { desc: "a non-null assertion and a division after a postfix ++ in a parameter's default", line: "const g = (n: number = x++! / 2) => n;", column: 27, message: afterUpdate('"!"'), ts: true },
+  ];
+  // Guards: each runs, and printed what is shown, before #3633 and #3593 too.
+  const valid: { line: string; prints: string; ts?: boolean; flags?: string[] }[] = [
+    { line: "r = (v) => v ? 1 : 2; console.log(r(1));", prints: "1" },
+    { line: "r = (() => {}) ? 1 : 2; console.log(r);", prints: "1" },
+    { line: "r = a ? () => {} : 2; console.log(typeof r);", prints: "function" },
+    { line: "r = () => 1 ? 2 : 3; console.log(r());", prints: "2" },
+    { line: "r = () => ({}) ? 1 : 2; console.log(r());", prints: "1" },
+    { line: "r = (0, () => {}) ? 1 : 2; console.log(r);", prints: "1" },
+    { line: "r = (): number => 1 ? 2 : 3; console.log(r());", prints: "2", ts: true },
+    { line: "r = ++b.c; console.log(r, b.c);", prints: "2 2" },
+    { line: "r = ++x + 1; console.log(r, x);", prints: "2 1" },
+    { line: "r = x++ + 1; console.log(r, x);", prints: "1 1" },
+    { line: "r = x++ ? 1 : 2; console.log(r, x);", prints: "2 1" },
+    { line: "r = x++?.5:1; console.log(r, x);", prints: "1 1" },
+    { line: "r = (x++).toString(); console.log(r, x);", prints: "0 1" },
+    { line: "r = x++ / 2; console.log(r, x);", prints: "0 1" },
+    { line: "r = x++ < 1; console.log(r, x);", prints: "true 1" },
+    { line: "r = (x++)! / 2; console.log(r, x);", prints: "0 1", ts: true },
+    { line: "x++\n[0].forEach((v) => console.log(v, x));", prints: "0 1", flags: ["--compat-asi"] },
+  ];
+
+  const dir = mkdtemp("goccia-refused-operands-");
+  try {
+    const places = (line: string) => [
+      { where: "a script", source: `${pre}\n${line}\n`, line: 2, flags: [] as string[] },
+      { where: "an arrow function's body", source: `${pre}\nconst g = () => {\n${line}\n};\n`, line: 3, flags: [] as string[] },
+      {
+        where: "a while loop warning recovery skips",
+        source: `${pre}\nwhile (false) {\n${line}\n}\n`,
+        line: 3,
+        flags: ["--warning-unsupported-features"],
+      },
+    ];
+    for (const { desc, line, column, message, ts } of refused) {
+      for (const place of places(line)) {
+        const files = ts ? ["case.ts", "case.mts"] : ["case.js", "case.mjs", "case.ts"];
+        for (const file of files) {
+          const path = join(dir, file);
+          writeFileSync(path, place.source);
+          assertSyntaxError("", `${desc}, in ${place.where} (${file})`, [...place.flags, path],
+            { message, line: place.line, column });
+        }
+      }
+    }
+    for (const { line, prints, ts, flags } of valid) {
+      const path = join(dir, ts ? "case.ts" : "case.js");
+      writeFileSync(path, `${pre}\n${line}\n`);
+      const { exitCode, json } = runLoaderJson("", [...(flags ?? []), path]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== `${prints}\n`)
+        throw new Error(`${JSON.stringify(line)} should print ${prints}, got exit=${exitCode} ${JSON.stringify(json.output)} ${JSON.stringify(json.error)}`);
+    }
+
+    // goccia:ast reports the same refusal at the same place.
+    const astCases = refused.map(({ line, ts }) => ({ source: `${pre}\n${line}\n`, fileName: ts ? "c.ts" : "c.js" }));
+    const astPath = join(dir, "ast.js");
+    writeFileSync(astPath,
+      `import { parse } from "goccia:ast";\n` +
+      `for (const { source, fileName } of ${JSON.stringify(astCases)}) {\n` +
+      `  try { parse(source, { fileName }); console.log("parsed"); } catch (e) { console.log(e.name + ": " + e.message); }\n` +
+      `}\n`);
+    const ast = runLoaderJson("", ["--experimental-ast", astPath]);
+    const astLines = normalizeLineEndings(ast.json.output).split("\n");
+    refused.forEach(({ desc, column, message }, index) => {
+      const expected = `SyntaxError: ${message} (2:${column})`;
+      if (astLines[index] !== expected)
+        throw new Error(`${desc}, read by goccia:ast, should be ${JSON.stringify(expected)}, got ${JSON.stringify(astLines[index])}`);
+    });
+  } finally {
+    clean(dir);
+  }
 }
 
 // -- Invalid private member destructuring targets (#2697) ------------------------
