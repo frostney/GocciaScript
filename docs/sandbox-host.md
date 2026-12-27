@@ -7,7 +7,7 @@
 
 - **A filesystem of the host's** — `TGocciaSandboxHost` (`Goccia.Sandbox.Host`) holds the files in memory. The host fills them, sets quotas and read-only paths, and gets a list of what a run changed. A program reaches no file of the machine
 - **Everything on the thread that calls it** — A run, the runs its scripts start and the host's callbacks for them are all on the caller's thread, each run in an engine of its own
-- **Limits and stops reach the run that executes** — A nested run spends its caller's time, and a stop request for a run stops what it has started
+- **Limits and stops reach the run that executes** — A nested run has its caller's limits and at most the time its caller has left, and a stop request for a run stops what it has started
 - **No command line** — The unit is the engine's; `GocciaRunner --sandbox` is one host of it
 
 [Sandbox](sandbox.md) is about running programs with `GocciaRunner`, and [Sandbox Modules](built-ins.md#sandbox-modules) about what a script can call.
@@ -51,10 +51,10 @@ The third argument of `Create` is an optional `TSandboxFsClock` that stamps the 
 | `Context.Files` | The path of every file, in order |
 | `Context.Fs.AddReadOnlyPath(path)` | Makes a path and everything under it read-only, whether or not it exists yet. A script's change there fails with an `Error` whose `code` is `"EROFS"` ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)). It refuses the host's own writes too, so fill the files first |
 | `CopyIn(hostPath, path, readWrite)` | Copies a file or a directory of the machine in |
-| `CaptureBaseline`, then `Context.Changes` | What changed since: a `TGocciaSandboxChange` for each path, with its kind (`schCreate`, `schMakeDirectory`, `schModify`, `schReplace`, `schDelete`), whether it is a file, and its sizes before and after |
+| `CaptureBaseline`, then `Context.Changes` | What changed since: a `TGocciaSandboxChange` for each path, with its kind (`schCreate`, `schMakeDirectory`, `schModify`, `schReplace`, `schDelete`), whether it is a file, and its sizes before and after. A file's size is in bytes, a directory's is its number of entries |
 | `DiffText(format)` | The same as text: JSON, JSON with the new bytes, or a unified diff |
 
-The first two arguments of `Create` are the quotas: how many bytes the files may hold, and how many files and directories there may be. 0 is no limit. A script's write past one throws an `Error` whose `code` is `"ENOSPC"`, and a nested run that cannot get the files it is to start with ends as `sfkResourceLimit`.
+The first two arguments of `Create` are the quotas: how many bytes the files may hold, and how many files and directories there may be. 0 is no limit. A script's write past one throws an `Error` whose `code` is `"ENOSPC"`, and an isolated nested run whose copied files need more than what is left ends as `sfkResourceLimit`. When nothing is left at all, asking for an isolated run ends the run that asks.
 
 An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path that does not exist, a quota, a read-only path.
 
@@ -69,14 +69,16 @@ An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path 
 | `OnFormatFailure(run, result)` | For a script's error, to give the text that the result has |
 | `OnRunEnded(run)` | Once for each run that was configured, however it ended, after its engine was freed. What the host made for the run and kept in `run.Data` can go here |
 
-Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Only one from `OnConfigureEngine` of a nested run is that run's result alone: the script that started it gets `failureKind: "host-error"`.
+Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
 
 ## Nested Runs
 
 <!-- search: runScript from Pascal, engine per run, nesting depth, recursion -->
-A script starts another program with `runScript`, or with the shell's `goccia`. It runs inside that call, in an engine of its own on the same thread ([Several Engines on One Thread](several-engines.md)), and shares nothing with its caller but the files. Its completion value is copied.
+A script starts another program with `runScript`, or with the shell's `goccia`. It runs inside that call, in an engine of its own on the same thread ([Several Engines on One Thread](several-engines.md)), and shares nothing with its caller but the files, or not even those when the script asks for an `isolated` run. Its completion value is copied.
 
-- **Settings.** It starts with its caller's profile, host configuration, capabilities, audit sink, instruction, memory and frame limits, and at most the time its caller has left. `OnConfigureEngine` then changes what the host wants to be different. A transport for `fetch` is not passed on: set it for each run that may use it.
+- **Settings.** It starts with its caller's language profile, script configuration (`ConfigJson`), timers, capabilities, audit sink, and instruction, memory and frame limits. An engine from `OnEngineTemplate` keeps its template's profile, configuration and timers. `OnConfigureEngine` then changes what the host wants to be different.
+- **What it does not get.** Globals, modules, host functions, a `HostEnvironment`, a `ModuleFallback`, an `OnWarning` and a transport for `fetch` that the host gave its caller. Set each in `OnConfigureEngine` for every run that is to have it.
+- **Time.** It gets at most the time its caller has left. The caller's own clock waits meanwhile, so that the caller can still report what ended the nested run: a program that starts many nested runs can take longer in all than `TimeoutMilliseconds`. Each nested run also has the whole of `MaxInstructions`, unless the caller's engine has a shared [`InstructionBudget`](embedding.md#sharing-an-instruction-budget), which is then the nested run's too. To bound the time of the whole, stop the run that the host started with an [abort handle](embedding.md#aborting-a-run-from-another-thread).
 - **Stop requests.** An [abort handle](embedding.md#aborting-a-run-from-another-thread) of a run stops the nested run that executes, and then the run itself. A handle captured for the nested run stops only that one, and its caller goes on.
 - **Depth.** At most 32 runs may be nested. A run that asks for one more ends as `sfkResourceLimit`, which the run that started it sees in the result. All of them use the native stack that is left of the thread's. When it has no room for another, `runScript` throws a `RangeError` that the script can catch, as a function that calls itself too often does.
 - **Clean-up.** A nested run's engine is freed before `runScript` returns or throws.
@@ -94,11 +96,11 @@ Engine.Run('/setup.js', Setup);
 Engine.Start('/main.js', Source);
 ```
 
-Its imports, `"fs"` and `"goccia"` then use the host's files, and what its scripts start with `runScript` are nested runs of the sandbox host, under the engine's own limits. A sandbox host takes one engine, and refuses `Run` once it has it. Free the engine first, then the sandbox host.
+Its imports, `"fs"` and `"goccia"` then use the host's files, and what its scripts start with `runScript` are nested runs of the sandbox host. The engine's own limits hold for it and for them; the sandbox host's `TimeoutMilliseconds` and `MaxInstructions` do not. A sandbox host takes one engine, and refuses `Run` once it has it. Free the engine first, then the sandbox host.
 
 ## Compiled Code
 
-`Host.CompileRuns := True` lets a run, and its nested runs, use the baseline JIT. The thread claims it for the run (`JitClaimThread`) and gives it back after. While another thread holds the claim, the run is interpreted. Compiled code keeps every limit. The default is `False`.
+`Host.CompileRuns := True` lets a run, and its nested runs, use the baseline JIT. The thread claims it for the run (`JitClaimThread`) and gives it back after. While another thread holds the claim, the run is interpreted. Compiled code keeps every limit. The default is `False`. It is for the runs of `Host.Run`: what an [attached engine](#an-engine-of-the-hosts-own) starts runs as that engine's own code does.
 
 `OnEngineTemplate` gives each run an engine that is copied from a [template](embedding.md#engine-templates), which starts sooner than one that is built. Make the template with `ExposeTimers := False` and `Sandbox := True`.
 

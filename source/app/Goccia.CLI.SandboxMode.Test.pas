@@ -15,7 +15,8 @@ uses
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.SandboxMode,
-  Goccia.FileUtils;
+  Goccia.FileUtils,
+  Goccia.Sandbox.Context;
 
 type
   TSandboxModeTests = class(TTestSuite)

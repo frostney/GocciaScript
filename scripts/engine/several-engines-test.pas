@@ -595,6 +595,8 @@ end;
 var
   { the outer engine's deadline }
   OuterMs: Integer;
+  { how the engine that followed the outer one's stop ended (Follow) }
+  Followed: string;
 
 { the inner engine works until the outer one's deadline is past, or its stop was asked for on another thread }
 function Outlast(AVisit: TVisit; const AText: string): string;
@@ -628,6 +630,36 @@ begin
   Result := NAMES[R.Aborted];
 end;
 
+{ the inner engine follows the outer one's stop while it runs a script ("run"), or while the host calls one of its
+  functions through its Values }
+function Follow(AVisit: TVisit; const AText: string): string;
+var
+  V: IGocciaValues;
+  Spin: TGocciaHandle;
+begin
+  Result := 'went on';
+  AVisit.Other.FollowStop(RunAbortSignal);
+  try
+    if AText = 'run' then
+    begin
+      if AVisit.Other.Run('/spin.js', 'spin()').Aborted = gaHostAbort then Result := 'stopped';
+      Exit;
+    end;
+    V := AVisit.Other.Values;
+    Spin := V.GetProperty(V.GlobalObject, 'spin');
+    try
+      V.Call(Spin, V.Undefined, []);
+    except
+      on E: EGocciaValueError do
+        if E.Status = gvsStopped then Result := 'stopped' else Result := E.Message;
+    end;
+    V.Release(Spin);
+  finally
+    AVisit.Other.FollowStop(nil);
+    Followed := Result;
+  end;
+end;
+
 { the inner engine gets a global, and then a data file with more names than its instructions allow }
 function SetUpOther(AVisit: TVisit; const AText: string): string;
 const
@@ -654,6 +686,7 @@ var
   InA, InB: TVisit;
   R: TGocciaRunResult;
   Count: QWord;
+  How: string;
 begin
   A := NewEngine(ATemplate);
   B := NewEngine(ATemplate);
@@ -733,6 +766,22 @@ begin
     Expect(A, 'host("host(``); while (true) {}") + [].owner', 'stoppede1', 'the inner engine''s stop from another thread');
     Stopper.WaitFor;
     FreeAndNil(Stopper);
+    { for the outer one, which the inner one follows }
+    Eval(B, 'globalThis.spin = () => { host(""); while (true) {} };');
+    InA.Act := Follow;
+    for How in TArray<string>.Create('run', 'values') do
+    begin
+      Stopper := TStopper.Create(True);
+      Stopper.Handle := A.CaptureAbortHandle;
+      Stopper.Start;
+      R := A.Run('/followed.js', UnicodeString('globalThis.heard = host("' + How + '"); heard = "went on";'));
+      Stopper.WaitFor;
+      FreeAndNil(Stopper);
+      Check((R.Aborted = gaHostAbort) and (Followed = 'stopped'), 'the engine that follows a stop, ' + How + ': ' + Followed +
+        ', ' + string(R.ErrorMessage));
+      Expect(B, '[].owner', 'e2', 'the engine that followed, ' + How);
+      Expect(A, 'typeof heard', 'undefined', 'the stopped engine, ' + How);
+    end;
     { a stop that comes while neither runs }
     Stopper := TStopper.Create(True);
     Stopper.Handle := A.CaptureAbortHandle;

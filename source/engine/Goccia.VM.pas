@@ -508,6 +508,9 @@ procedure RaiseHostException;
   gives it to as CarryHostException would }
 function TakeHostException(out AAddr: CodePointer): TObject;
 procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+{ in the handler of an exception that an entry raised: whether it is the one RaiseHostException raised, a callback's,
+  and not one of the engine's own }
+function CameFromHost(AException: TObject): Boolean;
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -2438,6 +2441,8 @@ threadvar
   HostExceptionAddr: CodePointer;
   { the abort is the exception's own, not one that was there before it }
   HostExceptionAborts: Boolean;
+  { the one raised last, to compare with: it may be freed }
+  HostExceptionRaised: Pointer;
 
 procedure CarryHostException;
 begin
@@ -2498,7 +2503,14 @@ procedure RaiseHostException;
 var E: TObject; Addr: CodePointer;
 begin
   E := TakeHostException(Addr);
-  if E <> nil then raise E at Addr;
+  if E = nil then Exit;
+  HostExceptionRaised := E;
+  raise E at Addr;
+end;
+
+function CameFromHost(AException: TObject): Boolean;
+begin
+  Result := Pointer(AException) = HostExceptionRaised;
 end;
 
 procedure DropHostException;

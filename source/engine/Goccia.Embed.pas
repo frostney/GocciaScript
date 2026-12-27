@@ -291,6 +291,8 @@ type
     { the entry a use of a handle opened (OpenValues), and the abort handle bound for it }
     FValuesScope: TEntryScope;
     FValuesAbort: IRunAbortSignal;
+    { what FOuterStop stopped before that use }
+    FValuesOuterInner: IRunAbortSignal;
     { the handle in the entry's result that the host has not got yet }
     FGiven: TGocciaHandle;
     { the entry under way, or the last one, is a step }
@@ -367,6 +369,7 @@ type
     procedure DropFailedWork(Thrown: TValue; const FailText: UnicodeString; HasThrown: Boolean);
     { Goccia.Handles' TValuesOpen and TValuesClose }
     function OpenValues(ARunsScript: Boolean): Boolean;
+    function EntrySignal: IRunAbortSignal;
     function BeginValues(ARunsScript: Boolean): EGocciaValueError;
     procedure LeaveValues(out ALate: Boolean);
     function CloseValues(ARunsScript, AReturned: Boolean): EGocciaValueError;
@@ -462,8 +465,9 @@ type
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
       handle targets that one entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
-    { for an engine whose entries run inside another engine's: AOuter is the signal of that entry (Goccia.VM
-      RunAbortSignal, nil for none), and a request that stops it stops these too, beside their own handles' }
+    { for an engine whose entries and uses of Values run inside another engine's: AOuter is the signal of that entry
+      (Goccia.VM RunAbortSignal, nil for none), and a request that stops it stops these too, beside their own handles'.
+      Call it between entries }
     procedure FollowStop(const AOuter: IRunAbortSignal);
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     { Run for a bytecode file (a .gbc entry, Goccia.Artifact): its recorded goal unless SourceKind names one (a
@@ -2446,6 +2450,13 @@ begin
   FOuterStop := AOuter;
 end;
 
+{ the signal of the entry or use that starts, nil when nobody can request its stop }
+function TGocciaEngine.EntrySignal: IRunAbortSignal;
+begin
+  Result := FNextRunAbort;
+  if (Result = nil) and (FOuterStop <> nil) then Result := NewRunAbortSignal;
+end;
+
 { a run the host cancelled through its abort handle, reported the same whenever the request was observed }
 procedure ReportHostCancellation(var R: TGocciaRunResult);
 begin
@@ -2564,7 +2575,7 @@ end;
 
 { why the use cannot start, nil when it has }
 function TGocciaEngine.BeginValues(ARunsScript: Boolean): EGocciaValueError;
-var R: TGocciaRunResult; Err: UnicodeString;
+var R: TGocciaRunResult; Signal: IRunAbortSignal; Err: UnicodeString;
 begin
   Result := nil;
   if not ARunsScript then
@@ -2577,10 +2588,12 @@ begin
     it stays for the entry it was captured for }
   Err := '';
   if not PrepareHost(Err) then Exit(ValueError(gvsRefused, Err));
-  if FNextRunAbort <> nil then
+  Signal := EntrySignal;
+  if Signal <> nil then
   begin
-    BeginRunAbort(FNextRunAbort);
-    FValuesAbort := FNextRunAbort;
+    BeginRunAbort(Signal);
+    FValuesAbort := Signal;
+    if FOuterStop <> nil then FValuesOuterInner := FOuterStop.PassTo(Signal);
     if RunAbortRequested then Exit(CancelledError);
   end;
   if FSuiteLimits then
@@ -2608,6 +2621,8 @@ begin
     if FValuesAbort <> nil then
     begin
       FValuesAbort := nil;
+      if FOuterStop <> nil then FOuterStop.PassTo(FValuesOuterInner);
+      FValuesOuterInner := nil;
       ALate := EndRunAbort;
       if ALate and FSuiteLimits then
       begin
@@ -2912,8 +2927,7 @@ var Signal, OtherInner: IRunAbortSignal; Requested, Started: Boolean; Err: Unico
 begin
   { a run that never starts (a request before it, a host that cannot be set up) has had no audit failure either }
   FAuditDeliveryFailed := False;
-  Signal := FNextRunAbort;
-  if (Signal = nil) and (FOuterStop <> nil) then Signal := NewRunAbortSignal;
+  Signal := EntrySignal;
   if Signal = nil then
   begin
     Result := RunEntryKind(E);

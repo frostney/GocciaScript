@@ -13,7 +13,8 @@ unit Goccia.Sandbox.Host;
   failed run's error through OnFormatFailure; a nested run starts with its caller's settings and capability set, so it
   never reaches more than its caller. }
 
-{$I Goccia.inc}
+{$mode delphiunicode}{$H+}
+{$I Goccia.Checks.inc}
 
 interface
 
@@ -63,6 +64,8 @@ type
     FConfigured: Boolean;
     { the program has started: an exception from here on is a host callback's }
     FRunning: Boolean;
+    { while FRunning: the process had no memory for what the engine itself needed, which is no callback's exception }
+    FOutOfMemory: Boolean;
     { how the run ended }
     FResult: TGocciaSandboxRunResult;
     FAuditFailed: Boolean;
@@ -197,7 +200,8 @@ type
     property Deterministic: Boolean read FDeterministic write FDeterministic;
     { the thread claims the JIT for a root run (JitClaimThread), so its code and that of its nested runs runs compiled;
       a run that finds the claim held runs interpreted. Default False: runs are interpreted, on a thread that holds the
-      JIT too. Compiled code keeps every limit the interpreter keeps. }
+      JIT too. What an attached engine starts runs as the engine's own code does. Compiled code keeps every limit the
+      interpreter keeps. }
     property CompileRuns: Boolean read FCompileRuns write FCompileRuns;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
@@ -232,52 +236,6 @@ const
     64-bit Linux }
   NESTED_RUN_STACK = 72 * 1024;
 
-function EnsureSandboxAbsolute(const APath: string): string;
-var
-  Path: string;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  if Path = '' then
-    Exit(SANDBOX_ROOT);
-  if Path[1] = SANDBOX_ROOT then
-    Result := Path
-  else
-    Result := SANDBOX_ROOT + Path;
-end;
-
-function SandboxPathParent(const APath: string): string;
-var
-  Path: string;
-  SlashIndex: Integer;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  Result := SANDBOX_ROOT;
-  SlashIndex := Length(Path);
-  while (SlashIndex > 1) and (Path[SlashIndex] <> SANDBOX_ROOT) do
-    Dec(SlashIndex);
-  if SlashIndex > 1 then
-    Result := Copy(Path, 1, SlashIndex - 1);
-end;
-
-function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
-var
-  Path: string;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  Result := (Path <> '') and (Path[Length(Path)] = SANDBOX_ROOT);
-end;
-
-function SandboxJoinPath(const ABase, AName: string): string;
-var
-  Base: string;
-begin
-  Base := NormalizeSandboxPathSeparators(ABase);
-  if Base = SANDBOX_ROOT then
-    Result := SANDBOX_ROOT + AName
-  else
-    Result := Base + SANDBOX_ROOT + AName;
-end;
-
 procedure ImportVirtualFile(const ASourceFs,
   ADestinationFs: TSandboxVirtualFileSystem; const ASourcePath,
   ADestinationPath: string; const ADestinationIsDirectory: Boolean);
@@ -293,7 +251,7 @@ begin
      ADestinationFs.IsDirectory(TargetPath) then
     TargetPath := ADestinationFs.Normalize(SandboxJoinPath(TargetPath,
       SourceStat.Name));
-  ADestinationFs.MakeDirectory(SandboxPathParent(TargetPath), True);
+  ADestinationFs.MakeDirectory(SandboxParentPath(TargetPath), True);
   ADestinationFs.WriteAllBytes(TargetPath, ASourceFs.ReadAllBytes(
     ASourcePath));
 end;
@@ -363,7 +321,15 @@ begin
   if Assigned(LogLine) then
     LogLine(AMethod, ALine);
   if not Silent then
-    Output.Add(ALine);
+    try
+      Output.Add(ALine);
+    except
+      on EOutOfMemory do
+      begin
+        FOutOfMemory := True;
+        raise;
+      end;
+    end;
 end;
 
 { a path that left the sandbox root was clamped back into it: audited as a
@@ -375,7 +341,8 @@ var
   Asking: TGocciaSandboxRun;
 begin
   Asking := TGocciaSandboxRun(CurrentSandboxRun);
-  if Assigned(Asking) and Asking.Engine.Running then
+  { no engine: it is being freed, and this is a host function's clean-up }
+  if Assigned(Asking) and Assigned(Asking.Engine) and Asking.Engine.Running then
     Asking.Engine.Audit(gckSandboxFileSystem, False, APath,
       Format('path from %s escaped the sandbox root and was clamped to %s',
         [ABase, ACanonicalPath]));
@@ -397,13 +364,13 @@ begin
   case AKind of
     gaTimeout:
       { the limit the host set, not what was left of it for a nested run }
-      if FHost.TimeoutMilliseconds > 0 then
+      if (FHost.FAttached = nil) and (FHost.TimeoutMilliseconds > 0) then
         EndAs(sfkTimeout, Format('file timed out after %dms',
           [FHost.TimeoutMilliseconds]))
       else
         EndAs(sfkTimeout, AErrorText);
     gaInstructionLimit:
-      if FHost.MaxInstructions > 0 then
+      if (FHost.FAttached = nil) and (FHost.MaxInstructions > 0) then
         EndAs(sfkResourceLimit, Format(
           'Execution exceeded instruction limit of %d',
           [FHost.MaxInstructions]))
@@ -530,7 +497,16 @@ begin
     Context.Fs.RootClampCallback := AuditRootClamp;
     FRunning := True;
     try
-      EngineResult := Engine.Run(EntryPath, UnicodeString(FText));
+      try
+        EngineResult := Engine.Run(EntryPath, UnicodeString(FText));
+      except
+        on E: EOutOfMemory do
+        begin
+          if not CameFromHost(E) then
+            FOutOfMemory := True;
+          raise;
+        end;
+      end;
     finally
       Context.Fs.RootClampCallback := FPreviousClamp;
     end;
@@ -563,7 +539,7 @@ end;
 procedure TGocciaSandboxRun.Execute;
 var
   Template: TGocciaEngineTemplate;
-  Started: Boolean;
+  Started, Spent: Boolean;
 begin
   try
     try
@@ -590,27 +566,27 @@ begin
         if FConfigured and Assigned(FHost.OnRunEnded) then
         begin
           Started := FRunning;
+          Spent := FOutOfMemory;
           FRunning := True;
+          FOutOfMemory := False;
           FHost.OnRunEnded(Self);
           FRunning := Started;
+          FOutOfMemory := Spent;
         end;
       end;
     end;
   except
-    on E: EOutOfMemory do
-      { a nested run's engine the process has no memory for (on a 32-bit build the nesting limit's engines,
-        each with its register stack and frames, fill the address space first): the host's ceiling, which a
-        guest reaches by nesting, as the nesting depth is }
-      if Parent <> nil then
-        EndAs(sfkResourceLimit, E.Message)
-      else
-        EndAs(sfkHostError, E.Message);
     on E: Exception do
     begin
       if IsEngineFault(E) then
         AbortOnEngineFault(EntryPath, E);
       EndAs(sfkHostError, E.Message);
-      if FRunning and (Parent <> nil) then
+      if (Parent <> nil) and (E is EOutOfMemory) and (FOutOfMemory or not FRunning) then
+        { a nested run's engine the process has no memory for (on a 32-bit build the nesting limit's engines,
+          each with its register stack and frames, fill the address space first): the host's ceiling, which a
+          guest reaches by nesting, as the nesting depth is }
+        EndAs(sfkResourceLimit, E.Message)
+      else if (Parent <> nil) and FRunning then
       begin
         { a callback of the host's raised it, which ends the scripts of both engines (docs/several-engines.md) }
         FHostFailed := True;
@@ -728,16 +704,12 @@ begin
           CopySpec.FromPath, CopySpec.ToPath, CopySpec.ToDirectory);
       sckText:
         begin
-          AChildContext.Fs.MakeDirectory(SandboxPathParent(CopySpec.Path),
+          AChildContext.Fs.MakeDirectory(SandboxParentPath(CopySpec.Path),
             True);
           AChildContext.Fs.WriteAllText(CopySpec.Path, CopySpec.Text);
         end;
       sckBytes:
-        begin
-          AChildContext.Fs.MakeDirectory(SandboxPathParent(CopySpec.Path),
-            True);
-          AChildContext.Fs.WriteAllBytes(CopySpec.Path, CopySpec.Bytes);
-        end;
+        AChildContext.StoreFile(CopySpec.Path, CopySpec.Bytes);
     end;
 end;
 
@@ -802,7 +774,8 @@ begin
     Run.FText := AContext.Fs.SnapshotReadAllText(AEntryPath);
     Run.Source := CreateFileTextLines(Run.FText);
     Run.Parent := AParent;
-    Run.TimeoutMilliseconds := FTimeoutMilliseconds;
+    if FAttached = nil then
+      Run.TimeoutMilliseconds := FTimeoutMilliseconds;
     Paused := 0;
     if AParent = nil then
     begin

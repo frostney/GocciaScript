@@ -55,7 +55,8 @@ type
   public
     Host: TGocciaSandboxHost;
     Thread: TThreadID;
-    Configured, Ended, Calls, Deepest: Integer;
+    Configured, Ended, Calls, Deepest, Found: Integer;
+    Looks: string;
     { the lines that the runs printed, in order, each with its run's depth }
     Lines: TStringList;
     { the depth of the runs whose engine gets the action, -1 for none }
@@ -64,7 +65,8 @@ type
     StopSelf, StopRootFirst: Boolean;
     MaxMemory: Int64;
     Root: IGocciaAbortHandle;
-    { where a callback raises an exception: line, function, format, configure, or audit }
+    { where a callback raises an exception: line, function, memory (a function's own allocation), format, configure,
+      ended, or audit }
     Raises: string;
     Template: TGocciaEngineTemplate;
     constructor Create;
@@ -83,6 +85,8 @@ type
 
   { the host's own record for one run }
   TRunData = class
+    { a path that the function's clean-up looks for among the files, '' for none }
+    Looks: string;
     Box: TBox;
     Depth: Integer;
   end;
@@ -140,7 +144,19 @@ begin
   D.Box.Here('a host function');
   Inc(D.Box.Calls);
   if (D.Box.Raises = 'function') and (D.Depth = D.Box.At) then raise EArgumentException.Create('the host function failed');
+  if (D.Box.Raises = 'memory') and (D.Depth = D.Box.At) then raise EOutOfMemory.Create('the host has no memory');
   AResult := AValues.NewString(UnicodeString(IntToStr(D.Depth)));
+end;
+
+{ the function's engine is being freed: what it asks of the files is the host's own }
+procedure FunctionGone(AData: Pointer);
+var
+  D: TRunData;
+begin
+  D := TRunData(AData);
+  D.Box.Here('a clean-up');
+  if D.Looks <> '' then
+    Inc(D.Box.Found, Ord(D.Box.Host.Context.Fs.Exists(D.Looks)));
 end;
 
 constructor TBox.Create;
@@ -183,6 +199,7 @@ begin
   Data := TRunData.Create;
   Data.Box := Self;
   Data.Depth := ARun.Depth;
+  Data.Looks := Looks;
   ARun.Data := Data;
   ARun.LogLine := Line;
   if (ARun.Parent = nil) and (Template = nil) then
@@ -209,7 +226,7 @@ begin
     if Stopper.Suspended and (ARun.Depth = At) then Stopper.Start;
   end;
   { values of the nested run's own engine, inside a call of its caller's }
-  F := ARun.Engine.Values.NewFunction('host', 1, HostFunction, Data);
+  F := ARun.Engine.Values.NewFunction('host', 1, HostFunction, Data, FunctionGone);
   ARun.Engine.Values.DefineGlobal('host', F);
   ARun.Engine.Values.Release(F);
 end;
@@ -220,6 +237,7 @@ begin
   Check((ARun.Data <> nil) and (ARun.Engine = nil), 'a run ends after its engine is freed');
   Inc(Ended);
   TRunData(ARun.Data).Free;
+  if (Raises = 'ended') and (ARun.Depth = At) then raise EArgumentException.Create('the end failed');
 end;
 
 function TBox.TemplateFor(const ARun: TGocciaSandboxRun): TGocciaEngineTemplate;
@@ -231,6 +249,7 @@ end;
 function TBox.FormatFailure(const ARun: TGocciaSandboxRun; const AResult: TGocciaRunResult): string;
 begin
   Here('OnFormatFailure');
+  if (Raises = 'format') and (ARun.Depth = At) then raise EArgumentException.Create('the format failed');
   Result := Format('%d: %s', [ARun.Depth, string(AResult.ErrorMessage)]);
 end;
 
@@ -408,9 +427,12 @@ end;
 procedure CheckHostExceptions;
 const
   { what fails, the nested program that reaches it, and what the caller gets }
-  WHERE_RAISED: array[0..1] of array[0..2] of string = (
+  WHERE_RAISED: array[0..4] of array[0..2] of string = (
     ('line', '/throws.js', 'the console failed'),
-    ('function', '/calls.js', 'the host function failed'));
+    ('function', '/calls.js', 'the host function failed'),
+    ('memory', '/calls.js', 'the host has no memory'),
+    ('format', '/throws.js', 'the format failed'),
+    ('ended', '/value.js', 'the end failed'));
 var
   Box: TBox;
   I, J, Before: Integer;
@@ -430,6 +452,12 @@ begin
     Box.Raises := 'configure';
     Expect(Box, NEST + 'const r = runScript("/value.js"); console.log(r.failureKind, r.stderr.trim());',
       'host-error the set-up failed', 'a nested set-up that failed');
+    { a clean-up that asks for a path outside the root while the nested engine is freed, from inside the caller's run }
+    Box.Raises := '';
+    Box.Looks := '../../value.js';
+    Expect(Box, NEST + 'console.log(runScript("/value.js").ok);', 'true', 'a clean-up that leaves the root');
+    Check(Box.Found = 2, Format('%d clean-ups found the file', [Box.Found]));
+    Box.Looks := '';
     { the run after it, and no memory kept by all of these }
     Box.Raises := '';
     Before := 0;
@@ -515,6 +543,7 @@ procedure CheckAttached;
 var
   Box, Other: TBox;
   Engine, Second: TGocciaEngine;
+  Started: QWord;
   Profile: TLangProfile;
   R: TGocciaRunResult;
   Refused: string;
@@ -551,6 +580,17 @@ begin
     R := Engine.Run('/entry4.js', 'got;');
     Same(string(R.ResultText), 'resource-limit', 'the attached engine''s limit in a nested run');
     Engine.MaxInstructions := 0;
+    { and not the sandbox host's, which are for the runs of its own }
+    Box.Host.TimeoutMilliseconds := 1;
+    Box.Host.MaxInstructions := 1000;
+    Box.Write('/waits.js', 'const end = performance.now() + 50; const wait = () => performance.now() < end && [1, 2, 3].map(() => 0); ' +
+      'for (const i of Array.from({ length: 1e5 }).keys()) if (!wait()) break; "waited";');
+    R := Engine.Run('/entry13.js', NEST + 'const r = runScript("/waits.js"); globalThis.got = r.result ?? r.error;');
+    Check(R.Ok, 'the sandbox host''s limits: ' + string(R.ErrorMessage));
+    R := Engine.Run('/entry14.js', 'got;');
+    Same(string(R.ResultText), 'waited', 'a nested run without the sandbox host''s limits');
+    Box.Host.TimeoutMilliseconds := 0;
+    Box.Host.MaxInstructions := 0;
     { a stop reaches the nested run }
     Box.At := 1;
     Box.Stopper := TStopper.Create(True);

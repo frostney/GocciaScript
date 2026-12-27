@@ -782,7 +782,7 @@ var
   Path: string;
 begin
   Path := FFs.Normalize(APath);
-  FFs.MakeDirectory(FFs.Normalize(Path + '/..'), True);
+  FFs.MakeDirectory(SandboxParentPath(Path), True);
   FFs.WriteAllBytes(Path, AData);
 end;
 
