@@ -293,7 +293,7 @@ The engine's rules ([Engine § Working rules](engine/README.md#working-rules)):
 
 ### Thread Variables on Hot Paths
 
-Every piece of engine state is a threadvar ([Architecture § Evaluation Context](architecture.md#evaluation-context)), so threadvar access is on every hot path. The engine builds with FPC 3.3.1 from fpc-toolchain with native TLS threadvars, under which a threadvar costs about what a global does: `Goccia.Engine` records that single-thread runs execute 0 to 0.7% more instructions than with globals. The baseline JIT reads threadvars `%fs`-relative, as FPC's own code does.
+Every piece of engine state is a threadvar ([Architecture § Evaluation Context](architecture.md#evaluation-context)), so threadvar access is on every hot path. The engine builds with FPC 3.3.1 from fpc-toolchain with native TLS threadvars, under which a threadvar costs about what a global does: `Goccia.Engine` records that single-thread runs execute 0 to 0.7% more instructions than with globals. Compiled code names a threadvar by its distance from the instruction ([ADR 0399](adr/0399-every-thread-compiles-its-own-code.md)).
 
 Native TLS has had code-generation bugs, and these rules keep the engine clear of them:
 

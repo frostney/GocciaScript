@@ -5,10 +5,10 @@
 **Supersedes in part:** [ADR 0276](0276-compiled-code-keeps-a-runs-limits.md): that one thread compiles at a time, and
 `JitClaimThread` and `JitReleaseThread`, which handed the JIT from thread to thread. Its other decisions stand, and
 `JitInterpretThread` still keeps a thread in the interpreter.
+[ADR 0194](0194-jit-code-mappings-are-sealed-read-execute.md): that the shared stubs live until the process ends.
+[ADR 0274](0274-engine-clone-from-a-verified-image.md): that the JIT compiles only on the thread that holds it.
 **Related:** [The JIT](../bytecode-vm.md), [Shared Library](../build-system.md#shared-library),
 [ADR 0186](0186-g2-serializes-every-core-before-new-jit-code-runs.md),
-[ADR 0194](0194-jit-code-mappings-are-sealed-read-execute.md),
-[ADR 0274](0274-engine-clone-from-a-verified-image.md),
 [ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md),
 [#3514](https://github.com/frostney/GocciaScript/issues/3514), [#823](https://github.com/frostney/GocciaScript/issues/823)
 
@@ -36,11 +36,11 @@ instruction itself** (RIP-relative addressing).
   without a lock. No code is seen by another thread, so an engine that ends takes nothing away from one. Several engines
   of a thread (ADR 0387) share the stubs, which read the thread's variables, whichever engine they are at that moment;
   a function's code goes with its engine. The last engine of a thread that compiled frees the stubs and the buffers.
-- **Without a place, the engine interprets.** When the address space near the block is taken, or a limit refuses the
-  mapping, the engine stops compiling, keeps the code it has, and the library's `goccia_engine_jit` gives 0 if it has
-  none.
-- **Threads of the engine's own that end after one short task interpret**, such as those that capture an image for
-  cloned engines (ADR 0274).
+- **Without a place, the engine interprets.** When the address space near the block is taken, or the system refuses the
+  mapping or the right to execute it, the engine stops compiling, keeps the code it has, and the library's
+  `goccia_engine_jit` gives 0 if it has none. The thread's next engine looks again.
+- **A thread that captures an image for cloned engines interprets**, so an image still holds no compiled code
+  (ADR 0274).
 
 ## Alternatives
 
@@ -86,9 +86,15 @@ of the medians against the program as it was:
   there.
 - `JitClaimThread`, `JitReleaseThread` and `JitTakeThread` are gone: a host has no thread to choose. Runs whose engines
   have a thread each compile without them, and a thread that should interpret says `JitInterpretThread(True)`.
-- An engine that is not freed before its thread ends leaves its code behind, as it leaves its heap (ADR 0387).
-- `scripts/engine/jit-thread-test.pas` compiles, runs and frees engines on several threads at once, and
-  `scripts/library/library-test.c` does so from C, compares the host's registers after every call and callback while
-  signals arrive, fills the address space near the variables, and checks that no mapping of code is left after the last
-  engine, after `goccia_shutdown` and after `dlclose`. The JavaScript suite and the JIT's own tests also run with the
-  engine built as a library (`scripts/library/program-as-library.sh`).
+- A thread can lack a place although memory is free: when the stacks of other threads fill the 4 GB around its
+  variables. That takes about 64 threads with stacks of 64 MiB, made before the thread compiles anything.
+- An engine that is not freed before its thread ends leaves its code behind, as it leaves its heap (ADR 0387), unless
+  the host runs the thread's clean-ups (`RunThreadvarCleanups`), which give back the code of the current one.
+- `scripts/engine/jit-thread-test.pas` compiles, runs and frees engines on several threads at once. Each thread sets a
+  `gs` of its own, and every callback from compiled code checks it.
+- `scripts/library/library-test.c` does the same from C. It compares the registers a function has to preserve after
+  every run, also one that ends with an error, and `gs` after every call and in each signal handler that interrupts a
+  script. It fills the address space near the variables, refuses the right to execute, and checks that no mapping of
+  code is left after the last engine and after `dlclose`.
+- The JavaScript suite and the JIT's own tests also run with the engine built as a library
+  (`scripts/library/program-as-library.sh`).

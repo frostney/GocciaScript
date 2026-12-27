@@ -6,7 +6,8 @@ program JitThreadTest;
 
   - One thread after another: the thread that loaded Goccia.VM, a new one, one kept in the interpreter and let go again.
   - Side by side: THREADS threads make, run and free engines whose scripts reach both tiers, generators, classes,
-    getters, typed arrays and calls from compiled code into a second engine of the thread and back. Each thread's
+    getters, `try` blocks, typed arrays and calls from compiled code into a second engine of the thread and back. Each
+    thread has a gs of its own, which every callback has to find as the host set it. Each thread's
     numbers differ, so code that reached another thread's or another engine's variables gives a wrong one. Engines end
     at every moment while the others run compiled code.
 
@@ -18,6 +19,7 @@ program JitThreadTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
+  SysCall,
   SysUtils,
   Goccia.Core,
   Goccia.Embed,
@@ -54,6 +56,18 @@ begin
   Result := RunResult.ResultText;
 end;
 
+{ whether the function in the global AName of the thread's current engine runs compiled }
+function IsCompiled(const AName: UnicodeString): Boolean;
+var
+  Closure: TValue;
+  T: PFuncTemplate;
+begin
+  Check(GetV(GlobalObj, AtomOf(AName), Closure) and IsObject(Closure) and
+    (ObjOf(Closure)^.OKind = okFunction), 'missing fixture bytecode closure ' + AName);
+  T := PFuncTemplate(ObjOf(Closure)^.Native);
+  Result := (T^.JitState = 1) and (T^.Jit <> nil);
+end;
+
 { ---- one thread after another ---- }
 
 { runs a hot loop over a new function AName on AEngine and returns that function's JIT state: 'compiled', or
@@ -61,18 +75,16 @@ end;
 function RunOn(AEngine: TGocciaEngine; const AName: UnicodeString): UnicodeString;
 var
   Closure: TValue;
-  T: PFuncTemplate;
 begin
   Result := Run(AEngine,
     'globalThis.' + AName + ' = (n) => n + 3;' +
     'let sum_' + AName + ' = 0; for (let i = 0; i < 5000; i++) sum_' + AName + ' += ' + AName + '(i); sum_' +
     AName + ';');
   Check(Result = '12512500', 'the hot loop gave ' + Result);
-  Check(GetV(GlobalObj, AtomOf(AName), Closure) and IsObject(Closure) and
-    (ObjOf(Closure)^.OKind = okFunction), 'missing fixture bytecode closure');
-  T := PFuncTemplate(ObjOf(Closure)^.Native);
-  if (T^.JitState = 1) and (T^.Jit <> nil) then Result := 'compiled'
-  else Result := UnicodeString(Format('interpreted, %d entries counted', [T^.JitCount]));
+  if IsCompiled(AName) then Exit('compiled');
+  Check(GetV(GlobalObj, AtomOf(AName), Closure), 'the function is gone');
+  Result := UnicodeString(Format('interpreted, %d entries counted',
+    [PFuncTemplate(ObjOf(Closure)^.Native)^.JitCount]));
 end;
 
 { RunOn a new engine; with ', blocked at creation' when JitBlocked was already set once the engine was made, before
@@ -149,6 +161,7 @@ type
   private
     FSeed: Integer;
     FInner: TGocciaEngine;
+    FHostGs: QWord;   { what the thread's gs points at }
     procedure RunEngines(ARound: Integer);
   protected
     procedure Execute; override;
@@ -161,6 +174,17 @@ var
   Waiting: Integer;
   RoundCount: Integer = ROUNDS;
 
+const
+  SYS_ARCH_PRCTL = 158;
+  ARCH_SET_GS = $1001;
+  ARCH_GET_GS = $1004;
+
+function GsBase: QWord;
+begin
+  Result := 0;
+  Check(Do_SysCall(SYS_ARCH_PRCTL, ARCH_GET_GS, TSysParam(@Result)) = 0, 'arch_prctl(ARCH_GET_GS) failed');
+end;
+
 { the host function `other` of a thread's outer engine: the inner engine's compiled function on the script's number }
 procedure Other(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
   const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
@@ -169,6 +193,7 @@ var
   Scope: TGocciaHandleScope;
   Sum, N: Double;
 begin
+  Check(GsBase = QWord(@TWork(AData).FHostGs), 'a callback found another gs than the host set');
   N := AValues.ToNumber(AArgs[0]);
   Inner := TWork(AData).FInner.Values;
   Scope := Inner.OpenScope;
@@ -190,15 +215,17 @@ const
     'const { count } = { *count(n) { for (let i = 0; i < n; i++) yield i * S; } };' +
     'const add = (a, b) => a + b;' +
     'const loop = (n) => { let s = 0; for (let i = 0; i < n; i++) s = add(s, i %% 7); return s; };' +
+    'const caught = (n) => { let c = 0; for (let i = 0; i < n; i++) { try { if (i %% 5 === 0) throw i; c += 2; } catch (e) { c += e; } finally { c++; } } return c; };' +
     'const floats = new Float64Array(64);' +
-    'let points = 0, steps = 0, sums = 0, text = 0, visits = 0;' +
+    'let points = 0, steps = 0, sums = 0, throws = 0, text = 0, visits = 0;' +
     'for (let i = 0; i < 400; i++) points += new Moved(i).sum();' +
     'for (let k = 0; k < 40; k++) for (const v of count(25)) steps += v;' +
     'for (let k = 0; k < 60; k++) sums += loop(500);' +
+    'for (let k = 0; k < 40; k++) throws += caught(20);' +
     'for (let k = 0; k < 40; k++) for (let i = 0; i < 64; i++) floats[i] += i * 0.5 + S;' +
     'for (let i = 0; i < 300; i++) text += ("k" + S + i).length;' +
     'if (globalThis.other) for (let i = 0; i < 200; i++) visits += other(i) - i;' +
-    '[S, points, steps, sums, floats[63], text, visits].join();';
+    'globalThis.loop = loop; [S, points, steps, sums, throws, floats[63], text, visits].join();';
   { the inner engine's: a function that is hot, and a count of its calls }
   STEP: UnicodeString =
     'globalThis.S = %d; globalThis.calls = 0; const twice = (n) => { let r = 0; for (let i = 0; i < 2; i++) r += n; return r; };' +
@@ -214,7 +241,8 @@ begin
   for I := 0 to 24 do Inc(Steps, I * S * 40);
   for I := 0 to 499 do Inc(Sums, (I mod 7) * 60);
   for I := 0 to 299 do Inc(Text, 1 + Length(IntToStr(S)) + Length(IntToStr(I)));
-  Result := UnicodeString(Format('%d,%d,%d,%d,%d,%d,%d', [S, Points, Steps, Sums, 40 * 63 div 2 + 40 * S, Text,
+  { caught(20): 20 for each finally, 2 for each of 16, and 0 + 5 + 10 + 15 }
+  Result := UnicodeString(Format('%d,%d,%d,%d,%d,%d,%d,%d', [S, Points, Steps, Sums, 40 * 82, 40 * 63 div 2 + 40 * S, Text,
     200 * AVisits]));
 end;
 
@@ -230,12 +258,15 @@ begin
   try
     Got := Run(FInner, UnicodeString(Format(string(STEP), [S + 7])));
     Check(Got = '100', 'the inner engine counted ' + Got);
+    Check(IsCompiled('step'), 'the inner engine''s hot function was not compiled');
     { an engine that compiled and ends before the thread's other one: what they share stays }
     Outer := NewEngine;
     try
       Got := Run(Outer, UnicodeString(Format(string(WORK), [S])));
       Want := Expected(S, 0);
       Check(Got = Want, 'gave ' + Got + ', not ' + Want);
+      Check(IsCompiled('loop'), 'the hot loop''s function was not compiled');
+      Check(OptInstalled, 'the optimizing tier compiled nothing');
     finally
       Outer.Free;
     end;
@@ -272,9 +303,15 @@ begin
     else
     begin
       { all start together: the first compilations of the threads overlap }
+      Check(Do_SysCall(SYS_ARCH_PRCTL, ARCH_SET_GS, TSysParam(@FHostGs)) = 0, 'arch_prctl(ARCH_SET_GS) failed');
       InterlockedDecrement(Waiting);
       while InterlockedCompareExchange(Waiting, 0, 0) > 0 do ThreadSwitch;
-      for I := 1 to RoundCount do RunEngines(I);
+      for I := 1 to RoundCount do
+      begin
+        RunEngines(I);
+        Check(GsBase = QWord(@FHostGs), 'the engines changed the host''s gs');
+      end;
+      Do_SysCall(SYS_ARCH_PRCTL, ARCH_SET_GS, 0);
     end;
   except
     on E: Exception do Failure := UnicodeString(E.Message);

@@ -435,7 +435,7 @@ jobs:
       - name: Check that every threadvar is registered
         # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274
         # and 0387); --check fails on a stale or missing one, so a new threadvar is sorted: the engine's without a mark,
-        # and pre-engine or thread-owned with one
+        # and pre-engine, thread-owned or thread-scratch with one
         run: |
           bun run scripts/generate-thread-state.ts --self-test
           bun run scripts/generate-thread-state.ts --check

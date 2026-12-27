@@ -133,10 +133,13 @@ threadvar
   JitCodeMappings: array of TJitCodeMapping;
   JitCodeMappingCount: Integer;
   JitCompiled: Boolean;            { the engine compiled something: it counts in JitEngines }
-  JitNextCode: Pointer;            { where the engine's next code is asked for (JitMapNear; nil: no place found yet) }
-  JitNoPlace: Boolean;             { JitMapNear found no place: the engine compiles nothing more }
+  JitPlaceTried: Boolean;          { JitHasPlace looked for a place }
+  JitNoPlace: Boolean;             { there is no place for code, or it may not be executable: the engine compiles
+                                     nothing more }
 
 threadvar
+  { thread-owned: where the thread's next code is asked for, past its last (JitMapNear; nil: no place found yet) }
+  JitNextCode: Pointer;
   { thread-owned: the thread's engines that compiled; with the last one go what they share (JitCompilerDone) }
   JitEngines: Integer;
   { thread-owned: the shared stubs' mappings }
@@ -6011,15 +6014,23 @@ begin
   Result := nil;
 end;
 
+{ makes the Size bytes at Code executable and read-only; False where the system does not allow that }
+function JitSeal(Code: Pointer; Size: PtrUInt): Boolean;
+begin
+  Result := Fpmprotect(Code, Size, PROT_READ or PROT_EXEC) = 0;
+end;
+
 { whether the engine has compiled code, or a place for the first of it }
 function JitHasPlace: Boolean;
 var Place: Pointer;
 begin
-  if (JitCodeMappingCount = 0) and (JitNextCode = nil) then
+  if (JitCodeMappingCount = 0) and not JitPlaceTried then
   begin
+    JitPlaceTried := True;
     Place := JitMapNear(JIT_PAGE);
     if Place <> nil then
     begin
+      if not JitSeal(Place, JIT_PAGE) then JitNoPlace := True;
       Fpmunmap(Place, JIT_PAGE);
       JitNextCode := Place;
     end;
@@ -6047,7 +6058,11 @@ begin
   JitVarRefCount := 0;
   try
     Move(JitBuf[0], Code^, JitLen);
-    if Fpmprotect(Code, JitLen, PROT_READ or PROT_EXEC) <> 0 then Exit;
+    if not JitSeal(Code, JitLen) then
+    begin
+      JitNoPlace := True;
+      Exit;
+    end;
     Mapping.Address := Code;
     Mapping.Size := JitLen;
     if AShared then
@@ -9568,6 +9583,7 @@ begin
   for I := 0 to JitStubMappingCount - 1 do Fpmunmap(JitStubMappings[I].Address, JitStubMappings[I].Size);
   FillChar(JitStubMappings, SizeOf(JitStubMappings), 0);
   JitStubMappingCount := 0;
+  JitNextCode := nil;
   JitCap := 0;
   JitDefCaches := nil; JitSlowList := nil; JitDefer := nil; JitDeferJumps := nil; JitYieldLiveOf := nil;
   JitDFix := nil; JitDYield := nil; JitIGFix := nil; JitIGAft := nil; JitBuf := nil; JitFixes := nil;
@@ -9587,7 +9603,7 @@ begin
   OVCode := nil; OVTpl := nil; OVPC := nil; OVFb := nil; OVRole := nil; OVSite := nil; OVFrame := nil;
   OSites := nil; OInlBan := nil; OFS := nil; OPhiArg := nil; ORepl := nil; OOrder := nil; OSiteTop := nil;
   OElided := nil; OVDesc := nil; OVDropReg := nil; OLive := nil; OTplLive := nil; OHandlerLive := nil;
-  OTplLiveTryPC := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
+  OTplLiveTryPC := nil; OTplLiveCov := nil; OTplLiveCovT := nil; OInTry := nil; OInlTry := nil; OIterDone := nil; ONumUse := nil; OMap := nil;
   OUpvNode := nil; OUpvEp := nil; OUpvBlk := nil; OGuards := nil; OGuardJumps := nil; OGJ := nil; OCold := nil;
   OBranchFix := nil;
 end;

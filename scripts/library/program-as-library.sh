@@ -23,7 +23,8 @@ start = text.rfind("\nbegin\n")
 if not headers or start < 0 or not text.rstrip().endswith("\nend."):
     sys.exit(f"program-as-library.sh: {source} is not a program that starts with `program` and ends with its main block")
 main = text[start:].rstrip()[: -len("end.")]
-text = (text[:start] + "\nfunction run_program: LongInt; cdecl;" + main + "  Result := ExitCode;\nend;\n\n"
+text = (text[:start] + "\nprocedure main_block;" + main + "end;\n\n"
+        "function run_program: LongInt; cdecl;\nbegin\n  main_block;\n  Result := ExitCode;\nend;\n\n"
         "exports run_program;\n\nbegin\nend.\n")
 open(target, "w", encoding="utf-8").write(text)
 PY

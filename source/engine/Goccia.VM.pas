@@ -14100,7 +14100,9 @@ begin
   end;
   JitCodeMappings := nil;
   JitCodeMappingCount := 0;
-  JitNextCode := nil;
+  { the thread's next engine looks for itself: the memory or the place this one missed may be there again }
+  JitPlaceTried := False;
+  JitNoPlace := False;
 end;
 {$ENDIF}
 
@@ -14261,7 +14263,7 @@ end;
 procedure StopsTakeThread(AInterrupt: PLongInt);
 begin
   MoveStops(AInterrupt, @Interrupt, @FrameLimit);
-  { the JIT can have gone to another thread meanwhile }
+  { the host can have put the thread in the interpreter meanwhile (JitInterpretThread) }
   if JitBlockedNow then JitBlocked := True;
 end;
 

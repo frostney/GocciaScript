@@ -30,8 +30,10 @@
 #include <asm/prctl.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #endif
 
@@ -535,18 +537,28 @@ static void *work_compiled(void *number) {
   return NULL;
 }
 
-/* once every thread has freed its engines, none of their code is left: what is executable belongs to a file */
-static void no_code_left(const char *after) {
 #ifdef HAS_JIT
-  char line[512], rights[8], path[256];
+/* a mapping of compiled code, as /proc/self/maps shows it, or NULL: whatever else is executable belongs to a file */
+static const char *compiled_code(void) {
+  static __thread char line[512];
+  char rights[8], path[256];
+  const char *found = NULL;
   FILE *file = fopen("/proc/self/maps", "r");
   if (!file) fail("cannot read /proc/self/maps");
-  while (fgets(line, sizeof line, file)) {
+  while (!found && fgets(line, sizeof line, file)) {
     path[0] = 0;
-    if (sscanf(line, "%*s %7s %*s %*s %*s %255s", rights, path) >= 1 && rights[2] == 'x' && path[0] == 0)
-      fail("%s left code: %s", after, line);
+    if (sscanf(line, "%*s %7s %*s %*s %*s %255s", rights, path) >= 1 && rights[2] == 'x' && path[0] == 0) found = line;
   }
   fclose(file);
+  return found;
+}
+#endif
+
+/* once every thread has freed its engines, none of their code is left */
+static void no_code_left(const char *after) {
+#ifdef HAS_JIT
+  const char *left = compiled_code();
+  if (left) fail("%s left code: %s", after, left);
 #else
   (void)after;
 #endif
@@ -664,9 +676,54 @@ static void *run_without_a_place(void *unused) {
   return NULL;
 }
 
+/* a thread that has one engine at a time, as a pool's do: what one engine missed, the next one has */
+static void *run_one_after_another(void *unused) {
+  int round;
+  (void)unused;
+  for (round = 0; round < 6; round++) {
+    int wanted = round % 2 == 0 && jit_wanted();
+    void *engine = create();
+    if (round % 2) block_places();
+    if (round < 4) expect_jit(engine, wanted, "in an engine that has the thread to itself");
+    run_hot(engine, 8 + round, 40);
+    if ((compiled_code() != NULL) != wanted) fail("round %d: compiled code where %d was expected", round, wanted);
+    destroy(engine);
+    if (round % 2) unblock_places();
+  }
+  return NULL;
+}
+
+/* a system that lets no page become executable after it was written: a process of its own, since that is for good */
+static void no_right_to_execute(void) {
+  int status;
+  pid_t child = fork();
+  if (child < 0) fail("fork");
+  if (child == 0) {
+    void *engine;
+    if (prctl(65 /* PR_SET_MDWE */, 1 /* PR_MDWE_REFUSE_EXEC_GAIN */, 0, 0, 0) != 0) {
+      printf("  this kernel cannot refuse executable pages: not tested\n");
+      _exit(0);
+    }
+    engine = create();
+    expect_jit(engine, 0, "where no page may become executable");
+    run_hot(engine, 9, 40);
+    expect_jit(engine, 0, "after a run where no page may become executable");
+    destroy(engine);
+    engine = create();
+    run_hot(engine, 10, 40); /* nobody asked before this run */
+    expect_jit(engine, 0, "after the first run where no page may become executable");
+    destroy(engine);
+    _exit(0);
+  }
+  if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    fail("the process without executable pages ended with status %#x", status);
+}
+
 static void no_place_for_compiled_code(void) {
   run_threads(1, run_without_a_place);
+  run_threads(1, run_one_after_another);
   no_code_left("engines without a place for some of their code");
+  no_right_to_execute();
 }
 
 /* calls goccia_engine_run with the registers that a function gives back as it found them full of known values, and
@@ -729,23 +786,26 @@ static void *use_registers(void *number) {
   if (gs() != host_gs) fail("creating an engine changed the host's gs");
   snprintf(source, sizeof source, HOT_SCRIPT, s, 600);
   snprintf(text, sizeof text, "%d,%d,%d,%d,%d", s, 300 * 299 / 2 + 300 * s, 45 * 40 * s, 600 * 2100, 620 + 40 * s);
-  for (i = 0; i < 20; i++) {
-    int status = run_with_registers(lib.goccia_engine_run, engine, source, strlen(source), after);
+  signals = wrong_signals = 0; /* those that came while the engine was made */
+  for (i = 0; i <= 20; i++) {
+    /* the last run ends with an error */
+    const char *script = i < 20 ? source : "null.missing";
+    const char *wanted = i < 20 ? text : "TypeError: Cannot read properties of null (reading 'missing')";
+    int status = run_with_registers(lib.goccia_engine_run, engine, script, strlen(script), after);
     const char *got = lib.goccia_engine_text(engine, &length);
-    check_run("", source, COMPLETED, text, strlen(text), status, got, length);
+    check_run("", script, i < 20 ? COMPLETED : THREW, wanted, strlen(wanted), status, got, length);
     for (k = 0; k < 6; k++)
       if (after[k] != HELD[k]) fail("a run gave register %d back as %llx", k, (unsigned long long)after[k]);
     if (gs() != host_gs) fail("a run changed the host's gs");
   }
-  expect(engine, THREW, "null.missing", "TypeError: Cannot read properties of null (reading 'missing')");
-  if (gs() != host_gs) fail("a script's error changed the host's gs");
+  if ((compiled_code() != NULL) != jit_wanted()) fail("the runs %s", jit_wanted() ? "compiled nothing" : "compiled");
   destroy(engine);
   if (gs() != host_gs) fail("freeing the engine changed the host's gs");
   timer_settime(timer, 0, &never, NULL);
   timer_delete(timer);
   if (signals < 20) fail("only %d signals came while scripts ran", (int)signals);
   if (wrong_signals) fail("%d of %d signal handlers saw another gs than the host's", (int)wrong_signals, (int)signals);
-  if (number == NULL) printf("  %d signals while compiled code ran\n", (int)signals);
+  if (number == NULL) printf("  %d signals while the scripts ran\n", (int)signals);
   if (syscall(SYS_arch_prctl, ARCH_SET_GS, before) != 0) fail("arch_prctl(ARCH_SET_GS)");
   return NULL;
 }

@@ -255,6 +255,7 @@ workflows:
         - "@suite"
         # the programs that test the JIT, built as libraries
         - scripts/library/**
+        - scripts/engine/unit-fpc.sh
         - scripts/engine/jit-limits/**
         - scripts/engine/jit-limits-test.pas
         - scripts/engine/jit-permissions-test.pas

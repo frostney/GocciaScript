@@ -13276,7 +13276,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       );
       if (proc.exitCode !== 0) throw new Error(`Default-jobs benchmark exit ${proc.exitCode}: ${proc.stderr.toString()}`);
       const json = JSON.parse(readFileSync(multiBenchOut, "utf-8"));
-      // ADR 0240: files measured side by side share the processors and the JIT
+      // ADR 0240: files measured side by side share the processors
       if (json.workers.used !== 1 || json.jobCount !== 1)
         throw new Error(`Benchmark default should run one file at a time, got workers ${JSON.stringify(json.workers)}, jobCount ${json.jobCount}`);
       if (json.totalBenchmarks !== 2) throw new Error(`Default-jobs benchmark totalBenchmarks should be 2, got ${json.totalBenchmarks}`);

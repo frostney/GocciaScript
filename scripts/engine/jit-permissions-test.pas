@@ -85,7 +85,7 @@ begin
 end;
 
 type
-  { a thread that takes over the JIT, compiles code and ends without freeing its engine, as a host that skips
+  { a thread that compiles code and ends without freeing its engine, as a host that skips
     teardown does: its thread cleanup unmaps the code }
   TLeakingEngineThread = class(TThread)
   public
