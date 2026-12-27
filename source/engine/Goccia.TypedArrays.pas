@@ -32,6 +32,9 @@ function RealmArrayBufferProto: TValue;
   (Goccia.Typed NewArrayBufferOverBytes): an embedder's native object shares its bytes with a script through it.
   False with a RangeError pending past Goccia.Typed's MAX_BUFFER_BYTES, as an ordinary buffer's allocation is. }
 function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
+{ a Uint8Array of the running realm (its %Uint8Array.prototype%) with a copy of Bytes. False with a RangeError pending
+  past MAX_BUFFER_BYTES or when the copy does not fit the memory limit }
+function NewUint8Array(const Bytes: TBytes; out V: TValue): Boolean;
 
 implementation
 

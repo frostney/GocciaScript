@@ -78,13 +78,13 @@ environment.
 ## Embed it
 
 Native hosts can embed GocciaScript to run portable JavaScript with
-application-specific globals, [native modules](docs/embedding.md#native-modules), modules it
+application-specific globals, functions and [values it holds](docs/embedding.md#values), [native modules](docs/embedding.md#native-modules), modules it
 [supplies as source or bytecode on first import](docs/embedding.md#provided-modules),
 [compiled code it keeps across runs](docs/embedding.md#module-compile-cache),
-[bytes it shares with a script without a copy](docs/embedding.md#sharing-native-bytes-with-a-script),
-[built-ins it holds before a script runs without setting them up](docs/embedding.md#holding-a-built-in-before-a-script-runs), capabilities,
+[bytes it shares with a script without a copy](docs/raw-values.md#sharing-native-bytes-with-a-script),
+[built-ins it holds before a script runs without setting them up](docs/raw-values.md#holding-a-built-in-before-a-script-runs), capabilities,
 and limits. A host can inspect what a script function closed over, its source and its captured bindings
-([Reading a closure](docs/embedding.md#reading-a-closure)), as input to its own way of running the function elsewhere.
+([Reading a closure](docs/raw-values.md#reading-a-closure)), as input to its own way of running the function elsewhere.
 A host can
 grant or withhold `fetch`'s network access through the `net` capability
 ([Fetch Transport](docs/embedding.md#fetch-transport)), mark sandbox paths
@@ -575,7 +575,7 @@ complete implementation, default-profile, and compatibility-path detail, see
 
 ## FreePascal and native embedding
 
-An embedder can [pump asynchronous host work](docs/embedding.md#asynchronous-host-work) alongside JavaScript promises and built-in work.
+An embedder can [pump asynchronous host work](docs/raw-values.md#asynchronous-host-work) alongside JavaScript promises and built-in work.
 
 FreePascal builds GocciaScript's native binaries, so the engine needs no other
 runtime underneath, and it is the toolchain for releases and the documented
@@ -637,10 +637,12 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Garbage Collector](docs/garbage-collector.md) | Generational GC: moving nursery, mark-and-sweep old space, contributor rules, stress tooling |
 | [Adding Built-in Types](docs/adding-built-in-types.md) | Step-by-step guide for adding new built-in types |
 | [Embedding the Engine](docs/embedding.md) | Embedding GocciaScript in FreePascal applications |
+| [Raw Engine Values](docs/raw-values.md) | Pascal code on the engine's own values: rooting, natives, shared bytes, closures |
 | [Heap Snapshots](docs/heap-snapshots.md) | Writing and restoring heaps, the pause checkpoint, codecs, and `--heap-snapshots` test diagnostics |
 | [Module Resolution](docs/module-resolution.md) | Resolution order, opt-in `node_modules` lookup, and the deviations from Node |
 | [Provider Imports](docs/provider-imports.md) | `github:` import-map entries, `goccia.lock.json`, the `.goccia` cache, and verify on load |
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
+| [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |
 | [Permissions](docs/permissions.md) | The capability model: `read`, `net`, `ffi`, `import`, deny-wins, the module-graph exemption, `PermissionDenied` |
 | [Installing GocciaScript](docs/installation.md) | What the install commands do, which systems the tools run on, installing from an archive, and removing them |

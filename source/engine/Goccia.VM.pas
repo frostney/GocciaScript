@@ -12,7 +12,8 @@ unit Goccia.VM;
 interface
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed;
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed,
+  Goccia.TextEncoding;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -486,6 +487,20 @@ function AbortErrorMessage: UnicodeString;
 function HostAbort(const Msg: UnicodeString): Boolean;
 { the host abort's message (AbortKind 4) }
 function HostAbortMessage: UnicodeString;
+{ in the handler of an exception that a host's callback raised: keeps the exception, and has the script it would leave
+  end as a host abort ends it (HostAbort), so that every built-in on the way undoes what it had begun.
+  RaiseHostException raises it once they have }
+procedure CarryHostException;
+{ whether one is on its way: the promises it passes stay pending }
+function HostExceptionHeld: Boolean;
+{ ends the abort that carried it, and leaves any other limit or stop request in force }
+procedure EndHostExceptionAbort;
+{ raises the exception when there is one, once HostExceptionLeaves has seen it }
+procedure RaiseHostException;
+{ frees it, for an engine that ends }
+procedure DropHostException;
+{ Goccia.Modules': what the exception cut short, while it is still held }
+var HostExceptionLeaves: procedure = nil;
 { records the host's cancellation (AbortKind 4, SHostRunCancelled) without throwing, unless an abort is recorded: a
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
   the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
@@ -643,7 +658,7 @@ function InstrCountedNow: Boolean; noinline;
 function AbortInstructions: Boolean;
 const
   { the longest string a native builder makes (V8's String::kMaxLength): longer is RangeError 'Invalid string length' }
-  MAX_STRING_LENGTH = 536870888;
+  MAX_STRING_LENGTH = MAX_TEXT_LENGTH;
   { the most bits a BigInt has (V8's BigInt::kMaxLengthBits): more is RangeError 'Maximum BigInt size exceeded' }
   MAX_BIGINT_BITS = 1 shl 30;
 function BindGlobalImport(Key: PStr; Cell: TValue): Boolean;
@@ -954,7 +969,19 @@ function CreateRealm(var R: Integer): Boolean;
   registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack holds, so a first use at
   a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
   the exception pending when F did not run (Ran False) or threw. }
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue = nil; ArgCount: Integer = 0): Boolean;
+type
+  { what runs on this thread's engine as a host's entry begins (ActivationNow), for UnwindActivation }
+  TActivation = record
+    Frames, Handlers, Stack, Roots, Realm, Nesting: Integer;
+  end;
+function ActivationNow: TActivation;
+{ an exception of the host's (its console, a native function of its) left the engine through the script that called it:
+  the calls it cut short end here, as those an uncaught error leaves do, with no handler or finally block run }
+procedure UnwindActivation(const Kept: TActivation);
+{ whether a function of a script's was called since MarkCalls, by code of the host's }
+procedure MarkCalls;
+function CallsSinceMark: Boolean;
 { Top past the register bound every call checks (STACK_MAX, more while RunSetup runs F) }
 function ValueStackFull(Top: Integer): Boolean; noinline;
 { V appended to the running realm's list of the intrinsics preludes register (MapIntrinsic maps one realm's to
@@ -2326,6 +2353,64 @@ begin
   Result := HostAbortText;
 end;
 
+threadvar
+  HostException: TObject;
+  HostExceptionAddr: CodePointer;
+  { the abort is the exception's own, not one that was there before it }
+  HostExceptionAborts: Boolean;
+
+procedure CarryHostException;
+begin
+  { the first one stays the cause }
+  if HostException <> nil then Exit;
+  HostExceptionAddr := ExceptAddr;
+  HostException := TObject(AcquireExceptionObject);
+  HostExceptionAborts := AbortKind = 0;
+  HostAbort('A host callback raised an exception');
+end;
+
+function HostExceptionHeld: Boolean;
+begin
+  Result := HostException <> nil;
+end;
+
+procedure EndHostExceptionAbort;
+begin
+  if not HostExceptionAborts then Exit;
+  HostExceptionAborts := False;
+  Aborting := False;
+  AbortKind := 0;
+  Interrupt := 0;
+  FrameLimit := FrameLimitBase;
+  ReadWriteBarrier;
+  { a stop that came meanwhile is in force again: its stores may be the ones just undone }
+  if MemRefusePending or LimitDeadlinePassed then
+  begin
+    InterLockedExchange(Interrupt, 1);
+    FrameLimit := 0;
+  end;
+  RestoreRunAbort;
+  JitBlocked := MemRefusePending or JitBlockedNow;
+end;
+
+procedure RaiseHostException;
+var E: TObject;
+begin
+  if HostException = nil then Exit;
+  if Assigned(HostExceptionLeaves) then HostExceptionLeaves;
+  EndHostExceptionAbort;
+  Pending := VUndefined;
+  E := HostException;
+  HostException := nil;
+  raise E at HostExceptionAddr;
+end;
+
+procedure DropHostException;
+begin
+  HostExceptionAborts := False;
+  FreeAndNil(HostException);
+end;
+
 procedure HoldHostCancellation;
 begin
   if AbortKind <> 0 then Exit;
@@ -3071,7 +3156,7 @@ threadvar
   { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
   SetupDepth: Integer;
 
-function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean; Args: PValue; ArgCount: Integer): Boolean;
 var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
@@ -3088,7 +3173,7 @@ begin
     Result := False;
     Inc(SetupDepth);
     try
-      Result := CallValue(F, VUndefined, nil, 0, Res);
+      Result := CallValue(F, VUndefined, Args, ArgCount, Res);
     finally
       Dec(SetupDepth);
       if Result then Pending := RootAt(TempTop - 1);
@@ -3161,7 +3246,7 @@ begin
   Inc(SetupDepth);
   NativeStackLend(Loan, True);
   try
-    Result := CallValue(F, VUndefined, nil, 0, Res);
+    Result := CallValue(F, VUndefined, Args, ArgCount, Res);
   finally
     NativeStackReturn(Loan);
     Dec(SetupDepth);
@@ -4374,12 +4459,20 @@ begin
   if Nm = '' then Nm := '<anonymous>';
 end;
 
+const
+  { the characters a stack trace's text holds on the stack before it moves to the heap }
+  TRACE_INLINE = 512;
+
 type
   { a stack trace's text as it is built: one buffer that doubles, so a trace of n lines is written in O(n), not
-    copied again with each line (a dynamic array: a write is not a string's copy-on-write check) }
+    copied again with each line. It starts on the stack (F), so a short trace, as most errors under a few frames
+    have, asks the heap for no buffer; a longer one moves to a dynamic array (C), where a write is not a string's
+    copy-on-write check. P is where the text is, Cap how many characters it holds. }
   TTraceText = record
+    P: PWideChar;
+    N, Cap: Integer;
     C: array of WideChar;
-    N: Integer;
+    F: array[0..TRACE_INLINE - 1] of WideChar;
   end;
 
 const
@@ -4393,10 +4486,20 @@ const
   TRACE_MORE_OPEN: UnicodeString = #10'    ... ';
   TRACE_MORE_CLOSE: UnicodeString = ' more frames';
 
+procedure TraceGrow(var B: TTraceText; L: Integer); noinline;
+var NewCap: Integer;
+begin
+  if 2 * B.Cap > B.N + L + 256 then NewCap := 2 * B.Cap else NewCap := B.N + L + 256;
+  SetLength(B.C, NewCap);
+  { the text so far moves off the stack the first time }
+  if B.P = @B.F[0] then Move(B.F[0], B.C[0], B.N * SizeOf(WideChar));
+  B.P := @B.C[0];
+  B.Cap := NewCap;
+end;
+
 procedure TraceRoom(var B: TTraceText; L: Integer); inline;
 begin
-  if B.N + L > Length(B.C) then
-    if 2 * Length(B.C) > B.N + L + 256 then SetLength(B.C, 2 * Length(B.C)) else SetLength(B.C, B.N + L + 256);
+  if B.N + L > B.Cap then TraceGrow(B, L);
 end;
 
 procedure TracePut(var B: TTraceText; const T: UnicodeString);
@@ -4405,7 +4508,7 @@ begin
   L := Length(T);
   if L = 0 then Exit;
   TraceRoom(B, L);
-  Move(PWideChar(T)^, B.C[B.N], L * SizeOf(WideChar));
+  Move(PWideChar(T)^, B.P[B.N], L * SizeOf(WideChar));
   Inc(B.N, L);
 end;
 
@@ -4424,7 +4527,7 @@ begin
   TraceRoom(B, K);
   for I := K - 1 downto 0 do
   begin
-    B.C[B.N] := D[I];
+    B.P[B.N] := D[I];
     Inc(B.N);
   end;
 end;
@@ -4438,8 +4541,9 @@ function StackFramesText(AShown: Boolean = False): UnicodeString;
 var I, N, Skipped, PC, L, C: Integer; T: PFuncTemplate; Nm: UnicodeString; Raising, UserSrc: Boolean;
   B: TTraceText;
 begin
-  B.C := nil;
+  B.P := @B.F[0];
   B.N := 0;
+  B.Cap := TRACE_INLINE;
   N := 0;
   Skipped := 0;
   Raising := NativeRaising;
@@ -4500,7 +4604,7 @@ begin
     TracePut(B, TRACE_MORE_CLOSE);
   end;
   SetLength(Result, B.N);
-  if B.N > 0 then Move(B.C[0], PWideChar(Result)^, B.N * SizeOf(WideChar));
+  if B.N > 0 then Move(B.P^, PWideChar(Result)^, B.N * SizeOf(WideChar));
 end;
 
 function StackFramesNow: UnicodeString;
@@ -9268,6 +9372,53 @@ procedure GenDone(G: PObj); inline;
 begin
   SetKindFlags(G, 3);
   if G^.OKind = okGenerator then G^.Aux2 := VUndefined;
+end;
+
+function ActivationNow: TActivation;
+begin
+  Result.Frames := FrameTop;
+  Result.Handlers := HandlerTop;
+  Result.Stack := StackTop;
+  Result.Roots := TempTop;
+  Result.Realm := CurRealm;
+  Result.Nesting := {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth{$ELSE}0{$ENDIF};
+end;
+
+procedure UnwindActivation(const Kept: TActivation);
+var Fr: PFrame;
+begin
+  while FrameTop > Kept.Frames do
+  begin
+    Fr := FrameAt(FrameTop - 1);
+    CloseUpvals(Fr^.Base);
+    { a generator's frame (GeneratorResume, for-of) }
+    if Fr^.Kind in [3, 4] then GenDone(ObjOf(Fr^.NewTarget));
+    Dec(FrameTop);
+  end;
+  if HandlerTop > Kept.Handlers then HandlerTop := Kept.Handlers;
+  StackTop := Kept.Stack;
+  InjectThrow := False;
+  GenYielded := False;
+  Pending := VUndefined;
+  CurNewTarget := VUndefined;
+  ConstructNT := VUndefined;
+  if CurRealm <> Kept.Realm then SwitchRealm(Kept.Realm);
+  if TempTop > Kept.Roots then PopRoots(TempTop - Kept.Roots);
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  NativeDepth := Kept.Nesting;
+  {$ENDIF}
+end;
+
+{ the slot that the next call's frame takes }
+procedure MarkCalls;
+begin
+  EnsureFrameSlot;
+  FrameAt(FrameTop)^.Tpl := nil;
+end;
+
+function CallsSinceMark: Boolean;
+begin
+  Result := FrameAt(FrameTop)^.Tpl <> nil;
 end;
 
 { Mode: 0 next, 1 throw, 2 return }

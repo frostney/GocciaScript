@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.UnicodeStringList;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.UnicodeStringList;
 
 type
   TSampler = class(TThread)
@@ -829,6 +829,15 @@ begin
   if (Length(Raw) >= 3) and (Raw[1] = #$EF) and (Raw[2] = #$BB) and (Raw[3] = #$BF) then Delete(Raw, 1, 3);
   SrcText := DecodeSource(Raw);
   Raw := '';
+  try
+    CheckTextLength(Length(SrcText));
+  except
+    on E: ETextTooLong do
+    begin
+      WriteLn('parse error: ', E.Message);
+      Halt(2);
+    end;
+  end;
   if TestMode then RunTestFile(FileName, SrcText, Limits, EntryProfile.AnnexB);
   { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB (1 MiB on WebAssembly) }
   HeapInit(EngineNurseryBytes);

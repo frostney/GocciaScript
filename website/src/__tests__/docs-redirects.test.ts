@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import type { ReactElement } from "react";
 import { DocsIndex } from "@/components/docs-index";
 import { DocsMovedAnchors } from "@/components/docs-moved-anchors";
+import { DOCS_MOVED, movedTo } from "@/lib/docs-moved";
+import { docsSections } from "@/lib/docs-sections";
 import { docsSource } from "@/lib/docs-source";
 import nextConfig from "../../next.config.mjs";
 
@@ -37,5 +39,24 @@ describe("docs redirects", () => {
   test("/docs sends a link to a heading of the README on to its page", () => {
     const { children } = DocsIndex().props as { children: ReactElement[] };
     expect(children.map(({ type }) => type)).toContain(DocsMovedAnchors);
+  });
+
+  test("a link to a heading that moved to another page finds it there", async () => {
+    const hrefs = (await docsSections()).map(({ href }) => href);
+    for (const [from, moved] of Object.entries(DOCS_MOVED))
+      for (const [anchor, to] of Object.entries(moved)) {
+        expect(hrefs).not.toContain(`/docs/${from}#${anchor}`);
+        expect(hrefs).toContain(`/docs/${to}#${anchor}`);
+      }
+  });
+
+  test("a heading that no page took leads nowhere", () => {
+    const moved = DOCS_MOVED.embedding;
+    expect(movedTo("reading-a-closure", moved)).toBe("raw-values");
+    expect(movedTo("no-such-heading", moved)).toBeUndefined();
+    // names that every object inherits
+    expect(movedTo("constructor", moved)).toBeUndefined();
+    expect(movedTo("toString", moved)).toBeUndefined();
+    expect(movedTo("installation")).toBe("overview");
   });
 });

@@ -11,6 +11,7 @@ ThreadStateAdd(AsyncGenNextFn, SizeOf(AsyncGenNextFn), 'Goccia.Promise.AsyncGenN
 ThreadStateAdd(Jobs, SizeOf(Jobs), 'Goccia.Promise.Jobs');
 ThreadStateAdd(Scratch, SizeOf(Scratch), 'Goccia.Promise.Scratch');
 ThreadStateAdd(AsyncCtx, SizeOf(AsyncCtx), 'Goccia.Promise.AsyncCtx');
+ThreadStateAdd(EntryAsyncCtx, SizeOf(EntryAsyncCtx), 'Goccia.Promise.EntryAsyncCtx');
 ThreadStateAdd(AsyncCtxRootedGen, SizeOf(AsyncCtxRootedGen), 'Goccia.Promise.AsyncCtxRootedGen');
 ThreadStateAdd(JobHead, SizeOf(JobHead), 'Goccia.Promise.JobHead');
 ThreadStateAdd(JobCount, SizeOf(JobCount), 'Goccia.Promise.JobCount');

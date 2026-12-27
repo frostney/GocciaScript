@@ -618,6 +618,64 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
   }
 });
 
+await section("Runners: a Script's failed static import is located at the name it was run under...", async () => {
+  // #3614: a missing module or export in a Script's static import is reported at the name the Script was run
+  // under, in the text, its code frame and the JSON, as its other errors are; a bytecode Script's at its file's path
+  // with its source's extension, as its frames are.
+  const tmp = makeNativeTmp();
+  try {
+    mkdirSync(join(tmp, "sub"), { recursive: true });
+    writeFileSync(join(tmp, "dep.js"), "export const a = 1;\n");
+    writeFileSync(join(tmp, "sub", "dep.js"), "export const zz = 'sub';\n");
+    const missingModule = 'const q = 1;\nimport "./nope.js";\n';
+    const missingExport = 'const q = 1;\nimport { zz } from "./dep.js";\nconsole.log(zz);\n';
+    const run = (args: string[], source?: string) => {
+      const proc = spawnSync([resolve(RUNNER), ...args, "--source-type=script", "--allow-read=."], {
+        cwd: tmp,
+        stdin: source === undefined ? "ignore" : new TextEncoder().encode(source),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
+    };
+    for (const [what, source, type] of [["a missing module", missingModule, "RuntimeError"],
+      ["a missing export", missingExport, "SyntaxError"]] as const) {
+      writeFileSync(join(tmp, "s.js"), source);
+      for (const [from, args, stdin, name] of [["a file", ["s.js"], undefined, "s.js"],
+        ["stdin", ["-"], source, "<stdin>"]] as const) {
+        const text = run([...args], stdin);
+        if (text.exitCode !== 1 || !text.out.includes(`${type}: `) || !text.out.includes(`  --> ${name}:2:1\n`))
+          throw new Error(`${what} from ${from} should be located at ${name}:2:1: ${text.out}`);
+        if (type === "SyntaxError" && !text.out.includes(`  --> ${name}:2:1\n   1 | const q = 1;\n   2 | import { zz }`))
+          throw new Error(`${what} from ${from} should frame the declaration: ${text.out}`);
+        if (text.out.includes(`--> ${tmp}`)) throw new Error(`${what} from ${from} should not be located at its absolute path: ${text.out}`);
+        const json = JSON.parse(run([...args, "--output=compact-json"], stdin).stdout);
+        const error = json.files?.[0]?.error;
+        if (error?.type !== type || error?.fileName !== name || error?.line !== 2 || error?.column !== 1)
+          throw new Error(`${what} from ${from} should name ${name} in the JSON: ${JSON.stringify(error)}`);
+      }
+    }
+    // a Script of the same name in another directory is located at its own name and resolves from its own directory
+    writeFileSync(join(tmp, "s.js"), missingExport);
+    writeFileSync(join(tmp, "sub", "s.js"), missingExport);
+    const both = JSON.parse(run(["s.js", "sub/s.js", "--output=compact-json"]).stdout);
+    const files = (both.files ?? []).map((file: { fileName: string; ok: boolean; output: string[]; error?: { fileName: string } }) =>
+      [file.fileName, file.ok, file.output.join(""), file.error?.fileName ?? null]);
+    if (!isDeepStrictEqual(files, [["s.js", false, "", "s.js"], ["sub/s.js", true, "sub", null]]))
+      throw new Error(`two Scripts named s.js should stay two Scripts: ${JSON.stringify(both.files)}`);
+    // a bytecode Script is located at its file's path with its source's extension, as its frames are
+    writeFileSync(join(tmp, "s.js"), missingModule);
+    const bundled = spawnSync([resolve(BUNDLER), "s.js", "--source-type=script", "--output=s.gbc"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    if (bundled.exitCode !== 0) throw new Error(`s.js should compile: ${bundled.stdout}${bundled.stderr}`);
+    const fromBytecode = run(["s.gbc"]);
+    if (fromBytecode.exitCode !== 1 || !fromBytecode.out.includes(`  --> ${join(tmp, "s.js")}:2:1\n`))
+      throw new Error(`a bytecode Script's missing module should be located at its source: ${fromBytecode.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
   // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
   // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and
@@ -9352,6 +9410,74 @@ await section("TestRunner: a snapshot whose property shape does not match runs n
           !failed[1].startsWith('Test "inline": Snapshot properties mismatched') ||
           readFileSync(snapshot, "utf8") !== written || readFileSync(file, "utf8") !== mismatched)
         throw new Error(`${label}: property mismatch (exit ${proc.exitCode}): ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a snapshot matcher that stops before it compares keeps its stored entry, as Vitest's does (#3613)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "checked.test.js");
+    const snapshot = join(tmp, "__snapshots__", "checked.test.js.snap");
+    // each test stops its matcher early: a received value that is no object, a shape comparison that throws or does
+    // not match, a serializer that throws, a hint that is no string, a soft failure before a second snapshot, and an
+    // inline matcher over an external entry of the same key
+    const source = [
+      'const throwing = () => ({ get a() { throw new Error("getter threw"); } });',
+      'test("not object", () => { expect(5).toMatchSnapshot({ a: 1 }); });',
+      'test("null", () => { expect(null).toMatchSnapshot({ a: 1 }); });',
+      'test("compare throws", () => { expect(throwing()).toMatchSnapshot({ a: 1 }); });',
+      'test("mismatch", () => { expect({ a: 2 }).toMatchSnapshot({ a: 1 }); });',
+      'test("serializer throws", () => { expect(throwing()).toMatchSnapshot(); });',
+      'test("hint", () => { expect(5).toMatchSnapshot({ a: 1 }, 5); });',
+      'test("soft", () => { expect.soft(5).toMatchSnapshot({ a: 1 }); expect(2).toMatchSnapshot(); });',
+      'test("inline not object", () => { expect(5).toMatchInlineSnapshot({ a: 1 }); });',
+      'test("inline serializer throws", () => { expect(throwing()).toMatchInlineSnapshot(); });',
+      "",
+    ].join("\n");
+    const header = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
+    const entries = (keys: string[]) =>
+      header + keys.map((k) => `exports[\`${k}\`] = \`${k === "soft 2" ? "2" : '"kept"'}\`;\n`).join("\n");
+    const kept = ["compare throws 1", "hint > 5 1", "inline not object 1", "mismatch 1", "not object 1", "null 1",
+      "serializer throws 1", "soft 1", "soft 2"];
+    const seed = entries([...kept.slice(0, 3), "inline serializer throws 1", ...kept.slice(3)]);
+    const notObject = "Error: Received value must be an object when the matcher has properties";
+    const failures = [
+      `Test "not object": ${notObject}`,
+      `Test "null": ${notObject}`,
+      'Test "compare throws": Error: getter threw',
+      'Test "mismatch": Snapshot properties mismatched',
+      'Test "serializer throws": Error: getter threw',
+      `Test "hint": ${notObject}`,
+      `Test "soft": ${notObject}`,
+      `Test "inline not object": ${notObject}`,
+      'Test "inline serializer throws": Error: getter threw',
+    ];
+    // what Vitest 4.1.10 does from the same file: every early exit marks its key checked, but a serializer that
+    // throws under an inline matcher leaves the external entry of its key unchecked, so CI reports it obsolete and
+    // -u removes it
+    for (const [label, extra, env, obsolete, after] of [
+      ["local", [], localEnv, [], seed],
+      ["CI", [], { ...localEnv, CI: "1" }, ["Obsolete snapshot: inline serializer throws 1"], seed],
+      ["update", ["-u"], localEnv, [], entries(kept)],
+    ] as const) {
+      writeFileSync(file, source);
+      mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
+      writeFileSync(snapshot, seed);
+      const proc = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      });
+      const failed: string[] = JSON.parse(proc.stdout.toString()).files[0].failedTests.map((f: string) => f.split("\n")[0]);
+      const written = existsSync(snapshot) ? normalizeLineEndings(readFileSync(snapshot, "utf8")) : null;
+      if (proc.exitCode !== 1 || JSON.stringify(failed) !== JSON.stringify([...failures, ...obsolete]) ||
+          written !== after || readFileSync(file, "utf8") !== source)
+        throw new Error(`${label}: early snapshot exits (exit ${proc.exitCode}), failures ${JSON.stringify(failed)}, file ${JSON.stringify(written)}`);
     }
   } finally {
     clean(tmp);
@@ -24242,12 +24368,18 @@ await section("Memory budget: a string result is reserved before it is made (#28
 // 4-character appends took 48 s, 5 s of it on the CPU, where main takes
 // 0.06 s. The work is counted, not timed: the collections, and the bytes
 // allocated during the run, which count every copy. One copy per append gives
-// tens of thousands of collections and gigabytes of copies; these runs make at
-// most 41 collections and allocate under 9 times the limit. The string reaches
-// at least 40% of the limit (45% to 48% here), so a rule that refuses early
-// fails too, and the peak stays within the limit. 9 MiB and 24 MiB took that
-// path for the appends, 9 MiB and 16 MiB for btoa, which builds its result by
-// appending.
+// tens of thousands of collections and gigabytes of copies; these runs allocate
+// under 9 times the limit. How many minor collections they take depends on the
+// room the last buffer leaves, which a few bytes of the heap decide: the
+// nursery takes no more than that room, but never less than 64 KiB
+// (NURSERY_MIN_ROOM). The
+// same btoa run makes 34 collections at 15,104 KiB and over 300 at 15,040 KiB,
+// at most one of them major, for about the same bytes. So a collection for each
+// 64 KiB allocated is expected work, and 200 more are allowed. The string
+// reaches at least 40% of the limit (45% to 48% here), so a rule that refuses
+// early fails too, and the peak stays within the limit. 9 MiB and 24 MiB took
+// that path for the appends, 9 MiB and 16 MiB for btoa, which builds its result
+// by appending.
 await section("Memory budget: appends near the limit regrow a few times, not at every append (#2890)...", async () => {
   const tmp = makeTmp();
   try {
@@ -24296,8 +24428,9 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
       }
       if (gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
-      if (gc.collections > 200)
-        failures.push(`${label}: ${gc.collections} collections, more than 200: the buffer regrows at every append`);
+      const most = 200 + Math.ceil(gc.allocatedDuringRunBytes / (64 * 1024));
+      if (gc.collections > most)
+        failures.push(`${label}: ${gc.collections} collections for ${gc.allocatedDuringRunBytes} bytes allocated, more than ${most}: the buffer regrows at every append`);
       if (gc.allocatedDuringRunBytes > 16 * gc.limitBytes)
         failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 16 times the limit: the string is copied at every append`);
       if (grows && Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)

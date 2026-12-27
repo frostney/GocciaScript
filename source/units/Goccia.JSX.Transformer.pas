@@ -79,14 +79,50 @@ type
       // A brace copied and not yet closed: whether it holds members, as a
       // class's or an interface's body, an object literal and an object type
       // do, and how deep parentheses nest where it opens.
+      // IsClass marks a class's body, where a `:` that is no conditional's
+      // starts a type annotation (NoteColon), and EndsStatement a brace whose
+      // `}` ends a statement, a block's or an interface's body, after which
+      // another statement may start on the same line: `if (v) {} <b />`.
+      // ReadsValue marks a brace that holds members while a member's value is
+      // read, from a property's `:` or a field's `=` to the next `,`, `;` or
+      // member: no member starts in it (IsMemberStart).
       TOpenBrace = record
         HoldsMembers: Boolean;
+        IsClass: Boolean;
+        EndsStatement: Boolean;
+        ReadsValue: Boolean;
         ParenDepth: Integer;
       end;
+      // The body a head waits for: a class's, an interface's or a function
+      // declaration's, and whether its `}` ends a statement.
+      TBodyKind = (bykClass, bykInterface, bykFunction);
       TOpenBody = record
         BraceCount: Integer;
         ParenDepth: Integer;
+        Kind: TBodyKind;
+        EndsStatement: Boolean;
       end;
+      // A level of nesting: the top level, a parenthesis, a square bracket or
+      // a brace copied and not yet closed, or a template's substitution.
+      // Questions counts the `?` of conditionals in it that wait for their
+      // `:`, CasePending whether a `case` in it waits for its `:`, OpenBefore
+      // is the FLastSignificant before its opener, and AtMemberStart whether
+      // a square bracket opened where a member's name starts, `[k]?<T>()`.
+      TNestKind = (nkTop, nkParen, nkSquare, nkBrace, nkSubstitution);
+      // A tag name: a name (`div`, `my-element`, `Foo`), a namespaced name
+      // (`svg:rect`) or a member name (`ui.Button`).
+      TJSXTagNameKind = (tnkName, tnkNamespaced, tnkMember);
+      TNestLevel = record
+        Kind: TNestKind;
+        Questions: Integer;
+        CasePending: Boolean;
+        OpenBefore: Integer;
+        AtMemberStart: Boolean;
+        DeclarationOpen: Boolean;
+      end;
+      // Where the decorator being read stands: before a class's member, before
+      // a statement (a class declaration), or neither.
+      TDecoratorKind = (dkNone, dkMember, dkStatement);
       // An element read inside an expression container: its input positions,
       // Finish exclusive, the line and column after it, and whether it spans
       // lines.
@@ -198,20 +234,55 @@ type
     FBodies: array of TOpenBody;
     FBodyCount: Integer;
     // The FLastSignificant of the last `:` that ends a `case`, a `default`
-    // or a label, whose block holds statements (NoteColon). Whether a
-    // `case` waits for its `:`, how many braces, parentheses and square
-    // brackets are open where it stands, and how many `?` of conditionals in
-    // its expression wait for theirs. And where the last word ends, and the
-    // FLastSignificant before it.
+    // or a label, whose block holds statements (NoteColon).
     FStatementColon: Integer;
-    FCasePending: Boolean;
-    FCaseBraceCount: Integer;
-    FCaseParenDepth: Integer;
-    FCaseQuestions: Integer;
-    FCaseSquareDepth: Integer;
-    FSquareDepth: Integer;
+    // The levels of nesting, the top level first and the innermost last
+    // (PushNest, PopNest), and the OpenBefore of the level closed last. Each
+    // level holds the `?`s of conditionals that wait for their `:`, whether a
+    // `case` waits for its `:`, and whether a `let`, `const`, `var` or `using`
+    // declaration is open on it.
+    FNest: array of TNestLevel;
+    FNestCount: Integer;
+    FClosedOpenBefore: Integer;
+    // The FLastSignificant at which the last name ends that stands where a
+    // member's name starts, in a brace that holds members (NoteMemberName),
+    // or 0; and whether a `#` stood there. A `?` right after such a name
+    // marks an optional member, `m?<T>(t: T): T`, and is no conditional's.
+    FMemberNameEnd: Integer;
+    FHashAtMemberStart: Boolean;
+    // The FLastSignificant of a generator method's `*` where a member's name
+    // starts, `*m<T>() {}`, or 0; and of the last `*` right after `function`.
+    FGeneratorStarEnd: Integer;
+    FFunctionStarEnd: Integer;
+    // The FLastSignificant of the last optional member's `?`.
+    FOptionalMemberEnd: Integer;
+    // The FLastSignificant of the `)` that closed a statement's header last,
+    // and of a type alias's last character: a brace right after either opens
+    // a block (OpenBrace).
+    FHeaderCloseEnd: Integer;
+    FAliasTypeLast: Integer;
+    // Whether the last word stood at the start of a line after an
+    // expression's end, where a statement may start: a label (NoteColon).
+    FLastWordAfterBreak: Boolean;
+    // The token kind before the word being copied (CopyIdentifierOrKeyword).
+    FWordKindBefore: TLastTokenKind;
+    // Where the last word ends, the FLastSignificant before it and the token
+    // kind before it (NoteStatementWord).
     FLastWordEnd: Integer;
     FLastWordBefore: Integer;
+    FLastWordKindBefore: TLastTokenKind;
+    // Where the decorator being read last ends, after its `@`, its name, its
+    // dotted names or its parentheses, and where it stands (CopyOperator).
+    FDecoratorEnd: Integer;
+    FDecoratorKind: TDecoratorKind;
+    // Where the scan of the last type parameter list that did not close
+    // stopped: a `<` before it opens none either (NoteTypeParameterList).
+    // So for the type of a type alias (NoteAliasType), a return type after a
+    // `)` that no `=>` follows (ArrowReturnTypeFollows) and the type
+    // arguments of a heritage clause (NoteHeritageTypeArguments).
+    FTypeParametersFailedAt: Integer;
+    FAliasTypeFailedAt: Integer;
+    FReturnTypeFailedAt: Integer;
     FCalleeEnd: Integer;
     // FNewTypeArgumentsEnd is the FLastSignificant of the `>` that closes type
     // arguments after a callee: a template there goes on with the callee, as
@@ -289,13 +360,39 @@ type
     procedure OpenParen;
     function CloseParen: Boolean;
     procedure OpenBrace(const ABefore: Integer);
-    procedure CloseBrace;
-    procedure ExpectBody;
+    function CloseBrace: Boolean;
+    procedure ExpectBody(const AKind: TBodyKind;
+      const AEndsStatement: Boolean);
+    function IsStatementStart(const ABefore: Integer;
+      const AKindBefore: TLastTokenKind): Boolean;
     function InStatements: Boolean;
     procedure NoteStatementWord(const AWord: string;
       const AStart, ABefore: Integer);
     procedure NoteColon(const ABefore: Integer);
+    procedure NoteQuestion(const ABefore: Integer);
+    procedure NoteTypeAnnotation;
+    function ArrowReturnTypeFollows: Boolean;
+    procedure NoteAliasType;
+    procedure NoteTypeParameterList;
+    procedure NoteMemberName(const ABefore: Integer;
+      const AKindBefore: TLastTokenKind; const AWord: string = '');
+    function IsMemberStart(const ABefore: Integer;
+      const AKindBefore: TLastTokenKind;
+      const AOpensSquare: Boolean = False): Boolean;
+    function MemberStartsAt(const ABefore: Integer;
+      const AKindBefore: TLastTokenKind;
+      const AOpensSquare: Boolean = False): Boolean;
+    function ArrowReturnTypeAfter(const ABefore: Integer): Boolean;
+    function ClosesFunctionParameters: Boolean;
+    function ClosesCallArguments: Boolean;
+    function ListParser: TGocciaParser;
+    procedure NoteCallTypeArguments;
+    procedure NoteHeritageTypeArguments;
+    procedure PushNest(const AKind: TNestKind; const ABefore: Integer;
+      const AKindBefore: TLastTokenKind);
+    procedure PopNest;
     function InMembers: Boolean;
+    function NamesNamespaceBody(const ABefore: Integer): Boolean;
     procedure DropBodies(const AHere: Boolean);
     function IsForOfKeyword(const AStart: Integer): Boolean;
     function InForHeader: Boolean;
@@ -309,12 +406,17 @@ type
     function IsSpreadAt(const AIndex: Integer): Boolean;
     function FollowsOperand: Boolean;
     function RegexMayStart: Boolean;
+    function NameStartsAt(const AIndex: Integer): Boolean;
     function IdentifierEndAt(const AIndex: Integer): Integer;
     function IsIdentifierStart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsIdentifierPart(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
     procedure TransformJSXElement;
-    function ReadJSXTagName: string;
+    function ReadJSXTagName(out AKind: TJSXTagNameKind;
+      out ALineBreaks: Integer): string;
+    function TagNameIsString(const ATagName: string;
+      const AKind: TJSXTagNameKind): Boolean;
+    function JSXNameEndAt(const AIndex: Integer): Integer;
     function SkipTriviaAt(const AIndex: Integer): Integer;
     function SkipQuotedAt(const AIndex, ADepth: Integer): Integer;
     function JSXTypeArgumentsStart(const AIndex: Integer): Integer;
@@ -384,6 +486,8 @@ uses
 
 const
   INITIAL_TOKEN_CAPACITY = 64;
+  // Levels of nesting room made at the start, doubled when they fill.
+  INITIAL_NEST_CAPACITY = 8;
 
   // The characters that end an operator after which an operand may start.
   OPERAND_MAY_FOLLOW_CHARS = ['(', '[', ',', ':', '?', '=', '<', '+', '-', '*',
@@ -537,6 +641,14 @@ begin
   FTokenCount := 0;
   FCollectComments := ACollectComments;
   FCommentCount := 0;
+  SetLength(FNest, INITIAL_NEST_CAPACITY);
+  FNestCount := 1;
+  FNest[0].Kind := nkTop;
+  FNest[0].Questions := 0;
+  FNest[0].CasePending := False;
+  FNest[0].OpenBefore := 0;
+  FNest[0].AtMemberStart := False;
+  FNest[0].DeclarationOpen := False;
   FOutput := TStringBuffer.Create(Length(ASource));
   FSourceMap := TGocciaSourceMap.Create('');
   FSourceMap.AddSource('');
@@ -656,8 +768,8 @@ end;
 // none of its branches consume calls this once per iteration with its own guard
 // variable, initialised to 0 (FPos is 1-based, so the first iteration always
 // passes). A stalled FPos means the transformer is scanning input that only
-// looked like JSX — a TypeScript type annotation such as `: <T>(x: T) => T` is
-// enough to get here — and without the guard the loop spins forever at 100% CPU
+// looked like JSX — a child `<T,` among an element's children is enough to
+// get here — and without the guard the loop spins forever at 100% CPU
 // instead of reporting the error.
 procedure TGocciaJSXTransformer.RequireScanProgress(var AGuardPosition: Integer;
   const AContext: TScanContext);
@@ -856,7 +968,9 @@ begin
       // backtick in its strings, templates, comments, regular expressions
       // or elements does not end it, and its elements are transformed.
       FLastTokenKind := ltkOperator;
+      PushNest(nkSubstitution, FLastSignificant, FLastTokenKind);
       TransformSource(True);
+      PopNest;
       if not IsAtEnd then
         CopyChar;
     end
@@ -962,16 +1076,34 @@ end;
 function TGocciaJSXTransformer.CopyIdentifierOrKeyword: string;
 var
   Before, OperandEnd, Start: Integer;
+  KindBefore: TLastTokenKind;
 begin
   Start := FPos;
   Before := FLastSignificant;
+  KindBefore := FLastTokenKind;
+  FWordKindBefore := KindBefore;
   OperandEnd := 0;
-  if FollowsOperand then
+  // An object literal's `}` ends an operand too, `{ m: 1 } as T`, but not a
+  // class member's body.
+  if FollowsOperand or ((FLastTokenKind = ltkExpressionEnd) and
+     (FLastSignificant > 0) and (FSource[FLastSignificant] = '}') and
+     (not InMembers or FBraces[FBraceCount - 1].ReadsValue)) then
     OperandEnd := FLastSignificant;
   while not IsAtEnd and (IsIdentifierPart(CurrentChar) or
         IsNonASCIINamePart(CurrentChar)) do
     CopyChar;
   Result := Copy(FSource, Start, FPos - Start);
+  // `let` and `x: T` on the next line declare x.
+  FLastWordAfterBreak := (KindBefore = ltkLineBreak) and
+    not (EndsInKeyword(Before, KEYWORD_LET) or
+         EndsInKeyword(Before, KEYWORD_CONST) or
+         EndsInKeyword(Before, KEYWORD_VAR) or
+         EndsInKeyword(Before, KEYWORD_USING));
+  // A decorator's name, `@d` and `@a.b`.
+  if (FDecoratorKind <> dkNone) and (Before = FDecoratorEnd) and
+     CharInSet(FSource[Before], ['@', '.']) then
+    FDecoratorEnd := FLastSignificant;
+  NoteMemberName(Before, KindBefore, Result);
   FLastTokenKind := TokenKindAfterWord(Result, Start, Before);
   NoteTypeAfterWord(Result, Start, OperandEnd);
   NoteCalleeWord(Result, Before);
@@ -992,6 +1124,7 @@ procedure TGocciaJSXTransformer.NoteDeclarationHead(const AWord: string;
 var
   Next: Char;
   NextStart: Integer;
+  Starts: Boolean;
 begin
   if IsMemberName(AStart) then
     Exit;
@@ -1003,7 +1136,9 @@ begin
   begin
     FTypeParametersMayFollow := FLastSignificant;
     if FDeclarationKeyword = KEYWORD_INTERFACE then
-      ExpectBody;
+      ExpectBody(bykInterface, True)
+    else if FDeclarationKeyword = KEYWORD_TYPE then
+      NoteAliasType;
     FDeclarationKeywordEnd := 0;
     Exit;
   end;
@@ -1028,24 +1163,147 @@ begin
        (HasLineBreakBetween(ABefore + 1, AStart) and
         not CharInSet(FSource[ABefore], OPERAND_MAY_FOLLOW_CHARS))) then
       Exit;
+    // A type alias or an interface is a statement: `for (const type of xs)`
+    // names a binding.
+    if ((AWord = KEYWORD_INTERFACE) or (AWord = KEYWORD_TYPE)) and
+       not IsStatementStart(ABefore, FWordKindBefore) then
+      Exit;
     FDeclarationKeyword := AWord;
     FDeclarationKeywordEnd := FLastSignificant;
     if (AWord = KEYWORD_CLASS) or (AWord = KEYWORD_FUNCTION) then
       FTypeParametersMayFollow := FLastSignificant;
+    // A declaration is a statement, and another may follow its body on the
+    // same line: `function f() {} <b />`.
     if AWord = KEYWORD_CLASS then
-      ExpectBody;
+      ExpectBody(bykClass, IsStatementStart(ABefore, FWordKindBefore))
+    else if AWord = KEYWORD_FUNCTION then
+    begin
+      // `async function f() {}` is a declaration where the `async` starts a
+      // statement, on the same line as `function`.
+      if (ABefore > 0) and (ABefore = FLastWordEnd) and
+         EndsInKeyword(ABefore, KEYWORD_ASYNC) and
+         not HasLineBreakBetween(ABefore + 1, AStart) then
+        Starts := IsStatementStart(FLastWordBefore, FLastWordKindBefore)
+      else
+        Starts := IsStatementStart(ABefore, FWordKindBefore);
+      if Starts then
+        ExpectBody(bykFunction, True);
+    end;
   end;
 end;
 
-// The next brace that opens here is the body of the class or interface whose
-// head is being read.
-procedure TGocciaJSXTransformer.ExpectBody;
+// The next brace that opens here is the body of the class, interface or
+// function declaration, as AKind says, whose head is being read, and
+// AEndsStatement says whether its `}` ends a statement.
+procedure TGocciaJSXTransformer.ExpectBody(const AKind: TBodyKind;
+  const AEndsStatement: Boolean);
 begin
   if FBodyCount = Length(FBodies) then
     SetLength(FBodies, 2 * FBodyCount + 4);
   FBodies[FBodyCount].BraceCount := FBraceCount;
   FBodies[FBodyCount].ParenDepth := FParenDepth;
+  FBodies[FBodyCount].Kind := AKind;
+  FBodies[FBodyCount].EndsStatement := AEndsStatement;
   Inc(FBodyCount);
+end;
+
+// Whether a statement starts after the FLastSignificant ABefore, whose token
+// kind was AKindBefore: where statements stand, at the start of the input,
+// after a `;`, `{` or `}`, a statement's header, a `case`'s, a `default`'s
+// or a label's `:`, a decorator that stands where a statement starts, an
+// `export`, a `default`, a `declare` or an `abstract`, or on the line after
+// an expression's end.
+function TGocciaJSXTransformer.IsStatementStart(const ABefore: Integer;
+  const AKindBefore: TLastTokenKind): Boolean;
+begin
+  Result := InStatements and ((ABefore = 0) or
+    CharInSet(FSource[ABefore], [';', '{', '}']) or
+    (AKindBefore = ltkLineBreak) or (ABefore = FStatementColon) or
+    ((ABefore = FDecoratorEnd) and (FDecoratorKind = dkStatement) and
+     (FSource[ABefore] <> '@')) or
+    (ABefore = FHeaderCloseEnd) or EndsInKeyword(ABefore, KEYWORD_EXPORT) or
+    EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
+    EndsInKeyword(ABefore, KEYWORD_DECLARE) or
+    EndsInKeyword(ABefore, KEYWORD_ABSTRACT));
+end;
+
+(* Notes the type parameter list that opens at FPos as a type (FTypeEnd), so
+  that no `<` in its constraints and defaults opens an element: one after a
+  declaration's head (NoteDeclarationHead), and one with a `(` after it after
+  a member's name (`m<T extends { f: <U>() => U }>() {}`) or where a generic
+  arrow function starts (OpensTypeParameterList). *)
+procedure TGocciaJSXTransformer.NoteTypeParameterList;
+var
+  Head: Boolean;
+  ListEnd, NameStart, StoppedAt: Integer;
+begin
+  if FPos < FTypeParametersFailedAt then
+    Exit;
+  Head := (FTypeParametersMayFollow > 0) and
+    (FLastSignificant = FTypeParametersMayFollow);
+  if not Head and
+     not ((FMemberNameEnd > 0) and (FLastSignificant = FMemberNameEnd)) and
+     not ((FOptionalMemberEnd > 0) and
+          (FLastSignificant = FOptionalMemberEnd)) then
+  begin
+    if not IsJSXContext then
+      Exit;
+    NameStart := SkipTriviaAt(FPos + 1);
+    if not NameStartsAt(NameStart) or
+       not StartsAssignmentExpression or
+       not OpensTypeParameterList(NameStart) then
+      Exit;
+  end;
+  ListEnd := JSXTypeArgumentsEnd(FPos, StoppedAt);
+  if ListEnd = 0 then
+  begin
+    // A `<` that the scan passed is not scanned again, so the pass stays
+    // linear.
+    if StoppedAt > FTypeParametersFailedAt then
+      FTypeParametersFailedAt := StoppedAt;
+    Exit;
+  end;
+  if not Head and (CharAt(SkipTriviaAt(ListEnd)) <> '(') then
+    Exit;
+  FTypeEnd := ListEnd;
+  if ListEnd > FTypeScannedTo then
+    FTypeScannedTo := ListEnd;
+end;
+
+(* Notes the type of the type alias whose name was just copied, as a type
+  (FTypeEnd): what stands between the `=` after the name, and its type
+  parameter list if any, and the type's end. An element holds a `/`, which no
+  type does, so none can start in it: `type R = () => { m` and `<T>(t: T): T }`
+  on the next line is a method signature. *)
+procedure TGocciaJSXTransformer.NoteAliasType;
+var
+  Next, TypeEnd, StoppedAt: Integer;
+begin
+  if (FPos < FTypeScannedTo) or (FPos < FAliasTypeFailedAt) then
+    Exit;
+  Next := SkipTriviaAt(FPos);
+  if CharAt(Next) = '<' then
+  begin
+    Next := JSXTypeArgumentsEnd(Next, StoppedAt);
+    if Next = 0 then
+    begin
+      // `type A<` repeated: a name before where the scan stopped is not
+      // scanned again, so the pass stays linear.
+      if StoppedAt > FAliasTypeFailedAt then
+        FAliasTypeFailedAt := StoppedAt;
+      Exit;
+    end;
+    Next := SkipTriviaAt(Next);
+  end;
+  if (CharAt(Next) <> '=') or CharInSet(CharAt(Next + 1), ['=', '>']) then
+    Exit;
+  TypeEnd := TypeEndAt(Next + 1, 0, StoppedAt);
+  if StoppedAt > FTypeScannedTo then
+    FTypeScannedTo := StoppedAt;
+  if TypeEnd = 0 then
+    Exit;
+  FTypeEnd := TypeEnd;
+  FAliasTypeLast := TypeEnd - 1;
 end;
 
 // Heads that end with no body: those in a brace that closed, and with AHere
@@ -1072,7 +1330,8 @@ end;
   statements. *)
 procedure TGocciaJSXTransformer.OpenBrace(const ABefore: Integer);
 var
-  HoldsMembers, OperandMayStart: Boolean;
+  HoldsMembers, OperandMayStart, IsClass, EndsStatement: Boolean;
+  BodyEnd, StoppedAt: Integer;
   C: Char;
 begin
   OperandMayStart := (ABefore > 0) and
@@ -1082,19 +1341,50 @@ begin
   // A brace where an operand may start, in a head, opens an object type in
   // it, `extends B<{ a: 1 }>`, `<A = {}>` or `<T extends { id: string }>`,
   // and the body is still to come.
+  IsClass := False;
+  EndsStatement := False;
   if (FBodyCount > 0) and
      (FBraceCount = FBodies[FBodyCount - 1].BraceCount) and
      (FParenDepth = FBodies[FBodyCount - 1].ParenDepth) and
      not OperandMayStart then
   begin
     Dec(FBodyCount);
-    HoldsMembers := True;
+    HoldsMembers := FBodies[FBodyCount].Kind <> bykFunction;
+    IsClass := FBodies[FBodyCount].Kind = bykClass;
+    EndsStatement := FBodies[FBodyCount].EndsStatement;
+    // An interface's body is a type, which holds no element.
+    if FBodies[FBodyCount].Kind = bykInterface then
+    begin
+      if FPos > FTypeScannedTo then
+      begin
+        BodyEnd := BracketsEndAt(FPos - 1, StoppedAt);
+        if StoppedAt > FTypeScannedTo then
+          FTypeScannedTo := StoppedAt;
+        // Up to its `}`, after which a statement may start (CloseBrace).
+        if BodyEnd > 0 then
+          FTypeEnd := BodyEnd - 1;
+      end;
+    end;
   end
   else if ABefore = 0 then
-    HoldsMembers := False
-  // The block of a `case`, a `default` or a label holds statements.
-  else if ABefore = FStatementColon then
-    HoldsMembers := False
+  begin
+    HoldsMembers := False;
+    EndsStatement := True;
+  end
+  // Right after a template substitution's `${` or an expression container's
+  // `{` an operand starts: an object literal.
+  else if (FNest[FNestCount - 1].Kind = nkSubstitution) and
+     (ABefore = FNest[FNestCount - 1].OpenBefore) then
+    HoldsMembers := True
+  // The block of a `case`, a `default` or a label holds statements, and so
+  // does one after a statement's header, or after a type alias that a line
+  // break ended (`type Z = void` and `{` on the next line).
+  else if (ABefore = FStatementColon) or (ABefore = FHeaderCloseEnd) or
+     (ABefore = FAliasTypeLast) then
+  begin
+    HoldsMembers := False;
+    EndsStatement := True;
+  end
   // So does the body of a function whose return type is `void`, or a type
   // predicate's `void`.
   else if (ABefore = FLastWordEnd) and EndsInKeyword(ABefore, KEYWORD_VOID) and
@@ -1129,88 +1419,468 @@ begin
       HoldsMembers := (ABefore > 1) and (FSource[ABefore - 1] = '.')
     else
       HoldsMembers := False;
+    // A block's brace at a statement's start, or after `else`, `do`, `try`,
+    // `catch` or `finally`, and the body of a namespace, a module, an enum
+    // or `declare global`, where statements stand.
+    EndsStatement := not HoldsMembers and InStatements and
+      (CharInSet(C, ['{', '}', ';']) or EndsInKeyword(ABefore, KEYWORD_ELSE) or
+       EndsInKeyword(ABefore, KEYWORD_DO) or
+       EndsInKeyword(ABefore, KEYWORD_TRY) or
+       EndsInKeyword(ABefore, KEYWORD_CATCH) or
+       EndsInKeyword(ABefore, KEYWORD_FINALLY) or
+       EndsInKeyword(ABefore, KEYWORD_GLOBAL) or
+       NamesNamespaceBody(ABefore));
   end;
   if FBraceCount = Length(FBraces) then
     SetLength(FBraces, 2 * FBraceCount + 4);
   FBraces[FBraceCount].HoldsMembers := HoldsMembers;
+  FBraces[FBraceCount].IsClass := IsClass;
+  FBraces[FBraceCount].EndsStatement := EndsStatement;
+  FBraces[FBraceCount].ReadsValue := False;
   FBraces[FBraceCount].ParenDepth := FParenDepth;
   Inc(FBraceCount);
 end;
 
-procedure TGocciaJSXTransformer.CloseBrace;
+(* Whether the brace after the FLastSignificant ABefore opens the body of a
+  namespace, a module or an enum: whether that keyword comes before ABefore
+  and, between the two, a name or names joined by dots (`namespace N.M`), or
+  for a module a string (`module "x"`). *)
+function TGocciaJSXTransformer.NamesNamespaceBody(
+  const ABefore: Integer): Boolean;
+var
+  I, Steps: Integer;
+  Quote: Char;
+
+  procedure SkipWhiteSpaceBack;
+  begin
+    while (I > 0) and IsWhiteSpace(FSource[I]) do
+    begin
+      CountStep(Steps);
+      Dec(I);
+    end;
+  end;
+
+  function NamePartAt(const AIndex: Integer): Boolean;
+  begin
+    Result := (AIndex > 0) and (IsIdentifierPart(FSource[AIndex]) or
+      IsNonASCIINamePart(FSource[AIndex]));
+  end;
+
 begin
+  I := ABefore;
+  Steps := COMPILE_LIMIT_STEPS;
+  if (I > 0) and CharInSet(FSource[I], ['"', '''']) then
+  begin
+    Quote := FSource[I];
+    Dec(I);
+    while (I > 0) and (FSource[I] <> Quote) do
+    begin
+      CountStep(Steps);
+      Dec(I);
+    end;
+    if I = 0 then
+      Exit(False);
+    Dec(I);
+    SkipWhiteSpaceBack;
+    Exit(EndsInKeyword(I, KEYWORD_MODULE));
+  end;
+  repeat
+    if not NamePartAt(I) then
+      Exit(False);
+    while NamePartAt(I) do
+    begin
+      CountStep(Steps);
+      Dec(I);
+    end;
+    SkipWhiteSpaceBack;
+    if (I = 0) or (FSource[I] <> '.') then
+      Break;
+    Dec(I);
+    SkipWhiteSpaceBack;
+  until False;
+  Result := EndsInKeyword(I, KEYWORD_NAMESPACE) or
+    EndsInKeyword(I, KEYWORD_MODULE) or EndsInKeyword(I, KEYWORD_ENUM);
+end;
+
+// Closes a brace: whether its `}` ends a statement (TOpenBrace).
+function TGocciaJSXTransformer.CloseBrace: Boolean;
+begin
+  Result := False;
   if FBraceCount > 0 then
+  begin
     Dec(FBraceCount);
+    Result := FBraces[FBraceCount].EndsStatement;
+  end;
   DropBodies(False);
 end;
 
-// Whether members stand here: right in a brace that holds them, outside any
-// parentheses opened in it.
+// Whether members stand here: right in a brace that holds them, with no
+// parentheses, square brackets, template substitution or expression container
+// opened in it.
 function TGocciaJSXTransformer.InMembers: Boolean;
 begin
-  Result := (FBraceCount > 0) and FBraces[FBraceCount - 1].HoldsMembers and
+  Result := (FBraceCount > 0) and (FNest[FNestCount - 1].Kind = nkBrace) and
+    FBraces[FBraceCount - 1].HoldsMembers and
     (FBraces[FBraceCount - 1].ParenDepth = FParenDepth);
 end;
 
 // Whether statements stand here: at the top, or right in a brace that holds
-// them, outside any parentheses opened in it.
+// them, with nothing opened in it, as InMembers says.
 function TGocciaJSXTransformer.InStatements: Boolean;
 begin
   if FBraceCount = 0 then
-    Result := FParenDepth = 0
+    Result := (FParenDepth = 0) and (FNest[FNestCount - 1].Kind = nkTop)
   else
-    Result := not FBraces[FBraceCount - 1].HoldsMembers and
+    Result := (FNest[FNestCount - 1].Kind = nkBrace) and
+      not FBraces[FBraceCount - 1].HoldsMembers and
       (FBraces[FBraceCount - 1].ParenDepth = FParenDepth);
 end;
 
 { Notes the word AWord just copied at AStart, after the FLastSignificant
-  ABefore, for NoteColon: where it ends, and a `case` that starts a clause. }
+  ABefore, for NoteColon: where it ends, a `case` that starts a clause, and a
+  declaration that `let`, `const`, `var` or `using` opens. }
 procedure TGocciaJSXTransformer.NoteStatementWord(const AWord: string;
   const AStart, ABefore: Integer);
 begin
   FLastWordEnd := FLastSignificant;
   FLastWordBefore := ABefore;
-  if (AWord = KEYWORD_CASE) and not IsMemberName(AStart) and InStatements then
+  FLastWordKindBefore := FWordKindBefore;
+  if IsMemberName(AStart) or not InStatements then
+    Exit;
+  if AWord = KEYWORD_CASE then
   begin
-    FCasePending := True;
-    FCaseBraceCount := FBraceCount;
-    FCaseParenDepth := FParenDepth;
-    FCaseSquareDepth := FSquareDepth;
-    FCaseQuestions := 0;
-  end;
+    FNest[FNestCount - 1].CasePending := True;
+    FNest[FNestCount - 1].Questions := 0;
+  end
+  // `let a = 1, f: <T>(t: T) => T;`: a name after the declaration's `,` is
+  // declared too (NoteColon).
+  else if (AWord = KEYWORD_LET) or (AWord = KEYWORD_CONST) or
+     (AWord = KEYWORD_VAR) or (AWord = KEYWORD_USING) then
+    FNest[FNestCount - 1].DeclarationOpen := True;
 end;
 
-(* Notes the `:` just copied, after the FLastSignificant ABefore, when it ends
-  a `case` clause's expression, a `default` or a label (`done:`, a name
-  right after a `{`, `}`, `;`, `:`, a `)` such as an `if`'s or a loop's, a
-  `]`, the end of a string or a template, an `else` or a `do`) where
-  statements stand: the block after it holds statements, where a property's,
-  a type annotation's or a conditional's `:` comes before an object
-  (OpenBrace). *)
-procedure TGocciaJSXTransformer.NoteColon(const ABefore: Integer);
+// Opens a level after the FLastSignificant ABefore, whose token kind was
+// AKindBefore.
+procedure TGocciaJSXTransformer.PushNest(const AKind: TNestKind;
+  const ABefore: Integer; const AKindBefore: TLastTokenKind);
 begin
-  if not InStatements then
-    Exit;
-  if FCasePending and (FBraceCount = FCaseBraceCount) and
-     (FParenDepth = FCaseParenDepth) and (FSquareDepth = FCaseSquareDepth) then
+  if FNestCount = Length(FNest) then
+    SetLength(FNest, 2 * FNestCount);
+  FNest[FNestCount].Kind := AKind;
+  FNest[FNestCount].Questions := 0;
+  FNest[FNestCount].CasePending := False;
+  FNest[FNestCount].OpenBefore := ABefore;
+  FNest[FNestCount].AtMemberStart := (AKind = nkSquare) and
+    MemberStartsAt(ABefore, AKindBefore, True);
+  Inc(FNestCount);
+end;
+
+// Closes the innermost level, but never the top one, which a stray closing
+// bracket does not close either.
+procedure TGocciaJSXTransformer.PopNest;
+begin
+  if FNestCount > 1 then
   begin
-    if FCaseQuestions > 0 then
-    begin
-      Dec(FCaseQuestions);
-      Exit;
-    end;
-    FCasePending := False;
+    Dec(FNestCount);
+    FClosedOpenBefore := FNest[FNestCount].OpenBefore;
+  end
+  else
+    FClosedOpenBefore := 0;
+end;
+
+(* Whether a member's name starts after the FLastSignificant ABefore, whose
+  token kind was AKindBefore, in a brace that holds members: after the brace,
+  a `;`, a `,` or a `}`, a modifier such as `static` or `readonly`, a
+  decorator, a generator's `*`, or on the line after an expression's end. None
+  starts in a member's value (ReadsValue), `{ icon: set[k] ? <a /> : <b /> }`,
+  but for a class's field, which a line break ends before a name, not before
+  the `[` that AOpensSquare says opens here: `x = a` and `[k]` on the next
+  line index a. A name in a type that the value holds is the type's, `x = 1 as`
+  and `any` on the next line. *)
+function TGocciaJSXTransformer.IsMemberStart(const ABefore: Integer;
+  const AKindBefore: TLastTokenKind; const AOpensSquare: Boolean): Boolean;
+begin
+  if (ABefore = 0) or (FSource[ABefore] = '@') then
+    Exit(False);
+  if FBraces[FBraceCount - 1].ReadsValue and
+     (AOpensSquare or not FBraces[FBraceCount - 1].IsClass or
+      (AKindBefore <> ltkLineBreak) or (FLastSignificant < FTypeEnd)) then
+    Exit(False);
+  if FSource[ABefore] = '#' then
+    Exit(FHashAtMemberStart);
+  if FSource[ABefore] = '*' then
+    Exit(ABefore = FGeneratorStarEnd);
+  Result := CharInSet(FSource[ABefore], ['{', ';', ',', '}']) or
+    (AKindBefore = ltkLineBreak) or
+    ((ABefore = FDecoratorEnd) and (FDecoratorKind = dkMember)) or
+    EndsInKeyword(ABefore, KEYWORD_STATIC) or
+    EndsInKeyword(ABefore, KEYWORD_PUBLIC) or
+    EndsInKeyword(ABefore, KEYWORD_PRIVATE) or
+    EndsInKeyword(ABefore, KEYWORD_PROTECTED) or
+    EndsInKeyword(ABefore, KEYWORD_READONLY) or
+    EndsInKeyword(ABefore, KEYWORD_ABSTRACT) or
+    EndsInKeyword(ABefore, KEYWORD_OVERRIDE) or
+    EndsInKeyword(ABefore, KEYWORD_DECLARE) or
+    EndsInKeyword(ABefore, KEYWORD_ACCESSOR) or
+    EndsInKeyword(ABefore, KEYWORD_ASYNC) or
+    EndsInKeyword(ABefore, KEYWORD_GET) or
+    EndsInKeyword(ABefore, KEYWORD_SET);
+end;
+
+// Whether members stand here and one starts after ABefore (IsMemberStart):
+// then the member before it has no value left to read.
+function TGocciaJSXTransformer.MemberStartsAt(const ABefore: Integer;
+  const AKindBefore: TLastTokenKind; const AOpensSquare: Boolean): Boolean;
+begin
+  Result := InMembers and IsMemberStart(ABefore, AKindBefore, AOpensSquare);
+  if Result then
+    FBraces[FBraceCount - 1].ReadsValue := False;
+end;
+
+// Notes the name just copied, a word AWord, a string or a number, after the
+// FLastSignificant ABefore, whose token kind was AKindBefore: whether a
+// member's name it is (FMemberNameEnd). An `in` or `instanceof` goes on with a
+// member's value, on the next line too.
+procedure TGocciaJSXTransformer.NoteMemberName(const ABefore: Integer;
+  const AKindBefore: TLastTokenKind; const AWord: string);
+begin
+  if ((AWord = KEYWORD_IN) or (AWord = KEYWORD_INSTANCEOF)) and InMembers and
+     FBraces[FBraceCount - 1].ReadsValue then
+    FMemberNameEnd := 0
+  else if MemberStartsAt(ABefore, AKindBefore) then
+    FMemberNameEnd := FLastSignificant
+  else
+    FMemberNameEnd := 0;
+end;
+
+(* Notes the `?` just copied, after the FLastSignificant ABefore: a
+  conditional's, whose `:` NoteColon is to pair with it, unless it is an
+  optional chain's (`a?.b`), an optional member's, right after a member's name
+  (`m?<T>(t: T): T`, `x?: T`), or an optional parameter's or tuple element's,
+  before a `:`, `)`, `,`, `;` or `]`. An optional member's name ends an
+  operand: no element follows it, and a `<` after it, on the next line too,
+  is the member's type parameter list (IsJSXStart). *)
+procedure TGocciaJSXTransformer.NoteQuestion(const ABefore: Integer);
+var
+  Next: Integer;
+begin
+  if (CurrentChar = '.') and not CharInSet(PeekAt(1), ['0'..'9']) then
+    Exit;
+  if (FMemberNameEnd > 0) and (ABefore = FMemberNameEnd) then
+  begin
+    FLastTokenKind := ltkExpressionEnd;
+    FOptionalMemberEnd := FLastSignificant;
+    Exit;
+  end;
+  Next := SkipTriviaAt(FPos);
+  if CharInSet(CharAt(Next), [':', ')', ',', ';', ']']) then
+    Exit;
+  Inc(FNest[FNestCount - 1].Questions);
+end;
+
+(* Notes the `:` just copied, after the FLastSignificant ABefore. It pairs
+  with a conditional's `?` (NoteQuestion), or ends a `case` clause's
+  expression, a `default` or a label (`done:`, a name right after a `{`, `}`,
+  `;`, `:`, a `)` such as an `if`'s or a loop's, a `]`, the end of a string
+  or a template, an `else` or a `do`, or at the start of a line after an
+  expression's end) where statements stand: the block after it holds
+  statements (OpenBrace). Or it starts a type annotation (NoteTypeAnnotation),
+  as TypeScript reads it: one in parentheses or square brackets, a
+  parameter's, a tuple element's or an index signature's; one after a `)`, a
+  return type; one right in a class's body, a member's; and one after the
+  binding a `let`, `const`, `var` or `using` declares. Any other is a
+  property's, in a brace that holds members, which an object literal's value
+  follows. *)
+procedure TGocciaJSXTransformer.NoteColon(const ABefore: Integer);
+var
+  Declared, Level: Integer;
+  Kind: TNestKind;
+begin
+  Level := FNestCount - 1;
+  // A `default`'s `:`, and a label's at the start of a line after an
+  // expression's end, pair with no `?`: no valid source leaves a conditional
+  // open there, but one whose first branch read as an arrow function with a
+  // return type does, `let r = a ? (b) : y => y` and `lbl:` on the next line.
+  if (FNest[Level].Questions > 0) and InStatements and (ABefore > 0) and
+     (EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
+      ((ABefore = FLastWordEnd) and FLastWordAfterBreak)) then
+  begin
+    FNest[Level].Questions := 0;
     FStatementColon := FLastSignificant;
     Exit;
   end;
-  if EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
+  if FNest[Level].Questions > 0 then
+  begin
+    // `a ? (b): T => b : c`: an arrow function's return type in the
+    // conditional's branch, which a `=>` follows, takes no `?`; nor does a
+    // function expression's, `a ? function (b): T { } : c`.
+    if (FPos - 1 >= FTypeEnd) and ArrowReturnTypeAfter(ABefore) then
+      Exit;
+    if (ABefore > 0) and (FSource[ABefore] = ')') and (FPos - 1 >= FTypeEnd) and
+       ClosesFunctionParameters then
+    begin
+      NoteTypeAnnotation;
+      Exit;
+    end;
+    Dec(FNest[Level].Questions);
+    Exit;
+  end;
+  // A type's own colons, an object type member's among them.
+  if (FPos - 1 < FTypeEnd) or (FPos - 1 < FTypeScannedTo) then
+    Exit;
+  if FNest[Level].CasePending then
+  begin
+    // `case (a: number): number => 1:` ends at its last colon.
+    if ArrowReturnTypeAfter(ABefore) then
+      Exit;
+    FNest[Level].CasePending := False;
+    FStatementColon := FLastSignificant;
+    Exit;
+  end;
+  if InStatements and (EndsInKeyword(ABefore, KEYWORD_DEFAULT) or
      ((ABefore > 0) and (ABefore = FLastWordEnd) and
-      ((FLastWordBefore = 0) or
+      (FLastWordAfterBreak or (FLastWordBefore = 0) or
        CharInSet(FSource[FLastWordBefore],
          ['{', '}', ';', ':', ')', ']', '"', '''', '`']) or
        EndsInKeyword(FLastWordBefore, KEYWORD_ELSE) or
-       EndsInKeyword(FLastWordBefore, KEYWORD_DO))) then
+       EndsInKeyword(FLastWordBefore, KEYWORD_DO)))) then
+  begin
     FStatementColon := FLastSignificant;
+    Exit;
+  end;
+  Kind := FNest[Level].Kind;
+  if (Kind in [nkParen, nkSquare]) or
+     ((ABefore > 0) and (FSource[ABefore] = ')')) or
+     ((Kind = nkBrace) and InMembers and FBraces[FBraceCount - 1].IsClass) then
+    NoteTypeAnnotation
+  else if InStatements and (ABefore > 0) then
+  begin
+    // `let x: T`, `let x!: T`, `const { a }: T` and `const [a]: T`.
+    if (ABefore = FLastWordEnd) or
+       ((FSource[ABefore] = '!') and (ABefore = FLastWordEnd + 1)) then
+      Declared := FLastWordBefore
+    else if CharInSet(FSource[ABefore], ['}', ']']) then
+      Declared := FClosedOpenBefore
+    else
+      Declared := 0;
+    if EndsInKeyword(Declared, KEYWORD_LET) or
+       EndsInKeyword(Declared, KEYWORD_CONST) or
+       EndsInKeyword(Declared, KEYWORD_VAR) or
+       EndsInKeyword(Declared, KEYWORD_USING) or
+       ((Declared > 0) and (FSource[Declared] = ',') and
+        FNest[Level].DeclarationOpen) then
+      NoteTypeAnnotation;
+  end
+  // A property's value follows its `:`.
+  else if InMembers then
+    FBraces[FBraceCount - 1].ReadsValue := True;
+end;
+
+// Notes the type annotation after the `:` just copied, as a type (FTypeEnd).
+procedure TGocciaJSXTransformer.NoteTypeAnnotation;
+var
+  TypeEnd, StoppedAt: Integer;
+begin
+  TypeEnd := TypeEndAt(FPos, 0, StoppedAt);
+  if StoppedAt > FTypeScannedTo then
+    FTypeScannedTo := StoppedAt;
+  if TypeEnd > 0 then
+    FTypeEnd := TypeEnd;
+end;
+
+// Whether the `:` just copied, after a `)`, starts an arrow function's return
+// type, which a `=>` follows: then it is noted as a type. A scan that finds
+// none is not repeated for a `:` before where it stopped
+// (FReturnTypeFailedAt), so the pass stays linear.
+function TGocciaJSXTransformer.ArrowReturnTypeFollows: Boolean;
+var
+  TypeEnd, StoppedAt, Next: Integer;
+begin
+  if FPos < FReturnTypeFailedAt then
+    Exit(False);
+  TypeEnd := TypeEndAt(FPos, 0, StoppedAt);
+  Result := False;
+  if TypeEnd > 0 then
+  begin
+    Next := SkipTriviaAt(TypeEnd);
+    Result := (CharAt(Next) = '=') and (CharAt(Next + 1) = '>');
+  end;
+  if Result then
+  begin
+    FTypeEnd := TypeEnd;
+    if StoppedAt > FTypeScannedTo then
+      FTypeScannedTo := StoppedAt;
+  end
+  else if StoppedAt > FReturnTypeFailedAt then
+    FReturnTypeFailedAt := StoppedAt;
+end;
+
+// Whether the `:` just copied, after the FLastSignificant ABefore, starts an
+// arrow function's return type (ArrowReturnTypeFollows): after a `)` that
+// closed no call's arguments. `a ? f(b) : y => y` is a conditional, as in
+// TypeScript.
+function TGocciaJSXTransformer.ArrowReturnTypeAfter(
+  const ABefore: Integer): Boolean;
+begin
+  Result := (ABefore > 0) and (FSource[ABefore] = ')') and
+    not ClosesCallArguments and ArrowReturnTypeFollows;
+end;
+
+// Whether the `)` closed last, a level's that opened after FClosedOpenBefore,
+// closed a call's arguments: a `(` right after an operand's end, a name that
+// is no operator's keyword, a `)` or a `]`.
+function TGocciaJSXTransformer.ClosesCallArguments: Boolean;
+var
+  B: Integer;
+begin
+  B := FClosedOpenBefore;
+  if B = 0 then
+    Exit(False);
+  if CharInSet(FSource[B], [')', ']']) then
+    Exit(True);
+  if not (IsIdentifierPart(FSource[B]) or IsNonASCIINamePart(FSource[B])) then
+    Exit(False);
+  Result := not (EndsInKeyword(B, KEYWORD_ASYNC) or
+    EndsInKeyword(B, KEYWORD_RETURN) or EndsInKeyword(B, KEYWORD_THROW) or
+    EndsInKeyword(B, KEYWORD_CASE) or EndsInKeyword(B, KEYWORD_YIELD) or
+    EndsInKeyword(B, KEYWORD_AWAIT) or EndsInKeyword(B, KEYWORD_TYPEOF) or
+    EndsInKeyword(B, KEYWORD_VOID) or EndsInKeyword(B, KEYWORD_DELETE) or
+    EndsInKeyword(B, KEYWORD_IN) or EndsInKeyword(B, KEYWORD_OF) or
+    EndsInKeyword(B, KEYWORD_INSTANCEOF) or EndsInKeyword(B, KEYWORD_NEW) or
+    EndsInKeyword(B, KEYWORD_ELSE) or EndsInKeyword(B, KEYWORD_DO) or
+    EndsInKeyword(B, KEYWORD_EXTENDS) or EndsInKeyword(B, KEYWORD_DEFAULT));
+end;
+
+// Whether the `)` closed last closed a function expression's parameters:
+// one that opened after `function`, the `*` right after it (FFunctionStarEnd)
+// or the name after either.
+function TGocciaJSXTransformer.ClosesFunctionParameters: Boolean;
+var
+  I, Steps: Integer;
+begin
+  I := FClosedOpenBefore;
+  if I = 0 then
+    Exit(False);
+  if EndsInKeyword(I, KEYWORD_FUNCTION) then
+    Exit(True);
+  if FSource[I] = '*' then
+    Exit(I = FFunctionStarEnd);
+  if not (IsIdentifierPart(FSource[I]) or IsNonASCIINamePart(FSource[I])) then
+    Exit(False);
+  Steps := COMPILE_LIMIT_STEPS;
+  while (I > 0) and (IsIdentifierPart(FSource[I]) or
+        IsNonASCIINamePart(FSource[I])) do
+  begin
+    CountStep(Steps);
+    Dec(I);
+  end;
+  while (I > 0) and IsWhiteSpace(FSource[I]) do
+  begin
+    CountStep(Steps);
+    Dec(I);
+  end;
+  Result := (I > 0) and (EndsInKeyword(I, KEYWORD_FUNCTION) or
+    (I = FFunctionStarEnd));
 end;
 
 { Notes where the type that AWord brings into an expression ends, so that its
@@ -1240,6 +1910,20 @@ procedure TGocciaJSXTransformer.NoteNewTypeArguments;
 var
   ListEnd: Integer;
 begin
+  ListEnd := ListParser.NewTypeArgumentsEnd(FPos - 1) + 1;
+  // What does not read as a list is an expression, which may hold types.
+  if ListEnd = 0 then
+    Exit;
+  FTypeEnd := ListEnd;
+  FNewTypeArgumentsEnd := ListEnd - 1;
+  if ListEnd > FTypeScannedTo then
+    FTypeScannedTo := ListEnd;
+end;
+
+// The parser that NoteNewTypeArguments and NoteCallTypeArguments ask, made
+// the first time one does.
+function TGocciaJSXTransformer.ListParser: TGocciaParser;
+begin
   if not Assigned(FListParser) then
   begin
     FListLexer := TGocciaLexer.Create(FSource, FFileName);
@@ -1248,12 +1932,47 @@ begin
     FListLexer.OmitErrorSource := True;
     FListParser := TGocciaParser.CreateFromLexer(FListLexer, FFileName, nil);
   end;
-  ListEnd := FListParser.NewTypeArgumentsEnd(FPos - 1) + 1;
-  // What does not read as a list is an expression, which may hold types.
+  Result := FListParser;
+end;
+
+{ Notes where the type arguments end that open at FPos, a `<` after an operand
+  on its line in a TypeScript file, when a `(` or a template follows them:
+  a call's, `h<string, <T>(x: T) => T>(1)`, which TypeScript reads there as
+  the parser does, so that no `<` in them opens an element. }
+procedure TGocciaJSXTransformer.NoteCallTypeArguments;
+var
+  ListEnd: Integer;
+begin
+  ListEnd := ListParser.CallTypeArgumentsEnd(FPos - 1) + 1;
   if ListEnd = 0 then
     Exit;
   FTypeEnd := ListEnd;
-  FNewTypeArgumentsEnd := ListEnd - 1;
+  if ListEnd > FTypeScannedTo then
+    FTypeScannedTo := ListEnd;
+end;
+
+(* Notes the type arguments that open at FPos in the head of a class or an
+  interface, after the operand of its `extends` or `implements`, as a type
+  (FTypeEnd): TypeScript reads a `<` there as theirs, whatever follows them,
+  `class C extends Map<string, <T>(x: T) => T> {}`. *)
+procedure TGocciaJSXTransformer.NoteHeritageTypeArguments;
+var
+  ListEnd, StoppedAt: Integer;
+begin
+  if (FPos < FTypeParametersFailedAt) or (FBodyCount = 0) or
+     not (FBodies[FBodyCount - 1].Kind in [bykClass, bykInterface]) or
+     (FBodies[FBodyCount - 1].BraceCount <> FBraceCount) or
+     (FBodies[FBodyCount - 1].ParenDepth <> FParenDepth) or
+     (FLastTokenKind <> ltkExpressionEnd) then
+    Exit;
+  ListEnd := JSXTypeArgumentsEnd(FPos, StoppedAt);
+  if ListEnd = 0 then
+  begin
+    if StoppedAt > FTypeParametersFailedAt then
+      FTypeParametersFailedAt := StoppedAt;
+    Exit;
+  end;
+  FTypeEnd := ListEnd;
   if ListEnd > FTypeScannedTo then
     FTypeScannedTo := ListEnd;
 end;
@@ -1340,11 +2059,13 @@ end;
 
 // Whether a word at AStart is a member's or a private name, whatever it
 // spells: it stands right after a `.` or `#`, but not after a spread's `...`.
+// The second dot of `1..return` is a member access on the number `1.`.
 function TGocciaJSXTransformer.IsMemberName(const AStart: Integer): Boolean;
 begin
   Result := (AStart > 1) and ((FSource[AStart - 1] = '#') or
     ((FSource[AStart - 1] = '.') and
-     not ((AStart > 2) and (FSource[AStart - 2] = '.'))));
+     not ((AStart > 3) and (FSource[AStart - 2] = '.') and
+          (FSource[AStart - 3] = '.'))));
 end;
 
 // Whether the word that ends at AEnd is AKeyword and no member's name.
@@ -1388,7 +2109,8 @@ begin
   else if AWord <> KEYWORD_AWAIT then
     FForPending := False;
   if (AWord = KEYWORD_IF) or (AWord = KEYWORD_WHILE) or
-     (AWord = KEYWORD_FOR) or (AWord = KEYWORD_WITH) then
+     (AWord = KEYWORD_FOR) or (AWord = KEYWORD_WITH) or
+     (AWord = KEYWORD_SWITCH) or (AWord = KEYWORD_CATCH) then
     FHeaderPending := True
   else if AWord <> KEYWORD_AWAIT then
     FHeaderPending := False;
@@ -1550,12 +2272,14 @@ var
   C, Next: Char;
   PostfixBang, IsGeneratorStar: Boolean;
   Before: Integer;
+  KindBefore: TLastTokenKind;
 begin
   C := CurrentChar;
   Next := PeekAt(1);
   Before := FLastSignificant;
-  // Only a `(` right after `for`, `if`, `while` or `with` opens a header: in
-  // `{ for: (n) / 2 }` the `:` ends the chance.
+  KindBefore := FLastTokenKind;
+  // Only a `(` right after `for`, `if`, `while`, `with`, `switch` or `catch`
+  // opens a header: in `{ for: (n) / 2 }` the `:` ends the chance.
   if C <> '(' then
   begin
     FForPending := False;
@@ -1610,12 +2334,6 @@ begin
     Exit;
   end;
 
-  // A conditional's `?` in a `case` clause's expression, whose `:` is not
-  // the clause's (NoteColon).
-  if (C = '?') and FCasePending and (FBraceCount = FCaseBraceCount) and
-     (FParenDepth = FCaseParenDepth) and (FSquareDepth = FCaseSquareDepth) and
-     not ((Next = '.') and not CharInSet(PeekAt(2), ['0'..'9'])) then
-    Inc(FCaseQuestions);
   PostfixBang := (C = '!') and FollowsOperand;
   // A `*` after `function` is a generator head, never multiplication: neither
   // a JSX element (`function* <T>() {}`) nor a regex can start after it.
@@ -1625,27 +2343,48 @@ begin
 
   if C = '(' then
   begin
+    PushNest(nkParen, Before, KindBefore);
     OpenParen;
     FLastTokenKind := ltkOperator;
   end
   else if C = ')' then
   begin
+    PopNest;
+    // `@d(a)` and `@(e)` end with their `)`.
+    if (FDecoratorKind <> dkNone) and (FClosedOpenBefore > 0) and
+       (FClosedOpenBefore = FDecoratorEnd) then
+      FDecoratorEnd := FLastSignificant;
     if CloseParen then
+    begin
+      FLastTokenKind := ltkOperator;
+      FHeaderCloseEnd := FLastSignificant;
+    end
+    else
+      FLastTokenKind := ltkExpressionEnd;
+  end
+  else if C = ']' then
+  begin
+    FLastTokenKind := ltkExpressionEnd;
+    // A computed name, `[k]?<T>(t: T): T`.
+    if (FNestCount > 1) and FNest[FNestCount - 1].AtMemberStart then
+      FMemberNameEnd := FLastSignificant
+    else
+      FMemberNameEnd := 0;
+    PopNest;
+  end
+  else if C = '}' then
+  begin
+    PopNest;
+    // After a block's `}` a statement may start: `if (v) {} <b />`.
+    if CloseBrace then
       FLastTokenKind := ltkOperator
     else
       FLastTokenKind := ltkExpressionEnd;
   end
-  else if CharInSet(C, [']', '}']) then
-  begin
-    FLastTokenKind := ltkExpressionEnd;
-    if C = '}' then
-      CloseBrace
-    else if FSquareDepth > 0 then
-      Dec(FSquareDepth);
-  end
   else if C = '{' then
   begin
     OpenBrace(Before);
+    PushNest(nkBrace, Before, KindBefore);
     FLastTokenKind := ltkOperator;
   end
   else if PostfixBang or IsGeneratorStar then
@@ -1654,6 +2393,7 @@ begin
     // `function*` is a function's keyword as `function` is.
     if IsGeneratorStar then
     begin
+      FFunctionStarEnd := FLastSignificant;
       FTypeParametersMayFollow := FLastSignificant;
       FDeclarationKeyword := KEYWORD_FUNCTION;
       FDeclarationKeywordEnd := FLastSignificant;
@@ -1664,12 +2404,65 @@ begin
     FLastTokenKind := ltkOperator;
     if C = ':' then
       NoteColon(Before)
+    else if C = '?' then
+      NoteQuestion(Before)
+    else if C = '#' then
+      FHashAtMemberStart := MemberStartsAt(Before, KindBefore)
     else if C = '[' then
-      Inc(FSquareDepth)
+      PushNest(nkSquare, Before, KindBefore)
+    // A generator method's `*`, `*m<T>() {}` and `async *m<T>() {}`.
+    else if C = '*' then
+    begin
+      if MemberStartsAt(Before, KindBefore) then
+        FGeneratorStarEnd := FLastSignificant;
+    end
+    // A field's value follows its `=`, and a `,` ends a property's.
+    else if C = '=' then
+    begin
+      if InMembers then
+        FBraces[FBraceCount - 1].ReadsValue := True;
+    end
+    // Not one in a type the value holds, `a as Map<K, V>` or `f<K, V>(x)`.
+    // A conditional's branch holds no `,` of its own, so no `?` before one
+    // waits for a `:` after it: `const r = a ? (b) : y => y, g: <T>() => T`,
+    // where the first branch read as an arrow function with a return type.
+    else if C = ',' then
+    begin
+      if FLastSignificant >= FTypeEnd then
+        FNest[FNestCount - 1].Questions := 0;
+      if InMembers and (FLastSignificant >= FTypeEnd) then
+        FBraces[FBraceCount - 1].ReadsValue := False;
+    end
+    // A decorator, before a class's member or a class declaration: what
+    // follows it stands where the member or the statement starts.
+    else if C = '@' then
+    begin
+      if MemberStartsAt(Before, KindBefore) then
+        FDecoratorKind := dkMember
+      else if IsStatementStart(Before, KindBefore) then
+        FDecoratorKind := dkStatement
+      else
+        FDecoratorKind := dkNone;
+      FDecoratorEnd := FLastSignificant;
+    end
+    // `@a.b`: the decorator goes on with the name after the `.`.
+    else if (C = '.') and (FDecoratorKind <> dkNone) and
+       (Before = FDecoratorEnd) and (FSource[Before] <> '@') then
+      FDecoratorEnd := FLastSignificant
     // A head that a `;` ends has no body, an overload's or a declared
-    // function's: `function f<T>(t: T): T;`.
+    // function's: `function f<T>(t: T): T;`. A `;` ends a statement, and no
+    // `?` before it waits for a `:`.
     else if C = ';' then
+    begin
       DropBodies(True);
+      if InMembers and (FLastSignificant >= FTypeEnd) then
+        FBraces[FBraceCount - 1].ReadsValue := False;
+      if InStatements then
+      begin
+        FNest[FNestCount - 1].Questions := 0;
+        FNest[FNestCount - 1].DeclarationOpen := False;
+      end;
+    end;
   end;
 end;
 
@@ -1707,7 +2500,7 @@ end;
 
 function TGocciaJSXTransformer.IsJSXStart: Boolean;
 var
-  Index, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
+  Index, NameStart, Next, TypeArgumentsStart, StoppedAt, Steps: Integer;
   Tail: Char;
 begin
   if not IsJSXContext then
@@ -1728,9 +2521,7 @@ begin
   // with a `(` after it is a method's. Anything else there is still read as
   // an element, so a brace taken for one that holds members costs no element
   // but one that reads as such a list.
-  if (FLastTokenKind = ltkLineBreak) and (FBraceCount > 0) and
-     FBraces[FBraceCount - 1].HoldsMembers and
-     (FBraces[FBraceCount - 1].ParenDepth = FParenDepth) and
+  if (FLastTokenKind = ltkLineBreak) and InMembers and
      OpensMethodTypeParameters then
     Exit(False);
   // A type holds no element, which always has a `/` in it, and in a TypeScript
@@ -1761,19 +2552,60 @@ begin
     Exit(False);
   if FSource[NameStart] = '>' then
     Exit(True);
-  if not IsIdentifierStart(FSource[NameStart]) then
+  // Where an operand may start nothing but an element starts with `<\`, and
+  // the tag name it reads refuses the escape (ReadJSXTagName).
+  if (FSource[NameStart] = '\') and (FLastTokenKind <> ltkLineBreak) then
+    Exit(True);
+  if not NameStartsAt(NameStart) then
     Exit(False);
 
   if StartsAssignmentExpression and OpensTypeParameterList(NameStart) then
     Exit(False);
 
-  Index := IdentifierEndAt(NameStart);
-  while (Index <= Length(FSource)) and (FSource[Index] = '.') do
+  // The tag name (ReadJSXTagName). On the line after an expression's end,
+  // where a `<` may also compare, only names and dots with nothing between
+  // them are taken: `a` and `<b-c>d` on the next line compare.
+  if FLastTokenKind = ltkLineBreak then
   begin
-    Inc(Index);
-    if (Index > Length(FSource)) or not IsIdentifierStart(FSource[Index]) then
-      Exit(False);
-    Index := IdentifierEndAt(Index);
+    Index := IdentifierEndAt(NameStart);
+    while (Index <= Length(FSource)) and (FSource[Index] = '.') do
+    begin
+      Inc(Index);
+      if not NameStartsAt(Index) then
+        Exit(False);
+      Index := IdentifierEndAt(Index);
+    end;
+  end
+  else
+  begin
+    Index := JSXNameEndAt(NameStart);
+    Next := SkipTriviaAt(Index);
+    if CharAt(Next) = ':' then
+    begin
+      Next := SkipTriviaAt(Next + 1);
+      // An escape in the name after the `:` or a `.`, which ReadJSXTagName
+      // refuses.
+      if CharAt(Next) = '\' then
+        Exit(True);
+      if not NameStartsAt(Next) then
+        Exit(False);
+      Index := JSXNameEndAt(Next);
+      // Nothing else starts `<a:b.` where an operand may start, and the tag
+      // name it reads refuses the member (ReadJSXTagName).
+      if CharAt(SkipTriviaAt(Index)) = '.' then
+        Exit(True);
+    end
+    else
+      while CharAt(Next) = '.' do
+      begin
+        Next := SkipTriviaAt(Next + 1);
+        if CharAt(Next) = '\' then
+          Exit(True);
+        if not NameStartsAt(Next) then
+          Exit(False);
+        Index := JSXNameEndAt(Next);
+        Next := SkipTriviaAt(Index);
+      end;
   end;
 
   // `<Foo<string> ...`: the tag's type arguments, which only a list that
@@ -1799,13 +2631,16 @@ begin
     if Index > Length(FSource) then
       Exit(False);
     Tail := FSource[Index];
-    Exit(IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']));
+    Exit(NameStartsAt(Index) or CharInSet(Tail, ['{', '/', '>']));
   end;
 
   if Index > Length(FSource) then
     Exit(False);
   Tail := FSource[Index];
   if CharInSet(Tail, ['/', '>']) then
+    Exit(True);
+  // An escape right after the name, which ReadJSXTagName refuses.
+  if (Tail = '\') and (FLastTokenKind <> ltkLineBreak) then
     Exit(True);
   if not IsWhiteSpace(Tail) then
     Exit(False);
@@ -1819,7 +2654,7 @@ begin
   if Index > Length(FSource) then
     Exit(False);
   Tail := FSource[Index];
-  Result := IsIdentifierStart(Tail) or CharInSet(Tail, ['{', '/', '>']);
+  Result := NameStartsAt(Index) or CharInSet(Tail, ['{', '/', '>']);
 end;
 
 // The character at AIndex, or #0 after the end of the input.
@@ -1858,12 +2693,12 @@ begin
       Next := Start;
       Break;
     end;
-    if not IsIdentifierStart(CharAt(Start)) then
+    if not NameStartsAt(Start) then
       Exit;
     NameEnd := IdentifierEndAt(Start);
     Next := SkipTriviaAt(NameEnd);
     if (Copy(FSource, Start, NameEnd - Start) = KEYWORD_CONST) and
-       IsIdentifierStart(CharAt(Next)) then
+       NameStartsAt(Next) then
       Next := SkipTriviaAt(IdentifierEndAt(Next));
 
     NameEnd := IdentifierEndAt(Next);
@@ -1913,7 +2748,7 @@ begin
   Next := SkipTriviaAt(NameEnd);
   if Name = KEYWORD_CONST then
   begin
-    if not IsIdentifierStart(CharAt(Next)) then
+    if not NameStartsAt(Next) then
       Exit(False);
     NameEnd := IdentifierEndAt(Next);
     Next := SkipTriviaAt(NameEnd);
@@ -1985,7 +2820,8 @@ begin
   else
     Before := #0;
   case C of
-    '(', '[', '{', ',', ';', ':':
+    // A `}` that is an operator's ends a statement (CloseBrace).
+    '(', '[', '{', '}', ',', ';', ':':
       Result := True;
     // `?` but not `??`; `?.` is no operator before a `<`.
     '?':
@@ -2007,14 +2843,44 @@ begin
   end;
 end;
 
-// The index after the identifier characters that start at AIndex.
+// Whether a name starts at AIndex, with an ASCII letter, `$` or `_` or with a
+// non-ASCII letter: `<é />` opens an element and `<É extends B>(x: É) => x` a
+// type parameter list as their ASCII spellings do.
+function TGocciaJSXTransformer.NameStartsAt(const AIndex: Integer): Boolean;
+var
+  C: Char;
+begin
+  C := CharAt(AIndex);
+  Result := IsIdentifierStart(C) or IsNonASCIINamePart(C);
+end;
+
+// The index after the characters of a name that start at AIndex.
 function TGocciaJSXTransformer.IdentifierEndAt(const AIndex: Integer): Integer;
 var
   Steps: Integer;
 begin
   Result := AIndex;
   Steps := COMPILE_LIMIT_STEPS;
-  while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+  while (Result <= Length(FSource)) and
+        (IsIdentifierPart(FSource[Result]) or
+         IsNonASCIINamePart(FSource[Result])) do
+  begin
+    CountStep(Steps);
+    Inc(Result);
+  end;
+end;
+
+// The index after the JSX name that starts at AIndex: name characters and
+// dashes (ReadJSXTagName).
+function TGocciaJSXTransformer.JSXNameEndAt(const AIndex: Integer): Integer;
+var
+  Steps: Integer;
+begin
+  Result := AIndex;
+  Steps := COMPILE_LIMIT_STEPS;
+  while (Result <= Length(FSource)) and
+        (IsIdentifierPart(FSource[Result]) or
+         IsNonASCIINamePart(FSource[Result]) or (FSource[Result] = '-')) do
   begin
     CountStep(Steps);
     Inc(Result);
@@ -2084,33 +2950,123 @@ begin
   Result := FLine - StartLine;
 end;
 
-function TGocciaJSXTransformer.ReadJSXTagName: string;
+(* Reads the tag name at FPos, as the JSX grammar spells one: a name, which
+  may hold a `-` after its first character (`my-element`); or two such names
+  with a `:` between them (`svg:rect`); or names with a `.` between each two
+  (`ui.Button`), none of which holds a `-`: the grammar lets each hold one,
+  but no value has such a name.
+  Whitespace and comments may stand around the `:` and each `.`, which the
+  name returned leaves out, and ALineBreaks counts the line breaks among them.
+  AKind says which of the three the name is. An escape sequence cannot stand
+  in a tag name, as in TypeScript. An empty name, a fragment's, reads as ''. *)
+function TGocciaJSXTransformer.ReadJSXTagName(out AKind: TJSXTagNameKind;
+  out ALineBreaks: Integer): string;
 var
   SB: TStringBuffer;
-  SegmentStart: Integer;
-begin
-  SB := TStringBuffer.Create;
-  SegmentStart := FPos;
-  while not IsAtEnd and IsIdentifierPart(CurrentChar) do
+  HasDash: Boolean;
+
+  function NameStartsHere: Boolean;
   begin
-    SB.AppendChar(CurrentChar);
-    AdvanceInput;
+    Result := not IsAtEnd and (IsIdentifierStart(CurrentChar) or
+      IsNonASCIINamePart(CurrentChar));
   end;
-  NoteToken(jtkJSXIdentifier, SegmentStart, FPos);
-  while not IsAtEnd and (CurrentChar = '.') do
+
+  procedure RefuseEscape;
   begin
-    SB.AppendChar('.');
-    NoteToken(jtkPunctuator, FPos, FPos + 1);
-    AdvanceInput;
+    if not IsAtEnd and (CurrentChar = '\') then
+      RaiseJSXError('JSX: A tag name cannot hold an escape sequence');
+  end;
+
+  // Reads one name, with its dashes when AAllowDash.
+  procedure ReadName(const AAllowDash: Boolean);
+  var
+    SegmentStart: Integer;
+  begin
     SegmentStart := FPos;
-    while not IsAtEnd and IsIdentifierPart(CurrentChar) do
+    while not IsAtEnd and (IsIdentifierPart(CurrentChar) or
+          IsNonASCIINamePart(CurrentChar) or
+          (AAllowDash and (CurrentChar = '-'))) do
     begin
+      if CurrentChar = '-' then
+        HasDash := True;
       SB.AppendChar(CurrentChar);
       AdvanceInput;
     end;
     NoteToken(jtkJSXIdentifier, SegmentStart, FPos);
+    RefuseEscape;
   end;
+
+  // Steps past the trivia before and the punctuator APunctuator itself, and
+  // to the name after it, which must start there.
+  procedure ReadSeparator(const APunctuator: Char);
+  begin
+    Inc(ALineBreaks, SkipTagTrivia);
+    SB.AppendChar(APunctuator);
+    NoteToken(jtkPunctuator, FPos, FPos + 1);
+    AdvanceInput;
+    Inc(ALineBreaks, SkipTagTrivia);
+    RefuseEscape;
+    if not NameStartsHere then
+      RaiseJSXError(Format('JSX: Expected a name after "%s" in the tag <%s>',
+        [APunctuator, SB.ToString]));
+  end;
+
+var
+  Next: Integer;
+begin
+  AKind := tnkName;
+  ALineBreaks := 0;
+  HasDash := False;
+  SB := TStringBuffer.Create;
+  RefuseEscape;
+  if not NameStartsHere then
+    Exit('');
+  ReadName(True);
+  Next := SkipTriviaAt(FPos);
+  if CharAt(Next) = ':' then
+  begin
+    AKind := tnkNamespaced;
+    ReadSeparator(':');
+    ReadName(True);
+    if CharAt(SkipTriviaAt(FPos)) = '.' then
+      RaiseJSXError(Format('JSX: The namespaced tag name <%s> cannot have ' +
+        'a member', [SB.ToString]));
+  end
+  else
+    while CharAt(Next) = '.' do
+    begin
+      if HasDash then
+        RaiseJSXError(Format('JSX: A member tag name cannot hold "-": <%s>',
+          [SB.ToString + '.']));
+      AKind := tnkMember;
+      ReadSeparator('.');
+      ReadName(False);
+      if not IsAtEnd and (CurrentChar = '-') then
+        RaiseJSXError(Format('JSX: A member tag name cannot hold "-": <%s>',
+          [SB.ToString + '-']));
+      Next := SkipTriviaAt(FPos);
+    end;
   Result := SB.ToString;
+end;
+
+// Whether the element named ATagName, of the kind AKind, is created with its
+// name as a string, as TypeScript and Babel create it: a namespaced name, a
+// name that holds a `-`, and one that starts with a lowercase ASCII letter,
+// `this` but; every other name, and a member name, is passed as the value it
+// spells.
+function TGocciaJSXTransformer.TagNameIsString(const ATagName: string;
+  const AKind: TJSXTagNameKind): Boolean;
+begin
+  case AKind of
+    tnkNamespaced:
+      Result := True;
+    tnkMember:
+      Result := False;
+  else
+    Result := (Pos('-', ATagName) > 0) or
+      ((ATagName <> KEYWORD_THIS) and (Length(ATagName) > 0) and
+       CharInSet(ATagName[1], ['a'..'z']));
+  end;
 end;
 
 // The index of the first character at or after AIndex that is not whitespace
@@ -2371,7 +3327,7 @@ function TGocciaJSXTransformer.TypeEndAt(const AStart, ADepth: Integer;
   out AStoppedAt: Integer): Integer;
 var
   AfterDot, AfterInfer, AfterOperand, InferredName, InQuery, OnNextLine,
-    TakesArguments: Boolean;
+    TakesArguments, AfterParameters: Boolean;
   Extending, Index, Next, OperandEnd, Steps, TrueBranches, WordEnd: Integer;
   C, Following: Char;
   Word: string;
@@ -2406,6 +3362,7 @@ begin
   InferredName := False;
   InQuery := False;
   TakesArguments := False;
+  AfterParameters := False;
   Extending := 0;
   TrueBranches := 0;
   Steps := COMPILE_LIMIT_STEPS;
@@ -2436,6 +3393,7 @@ begin
                 Exit(0);
               AfterOperand := True;
               TakesArguments := False;
+              AfterParameters := C = '(';
             end;
           '''', '"', '`':
             begin
@@ -2491,6 +3449,7 @@ begin
             WordEnd := Index;
           end;
           Index := WordEnd;
+          AfterParameters := False;
           // A member's and a queried binding's name can be any word.
           TakesArguments := AfterDot or InQuery or not (CharInSet(C, ['0'..'9']) or
             (IsPrimitiveTypeName(Word) and (Word <> KEYWORD_INTRINSIC)) or
@@ -2506,7 +3465,11 @@ begin
             (Word = KEYWORD_TYPEOF) or (Word = KEYWORD_READONLY) or
             (Word = KEYWORD_UNIQUE) or (Word = KEYWORD_INFER) or
             (Word = KEYWORD_NEW) or
-            (Word = KEYWORD_ABSTRACT));
+            (Word = KEYWORD_ABSTRACT) or
+            // A predicate, `asserts x` or `asserts x is T`.
+            ((Word = KEYWORD_ASSERTS) and
+             NameStartsAt(SkipTriviaAt(WordEnd)) and
+             not HasLineBreakBetween(WordEnd, SkipTriviaAt(WordEnd))));
           AfterDot := False;
         end;
         if AfterOperand then
@@ -2517,6 +3480,10 @@ begin
       OnNextLine := HasLineBreakBetween(Index, Next);
       if not CharInSet(C, ['.', '<', '[']) then
         InQuery := False;
+      // Only a parenthesized list goes on with a function type's `=>`: in
+      // `(): T => x` the `=>` is the arrow function's.
+      if C <> '=' then
+        AfterParameters := False;
       if not IsIdentifierStart(C) then
         InferredName := False;
       case C of
@@ -2550,10 +3517,11 @@ begin
           end;
         '=':
           begin
-            if Following <> '>' then
+            if (Following <> '>') or not AfterParameters then
               Exit(OperandEnd);
             Index := Next + 2;
             AfterOperand := False;
+            AfterParameters := False;
           end;
         '?':
           begin
@@ -2813,8 +3781,8 @@ var
   StartLine, StartColumn, TagNameLine, TagNameColumn: Integer;
   IsFragment, IsSelfClosing: Boolean;
   HadAttributes: Boolean;
-  TagIsLowercase: Boolean;
-  TagLineBreaks, StartOffset: Integer;
+  TagKind: TJSXTagNameKind;
+  TagLineBreaks, StartOffset, NameLineBreaks: Integer;
   OpenNewlines: Integer;
 begin
   Inc(FJSXDepth);
@@ -2845,7 +3813,7 @@ begin
     else
     begin
       IsFragment := False;
-      TagName := ReadJSXTagName;
+      TagName := ReadJSXTagName(TagKind, NameLineBreaks);
     end;
 
     { An element is rewritten whole, so nothing inside the factory call is a
@@ -2873,16 +3841,16 @@ begin
       Exit;
     end;
 
-    TagIsLowercase := (Length(TagName) > 0) and CharInSet(TagName[1], ['a'..'z']);
-    if TagIsLowercase then
+    if TagNameIsString(TagName, TagKind) then
       Emit('"' + TagName + '"')
     else
       EmitMapped(TagName, TagNameLine, TagNameColumn);
 
     // The gap between the tag name and the first attribute belongs to the
     // attribute list's line accounting, so its line terminators are counted
-    // here and handed on rather than silently dropped.
-    TagLineBreaks := SkipTagTrivia;
+    // here and handed on rather than silently dropped, and so do those
+    // inside the name.
+    TagLineBreaks := SkipTagTrivia + NameLineBreaks;
 
     IsSelfClosing := False;
     if not IsAtEnd and (CurrentChar = '/') and (PeekAt(1) = '>') then
@@ -4096,9 +5064,13 @@ begin
   StartColumn := FColumn;
   FirstElement := FElementSpanCount;
   Inc(FContainerDepth);
+  // A level of its own, as a template substitution's: no member or statement
+  // stands right in it.
+  PushNest(nkSubstitution, FLastSignificant, FLastTokenKind);
   try
     TransformSource(True);
   finally
+    PopNest;
     Dec(FContainerDepth);
   end;
   // A container the input ends in is reported with the element it is in.
@@ -4112,15 +5084,16 @@ end;
 procedure TGocciaJSXTransformer.ExpectJSXClosingTag(const ATagName: string);
 var
   ClosingTag: string;
-  LineBreaks: Integer;
+  ClosingKind: TJSXTagNameKind;
+  LineBreaks, NameLineBreaks: Integer;
 begin
   NoteToken(jtkPunctuator, FPos, FPos + 1);
   NoteToken(jtkPunctuator, FPos + 1, FPos + 2);
   AdvanceInput;
   AdvanceInput;
   LineBreaks := SkipTagTrivia;
-  ClosingTag := ReadJSXTagName;
-  Inc(LineBreaks, SkipTagTrivia);
+  ClosingTag := ReadJSXTagName(ClosingKind, NameLineBreaks);
+  Inc(LineBreaks, NameLineBreaks + SkipTagTrivia);
   if not IsAtEnd and (CurrentChar = '>') then
   begin
     NoteToken(jtkPunctuator, FPos, FPos + 1);
@@ -4290,6 +5263,7 @@ var
   FirstElement, ElementStart, ElementLine: Integer;
   HasLessThan, IsCallee, ContinuesCallee: Boolean;
   Context: TScanContext;
+  KindBefore: TLastTokenKind;
 begin
   if AContainer then
   begin
@@ -4337,7 +5311,10 @@ begin
 
       if CharInSet(C, ['''', '"']) then
       begin
+        Before := FLastSignificant;
+        KindBefore := FLastTokenKind;
         CopyString(C);
+        NoteMemberName(Before, KindBefore);
         Continue;
       end;
 
@@ -4365,7 +5342,11 @@ begin
         AddIdentityMapping;
         if not InForHeader then
         begin
-          if FLastTokenKind in [ltkExpressionEnd, ltkLineBreak] then
+          // So is one after a member's type that ends in a word an operator
+          // can be, `m(): void` and `[k]?<T>(t: T): T` on the next line.
+          if (FLastTokenKind in [ltkExpressionEnd, ltkLineBreak]) or
+             (InMembers and (FTypeEnd > 0) and
+              (FLastSignificant = FTypeEnd - 1)) then
             FLastTokenKind := ltkLineBreak
           else
             FLastTokenKind := ltkOperator;
@@ -4382,6 +5363,17 @@ begin
       if (C = '<') and (FCalleeEnd > 0) and (FLastSignificant = FCalleeEnd) and
          (FPos >= FTypeEnd) then
         NoteNewTypeArguments;
+
+      if (C = '<') and (FPos >= FTypeEnd) and (FPos >= FTypeScannedTo) then
+        NoteTypeParameterList;
+
+      if (C = '<') and (FPos >= FTypeEnd) and (FPos >= FTypeScannedTo) then
+        NoteHeritageTypeArguments;
+
+      if (C = '<') and FIsTypeScript and (FLastTokenKind = ltkExpressionEnd) and
+         (PeekAt(1) <> '<') and (FPos >= FTypeEnd) and
+         (FPos >= FTypeScannedTo) then
+        NoteCallTypeArguments;
 
       if IsJSXStart then
       begin
@@ -4433,7 +5425,10 @@ begin
       if CharInSet(C, ['0'..'9']) or
          ((C = '.') and CharInSet(PeekAt(1), ['0'..'9'])) then
       begin
+        Before := FLastSignificant;
+        KindBefore := FLastTokenKind;
         CopyNumber;
+        NoteMemberName(Before, KindBefore);
         Continue;
       end;
 
