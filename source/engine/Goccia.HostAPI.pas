@@ -5204,7 +5204,8 @@ begin
     ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
-  if not Assigned(MockModules) then MockModules := TDictionary<UnicodeString, UnicodeString>.Create;
+  if not Assigned(MockModules) then
+    MockModules := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
   { an address the list holds twice keeps its first entry, as the list's lookup did }
   for I := 0 to High(Mocks) do
     if not MockModules.ContainsKey(MockKey(UnicodeString(Mocks[I].Address))) then

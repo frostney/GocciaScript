@@ -224,9 +224,8 @@ end;
 
 class function TOrderedStringMap<TValue>.HashKey(const AKey: string): Cardinal;
 begin
-  // Seeded per process and mixed so that every bit reaches the bucket bits
-  // (Goccia.StringHash): a script or a file cannot choose keys that all fall
-  // into one probe run.
+  // Seeded per process (Goccia.StringHash): a script or a file cannot choose
+  // keys that all fall into one probe run.
   Result := UTF16StringHash(AKey);
 end;
 {$IFDEF FPC}

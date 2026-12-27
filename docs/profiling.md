@@ -187,7 +187,7 @@ One record per source function, keyed by its file and the line and column of its
 | Constant-evaluation visits | `constantEvaluationVisits` | Each binary operator's right operand checked for an immediate |
 | Expression-type visits | `expressionTypeVisits` | Each expression's kind classification |
 | Number-proof visits | `numberProofVisits` | Each number immediate checked for a small integer |
-| Local lookups, probes | `localLookups`, `localLookupProbes` | Scope lookups, and the bindings (or hash buckets) each examined |
+| Local lookups, probes | `localLookups`, `localLookupProbes` | Scope lookups, and the bindings each examined (one once hashed) |
 | Upvalue resolutions, list probes | `upvalueResolutions`, `upvalueListProbes` | Each function an upvalue lookup climbs, and the names it scans for an existing capture (one bucket once hashed) |
 | Local-list scans | `localListScans` | The bindings each closed scope walks |
 | Parameter-name probes | `parameterNameProbes` | Each parameter name's duplicate test and its record |

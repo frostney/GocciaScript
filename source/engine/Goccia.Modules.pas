@@ -4593,7 +4593,7 @@ initialization
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   HostExceptionLeaves := @SupersedeCutShortModules;
   InitCriticalSection(StoredArtifactsLock);
-  StoredArtifacts := TDictionary<RawByteString, Byte>.Create;
+  StoredArtifacts := TDictionary<RawByteString, Byte>.Create(TSeededRawByteStringComparer.Create);
   StoredArtifactOrder := TQueue<RawByteString>.Create;
 
 finalization

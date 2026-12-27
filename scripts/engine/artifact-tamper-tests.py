@@ -1010,7 +1010,20 @@ def run_kind_names_case(tmp):
             e[3] = '*namespace*'
     edited = os.path.join(tmp, 'kinds-kind.gbc')
     open(edited, 'wb').write(head + write_module_part(mi) + tail)
-    return run(edited, 'object false 41 41 object false object')
+    why = run(edited, 'object false 41 41 object false object')
+    if why:
+        return why
+    # a kind in the form a module record holds it in memory, a lone U+D800 and its name, is no text a file holds
+    for e in mi['Imports']:
+        if e[1] == 'a':
+            e[3] = '\ud800namespace'
+    raw = os.path.join(tmp, 'kinds-raw.gbc')
+    open(raw, 'wb').write(head + write_module_part(mi) + tail)
+    p = subprocess.run([RUNNER, raw, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+    if p.returncode != 1 or 'module name that is not well-formed UTF-16' not in out:
+        return 'a kind in its in-memory form: rc %d, got %r' % (p.returncode, out[-300:])
+    return None
 
 
 def run_flag_bits_case(tmp):

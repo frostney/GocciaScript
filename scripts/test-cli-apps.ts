@@ -12918,7 +12918,7 @@ await section("Compile profiling: every counter grows with its shape...", verify
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
-await section("Module loading: names built to collide under a fixed hash load in linear time (#3661)...", verifyCollidingModuleNamesStayLinear);
+await section("Module loading: names built to collide under a fixed hash load in linear time (#3661)...", () => verifyCollidingModuleNamesStayLinear());
 await section("Compile profiling: a program's modules cost lookups in proportion to their count (#3016)...", verifyModuleRecordLookupBound);
 await section("Compile profiling: a module entry is lexed and parsed once (#3010)...", verifyModuleEntryParsedOnce);
 

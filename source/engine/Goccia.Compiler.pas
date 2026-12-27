@@ -56,9 +56,9 @@ function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaA
 const
   { The kinds of import that are not of a name, held in an entry's ImportName where a name would be. Each starts with
     a lone surrogate, which no import name holds: a string name in source must be well-formed Unicode (an early error
-    says so) and VerifyModuleInfo refuses a bytecode file's that is not, so a string import name "*namespace*"
-    imports the export of that name (#3660). A bytecode file holds them in another form (Goccia.Artifact's
-    FileImportName). }
+    says so) and a bytecode file's that is not is refused (ReadModuleInfo refuses one of these texts, VerifyModuleInfo
+    any other), so a string import name "*namespace*" imports the export of that name (#3660). A bytecode file holds
+    them in another form (Goccia.Artifact's FileImportName). }
   ModNamespace = #$D800'namespace';   { an import or indirect export of a whole module namespace }
   ModDeferNamespace = #$D800'defernamespace';   { import defer * as ns: the deferred namespace (Deferring Module
     Evaluation) }
@@ -1214,9 +1214,10 @@ begin
   end;
   Mask := High(Index);
   I := Integer(H and Cardinal(Mask));
+  { the hashed index: its bucket, one probe, so that the count does not depend on the seed }
+  if Prof <> nil then Prof.Count(ccLocalLookupProbes);
   while Index[I] <> 0 do
   begin
-    if Prof <> nil then Prof.Count(ccLocalLookupProbes);
     if (Pointer(Bindings[Index[I] - 1].Name) = Pointer(N)) or (Bindings[Index[I] - 1].Name = N) then
       Exit(Index[I] - 1);
     I := (I + 1) and Mask;

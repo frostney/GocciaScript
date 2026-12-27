@@ -723,14 +723,17 @@ end;
 
 function ReadModuleInfo(var R: TReader): TModuleInfo;
   procedure Entries(var E: array of TModEntry);
-  var I: Integer;
+  var I: Integer; S: UnicodeString;
   begin
     for I := 0 to High(E) do
     begin
       E[I].ExportName := R.Text;
       E[I].LocalName := R.Text;
       E[I].Request := R.Text;
-      E[I].ImportName := MemoryImportName(R.Text);
+      S := R.Text;
+      { a file holds a kind as its text (FileImportName), never in the form a record holds it, which is no name }
+      if IsImportKind(S) then Fail('module name that is not well-formed UTF-16');
+      E[I].ImportName := MemoryImportName(S);
       E[I].Slot := R.I32;
       E[I].SourceLine := R.I32;
       E[I].SourceColumn := R.I32;
@@ -868,9 +871,9 @@ end;
 
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
   each lookup and addition is a probe or two, with no allocation, growth or storage charge (#3605). The names come
-  from the file, so the hash is Goccia.StringHash's, seeded when the process starts and mixing every bit into the
-  slot: a file cannot choose names that all fall into one run of slots. A table holds each name's text without a
-  reference of its own: every name it is given is a string of the record, which outlives the check. }
+  from the file, so the hash is Goccia.StringHash's, seeded when the process starts: a file cannot choose names that
+  all fall into one run of slots. A table holds each name's text without a reference of its own: every name it is
+  given is a string of the record, which outlives the check. }
 type
   TNameTable = record
     Names: array of Pointer; { the text of a name of the record, not counted as a reference }

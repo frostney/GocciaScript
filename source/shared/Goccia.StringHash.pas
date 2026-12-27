@@ -6,9 +6,14 @@ unit Goccia.StringHash;
   before it and loading n names takes time in n squared (#3661).
 
   The hash is FNV-1a over the UTF-16 code units (or bytes), started from a seed that each process chooses when it
-  starts, then mixed by MurmurHash3's finalizer, so that the low bits a table indexes by depend on every bit of the
-  state. A name a file holds therefore lands in a slot no one can know before the process runs. It is not a
-  cryptographic hash: it does not keep the seed from a process that can watch the hashes, and no table shows them.
+  starts, with the high byte of each code unit above U+00FF first multiplied by a second, odd seed and folded into its
+  low bits (StringHashUnit). FNV-1a's bit k depends only on bits 0 to k of what it takes in, so without the fold a
+  code unit's high bits could never reach the low bits a table indexes by: names that differ only there, such as
+  blocks of "AB" and of U+8041 U+8042, would share their low 16 bits under any seed. With it, no text can choose where
+  it lands. The hash is not finished by a mixer: names that differ only in their last character, such as key0, key1
+  and so on, stay near each other in a table, as they did under an unseeded FNV-1a, which keeps a large table's
+  lookups in order in the cache. It is not a cryptographic hash: it does not keep the seeds from a process that can
+  watch the hashes, and no table shows them.
 
   Nothing may store a hash beyond the process: the seed differs in the next one. A table iterates in its own order
   (insertion order for the ordered maps), never in hash order, so that output stays the same from run to run. }
@@ -22,14 +27,18 @@ uses
   Generics.Defaults;
 
 const
+  { FNV-1a's step, which every hash loop writes out: H := (H xor StringHashUnit(unit)) * STRING_HASH_PRIME, or
+    H := (H xor byte) * STRING_HASH_PRIME }
   STRING_HASH_PRIME = 16777619;
+
+var
+  { the second seed, an odd number chosen once when the process starts and only read after that }
+  StringHashHighSeed: Cardinal;
 
 { the state to start a hash from: FNV-1a's offset basis with the process's seed }
 function StringHashStart: Cardinal; {$IFDEF FPC}inline;{$ENDIF}
-{ H after one more code unit or byte }
-function StringHashStep(H, AUnit: Cardinal): Cardinal; {$IFDEF FPC}inline;{$ENDIF}
-{ the hash of a finished state: every bit of H reaches every bit of the result }
-function StringHashFinish(H: Cardinal): Cardinal; {$IFDEF FPC}inline;{$ENDIF}
+{ what FNV-1a's step takes in for a UTF-16 code unit: the unit itself below U+0100 }
+function StringHashUnit(AUnit: Cardinal): Cardinal; {$IFDEF FPC}inline;{$ENDIF}
 
 function HashUTF16Units(P: PWideChar; ALength: Integer): Cardinal;
 function HashBytes(P: PByte; ALength: Integer): Cardinal;
@@ -75,31 +84,45 @@ begin
   Result := Cardinal(2166136261) xor StringHashSeed;
 end;
 
-function StringHashStep(H, AUnit: Cardinal): Cardinal;
+function StringHashUnit(AUnit: Cardinal): Cardinal;
 begin
-  Result := (H xor AUnit) * STRING_HASH_PRIME;
-end;
-
-function StringHashFinish(H: Cardinal): Cardinal;
-begin
-  H := (H xor (H shr 16)) * Cardinal($85EBCA6B);
-  H := (H xor (H shr 13)) * Cardinal($C2B2AE35);
-  Result := H xor (H shr 16);
+  { a unit below U+0100 has no high byte to fold: most text a program holds is such units, and it costs one compare }
+  if AUnit > $FF then
+    Result := AUnit xor ((AUnit shr 8) * StringHashHighSeed)
+  else
+    Result := AUnit;
 end;
 
 function HashUTF16Units(P: PWideChar; ALength: Integer): Cardinal;
 var
-  H: Cardinal;
-  Stop: PWideChar;
+  H, U, Wide: Cardinal;
+  Start, Stop: PWideChar;
 begin
+  { the units as they are, which is the hash while none is above U+00FF; Wide shows one that is }
   H := StringHashStart;
+  Wide := 0;
+  Start := P;
   Stop := P + ALength;
   while P < Stop do
   begin
-    H := (H xor Ord(P^)) * STRING_HASH_PRIME;
+    U := Ord(P^);
+    Wide := Wide or U;
+    { written in two steps, so that the step works in U's register and copies nothing }
+    U := U xor H;
+    H := U * STRING_HASH_PRIME;
     Inc(P);
   end;
-  Result := StringHashFinish(H);
+  if Wide > $FF then
+  begin
+    H := StringHashStart;
+    P := Start;
+    while P < Stop do
+    begin
+      H := (H xor StringHashUnit(Ord(P^))) * STRING_HASH_PRIME;
+      Inc(P);
+    end;
+  end;
+  Result := H;
 end;
 
 function HashBytes(P: PByte; ALength: Integer): Cardinal;
@@ -114,7 +137,7 @@ begin
     H := (H xor P^) * STRING_HASH_PRIME;
     Inc(P);
   end;
-  Result := StringHashFinish(H);
+  Result := H;
 end;
 
 function HashUnicodeString(const AText: UnicodeString): Cardinal;
@@ -159,6 +182,11 @@ begin
   T := GetNanoseconds;
   StringHashSeed := Cardinal(T) xor Cardinal(QWord(T) shr 32) xor
     Cardinal(PtrUInt(@StringHashSeed) shr 4) xor Cardinal(GetProcessID) * Cardinal(2654435761);
+  { a different mix of the same inputs, so that the two seeds share no bits that are easy to see; odd, so that two
+    high bytes' products differ first at the bit their own difference does, which is below bit 8, and the bits above
+    it are the seed's: no text can put a difference only above the bits a table indexes by }
+  StringHashHighSeed := ((Cardinal(QWord(T) shr 13) * Cardinal($85EBCA6B)) xor
+    (Cardinal(PtrUInt(@StringHashHighSeed) shr 3) * Cardinal($C2B2AE35)) xor Cardinal(GetProcessID)) or 1;
 end;
 {$IFDEF FPC}
   {$POP}

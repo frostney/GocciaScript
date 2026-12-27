@@ -502,8 +502,8 @@ function TryAtomize(S: PStr; out Atom: PStr): Boolean;
 function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
-{ AtomOfChars with the characters' hash computed as far as HashChars' loop (Goccia.StringHash's StringHashStart and
-  StringHashStep over every character), before it is finished }
+{ AtomOfChars with the characters' hash computed by HashChars' loop (Goccia.StringHash's StringHashStart, then each
+  character's step with StringHashUnit and STRING_HASH_PRIME), before a hash of 0 is taken as 1 }
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 { the atom of an integer's decimal text (ToString of an integral Number), without an RTL string }
 function IntAtom(I: Int64): PStr;
@@ -2297,21 +2297,49 @@ begin
   if S^.Len > 0 then Move(StrChars(S)[0], Result[1], S^.Len * SizeOf(WideChar));
 end;
 
-{ A string's hash is Goccia.StringHash's: seeded for the process and finished so that every bit reaches the low bits
-  the atom table, shapes and dictionaries index by, and a script cannot choose keys or names that share them (#3661).
-  0 stands for "not hashed yet", so a hash of 0 is taken as 1. }
+{ A string's hash is Goccia.StringHash's: seeded for the process, so that a script cannot choose keys or names that
+  share the low bits the atom table, shapes and dictionaries index by (#3661). 0 stands for "not hashed yet", so a
+  hash of 0 is taken as 1. }
 
-{ the unfinished hash H of the characters before P, taken over the Len at P }
-function HashMore(H: UInt32; P: PWideChar; Len: Integer): UInt32; inline;
-var I: Integer;
+{ the hash H of the characters before P, taken over the Len at P as they are, which is the hash while no character
+  is above U+00FF; Wide gathers the characters' bits, so that one above shows }
+function HashMore(H: UInt32; P: PWideChar; Len: Integer; var Wide: UInt32): UInt32; inline;
+var Stop: PWideChar; U, W: UInt32;
 begin
-  for I := 0 to Len - 1 do H := (H xor Ord(P[I])) * STRING_HASH_PRIME;
+  Stop := P + Len;
+  W := Wide;
+  while P < Stop do
+  begin
+    U := Ord(P^);
+    W := W or U;
+    { written in two steps, so that the step works in U's register and copies nothing }
+    U := U xor H;
+    H := U * STRING_HASH_PRIME;
+    Inc(P);
+  end;
+  Wide := W;
+  Result := H;
+end;
+
+{ HashMore with each character through StringHashUnit: the hash of text with a character above U+00FF }
+function HashMoreWide(H: UInt32; P: PWideChar; Len: Integer): UInt32;
+var Stop: PWideChar;
+begin
+  Stop := P + Len;
+  while P < Stop do
+  begin
+    H := (H xor StringHashUnit(Ord(P^))) * STRING_HASH_PRIME;
+    Inc(P);
+  end;
   Result := H;
 end;
 
 function HashChars(P: PWideChar; Len: Integer): UInt32;
+var Wide: UInt32;
 begin
-  Result := StringHashFinish(HashMore(StringHashStart, P, Len));
+  Wide := 0;
+  Result := HashMore(StringHashStart, P, Len, Wide);
+  if Wide > $FF then Result := HashMoreWide(StringHashStart, P, Len);
   if Result = 0 then Result := 1;
 end;
 
@@ -2323,19 +2351,32 @@ end;
 
 { HashChars, which looks at the limits between pieces. False: the run is to stop }
 function TryHashChars(P: PWideChar; Len: Integer; out H: UInt32): Boolean;
-var Done, Run: Integer;
+var Done, Run: Integer; Wide: UInt32;
 begin
   H := StringHashStart;
+  Wide := 0;
   Done := 0;
   while Done < Len do
   begin
     Run := Len - Done;
     if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
-    H := HashMore(H, @P[Done], Run);
+    H := HashMore(H, @P[Done], Run, Wide);
     Inc(Done, Run);
     if (Done < Len) and InterruptPending then Exit(False);
   end;
-  H := StringHashFinish(H);
+  if Wide > $FF then
+  begin
+    H := StringHashStart;
+    Done := 0;
+    while Done < Len do
+    begin
+      Run := Len - Done;
+      if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+      H := HashMoreWide(H, @P[Done], Run);
+      Inc(Done, Run);
+      if (Done < Len) and InterruptPending then Exit(False);
+    end;
+  end;
   if H = 0 then H := 1;
   Result := True;
 end;
@@ -2673,7 +2714,6 @@ end;
 
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 begin
-  H := StringHashFinish(H);
   if H = 0 then H := 1;
   Result := AtomFind(P, Len, H);
   if Result = nil then Result := AtomInsert(P, Len, H);

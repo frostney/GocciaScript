@@ -466,7 +466,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `constantEvaluationVisits` | each binary operator's right operand checked for an immediate |
 | `expressionTypeVisits` | each expression's kind classification |
 | `numberProofVisits` | each number immediate checked for a small integer |
-| `localLookups`, `localLookupProbes` | scope lookups, and the bindings (or hash buckets) each examined |
+| `localLookups`, `localLookupProbes` | scope lookups, and the bindings each examined (one once hashed) |
 | `upvalueResolutions`, `upvalueListProbes` | each function an upvalue lookup climbs, and the names it scans (one bucket once hashed) |
 | `localListScans` | the bindings each closed scope walks |
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
