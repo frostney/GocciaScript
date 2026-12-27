@@ -3113,6 +3113,9 @@ console.log("Code inside or after a skipped declaration...");
     { decl: "declare const { a = <|f|>() }: any", message: 'Unexpected "f" in an ambient initializer' },
     { decl: "declare class D { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
     { decl: "declare class D { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
+    // The '/' after the type arguments divides, so the error is at the key (#3664).
+    { decl: "declare class D { [<|new|> Box<number> / 2]: number }", message: 'Unexpected "new" in a computed property name' },
+    { decl: "declare function h(p: { [n <|as|> Array<number> / 2]: number }): void", message: 'Unexpected "as" in a computed property name' },
     // A reserved word names no variable, as in TypeScript's parser.
     { decl: "declare class D { [<|enum|>]: number }", message: 'Unexpected "enum" in a computed property name' },
     { decl: "declare const c = <|enum|>.A", message: 'Unexpected "enum" in an ambient initializer' },
@@ -17795,6 +17798,9 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     ["a return type that closes the wrong bracket", "declare class A extends f((function (): (a] [b) 1)) {}", "]", 43],
     ["a computed key in an annotation", "let v: { [(new Box<number> / 2]]: T };", "]", 31],
     ["a parameter's default in a function type", "let v: (p: number = [new Box<number> / 2)) => void;", ")", 41],
+    ["a computed key in a type alias", "type A = { [(new Box<number> / 2]: T };", "]", 33],
+    ["a computed key in an interface", "interface A { m(p: { [(x as Array<number> / 2]: T }): void }", "]", 46],
+    ["a computed key that a parenthesis ends in an interface", "interface A { [new Box<number> / 2): T }", ")", 35],
   ];
   const tmp = mkdtemp("goccia-erased-brackets-");
   try {
