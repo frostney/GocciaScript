@@ -2,10 +2,10 @@
 description: >
   A value that an expression statement, a for head or a comma's left operand
   discards is not kept alive while the code after it runs. Each loop below
-  allocates more than half of the memory limit on every turn and drops it, in
-  the same function, so a turn fits only when the turn before it left nothing
-  behind. A program that keeps what it allocates is still refused.
-features: [Goccia.gc]
+  allocates so much on every turn and drops it, in the same function, that a
+  turn fits only when the turn before it left nothing behind. A program that
+  keeps what it allocates is still refused.
+features: [generators, Goccia.gc]
 ---*/
 
 const SIZE = Math.floor(Goccia.gc.maxBytes * 0.55);
@@ -48,8 +48,7 @@ describe("a discarded result", () => {
   });
 
   test("of a binary expression, as a statement", () => {
-    // a string's characters take about two and a half bytes of the limit each, so the operand and one result fit
-    // and the operand and two results do not
+    // sized, as measured, so that the operand and one result fit under the limit and the operand and two do not
     const text = "x".repeat(Math.floor(Goccia.gc.maxBytes * 0.17));
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
@@ -79,6 +78,56 @@ describe("a discarded result", () => {
     expect(refused).toBe(0);
   });
 
+  test("of an argument to a call through Function.prototype.call", () => {
+    const size = (buffer) => buffer.byteLength;
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { size.call(null, new ArrayBuffer(SIZE)); } catch (error) { refused++; }
+      try { [new ArrayBuffer(SIZE)]; } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of an argument to a bound Function.prototype.call", () => {
+    const size = Function.prototype.call.bind((buffer) => buffer.byteLength);
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { size(null, new ArrayBuffer(SIZE)); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("of a global getter's value, as a statement", () => {
+    Object.defineProperty(globalThis, "freshDiscardedBuffer", {
+      get: () => new ArrayBuffer(SIZE),
+      configurable: true,
+    });
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { freshDiscardedBuffer; } catch (error) { refused++; }
+      try { [new ArrayBuffer(SIZE)]; } catch (error) { refused++; }
+    }
+    delete globalThis.freshDiscardedBuffer;
+    expect(refused).toBe(0);
+  });
+
+  test("of yield, as a statement", () => {
+    let refused = 0;
+    const source = {
+      *produce() {
+        for (;;) {
+          try {
+            yield [new ArrayBuffer(SIZE)];
+            [new ArrayBuffer(SIZE)];
+          } catch (error) { refused++; }
+        }
+      },
+    };
+    const iterator = source.produce();
+    for (const _ of Array.from({ length: RUNS })) iterator.next();
+    expect(refused).toBe(0);
+  });
+
   test("of a method's receiver", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
@@ -90,7 +139,7 @@ describe("a discarded result", () => {
   test("of a comma's left operand", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
-      try { ([new ArrayBuffer(SIZE)], 0); } catch (error) { refused++; }
+      try { ([new ArrayBuffer(SIZE)], new ArrayBuffer(SIZE)); } catch (error) { refused++; }
     }
     expect(refused).toBe(0);
   });

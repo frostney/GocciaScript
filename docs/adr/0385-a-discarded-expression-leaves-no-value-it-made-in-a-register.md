@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-27
 **Area:** `compiler`, `gc`, `bytecode`
-**Related:** [Garbage Collector](../garbage-collector.md#collections), [ADR 0209](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md), [#3687](https://github.com/frostney/GocciaScript/issues/3687), [#3692](https://github.com/frostney/GocciaScript/issues/3692), [#3695](https://github.com/frostney/GocciaScript/issues/3695)
+**Related:** [Garbage Collector](../garbage-collector.md#collections), [ADR 0209](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md), [#3687](https://github.com/frostney/GocciaScript/issues/3687), [#3692](https://github.com/frostney/GocciaScript/issues/3692), [#3695](https://github.com/frostney/GocciaScript/issues/3695), [#3697](https://github.com/frostney/GocciaScript/issues/3697)
 
 ## Context
 
@@ -34,8 +34,8 @@ Other places were weighed:
   between the end of one turn and the start of the next, with the value still alive.
 - **Clear only inside loops.** Straight-line code that allocates twice would still hold the first result.
 - **Let the collector skip dead registers by liveness.** It needs the current instruction of every frame at a
-  collection. The baseline JIT stores it before each helper call, but FastLoop does not keep it, and a liveness table
-  per instruction is new data in the bytecode format; a mistake frees a live value.
+  collection. The optimizing tier computes liveness already and the baseline JIT stores the instruction before each
+  helper call, but FastLoop does not keep it; a mistake frees a live value.
 
 ## Decision
 
@@ -46,13 +46,16 @@ Other places were weighed:
   nested discarded expression, which may sit on a branch not taken, does not stand in for it.
 - **What the VM writes past an instruction's register counts too.** `Emit` records the register in each
   instruction's `A` operand and, for the instructions the VM has write beside it, those registers: the object `opNew`
-  constructs at `A + 1`, the receiver `opGetMethod` copies, what `opGetIter`, `opForIn` and `opGetAsyncIter` keep, the
-  `this` `opSuperCallUp` binds, and an argument a call through `Function.prototype.call` moves down a place.
+  constructs at `A + 1`, the receiver `opGetMethod` copies, what `opGetIter` and `opGetAsyncIter` keep, what `yield*`
+  last received, and an argument a call through `Function.prototype.call`, bound or not, moves down a place. An
+  instruction that only reads its `A` register (a store, a check, a jump) records nothing.
 - **Loads of a binding or a constant are not cleared.** A load of a constant, a variable or an upvalue, or a move of
   one, holds what the binding or the function's constants hold, so a call statement costs one clear (its result), not
   one per argument. A global's value counts as made, as a getter can make it.
-- **What needs no value writes none.** An assignment or update evaluated for its effects compiles as before, without
-  copying its value. A literal compiles as before: its load holds a constant.
+- **Assignments are left as they are.** An assignment or update evaluated for its effects compiles as before: a simple
+  one without copying its value, a compound property, private or destructuring one as when its value is used. Its
+  temporaries are not cleared ([#3692](https://github.com/frostney/GocciaScript/issues/3692)). A literal compiles as
+  before: its load holds a constant.
 - **`opLoadUndef` is the clear.** It is one store in the interpreter and FastLoop, two machine instructions in the
   baseline JIT, and a tag store in the optimizing tier, which keeps it for the frame's own registers.
 
@@ -77,7 +80,8 @@ with the interpreter and FastLoop alone (`GOCCIA_JIT=0`):
 | `x = f(x);` | 207.70 → 207.73 (0%) | 194.60 → 194.64 (0%) | 394.44 → 394.47 (0%) |
 | `await null; s++;` | 385.83 → 387.88 (+0.5%) | 385.84 → 387.88 (+0.5%) | 383.42 → 385.45 (+0.5%) |
 
-A clear costs two instructions a turn in either JIT and ten in the interpreter, with its dispatch. A call statement
+A clear costs two instructions a turn in either JIT and ten in the interpreter, with its dispatch; an `await`
+statement's turn runs in the interpreter, so it pays about ten in every column. A call statement
 clears one register, an array literal two, and `new` three: its result, its base and the constructor's `this`. The
 comma in a `for` update gets cheaper because `i++` evaluated for its effects no longer converts and keeps its old
 value. `new` in a function under the optimizing tier drops by a third; that was measured and not traced (one
@@ -85,16 +89,20 @@ explanation, untested, is that an object no register keeps no longer escapes).
 
 ## Consequences
 
-- An expression evaluated for its effects keeps nothing it made alive in its frame's registers once it is done, in
-  every tier.
+- A discarded expression other than an assignment keeps nothing it made alive in its frame's own registers once it is
+  done, in every tier.
 - A call statement, and any other discarded expression that makes a value, costs one more store per register it
   made a value in.
-- Three kinds of value can still outlive their use in a register:
+- These values can still outlive their use in a register:
   - A register that copied a binding keeps the value once the binding changes, and an assignment's temporaries keep
     what they held, its intermediate values included
     ([#3692](https://github.com/frostney/GocciaScript/issues/3692)).
-  - A returned function's own registers lie inside its caller's frame, so its locals stay until the caller writes
-    those registers ([#3695](https://github.com/frostney/GocciaScript/issues/3695)).
-  - The script's completion value, kept for eval code, is not discarded.
+  - A returned function's own registers lie inside its caller's frame, so its locals, and the arguments a spread call
+    unpacks into them, stay until the caller writes those registers
+    ([#3695](https://github.com/frostney/GocciaScript/issues/3695)).
+  - The temporaries of an expression whose value is used, such as a condition, an initializer or a `switch` head
+    ([#3697](https://github.com/frostney/GocciaScript/issues/3697)).
+  - The script's completion value is not discarded where it is kept: in eval code and when a host asks for the
+    script's result, such as `GocciaRunner --output=json`.
 - `tests/built-ins/Goccia/gc/discarded-result/` runs each shape in a loop in one frame under a 64 MiB limit; on
   `main` all but the kept-result case are refused.

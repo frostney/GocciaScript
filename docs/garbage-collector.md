@@ -90,8 +90,10 @@ or a constant wrote is left, as the binding holds the same value. A loop that di
 nothing it made from one turn while the next allocates (`ExprDiscard` in `Goccia.Compiler`,
 [ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). Not emptied: a temporary that
 copied a binding which has changed since, an assignment's temporaries
-([#3692](https://github.com/frostney/GocciaScript/issues/3692)), and the registers a returned call's frame used inside
-its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)).
+([#3692](https://github.com/frostney/GocciaScript/issues/3692)), the registers a returned call's frame used inside
+its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)), the temporaries of an expression whose
+value is used ([#3697](https://github.com/frostney/GocciaScript/issues/3697)), and the script's completion value where
+eval code or the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
