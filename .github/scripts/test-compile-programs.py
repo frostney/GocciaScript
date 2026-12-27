@@ -102,7 +102,15 @@ class CompileProgramsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="ci build ")
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        # compile-programs.py names every file from its working directory, which the system gives
+        # with each symbolic link resolved, so the paths expected here are resolved too. The fixture
+        # is reached through a link of its own, so a case that compares against an unresolved path
+        # fails on every host, not only where TMPDIR holds a link (macOS's /var).
+        fixture = Path(self.temp.name, "fixture")
+        fixture.mkdir()
+        link = Path(self.temp.name, "link")
+        link.symlink_to(fixture, target_is_directory=True)
+        self.root = link.resolve()
         self.apps = ["source/app/GocciaFirst.dpr", "source/app/GocciaScriptLoaderBare.dpr"]
         self.sources = [
             "source/units/Unit.Test.pas", "source/shared/Shared.Test.pas",
@@ -172,7 +180,7 @@ class CompileProgramsTest(unittest.TestCase):
         for name, build in builds.items():
             target = name.split("-")[1]
             self.assertEqual(build["args"], ["--prod", target])
-            self.assertEqual(Path(build["cwd"]).resolve(), self.root.resolve())
+            self.assertEqual(Path(build["cwd"]), self.root)
             self.assertEqual(build["env"], dict(plain, GOCCIA_VARIANT="Repro") if name.endswith("-repro") else plain)
         # the sources the builds share are written before any of them starts
         generated = builds.pop("build.pas-generate")
