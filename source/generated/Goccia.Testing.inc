@@ -4585,7 +4585,8 @@ const
     '    }'#10 +
     '    // a test''s beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and'#10 +
     '    // jobs), and the first failure is the result (NONE when all passed); a beforeEach hook nothing can settle ends'#10 +
-    '    // them, and so does a test that ended meanwhile (over: its deadline expired, and a later test runs now)'#10 +
+    '    // them, and so does a test that ended meanwhile (over: its deadline expired, and a later test runs now), whether'#10 +
+    '    // the hook it waited on fulfilled or rejected: what is pending then is the later test''s, and stays'#10 +
     '    async function runEachHooks(list, before, over) {'#10 +
     '      let first = NONE;'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
@@ -4596,6 +4597,7 @@ const
     '            if (stuckTest || over()) return first;'#10 +
     '          } else await fn();'#10 +
     '        } catch (e) {'#10 +
+    '          if (before && over()) return first === NONE ? e : first;'#10 +
     '          discardPendingWork();'#10 +
     '          if (first === NONE) first = e;'#10 +
     '        }'#10 +

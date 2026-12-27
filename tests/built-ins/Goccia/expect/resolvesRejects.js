@@ -203,3 +203,23 @@ test("a constructor getter that throws only when first read still fails the asse
   try { await expect(p).resolves.toBe(1); } catch (e) { thrown = e; }
   expect(thrown && thrown.message).toBe("boom");
 });
+
+test("the message reads the value's getters, and one that throws fails the assertion with its error (ADR 0386)", async () => {
+  let reads = 0;
+  const lazy = {
+    get a() {
+      reads++;
+      return 5;
+    },
+  };
+  expect(await outcome(expect(PromiseCtor.resolve(lazy)).rejects.toBe(1))).toBe(
+    'promise resolved "{ a: 5 }" instead of rejecting',
+  );
+  expect(reads).toBe(1);
+  const throwing = {
+    get a() {
+      throw new Error("GET");
+    },
+  };
+  expect(await outcome(expect(PromiseCtor.resolve(throwing)).rejects.toBe(1))).toBe("GET");
+});

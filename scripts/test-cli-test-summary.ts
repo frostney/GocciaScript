@@ -377,6 +377,50 @@ function verifyStalledTests(binary: string, tmp: string): void {
     if (lateRun.exitCode !== 1 || !containsLine(lateText, line))
       throw new Error(`Stalled test after a timeout mismatch (exit=${lateRun.exitCode}, want "${line}"):\n${lateText}${lateRun.stderr.toString()}`);
   }
+  // ... and so does one whose beforeEach rejects late: the test running then keeps its timers and its stall wait, and
+  // the late error is reported on the test that timed out
+  const lateRejects = (body: string[]) => [
+    "const late = (ms) => Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms).value;",
+    ...body,
+    "",
+  ].join("\n");
+  for (const { name, source, want } of [
+    { name: "stalled-after-late-throw.js", want: ["Test Results Passed: 1 (33.33%)",
+      'Test Results Failed Tests: Test "A": TIMEOUT after 1000ms,Test "A": Callback threw an exception: Error: setup failed,' +
+        `Test "B": ${never}`],
+      source: lateRejects([
+        "let n = 0;",
+        'beforeEach(async () => { if (n++ === 0) { await late(1200); throw new Error("setup failed"); } });',
+        "beforeEach(async () => {});",
+        'test("A", () => {});',
+        'test("B", () => new Promise(() => { late(600); }));',
+        'test("C", () => {});',
+      ]) },
+    { name: "stalled-after-late-reject.js", want: ["Test Results Passed: 2 (66.67%)",
+      'Test Results Failed Tests: Test "A": TIMEOUT after 1000ms,Test "A": Callback threw an exception: Error: late'],
+      source: lateRejects([
+        "let n = 0, reject;",
+        "beforeEach(() => { if (n++ === 0) { late(1250); return new Promise((_, j) => { reject = j; }); } });",
+        'test("A", () => {});',
+        'test("B", async () => {',
+        "  let hit = 0;",
+        "  setTimeout(() => { hit++; }, 5);",
+        '  reject(new Error("late"));',
+        "  await new Promise((r) => setTimeout(r, 10));",
+        "  expect(hit).toBe(1);",
+        "});",
+        'test("C", () => {});',
+      ]) },
+  ]) {
+    const file = join(tmp, name);
+    writeFileSync(file, source);
+    const run = spawnSync([resolve(binary), "-P", "--no-progress", "--test-timeout=1000", file], { stdout: "pipe", stderr: "pipe" });
+    const text = normalizeLineEndings(run.stdout.toString());
+    for (const line of want) {
+      if (run.exitCode !== 1 || !containsLine(text, line))
+        throw new Error(`Late beforeEach rejection mismatch (${name}, exit=${run.exitCode}, want "${line}"):\n${text}${run.stderr.toString()}`);
+    }
+  }
   const afterAllFile = join(tmp, "stalled-after-all.js");
   writeFileSync(afterAllFile, 'afterAll(() => new Promise(() => {}));\ntest("a", () => {});\n');
   const afterAllRun = spawnSync([resolve(binary), "-P", "--no-progress", afterAllFile], { stdout: "pipe", stderr: "pipe" });
