@@ -515,11 +515,23 @@ static void text_in_and_out(void) {
 }
 
 static void values_and_scopes(void) {
+  static const uint64_t NANS[] = {0x7ff8000000000000, 0x7ff0000000000001, 0xfff8000000000000,
+                                  0xfffb000000001000, 0xfffc000000000001, 0xffffffffffffffff};
   goccia_engine engine = create();
   goccia_value none = {0}, object, kept, value, global;
   goccia_scope outer, inner;
   goccia_type type;
   double number;
+  size_t i;
+  /* every NaN is the script's one NaN: the bits of the engine's own values are NaNs too */
+  for (i = 0; i < sizeof NANS / sizeof NANS[0]; i++) {
+    memcpy(&number, &NANS[i], sizeof number);
+    WORKS(goccia_new_number, engine, number, &value);
+    WORKS(goccia_type_of, engine, value, &type);
+    WORKS(goccia_to_number, engine, value, &number);
+    if (type != GOCCIA_TYPE_NUMBER || number == number) fail("NaN %lu is type %d and %g", (unsigned long)i, type, number);
+    lib.goccia_unref(value);
+  }
   object = evaluate(engine, "globalThis.point = { x: 4, name: 'here' }");
   WORKS(goccia_type_of, engine, object, &type);
   if (type != GOCCIA_TYPE_OBJECT) fail("an object's type is %d", type);

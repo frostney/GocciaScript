@@ -21,8 +21,12 @@ A handle of the engine is 16 bytes: the engine's number, a slot and the slot's t
 **A `goccia_value` is that handle: a struct of two 64-bit integers, passed by value.** A caller copies it as a number,
 and nothing is allocated for it. How a struct travels differs between the systems' calling conventions, so this was
 tried before it was chosen: 1,000,000 calls each way between the pinned Free Pascal and gcc, clang, Rust, Nim and C# on
-Linux x64, and C, Rust and C# on ARM Linux, macOS and Windows. Nothing differed. Where languages do differ, the
-interface keeps away: no function returns a struct, and a callback gets values by pointer.
+Linux x64, and C, Rust and C# on ARM Linux, macOS and Windows, with Microsoft's compiler too. Nothing differed.
+
+**No function returns a struct, and a callback gets values by pointer.** A returned struct did differ: Free Pascal 3.3.1
+leaves the address of the result out of the register that the calling convention gives it, and a program made with
+Microsoft's compiler crashes there. A callback is written in the host's language, where a struct by value is the harder
+half.
 
 **A `goccia_engine` is the engine's number, not its address.** The library looks it up. An engine that was freed is
 `GOCCIA_ENGINE_ENDED` for ever and on every thread, where an address could be another engine by then. The number is
