@@ -243,19 +243,21 @@ refusal the run never reached a safe point for.
 
 ### Gated growth points
 
-The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and
-collected like any other. Their growth stops doubling near the limit: when twice the capacity would not fit, an array's
-elements and an object's overflow slots grow to what they need and a sixteenth more (`GrowValueCap`). The old elements
-and the new ones are live together while they are copied, so the growth of an array a script grows is reserved before
-it is made (below); other growth is stopped by the [refusal above](#refusal-at-the-next-safe-point). The job queue
-grows by a segment of 127 jobs, 4,088 bytes, linked after the last and never copied (`Goccia.Promise`), so a `then`,
-an `await` or a `queueMicrotask` adds a cell the nursery's bound holds, however many jobs are queued, and a promise
-settled with many reactions queues one entry that holds them all
+The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and collected
+like any other. Their growth stops doubling near the limit: when twice the capacity would not fit, an array's elements
+and an object's overflow slots grow to what they need and a sixteenth more (`GrowValueCap`). The old elements and the
+new ones are live together while they are copied, so the growth of an array a script grows by an index, a push, a
+splice, an unshift, a spread or a longer length is reserved before it is made (below); other growth is stopped by the
+[refusal above](#refusal-at-the-next-safe-point), among it `Object.defineProperty` of an array's next index, a pending
+promise's list of reactions and a job's `WeakRef` targets, which can pass the limit by more
+([#3715](https://github.com/frostney/GocciaScript/issues/3715)). The job queue never copies its jobs ([Synchronous
+Microtask Queue](architecture.md#synchronous-microtask-queue)), so queueing one adds at most a cell the nursery's bound
+holds, however many are queued, and settling a promise allocates nothing in proportion to its reactions
 ([#3669](https://github.com/frostney/GocciaScript/issues/3669)). A concatenation's string buffer is reserved first
-(below), and when twice the result does not fit, before any collection or after the one that reserving the result
-runs, it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the
-old buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a
-few times and is then refused, rather than copying the string, and collecting, at every append.
+(below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
+it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the old
+buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a few
+times and is then refused, rather than copying the string, and collecting, at every append.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the

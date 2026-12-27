@@ -69,7 +69,7 @@ describe("a read of a key no object holds", () => {
     expect(Object.hasOwn(o, same(k))).toBe(true);
   });
 
-  test("a proxy's traps get the key's text", () => {
+  test("a proxy's traps get the key's text, a new key for each operation", () => {
     const seen = [];
     const p = new Proxy({}, {
       get(t, key) { seen.push("get " + key); return "got " + key; },
@@ -77,13 +77,15 @@ describe("a read of a key no object holds", () => {
       getOwnPropertyDescriptor(t, key) { seen.push("gopd " + key); return undefined; },
       deleteProperty(t, key) { seen.push("delete " + key); return true; },
     });
-    const k = fresh("proxy");
-    expect(p[k]).toBe("got " + k);
-    expect(k in p).toBe(true);
-    expect(Object.hasOwn(p, k)).toBe(false);
-    expect(Reflect.get(p, k)).toBe("got " + k);
-    expect(delete p[k]).toBe(true);
-    expect(seen).toEqual(["get " + k, "has " + k, "gopd " + k, "get " + k, "delete " + k]);
+    const [k1, k2, k3, k4, k5, k6, k7] = ["get", "in", "own", "reflect", "delete", "has", "describe"].map((tag) => fresh("proxy-" + tag));
+    expect(p[k1]).toBe("got " + k1);
+    expect(k2 in p).toBe(true);
+    expect(Object.hasOwn(p, k3)).toBe(false);
+    expect(Reflect.get(p, k4)).toBe("got " + k4);
+    expect(delete p[k5]).toBe(true);
+    expect(Reflect.has(p, k6)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(p, k7)).toBe(undefined);
+    expect(seen).toEqual(["get " + k1, "has " + k2, "gopd " + k3, "get " + k4, "delete " + k5, "has " + k6, "gopd " + k7]);
   });
 
   test("a proxy up the prototype chain gets the key's text", () => {
@@ -93,28 +95,60 @@ describe("a read of a key no object holds", () => {
       has(t, key) { seen.push("has " + key); return false; },
     });
     const o = Object.create(p);
-    const k = fresh("proxy-proto");
-    expect(o[k]).toBe("from proxy");
-    expect(k in o).toBe(false);
-    expect(seen).toEqual([k, "has " + k]);
+    const k1 = fresh("proxy-proto-get");
+    const k2 = fresh("proxy-proto-in");
+    const k3 = fresh("proxy-proto-own");
+    expect(o[k1]).toBe("from proxy");
+    expect(k2 in o).toBe(false);
+    // an own read does not ask the prototype
+    expect(Object.hasOwn(o, k3)).toBe(false);
+    expect(seen).toEqual([k1, "has " + k2]);
   });
 
-  test("an index made at run time reaches an array, a string and a typed array", () => {
-    // past the small integers whose texts are atoms already: elements are held without their key's atom
-    const index = ["4", "3", "2", "1"].join("");
+  test("super[k] answers missing, finds a key the prototype gets later, and reaches a proxy prototype's trap", () => {
+    const o = { read(key) { return super[key]; } };
+    const proto = {};
+    Object.setPrototypeOf(o, proto);
+    const k = fresh("super");
+    expect(o.read(k)).toBe(undefined);
+    proto[same(k)] = "later";
+    expect(o.read(k)).toBe("later");
+    const seen = [];
+    Object.setPrototypeOf(o, new Proxy({}, { get(t, key) { seen.push(key); return "trap"; } }));
+    const kp = fresh("super-proxy");
+    expect(o.read(kp)).toBe("trap");
+    expect(seen).toEqual([kp]);
+  });
+
+  test("an index made at run time reaches an array, a string and a typed array, a new one for each read", () => {
+    // past the small integers whose texts are atoms already: elements are held without their key's atom, and each
+    // read gets an index no earlier read made an atom of
+    let next = 4321;
+    const index = () => String(next++).split("").join("");
     const a = Array.from({ length: 5000 }, (_, i) => i * 2);
-    expect(a[index]).toBe(8642);
-    expect(index in a).toBe(true);
-    expect(Object.hasOwn(a, index)).toBe(true);
-    const text = "x".repeat(4321) + "y" + "x".repeat(10);
-    expect(text[index]).toBe("y");
-    expect(Object.hasOwn(text, index)).toBe(true);
-    expect(new String(text)[index]).toBe("y");
-    const big = new Uint8Array(5000);
-    big[4321] = 42;
-    expect(big[index]).toBe(42);
-    expect(index in big).toBe(true);
-    expect(Reflect.getOwnPropertyDescriptor(big, index).value).toBe(42);
+    let i = index();
+    expect(a[i]).toBe(Number(i) * 2);
+    expect(index() in a).toBe(true);
+    expect(Object.hasOwn(a, index())).toBe(true);
+    i = index();
+    expect(Reflect.get(a, i)).toBe(Number(i) * 2);
+    i = index();
+    expect(Reflect.getOwnPropertyDescriptor(a, i).value).toBe(Number(i) * 2);
+    const text = Array.from({ length: 5000 }, (_, j) => String.fromCharCode(97 + (j % 26))).join("");
+    const charAt = (k) => String.fromCharCode(97 + (Number(k) % 26));
+    i = index();
+    expect(text[i]).toBe(charAt(i));
+    expect(Object.hasOwn(text, index())).toBe(true);
+    i = index();
+    expect(new String(text)[i]).toBe(charAt(i));
+    expect(index() in new String(text)).toBe(true);
+    const big = Uint8Array.from({ length: 5000 }, (_, j) => j % 251);
+    i = index();
+    expect(big[i]).toBe(Number(i) % 251);
+    expect(index() in big).toBe(true);
+    expect(Object.hasOwn(big, index())).toBe(true);
+    i = index();
+    expect(Reflect.getOwnPropertyDescriptor(big, i).value).toBe(Number(i) % 251);
     const ta = new Uint8Array([7, 8, 9]);
     expect([10, 20][fresh("array")]).toBe(undefined);
     expect("abc"[fresh("string")]).toBe(undefined);

@@ -9,16 +9,18 @@ import * as ns from "./helpers/unknown-key-reads-plain.js";
 import defer * as deferred from "./helpers/unknown-key-reads-deferred.js";
 
 // each key is made at run time, so no object holds its text; "value" is made again from its letters
-const fresh = (tag) => ["unheld", tag, "key"].join("-");
+let made = 0;
+const fresh = (tag) => ["unheld", tag, made++, "key"].join("-");
 const same = (text) => text.split("").join("");
 
 describe("a namespace read of a key no object holds", () => {
   test("the ordinary namespace answers missing, and finds an export through another string of its name", () => {
-    const k = fresh("namespace");
-    expect(ns[k]).toBe(undefined);
-    expect(k in ns).toBe(false);
-    expect(Object.hasOwn(ns, k)).toBe(false);
-    expect(Reflect.getOwnPropertyDescriptor(ns, k)).toBe(undefined);
+    // a new key for each operation, so none finds the atom an earlier one made
+    expect(ns[fresh("namespace")]).toBe(undefined);
+    expect(fresh("namespace") in ns).toBe(false);
+    expect(Object.hasOwn(ns, fresh("namespace"))).toBe(false);
+    expect(Reflect.getOwnPropertyDescriptor(ns, fresh("namespace"))).toBe(undefined);
+    expect(Reflect.has(ns, fresh("namespace"))).toBe(false);
     expect(ns[same("value")]).toBe("plain");
   });
 

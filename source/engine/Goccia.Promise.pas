@@ -1529,8 +1529,10 @@ begin
     B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
     if Kind = jkReactions then
     begin
-      { a settled promise's next reaction: the quad stays the oldest until its last one is taken }
+      { a settled promise's next reaction: the quad stays the oldest until its last one is taken, and the slot is
+        cleared, so a reaction that has run (its derived promise and result) is not kept alive by the ones after it }
       A := ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext];
+      ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext] := VUndefined;
       Inc(JobNext);
       Last := JobNext >= ArrayLen(ObjOf(Q^.Data[J + 1]));
       Kind := jkReaction;

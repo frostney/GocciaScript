@@ -25,8 +25,8 @@ as a cache's misses or a module registry's, grew the atom table without bound.
   `Object.hasOwn`, `propertyIsEnumerable`, `Object.getOwnPropertyDescriptor`, `Reflect.getOwnPropertyDescriptor`),
   `Reflect.get` and `Reflect.has`, `delete` and `Reflect.deleteProperty`, a `super[key]` read, the handle API's
   property tests, and the compiled code's keyed get and `in`. Destructuring with a rest element looks up each key it
-  leaves out the same way: a key with no atom is none of the source's own keys. A negative integer key is looked up
-  as its text (`IntAtomIfExists`), as it is no array index either.
+  leaves out the same way: a key with no atom is none of the source's own keys. A negative integer key, given as one or
+  converted from an object, is looked up as its text (`IntAtomIfExists`), as it is no array index either.
 - **A text with no atom is held nowhere, unless something reads keys by their text.** No ordinary object can hold
   it, so the read answers that the property is missing (`undefined`, `false`, no descriptor, a delete that succeeds)
   when `KeyHeldNowhere` finds that nothing it asks could see the text: the text is no array index, since an element of
@@ -56,10 +56,11 @@ as a cache's misses or a module registry's, grew the atom table without bound.
   proxy does, has to join `KeyHeldNowhere`.
 - These still make an atom for a key no object holds:
   - a read of an index text, which an array, a string, an arguments object or a typed array holds without an atom,
-    and a read with a non-negative integer (`IntAtom`);
+    and `in`, `Object.hasOwn`, `Reflect.get` or `delete` with a non-negative integer (`IntAtom`); a `[[Get]]` with one
+    makes none;
   - every read through a proxy or a module namespace, whose traps and lookups take the key as an atom;
-  - writes and definitions (`Object.defineProperty`, `Reflect.set`, an assignment), which then hold the key, and
-    `Symbol.for`, whose registry holds it;
+  - writes and definitions (`Object.defineProperty`, `Reflect.set`, an assignment), which then hold the key, or make
+    it even when they are refused (a frozen object, a primitive), and `Symbol.for`, whose registry holds it;
   - a compound assignment to `super[key]`, which reads and then writes the key;
   - `JSON.stringify`'s property list, made once and then read on every object the call reaches, proxies among them;
   - `__lookupGetter__` and `__lookupSetter__`, whose prelude code converts the key by defining it on a new object.

@@ -6397,8 +6397,10 @@ begin
       if not ToPrimitiveV(V, True, S) then begin PopRoots(1); Exit(False); end;
       if (IsPtr(S) and (PCell(PtrOf(S))^.Kind = ckSymbol)) or IsInt(S) then
       begin
+        { a symbol, or an integer, whose text if it is negative may have no atom: the key as if it were given }
+        Obj := RootAt(TempTop - 1);
         PopRoots(1);
-        Exit(ToPropKey(S, Key));
+        Exit(ToReadKey(Obj, S, Own, Key));
       end;
     end;
     if not IsString(S) and not ToStringV(S, S) then begin PopRoots(1); Exit(False); end;
