@@ -134,6 +134,7 @@ threadvar
   JitCodeMappingCount: Integer;
   JitCompiled: Boolean;            { the engine compiled something: it counts in JitEngines }
   JitNextCode: Pointer;            { where the engine's next code is asked for (JitMapNear; nil: no place found yet) }
+  JitNoPlace: Boolean;             { JitMapNear found no place: the engine compiles nothing more }
 
 threadvar
   { thread-owned: the thread's engines that compiled; with the last one go what they share (JitCompilerDone) }
@@ -5972,11 +5973,13 @@ asm
 end;
 
 { Size writable bytes where code can name the thread's variables: within a signed 32-bit displacement of them. nil when
-  there is no such place. The kernel takes an address as a wish: it gives another one when that place is taken, which
+  there is no such place, and then the engine asks for none again (JitNoPlace). The kernel takes an address as a wish: it gives another one when that place is taken, which
   serves as well when it is near }
 function JitMapNear(Size: PtrUInt): Pointer;
 var Vars, Wish: PtrUInt; Step: Integer;
 begin
+  Result := nil;
+  if JitNoPlace then Exit;
   Vars := JitVarBase;
   Wish := PtrUInt(JitNextCode);
   { past the last code; then down from the variables, where a stack or the program's heap does not grow; then up }
@@ -5992,7 +5995,7 @@ begin
     else if Wish = 0 then Continue;
     { Linux may add execute permission to PROT_READ when READ_IMPLIES_EXEC is set. The copy needs only write. }
     Result := Fpmmap(Pointer(Wish), Size, PROT_WRITE, MAP_PRIVATE or MAP_ANONYMOUS, -1, 0);
-    if Result = MAP_FAILED then Exit(nil);
+    if Result = MAP_FAILED then Break;
     if Abs(PtrInt(PtrUInt(Result) - Vars)) <= JIT_NEAR then
     begin
       JitNextCode := Pointer((PtrUInt(Result) + Size + JIT_PAGE - 1) and not PtrUInt(JIT_PAGE - 1));
@@ -6001,7 +6004,24 @@ begin
     Fpmunmap(Result, Size);
   end;
   JitNextCode := nil;
+  JitNoPlace := True;
   Result := nil;
+end;
+
+{ whether the engine has compiled code, or a place for the first of it }
+function JitHasPlace: Boolean;
+var Place: Pointer;
+begin
+  if (JitCodeMappingCount = 0) and (JitNextCode = nil) then
+  begin
+    Place := JitMapNear(JIT_PAGE);
+    if Place <> nil then
+    begin
+      Fpmunmap(Place, JIT_PAGE);
+      JitNextCode := Place;
+    end;
+  end;
+  Result := (JitCodeMappingCount > 0) or not JitNoPlace;
 end;
 
 { Each publication owns a mapping. The emitter writes into fresh non-executable pages, seals them read-execute,
@@ -9160,7 +9180,7 @@ begin
   T^.JitState := 2;
   { a generator's body runs compiled, and so do its yields and returns where the code can make them
     (JitSuspendCode, JitGenStepAfter); an async body is the interpreter's }
-  if (T^.Lazy <> nil) or (T^.CodeLen = 0) or T^.IsAsync then Exit;
+  if (T^.Lazy <> nil) or (T^.CodeLen = 0) or T^.IsAsync or JitNoPlace then Exit;
   if not JitCompiled then JitCompilerStart;
   if JitCallStub = nil then JitBuildCallStub;
   if JitICGetHitCode = nil then JitBuildICGetHit;

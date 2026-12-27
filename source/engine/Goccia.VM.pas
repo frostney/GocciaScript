@@ -11283,7 +11283,7 @@ end;
 
 function JitRunsHere: Boolean;
 begin
-  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow and JitHasPlace{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -14299,8 +14299,8 @@ begin
   FrameLimit := FRAME_MAX;
   { compiled code charges every instruction: with nothing counted, from a counter it never runs out of }
   if not InstrCounted then InstrLeft := INSTR_UNCOUNTED;
-  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
-    not hold the JIT }
+  { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that is
+    kept in the interpreter }
   JitBlocked := JitBlockedNow;
   SetLength(Handlers, 256);
   HandlerTop := 0;

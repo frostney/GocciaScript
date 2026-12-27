@@ -282,6 +282,7 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCodeMappingCount, SizeOf(JitCodeMappingCount), 'Goccia.VM.JitCodeMappingCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitCompiled, SizeOf(JitCompiled), 'Goccia.VM.JitCompiled');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitNextCode, SizeOf(JitNextCode), 'Goccia.VM.JitNextCode');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitNoPlace, SizeOf(JitNoPlace), 'Goccia.VM.JitNoPlace');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitEngines, SizeOf(JitEngines), 'Goccia.VM.JitEngines');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitStubMappings, SizeOf(JitStubMappings), 'Goccia.VM.JitStubMappings');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAddOwned(JitStubMappingCount, SizeOf(JitStubMappingCount), 'Goccia.VM.JitStubMappingCount');{$ENDIF}

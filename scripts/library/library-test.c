@@ -29,6 +29,8 @@
 #define HAS_JIT 1 /* where the engine compiles (docs/build-system.md, Shared Library) */
 #include <asm/prctl.h>
 #include <signal.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <time.h>
 #endif
@@ -533,7 +535,27 @@ static void *work_compiled(void *number) {
   return NULL;
 }
 
-static void compiled_code_on_several_threads(void) { run_threads(TOGETHER, work_compiled); }
+/* once every thread has freed its engines, none of their code is left: what is executable belongs to a file */
+static void no_code_left(const char *after) {
+#ifdef HAS_JIT
+  char line[512], rights[8], path[256];
+  FILE *file = fopen("/proc/self/maps", "r");
+  if (!file) fail("cannot read /proc/self/maps");
+  while (fgets(line, sizeof line, file)) {
+    path[0] = 0;
+    if (sscanf(line, "%*s %7s %*s %*s %*s %255s", rights, path) >= 1 && rights[2] == 'x' && path[0] == 0)
+      fail("%s left code: %s", after, line);
+  }
+  fclose(file);
+#else
+  (void)after;
+#endif
+}
+
+static void compiled_code_on_several_threads(void) {
+  run_threads(TOGETHER, work_compiled);
+  no_code_left("engines on several threads");
+}
 
 #ifdef HAS_JIT
 static int jit_wanted(void) {
@@ -553,6 +575,98 @@ static void *jit_on_a_thread(void *unused) {
 static void jit_is_on(void) {
   jit_on_a_thread(NULL);
   run_threads(TOGETHER, jit_on_a_thread);
+}
+
+/* reserves the free address space within 4 GB of everything the process has mapped, or gives it back. Compiled code
+   has to lie within 2 GB of the thread's variables, wherever those are */
+enum { MOST_BLOCKS = 4096 };
+static struct { void *start; size_t size; } blocks[MOST_BLOCKS];
+static int block_count;
+
+static void block(uintptr_t start, uintptr_t end) {
+  void *place;
+  if (start >= end) return;
+  if (block_count == MOST_BLOCKS) fail("more than %d gaps", MOST_BLOCKS);
+  place = mmap((void *)start, end - start, PROT_NONE,
+               MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+  if (place != (void *)start) fail("cannot reserve %#lx to %#lx", (unsigned long)start, (unsigned long)end);
+  blocks[block_count].start = place;
+  blocks[block_count++].size = end - start;
+}
+
+static void block_places(void) {
+  static uintptr_t used[2 * MOST_BLOCKS + 2];
+  const uintptr_t REACH = (uintptr_t)4 << 30, LOWEST = 1 << 16, HIGHEST = ((uintptr_t)1 << 47) - 4096;
+  char line[512];
+  int count = 0, i;
+  FILE *file = fopen("/proc/self/maps", "r");
+  if (!file) fail("cannot read /proc/self/maps");
+  used[count++] = LOWEST;
+  while (fgets(line, sizeof line, file)) {
+    unsigned long start, end;
+    if (sscanf(line, "%lx-%lx", &start, &end) != 2 || start >= HIGHEST) continue;
+    if (count + 3 > 2 * MOST_BLOCKS) fail("too many mappings");
+    used[count++] = start;
+    used[count++] = end;
+  }
+  fclose(file);
+  used[count++] = HIGHEST;
+  for (i = 0; i < count; i += 2) {
+    uintptr_t start = used[i], end = used[i + 1];
+    if (end <= start) continue;
+    if (end - start > 2 * REACH) {
+      block(start, start + REACH);
+      start = end - REACH;
+    }
+    block(start, end);
+  }
+}
+
+static void unblock_places(void) {
+  while (block_count > 0) {
+    block_count--;
+    if (munmap(blocks[block_count].start, blocks[block_count].size) != 0) fail("munmap");
+  }
+}
+
+static void expect_jit(void *engine, int wanted, const char *when) {
+  int on = lib.goccia_engine_jit(engine);
+  if (on != wanted) fail("%s, goccia_engine_jit gave %d, not %d", when, on, wanted);
+}
+
+/* without a place for compiled code, the engine interprets and says so; the thread's next engine finds one again */
+static void *run_without_a_place(void *unused) {
+  struct rlimit old, none;
+  void *asked = create(), *silent = create(), *limited = create(), *next;
+  (void)unused;
+  block_places();
+  expect_jit(asked, 0, "with no free place in reach");
+  run_hot(asked, 3, 40);
+  expect_jit(asked, 0, "after a run with no free place in reach");
+  run_hot(silent, 4, 40);
+  unblock_places();
+  if (getrlimit(RLIMIT_AS, &old) != 0) fail("getrlimit");
+  none = old;
+  none.rlim_cur = 4096;
+  if (setrlimit(RLIMIT_AS, &none) != 0) fail("setrlimit");
+  expect_jit(limited, 0, "at the limit of the address space");
+  if (setrlimit(RLIMIT_AS, &old) != 0) fail("setrlimit");
+  run_hot(limited, 5, 40);
+  expect_jit(limited, 0, "after a run that began at the limit of the address space");
+  run_hot(asked, 6, 40);
+  next = create();
+  expect_jit(next, jit_wanted(), "with places in reach again");
+  run_hot(next, 7, 40);
+  destroy(asked);
+  destroy(silent);
+  destroy(limited);
+  destroy(next);
+  return NULL;
+}
+
+static void no_place_for_compiled_code(void) {
+  run_threads(1, run_without_a_place);
+  no_code_left("engines without a place for some of their code");
 }
 
 /* calls goccia_engine_run with the registers that a function gives back as it found them full of known values, and
@@ -703,6 +817,7 @@ static void nothing_stays_behind(void) {
   /* such a thread keeps the part of its stack that it used and the place of the library's thread variables, 56 and
      82 KiB on Linux x64, which the limit allows for */
   expect_steady("engines on threads that live on", engine_on_a_pool_thread, 4, POOL - 4, 8192);
+  no_code_left("freeing every engine, with threads that live on,");
   end_pool();
 }
 
@@ -723,6 +838,7 @@ static void unload_and_load_again(void) {
   expect_settings("loading the library", host);
   engine_on_a_pool_thread();
   unload();
+  no_code_left("unloading the library");
   load(library_path);
   engines_on_new_threads();
   use_engine_once(NULL);
@@ -746,6 +862,7 @@ static const struct {
     {"compiled code on several threads", compiled_code_on_several_threads},
 #ifdef HAS_JIT
     {"the JIT is on", jit_is_on},
+    {"no place for compiled code", no_place_for_compiled_code},
     {"the host's registers and signals", registers_and_signals},
 #endif
     {"nothing stays behind", nothing_stays_behind},
