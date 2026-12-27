@@ -288,6 +288,19 @@ describe("TextDecoder.prototype.decode", () => {
     expect(() => dec.decode({ byteLength: 4 })).toThrow(TypeError);
     expect(() => dec.decode([104, 105])).toThrow(TypeError);
   });
+
+  test("a primitive options value other than undefined or null is a TypeError, after the input converts", () => {
+    // TextDecodeOptions is a dictionary: undefined and null are none, any other non-object a TypeError
+    expect(dec.decode(new Uint8Array([0x41]), undefined)).toBe("A");
+    expect(dec.decode(new Uint8Array([0x41]), null)).toBe("A");
+    for (const options of [5, "x", true, 1n, Symbol()])
+      expect(() => dec.decode(new Uint8Array([0x41]), options)).toThrow(TypeError);
+    // the input is converted first, so a wrong input's error wins
+    expect(() => dec.decode(5, 5)).toThrow("(ArrayBuffer or ArrayBufferView)");
+    expect(() => dec.decode(new Uint8Array([0x41]), 5)).toThrow("TextDecodeOptions");
+    // a function is an object: its stream member is read
+    expect(dec.decode(new Uint8Array([0x41]), () => {})).toBe("A");
+  });
 });
 
 describe("TextDecoder.prototype.decode with stream", () => {

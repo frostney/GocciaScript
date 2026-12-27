@@ -80,7 +80,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -145,7 +145,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/setup-lwpt
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       # A base from before the move to lwpt (ADR 0355) builds with its build.pas; its lwpt.toml has only the library.
       # Remove both conditions once no pull request has such a base.
@@ -206,7 +206,7 @@ jobs:
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       # As in build-main: a base from before the move to lwpt builds with its build.pas.
       - name: Set up lwpt
@@ -255,7 +255,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt
@@ -300,7 +300,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: i386-win32
 
@@ -330,7 +330,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: i386-win32
 
@@ -507,7 +507,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: wasm32-wasip1
 
@@ -806,7 +806,7 @@ jobs:
         run: .github/scripts/add-hosts-file-fixtures.sh
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Set up lwpt
         uses: ./.github/actions/setup-lwpt

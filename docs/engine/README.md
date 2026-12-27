@@ -31,13 +31,13 @@ the Web Tooling Benchmark.
 
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
 [`toolchain.lock`](../../toolchain.lock) pins, and lwpt compiles with the `fpc` on the `PATH` ([Build System —
-Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop
-the `@tpoff` relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar folded into an
-instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile
-(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists a load of an array or record field out of a loop into a copy it then
-indexes (0129 in 3.3.1+7); up to 3.3.1+16, code from -O2 on aarch64-darwin can reuse the register of a threadvar's or
-global's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to
-3.3.1+20, code from -O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21):
+Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
+drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile
+(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a loop into a copy it then
+indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a threadvar's or global's
+address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20,
+-O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
+routine with labels can overwrite a register it still reads (0251 in 3.3.1+22):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia

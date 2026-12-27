@@ -947,9 +947,9 @@ const
   SErrorMemoryLimitExceeded = 'Allocation failed: GC heap size exceeds the configured memory limit';
 
   // Fetch API
-  SErrorFetchRequiresURL = 'fetch requires a URL argument';
+  SErrorFetchRequiresURL = 'Failed to execute ''fetch'': 1 argument required, but only 0 present.';
   SErrorFetchUnsupportedMethod = 'fetch does not support method ''%s''; only GET, HEAD, POST, PUT, PATCH (in upper case), and DELETE are allowed';
-  SErrorFetchInvalidRedirect = 'fetch redirect option ''%s'' is not a valid redirect mode';
+  SErrorFetchInvalidRedirect = 'Failed to %s: The provided value ''%s'' is not a valid enum value of type RequestRedirect.';
   SErrorHeadersNotHeaders = 'Headers method called on non-Headers object';
   SErrorHeadersForEachNotCallable = 'Headers.prototype.forEach: callback is not a function';
   SErrorResponseNotResponse = 'Response method called on non-Response object';
