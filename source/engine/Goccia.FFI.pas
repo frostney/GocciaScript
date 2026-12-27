@@ -1043,7 +1043,8 @@ begin
   Inc(CallDepth);
   RunCallbackGuarded(Id, State);
   Dec(CallDepth);
-  Failure.Failed := CallFailed[CallDepth];
+  { (an async function that failed answers with its promise, so what the host raised in it is all that tells) }
+  Failure.Failed := CallFailed[CallDepth] or HostExceptionHeld;
   if not Failure.Failed then Exit;
   Failure.Raised := TakeHostException(Failure.RaisedAt);
   { (the entry further up the stack has a limit's end or a stop to report itself) }

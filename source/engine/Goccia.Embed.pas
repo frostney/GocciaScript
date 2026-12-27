@@ -1941,10 +1941,9 @@ end;
 { around everything the host asks of the engine that runs script and that no other such call is around }
 procedure TGocciaEngine.OpenScope(out S: TEntryScope);
 begin
-  FState.Enter(S.Use);
+  FState.BeginEntry(S.Use);
   S.Returned := False;
   S.Activation := ActivationNow;
-  Inc(FState.Entries);
   EnterGocciaFloatingPointScope(S.FloatingPoint);
 end;
 
@@ -1958,7 +1957,7 @@ begin
   try
     CloseEntry(S);
   finally
-    FState.Leave(S.Use);
+    FState.LeaveEntry(S.Use);
   end;
 end;
 
@@ -1973,8 +1972,7 @@ begin
     FTimersStopped := True;
   end;
   LeaveGocciaFloatingPointScope(S.FloatingPoint);
-  Dec(FState.Entries);
-  if FState.Entries > 0 then Exit;
+  if not FState.EndEntry then Exit;
   try
     if FTable <> nil then FTable.RunDueCleanUps;
   finally
@@ -3793,7 +3791,7 @@ end;
 procedure TeardownHostImage(Data: Pointer);
 begin
   HostEngineDone;
-  if TGocciaEngineTemplate(Data).FSettings.Sandbox then SetSandbox(nil);
+  if TGocciaEngineTemplate(Data).FSettings.Sandbox then InstallSandbox(nil);
 end;
 
 constructor TGocciaEngineTemplate.Create(const Settings: TGocciaHostSettings);

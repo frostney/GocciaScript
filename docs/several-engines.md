@@ -51,7 +51,7 @@ The native stack is the thread's, so engines that call each other without end ge
 
 ## Code That Uses the Engine's Units
 
-`Engine.MakeCurrent` makes an engine the current one for code that does not go through `TGocciaEngine` or `Values`. Call it before a routine of [Raw Engine Values](raw-values.md), and before a hook that belongs to the current engine, such as `SetFileReadHook`.
+`Engine.MakeCurrent` makes an engine the current one for code that does not go through `TGocciaEngine` or `Values`. Call it before a routine of [Raw Engine Values](raw-values.md), and before a hook that belongs to the current engine, such as `SetFileReadHook`. A hook of that kind that is set before `Create` reaches the thread's first engine only: beside others, set it after `Create`.
 
 ## The End
 

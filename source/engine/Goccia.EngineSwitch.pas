@@ -43,37 +43,40 @@ type
     down, freed on any thread }
   TEngineState = class
   private
-    { the uses under way but for those that Entries counts, and those of other engines that give the thread back to
-      this one }
+    { the uses under way but for the entries, and those of other engines that give the thread back to this one }
     FUses: Integer;
+    FEntries: Integer;
     { its threadvars while it is not current; nil while it has been its thread's only engine }
     FSaved: PByte;
     procedure Save;
     procedure Load;
     procedure Take(out AUse: TEngineUse);
+    procedure Use(out AUse: TEngineUse); inline;
     { this engine gets the thread back from AUse, and cannot be freed until then: raw values or a native frame of its
       own can be all that says it is in use }
     procedure WaitFor(var AUse: TEngineUse);
     procedure GiveBack(const AUse: TEngineUse);
     function InUse: Boolean;
   public
-    { the entries under way (Goccia.Embed), each of them a use }
-    Entries: Integer;
     { the calling thread's next engine: the thread's threadvars are as a new engine finds them, and AUse lasts until
       the engine is made. Raises when code that made an engine without a TEngineState (EngineInit) has the thread }
     constructor Create(out AUse: TEngineUse);
     destructor Destroy; override;
     procedure BeginUse(out AUse: TEngineUse);
     procedure EndUse(const AUse: TEngineUse);
-    { the same for a use that Entries counts }
-    procedure Enter(out AUse: TEngineUse);
-    procedure Leave(const AUse: TEngineUse);
+    { the same for an entry (Goccia.Embed). It ends in two steps, for what is due once no other one is under way, which
+      is when EndEntry answers True, and still needs the engine. LeaveEntry then gives the thread back }
+    procedure BeginEntry(out AUse: TEngineUse);
+    function EndEntry: Boolean;
+    procedure LeaveEntry(const AUse: TEngineUse);
     { in place of EndUse, once the engine's teardown is done: the thread has one engine less }
     procedure EndEngine(const AUse: TEngineUse);
     { current from now on, until another engine is used; False when another one is in use further up the stack }
     function MakeCurrent: Boolean;
     { a use is under way further up the stack }
     function Used: Boolean;
+    { the entries under way }
+    property Entries: Integer read FEntries;
   end;
 
 { the engine whose threadvars the thread has; nil without one, and for one made without a TEngineState }
@@ -343,24 +346,36 @@ begin
   AUse.FBack.Load;
 end;
 
+procedure TEngineState.Use(out AUse: TEngineUse);
+begin
+  if CurrentState <> Self then Take(AUse) else AUse.FBack := nil;
+end;
+
 procedure TEngineState.BeginUse(out AUse: TEngineUse);
 begin
-  Enter(AUse);
+  Use(AUse);
   Inc(FUses);
 end;
 
 procedure TEngineState.EndUse(const AUse: TEngineUse);
 begin
   Dec(FUses);
-  Leave(AUse);
+  if AUse.FBack <> nil then GiveBack(AUse);
 end;
 
-procedure TEngineState.Enter(out AUse: TEngineUse);
+procedure TEngineState.BeginEntry(out AUse: TEngineUse);
 begin
-  if CurrentState <> Self then Take(AUse) else AUse.FBack := nil;
+  Use(AUse);
+  Inc(FEntries);
 end;
 
-procedure TEngineState.Leave(const AUse: TEngineUse);
+function TEngineState.EndEntry: Boolean;
+begin
+  Dec(FEntries);
+  Result := FEntries = 0;
+end;
+
+procedure TEngineState.LeaveEntry(const AUse: TEngineUse);
 begin
   if AUse.FBack <> nil then GiveBack(AUse);
 end;
@@ -399,7 +414,7 @@ end;
 
 function TEngineState.Used: Boolean;
 begin
-  Result := (FUses > 0) or (Entries > 0);
+  Result := (FUses > 0) or (FEntries > 0);
 end;
 
 initialization

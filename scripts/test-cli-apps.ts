@@ -14013,7 +14013,7 @@ await section("Runner sandbox mode: a thrown stack cannot read a host file into 
 });
 
 await section("Runner: an aborted fetch frees its slot at once, so requests queued behind aborted ones start...", async () => {
-  // docs/built-ins-fetch.md: each host thread runs at most 16 requests, and an
+  // docs/built-ins-fetch.md: each engine runs at most 16 requests, and an
   // abort stops the request's worker wherever it waits on the network, so its
   // slot frees within one poll (#2216). Sixteen requests to a server that
   // accepts and never answers hold every slot, plus four waiting their turn;

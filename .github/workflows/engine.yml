@@ -843,6 +843,7 @@ jobs:
           GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 300 build/several-engines-test walk 11 & pids+=($!)
           GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 300 build/several-engines-test walk 12 & pids+=($!)
           GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 GOCCIA_CLONE=1 timeout 300 build/several-engines-test walk 13 & pids+=($!)
+          GCSTRESS=1 timeout 300 build/several-engines-test walk 14 & pids+=($!)
           for pid in "${pids[@]}"; do wait "$pid"; done
 
       - name: The programs of the embedding guide compile, run and print what it says

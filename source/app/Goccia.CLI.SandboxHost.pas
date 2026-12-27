@@ -171,6 +171,7 @@ uses
 
   Goccia.CapabilityAudit,
   Goccia.EngineFault,
+  {$IFDEF GOCCIA_NO_THREADS}Goccia.EngineSwitch,{$ENDIF}
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
   Goccia.HostEnvironment,
@@ -720,6 +721,9 @@ begin
     if AParent <> nil then
       raise EGocciaSandboxNestingLimitExceeded.Create(
         'sandbox runScript nesting limit exceeded: this host has no threads for a nested run');
+    { the run's end tears down what its thread has }
+    if ThreadHasEngine or (EnginesOnThread > 0) then
+      raise Exception.Create('A sandbox run needs a thread without an engine, and this host has only the one');
     {$ENDIF}
     try
       Thread := TGocciaSandboxRunThread.Create(True, RUN_THREAD_STACK);

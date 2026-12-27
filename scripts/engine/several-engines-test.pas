@@ -6,7 +6,8 @@ program SeveralEnginesTest;
   functions keep apart, with script errors and the host's own exceptions crossing between them. What cannot work is
   refused by name. A deadline, a stop request, an instruction and a memory limit reach the engine they are for and no
   other. A waiter of Atomics.waitAsync, a suspended generator, a handle that another thread releases and native code
-  that calls back all find their engine, whichever is current. No global of the program is left pointing into the
+  that calls back all find their engine, whichever is current. An engine that cannot be made leaves the others alone, and
+  one engine's fetch requests hold up no other's. No global of the program is left pointing into the
   memory of the engine that was left.
 
   The model. A random walk makes, runs, collects, suspends and frees engines, built ones and clones, at every depth of
@@ -23,6 +24,7 @@ program SeveralEnginesTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
+  {$IFDEF LINUX}BaseUnix, Sockets,{$ENDIF}
   Classes,
   SysUtils,
   Goccia.Capabilities,
@@ -375,6 +377,11 @@ begin
   end;
 end;
 
+procedure DoNoSandbox(AEngine: TGocciaEngine);
+begin
+  SetSandbox(nil);
+end;
+
 procedure DoLateSandbox(AEngine: TGocciaEngine);
 var
   Context: TGocciaSandboxContext;
@@ -497,6 +504,7 @@ begin
     Check((CurrentEngine = nil) and (EnginesOnThread = 1), 'no engine is current');
     Refused('EngineInit beside a saved engine', 'This thread has an engine', DoRawEngine, nil);
     Refused('SetSandbox beside a saved engine', 'TGocciaEngine.Sandbox', DoSandbox, nil);
+    Refused('SetSandbox of none beside a saved engine', 'TGocciaEngine.Sandbox', DoNoSandbox, nil);
     Expect(A, 'typeof fs', 'undefined', 'the saved engine');
     { an engine whose own code has the thread, by its raw values alone }
     B := NewEngine;
@@ -561,7 +569,8 @@ begin
   InterlockedExchange(Stopper.There, 1);
 end;
 
-{ a deadline that passes while its engine is being saved: the copy has the interrupt and the frame limit from before }
+{ a deadline that passes while its engine is being saved, and one while it is being loaded: the copy has the interrupt and
+  the frame limit from before }
 function StopHalfCopied(AVisit: TVisit; const AText: string): string;
 var
   Interrupt, FrameLimit: PLongInt;
@@ -576,9 +585,16 @@ begin
   StopsLeaveThread(@Copied, @CopiedLimit);
   Result := Format('%d,%d', [Copied, CopiedLimit]);
   Interrupt^ := 0;
-  Copied := 0;
+  Copied := 1;
   StopsTakeThread(@Copied);
+  Result := Result + Format('|%d,%d', [Interrupt^, FrameLimit^]);
+  Interrupt^ := 0;
+  FrameLimit^ := Limit;
 end;
+
+var
+  { the outer engine's deadline }
+  OuterMs: Integer;
 
 { the inner engine works until the outer one's deadline is past, or its stop was asked for on another thread }
 function Outlast(AVisit: TVisit; const AText: string): string;
@@ -596,7 +612,7 @@ begin
     Check(Stopper.Asked <> 0, 'the other thread asked');
   end
   else
-    while GetTickCount64 - Started < SHORT_MS * 3 do Eval(AVisit.Other, SPIN);
+    while GetTickCount64 - Started < QWord(OuterMs) * 3 do Eval(AVisit.Other, SPIN);
   { whole runs of the inner engine after the outer one's stop is due }
   Result := Eval(AVisit.Other, SPIN);
 end;
@@ -630,13 +646,18 @@ begin
     Furnish(B, 2);
     A.TimeoutMs := FAR_MS;
     InA.Act := StopHalfCopied;
-    Expect(A, 'host("")', '1,0', 'a deadline during a change');
+    Expect(A, 'host("")', '1,0|1,0', 'a deadline during a change');
     { the outer one's deadline passes inside the inner one }
     InA.Act := Outlast;
     InA.Calls := 0;
-    A.TimeoutMs := SHORT_MS;
-    R := A.Run('/outer.js', 'globalThis.told = host(""); while (true) {}');
-    Check(R.Aborted = gaTimeout, 'the outer engine''s deadline: ' + string(R.ErrorMessage));
+    OuterMs := SHORT_MS;
+    repeat
+      A.TimeoutMs := OuterMs;
+      R := A.Run('/outer.js', 'globalThis.told = host(""); while (true) {}');
+      Check(R.Aborted = gaTimeout, 'the outer engine''s deadline: ' + string(R.ErrorMessage));
+      { a busy machine can take all of a short deadline before the script gets to its call }
+      OuterMs := OuterMs * 4;
+    until (InA.Calls > 0) or (OuterMs > MEET_MS);
     Check(InA.Calls = 1, 'the outer engine''s call');
     A.TimeoutMs := 0;
     ExpectFurnished(A, 1, 1, 'the outer one after its deadline');
@@ -813,17 +834,25 @@ begin
   end;
 end;
 
-{$IF (DEFINED(CPUX86_64) OR DEFINED(CPUAARCH64)) AND NOT DEFINED(CPUWASM)}
+{$IF DEFINED(CPUX86_64) OR DEFINED(CPUAARCH64) OR DEFINED(CPUI386)}
 type
   TNativeCallback = function(AValue: LongInt): LongInt; cdecl;
+  TNativeSignal = procedure(AValue: LongInt); cdecl;
 
 var
   NativeCallback: TNativeCallback;
+  NativeSignal: TNativeSignal;
 
 { native code calls back the first engine from the second's }
 function CallNative(AVisit: TVisit; const AText: string): string;
 begin
   Result := IntToStr(NativeCallback(StrToInt(AText)));
+end;
+
+function SignalNative(AVisit: TVisit; const AText: string): string;
+begin
+  NativeSignal(StrToInt(AText));
+  Result := 'signalled';
 end;
 
 type
@@ -836,6 +865,23 @@ type
 procedure TNativeCaller.Execute;
 begin
   NativeCallback(1);
+end;
+
+{ B's script calls native code whose callback, a function of the first engine's, meets an exception of the host's: it goes
+  on through B, whose script catches nothing, and leaves neither engine anything of it }
+procedure ExpectOwnThrough(A, B: TGocciaEngine; const AWhat: string);
+var
+  Error: string;
+begin
+  Error := '';
+  try
+    Eval(B, 'let r = 0; try { r = back("7"); } catch { r = 1; } r;');
+  except
+    on E: EHostsOwn do Error := E.Message;
+  end;
+  Check(Error = 'the host''s: ', 'the host''s exception from ' + AWhat + ': ' + Error);
+  Expect(A, 'typeof told', 'string', 'the callback''s engine after the host''s exception from ' + AWhat);
+  Expect(B, 'typeof back', 'function', 'the calling engine after the host''s exception from ' + AWhat);
 end;
 
 procedure CheckNativeCallbacks;
@@ -878,15 +924,12 @@ begin
     Expect(A, 'told', 'refused', 'the callback''s engine after it');
     { an exception of the host's in the callback goes on through the engine that called it }
     InA.Act := RaiseOwn;
-    Error := '';
-    try
-      Eval(B, 'let r = 0; try { r = back("7"); } catch { r = 1; } r;');
-    except
-      on E: EHostsOwn do Error := UnicodeString(E.Message);
-    end;
-    Check(Error = 'the host''s: ', 'the host''s exception from a callback: ' + string(Error));
-    Expect(A, 'typeof told', 'string', 'the callback''s engine after the host''s exception');
-    Expect(B, 'typeof back', 'function', 'the calling engine after the host''s exception');
+    ExpectOwnThrough(A, B, 'a callback');
+    { also when the callback answers with a promise, whose failure native code is not told of }
+    NativeSignal := TNativeSignal(Pointer(PtrUInt(StrToInt64(Eval(A,
+      'globalThis.later = FFI.callback({ args: ["i32"], returns: "void" }).create(async () => { host(""); }); String(later.address)')))));
+    InB.Act := SignalNative;
+    ExpectOwnThrough(A, B, 'an async callback');
     {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
     { a script's error in the callback is an error of the native call that the other engine made }
     Eval(A, 'globalThis.order = FFI.callback({ args: ["pointer", "pointer"], returns: "i32" }).create(() => { throw new RangeError("from " + tagged); }); ' +
@@ -960,6 +1003,157 @@ begin
     Boxes[1].Free;
   end;
 end;
+
+{$IF DEFINED(LINUX) AND DEFINED(CPU64)}
+{ ---- an engine that cannot be made ---- }
+
+{ the bytes of address space that the process has }
+function AddressSpace: QWord;
+var
+  Pages: TextFile;
+  Size: string;
+  I: Integer;
+begin
+  AssignFile(Pages, '/proc/self/statm');
+  Reset(Pages);
+  ReadLn(Pages, Size);
+  CloseFile(Pages);
+  I := Pos(' ', Size);
+  Result := QWord(StrToInt64(Copy(Size, 1, I - 1))) * 4096;
+end;
+
+{ makes engines with ever more address space left, until one can be made }
+function MakeStarved(AVisit: TVisit; const AText: string): string;
+const
+  STEP = 4 * 1024 * 1024;
+  MOST = 64;
+var
+  Before, Low: TRLimit;
+  Made: TGocciaEngine;
+  Failures: Integer;
+begin
+  Failures := 0;
+  Made := nil;
+  Check(FpGetRLimit(RLIMIT_AS, @Before) = 0, 'the limit of the address space');
+  while (Made = nil) and (Failures < MOST) do
+  begin
+    Low := Before;
+    Low.rlim_cur := AddressSpace + QWord(Failures) * STEP;
+    Check(FpSetRLimit(RLIMIT_AS, @Low) = 0, 'a limit of the address space');
+    try
+      try
+        Made := TGocciaEngine.Create;
+      except
+        on E: Exception do Inc(Failures);
+      end;
+    finally
+      FpSetRLimit(RLIMIT_AS, @Before);
+    end;
+    if Made = nil then
+    begin
+      Check(EnginesOnThread = 2, 'the thread''s engines after one that could not be made');
+      Expect(AVisit.Other, '1 + 1', '2', 'another engine after one that could not be made');
+    end;
+  end;
+  Check(Made <> nil, 'no engine could be made');
+  try
+    Expect(Made, '2 + 2', '4', 'the one that could be made');
+  finally
+    Made.Free;
+  end;
+  Check(Failures > 1, 'every engine could be made');
+  Result := 'made';
+end;
+
+procedure CheckStarved;
+var
+  A, B: TGocciaEngine;
+  InA: TVisit;
+begin
+  A := NewEngine;
+  B := NewEngine;
+  InA := TVisit.Create(A, B);
+  try
+    Furnish(A, 1);
+    InA.Act := MakeStarved;
+    Expect(A, 'const mine = kept[7]; host("") + (mine === kept[7])', 'madetrue', 'the engine whose function makes others');
+    ExpectFurnished(A, 1, 1, 'the engine whose function made others');
+  finally
+    A.Free;
+    B.Free;
+    InA.Free;
+  end;
+end;
+
+{ ---- fetch ---- }
+
+{ one engine's requests take all it may run at once: another one's still starts, and is answered after the first engine
+  went with its own }
+procedure CheckFetches;
+const
+  AT_ONCE = 16;
+  ANSWER: RawByteString = 'HTTP/1.1 200 OK'#13#10'Content-Length: 5'#13#10'Connection: close'#13#10#13#10'there';
+var
+  A, B: TGocciaEngine;
+  Server: LongInt;
+  Address: TInetSockAddr;
+  Size: TSockLen;
+  Connections: array of LongInt;
+  Request: array[0..4095] of Byte;
+  Url: UnicodeString;
+  I: Integer;
+
+  procedure TurnsUntil(AEngine: TGocciaEngine; ACount: Integer; const AWhat: string);
+  var
+    R: TGocciaRunResult;
+    Started: QWord;
+    Connection: LongInt;
+  begin
+    Started := GetTickCount64;
+    while Length(Connections) < ACount do
+    begin
+      Check(GetTickCount64 - Started < MEET_MS, AWhat + ': ' + IntToStr(Length(Connections)) + ' requests');
+      R := AEngine.RunPending(5);
+      Check(R.Ok, AWhat + ': ' + string(R.ErrorMessage));
+      Connection := fpAccept(Server, nil, nil);
+      if Connection >= 0 then Connections := Connections + [Connection];
+    end;
+  end;
+
+begin
+  A := NewEngine;
+  B := NewEngine;
+  Connections := nil;
+  Server := fpSocket(AF_INET, SOCK_STREAM, 0);
+  try
+    Address := Default(TInetSockAddr);
+    Address.sin_family := AF_INET;
+    Address.sin_addr := StrToNetAddr('127.0.0.1');
+    Size := SizeOf(Address);
+    Check((fpBind(Server, @Address, Size) = 0) and (fpListen(Server, 64) = 0) and
+      (fpGetSockName(Server, @Address, @Size) = 0) and (FpFcntl(Server, F_SETFL, O_NONBLOCK) = 0), 'a server');
+    Url := 'http://127.0.0.1:' + UnicodeString(IntToStr(NToHs(Address.sin_port))) + '/';
+    A.Capabilities := TGocciaCapabilities.None.Allow(gcNet, '127.0.0.1');
+    B.Capabilities := TGocciaCapabilities.None.Allow(gcNet, '127.0.0.1');
+    Start(A, 'for (let i = 0; i <= ' + UnicodeString(IntToStr(AT_ONCE)) + '; i++) fetch("' + Url + '").catch(() => {});');
+    TurnsUntil(A, AT_ONCE, 'the first engine');
+    for I := 1 to 5 do A.RunPending(5);
+    Check(fpAccept(Server, nil, nil) < 0, 'the first engine runs more requests than it may');
+    Start(B, 'globalThis.answer = ""; fetch("' + Url + '").then((r) => r.text()).then((t) => { answer = t; });');
+    TurnsUntil(B, AT_ONCE + 1, 'the second engine');
+    FreeAndNil(A);
+    Check(fpRecv(Connections[AT_ONCE], @Request, SizeOf(Request), 0) > 0, 'the second engine''s request');
+    fpSend(Connections[AT_ONCE], @ANSWER[1], Length(ANSWER), 0);
+    Finish(B);
+    Expect(B, 'answer', 'there', 'the second engine''s answer');
+  finally
+    A.Free;
+    B.Free;
+    for I := 0 to High(Connections) do CloseSocket(Connections[I]);
+    CloseSocket(Server);
+  end;
+end;
+{$ENDIF}
 
 { ---- the native stack ---- }
 
@@ -1707,6 +1901,10 @@ begin
     CheckWaiting;
     CheckNativeCallbacks;
     CheckSandboxes;
+    {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
+    CheckStarved;
+    CheckFetches;
+    {$ENDIF}
     Settings := DefaultHostSettings;
     Settings.Profile := TestProfile;
     Template := TGocciaEngineTemplate.Create(Settings);

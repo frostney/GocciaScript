@@ -21,7 +21,7 @@ uses
 
 { this thread's sandbox (nil: host mode); set before the thread's engine prepares its host }
 { (TGocciaEngine.Sandbox uses InstallSandbox: the thread's engine is the one that gets the context. SetSandbox is for
-  the engine that the thread makes next, and refuses a context while the thread has an engine, which would take it) }
+  the engine that the thread makes next, and refuses while the thread has an engine, which would be the one changed) }
 procedure InstallSandbox(Ctx: TGocciaSandboxContext);
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 function CurrentSandbox: TGocciaSandboxContext;
@@ -122,7 +122,7 @@ end;
 
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 begin
-  if (Ctx <> nil) and (ThreadHasEngine or (EnginesOnThread > 0)) then
+  if ThreadHasEngine or (EnginesOnThread > 0) then
     raise Exception.Create('This thread has an engine: give an engine its sandbox with TGocciaEngine.Sandbox');
   InstallSandbox(Ctx);
 end;
