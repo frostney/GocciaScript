@@ -98,6 +98,8 @@ var
   { of the native that calls into the engine from inside it }
   Nested: THost;
   NestedErrors: string;
+  { the running call's deadline, as noteDeadline() found it }
+  NotedDeadline: QWord;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -250,6 +252,14 @@ begin
   Result := True;
 end;
 
+{ noteDeadline(): notes the deadline the running call has }
+function NoteDeadlineNative(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  NotedDeadline := LimitDeadline;
+  AValue := VUndefined;
+  Result := True;
+end;
+
 constructor THost.Create(ADeterministic: Boolean; const ATransport: IGocciaFetchTransport);
 var Err: UnicodeString; Profile: TLangProfile;
 begin
@@ -268,6 +278,7 @@ begin
   DefineNative(GlobalObj, 'sleep', @SleepNative, 1);
   DefineNative(GlobalObj, 'enter', @EnterNative, 0);
   DefineNative(GlobalObj, 'setContext', @SetContextNative, 1);
+  DefineNative(GlobalObj, 'noteDeadline', @NoteDeadlineNative, 0);
 end;
 
 destructor THost.Destroy;
@@ -671,11 +682,12 @@ end;
 procedure CheckLimits;
 const
   ENTRY = 'globalThis.endless = () => { while (true) {} }; globalThis.one = () => 1;' +
+    'globalThis.noted = () => { noteDeadline(); endless(); };' +
     'globalThis.later = () => { setTimeout(() => console.log("dropped"), 1); };' +
     'globalThis.endlessThen = () => { Promise.resolve().then(endless); };' +
     'globalThis.endlessTimer = () => { setTimeout(endless, 0); setTimeout(() => console.log("dropped"), 1); };';
 var Host: THost; R: TGocciaRunResult; Thread: TLater; Value: TValue; Began: Double; Stop: IGocciaAbortHandle;
-  Work: TWork; Err: UnicodeString; Raised: Boolean;
+  Work: TWork; Err: UnicodeString; Raised: Boolean; CallBegan, CallEnded: QWord;
 
   procedure CheckUsable(const AWhat: string);
   begin
@@ -695,10 +707,16 @@ begin
     { a time limit }
     Host.Engine.TimeoutMs := 100;
     CheckOk(Host.Call('later', VUndefined, Value), 'a call that starts a timer');
-    Began := Milliseconds;
-    R := Host.Call('endless', VUndefined, Value);
+    { by the limit's own clock, GetTickCount64: on Windows it moves 10 to 16 ms at a time, so by a finer one a
+      limit that was kept can look some ms short }
+    CallBegan := GetTickCount64;
+    R := Host.Call('noted', VUndefined, Value);
+    CallEnded := GetTickCount64;
     CheckAborted(R, gaTimeout, 'a call without an end');
-    Check((Milliseconds - Began >= 99) and (Value = VUndefined), 'a call ends at its time limit');
+    Check(NotedDeadline >= CallBegan + 100,
+      Format('a call with a time limit of 100 ms got its deadline %d ms after it began', [Int64(NotedDeadline - CallBegan)]));
+    Check((CallEnded >= NotedDeadline) and (Value = VUndefined),
+      Format('a call ended %d ms before its deadline', [Int64(NotedDeadline - CallEnded)]));
     CheckUsable('a call its time limit ended');
     CheckAborted(Host.Call('endlessThen', VUndefined, Value), gaTimeout, 'a call whose promise callback has no end');
     CheckUsable('a promise callback its time limit ended');
