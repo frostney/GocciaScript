@@ -105,6 +105,13 @@ type
     property TemplateValue: TGocciaTemplateTokenValue read GetTemplateValue;
   end;
 
+  // A truncation of a token list (TGocciaTokenList.KeptSince): its number and
+  // how many tokens it kept.
+  TGocciaTokenTruncation = record
+    Stamp: Integer;
+    Kept: Integer;
+  end;
+
   // The lexer's tokens in source order. Tokens are only ever removed from the
   // end (a lexer checkpoint rewinds), so token I lives in chunk I div
   // TOKEN_CHUNK at I mod TOKEN_CHUNK.
@@ -119,6 +126,14 @@ type
     FOwner: Word;
     FTemplateTokens: array of TGocciaToken;
     FTemplateValues: array of PGocciaTemplateTokenValue;
+    // Each removal of tokens from the end is a truncation, numbered from 1
+    // (TruncationStamp). FTruncations keeps, for KeptSince, those that no
+    // later truncation kept fewer tokens than: their stamps and their kept
+    // counts both rise from the first entry to the last.
+    FTruncationStamp: Integer;
+    FTruncations: array of TGocciaTokenTruncation;
+    FTruncationCount: Integer;
+    procedure NoteTruncation(const AKept: Integer);
     function GetItem(const AIndex: Integer): TGocciaToken;
     function NewSlot: TGocciaToken; inline;
     function FindTemplate(const AToken: TGocciaToken): PGocciaTemplateTokenValue;
@@ -153,6 +168,13 @@ type
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
     function GroupClose(const AOpenIndex: Integer): Integer; inline;
+    // The fewest tokens any truncation after the one numbered AStamp kept
+    // (Delete, Reset, Clear), or High(Integer) when none came after it. A
+    // reader that saw the first N tokens when TruncationStamp was AStamp sees
+    // the same tokens while KeptSince(AStamp) >= N: a token is only ever
+    // replaced after a truncation removed it.
+    function KeptSince(const AStamp: Integer): Integer;
+    property TruncationStamp: Integer read FTruncationStamp;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -317,6 +339,44 @@ begin
   T^.FLexeme := '';
   FillChar(T^, SizeOf(TGocciaTokenRec), 0);
   Dec(FCount);
+  NoteTruncation(FCount);
+end;
+
+procedure TGocciaTokenList.NoteTruncation(const AKept: Integer);
+begin
+  Inc(FTruncationStamp);
+  // An earlier truncation that kept at least as many tokens answers no query
+  // this one does not answer with fewer.
+  while (FTruncationCount > 0) and
+        (FTruncations[FTruncationCount - 1].Kept >= AKept) do
+    Dec(FTruncationCount);
+  if FTruncationCount = Length(FTruncations) then
+    SetLength(FTruncations, FTruncationCount * 2 + 8);
+  FTruncations[FTruncationCount].Stamp := FTruncationStamp;
+  FTruncations[FTruncationCount].Kept := AKept;
+  Inc(FTruncationCount);
+end;
+
+function TGocciaTokenList.KeptSince(const AStamp: Integer): Integer;
+var
+  Low, High, Middle: Integer;
+begin
+  // The first kept truncation numbered after AStamp kept the fewest tokens of
+  // all those after it.
+  Low := 0;
+  High := FTruncationCount;
+  while Low < High do
+  begin
+    Middle := (Low + High) div 2;
+    if FTruncations[Middle].Stamp > AStamp then
+      High := Middle
+    else
+      Low := Middle + 1;
+  end;
+  if Low < FTruncationCount then
+    Result := FTruncations[Low].Kept
+  else
+    Result := System.High(Integer);
 end;
 
 procedure TGocciaTokenList.Clear;
@@ -328,6 +388,7 @@ begin
   for I := 0 to FCount - 1 do
     At(I)^.FLexeme := '';
   FCount := 0;
+  NoteTruncation(0);
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
@@ -348,6 +409,7 @@ begin
     FillChar(At(I)^, SizeOf(TGocciaTokenRec), 0);
   end;
   FCount := 0;
+  NoteTruncation(0);
   for I := 0 to High(FTemplateValues) do
     Dispose(FTemplateValues[I]);
   FTemplateTokens := nil;
