@@ -1,8 +1,8 @@
 /*---
 description: >
-  An exported function declaration that warning mode skips is stepped over
-  with each `/` read by the token before it, and the module's code after it
-  runs.
+  An exported function declaration that warning mode skips is read as
+  --compat-function reads it, each `/` by the token before it, and the
+  module's code after it runs.
 features: [parser-warnings, unsupported-features, modules]
 ---*/
 

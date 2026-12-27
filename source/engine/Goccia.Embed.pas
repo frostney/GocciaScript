@@ -19,8 +19,10 @@ type
   { a console line and the method that wrote it (Goccia.HostAPI TConsoleSink) }
   TGocciaConsoleEvent = TConsoleSink;
   TGocciaNativeModuleFactory = TNativeModuleFactory;
-  { a module an embedder supplies when it is first imported: its source text or a bytecode file (DefineModuleProvider) }
+  { a module an embedder supplies when it is first imported: its source text or a bytecode file (DefineModuleProvider,
+    ModuleFallback) }
   TGocciaModuleProvider = TModuleProvider;
+  TGocciaModuleFallback = TModuleFallback;
   TGocciaModuleProviderAnswer = TModuleProviderAnswer;
   TGocciaEmbedderWork = TEmbedderWork;
   IGocciaAbortHandle = Goccia.VM.IGocciaAbortHandle;
@@ -116,8 +118,9 @@ type
     { after Start, StartArtifact, Call and RunPending (the other entries leave them unset): whether work is left for
       RunPending; the milliseconds until something is due by the clock, 0 when it is ready now and -1 when nothing is
       timed (a fetch's answer, a notified Atomics.waitAsync wait and the host's own work source end RunPending's wait
-      whenever they come); and whether a module, or an explicit Script's imports, waits at a top-level await, on work
-      that is left or on something only the host can settle }
+      whenever they come); and whether an entry has not finished: a module, or an explicit Script's imports, waits for a
+      static import that comes later (SupplyModule), or at a top-level await on work that is left or on something only
+      the host can settle }
     HasPending: Boolean;
     NextDueMs: Int64;
     Waiting: Boolean;
@@ -139,7 +142,8 @@ type
     Sandbox: Boolean;
   end;
 
-  { an entry of a step whose modules wait at a top-level await: a Script (Template) runs once its Imports are evaluated }
+  { an entry of a step whose modules wait for a static import or at a top-level await: a Script (Template) runs once its
+    Imports are evaluated }
   TWaitingEntry = record
     Key: UnicodeString;
     FileName: string;
@@ -207,6 +211,7 @@ type
     FResultForm: TGocciaResultForm;
     FOnConsole: TGocciaConsoleEvent;
     FResolver: TModuleResolver;
+    FModuleFallback: TModuleFallback;
     FModuleContentCheck: TModuleContentCheck;
     FModuleCacheLookup: TModuleCacheLookup;
     FModuleCacheStore: TModuleCacheStore;
@@ -315,6 +320,7 @@ type
     procedure SetCapabilities(const Value: TGocciaCapabilities);
     procedure SetProjectRoot(const Value: string);
     procedure SetResolver(Value: TModuleResolver);
+    procedure SetFallback(const Value: TModuleFallback);
     procedure SetContentCheck(const Value: TModuleContentCheck);
     procedure SetCacheLookup(const Value: TModuleCacheLookup);
     procedure SetCacheStore(const Value: TModuleCacheStore);
@@ -425,7 +431,8 @@ type
     { Run and RunArtifact for a host that runs the engine in steps: the entry and the promise callbacks that are ready,
       no timer and no wait. What is left (HasPending, NextDueMs, Waiting) runs in RunPending, or in the next Run. An
       entry that throws leaves the other work in place; a limit or a stop request drops it all. ResultText is there
-      when the entry ended here, which a Module or a Script's imports that wait at a top-level await do not }
+      when the entry ended here, which a Module or a Script's imports that wait, at a top-level await or for a module
+      that comes later, do not }
     function Start(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function StartArtifact(const FileName: string; const Bytes: RawByteString): TGocciaRunResult;
     { F called with This and Args under the engine's limits, settings and abort handle, then the promise callbacks that
@@ -513,11 +520,17 @@ type
       lifetime as this engine; until then the registration holds nothing in the engine's heap. }
     function DefineModuleProvider(const Specifier: UnicodeString; Provider: TGocciaModuleProvider;
       var Err: UnicodeString): Boolean;
-    { Whether an import() or a PreloadModule waits for a module its provider answered mpaLater for. }
+    { Whether an entry's static imports, an import() or a PreloadModule waits for a module that a provider or
+      ModuleFallback answered mpaLater for. }
     function ImportsWaiting: Boolean;
-    { The imports waiting for such a module try again, once the script gives way: call it on the engine's thread, such
-      as from a work source's Pump, when one of those modules arrived or is known not to come. Between two runs, they
-      go on in the next, as a part of it. }
+    { The answer for such a module, once the host has it or knows that it cannot have it (mpaFailed, mpaUnknown): call
+      it on the engine's thread, between two entries or from a callback. The imports that wait for the module go on when
+      the engine's work runs next (RunPending, or the event loop of a Run). False, with nothing kept, when no import
+      waits any more or the module was answered already. }
+    function SupplyModule(const Specifier: UnicodeString; const Answer: TGocciaModuleProviderAnswer): Boolean;
+    { Asks for every module that comes later again, instead: the waiting imports try again, once the script gives way,
+      and ask their providers and ModuleFallback, which answer with what has come. Call it on the engine's thread, such
+      as from a work source's Pump. Between two runs, they go on in the next, as a part of it. }
     procedure ResumeImports;
     { Loads a module and what it imports without running any of it (Goccia.Modules PreloadModule): a promise of undefined,
       which the engine roots only while the load is under way. Call it on the engine's thread while a run is under way, such as from a native; before the
@@ -553,6 +566,10 @@ type
       loads that set the engine up (globals modules, manifests; docs/embedding.md, Module Resolution).
       The resolver (an import map, aliases, node_modules) is not owned; nil for relative and absolute paths only }
     property Resolver: TModuleResolver read FResolver write SetResolver;
+    { asked for each module whose name nothing else knows: no mock, native, provided or virtual module has it, and the
+      resolver neither maps nor finds it (docs/late-modules.md, A Callback for Every Name). For a relative specifier in a
+      module that is no file it comes before the resolver. It answers as a provider does, and is told which module imports it; never asked for a file's path or URL or a goccia: name; nil for none }
+    property ModuleFallback: TModuleFallback read FModuleFallback write SetFallback;
     { each module file's bytes before they load (the resolver's provider packages checked against their pins);
       nil for none }
     property ModuleContentCheck: TModuleContentCheck read FModuleContentCheck write SetContentCheck;
@@ -1179,6 +1196,13 @@ begin
   SetHostResolver(Value);
 end;
 
+procedure TGocciaEngine.SetFallback(const Value: TModuleFallback);
+begin
+  NeedUsable;
+  FModuleFallback := Value;
+  SetModuleFallback(Value);
+end;
+
 procedure TGocciaEngine.SetContentCheck(const Value: TModuleContentCheck);
 begin
   NeedUsable;
@@ -1217,6 +1241,7 @@ end;
 procedure TGocciaEngine.InstallImportSettings;
 begin
   SetHostResolver(FResolver);
+  SetModuleFallback(FModuleFallback);
   SetModuleContentCheck(FModuleContentCheck);
   SetModuleCache(FModuleCacheLookup, FModuleCacheStore);
   SetArtifactCheck(CheckArtifact);
@@ -1628,7 +1653,13 @@ end;
 procedure TGocciaEngine.ResumeImports;
 begin
   NeedUsable;
-  if FHostReady then ResumeWaitingImports;
+  if FHostReady then Goccia.HostAPI.ResumeImports;
+end;
+
+function TGocciaEngine.SupplyModule(const Specifier: UnicodeString; const Answer: TGocciaModuleProviderAnswer): Boolean;
+begin
+  NeedUsable;
+  Result := FHostReady and Goccia.HostAPI.SupplyModule(Specifier, Answer);
 end;
 
 function TGocciaEngine.PreloadModule(const Specifier: UnicodeString): TValue;
@@ -2783,7 +2814,7 @@ begin
           if Waits then AddWaiting(EntryKey, FileName, T, ImportsRecord, RootAt(TempTop - 1));
         end
         else if Result.Ok and (PromiseStatus(Imports, Completion) = 0) then
-          Result.Ok := RunToEnd(FailedKey, FailedFile);
+          Result.Ok := RunToEnd(FailedKey, FailedFile) and not EndEntryWait;
         if Result.Ok and not Waits then Result.Ok := FinishScriptImports(RootAt(TempTop - 1), ImportsRecord);
         PopRoots(1);
         Completion := VUndefined;
@@ -2811,11 +2842,11 @@ begin
       { what a run left rejected goes with it, reported or not: a later run on this engine (a REPL's next input) is
         not blamed for it }
       if FFailOnUnhandledRejection then DiscardRejections else ForgetRejections;
-      { an entry module still waiting once nothing is left to settle it failed (GocciaScript's await of a promise
-        that never settles); a rejection nothing handled comes first }
+      { an entry module still waiting once nothing is left to settle it failed (a static import that never came, or
+        GocciaScript's await of a promise that never settles); a rejection nothing handled comes first }
       if Result.Ok and Result.IsModule and EntryEvaluationPending then
       begin
-        Pending := MakeError(TypeErrorProto, 'await: Promise did not settle');
+        if not EndEntryWait then Pending := MakeError(TypeErrorProto, 'await: Promise did not settle');
         Result.Ok := False;
       end;
     end;
