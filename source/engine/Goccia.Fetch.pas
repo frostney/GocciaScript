@@ -1,12 +1,12 @@
 unit Goccia.Fetch;
 { fetch() (docs/built-ins-fetch.md): the host side of prelude/fetch.js's fetch. fetchCheck judges a URL's
   host by the engine's net capability before anything else, synchronously; fetchStart hands the request to a worker
-  thread, which performs it with HTTPClient (the shared network client), checking the net capability on every hop,
+  thread, which performs it with HTTPClient (lwpt's httpclient package), checking the net capability on every hop,
   before the name is looked up and again against the address it resolved to; the event loop (Goccia.HostAPI) settles
   each finished request through the prelude's settle function.
 
   A run's requests belong to its engine: FetchDone detaches the ones still running, whose answers are dropped. At
-  most 16 requests of a thread are in flight at once, each on its own worker; the ones past that wait their turn, in
+  most 16 requests of an engine are in flight at once, each on its own worker; the ones past that wait their turn, in
   the order they were made, with no thread of their own, and start as workers finish. A waiting request is the
   engine's as a running one is: its storage counts against the memory limit, its signal's deadline runs from the
   call, the run waits for it, and an abort or an aborted run drops it before it starts. A running request that is
@@ -27,7 +27,7 @@ unit Goccia.Fetch;
 interface
 
 uses
-  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport, HTTPTypes, NetworkCancellation;
+  Goccia.Capabilities, Goccia.Core, Goccia.FetchTransport, HTTPClient.Cancellation, HTTPClient.Types;
 
 { the engine's net capability set, response-body ceiling (0: the default) and fetch transport (nil: none, every
   request goes to the network), before its host is installed }
@@ -84,8 +84,8 @@ procedure FetchDone;
   conforming server's response meets unchanged. AOnExchange, when given, is told of every hop the request made, with
   its headers, the address it connected to and how long each step took, before AResponder is answered
   (THTTPExchangeEvent).
-  AConnections, when given, are the connections it shares with the caller's other requests (CreateHTTPConnections,
-  HTTPClient); without them it closes its own. Cancelling ACancellation ends it, during a name lookup once
+  AConnections, when given, are the connections it shares with the caller's other requests (THTTPConnectionPool,
+  HTTPClient.Connections); without them it closes its own. Cancelling ACancellation ends it, during a name lookup once
   that returns }
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
   const AOnExchange: THTTPExchangeEvent = nil; const AConnections: THTTPConnections = nil;
@@ -94,7 +94,7 @@ procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const A
 implementation
 
 uses
-  SysUtils, Classes, Math, HTTPClient, NetworkAddress, Goccia.ThreadLaunch, Goccia.URL.Parser,
+  SysUtils, Classes, Math, HTTPClient, HTTPClient.Connections, HTTPClient.NetworkAddress, Goccia.HTTP, Goccia.ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
@@ -119,8 +119,10 @@ const
   TRANSPORT_INVALID_URL = 'fetch transport answered an invalid URL';
   { the audit reason of a destination a transport refused without saying why }
   TRANSPORT_REFUSED_DESTINATION = 'the fetch transport refused this destination';
-  { the built-in client's wording, so a transport's oversized answer reads as the network's does }
+  { a response body over the ceiling, the network's and a transport's alike }
   RESPONSE_BODY_LIMIT = 'HTTP response body exceeds %d byte limit';
+  REQUEST_TIMED_OUT = 'HTTP request timed out';
+  REQUEST_CANCELLED = 'HTTP request cancelled';
   { an exchange's answer: none yet, taken, or refused for good (cancelled) }
   EXCHANGE_OPEN = 0;
   EXCHANGE_ANSWERED = 1;
@@ -286,7 +288,7 @@ begin
   InitCriticalSection(Lock);
   Wake := RTLEventCreate;
   Done := TList.Create;
-  Connections := CreateHTTPConnections;
+  Connections := THTTPConnectionPool.Create;
   Refs := 1;
 end;
 
@@ -350,6 +352,20 @@ begin
   end;
 end;
 
+{ a host the net rules allow by name and no request may be sent to }
+procedure RefuseHost(const AHost: string);
+var Refusal: string; {$IFDEF GOCCIA_NO_SOCKETS} Name: string; {$ENDIF}
+begin
+  Refusal := HTTPHostRefusal(AHost);
+  if Refusal <> '' then raise EHTTPError.Create(Refusal);
+  {$IFDEF GOCCIA_NO_SOCKETS}
+  { the client answers this for an .invalid name (RFC 6761, 6.4) only where it has sockets }
+  Name := '.' + LowerCase(AHost);
+  if Name.EndsWith('.invalid') or Name.EndsWith('.invalid.') then
+    raise EHTTPError.CreateFmt('Failed to resolve host: %s (an .invalid name never resolves)', [AHost]);
+  {$ENDIF}
+end;
+
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the
   first hop's name was judged by fetchCheck, so only later hops record a name decision }
 function TFetchWorker.CheckDestination(const AMethod, AHost: string; const APort: Integer;
@@ -360,13 +376,18 @@ begin
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
-    if NameChecks = 1 then Exit;
+    if NameChecks = 1 then
+    begin
+      if Result then RefuseHost(AHost);
+      Exit;
+    end;
   end;
   N := Length(Hops);
   SetLength(Hops, N + 1);
   Hops[N].Allowed := Result;
   Hops[N].Host := AHost;
   Hops[N].Reason := AReason;
+  if Result and (AResolvedAddress = '') then RefuseHost(AHost);
 end;
 
 { one request over the network with the built-in client: the response, or the network error (and the scope the
@@ -375,21 +396,21 @@ procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeade
   ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPMethodHostCheck;
   AConnections: THTTPConnections; ACancellation: TNetworkCancellation; AOnExchange: THTTPExchangeEvent;
   out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
-var Policy: THTTPRequestPolicy;
+var Options: THTTPRequestOptions;
 begin
   AOk := False;
   AResponse := Default(THTTPResponse);
   AError := '';
   AScope := '';
-  Policy := DefaultHTTPPolicy;
-  Policy.MaxResponseBytes := AMaxBytes;
-  Policy.MethodHostCheck := AHostCheck;
-  Policy.RedirectMode := ARedirect;
-  Policy.Connections := AConnections;
-  Policy.Cancellation := ACancellation;
-  Policy.OnExchange := AOnExchange;
   try
-    AResponse := HTTPRequest(AMethod, AURL, AHeaders, ABody, nil, ATimeoutMs, Policy);
+    Options := GocciaHTTPRequestOptions(ATimeoutMs);
+    Options.MaxResponseBodyBytes := AMaxBytes;
+    Options.MethodHostCheck := AHostCheck;
+    Options.RedirectMode := ARedirect;
+    Options.Connections := AConnections;
+    Options.Cancellation := ACancellation;
+    Options.OnExchange := AOnExchange;
+    AResponse := HTTPRequest(AMethod, AURL, ABody, WithGocciaUserAgent(AHeaders), Options);
     AOk := True;
   except
     on E: EHTTPDestinationDenied do
@@ -397,6 +418,9 @@ begin
       AError := E.Message;
       AScope := E.Scope;
     end;
+    on E: EHTTPResponseTooLarge do AError := Format(RESPONSE_BODY_LIMIT, [AMaxBytes]);
+    on E: EHTTPRequestTimeout do AError := REQUEST_TIMED_OUT;
+    on E: EHTTPRequestCancelled do AError := REQUEST_CANCELLED;
     on E: EHTTPError do AError := E.Message;
     on E: Exception do
     begin
@@ -498,7 +522,7 @@ end;
 function IsClientResponseURL(const AURL: string): Boolean;
 begin
   try
-    ParseHTTPURL(AURL);
+    ParseHTTPRequestURL(AURL);
     Result := ParseURL(AURL, True).IsValid;
   except
     on EHTTPError do Result := False;
@@ -534,7 +558,7 @@ begin
   Result := '';
   AScope := '';
   try
-    Parsed := ParseHTTPURL(AURL);
+    Parsed := ParseHTTPRequestURL(AURL);
     if not DestinationVerdict(Caps, AMethod, Parsed.Host, Parsed.Port, '', Reason, MethodDenied) then
     begin
       AScope := HTTPDestinationScope(Parsed);
@@ -700,6 +724,7 @@ function TNetworkHopCheck.CheckDestination(const AMethod, AHost: string; const A
   const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
   Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
+  if Result and (AResolvedAddress = '') then RefuseHost(AHost);
 end;
 
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder;
@@ -711,7 +736,7 @@ begin
   Timeout := ARequest.TimeoutMilliseconds;
   if Timeout > 0 then Timeout := Integer(Min(Int64(Timeout) + FETCH_DEADLINE_SLACK_MS, High(Integer)));
   MaxBytes := ARequest.MaxResponseBytes;
-  if MaxBytes <= 0 then MaxBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  if MaxBytes <= 0 then MaxBytes := DEFAULT_FETCH_RESPONSE_BYTES;
   Check := TNetworkHopCheck.Create;
   try
     Check.Caps := ARequest.Capabilities;
@@ -731,7 +756,7 @@ begin
   Goccia.Fetch.Caps := Caps;
   Goccia.Fetch.Transport := Transport;
   if MaxResponseBytes > 0 then Goccia.Fetch.MaxResponseBytes := MaxResponseBytes
-  else Goccia.Fetch.MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  else Goccia.Fetch.MaxResponseBytes := DEFAULT_FETCH_RESPONSE_BYTES;
 end;
 
 function ArgOf(Args: PValue; Argc, I: Integer): TValue; inline;
@@ -782,7 +807,7 @@ begin
       Normalized := CheckedNormalizedURL
     else
       Normalized := NormalizeHTTPRequestURL(URL);
-    Parsed := ParseHTTPURL(Normalized, False);
+    Parsed := ParseHTTPRequestURL(Normalized, False);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
     on ENativeWorkStopped do Exit(False);
@@ -1036,7 +1061,7 @@ begin
 end;
 
 { fetchStart(url, method, headers, redirect, signalTimeoutMs, body): the request's id. It starts on a worker when one
-  of the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
+  of the engine's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
   the request's AbortSignal.timeout (-1 none); body is a TypedArray (its bytes), a string (sent as UTF-8, an unpaired
   surrogate as U+FFFD) or null/undefined. The request keeps the one copy of the body made here: fetch() passes a view
@@ -1351,7 +1376,7 @@ begin
   PendingCompletions := VUndefined;
   FetchTasks := VUndefined;
   FetchTasksGone := 0;
-  if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
+  if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_FETCH_RESPONSE_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchStart', Fetch_Start, 5);

@@ -9,6 +9,7 @@ uses
   Goccia.AllocationCounter,
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.DiagnosticPaths;
 

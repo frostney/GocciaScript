@@ -145,6 +145,8 @@ test("the README installs and builds with the page's commands", () => {
   for (const { code } of installWays(null))
     expect(readme).toContain(code.split("\n").at(-1) as string);
   for (const { code } of SOURCE.samples)
-    for (const line of code.split("\n").filter((one) => /toolchain/.test(one)))
+    for (const line of code
+      .split("\n")
+      .filter((one) => /toolchain|lwpt/.test(one)))
       expect(readme).toContain(line);
 });

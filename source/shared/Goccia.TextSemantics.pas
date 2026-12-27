@@ -131,9 +131,9 @@ uses
 
   Generated.UnicodeCaseData,
   Generated.UnicodeNormalizationData,
-
   Goccia.ProcessEncoding,
   Goccia.StringBuffer,
+  Goccia.StringHash,
   Goccia.TextEncoding;
 
 type
@@ -526,12 +526,8 @@ begin
 end;
 
 function UTF16StringHash(const AText: string): Cardinal;
-var
-  I: Integer;
 begin
-  Result := 5381;
-  for I := 1 to Length(AText) do
-    Result := Cardinal((UInt64(Result) * 33 + Ord(AText[I])) and $FFFFFFFF);
+  Result := HashUTF16Units(PWideChar(AText), Length(AText));
 end;
 
 function UTF16CodeUnitLength(const AText: string): Integer;

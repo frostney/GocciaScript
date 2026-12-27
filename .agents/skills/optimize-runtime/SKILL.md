@@ -39,7 +39,7 @@ no performance target (`CONTRIBUTING.md`, Documentation).
    mixed-revision tree.
 3. State the target workload, expected invariant, guard workloads, platforms,
    and non-goals before editing.
-4. Use `--prod` builds for performance measurement. Use development builds as
+4. Use `--mode release` builds for performance measurement. Use development builds as
    an additional checked-build correctness gate, never as performance evidence.
 5. Make every workload verify its result independently. There is no second
    execution mode to compare against: rely on the JavaScript suite, test262
@@ -73,7 +73,7 @@ is a reference for scale ([ADR 0178](../../../docs/adr/0178-awfy-is-timed-warm-e
    same compiler, dependencies, flags, and host used for candidates:
 
    ```sh
-   ./build.pas --prod runner benchmarkrunner
+   lwpt build --mode release runner benchmarkrunner
    cp build/GocciaRunner /tmp/goccia-baseline-$(git rev-parse --short HEAD)
    ```
 
@@ -118,7 +118,7 @@ sequential batches on a noisy laptop as accept evidence.
 1. Profile a long-running version of the target workload. Combine:
    - language-level VM profiles (`--profile=opcodes|functions|all`, see
      `docs/profiling.md`);
-   - host samples of the `--prod` binary (`sample` on macOS, `perf` on Linux)
+   - host samples of the release binary (`sample` on macOS, `perf` on Linux)
      of the interpreter dispatch path. On Linux x86-64 run it with
      `GOCCIA_JIT=0`, or the samples show JIT-compiled code instead of the
      interpreter. `--profile` turns the JIT off for its run by itself.
@@ -206,17 +206,14 @@ Run the smallest focused checks first, then the repository gates on the final
 combined diff:
 
 ```sh
-./format.pas --check
-./build.pas testrunner
+lwpt format --check
+lwpt build testrunner
 ./build/GocciaTestRunner -P tests
-./build.pas --prod runner
+lwpt build --mode release runner
 ```
 
 For VM, compiler, register, or GC changes also run the relevant native Pascal
-tests as described in `docs/testing.md`. `build.pas` retries a target once
-from a clean unit directory when FPC reports stale compiled state, so a build
-failure that survives that retry is a source failure (see
-`docs/contributing/tooling.md` § Stale FPC Build Artifacts).
+tests as described in `docs/testing.md`.
 
 The public JavaScript tests must keep the baseline's pass/fail set, with no
 new crashes. Do not weaken sandbox defaults or

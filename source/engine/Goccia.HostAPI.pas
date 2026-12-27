@@ -305,7 +305,7 @@ implementation
 uses
   Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
-  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
+  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
@@ -2215,7 +2215,8 @@ end;
 procedure TakeFallbackName(const Name, Spec, Importer: UnicodeString);
 var Entry: TFallbackName; Charged: Int64;
 begin
-  if FallbackNames = nil then FallbackNames := TDictionary<UnicodeString, TFallbackName>.Create;
+  if FallbackNames = nil then
+    FallbackNames := TDictionary<UnicodeString, TFallbackName>.Create(TSeededUnicodeStringComparer.Create);
   if IdleFallbackName <> Name then DropFallbackName(IdleFallbackName);
   IdleFallbackName := '';
   if not FallbackNames.TryGetValue(Name, Entry) then Entry := Default(TFallbackName);
@@ -2365,7 +2366,8 @@ begin
     ThrowTypeError('The provided module ' + Key + ' is still being supplied');
     Exit(-1);
   end;
-  if LateModules = nil then LateModules := TDictionary<UnicodeString, TLateModule>.Create;
+  if LateModules = nil then
+    LateModules := TDictionary<UnicodeString, TLateModule>.Create(TSeededUnicodeStringComparer.Create);
   Late := Default(TLateModule);
   { another import waits for the answer that the host owes }
   Owed := LateModules.TryGetValue(Key, Late) and (Late.State = lmAsked);
@@ -3657,7 +3659,8 @@ end;
 { the first specifier a module is imported by names it in its load errors (specifierOf) }
 procedure NoteImportSpecifier(const Resolved, Spec: UnicodeString);
 begin
-  if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
+  if ImportSpecifiers = nil then
+    ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
   CountModuleRecordLookup(1);
   ImportSpecifiers.TryAdd(Resolved, Spec);
 end;
@@ -5654,7 +5657,8 @@ begin
   end;
   if Length(Mocks) = 0 then Exit;
   MockSourceName := UnicodeString(FileName);
-  if not Assigned(MockModules) then MockModules := TDictionary<UnicodeString, UnicodeString>.Create;
+  if not Assigned(MockModules) then
+    MockModules := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
   { an address the list holds twice keeps its first entry, as the list's lookup did }
   for I := 0 to High(Mocks) do
     if not MockModules.ContainsKey(MockKey(UnicodeString(Mocks[I].Address))) then

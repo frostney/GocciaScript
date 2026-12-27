@@ -344,7 +344,7 @@ var
   WaitHead, WaitTail: PWaiter;   { all waiters, oldest first }
 
 threadvar
-  { thread-owned: the thread's Atomics.wait mailbox, kept across its engines }
+  { where the notifies of this engine's Atomics.waitAsync waiters arrive }
   MyMailbox: PMailbox;
 
 function Mailbox: PMailbox;

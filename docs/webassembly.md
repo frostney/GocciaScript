@@ -16,39 +16,35 @@
 `GocciaRunner` and `GocciaTestRunner` build for WebAssembly as `wasm32-wasip1` modules, which import only WASI
 preview 1 (`wasi_snapshot_preview1`), and CI runs them under Node's `node:wasi`
 ([ADR 0235](adr/0235-applications-build-for-webassembly-with-freepascal.md)). Install the target's units with the
-toolchain (`install.sh --lock toolchain.lock --targets wasm32-wasip1`), then:
-
-```bash
-FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
-```
-
-The modules replace `build/GocciaRunner` and `build/GocciaTestRunner`, so build without the variables again before
-running them natively. The host preopens the directories a run reads or writes, and needs none for a program from stdin
-([Files the host preopens](#files-the-host-preopens)). CI and the releases build them with ICU linked in ([ICU](#icu)):
+toolchain (`install.sh --lock toolchain.lock --targets wasm32-wasip1`), build the [ICU](#icu) they link once, then
+the modules:
 
 ```bash
 bash scripts/build-wasm-icu.sh build/wasm-icu
-GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
+lwpt build runner-wasm testrunner-wasm
 ```
 
-`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
+The modules go to `build/wasm32-wasip1/`, beside the native programs. The host preopens the directories a run reads or writes, and needs none for a program from stdin
+([Files the host preopens](#files-the-host-preopens)).
+
+The build links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
 them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
-[ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
+[ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): their entries in `lwpt.toml` pass
 `-Xe` and `-CTwasmexceptions`. `fpc-toolchain` ships `wasm-ld` in its `cross/bin`, matching `exnref`
 RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
 links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
 dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
-leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
-the name section; a development build keeps it, so a trap names its functions, but carries no DWARF, since `wasm-ld`
-cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
+leaves out the functions, data and imports nothing references. The module carries no DWARF, since `wasm-ld` cannot read
+the symbols FreePascal writes for it, and no name section, since `--compress-relocations` needs a stripped module, so a
+trap names its functions by number only. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
 
-Production builds (`--prod`) also pass `--compress-relocations` and `-O2` to `wasm-ld`, and run Binaryen's
+The entries pass `--compress-relocations` and `-O2` to `wasm-ld`. Release builds (`--mode release`) also run Binaryen's
 `wasm-opt -O3 --one-caller-inline-max-function-size=100 --strip-target-features` when `wasm-opt` is available
 ([ADR 0256](adr/0256-optimize-production-webassembly-modules-with-binaryen-wasm-opt.md)). Install the pinned Binaryen
 release locally with `bash scripts/install-binaryen.sh build/binaryen` and put `build/binaryen/bin` on `PATH` (or set
 `GOCCIA_WASM_OPT=/path/to/wasm-opt`; `GOCCIA_WASM_OPT=0` skips `wasm-opt` and `GOCCIA_WASM_OPT=1` requires it, as CI
-does). `wasm-ld` keeps the `target_features` custom section when `wasm-opt` will run so Binaryen auto-detects the
+does). `wasm-ld` keeps the `target_features` custom section so that Binaryen auto-detects the
 exact WebAssembly feature set emitted by FPC and ICU4C, then `--strip-target-features` removes it from the final
 module.
 
@@ -202,17 +198,15 @@ page's own allowed hosts only. A browser cannot do all that the server's client 
 
 ## ICU
 
-The modules link ICU4C 79.1 when `build.pas` gets `GOCCIA_WASM_ICU`, the directory `scripts/build-wasm-icu.sh` builds
-ICU into, and read ICU's data from a file their host offers
-([ADR 0245](adr/0245-webassembly-modules-link-icu.md)). CI builds every module that way, and the releases and the
-nightly ship them so.
+The modules link ICU4C 79.1 from `build/wasm-icu`, where `scripts/build-wasm-icu.sh build/wasm-icu` puts it, and read ICU's data from a file their host offers
+([ADR 0245](adr/0245-webassembly-modules-link-icu.md)). The releases and the nightly ship them so.
 
 - **Building ICU** — `scripts/build-wasm-icu.sh <directory>` downloads ICU's sources, its data's sources and wasi-sdk 34,
   each pinned by SHA-256, and builds ICU with wasi-sdk's clang: fpc-toolchain ships `wasm-ld` and wasi-sdk's sysroot
   but no C compiler. It needs a C++ compiler, `make` and `python3` on the host, and does nothing when the directory
   already holds a build of the same script, filter and table. CI caches the directory by their hash.
-- **Linking** — `GOCCIA_WASM_ICU` makes `build.pas` define `GOCCIA_STATIC_ICU` and add the directory's `lib/` to the
-  library path, in a unit directory of its own (`-icu`). `Goccia.ICU.pas` then links ICU's libraries, the C++ runtime and
+- **Linking** — the entries define `GOCCIA_STATIC_ICU` and add `build/wasm-icu/lib` to the library path. `Goccia.ICU.pas`
+  then links ICU's libraries, the C++ runtime and
   `wasilibc`, which puts C's `malloc` on FreePascal's heap and runs ICU's constructors.
 - **Resolving functions** — a module loads no shared library, so `Goccia.ICU.pas` looks each function up by name in
   `scripts/wasm-icu/icu-symbols.c`, a table compiled with ICU's headers, which give every entry its versioned name and
@@ -238,7 +232,7 @@ branches on `WASI`.
 
 | Symbol | The host has no | So |
 | --- | --- | --- |
-| `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run |
+| `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run. lwpt's HTTP client has a define of its own for this, `HTTPCLIENT_NO_SOCKETS`, which the WebAssembly entries in `lwpt.toml` pass |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
 | `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `Goccia.ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |
@@ -247,7 +241,7 @@ The clocks read WASI's `clock_time_get` to the nanosecond (`Goccia.TimingUtils`)
 
 ## Performance and footprint
 
-On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod` `GocciaRunner` module built with
+On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked release `GocciaRunner` module built with
 `fpc-toolchain` `3.3.1+14`, `-CTwasmexceptions`, and Binaryen `wasm-opt` measures:
 
 - **Size:** 12.02 MB raw, 3.24 MB gzip-9, 2.29 MB brotli-11 (`GocciaTestRunner`: 11.98 MB raw, 2.27 MB brotli-11).
@@ -263,7 +257,7 @@ Full per-workload figures and methodology live in
 
 ## Publishing
 
-The `wasm` job of `ci.yml` uploads the two `--prod` modules, ICU's data file and ICU's license as the
+The `wasm` job of `ci.yml` uploads the two release modules, ICU's data file and ICU's license as the
 `gocciascript-wasm32-wasip1` artifact, and the tagged release and the nightly publish them as
 `gocciascript-<label>-wasm32-wasip1.tar.gz`, with `GocciaRunner.wasm`, `GocciaTestRunner.wasm`, `icu/icudt79l.dat`
 and `ICU-LICENSE.txt` beside the `tests/`, `fixtures/`, `benchmarks/` and `examples/` every archive carries
@@ -347,10 +341,10 @@ file name, this repository and the environment `npm`.
 default, none with `--no-dir`) at the same path inside it, or under the name in `--dir <path>::<name>`:
 
 ```bash
-node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
+node scripts/run-wasi.js build/wasm32-wasip1/GocciaTestRunner -P tests/built-ins/Math
 ```
 
-`scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu` runs every test file in a module
+`scripts/run-wasm-test-suite.js build/wasm32-wasip1/GocciaTestRunner --icu-data build/wasm-icu` runs every test file in a module
 instance of its own and compares the outcome with `tests/wasm-known-failures.txt`, which names each file that fails on
 WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file
@@ -365,7 +359,7 @@ formats with ICU's data when its host offers the file and without locale data wh
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
 address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
-ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
+ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 

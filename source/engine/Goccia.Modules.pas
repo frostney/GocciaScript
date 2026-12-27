@@ -231,18 +231,19 @@ var
 function ImportSiteNow(out Path: UnicodeString; out Line, Column: Integer): Boolean;
 function EntryCompletion: TValue;
 type
-  { a host's file system for this thread's engine: the bytes of the file at Path, False when there is none (a
-    sandbox's virtual file system) }
+  { a host's file system for an engine: the bytes of the file at Path, False when there is none (a sandbox's virtual
+    file system) }
   TFileReadHook = function(const Path: UnicodeString; var B: RawByteString): Boolean;
-{ this thread's file reader (nil: the host's files) }
+{ the file reader (nil: the host's files) of the thread's current engine, or, on a thread without an engine, of the one it
+  makes first. An engine that is made beside others starts with none: set it once it is there }
 procedure SetFileReadHook(Hook: TFileReadHook);
 type
-  { a host's file system for this thread's engine: when the file at Path was last modified, False when it cannot
-    say (a sandbox's virtual file system) }
+  { a host's file system for an engine: when the file at Path was last modified, False when it cannot say (a sandbox's
+    virtual file system) }
   TFileTimeHook = function(const Path: UnicodeString; out Modified: TDateTime): Boolean;
-{ this thread's file clock (nil: the host's files); set with the file reader }
+{ its file clock (nil: the host's files), set with the file reader }
 procedure SetFileTimeHook(Hook: TFileTimeHook);
-{ the bytes of the file at Path through this thread's file reader; False when there is none }
+{ the bytes of the file at Path through the engine's file reader; False when there is none }
 function ReadFileBytes(const Path: UnicodeString; var B: RawByteString): Boolean;
 { reads the resolved file for a data module, with the same content check as other imports }
 function ReadModuleBytes(const Path, FilePath: UnicodeString; var B: RawByteString): Boolean;
@@ -303,7 +304,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, Goccia.TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, Goccia.SHA256,
-  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics;
+  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics, Goccia.StringHash;
 
 
 const
@@ -496,9 +497,9 @@ threadvar
   HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
-  { thread-owned: the thread's file source (SetFileReadHook: a sandbox, an embedder), set before its engine exists }
+  { pre-engine: the file source (SetFileReadHook: a sandbox, an embedder), which a host may set before its engine exists }
   FileRead: TFileReadHook;
-  { thread-owned: set with FileRead }
+  { pre-engine: set with FileRead }
   FileTime: TFileTimeHook;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -1144,7 +1145,8 @@ threadvar
     the records were made (Mods): RecordTable's by RecordKey (NextByKey), PathTable's by the name each was loaded under,
     Address.Path (NextByPath). RecordCodePage is the code page RecordKey folded the keys under. RecordTable is a
     TDictionary because its keys are byte strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16
-    strings, and THashMap a string key's address }
+    strings, and THashMap a string key's address. It hashes with Goccia.StringHash's seed, as every table of names a
+    program or a file chooses does (#3661) }
   RecordTable: TDictionary<RawByteString, TModRec>;
   RecordCodePage: TSystemCodePage;
   PathTable: TOrderedStringMap<TModRec>;
@@ -1215,7 +1217,7 @@ end;
 procedure RebuildRecordTable;
 var M: TModRec;
 begin
-  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create
+  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create(TSeededRawByteStringComparer.Create)
   else RecordTable.Clear;
   RecordCodePage := DefaultSystemCodePage;
   for M in Mods do
@@ -1526,7 +1528,7 @@ begin
   { Validate before allocating cells or publishing the module record. }
   N := E^.Len div 2;
   SetLength(Entries, N);
-  Names := TDictionary<UnicodeString, Byte>.Create;
+  Names := TDictionary<UnicodeString, Byte>.Create(TSeededUnicodeStringComparer.Create);
   try
     for I := 0 to N - 1 do
     begin
@@ -4798,7 +4800,7 @@ initialization
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   HostExceptionLeaves := @SupersedeCutShortModules;
   InitCriticalSection(StoredArtifactsLock);
-  StoredArtifacts := TDictionary<RawByteString, Byte>.Create;
+  StoredArtifacts := TDictionary<RawByteString, Byte>.Create(TSeededRawByteStringComparer.Create);
   StoredArtifactOrder := TQueue<RawByteString>.Create;
 
 finalization

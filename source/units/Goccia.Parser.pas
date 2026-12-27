@@ -2130,6 +2130,7 @@ end;
   may repeat in non-strict compatibility code (B.3.2). Membership is hashed;
   the lists retain duplicates within a binding pattern until checked here. }
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;
 const
   DeclMaskClasses: array[0..1] of TClass = (
@@ -2391,6 +2392,7 @@ end;
 // here. The check runs before the validator's managed locals, which would
 // cost an exception frame per call.
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ScopedMaskCache: TClassMaskCache;
 const
   ScopedMaskClasses: array[0..3] of TClass = (
@@ -6958,18 +6960,15 @@ var
   Pair: TOrderedStringMap<TGocciaDeclarationType>.TKeyValuePair;
   CurrentKind: TGocciaDeclarationType;
 
+  // One probe for each lookup, as for the other hashed binding lists: the
+  // buckets a lookup walks depend on the process's hash seed, and a profile
+  // stays the same from run to run.
   function FindBinding(const AMap: TOrderedStringMap<TGocciaDeclarationType>;
     const AName: string; out AKind: TGocciaDeclarationType): Boolean;
-  var
-    Probes: Integer;
   begin
+    Result := AMap.TryGetValue(AName, AKind);
     if Assigned(FCompileProfile) then
-    begin
-      Result := AMap.TryGetValueWithProbes(AName, AKind, Probes);
-      FCompileProfile.CountLookup(ccBindingNameLookups, ccBindingNameProbes, Probes);
-    end
-    else
-      Result := AMap.TryGetValue(AName, AKind);
+      FCompileProfile.CountLookup(ccBindingNameLookups, ccBindingNameProbes, 1);
   end;
 
   procedure AddBinding(const AName: string; const AKind: TGocciaDeclarationType;
@@ -14163,6 +14162,7 @@ var
   ErasedListStart: Integer;
   SpecifierStart: Integer;
   NamespaceNameOffset: Integer;
+  HasNamespaceName: Boolean;
   AsyncLine, AsyncColumn: Integer;
   SkippedRead: TSkippedReadState;
   I: Integer;
@@ -14531,7 +14531,8 @@ begin
     Advance;
     NamespaceName := '';
     NamespaceNameOffset := 0;
-    if Match(gttAs) then
+    HasNamespaceName := Match(gttAs);
+    if HasNamespaceName then
     begin
       NamespaceName := ConsumeModuleExportName(
         'Expected namespace export name after "as"',
@@ -14551,6 +14552,7 @@ begin
       SourceSpanAtPosition(Line, Column), True, NamespaceName, AttributeType);
     TGocciaReExportDeclaration(Result).NamespaceNameOffset :=
       NamespaceNameOffset;
+    TGocciaReExportDeclaration(Result).HasNamespaceName := HasNamespaceName;
     RecordModuleSpecifier(Result);
     Exit;
   end;

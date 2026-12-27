@@ -13,7 +13,7 @@ interface
 uses
   SysUtils,
 
-  HTTPTypes,
+  HTTPClient.Types,
 
   Goccia.Capabilities;
 
@@ -96,6 +96,7 @@ implementation
 uses
   Math,
 
+  Goccia.HTTP,
   Goccia.JSON.Utils,
   Goccia.JSONParser;
 
@@ -470,7 +471,7 @@ begin
   AScope := '';
   AReason := '';
   try
-    Parsed := ParseHTTPURL(AURL);
+    Parsed := ParseHTTPRequestURL(AURL);
   except
     { the engine refuses an invalid URL itself }
     on EHTTPError do
