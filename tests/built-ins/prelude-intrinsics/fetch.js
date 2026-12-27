@@ -77,7 +77,9 @@ test("fetch argument handling", async () => {
   // without a network grant fetch returns, without throwing, a promise rejected with PermissionDenied: the realm's
   // own constructor (Goccia.VM NewPermissionDenied), never the global binding, through the realm's own Promise.reject
   expect(r.threw).toBe(false);
-  expect(r.hits).toEqual([]);
+  // RequestInit's headers member is a HeadersInit: a Headers instance converts as a sequence, through its own iterator,
+  // as new Headers(h) does above
+  expect(r.hits).toEqual(["Headers.prototype[Symbol.iterator]", ...ARRAY_ITERATION]);
   expect(r.value instanceof Promise).toBe(true);
   await expect(r.value).rejects.toThrow(PermissionDenied);
 });

@@ -4517,6 +4517,11 @@ begin
         MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
         MovMR(jBX, A * 8, jAX);
       end;
+    opArgCount:
+      begin
+        Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Argc));
+        StoreInt(A);
+      end;
     opTry:
       begin
         { JH_Try's handler pushed here while Handlers has room for it (HandlerTop <= its high, at [Handlers - 8]):
