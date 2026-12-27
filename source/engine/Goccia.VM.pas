@@ -659,8 +659,6 @@ function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
-  { the longest string a native builder makes (V8's String::kMaxLength): longer is RangeError 'Invalid string length' }
-  MAX_STRING_LENGTH = MAX_TEXT_LENGTH;
   { the most bits a BigInt has (V8's BigInt::kMaxLengthBits): more is RangeError 'Maximum BigInt size exceeded' }
   MAX_BIGINT_BITS = 1 shl 30;
 function BindGlobalImport(Key: PStr; Cell: TValue): Boolean;
@@ -771,9 +769,16 @@ function ReserveHeap(Bytes: Int64): Boolean;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
-{ Goccia.Core's ConcatStrings, else ThrowMemoryLimit: A + B, whose buffer is refused before it is made when not even
-  the result fits. Collects }
+{ Goccia.Core's ConcatStrings, else its refusal thrown (ConcatRefused): A + B, a RangeError 'Invalid string length'
+  when it would be longer than MAX_STRING_LENGTH, and its buffer refused before it is made when not even the result
+  fits. Collects }
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
+{ throws ConcatStrings' refusal R: RangeError 'Invalid string length' for VHole (the result past MAX_STRING_LENGTH),
+  ThrowMemoryLimit for VUndefined (the memory limit). False }
+function ConcatRefused(R: TValue): Boolean;
+{ Goccia.Core's ArrayPushReserved, else ThrowMemoryLimit: a push in a native loop that pushes as many values as the
+  script's input decides, whose growth is refused before it is made. Collects }
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -4731,10 +4736,22 @@ begin
   Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
 end;
 
+function ConcatRefused(R: TValue): Boolean;
+begin
+  if R = VHole then Exit(ThrowError('RangeError', 'Invalid string length'));
+  Result := ThrowMemoryLimit;
+end;
+
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
   Res := ConcatStrings(A, B);
-  Result := (Res <> VUndefined) or ThrowMemoryLimit;
+  { a result is a pointer; a refusal (VUndefined) and a length past the maximum (VHole) are not: one test for both }
+  Result := ((Res shr 48) = TAG_PTR_HI) or ConcatRefused(Res);
+end;
+
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
+begin
+  Result := ArrayPushReserved(A, V) or ThrowMemoryLimit;
 end;
 
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -12217,10 +12234,11 @@ LReload:
           else if IsString(VA) and IsString(VB) then
           begin
             V := ConcatStrings(StrOf(VA), StrOf(VB));
-            if V = VUndefined then
+            { not a pointer: refused (VUndefined) or past the longest string (VHole) }
+            if (V shr 48) <> TAG_PTR_HI then
             begin
               Fr^.PC := PC;
-              ThrowMemoryLimit;
+              ConcatRefused(V);
               goto LThrow;
             end;
             R[A] := V;

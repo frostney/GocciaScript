@@ -1812,6 +1812,10 @@ begin
   IterDone := False;
   while True do
   begin
+    { nothing in a step reaches a back edge or a call to script when the iterable and Resolve are built in (an
+      array, %Promise%), so the loop polls: a collection that found the heap over the limit is refused here,
+      rejecting the result, rather than at the script's next call after a million steps }
+    if not PollInterrupt then Break;
     if not IteratorStep(RootAt(TempTop - 2), V, Done) then begin IterDone := True; Break; end;
     if Done then
     begin
@@ -1828,7 +1832,12 @@ begin
       Exit(True);
     end;
     PushRoot(V);
-    if Kind <> 3 then ArrayPush(ObjOf(VA(RootAt(TempTop - 2))^.Data[0]), VUndefined);
+    { the values list's growth reserved first (ArrayPushChecked), so that the list stays within the memory limit }
+    if (Kind <> 3) and not ArrayPushChecked(ObjOf(VA(RootAt(TempTop - 2))^.Data[0]), VUndefined) then
+    begin
+      PopRoots(1);
+      Break;
+    end;
     A[0] := RootAt(TempTop - 1);
     if not CallValue(RootAt(TempTop - 4), RootAt(CB), @A[0], 1, NextP) then begin PopRoots(1); Break; end;
     PushRoot(NextP);
