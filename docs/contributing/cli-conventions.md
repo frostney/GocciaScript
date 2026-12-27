@@ -45,6 +45,10 @@ CI cannot allocate a pseudo-terminal from the CLI harness, so the split is:
   - BSD/macOS: `script -q /dev/null ./build/GocciaTestRunner < /dev/null`
   - Linux (util-linux): `script -q -c "./build/GocciaTestRunner" /dev/null < /dev/null`
 
+## End of options
+
+`--` ends the options: every argument after it is an input path, also one that starts with `-`. `GocciaRunner -- -app.js` runs the file `-app.js`.
+
 ## Stdin conventions
 
 - **`-` means standard input.** It is recognized by `IsStdinPath` and is the only spelling; a file literally named `-` is not addressable and must be passed as `./-`.

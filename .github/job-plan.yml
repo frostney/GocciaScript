@@ -65,6 +65,8 @@ groups:
     - safeseh.pas
     - config/win32-safeseh/**
     - scripts/engine/tlsscan.py
+    - scripts/engine/listing-scan.sh
+    - scripts/lwpt-flags.py
     - scripts/engine/flagscan.py
     - scripts/engine/resultscan.py
     - scripts/test262-patches/**
@@ -102,7 +104,7 @@ workflows:
     win32-link:
       reads: ["@engine"]
     win32-tests:
-      reads: ["@engine"]
+      reads: ["@engine", scripts/lib/net-capability-vectors.tsv]
     # The Markdown, the sources the doc checks read (doc symbols, conformance claims over the
     # scripts and the site) and every tree a doc links into.
     docs:

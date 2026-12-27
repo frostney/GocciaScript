@@ -21,7 +21,8 @@ uses
   Goccia.Modules.Resolver,
   Goccia.Promise,
   Goccia.VM,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   TWakes = class(TThread)

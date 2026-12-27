@@ -34,7 +34,7 @@ end;
 
 function GitOutput(const AArguments: array of string): string;
 begin
-  if not RunCommand('git', AArguments, Result, [poStderrToOutPut]) then
+  if not RunCommand('git', AArguments, Result, []) then
     Result := '';
   Result := Trim(Result);
 end;

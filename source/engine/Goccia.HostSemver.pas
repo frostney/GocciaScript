@@ -371,7 +371,18 @@ end;
 { node-semver's reason to refuse a range: the first of its comparators that cannot be read, or the whole range when
   loose parsing left nothing of it }
 function RangeReason(const ARange: AnsiString; const AOptions: TSemverOptions): AnsiString;
-var Range, Probe: TSemverRange; Rest, Token, Small: AnsiString; P, Big: Integer;
+var Range, Probe: TSemverRange; Rest, Token, Small: AnsiString; P, Start, Big: Integer;
+
+  { the text from Start to the next space, which it goes past; Rest ends with one }
+  function NextToken: AnsiString;
+  var Finish: Integer;
+  begin
+    Finish := Start;
+    while Rest[Finish] <> ' ' do Inc(Finish);
+    Result := Copy(Rest, Start, Finish - Start);
+    Start := Finish + 1;
+  end;
+
 begin
   ParseRange(ARange, AOptions, Range);
   Rest := Range.Raw;
@@ -382,19 +393,14 @@ begin
       Rest[P + 1] := ' ';
     end;
   Rest := Rest + ' ';
-  while Rest <> '' do
+  Start := 1;
+  while Start <= Length(Rest) do
   begin
-    P := Pos(' ', Rest);
-    Token := Copy(Rest, 1, P - 1);
-    Delete(Rest, 1, P);
+    Token := NextToken;
     { an operator belongs to the version after its space }
-    if (Token <> '') and (Rest <> '') and ((Token[Length(Token)] in ['^', '~']) or
-      ((Token[Length(Token)] in ['<', '>', '=']) and (Rest[1] in ['0'..'9', 'v', '=', 'x', 'X', '*']))) then
-    begin
-      P := Pos(' ', Rest);
-      Token := Token + Copy(Rest, 1, P - 1);
-      Delete(Rest, 1, P);
-    end;
+    if (Token <> '') and (Start <= Length(Rest)) and ((Token[Length(Token)] in ['^', '~']) or
+      ((Token[Length(Token)] in ['<', '>', '=']) and (Rest[Start] in ['0'..'9', 'v', '=', 'x', 'X', '*']))) then
+      Token := Token + NextToken;
     if (Token = '') or ParseRange(Token, AOptions, Probe) then Continue;
     Big := FirstBigNumber(Token, MAX_SAFE_INTEGER, Small);
     if (Big >= 0) and ParseRange(Small, AOptions, Probe) then Exit('Invalid ' + COMPONENTS[Big] + ' version');

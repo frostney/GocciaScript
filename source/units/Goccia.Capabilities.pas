@@ -771,9 +771,32 @@ begin
   end;
 end;
 
+{ The IPv4 address in the last four bytes of an IPv4-compatible address
+  (::/96, deprecated by RFC 4291), which IsPrivateAddress judges it by. ::
+  and ::1 are addresses of their own. }
+function TryGetCompatibleIPv4(const AAddress: TNetworkAddress;
+  out AIPv4: TNetworkAddress): Boolean;
+var
+  I: Integer;
+begin
+  AIPv4 := Default(TNetworkAddress);
+  if AAddress.Family <> nafIPv6 then
+    Exit(False);
+  for I := 0 to 11 do
+    if AAddress.Bytes[I] <> 0 then
+      Exit(False);
+  if (AAddress.Bytes[12] = 0) and (AAddress.Bytes[13] = 0) and
+     (AAddress.Bytes[14] = 0) and (AAddress.Bytes[15] <= 1) then
+    Exit(False);
+  AIPv4.Family := nafIPv4;
+  for I := 0 to 3 do
+    AIPv4.Bytes[I] := AAddress.Bytes[12 + I];
+  Result := True;
+end;
+
 { An IP or CIDR scope covers an address. With AForDeny it also covers the
-  IPv4 host a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address reaches, so a
-  deny cannot be sidestepped through those spellings. An allow does not
+  IPv4 host a NAT64 (64:ff9b::/96), 6to4 (2002::/16) or IPv4-compatible (::/96)
+  address stands for, so a deny covers those spellings too. An allow does not
   extend that way: a 6to4 prefix names a relay site, not the IPv4 host, and
   NAT64 follows the same rule so both translations behave alike. }
 function NetScopeCoversAddress(const ANetScope: TGocciaNetScope;
@@ -782,7 +805,8 @@ var
   Translated: TNetworkAddress;
 begin
   Result := ScopeCoversExactAddress(ANetScope, AAddress) or
-    (AForDeny and TryGetTranslatedIPv4(AAddress, Translated) and
+    (AForDeny and (TryGetTranslatedIPv4(AAddress, Translated) or
+     TryGetCompatibleIPv4(AAddress, Translated)) and
      ScopeCoversExactAddress(ANetScope, Translated));
 end;
 

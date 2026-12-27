@@ -96,6 +96,16 @@ begin
   end;
 end;
 
+function FileHolds(const APath, AText: string): Boolean;
+var
+  Bytes: TBytes;
+begin
+  if not FileExists(APath) then
+    Exit(False);
+  Bytes := ReadBytes(APath);
+  Result := (Length(Bytes) = Length(AText)) and CompareMem(@Bytes[0], @AText[1], Length(AText));
+end;
+
 function TextOf(const ABytes: TBytes): string;
 var
   Builder: TStringBuilder;
@@ -140,7 +150,7 @@ end;
 var
   Recorder, Directory, SnapshotPath, ScriptPath, IncludePath, Option, Text: string;
   Required: TStringList;
-  Bytes, Existing: TBytes;
+  Bytes: TBytes;
   Child: TProcess;
   Index: Integer;
   Benchmark: Boolean;
@@ -211,18 +221,19 @@ begin
   end;
   Text := TextOf(Bytes);
   { an unchanged include keeps its time, so Goccia.Snapshot does not compile again for it }
-  if FileExists(IncludePath) then
-  begin
-    Existing := ReadBytes(IncludePath);
-    if (Length(Existing) = Length(Text)) and CompareMem(@Existing[0], @Text[1], Length(Text)) then
-      Exit;
-  end;
+  if FileHolds(IncludePath, Text) then
+    Exit;
   { renamed into place: a compiler of another build beside this one reads the old include or the new one }
   WriteText(SnapshotPath, Text);
   {$IFDEF MSWINDOWS}
   DeleteFile(IncludePath);
   {$ENDIF}
+  { Windows renames onto no existing file: a build beside this one that shares the snapshot may have put its own there }
   if not RenameFile(SnapshotPath, IncludePath) then
-    Fail('cannot write ' + IncludePath);
+  begin
+    DeleteFile(SnapshotPath);
+    if not FileHolds(IncludePath, Text) then
+      Fail('cannot write ' + IncludePath);
+  end;
   WriteLn('Prelude snapshot: ', Length(Bytes), ' bytes in ', IncludePath);
 end.

@@ -96,8 +96,15 @@ const
     '      field(o, ''set'', set);'#10 +
     '      return o;'#10 +
     '    }'#10 +
-    '    // what a SemVer''s methods read of it: its raw text (which inc() keeps up to date) and its options'#10 +
-    '    const semverText = (v) => String(v.raw !== undefined ? v.raw : v.version);'#10 +
+    '    // a SemVer as text for the dispatcher: made from its fields, which node-semver''s methods read too, so a script''s'#10 +
+    '    // edit of one counts. A loose version of 256 characters can gain a "-" that way and be too long to read again: its'#10 +
+    '    // raw text stands for it.'#10 +
+    '    const semverText = (v) => {'#10 +
+    '      let text = `${v.major}.${v.minor}.${v.patch}`;'#10 +
+    '      if (v.prerelease.length) text += `-${ReflectApply(ArrayJoin, v.prerelease, [''.''])}`;'#10 +
+    '      if (v.build && v.build.length) text += `+${ReflectApply(ArrayJoin, v.build, [''.''])}`;'#10 +
+    '      return text.length > 256 ? String(v.raw) : text;'#10 +
+    '    };'#10 +
     '    const semverBits = (v) => bits(optionsOf(v.options));'#10 +
     ''#10 +
     '    // new SemVer(version, options): a SemVer of the same options is that SemVer; another one is read again from its'#10 +
@@ -184,7 +191,7 @@ const
     '    }, 1);'#10 +
     '    defineProperty(Comparator, ''ANY'', { __proto__: null, get: () => ANY, enumerable: false, configurable: true });'#10 +
     '    def(Comparator.prototype, ''toString'', function () { return this.value; }, 0);'#10 +
-    '    // a comparator for the dispatcher as node-semver holds it: its operator and its SemVer (raw text and options),'#10 +
+    '    // a comparator for the dispatcher as node-semver holds it: its operator and its SemVer (fields and options),'#10 +
     '    // not its value read again, which can be another text (a loose version gains a "-" before its prerelease)'#10 +
     '    const comparatorArgs = (c) => (c.semver === ANY || !(c.semver instanceof SemVer)'#10 +
     '      ? [1, String(c.operator), '''', 0, bits(optionsOf(c.options))]'#10 +
@@ -228,7 +235,7 @@ const
     '      return text;'#10 +
     '    };'#10 +
     '    // the two versions of compare and compareBuild as text for the dispatcher, which reads them with the call''s'#10 +
-    '    // options: a SemVer of those options is its raw text, another its version; the first is read before the second''s'#10 +
+    '    // options: a SemVer of those options as its fields have it, another by its version; the first is read before the second''s'#10 +
     '    // type is refused, as new SemVer(a) runs before new SemVer(b)'#10 +
     '    const isVersion = (v) => typeof v === ''string'' || v instanceof SemVer;'#10 +
     '    function argText(v, o) {'#10 +

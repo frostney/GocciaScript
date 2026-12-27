@@ -296,6 +296,17 @@ check "a compressed body cut short rejects with TypeError" 0 "
 try { await fetch('${BASE}/coded/gzip/bad') } catch (e) { console.log(e.name, e.message) }
 " "TypeError HTTP response body could not be decoded: the data ends too early"
 
+check "a response with wrong framing rejects with the TypeError docs/built-ins-fetch.md names" 0 "
+for (const name of ['short', 'chunk-cut', 'chunk-size', 'chunk-end', 'length', 'lengths']) {
+  try { await fetch('${BASE}/broken/' + name); console.log(name) } catch (e) { console.log(e.name + ': ' + e.message) }
+}
+" "TypeError: Invalid HTTP response: truncated fixed-length body
+TypeError: Invalid HTTP response: truncated chunked body
+TypeError: Invalid HTTP chunk size: zz
+TypeError: Invalid HTTP response: malformed chunked body
+TypeError: Invalid HTTP Content-Length: 1x
+TypeError: Invalid HTTP response: conflicting Content-Length headers"
+
 check "the client's Accept-Encoding, a script's own, and identity for a Range" 0 "
 const sent = async (headers) => {
   const seen = (await (await fetch('${BASE}/echo-headers', { headers })).json()).headers

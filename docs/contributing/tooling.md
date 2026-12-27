@@ -76,7 +76,7 @@ These are declared in `.vscode/extensions.json` so VSCode/Cursor will prompt to 
 
 The `runOnSave` command runs silently (`"runIn": "backend"`), so it will not open a terminal or interrupt your workflow. The file is re-read by the editor after formatting, so changes appear immediately.
 
-> **Note:** This requires `instantfpc` (ships with FreePascal) to be on your `PATH`. It is after the steps in [Build from source](../../README.md#build-from-source), once their `export PATH` line is in your shell's profile.
+> **Note:** This requires `lwpt` to be on your `PATH`. It is after the steps in [Build from source](../../README.md#build-from-source), once their `export PATH` line is in your shell's profile.
 
 #### How the Layers Work Together
 
@@ -98,15 +98,14 @@ The pre-commit `lint-markdown` check runs `markdownlint-cli2` on the staged Mark
 ### Focused Builds and Tests
 
 Use the [Build System's focused workflow](../build-system.md#build-specific-components)
-for explicit targets, test selection, parallelism and scoped cleaning.
+for explicit targets, test selection and parallelism.
 
 ### FPC 3.2.2 and 3.2.4
 
-CI builds with FPC 3.3.1 from fpc-toolchain (the build [`toolchain.lock`](../../toolchain.lock) pins), which the engine in `source/engine` needs (see [Build System — Prerequisites](../build-system.md#prerequisites)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Three RTL interfaces differ between those two, and `Goccia.inc` defines a symbol for each on 3.2.2 only:
+CI builds with FPC 3.3.1 from fpc-toolchain (the build [`toolchain.lock`](../../toolchain.lock) pins), which the engine in `source/engine` needs (see [Build System — Prerequisites](../build-system.md#prerequisites)). The source outside `source/engine` must keep building on FPC 3.2.2 and 3.2.4 as well. Two RTL interfaces differ between those two, and `Goccia.inc` defines a symbol for each on 3.2.2 only:
 
 - `GOCCIA_FPC_CONSTREF_COMPARERS` — `Generics.Defaults` comparers take `constref` arguments on 3.2.2 and `const` on 3.2.4 (and Delphi). Declare a comparison function as `{$IFDEF GOCCIA_FPC_CONSTREF_COMPARERS}constref{$ELSE}const{$ENDIF} A, B: T`.
 - `GOCCIA_FPC_CONSTREF_COLLECTION_NOTIFY` — a `Generics.Collections` list's virtual `Notify` takes its value as `constref` on 3.2.2 and `const` on 3.2.4 (and Delphi); an override declares it the same way (`TUnicodeStringList`).
-- `GOCCIA_FPC_OPENSSL_DLL_NAMES` — the `openssl` unit's `DLLSSLName` and `DLLUtilName` are `BaseSSLName` and `BaseCryptoName` on 3.2.4.
 
 Workarounds for 3.2.2 compiler bugs stay while 3.2.2 is supported, including those 3.2.4 fixes, such as the inlined threadvar accessor ([#1699](https://github.com/frostney/GocciaScript/issues/1699)).
 

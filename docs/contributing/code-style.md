@@ -72,7 +72,7 @@ Source files live in six directories under `source/`, each with different naming
 |-----------|---------|-------------|-------------|---------|
 | `source/engine/` | The engine: compiler, bytecode, VM, object model, collector and built-ins, plus its JavaScript preludes in `source/engine/prelude/` | `Goccia.*` | `{$I Goccia.Checks.inc}` after the unit's own mode directives | `Goccia.VM.pas` |
 | `source/units/` | GocciaScript-specific units the engine and the applications share: lexer, parser and AST, the RegExp compiler, modules and packages, coverage and profiling, error text | `Goccia.*` | `{$I Goccia.inc}` | `Goccia.Parser.pas` |
-| `source/shared/` | Reusable infrastructure — not GocciaScript-specific | `Goccia.*`, except the HTTP client's units | `{$I Goccia.inc}`, which lives here | `Goccia.HashMap.pas`, `Goccia.StringBuffer.pas` |
+| `source/shared/` | Reusable infrastructure — not GocciaScript-specific | `Goccia.*` | `{$I Goccia.inc}`, which lives here | `Goccia.HashMap.pas`, `Goccia.StringBuffer.pas` |
 | `source/generated/` | Generated source and resources consumed by the runtime; do not edit by hand | No required prefix | Generator-defined | `Generated.TimeZoneData.pas`, `Generated.TimeZoneData.res` |
 | `source/app/` | CLI application entrypoints and app-level wiring | `Goccia.*` for units, `Goccia` prefix (no dot) for programs | `{$I Goccia.inc}` | `GocciaTestRunner.dpr`, `Goccia.CLI.Application.pas` |
 | `source/library/` | The shared library's source: its exports for programs in other languages | `Goccia` prefix (no dot) | `{$I Goccia.inc}` | `GocciaLibrary.dpr` |

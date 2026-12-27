@@ -39,7 +39,7 @@ no performance target (`CONTRIBUTING.md`, Documentation).
    mixed-revision tree.
 3. State the target workload, expected invariant, guard workloads, platforms,
    and non-goals before editing.
-4. Use `--prod` builds for performance measurement. Use development builds as
+4. Use `--mode release` builds for performance measurement. Use development builds as
    an additional checked-build correctness gate, never as performance evidence.
 5. Make every workload verify its result independently. There is no second
    execution mode to compare against: rely on the JavaScript suite, test262
@@ -118,7 +118,7 @@ sequential batches on a noisy laptop as accept evidence.
 1. Profile a long-running version of the target workload. Combine:
    - language-level VM profiles (`--profile=opcodes|functions|all`, see
      `docs/profiling.md`);
-   - host samples of the `--prod` binary (`sample` on macOS, `perf` on Linux)
+   - host samples of the release binary (`sample` on macOS, `perf` on Linux)
      of the interpreter dispatch path. On Linux x86-64 run it with
      `GOCCIA_JIT=0`, or the samples show JIT-compiled code instead of the
      interpreter. `--profile` turns the JIT off for its run by itself.

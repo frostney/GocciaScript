@@ -93,8 +93,15 @@
       field(o, 'set', set);
       return o;
     }
-    // what a SemVer's methods read of it: its raw text (which inc() keeps up to date) and its options
-    const semverText = (v) => String(v.raw !== undefined ? v.raw : v.version);
+    // a SemVer as text for the dispatcher: made from its fields, which node-semver's methods read too, so a script's
+    // edit of one counts. A loose version of 256 characters can gain a "-" that way and be too long to read again: its
+    // raw text stands for it.
+    const semverText = (v) => {
+      let text = `${v.major}.${v.minor}.${v.patch}`;
+      if (v.prerelease.length) text += `-${ReflectApply(ArrayJoin, v.prerelease, ['.'])}`;
+      if (v.build && v.build.length) text += `+${ReflectApply(ArrayJoin, v.build, ['.'])}`;
+      return text.length > 256 ? String(v.raw) : text;
+    };
     const semverBits = (v) => bits(optionsOf(v.options));
 
     // new SemVer(version, options): a SemVer of the same options is that SemVer; another one is read again from its
@@ -181,7 +188,7 @@
     }, 1);
     defineProperty(Comparator, 'ANY', { __proto__: null, get: () => ANY, enumerable: false, configurable: true });
     def(Comparator.prototype, 'toString', function () { return this.value; }, 0);
-    // a comparator for the dispatcher as node-semver holds it: its operator and its SemVer (raw text and options),
+    // a comparator for the dispatcher as node-semver holds it: its operator and its SemVer (fields and options),
     // not its value read again, which can be another text (a loose version gains a "-" before its prerelease)
     const comparatorArgs = (c) => (c.semver === ANY || !(c.semver instanceof SemVer)
       ? [1, String(c.operator), '', 0, bits(optionsOf(c.options))]
@@ -225,7 +232,7 @@
       return text;
     };
     // the two versions of compare and compareBuild as text for the dispatcher, which reads them with the call's
-    // options: a SemVer of those options is its raw text, another its version; the first is read before the second's
+    // options: a SemVer of those options as its fields have it, another by its version; the first is read before the second's
     // type is refused, as new SemVer(a) runs before new SemVer(b)
     const isVersion = (v) => typeof v === 'string' || v instanceof SemVer;
     function argText(v, o) {

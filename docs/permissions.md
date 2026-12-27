@@ -122,28 +122,29 @@ so is one whose `*`, `/` or `private` only mapping makes, such as a full-width
 address; host names are never resolved to match one. A host that ends in a number is an address or nothing, as in
 the URL Standard, so `010.0.0.1` and `8.8.8` are invalid scopes, as is an address with a zone identifier. An
 IPv4-mapped IPv6 address (`::ffff:169.254.169.254`) is judged as the IPv4 address it names. An IP
-or CIDR **deny** also matches the IPv4 host a NAT64 (`64:ff9b::/96`) or 6to4
-(`2002::/16`) address reaches: a deny on `169.254.169.254` covers
-`64:ff9b::a9fe:a9fe` and `2002:a9fe:a9fe::1`. An **allow** does not extend that
-way — a 6to4 prefix names a relay site, not the IPv4 host, and NAT64 follows
-the same rule — so allowing `10.0.0.5` does not allow `2002:a00:5::1` or
-`64:ff9b::a00:5`; name those spellings explicitly to reach them.
+or CIDR **deny** also matches the IPv4 host a NAT64 (`64:ff9b::/96`), 6to4
+(`2002::/16`) or IPv4-compatible (`::/96`) address stands for: a deny on
+`169.254.169.254` covers `64:ff9b::a9fe:a9fe`, `2002:a9fe:a9fe::1` and
+`::a9fe:a9fe`. An **allow** does not extend that way — a 6to4 prefix names a relay
+site, not the IPv4 host, and NAT64 follows the same rule — so allowing `10.0.0.5`
+does not allow `2002:a00:5::1` or `64:ff9b::a00:5`; name those spellings
+explicitly to reach them.
 
 Private, loopback, link-local, CGNAT, documentation, benchmarking, and similar
-ranges, every one that is not globally reachable, are denied unless they
-are **named**: either the `private` scope is allowed, or the destination address
-is covered by an explicit IP or CIDR allow. An unscoped allow does not name
-them, but an explicit range does, however broad: `0.0.0.0/0` covers loopback,
-RFC 1918, and the `169.254.169.254` metadata address too. An address scope with
-a port names the address for that port only: `127.0.0.1:18765` lifts the
-private refusal for port 18765, not for port 22, whether the URL names the
-address or a host name that resolves to it. A `private` **deny**
-wins over every allow, explicit addresses and ranges included. The
-IANA special-purpose registries for [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/)
-and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) define
-these ranges. IPv4-mapped, deprecated IPv4-compatible and well-known NAT64
-(`64:ff9b::/96`) addresses are judged as the IPv4 address they carry. A 6to4
-address (`2002::/16`) is never public, whatever IPv4 address it carries.
+ranges, every one that is not globally reachable, are denied unless they are
+**named**: either the `private` scope is allowed, or the destination address is
+covered by an explicit IP or CIDR allow. An unscoped allow does not name them, but
+an explicit range does, however broad: `0.0.0.0/0` covers loopback, RFC 1918, and
+the `169.254.169.254` metadata address too. An address scope with a port names the
+address for that port only: `127.0.0.1:18765` lifts the private refusal for port
+18765, not for port 22, whether the URL names the address or a host name that
+resolves to it. A `private` **deny** wins over every allow, explicit addresses and
+ranges included. The IANA special-purpose registries for
+[IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/) and
+[IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) define these
+ranges. IPv4-mapped, deprecated IPv4-compatible and well-known NAT64
+(`64:ff9b::/96`) addresses are judged as the IPv4 address they carry. A 6to4 address
+(`2002::/16`) is never public, whatever IPv4 address it carries.
 
 Fetch checks the URL's host before lookup and each numeric address before
 connecting. A rejected address is skipped, and the fetch fails with

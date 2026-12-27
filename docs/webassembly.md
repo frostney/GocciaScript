@@ -241,7 +241,7 @@ The clocks read WASI's `clock_time_get` to the nanosecond (`Goccia.TimingUtils`)
 
 ## Performance and footprint
 
-On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod` `GocciaRunner` module built with
+On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked release `GocciaRunner` module built with
 `fpc-toolchain` `3.3.1+14`, `-CTwasmexceptions`, and Binaryen `wasm-opt` measures:
 
 - **Size:** 12.02 MB raw, 3.24 MB gzip-9, 2.29 MB brotli-11 (`GocciaTestRunner`: 11.98 MB raw, 2.27 MB brotli-11).
@@ -257,7 +257,7 @@ Full per-workload figures and methodology live in
 
 ## Publishing
 
-The `wasm` job of `ci.yml` uploads the two `--prod` modules, ICU's data file and ICU's license as the
+The `wasm` job of `ci.yml` uploads the two release modules, ICU's data file and ICU's license as the
 `gocciascript-wasm32-wasip1` artifact, and the tagged release and the nightly publish them as
 `gocciascript-<label>-wasm32-wasip1.tar.gz`, with `GocciaRunner.wasm`, `GocciaTestRunner.wasm`, `icu/icudt79l.dat`
 and `ICU-LICENSE.txt` beside the `tests/`, `fixtures/`, `benchmarks/` and `examples/` every archive carries
@@ -359,7 +359,7 @@ formats with ICU's data when its host offers the file and without locale data wh
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
 address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
-ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
+ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 

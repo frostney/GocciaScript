@@ -88,7 +88,7 @@ See [ADR 0194](../adr/0194-jit-code-mappings-are-sealed-read-execute.md).
 The other targets run the interpreter. With `FPC_TARGET_CPU` and
 `FPC_TARGET_OS` naming another platform, the snapshot comes from a program built for the host
 (`scripts/hooks/prelude-snapshot.pas`), since it holds the same bytes on every platform, and the target is built with
-it; the target's library options go into `lwpt.cfg`'s place, FPC's own configuration
+it; the target's library paths come from FPC's own configuration
 ([Build System — Cross-compiling](../build-system.md#cross-compiling)). aarch64 needs 3.3.1+7: earlier builds form a `tbz` or `tbnz`
 past its 32 KiB reach (patches 0131 to 0134). Without `fork` (Windows),
 GocciaTest262Runner starts itself again for each case (`--isolation=process`), killed at the deadline as a forked

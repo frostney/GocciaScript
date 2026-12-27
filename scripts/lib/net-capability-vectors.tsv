@@ -68,6 +68,10 @@ fe80::/10	-	-	fe80::1%eth0	80	-	-	notAllowed
 api.example.com,private	10.0.0.0/8	-	api.example.com	443	10.9.9.9	-	refused
 api.example.com,private	10.0.0.0/8	-	api.example.com	443	64:ff9b::a09:909	-	refused
 api.example.com,private	10.0.0.0/8	-	api.example.com	443	2002:a09:909::1	-	refused
+(all)	93.184.216.34	-	::5db8:d822	80	-	-	denied
+(all)	93.184.216.0/24	-	api.example.com	443	::5db8:d822	-	refused
+(all)	93.184.216.0/24	-	api.example.com	443	::808:808	-	allowed
+api.example.com,private	0.0.0.0/8	-	api.example.com	443	::1	-	allowed
 api.example.com	private	-	api.example.com	443	127.0.0.1	-	refused
 api.example.com,93.184.216.0/24	-	-	api.example.com	443	64:ff9b::5db8:d822	-	allowed
 *.example.com	-	api.example.com	api.example.com	443	-	-	allowed

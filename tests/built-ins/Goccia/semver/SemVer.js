@@ -29,6 +29,24 @@ describe("semver.SemVer", () => {
     expect(() => new semver.SemVer("invalid")).toThrow(TypeError);
   });
 
+  test("comparisons and inc() read the fields a script set", () => {
+    const version = semver.parse("1.2.3-beta");
+    version.prerelease = [];
+    version.format();
+    expect(String(version)).toBe("1.2.3");
+    expect(semver.eq(version, "1.2.3")).toBe(true);
+    expect(version.compare("1.2.3-rc")).toBe(1);
+    version.major = 2;
+    expect(semver.gt(version, "1.9.9")).toBe(true);
+    expect(version.inc("minor").version).toBe("2.3.0");
+  });
+
+  test("a loose version of 256 characters still compares", () => {
+    const text = "1.2.3" + "b".repeat(251);
+    const version = new semver.SemVer(text, true);
+    expect(version.compare(new semver.SemVer(text, true))).toBe(0);
+  });
+
   test("invalid version error message preserves U+FFFF and U+FFFE", () => {
     let caught = null;
     try {

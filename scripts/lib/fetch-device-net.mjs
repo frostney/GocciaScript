@@ -135,7 +135,7 @@ function inNetwork(address, network, prefix) {
 /** @param {Address} a @param {Address} b */
 const sameAddress = (a, b) => a.family === b.family && a.bytes.every((byte, i) => byte === b.bytes[i]);
 
-/** The IPv4 host a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address reaches. @param {Address} address */
+/** The IPv4 host a NAT64 (64:ff9b::/96), 6to4 (2002::/16) or IPv4-compatible (::/96) address stands for. @param {Address} address */
 function translatedIPv4(address) {
   if (address.family !== 6) return null;
   const b = address.bytes;
@@ -143,6 +143,8 @@ function translatedIPv4(address) {
     return b.slice(4, 12).every((x) => x === 0) ? embeddedIPv4(address, 12) : null;
   }
   if (b[0] === 0x20 && b[1] === 0x02) return embeddedIPv4(address, 2);
+  // :: and ::1 are addresses of their own
+  if (b.slice(0, 12).every((x) => x === 0) && (b[12] | b[13] | b[14] || b[15] > 1)) return embeddedIPv4(address, 12);
   return null;
 }
 

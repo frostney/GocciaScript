@@ -51,4 +51,15 @@ describe("semver.Range", () => {
   test("rejects lone surrogates with a TypeError", () => {
     expect(() => new semver.Range("\uD800")).toThrow(TypeError);
   });
+
+  test("refusing a long range takes about as long as reading one", () => {
+    const time = (range) => {
+      const start = performance.now();
+      semver.validRange(range);
+      return performance.now() - start;
+    };
+    const alternatives = Array.from({ length: 32000 }).fill("1.0.0").join("||");
+    const read = time(alternatives);
+    expect(time(alternatives + "||foo")).toBeLessThan(read * 8 + 100);
+  });
 });

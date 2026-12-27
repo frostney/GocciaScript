@@ -7,6 +7,7 @@ Run on a Unix host with fpc: python3 scripts/test-build-hooks.py
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,11 @@ def script(path, body):
     path.chmod(0o755)
     return path
 
+
+# The committed include has the package's version (docs/build-system.md): the release pull request changes both.
+committed = (REPO / "source/generated/Goccia.Version.Generated.inc").read_text()
+package = re.search(r'^version = "([^"]+)"$', (REPO / "lwpt.toml").read_text(), re.M).group(1)
+assert f"BAKED_VERSION = '{package}';" in committed, f"lwpt.toml has version {package}, the committed include\n{committed}"
 
 with tempfile.TemporaryDirectory(prefix="goccia-hooks-") as directory:
     root = Path(directory)
@@ -69,6 +75,9 @@ with tempfile.TemporaryDirectory(prefix="goccia-hooks-") as directory:
         assert "BAKED_VERSION = '1.2.3'" in include.read_text(), include.read_text()
         git("commit", "-q", "--allow-empty", "-m", "second")
         run(version)
+        assert "BAKED_VERSION = '1.2.3-dev'" in include.read_text(), include.read_text()
+        # what git writes to standard error is no part of the version
+        run(version, GIT_TRACE="1")
         assert "BAKED_VERSION = '1.2.3-dev'" in include.read_text(), include.read_text()
 
     # A prelude is UTF-8 text, written as a Pascal constant that holds its UTF-16 code units: a delphiunicode program
