@@ -22276,24 +22276,27 @@ var
         [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
   end;
 
-  procedure AppendSkippedExpressionTokens(const AStart, AEnd: Integer);
+  { A computed key or a parameter's default that StepTypeScannerToken
+    stepped over, from its `[` or `=` (AStart) up to AEnd. The `[`, the `]`
+    that closes it and the `=` stay type syntax; the expression between them
+    is one backtick-quoted token with every backslash and backtick escaped,
+    as a template literal type is, so an operator in it such as `<` or `>>`
+    is never read as a bracket of the type (Goccia.Types.LocalType). }
+  procedure AppendSkippedExpression(const AStart, AEnd: Integer);
   var
-    J: Integer;
-    SkippedToken: TGocciaToken;
+    Last: Integer;
   begin
-    for J := AStart to AEnd - 1 do
-    begin
-      SkippedToken := FTokens[J];
-      if SkippedToken.TokenType = gttString then
-        AppendLexeme(LiteralTypeText(SkippedToken, SkippedToken))
-      else if SkippedToken.TokenType in [gttTemplate, gttTemplateHead,
-          gttTemplateMiddle, gttTemplateTail] then
-        AppendLexeme('`' + StringReplace(StringReplace(
-          LiteralTypeText(SkippedToken, SkippedToken),
-          '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`')
-      else
-        AppendLexeme(SkippedToken.Lexeme);
-    end;
+    AppendLexeme(FTokens[AStart].Lexeme);
+    Last := AEnd - 1;
+    if (FTokens[AStart].TokenType = gttLeftBracket) and (Last > AStart) and
+       (FTokens[Last].TokenType = gttRightBracket) then
+      Dec(Last);
+    if Last > AStart then
+      AppendLexeme('`' + StringReplace(StringReplace(
+        LiteralTypeText(FTokens[AStart + 1], FTokens[Last]),
+        '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
+    if Last < AEnd - 1 then
+      AppendLexeme(FTokens[AEnd - 1].Lexeme);
   end;
   { Whether a '<' or '<<' after the type collected so far opens type arguments
     or a generic function type. As in TypeScript, a predefined type such as
@@ -22611,7 +22614,7 @@ begin
                 '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
           end
           else
-            AppendSkippedExpressionTokens(SkippedStart, FCurrent);
+            AppendSkippedExpression(SkippedStart, FCurrent);
           InTypeQuery := False;
           Continue;
         end;

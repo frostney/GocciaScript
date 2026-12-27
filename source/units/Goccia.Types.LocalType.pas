@@ -60,7 +60,10 @@ const
   lexemes with spaces, keeps a string literal type as its source text and a
   template literal type as one backtick-quoted token with every backslash and
   backtick inside it escaped, so a literal is one token whatever its text
-  holds. Punctuation splits even without spaces, so a compact spelling such as
+  holds. An expression the type holds, a computed key or a parameter's
+  default, is one such token too: the parser tells it from type syntax
+  (CollectTypeAnnotationTokens), so an operator in it is no bracket here.
+  Punctuation splits even without spaces, so a compact spelling such as
   `number[]` reads the same. }
 function TokenizeTypeAnnotation(const AAnnotation: string): TTypeAnnotationTokens;
 var
