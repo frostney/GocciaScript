@@ -89,6 +89,10 @@ jobs:
       - name: Check prelude includes
         run: ./scripts/generate-preludes.pas --check
 
+      # The header and the export list against source/library/goccia.interface, which lwpt brings up to date itself
+      - name: Check the C interface's generated files
+        run: ./scripts/library/generate-interface.pas --check
+
       - name: Check build-system behavior
         run: python3 scripts/test-build-system.py
 

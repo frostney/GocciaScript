@@ -446,6 +446,9 @@ type
       the wait. A deterministic engine does not wait for its timers: its virtual clock moves by TimeoutMs, at most to
       the next timer }
     function RunPending(TimeoutMs: Int64): TGocciaRunResult;
+    { what is left now, as the last entry's result said it then (HasPending, NextDueMs, Waiting): the uses of handles in
+      between, which have no such result, may have added to it. Between two entries only }
+    procedure ReadPending(out AHasPending: Boolean; out ANextDueMs: Int64; out AWaiting: Boolean);
     { ends RunPending's wait from any thread: the wait under way, or the next one when none is. Get it on the engine's
       thread; it may be kept and used after the engine is freed }
     function WakeHandle: IGocciaWakeHandle;
@@ -3222,6 +3225,24 @@ begin
   if (Due < 0) or ((Work.TimerMs >= 0) and (Work.TimerMs < Due)) then Due := Work.TimerMs;
   if Due >= 0 then R.NextDueMs := Ceil64(Due);
   FStepsLeft := R.HasPending or R.Waiting;
+end;
+
+procedure TGocciaEngine.ReadPending(out AHasPending: Boolean; out ANextDueMs: Int64; out AWaiting: Boolean);
+var R: TGocciaRunResult; S: TEntryScope;
+begin
+  NeedUsable;
+  if Busy then raise ValueError(gvsRefused, EntryRefused('ReadPending'));
+  R := Default(TGocciaRunResult);
+  OpenScope(S);
+  try
+    ReportPending(R);
+    S.Returned := True;
+  finally
+    CloseScope(S);
+  end;
+  AHasPending := R.HasPending;
+  ANextDueMs := R.NextDueMs;
+  AWaiting := R.Waiting;
 end;
 
 { the limit or stop request that ended the entry, while it is still in force: its error, and the instructions counted

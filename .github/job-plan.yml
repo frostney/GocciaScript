@@ -86,6 +86,7 @@ workflows:
       checks:
         - format.pas
         - scripts/generate-preludes.pas
+        - scripts/library/generate-interface.pas
         - scripts/test-build-system.py
         - scripts/test-format.py
         - scripts/test-yaml-compliance-runner.py
