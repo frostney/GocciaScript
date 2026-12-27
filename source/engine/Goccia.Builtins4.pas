@@ -490,7 +490,7 @@ begin
     logarithm, then settled exactly. (Burger and Dybvig place it by the interval's top instead, which avoids a carry
     but, when the top reaches a power of the radix above X, leaves out the closer one-digit values below it; only a
     subnormal with a mantissa of a few bits has so wide an interval.) }
-  Point := Ceil(Ln(X) / Ln(Radix) - 1e-9);
+  Point := Trunc(DCeil(Ln(X) / Ln(Radix) - 1e-9));
   if Point >= 0 then NatMultiplyPower(S, Radix, Point)
   else
   begin
@@ -1368,8 +1368,8 @@ var YY, MM: Integer; Days: Double;
 begin
   if IsNaN(Y) or IsNaN(Mo) or IsNaN(D) or IsNaN(H) or IsNaN(Mi) or IsNaN(S) or IsNaN(Ms) or
      IsInfinite(Y) or IsInfinite(Mo) or IsInfinite(D) then Exit(NaN);
-  YY := Trunc(Y) + Floor(Trunc(Mo) / 12);
-  MM := Trunc(Mo) - Floor(Trunc(Mo) / 12) * 12;
+  YY := Trunc(Y) + Trunc(DFloor(Trunc(Mo) / 12));
+  MM := Trunc(Mo) - Trunc(DFloor(Trunc(Mo) / 12)) * 12;
   if (YY < 1) or (YY > 9999) then Exit(NaN);
   Days := EncodeDate(YY, MM + 1, 1) - UnixDateDelta + Trunc(D) - 1;
   Result := Days * 86400000.0 + Trunc(H) * 3600000.0 + Trunc(Mi) * 60000.0 + Trunc(S) * 1000.0 + Trunc(Ms);

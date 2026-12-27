@@ -6062,7 +6062,7 @@ begin
       end;
       if (Work.OutsideMs > 0) and (Work.OutsideMs < Ms) then Ms := Work.OutsideMs;
       if not ClockStands and (Work.TimerMs > 0) and (Work.TimerMs < Ms) then Ms := Work.TimerMs;
-      Slice := Ceil(Ms);
+      Slice := Trunc(DCeil(Ms));
       try
         if EmbedderWorkPending then
         begin

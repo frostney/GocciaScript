@@ -3614,7 +3614,7 @@ begin
   R.HasPending := Work.Any;
   Due := Work.OutsideMs;
   if (Due < 0) or ((Work.TimerMs >= 0) and (Work.TimerMs < Due)) then Due := Work.TimerMs;
-  if Due >= 0 then R.NextDueMs := Ceil64(Due);
+  if Due >= 0 then R.NextDueMs := Trunc(DCeil(Due));
   FStepsLeft := R.HasPending or R.Waiting;
 end;
 

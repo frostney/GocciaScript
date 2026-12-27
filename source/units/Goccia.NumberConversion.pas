@@ -74,7 +74,7 @@ begin
     Exit(MAXIMUM_UINT8);
 
   // ES2026 §7.1.13 steps 4-8: nearest integer, ties to even.
-  FloorValue := Floor(AValue);
+  FloorValue := Trunc(AValue);
   IntegerFloor := Trunc(FloorValue);
   HalfwayValue := FloorValue + 0.5;
   if AValue < HalfwayValue then

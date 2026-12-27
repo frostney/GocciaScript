@@ -106,8 +106,7 @@ begin
   if IsInfinite(TimeoutMs) then Exit(High(QWord));
   if TimeoutMs > LongestWaitMs then Exit(High(QWord) - 1);
   if TimeoutMs <= 0 then Exit(GetTickCount64);
-  { Ceil64: Ceil is 32-bit and would wrap a wait of 2^32 ms or more }
-  Result := GetTickCount64 + QWord(Ceil64(TimeoutMs));
+  Result := GetTickCount64 + QWord(Trunc(DCeil(TimeoutMs)));
 end;
 
 { ---------------- blocks ---------------- }
