@@ -1223,6 +1223,9 @@ type
       parse: it asks a parser of its own, on a lexer over its input, which
       moves to AOffset. }
     function NewTypeArgumentsEnd(const AOffset: Integer): Integer;
+    { The same for the type arguments of a call or a tagged template, which a
+      '(' or a template follows: `f<T>(x)`. }
+    function CallTypeArgumentsEnd(const AOffset: Integer): Integer;
     { Reads the Expression that the bytes AStartOffset ..< AEndOffset (0-based)
       of the lexer's input start with, for a preprocessor that copies them
       into source it writes and has to know first that they hold one
@@ -22734,6 +22737,20 @@ begin
   // The probe consults and adds to the offsets only once the '<' is a token.
   PeekWithLexicalGoal(glgInputElementDiv);
   if TryCollectNewExpressionTypeArguments(TypeRanges) then
+    Result := Previous.Span.EndOffset
+  else
+    Result := -1;
+end;
+
+function TGocciaParser.CallTypeArgumentsEnd(const AOffset: Integer): Integer;
+var
+  TypeRanges: TGocciaTypeRangeArray;
+  Use: TGocciaTypeArgumentUse;
+begin
+  FLexer.Restart(AOffset, MaxInt);
+  FCurrent := 0;
+  PeekWithLexicalGoal(glgInputElementDiv);
+  if TryReadTypeArgumentList([tauCall], nil, TypeRanges, Use) then
     Result := Previous.Span.EndOffset
   else
     Result := -1;
