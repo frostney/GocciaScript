@@ -323,14 +323,16 @@ the same, nor anything [outside the heap](#heap-layout).
 `EngineDone` (`Goccia.Engine`) frees the thread's engine: `VMDone` releases the VM's stacks and roots, then `HeapDone`
 frees every page, large cell, the nursery, the atoms, the key atoms and every shape, without running anything per
 cell. Function templates and lazy sources go after it. Nothing from the engine may be used afterwards, and the
-thread's next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
+next `EngineInit` builds a new heap (`FirstInEngine` tells once-per-engine set-up to run again).
 
 ### Threading model
 
-Every piece of engine state, the heap included, is a threadvar, so a thread that calls `EngineInit` has an engine and
-a heap of its own, and values never cross threads ([Engine README](engine/README.md)). Each thread has its own `HeapCeiling`:
+Every piece of engine state, the heap included, is a threadvar, so values never cross threads
+([Engine README](engine/README.md)). A thread can have several engines, each with a heap, roots and limit of its own:
+those of an engine that is not current are saved with it, and a collection only ever sees the current engine's
+([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). Each engine has its own `HeapCeiling`:
 GocciaTestRunner's workers each set the limit for the file they run, and an agent thread (`Goccia.Agent`) takes its
-starter's. The limit is per thread, so N workers may hold up to N times it.
+starter's. The limit is per engine, so N workers may hold up to N times it.
 
 `HeapExternalBytes` is the exception: it is one process-wide counter, updated with interlocked adds, because a
 SharedArrayBuffer block is shared between threads and released when its last holder lets go. Every thread's limit

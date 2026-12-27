@@ -352,14 +352,43 @@ static void deep_recursion(void) {
   destroy(engine);
 }
 
-static void one_engine_per_thread(void) {
-  char message[512] = "";
-  void *engine = create();
-  void *second = lib.goccia_engine_create(message, sizeof message);
-  if (second) fail("a second engine on one thread was made");
-  if (!strstr(message, "already has an engine")) fail("a second engine was refused with: %s", message);
-  expect(engine, COMPLETED, "'still ' + 'here'", "still here");
-  destroy(engine);
+/* four engines on this thread, used in turn and freed in an order that `round` picks: what one's script did is not in
+   the others, and each keeps its own until it is freed */
+static void engines_in_turn(void) {
+  static int round;
+  void *engines[4];
+  char source[256], text[32];
+  int i, turn, first = round++ % 4;
+  for (i = 0; i < 4; i++) {
+    engines[i] = create();
+    snprintf(source, sizeof source,
+             "var own = %d, calls = 0; Array.prototype.own = own; "
+             "var all = Array.from({ length: 2000 }, (_, i) => ({ i })); String([].own)",
+             i);
+    snprintf(text, sizeof text, "%d", i);
+    expect(engines[i], COMPLETED, source, text);
+  }
+  for (turn = 1; turn <= 3; turn++)
+    for (i = 3; i >= 0; i--) {
+      snprintf(text, sizeof text, "%d,%d,1999000", i, turn);
+      expect(engines[i], COMPLETED, "[[].own, ++calls, all.reduce((n, o) => n + o.i, 0)].join()", text);
+    }
+  expect(engines[1], THREW, "null.missing", "TypeError: Cannot read properties of null (reading 'missing')");
+  for (i = 0; i < 4; i++) {
+    int freed = (first + i * 3) % 4;
+    destroy(engines[freed]);
+    for (turn = i + 1; turn < 4; turn++) {
+      int left = (first + turn * 3) % 4;
+      snprintf(text, sizeof text, "%d,%d", left, 4 + i);
+      expect(engines[left], COMPLETED, "[own, ++calls].join()", text);
+    }
+  }
+}
+
+static void several_engines_on_a_thread(void) {
+  int i;
+  for (i = 0; i < 4; i++) engines_in_turn();
+  expect_steady("four engines at a time on a thread", engines_in_turn, 2, 8, 4096);
 }
 
 static void *use_foreign_engine(void *engine) {
@@ -551,7 +580,7 @@ static const struct {
     {"results and errors", results_and_errors},
     {"language features and embedded data", language_and_data},
     {"deep recursion", deep_recursion},
-    {"one engine per thread", one_engine_per_thread},
+    {"several engines on a thread", several_engines_on_a_thread},
     {"an engine stays on its thread", engine_stays_on_its_thread},
     {"several threads at the same time", threads_at_the_same_time},
     {"floating-point results and settings", floating_point_settings},

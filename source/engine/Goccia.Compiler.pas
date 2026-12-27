@@ -560,6 +560,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ExprKinds: TKindCache;
 const
   ExprClasses: array[0..23] of TClass = (TGocciaLiteralExpression, TGocciaIdentifierExpression,
@@ -4143,6 +4144,7 @@ end;
 { ---------------- hoisting ---------------- }
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   VarNameKinds: TKindCache;
 const
   VarNameClasses: array[0..11] of TClass = (TGocciaVariableDeclaration, TGocciaDestructuringDeclaration,
@@ -4154,6 +4156,7 @@ const
   string temporaries cost an exception frame per call }
 { the let / const / class names a statement list declares (its function declarations are not included) }
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   LexNameKinds, AnnexBKinds: TKindCache;
 const
   { the nodes LexNamesOf reads a name from }
@@ -4928,6 +4931,7 @@ end;
 { declare the block's lexical names up front, so closures created earlier in the block resolve them,
   and create hoisted function declarations first }
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   HoistMaskCache: TClassMaskCache;
 const
   HoistMaskClasses: array[0..6] of TClass = (
@@ -6748,6 +6752,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   StmtKinds: TKindCache;
 const
   StmtClasses: array[0..19] of TClass = (TGocciaExpressionStatement, TGocciaVariableDeclaration,
@@ -6758,6 +6763,7 @@ const
     TGocciaEmptyStatement, TGocciaASTNode);
 
 threadvar
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ModuleDeclKinds: TKindCache;
 const
   { the import and export declarations, which only a module may contain }
@@ -12028,13 +12034,6 @@ end;
   finalize a threadvar, and every engine thread leaves its strings, arrays and objects behind otherwise }
 procedure GocciaCompilerThreadvarCleanup;
 begin
-  ExprKinds := Default(TKindCache);
-  VarNameKinds := Default(TKindCache);
-  StmtKinds := Default(TKindCache);
-  LexNameKinds := Default(TKindCache);
-  AnnexBKinds := Default(TKindCache);
-  ModuleDeclKinds := Default(TKindCache);
-  HoistMaskCache := Default(TClassMaskCache);
   EvalOuterDesc := '';
 end;
 

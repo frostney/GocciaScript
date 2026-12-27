@@ -328,7 +328,8 @@ uses
 
   Goccia.JSON.Utils,
   Goccia.NumericText,
-  Goccia.TimingUtils;
+  Goccia.TimingUtils,
+  Goccia.ThreadState;
 
 const
   MAX_COMPILE_FUNCTIONS_DISPLAYED = 20;
@@ -1139,5 +1140,8 @@ begin
   AppendCounters(ABuffer, Report.Totals);
   ABuffer.Append(#10'  }');
 end;
+
+initialization
+  {$I Goccia.Profiler.Compile.ThreadState.inc}
 
 end.

@@ -47,7 +47,8 @@ implementation
 uses
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   {$IF DEFINED(LINUX) AND NOT DEFINED(LAKON)}BaseUnix, Syscall, UnixType,{$IFEND}
-  SysUtils;
+  SysUtils,
+  Goccia.ThreadState;
 
 {$IFDEF FPC}{$OPTIMIZATION NOAUTOINLINE}{$ENDIF}
 function NativeStackPosition: NativeUInt;
@@ -457,5 +458,8 @@ begin
     (NativeStackPosition - GNativeStackLow <
       GNativeStackSize - GNativeStackSize div 4);
 end;
+
+initialization
+  {$I Goccia.NativeStackBounds.ThreadState.inc}
 
 end.

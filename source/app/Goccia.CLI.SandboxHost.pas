@@ -178,7 +178,8 @@ uses
   Goccia.Sandbox.Modules,
   Goccia.TextSemantics,
   Goccia.ThreadCleanupRegistry,
-  Goccia.VM;
+  Goccia.VM,
+  Goccia.ThreadState;
 
 const
   SANDBOX_ROOT = '/';
@@ -193,7 +194,7 @@ const
 
 threadvar
   { the run this thread is carrying out: a nested run's parent }
-  { thread-owned: set before the run's engine exists }
+  { pre-engine: set before the run's engine exists }
   CurrentRun: TGocciaSandboxRun;
 
 type
@@ -714,9 +715,8 @@ begin
         Run.TimeoutMilliseconds := Remaining;
     end;
     {$IFDEF GOCCIA_NO_THREADS}
-    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, and a nested run's engine there
-      would share the caller's thread and so its engine state (one engine per thread): a ceiling of the host's, as
-      the nesting depth is }
+    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, inside the call that waits for it,
+      and this host does not nest runs on one thread: a ceiling of the host's, as the nesting depth is }
     if AParent <> nil then
       raise EGocciaSandboxNestingLimitExceeded.Create(
         'sandbox runScript nesting limit exceeded: this host has no threads for a nested run');
@@ -843,5 +843,8 @@ begin
     ChildContext.Free;
   end;
 end;
+
+initialization
+  {$I Goccia.CLI.SandboxHost.ThreadState.inc}
 
 end.

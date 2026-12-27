@@ -1,9 +1,11 @@
 unit Goccia.Engine;
-{ One engine per thread.
+{ An engine's set-up and end, on the thread that runs it.
 
   Every piece of engine state (heap, atoms, shapes, stacks, builtins, the job
   queue) is a threadvar, so a thread that calls EngineInit has an engine of
   its own and shares nothing with the others: values never cross threads.
+  EngineInit is for a thread that has none; TGocciaEngine (Goccia.Embed) gives
+  a thread several, by swapping the threadvars (Goccia.EngineSwitch).
   With FPC's native ELF TLS (the -dtls_threadvars toolchain) a threadvar costs
   about what a global does: single-thread runs execute 0-0.7% more
   instructions than with globals. }
@@ -32,7 +34,7 @@ var
   {$ELSE}
   EngineNurseryBytes: SizeInt = 8 * 1024 * 1024;
   {$ENDIF}
-{ builds this thread's engine: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
+{ builds this thread's engine, which must have none: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
 procedure EngineInit(ANurseryBytes: SizeInt = 0);
 { a realm's intrinsics and global object (the builtins' Init procedures, after HeapInit and VMInit) }
 procedure InitIntrinsics;
@@ -86,6 +88,8 @@ uses
 
 procedure EngineInit(ANurseryBytes: SizeInt);
 begin
+  if ThreadHasEngine then
+    raise Exception.Create('This thread has an engine: end it, or make both with TGocciaEngine');
   { a clone that follows this engine on the thread clears what its teardown leaves (Goccia.Clone) }
   MarkThreadHadEngine;
   { JS arithmetic produces NaN and Infinity instead of trapping; the masks are per thread, and a new thread

@@ -11,7 +11,7 @@
 - **Host surface** — The first run or use of `Values` (or `PrepareHost`) installs the CLI hosts' globals and `goccia:` modules; `Bare` leaves only the core language, and settings such as `ExposeTimers`, `ConfigJson`, `Profile` and `Capabilities` choose what else a script sees
 - **Sandboxing** — An immutable [capability set](permissions.md), empty by default, judges module reads, `fetch` and `FFI`; an `AuditSink` receives every decision; `TimeoutMs`, `MaxInstructions`, `MaxMemory` and `MaxFrames` bound a run; `TGocciaSandboxHost` runs scripts over an in-memory filesystem
 - **Globals and modules** — Inject globals from JSON, data files or Pascal functions; resolve imports through a `TGocciaModuleResolver` with aliases and import maps; define virtual modules; receive parse warnings through `OnWarning` and `OnModuleWarning`
-- **One engine per thread** — Every piece of engine state is a threadvar (`Goccia.Engine`), so engines on different threads run side by side and share nothing but what the host gives them, such as a [shared instruction budget](#sharing-an-instruction-budget)
+- **Engines and threads** — An engine stays on the thread that made it, and a thread can have [several](#several-engines-on-one-thread). Engines on different threads run side by side and share nothing but what the host gives them, such as a [shared instruction budget](#sharing-an-instruction-budget)
 
 Embedding is GocciaScript's primary goal ([Vision](../VISION.md#primary-an-engine-for-embedding)). The engine ([overview](engine/README.md), [design](engine/design.md)): `Goccia.Compiler` compiles the front end's syntax tree (`Goccia.Parser`, `Goccia.SourcePipeline`) to register bytecode, `Goccia.VM` runs it in an interpreter, and on Linux x86-64 a baseline JIT and an optimizing tier compile hot code. `TGocciaEngine` in `Goccia.Embed` is the API the applications in `source/app` build on, and the one this page describes.
 
@@ -268,7 +268,7 @@ GocciaScript 0.15.0 removed the tree-walk interpreter and folded the executor in
 ## Engine Lifecycle & Realm Isolation
 
 <!-- search: isolate scripts from each other, reset, clean state -->
-Each `TGocciaEngine` owns its thread's heap, atoms, shapes, stacks, intrinsics and job queue; `Destroy` frees all of them (`Goccia.Engine` `EngineDone`). The next engine on the thread starts from fresh intrinsics, so a script that changed `Array.prototype`, even with a non-configurable property, cannot affect it.
+Each `TGocciaEngine` owns its heap, atoms, shapes, stacks, intrinsics and job queue; `Destroy` frees all of them (`Goccia.Engine` `EngineDone`). The next engine starts from fresh intrinsics, so a script that changed `Array.prototype`, even with a non-configurable property, cannot affect it.
 
 - **Test runners and conformance harnesses** create an engine per file. `GocciaTestRunner` does, on a thread per file.
 - **Hosts of untrusted scripts** create an engine per script, so each starts from a clean realm.
@@ -279,12 +279,39 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 ### Threading
 
 <!-- search: several threads, run scripts in parallel, concurrent, multithreaded, thread-safe, thread safety -->
-One engine exists per thread at a time; values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
+An engine belongs to the thread that made it, and a thread can have [several](#several-engines-on-one-thread); values never cross threads, and from another thread a host may only [release a handle](#handles-on-other-threads), stop an entry or wake the engine. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
 
 - The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
 - The baseline JIT compiles a function after 20 entries (calls and loop back edges) by default. Each engine counts afresh. Installing intrinsics and preparing the host do not count. A host can set the process-wide threshold with `JitSetCompileThreshold` (`Goccia.VM`) before any engine runs code. `GOCCIA_JIT_HOT` in the environment wins over it.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, on any stack of 128 KiB or more. The check keeps 512 KiB free, or a quarter of a stack of 1 MiB or less (all but 768 KiB of one between that and 1.25 MiB). A smaller stack than 128 KiB is not supported: a script can still end the process there. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches deeper there than on the main thread at the usual `ulimit -s` of 8 MiB.
 - `-dPRODUCTION` compiles `Goccia.NativeStackBounds` without Free Pascal's stack checking, and the VM may then use a thread's whole stack. Code compiled with stack checking raises `EStackOverflow` past the stack the Free Pascal runtime recorded for the thread: at most `ulimit -s` on Linux, and the executable's stack reserve on Windows, whatever the thread's size. Without `-dPRODUCTION` the VM's check therefore stops at that size too. A host that compiles its own units with stack checking has to keep its threads' stacks within that size: where the VM has gone deeper, a callback of the host raises `EStackOverflow`.
+
+### Several Engines on One Thread
+
+<!-- search: more than one engine per thread, second engine, multiple engines, plugins, switch engine, nested engines -->
+A thread can have any number of engines, made and freed in any order ([ADR 0387](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)). They share nothing but the thread: a host calls each one as if it were alone, and a host function of one may call another.
+
+```pascal
+{ evaluates its argument in the other engine }
+procedure Ask(const AValues: IGocciaValues; AData: Pointer; const AThis: TGocciaHandle;
+  const AArgs: array of TGocciaHandle; var AResult: TGocciaHandle);
+var
+  Answer: TGocciaRunResult;
+begin
+  Answer := TGocciaEngine(AData).Run('ask.js', AValues.ToText(AArgs[0]));
+  if not Answer.Ok then
+    AValues.ThrowError('Error', Answer.ErrorMessage);
+  AResult := AValues.NewString(Answer.ResultText);
+end;
+```
+
+- **Which engine runs.** A call on an engine makes it the thread's current one. A call from inside another engine's gives the thread back as it ends. The thread's only engine is always current and pays nothing for this. With several, changing the engine costs about a microsecond ([measured](adr/0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md)), so a host that calls them alternately in a tight loop groups the calls of each.
+- **Values stay apart.** A handle belongs to its engine, and another engine's `Values` refuses it (`gvsOtherEngine`). Pass text, numbers, bytes or JSON between them.
+- **Errors.** What a script of the inner engine throws arrives in the outer engine's script as an `Error` with its message, when the host's function lets it pass. An exception of the host's own ends the scripts of both.
+- **Limits.** Each engine has its own. A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once it goes on. A stop request, an instruction count and a memory limit never reach another engine.
+- **What is refused.** An engine that is inside a call cannot be freed, and no entry of it (`Run`, `Start`, `RunPending` and the others) can begin further inside; calling one of its functions through its `Values` works. `MakeCurrent` is refused inside another engine's call.
+- **Settings of the thread's.** `Engine.Sandbox` gives an engine its [sandbox filesystem](#sandbox-filesystem); `SetSandbox` is for a thread without an engine. A hook that belongs to the current engine, such as `SetFileReadHook`, is set after `Engine.MakeCurrent`, and so is everything on [Raw Engine Values](raw-values.md).
+- **The end.** Free every engine on its thread before the thread ends: one that is left keeps its memory until the process ends.
 
 ### Engine Templates
 
@@ -301,7 +328,7 @@ Engine := Template.NewEngine;   // a clone, or built when not Template.Available
 - **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or the deterministic stream).
 - **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `ExposeTimers := False` and `Sandbox := True`.
 - **Memory.** A template holds its image. On Linux the process also keeps the memory of up to eight ended engines, about 2 MB each with the host installed, so the next engines of the same template start in it without new pages ([ADR 0328](adr/0328-a-clones-arena-is-kept-for-the-next-clone.md)). Freeing the template gives its share back.
-- **Threads and platforms.** Engines from a template can be made on any thread, one per thread at a time, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
+- **Threads and platforms.** Engines from a template can be made on any thread, several on one thread too, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
 
 ## Preprocessors and Compatibility
 
@@ -661,7 +688,7 @@ A definition is `address=source` or `address=` followed by a JSON descriptor; re
 ### Custom Content Provider
 
 <!-- search: custom module loader, read modules from memory, a database or an archive -->
-`TGocciaEngine` reads module files from the host filesystem through `Resolver`'s result, and has no content-provider property. `ModuleContentCheck` sees each module file's bytes before they are compiled and refuses a file by raising. For module text that is not on disk, use virtual modules, or a [provided module](#provided-modules) to supply source text or a bytecode file when it is first imported; to serve a whole tree from memory, use the [sandbox filesystem](#sandbox-filesystem), which installs a thread file reader (`Goccia.Modules` `SetFileReadHook`) and a resolver over the same tree (`TGocciaSandboxModuleResolver`). With `Bare` set the engine refuses to load a file-backed module ([Errors](errors.md)); registered native and provided modules still load.
+`TGocciaEngine` reads module files from the host filesystem through `Resolver`'s result, and has no content-provider property. `ModuleContentCheck` sees each module file's bytes before they are compiled and refuses a file by raising. For module text that is not on disk, use virtual modules, or a [provided module](#provided-modules) to supply source text or a bytecode file when it is first imported; to serve a whole tree from memory, use the [sandbox filesystem](#sandbox-filesystem), which installs a file reader for its engine (`Goccia.Modules` `SetFileReadHook`) and a resolver over the same tree (`TGocciaSandboxModuleResolver`). With `Bare` set the engine refuses to load a file-backed module ([Errors](errors.md)); registered native and provided modules still load.
 
 ### Bytecode Files
 
@@ -939,7 +966,7 @@ For CLI tools, `TGocciaCLIApplication` (`Goccia.CLI.Application`) adds argument 
 
 1. Compile with FPC 3.3.1 and the unit and include paths of [Building an Embedding](#building-an-embedding)
 2. `uses Goccia.Embed;` (add `Goccia.Core` for `TLangProfile`, `Goccia.Capabilities` for capability sets)
-3. Create a `TGocciaEngine` on the thread that will run it, one per thread at a time
+3. Create a `TGocciaEngine` on the thread that will run it
 4. Set the host surface (`Bare`, `ExposeTimers`, `ConfigJson`, `Capabilities`) before `PrepareHost`, `Values` or the first run, and `ProjectRoot` when scripts import files
 5. Work with values through `Engine.Values`, in a scope
 6. Set the run's settings: `Profile`, `SourceKind`, `ResultForm`, `OnConsole`, `Resolver`, the limits

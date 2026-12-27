@@ -33,7 +33,7 @@ uses
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.EngineSwitch, Goccia.ThreadState;
 
 const
   {$IFDEF DARWIN}
@@ -97,10 +97,18 @@ threadvar
   KType, KAgg, KBuf, KOff, KRoot: PStr;
 
 type
+  { what a slot's native code calls back: another engine can have the thread by then }
+  TCbTarget = record
+    Engine: TEngineState;
+    Id: Integer;
+  end;
+  PCbTarget = ^TCbTarget;
   TCb = record
     Desc: TGocciaFFITypeDescriptor;
     Sig: TGocciaFFICompiledSignature;
+    { -1 once released, and Target with it }
     Slot: Integer;
+    Target: PCbTarget;
     Code: Pointer;
     Closed: Boolean;
   end;
@@ -1001,11 +1009,11 @@ begin
   end;
 end;
 
-{ the slots' dispatch hook: no Pascal exception unwinds through the native frame below }
-procedure CallbackDispatch(const AContext: Pointer; var AState: TGocciaFFICallbackMachineState);
+{ no Pascal exception unwinds through the native frame below }
+procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState);
 begin
   try
-    RunCallback(Integer(PtrUInt(AContext)) - 1, AState);
+    RunCallback(Id, State);
   except
     on E: Exception do
     begin
@@ -1016,11 +1024,23 @@ begin
   end;
 end;
 
+{ the slots' dispatch hook }
+procedure CallbackDispatch(const AContext: Pointer; var AState: TGocciaFFICallbackMachineState);
+var Engine: TEngineState; Id: Integer; Use: TEngineUse;
+begin
+  { read first: the callback can close itself }
+  Engine := PCbTarget(AContext)^.Engine;
+  Id := PCbTarget(AContext)^.Id;
+  if Engine <> nil then Engine.Enter(Use);
+  RunCallbackGuarded(Id, AState);
+  if Engine <> nil then Engine.Leave(Use);
+end;
+
 { a callback of descriptor D calling Fn: its signature compiled and a native slot taken; False with a RangeError
   for a layout or the slots past their limits }
 function NewCallback(D: TGocciaFFITypeDescriptor; Fn: TValue; out Id: Integer): Boolean;
 var Types: array of TGocciaFFITypeDescriptor; I: Integer; Sig: TGocciaFFICompiledSignature;
-  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer;
+  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
 begin
   PushRoot(Fn);
   try
@@ -1049,11 +1069,15 @@ begin
       FSize := Sig.ReturnPlanPointer^.Placements[0].Size;
     {$IFEND}
     if Length(FreeCbs) > 0 then Id := FreeCbs[High(FreeCbs)] else Id := Length(Cbs);
+    New(Target);
+    Target^.Engine := CurrentEngine;
+    Target^.Id := Id;
     try
-      Slot := AllocateFFICallbackSlot(Pointer(PtrUInt(Id + 1)), Loc, HSize, FSize, Code);
+      Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, Code);
     except
       on E: EOutOfMemory do
       begin
+        Dispose(Target);
         Sig.Free;
         Exit(ThrowError('RangeError', Format(SErrorFFICallbackSlotLimit, [MAX_FFI_CALLBACK_SLOTS])));
       end;
@@ -1063,6 +1087,7 @@ begin
     Cbs[Id].Desc := D;
     Cbs[Id].Sig := Sig;
     Cbs[Id].Slot := Slot;
+    Cbs[Id].Target := Target;
     Cbs[Id].Code := Code;
     Cbs[Id].Closed := False;
     Inc(OpenCbs);
@@ -1073,6 +1098,15 @@ begin
   end;
 end;
 
+procedure ReleaseSlot(var Cb: TCb);
+begin
+  if Cb.Slot < 0 then Exit;
+  ReleaseFFICallbackSlot(Cb.Slot);
+  Cb.Slot := -1;
+  Dispose(Cb.Target);
+  Cb.Target := nil;
+end;
+
 procedure CloseCallback(Id: Integer);
 begin
   if Cbs[Id].Closed then Exit;
@@ -1081,8 +1115,7 @@ begin
   if Cbs[Id].Slot >= 0 then
   begin
     ConsumeFFICallbackThreadViolation(Cbs[Id].Slot);
-    ReleaseFFICallbackSlot(Cbs[Id].Slot);
-    Cbs[Id].Slot := -1;
+    ReleaseSlot(Cbs[Id]);
   end;
   DefineElemRaw(CbFns, Id, VUndefined);
 end;
@@ -2122,7 +2155,7 @@ begin
   Bounds := nil;
   for I := 0 to High(Cbs) do
   begin
-    if Cbs[I].Slot >= 0 then ReleaseFFICallbackSlot(Cbs[I].Slot);
+    ReleaseSlot(Cbs[I]);
     Cbs[I].Sig.Free;
     if Cbs[I].Desc <> nil then Cbs[I].Desc.ReleaseReference;
   end;

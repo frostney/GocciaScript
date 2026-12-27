@@ -604,7 +604,7 @@ See [Architecture](docs/architecture.md) for the pipeline and layers, [Bytecode 
 - **Explicitness**: Modules, classes, methods, and properties use explicit, descriptive names even at the cost of verbosity. Shortcuts are avoided.
 - **OOP over everything**: Rely on type safety of specialized classes rather than generic data structures.
 - **Define vs Assign**: `Define` creates a new variable binding; `Assign` changes an existing one. These are distinct operations throughout the codebase (see [Core patterns](docs/core-patterns.md#define-vs-assign)).
-- **One engine per thread**: The engine's state (heap, shapes, built-ins, job queue) lives in threadvars, so a thread runs at most one engine and values never cross threads; code outside the engine keeps its state in parameters and objects.
+- **An engine belongs to its thread**: The engine's state (heap, shapes, built-ins, job queue) lives in threadvars, so values never cross threads. A thread can have several engines, and a call on one makes it current; code outside the engine keeps its state in parameters and objects.
 - **Root values across allocations**: The collector moves young cells, so native code keeps the values it needs on the temporary root stack (`PushRoot`, `RootAt`, `PopRoots`) instead of in Pascal locals.
 
 See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.md) for the design rationale.
