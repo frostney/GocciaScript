@@ -511,6 +511,9 @@ var HostExceptionLeaves: procedure = nil;
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
   the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
 procedure HoldHostCancellation;
+{ a memory refusal no script could catch (the host's own parse of a data file before an entry) ends the armed work as
+  the memory limit's end does (AbortKind 3, past every handler), unless an abort is recorded }
+procedure EndOnMemoryRefusal;
 
 type
   { the capability decisions an engine reports to its host (Goccia.Embed OnAudit): a Function constructor's, a
@@ -2285,6 +2288,21 @@ begin
   Result := MemRefusals + HeapRefusals;
 end;
 
+procedure EndOnMemoryRefusal;
+begin
+  if AbortKind <> 0 then Exit;
+  { the message names what was refused: a collection's figure over the limit (MemoryLimitHit, since the limits were
+    armed); else a reservation's size, which may exceed the limit itself (a data file's one long string); else no
+    figure, since what is live now, once the refused work is dropped, may be under the limit }
+  LimitRefusedBytes := 0;
+  if (LimitHeapBytes = 0) and (HeapRefusedBytes > 0) then LimitRefusedBytes := HeapRefusedBytes;
+  MemRefusePending := False;
+  AbortKind := 3;
+  JitBlocked := True;
+  InterLockedExchange(Interrupt, 1);
+  FrameLimit := 0;
+end;
+
 function MemoryRefusalOutstanding: Boolean;
 begin
   Result := MemRefusePending or (AbortKind = 3);
@@ -2302,6 +2320,8 @@ begin
     Exit('An allocation of ' + IntToStr(LimitRefusedBytes) + ' bytes does not fit under the memory limit of ' +
       IntToStr(HeapCeiling) + ' bytes');
   Bytes := LimitHeapBytes;
+  { (no collection's figure: a refusal that ended a set-up step, EndOnMemoryRefusal) }
+  if Bytes <= 0 then Exit('The live heap exceeds the memory limit of ' + IntToStr(HeapCeiling) + ' bytes');
   Result := 'Live heap of ' + IntToStr(Bytes) + ' bytes exceeds the memory limit of ' + IntToStr(HeapCeiling) +
     ' bytes';
 end;
@@ -2708,6 +2728,8 @@ begin
   MemStrikes := 0;
   MemStrikeBytes := 0;
   LimitRefusedBytes := 0;
+  LimitHeapBytes := 0;
+  HeapRefusedBytes := 0;
   ReserveRefusedBytes := 0;
   RestoreRunAbort;
   JitBlocked := JitBlockedNow;
@@ -4386,27 +4408,66 @@ begin
 end;
 
 threadvar
-  { the global lexical bindings the host injected into the thread's engine, as their key atoms: they go with that
-    engine's heap, so VMDone empties the list }
+  { the global lexical bindings the host injected into the thread's engine, as their key atoms in a table hashed as
+    GLexHash is (empty slots nil, filled at most half): they go with that engine's heap, so VMDone empties it. A file
+    of many names looks each one up once, not through all the names before it }
   InjectedGLex: array of PStr;
+  InjectedGLexCount: Integer;
+
+function InjectedGLexHas(Key: PStr): Boolean;
+var J, M: Integer; KP: ^PStr;
+begin
+  Result := False;
+  KP := Pointer(InjectedGLex);
+  if KP = nil then Exit;
+  M := High(InjectedGLex);
+  J := AtomSlot(Key, M);
+  while KP[J] <> nil do
+  begin
+    if KP[J] = Key then Exit(True);
+    J := (J + 1) and M;
+  end;
+end;
+
+procedure InjectedGLexAdd(Key: PStr);
+var Old: array of PStr; I, J, N: Integer;
+begin
+  N := InjectedGLexCount + 1;
+  if N * 2 > Length(InjectedGLex) then
+  begin
+    Old := InjectedGLex;
+    I := 16;
+    while I < N * 4 do I := I * 2;
+    InjectedGLex := nil;
+    SetLength(InjectedGLex, I);
+    for I := 0 to High(Old) do
+      if Old[I] <> nil then
+      begin
+        J := AtomSlot(Old[I], High(InjectedGLex));
+        while InjectedGLex[J] <> nil do J := (J + 1) and High(InjectedGLex);
+        InjectedGLex[J] := Old[I];
+      end;
+  end;
+  J := AtomSlot(Key, High(InjectedGLex));
+  while InjectedGLex[J] <> nil do J := (J + 1) and High(InjectedGLex);
+  InjectedGLex[J] := Key;
+  InjectedGLexCount := N;
+end;
 
 function InjectGlobalBinding(const Name: UnicodeString; V: TValue): Boolean;
-var I, J: Integer; Key: PStr; U: PUpval; Injected: Boolean;
+var I: Integer; Key: PStr; U: PUpval;
 begin
   Key := AtomOf(Name);
   I := GLexFind(Key);
-  Injected := False;
-  for J := 0 to High(InjectedGLex) do
-    if InjectedGLex[J] = Key then Injected := True;
-  if ((I >= 0) and not Injected) or ((I < 0) and IsObject(GlobalObj) and
+  { a binding the host injected before may be injected again; one the script or the engine declared may not }
+  if ((I >= 0) and not InjectedGLexHas(Key)) or ((I < 0) and IsObject(GlobalObj) and
      (ShapeLookup(ObjOf(GlobalObj)^.Shape, Key) >= 0)) then
     Exit(ThrowTypeError('Cannot override built-in global "' + Name + '" via globals injection.'));
   PushRoot(V);
   if I < 0 then
   begin
     I := GLexAdd(Key, True);
-    SetLength(InjectedGLex, Length(InjectedGLex) + 1);
-    InjectedGLex[High(InjectedGLex)] := Key;
+    InjectedGLexAdd(Key);
   end;
   U := NewUpval;
   U^.Value := RootAt(TempTop - 1);
@@ -14154,7 +14215,7 @@ begin
   ResetRealmSlots;
   RealmValSlots := nil; RealmPtrSlots := nil; RealmIntSlots := nil;
   GLexCells := nil; GLexNames := nil; GLexConst := nil; GLexHash := nil; GLexCount := 0;
-  InjectedGLex := nil;
+  InjectedGLex := nil; InjectedGLexCount := 0;
   GVarHash := nil; GVarCount := 0;
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
@@ -14496,6 +14557,7 @@ begin
   RealmPtrSlots := nil;
   RealmIntSlots := nil;
   InjectedGLex := nil;
+  InjectedGLexCount := 0;
   SymbolKeys := nil;
   PreludePriv := nil;
   CovFile := nil;

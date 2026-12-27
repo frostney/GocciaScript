@@ -628,7 +628,27 @@ begin
   Result := NAMES[R.Aborted];
 end;
 
+{ the inner engine gets a global, and then a data file with more names than its instructions allow }
+function SetUpOther(AVisit: TVisit; const AText: string): string;
+const
+  NAMES_GIVEN = 1000;
+var
+  Err: UnicodeString;
+  Many: string;
+  I: Integer;
+begin
+  Many := '"n0": 0';
+  for I := 1 to NAMES_GIVEN - 1 do Many := Many + Format(', "n%d": %d', [I, I]);
+  Check(AVisit.Other.InjectInlineGlobal('given', UnicodeString(AText), Err), 'a global: ' + string(Err));
+  Check(not AVisit.Other.InjectDataGlobals(UnicodeString('{' + Many + '}'), '.json', '/many.json', Err),
+    'a data file within the limit');
+  Check(AVisit.Other.SetupAborted = gaInstructionLimit, 'the data file''s limit: ' + string(Err));
+  Result := 'set up';
+end;
+
 procedure CheckLimits(ATemplate: TGocciaEngineTemplate);
+const
+  NAMES_ALLOWED = 100;
 var
   A, B: TGocciaEngine;
   InA, InB: TVisit;
@@ -673,8 +693,15 @@ begin
     A.MaxInstructions := 5000000;
     Expect(A, 'const r = host("while (true) {}") + host("while (true) {}"); r', 'instructionsinstructions',
       'the inner engine''s instruction limit');
+    { a set-up step has limits of its own too }
+    InA.Act := SetUpOther;
+    B.MaxInstructions := NAMES_ALLOWED;
+    Expect(A, 'const r = host(`"there"`); let n = 0; for (let i = 0; i < 200000; i++) n++; [r, n, typeof given].join()',
+      'set up,200000,undefined', 'the inner engine''s set-up');
+    InA.Act := SpendOwn;
     B.MaxInstructions := 0;
     A.MaxInstructions := 0;
+    Expect(B, 'given', 'there', 'the inner engine''s global');
     B.MaxMemory := 24 * 1024 * 1024;
     Expect(A, 'const mine = kept.map((o) => o.text); const r = host("const a = []; while (true) try { a.push(new Array(1000).fill(a.length)); } catch {}"); ' +
       'Goccia.gc(); r + (mine.join() === kept.map((o) => o.text).join())', 'memorytrue', 'the inner engine''s memory limit');

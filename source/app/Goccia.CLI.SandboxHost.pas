@@ -42,6 +42,17 @@ const
 type
   TGocciaSandboxHost = class;
 
+  { what OnConfigureEngine raises when a set-up step of the run's engine (the command line's --modules and --module)
+    spent a limit (TGocciaEngine.SetupAborted, or --max-memory's first refusal left uncaught): the run ends as the
+    same limit spent by its code ends it;
+    Location, for the root run only, is the line that names the file that spent it, which a nested run's caller does
+    not see (it names a host path) }
+  EGocciaSandboxSetUpAbort = class(Exception)
+  public
+    Aborted: TGocciaAbort;
+    Location: string;
+  end;
+
   { One program's run: its context, entry and engine, its parent run (nil
     for the root), and the console lines it printed. }
   TGocciaSandboxRun = class
@@ -211,6 +222,9 @@ type
     AuditFailed: Boolean;
   protected
     procedure Execute; override;
+  private
+    { the run ended by a spent limit or a host abort (AKind), whose error text is AErrorText }
+    procedure EndOnAbort(AKind: TGocciaAbort; const AErrorText: string);
   end;
 
 function EnsureSandboxAbsolute(const APath: string): string;
@@ -358,6 +372,53 @@ end;
 
 { TGocciaSandboxRunThread }
 
+procedure TGocciaSandboxRunThread.EndOnAbort(AKind: TGocciaAbort; const AErrorText: string);
+begin
+  case AKind of
+    gaTimeout:
+      begin
+        Result.ErrorMessage := Format('file timed out after %dms',
+          [Host.TimeoutMilliseconds]);
+        Result.FailureKind := sfkTimeout;
+      end;
+    gaInstructionLimit:
+      begin
+        Result.ErrorMessage := Format(
+          'Execution exceeded instruction limit of %d',
+          [Host.MaxInstructions]);
+        Result.FailureKind := sfkResourceLimit;
+      end;
+    gaMemoryLimit:
+      begin
+        Result.ErrorMessage := 'memory limit exceeded: ' + AErrorText;
+        Result.FailureKind := sfkResourceLimit;
+      end;
+    gaHostAbort:
+      { a ceiling of the sandbox's or the embedder's natives, a capability audit (this run's or a nested
+        run's) that could not be delivered, or else the embedder's own abort }
+      if TakeSandboxCeiling then
+      begin
+        Result.ErrorMessage := AErrorText;
+        Result.FailureKind := sfkResourceLimit;
+      end
+      else if TakeSandboxAuditFailure or Run.Engine.AuditDeliveryFailed then
+      begin
+        { a capability audit the sink could not take: the host's
+          failure, raised in the caller }
+        AuditFailed := True;
+        AuditFailure := AErrorText;
+      end
+      else
+      begin
+        { the embedder's own abort (an abort handle it captured
+          in OnConfigureEngine): the run ends, as the embedder
+          asked, and the embedder knows why }
+        Result.ErrorMessage := AErrorText;
+        Result.FailureKind := sfkHostError;
+      end;
+  end;
+end;
+
 procedure TGocciaSandboxRunThread.Execute;
 var
   Resolver: TGocciaSandboxModuleResolver;
@@ -437,48 +498,8 @@ begin
           else
           begin
             { each kind the guest can steer is named before the script error }
-            case R.Aborted of
-              gaTimeout:
-                begin
-                  Result.ErrorMessage := Format('file timed out after %dms',
-                    [Host.TimeoutMilliseconds]);
-                  Result.FailureKind := sfkTimeout;
-                end;
-              gaInstructionLimit:
-                begin
-                  Result.ErrorMessage := Format(
-                    'Execution exceeded instruction limit of %d',
-                    [Host.MaxInstructions]);
-                  Result.FailureKind := sfkResourceLimit;
-                end;
-              gaMemoryLimit:
-                begin
-                  Result.ErrorMessage := 'memory limit exceeded: ' + R.ErrorText;
-                  Result.FailureKind := sfkResourceLimit;
-                end;
-              gaHostAbort:
-                { a ceiling of the sandbox's or the embedder's natives, a capability audit (this run's or a nested
-                  run's) that could not be delivered, or else the embedder's own abort }
-                if TakeSandboxCeiling then
-                begin
-                  Result.ErrorMessage := R.ErrorText;
-                  Result.FailureKind := sfkResourceLimit;
-                end
-                else if TakeSandboxAuditFailure or Run.Engine.AuditDeliveryFailed then
-                begin
-                  { a capability audit the sink could not take: the host's
-                    failure, raised in the caller }
-                  AuditFailed := True;
-                  AuditFailure := R.ErrorText;
-                end
-                else
-                begin
-                  { the embedder's own abort (an abort handle it captured
-                    in OnConfigureEngine): the run ends, as the embedder
-                    asked, and the embedder knows why }
-                  Result.ErrorMessage := R.ErrorText;
-                  Result.FailureKind := sfkHostError;
-                end;
+            if R.Aborted <> gaNone then
+              EndOnAbort(R.Aborted, R.ErrorText)
             else
               if (R.ErrorSuggestion = SSuggestMemoryLimitExceeded) or
                  (R.ErrorSuggestion = SSuggestStackMemoryLimitExceeded) then
@@ -497,9 +518,17 @@ begin
                 Result.ErrorMessage := Message_;
                 Result.FailureKind := sfkScriptError;
               end;
-            end;
           end;
         except
+          on E: EGocciaSandboxSetUpAbort do
+          begin
+            { a set-up step spent the limit before the entry ran: the run's own abort, as above }
+            Result.Ok := False;
+            Result.ExitCode := 1;
+            EndOnAbort(E.Aborted, E.Message);
+            if (E.Location <> '') and (Result.ErrorMessage <> '') then
+              Result.ErrorMessage := Result.ErrorMessage + sLineBreak + E.Location;
+          end;
           on E: EOutOfMemory do
           begin
             { a nested run's engine the process has no memory for (on a 32-bit build the nesting limit's engines,

@@ -24,6 +24,8 @@ ThreadStateAdd(RejectionTaskV, SizeOf(RejectionTaskV), 'Goccia.HostAPI.Rejection
 ThreadStateAdd(EventLoopRootedGen, SizeOf(EventLoopRootedGen), 'Goccia.HostAPI.EventLoopRootedGen');
 ThreadStateAdd(TestApiV, SizeOf(TestApiV), 'Goccia.HostAPI.TestApiV');
 ThreadStateAdd(TestApiRootedGen, SizeOf(TestApiRootedGen), 'Goccia.HostAPI.TestApiRootedGen');
+ThreadStateAdd(StallV, SizeOf(StallV), 'Goccia.HostAPI.StallV');
+ThreadStateAdd(StallRootedGen, SizeOf(StallRootedGen), 'Goccia.HostAPI.StallRootedGen');
 ThreadStateAdd(ReportJson, SizeOf(ReportJson), 'Goccia.HostAPI.ReportJson');
 ThreadStateAdd(ReportErr, SizeOf(ReportErr), 'Goccia.HostAPI.ReportErr');
 ThreadStateAdd(ReportDone, SizeOf(ReportDone), 'Goccia.HostAPI.ReportDone');
@@ -46,11 +48,13 @@ ThreadStateAdd(EmbedderWork, SizeOf(EmbedderWork), 'Goccia.HostAPI.EmbedderWork'
 ThreadStateAdd(HostErrorV, SizeOf(HostErrorV), 'Goccia.HostAPI.HostErrorV');
 ThreadStateAdd(HostErrorRootedGen, SizeOf(HostErrorRootedGen), 'Goccia.HostAPI.HostErrorRootedGen');
 ThreadStateAdd(HostErrorHeld, SizeOf(HostErrorHeld), 'Goccia.HostAPI.HostErrorHeld');
+ThreadStateAdd(DataRefused, SizeOf(DataRefused), 'Goccia.HostAPI.DataRefused');
 ThreadStateAdd(GuestLoadsOn, SizeOf(GuestLoadsOn), 'Goccia.HostAPI.GuestLoadsOn');
 ThreadStateAdd(HostRealm, SizeOf(HostRealm), 'Goccia.HostAPI.HostRealm');
 ThreadStateAdd(HostAnnexB, SizeOf(HostAnnexB), 'Goccia.HostAPI.HostAnnexB');
 ThreadStateAdd(ManifestWritten, SizeOf(ManifestWritten), 'Goccia.HostAPI.ManifestWritten');
 ThreadStateAdd(ManifestPath, SizeOf(ManifestPath), 'Goccia.HostAPI.ManifestPath');
+ThreadStateAdd(AbortedManifestPath, SizeOf(AbortedManifestPath), 'Goccia.HostAPI.AbortedManifestPath');
 ThreadStateAdd(GuestScopeDir, SizeOf(GuestScopeDir), 'Goccia.HostAPI.GuestScopeDir');
 ThreadStateAdd(ReadPolicy, SizeOf(ReadPolicy), 'Goccia.HostAPI.ReadPolicy');
 ThreadStateAdd(GuestLoads, SizeOf(GuestLoads), 'Goccia.HostAPI.GuestLoads');
