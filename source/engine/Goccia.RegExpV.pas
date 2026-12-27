@@ -37,7 +37,7 @@ implementation
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
   Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.StringHash;
 
 {$I Goccia.RegExpPrelude.inc}
 
@@ -1608,7 +1608,8 @@ begin
     { the engine's first realm: what the thread's previous engine compiled and cached goes (its shapes and legacy
       state were that engine's) }
     FreeCompiledPatterns;
-    Compiled := TDictionary<UnicodeString, PCompiled>.Create;
+    { keyed by a program's patterns, so seeded (#3661) }
+    Compiled := TDictionary<UnicodeString, PCompiled>.Create(TSeededUnicodeStringComparer.Create);
     AddGCFinalizeHook(@RegExpFinalizeHook);
     RegExpShape := nil;
     MatchShape := nil;

@@ -480,7 +480,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `constantEvaluationVisits` | each binary operator's right operand checked for an immediate |
 | `expressionTypeVisits` | each expression's kind classification |
 | `numberProofVisits` | each number immediate checked for a small integer |
-| `localLookups`, `localLookupProbes` | scope lookups, and the bindings (or hash buckets) each examined |
+| `localLookups`, `localLookupProbes` | scope lookups, and the bindings each examined (one once hashed) |
 | `upvalueResolutions`, `upvalueListProbes` | each function an upvalue lookup climbs, and the names it scans (one bucket once hashed) |
 | `localListScans` | the bindings each closed scope walks |
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
@@ -504,7 +504,7 @@ virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
 A nested run (`runScript`, or the shell's `goccia`) runs on a new thread while its caller's thread waits in the
-native: an engine's state is its thread's. The child inherits its caller's capabilities, at most the time its
+native. The child inherits its caller's capabilities, at most the time its
 caller has left, and under `--deterministic` a random stream forked from its caller's. Its completion value comes
 back encoded as text (primitives, arrays and own data properties, cycles cut) and is decoded in the caller's realm.
 A child's error reaches its caller with the location only: no code frame and none of the host's suggestions.

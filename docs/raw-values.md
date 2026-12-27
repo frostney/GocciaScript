@@ -11,7 +11,7 @@
 - **What only raw values reach** — Holding a built-in before a script runs, sharing bytes with a script without a copy, and reading a closure
 - **Work of the host's own** — An `async` host function answers its promises through a work source, `SetHostWork`
 
-Start with [handles](embedding.md#values). They check the thread, the engine and the lifetime of what they name in every build, and their calls run under the engine's limits. The routines on this page check none of that. Use them on the engine's thread, after `PrepareHost`, and take the habits below with them.
+Start with [handles](embedding.md#values). They check the thread, the engine and the lifetime of what they name in every build, and their calls run under the engine's limits. The routines on this page check none of that and work on the thread's current engine. Use them on the engine's thread, after `PrepareHost`, and where the thread has [several engines](several-engines.md), after `Engine.MakeCurrent` or inside a call of that engine, and take the habits below with them.
 
 ## Rooting
 

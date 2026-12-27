@@ -525,7 +525,8 @@ function TryAtomize(S: PStr; out Atom: PStr): Boolean;
 function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
-{ AtomOfChars with the characters' FNV-1a hash already computed (HashChars' loop, before its 0 -> 1) }
+{ AtomOfChars with H the characters' hash before its finish: Goccia.StringHash's StringHashStart, then each
+  character's step with StringHashUnit and STRING_HASH_PRIME }
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 { the atom of an integer's decimal text (ToString of an integral Number), without an RTL string }
 function IntAtom(I: Int64): PStr;
@@ -865,7 +866,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
-  Goccia.EngineFault,
+  Goccia.EngineFault, Goccia.StringHash,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -2534,20 +2535,13 @@ begin
   if S^.Len > 0 then Move(StrChars(S)[0], Result[1], S^.Len * SizeOf(WideChar));
 end;
 
-const
-  FNV_OFFSET_BASIS = 2166136261;
-
-{ the hash H of the characters before P, taken over the Len at P }
-function HashMore(H: UInt32; P: PWideChar; Len: Integer): UInt32; inline;
-var I: Integer;
-begin
-  for I := 0 to Len - 1 do H := (H xor Ord(P[I])) * 16777619;
-  Result := H;
-end;
+{ A string's hash is Goccia.StringHash's: seeded for the process, so that a script cannot choose keys or names that
+  share the low bits the atom table, shapes and dictionaries index by (#3661). 0 stands for "not hashed yet", so a
+  hash of 0 is taken as 1. }
 
 function HashChars(P: PWideChar; Len: Integer): UInt32;
 begin
-  Result := HashMore(FNV_OFFSET_BASIS, P, Len);
+  Result := HashUTF16Units(P, Len);
   if Result = 0 then Result := 1;
 end;
 
@@ -2557,20 +2551,36 @@ begin
   Result := S^.Hash;
 end;
 
-{ HashChars, which looks at the limits between pieces. False: the run is to stop }
+{ HashChars, which looks at the limits between pieces (Goccia.StringHash's HashUnitsFrom). False: the run is to
+  stop }
 function TryHashChars(P: PWideChar; Len: Integer; out H: UInt32): Boolean;
-var Done, Run: Integer;
+var Done, Run: Integer; Wide: UInt32;
 begin
-  H := FNV_OFFSET_BASIS;
+  H := StringHashStart;
+  Wide := 0;
   Done := 0;
   while Done < Len do
   begin
     Run := Len - Done;
     if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
-    H := HashMore(H, @P[Done], Run);
+    H := HashUnitsFrom(H, @P[Done], Run, Wide);
     Inc(Done, Run);
     if (Done < Len) and InterruptPending then Exit(False);
   end;
+  if Wide > $FF then
+  begin
+    H := StringHashStart;
+    Done := 0;
+    while Done < Len do
+    begin
+      Run := Len - Done;
+      if Run > STR_CMP_POLL_UNITS then Run := STR_CMP_POLL_UNITS;
+      H := HashFoldedUnitsFrom(H, @P[Done], Run);
+      Inc(Done, Run);
+      if (Done < Len) and InterruptPending then Exit(False);
+    end;
+  end;
+  H := StringHashFinish(H);
   if H = 0 then H := 1;
   Result := True;
 end;
@@ -2908,6 +2918,7 @@ end;
 
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 begin
+  H := StringHashFinish(H);
   if H = 0 then H := 1;
   Result := AtomFind(P, Len, H);
   if Result = nil then Result := AtomInsert(P, Len, H);

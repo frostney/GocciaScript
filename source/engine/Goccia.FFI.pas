@@ -33,7 +33,7 @@ uses
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.EngineSwitch, Goccia.ThreadState, Goccia.Thrown;
 
 const
   {$IFDEF DARWIN}
@@ -97,10 +97,18 @@ threadvar
   KType, KAgg, KBuf, KOff, KRoot: PStr;
 
 type
+  { what a slot's native code calls back: another engine can have the thread by then }
+  TCbTarget = record
+    Engine: TEngineState;
+    Id: Integer;
+  end;
+  PCbTarget = ^TCbTarget;
   TCb = record
     Desc: TGocciaFFITypeDescriptor;
     Sig: TGocciaFFICompiledSignature;
+    { -1 once released, and Target with it }
     Slot: Integer;
+    Target: PCbTarget;
     Code: Pointer;
     Closed: Boolean;
   end;
@@ -112,7 +120,7 @@ threadvar
   { ids of call-scoped callbacks a call closed (no script value names them): NewCallback takes one before it grows
     Cbs }
   FreeCbs: array of Integer;
-  { the callbacks open now: native code can call any of them during any call }
+  { thread-owned: the callbacks that its engines have open: native code can call any of them during any call }
   OpenCbs: Integer;
   CbFns, CbProto, CbCloseFn: TValue;
   KCb: PStr;
@@ -1001,11 +1009,11 @@ begin
   end;
 end;
 
-{ the slots' dispatch hook: no Pascal exception unwinds through the native frame below }
-procedure CallbackDispatch(const AContext: Pointer; var AState: TGocciaFFICallbackMachineState);
+{ no Pascal exception unwinds through the native frame below }
+procedure RunCallbackGuarded(Id: Integer; var State: TGocciaFFICallbackMachineState);
 begin
   try
-    RunCallback(Integer(PtrUInt(AContext)) - 1, AState);
+    RunCallback(Id, State);
   except
     on E: Exception do
     begin
@@ -1016,11 +1024,75 @@ begin
   end;
 end;
 
+type
+  { why a callback failed, for a caller in another engine: Raised is an exception of the host's own }
+  TCbFailure = record
+    Failed: Boolean;
+    Text: UnicodeString;
+    Raised: TObject;
+    RaisedAt: CodePointer;
+  end;
+
+{ a callback that another engine's call is waiting for, as a native call of its own: its failure is not one of the call
+  that this engine may have under way further up the stack }
+procedure RunCallbackForAnother(Id: Integer; var State: TGocciaFFICallbackMachineState; out Failure: TCbFailure);
+begin
+  Failure := Default(TCbFailure);
+  if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
+  CallFailed[CallDepth] := False;
+  Inc(CallDepth);
+  RunCallbackGuarded(Id, State);
+  Dec(CallDepth);
+  { (an async function that failed answers with its promise, so what the host raised in it is all that tells) }
+  Failure.Failed := CallFailed[CallDepth] or HostExceptionHeld;
+  if not Failure.Failed then Exit;
+  Failure.Raised := TakeHostException(Failure.RaisedAt);
+  { (the entry further up the stack has a limit's end or a stop to report itself) }
+  if AbortKind <> 0 then Failure.Text := AbortErrorName + ': ' + AbortErrorMessage
+  else if Failure.Raised = nil then
+  begin
+    GetElemV(CallPending, MkInt(CallDepth), Pending);
+    PushRoot(Pending);
+    Pending := VUndefined;
+    Failure.Text := ThrownText(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
+  DefineElemRaw(CallPending, CallDepth, VUndefined);
+end;
+
+{ the slots' dispatch hook }
+procedure CallbackDispatch(const AContext: Pointer; var AState: TGocciaFFICallbackMachineState);
+var Engine: TEngineState; Id: Integer; Use: TEngineUse; Failure: TCbFailure;
+begin
+  { read first: the callback can close itself }
+  Engine := PCbTarget(AContext)^.Engine;
+  Id := PCbTarget(AContext)^.Id;
+  if Engine = nil then
+  begin
+    RunCallbackGuarded(Id, AState);
+    Exit;
+  end;
+  Engine.BeginUse(Use);
+  if not Use.Nested then
+  begin
+    RunCallbackGuarded(Id, AState);
+    Engine.EndUse(Use);
+    Exit;
+  end;
+  RunCallbackForAnother(Id, AState, Failure);
+  Engine.EndUse(Use);
+  { the failure is the caller's now: a host's exception goes on, and a script's error is one of its own }
+  if not Failure.Failed then Exit;
+  if Failure.Raised <> nil then HoldHostException(Failure.Raised, Failure.RaisedAt)
+  else ThrowError('Error', Failure.Text);
+  CallbackFailed;
+end;
+
 { a callback of descriptor D calling Fn: its signature compiled and a native slot taken; False with a RangeError
   for a layout or the slots past their limits }
 function NewCallback(D: TGocciaFFITypeDescriptor; Fn: TValue; out Id: Integer): Boolean;
 var Types: array of TGocciaFFITypeDescriptor; I: Integer; Sig: TGocciaFFICompiledSignature;
-  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer;
+  Loc: TGocciaFFIHiddenResultLocation; HSize: NativeUInt; FSize: LongWord; Code: Pointer; Slot: Integer; Target: PCbTarget;
 begin
   PushRoot(Fn);
   try
@@ -1049,11 +1121,15 @@ begin
       FSize := Sig.ReturnPlanPointer^.Placements[0].Size;
     {$IFEND}
     if Length(FreeCbs) > 0 then Id := FreeCbs[High(FreeCbs)] else Id := Length(Cbs);
+    New(Target);
+    Target^.Engine := CurrentEngine;
+    Target^.Id := Id;
     try
-      Slot := AllocateFFICallbackSlot(Pointer(PtrUInt(Id + 1)), Loc, HSize, FSize, Code);
+      Slot := AllocateFFICallbackSlot(Target, Loc, HSize, FSize, Code);
     except
       on E: EOutOfMemory do
       begin
+        Dispose(Target);
         Sig.Free;
         Exit(ThrowError('RangeError', Format(SErrorFFICallbackSlotLimit, [MAX_FFI_CALLBACK_SLOTS])));
       end;
@@ -1063,6 +1139,7 @@ begin
     Cbs[Id].Desc := D;
     Cbs[Id].Sig := Sig;
     Cbs[Id].Slot := Slot;
+    Cbs[Id].Target := Target;
     Cbs[Id].Code := Code;
     Cbs[Id].Closed := False;
     Inc(OpenCbs);
@@ -1073,16 +1150,34 @@ begin
   end;
 end;
 
+procedure ReleaseSlot(var Cb: TCb);
+begin
+  if Cb.Slot < 0 then Exit;
+  ReleaseFFICallbackSlot(Cb.Slot);
+  Cb.Slot := -1;
+  Dec(OpenCbs);
+  Dispose(Cb.Target);
+  Cb.Target := nil;
+end;
+
+{ whether another thread called one of this engine's callbacks since the last look }
+function CalledFromForeignThread: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if not FFICallbackThreadViolationPending then Exit;
+  for I := 0 to High(Cbs) do
+    if (Cbs[I].Slot >= 0) and ConsumeFFICallbackThreadViolation(Cbs[I].Slot) then Result := True;
+end;
+
 procedure CloseCallback(Id: Integer);
 begin
   if Cbs[Id].Closed then Exit;
   Cbs[Id].Closed := True;
-  Dec(OpenCbs);
   if Cbs[Id].Slot >= 0 then
   begin
     ConsumeFFICallbackThreadViolation(Cbs[Id].Slot);
-    ReleaseFFICallbackSlot(Cbs[Id].Slot);
-    Cbs[Id].Slot := -1;
+    ReleaseSlot(Cbs[Id]);
   end;
   DefineElemRaw(CbFns, Id, VUndefined);
 end;
@@ -1320,7 +1415,8 @@ begin
     if Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(Format(SErrorFFICallLibraryClosed, [Name])));
     for I := 0 to High(PassedCbs) do
       if Cbs[PassedCbs[I]].Closed then Exit(ThrowTypeError(SErrorFFICallbackClosed));
-    { native code can enter script through a callback this call passes, or one it kept from an earlier call }
+    { native code can enter script through a callback this call passes or one that was open before it, also one of another
+      engine's, whose script can call this engine through the host }
     if HasCallbacks or (OpenCbs > 0) then CollectMinor;
     { pass 2: the addresses and the aggregates' bytes }
     for I := 0 to N - 1 do
@@ -1359,7 +1455,7 @@ begin
       DefineElemRaw(CallPending, CallDepth, VUndefined);
       Exit(False);
     end;
-    if ConsumeFFICallbackThreadViolationsForCurrentThread then Exit(ThrowTypeError(SErrorFFICallbackForeignThread));
+    if CalledFromForeignThread then Exit(ThrowTypeError(SErrorFFICallbackForeignThread));
     T := Sig.ReturnPlanPointer^.TypeDescriptor;
     if T.IsAggregate then
     begin
@@ -2122,13 +2218,12 @@ begin
   Bounds := nil;
   for I := 0 to High(Cbs) do
   begin
-    if Cbs[I].Slot >= 0 then ReleaseFFICallbackSlot(Cbs[I].Slot);
+    ReleaseSlot(Cbs[I]);
     Cbs[I].Sig.Free;
     if Cbs[I].Desc <> nil then Cbs[I].Desc.ReleaseReference;
   end;
   Cbs := nil;
   FreeCbs := nil;
-  OpenCbs := 0;
   for I := 0 to High(VATypes) do
     for K := 0 to High(VATypes[I]) do VATypes[I][K].ReleaseReference;
   VATypes := nil;
