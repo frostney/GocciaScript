@@ -1,8 +1,0 @@
-{
-  "source-type": "module",
-  "permissions": {
-    "allow-read": [
-      "../modules/helpers"
-    ]
-  }
-}

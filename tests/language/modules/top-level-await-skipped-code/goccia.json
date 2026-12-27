@@ -1,9 +1,0 @@
-{
-  "source-type": "module",
-  "warning-unsupported-features": true,
-  "permissions": {
-    "allow-read": [
-      "../helpers"
-    ]
-  }
-}

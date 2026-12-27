@@ -1,7 +1,0 @@
-{
-  "permissions": {
-    "allow-ffi": [
-      "../../../fixtures/ffi"
-    ]
-  }
-}

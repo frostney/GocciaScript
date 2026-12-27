@@ -1,5 +1,0 @@
-{
-  "compat-annex-b": true,
-  "unsafe-function-constructor": true,
-  "unsafe-shadowrealm": true
-}

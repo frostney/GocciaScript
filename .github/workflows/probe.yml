@@ -1,0 +1,88 @@
+name: Calling rules probe
+on:
+  push:
+    branches: [probe/library-calling-rules]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-darwin, runner: macos-15, p: "", out: libhandles.dylib}
+          - {target: x86_64-darwin, runner: macos-15-intel, p: "", out: libhandles.dylib}
+          - {target: aarch64-linux, runner: ubuntu-latest, p: "-Paarch64 -Tlinux -Xd", out: libhandles.so}
+          - {target: x86_64-linux, runner: ubuntu-latest, p: "", out: libhandles.so}
+          - {target: x86_64-win64, runner: ubuntu-latest, p: "-Px86_64 -Twin64", out: handles.dll}
+          - {target: i386-win32, runner: ubuntu-latest, p: "-Pi386 -Twin32", out: handles.dll}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with: {persist-credentials: false}
+      - uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21
+        with:
+          targets: ${{ matrix.target }}
+      - run: |
+          flags=(${{ matrix.p }})
+          [ "$RUNNER_OS" != macOS ] || flags+=(-Fl"$(xcrun --show-sdk-path)/usr/lib")
+          fpc -O3 -Cg "${flags[@]}" handles.dpr
+          mkdir out && cp ${{ matrix.out }} out/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: {name: "${{ matrix.target }}", path: out}
+  call:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {target: aarch64-darwin, runner: macos-15}
+          - {target: x86_64-darwin, runner: macos-15-intel}
+          - {target: aarch64-linux, runner: ubuntu-24.04-arm}
+          - {target: x86_64-linux, runner: ubuntu-latest}
+          - {target: x86_64-win64, runner: windows-latest, vc: x64, rust: x86_64-pc-windows-msvc, rid: win-x64, mingw: mingw64}
+          - {target: i386-win32, runner: windows-latest, vc: x86, rust: i686-pc-windows-msvc, rid: win-x86, mingw: mingw32}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: {name: "${{ matrix.target }}"}
+      - uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: ${{ matrix.mingw == 'mingw32' && 'MINGW32' || 'MINGW64' }}
+          install: ${{ matrix.mingw == 'mingw32' && 'mingw-w64-i686-gcc' || 'mingw-w64-x86_64-gcc' }}
+      - name: C (Windows, GCC)
+        if: runner.os == 'Windows' && !cancelled()
+        shell: msys2 {0}
+        run: for o in O0 O2; do gcc -$o -o g$o.exe handles.c && ./g$o.exe handles.dll || exit 1; done
+      - name: C (Windows, Microsoft)
+        if: runner.os == 'Windows' && !cancelled()
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vc }}
+          cl /nologo /Od /Fe:mo0.exe handles.c && mo0.exe handles.dll && cl /nologo /O2 /Fe:mo2.exe handles.c && mo2.exe handles.dll
+      - name: C
+        if: runner.os != 'Windows' && !cancelled()
+        run: |
+          lib=$(ls libhandles.*); for c in cc clang; do for o in O0 O2; do $c -$o -o h handles.c -ldl && ./h ./$lib; done; done
+      - name: Rust
+        if: ${{ !cancelled() }}
+        run: |
+          t=(); [ -z "${{ matrix.rust }}" ] || { rustup target add ${{ matrix.rust }}; t=(--target ${{ matrix.rust }}); }
+          [ "$RUNNER_OS" = Windows ] || t+=(-L . -C link-args=-Wl,-rpath,$PWD)
+          [ "$RUNNER_OS" != macOS ] || install_name_tool -id @rpath/libhandles.dylib libhandles.dylib && codesign -f -s - libhandles.dylib 2>/dev/null || true
+          for o in 0 3; do rustc --edition 2024 -C opt-level=$o "${t[@]}" -o hr.exe handles.rs && ./hr.exe; done
+      - name: C#
+        if: ${{ !cancelled() }}
+        run: |
+          v=$(dotnet --version | cut -d. -f1); sed -i.bak "s/net10.0/net$v.0/" handles.csproj
+          if [ -n "${{ matrix.rid }}" ]; then dotnet publish -c Release -r ${{ matrix.rid }} --self-contained -o cs handles.csproj; else dotnet build -c Release -o cs handles.csproj; fi
+          cp *handles.dll *handles.so *handles.dylib cs/ 2>/dev/null || true
+          ls cs | head -20; ./cs/calls

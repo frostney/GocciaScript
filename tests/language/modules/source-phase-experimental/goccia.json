@@ -1,9 +1,0 @@
-{
-  "experimental-js-module-source": true,
-  "permissions": {
-    "allow-read": [
-      "../../../../fixtures/modules",
-      "../helpers"
-    ]
-  }
-}

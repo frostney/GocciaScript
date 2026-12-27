@@ -1,9 +1,0 @@
-{
-  "source-type": "module",
-  "permissions": {
-    "allow-read": [
-      "../../../fixtures/modules",
-      "./helpers"
-    ]
-  }
-}

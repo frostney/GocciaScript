@@ -1,7 +1,0 @@
-{
-  "name": "gocciascript-test-node",
-  "private": true,
-  "dependencies": {
-    "just-bash": "3.6.5"
-  }
-}

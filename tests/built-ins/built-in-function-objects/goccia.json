@@ -1,8 +1,0 @@
-{
-  "unsafe-shadowrealm": true,
-  "permissions": {
-    "allow-read": [
-      "./helpers"
-    ]
-  }
-}

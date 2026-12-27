@@ -1,6 +1,0 @@
-{
-  "extends": "../goccia.json",
-  "compat-asi": true,
-  "compat-function": true,
-  "compat-non-strict-mode": true
-}

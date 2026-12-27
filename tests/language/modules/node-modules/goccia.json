@@ -1,7 +1,0 @@
-{
-  "extends": "../goccia.json",
-  "permissions": {
-    "allow-import": ["node_modules=."],
-    "allow-read": ["./node_modules"]
-  }
-}

@@ -1,5 +1,0 @@
-{
-  "extends": "../goccia.json",
-  "compat-asi": true,
-  "compat-var": true
-}

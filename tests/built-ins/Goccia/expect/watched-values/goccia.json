@@ -1,5 +1,0 @@
-{
-  "permissions": {
-    "allow-read": ["../../../console/helpers"]
-  }
-}

@@ -1,4 +1,0 @@
-{
-  "extends": "../goccia.json",
-  "compat-annex-b": true
-}

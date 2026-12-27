@@ -1,3 +1,0 @@
-[mcp_servers.tc39]
-command = "npx"
-args = ["-y", "tc39-mcp@0.6.7"]
