@@ -62,7 +62,7 @@ one.
   exists for code that uses the engine's own routines, and `Engine.Values` checks for it.
 - **Give the thread back after every use**, also between two calls from outside. Two changes for every use of an engine
   other than the first, for a state that nobody reads.
-- **Skip what is clean.** Of the 14.6 KB that a change moves, 8.8 KB are zero for an engine that has run little. Finding
+- **Skip what is clean.** Of the 14.6 KB that a change moves, 8.7 KB are zero for an engine that has run little. Finding
   that out means reading every byte, which is most of what a copy does. Two other things made a change about five times
   faster: the compiler's tables of Pascal classes, 60 KB that no engine differs in, stay with the thread, and a unit's
   threadvars that lie side by side are copied as one range.
@@ -82,13 +82,14 @@ one.
   | `Run` of `1` | 12.6 µs | 12.6 µs |
   | `Create` and `Free` | 0.86 ms | 0.83 ms |
 
-- A change of engine moves 14.6 KB in 25 parts and takes 0.6 µs there. A call that takes 0.8 µs in the current engine
+- A change of engine moves 14.6 KB in 26 parts and takes 0.6 µs there. A call that takes 0.8 µs in the current engine
   takes 1.4 µs when two engines are called in turn.
 - A host that changes the engine at every call pays for it: grouping the calls of one engine, or making them in one host
   function or script, avoids it.
 - Each further engine on a thread keeps about 15 KB for its threadvars beside its heap. It reserves address space for a
   register stack and frames of its own, as the first one does: about 47 MB, of which only the pages it uses take memory.
-  Limits, collections and what is given back at the end are each engine's own.
+  Limits, collections and what is given back at the end are each engine's own. Only the blocks of `SharedArrayBuffer`s
+  and a sandbox search's working memory count for the process, as before, and so against every engine's memory limit.
 - Each engine runs at most 16 fetch requests at once. With one cap for the thread, an engine could wait without end
   for requests of another that its host does not run.
 - An engine that is not freed before its thread ends is leaked: nothing else knows the saved copy.

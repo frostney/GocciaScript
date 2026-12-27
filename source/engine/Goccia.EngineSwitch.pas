@@ -109,7 +109,7 @@ threadvar
 
 var
   RangesLock: TRTLCriticalSection;
-  Ranges: array of TRange;
+  Ranges: TArray<TRange>;
   SavedBytes: PtrInt;
   { where the two words of StopWords are in a saved block }
   InterruptAt, FrameLimitAt: PtrInt;
@@ -126,6 +126,7 @@ procedure MakeRanges;
 var
   Owned: TArray<TThreadStateVar>;
   List: TArray<TThreadStateVar>;
+  Found: TArray<TRange>;
   V: TThreadStateVar;
   I, J, N: Integer;
   Base: PByte;
@@ -134,9 +135,9 @@ var
   var K: Integer; Off: PtrInt;
   begin
     Off := PtrInt(PtrUInt(P)) - PtrInt(PtrUInt(Base));
-    for K := 0 to High(Ranges) do
-      if (Off >= Ranges[K].Offset) and (Off < Ranges[K].Offset + Ranges[K].Size) then
-        Exit(Ranges[K].At + Off - Ranges[K].Offset);
+    for K := 0 to High(Found) do
+      if (Off >= Found[K].Offset) and (Off < Found[K].Offset + Found[K].Size) then
+        Exit(Found[K].At + Off - Found[K].Offset);
     raise Exception.Create('a threadvar that stops an engine is not registered');
   end;
   function UnitOf(const AVar: TThreadStateVar): string;
@@ -175,31 +176,33 @@ begin
       end;
       List[J + 1] := V;
     end;
-    SetLength(Ranges, Length(List));
+    SetLength(Found, Length(List));
     N := 0;
     for I := 0 to High(List) do
     begin
       V := List[I];
       if (I > 0) and GoesOn(List[I - 1], V) then
-        Ranges[N - 1].Size := V.Offset + V.Size - Ranges[N - 1].Offset
+        Found[N - 1].Size := V.Offset + V.Size - Found[N - 1].Offset
       else
       begin
-        Ranges[N].Offset := V.Offset;
-        Ranges[N].Size := V.Size;
+        Found[N].Offset := V.Offset;
+        Found[N].Size := V.Size;
         Inc(N);
       end;
     end;
-    SetLength(Ranges, N);
+    SetLength(Found, N);
     SavedBytes := 0;
     for I := 0 to N - 1 do
     begin
-      Inc(SavedBytes, PtrInt((PtrUInt(Base + Ranges[I].Offset) - PtrUInt(SavedBytes)) and (SAVED_ALIGN - 1)));
-      Ranges[I].At := SavedBytes;
-      Inc(SavedBytes, Ranges[I].Size);
+      Inc(SavedBytes, PtrInt((PtrUInt(Base + Found[I].Offset) - PtrUInt(SavedBytes)) and (SAVED_ALIGN - 1)));
+      Found[I].At := SavedBytes;
+      Inc(SavedBytes, Found[I].Size);
     end;
     StopWords(Interrupt, FrameLimit);
     InterruptAt := PlaceOf(Interrupt);
     FrameLimitAt := PlaceOf(FrameLimit);
+    { last, so that a failure above leaves nothing half made }
+    Ranges := Found;
   finally
     LeaveCriticalSection(RangesLock);
   end;

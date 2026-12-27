@@ -120,7 +120,7 @@ threadvar
   { ids of call-scoped callbacks a call closed (no script value names them): NewCallback takes one before it grows
     Cbs }
   FreeCbs: array of Integer;
-  { the callbacks open now: native code can call any of them during any call }
+  { thread-owned: the callbacks that its engines have open: native code can call any of them during any call }
   OpenCbs: Integer;
   CbFns, CbProto, CbCloseFn: TValue;
   KCb: PStr;
@@ -1155,6 +1155,7 @@ begin
   if Cb.Slot < 0 then Exit;
   ReleaseFFICallbackSlot(Cb.Slot);
   Cb.Slot := -1;
+  Dec(OpenCbs);
   Dispose(Cb.Target);
   Cb.Target := nil;
 end;
@@ -1173,7 +1174,6 @@ procedure CloseCallback(Id: Integer);
 begin
   if Cbs[Id].Closed then Exit;
   Cbs[Id].Closed := True;
-  Dec(OpenCbs);
   if Cbs[Id].Slot >= 0 then
   begin
     ConsumeFFICallbackThreadViolation(Cbs[Id].Slot);
@@ -1415,7 +1415,8 @@ begin
     if Libs[Lib].Guard.IsClosed then Exit(ThrowTypeError(Format(SErrorFFICallLibraryClosed, [Name])));
     for I := 0 to High(PassedCbs) do
       if Cbs[PassedCbs[I]].Closed then Exit(ThrowTypeError(SErrorFFICallbackClosed));
-    { native code can enter script through a callback this call passes, or one it kept from an earlier call }
+    { native code can enter script through a callback this call passes or one that was open before it, also one of another
+      engine's, whose script can call this engine through the host }
     if HasCallbacks or (OpenCbs > 0) then CollectMinor;
     { pass 2: the addresses and the aggregates' bytes }
     for I := 0 to N - 1 do
@@ -2223,7 +2224,6 @@ begin
   end;
   Cbs := nil;
   FreeCbs := nil;
-  OpenCbs := 0;
   for I := 0 to High(VATypes) do
     for K := 0 to High(VATypes[I]) do VATypes[I][K].ReleaseReference;
   VATypes := nil;

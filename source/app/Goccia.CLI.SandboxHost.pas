@@ -171,7 +171,7 @@ uses
 
   Goccia.CapabilityAudit,
   Goccia.EngineFault,
-  {$IFDEF GOCCIA_NO_THREADS}Goccia.EngineSwitch,{$ENDIF}
+  {$IFDEF GOCCIA_NO_THREADS}Goccia.Core, Goccia.EngineSwitch,{$ENDIF}
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
   Goccia.HostEnvironment,

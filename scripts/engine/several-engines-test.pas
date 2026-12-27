@@ -190,7 +190,7 @@ const
   COUNT = 4;
 var
   Engines: array[0..COUNT - 1] of TGocciaEngine;
-  Uses_: array[0..COUNT - 1] of Integer;
+  Times: array[0..COUNT - 1] of Integer;
   Order: array[0..COUNT - 1] of Integer;
   Permutation, Rest, I, J, K: Integer;
   Left: TStringList;
@@ -214,7 +214,7 @@ begin
     for I := 0 to COUNT - 1 do
     begin
       Engines[I] := NewEngine;
-      Uses_[I] := 0;
+      Times[I] := 0;
       Furnish(Engines[I], I);
     end;
     Check(EnginesOnThread = COUNT, 'the thread''s engines');
@@ -223,8 +223,8 @@ begin
       for J := I to COUNT - 1 do
       begin
         K := Order[J];
-        Inc(Uses_[K]);
-        ExpectFurnished(Engines[K], K, Uses_[K], Format('engine %d after %d were freed in order %d', [K, I, Permutation]));
+        Inc(Times[K]);
+        ExpectFurnished(Engines[K], K, Times[K], Format('engine %d after %d were freed in order %d', [K, I, Permutation]));
       end;
       FreeAndNil(Engines[Order[I]]);
     end;
@@ -890,7 +890,7 @@ var
   {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
   Caller: TNativeCaller;
   {$ENDIF}
-  InA, InB: TVisit;
+  InA, InB, InC: TVisit;
   Error: UnicodeString;
 begin
   A := NewEngine;
@@ -898,6 +898,7 @@ begin
   C := NewEngine;
   InA := nil;
   InB := nil;
+  InC := nil;
   try
     C.Capabilities := TGocciaCapabilities.None.Allow(gcFFI);
     A.Capabilities := TGocciaCapabilities.None.Allow(gcFFI);
@@ -945,6 +946,15 @@ begin
     Expect(C, 'sorts(); "sorted"', 'sorted', 'a native call after another engine''s callback was called wrongly');
     Expect(A, 'const abs = FFI.open("libc.so.6").bind("abs", { args: ["i32"], returns: "i32" }); let why = ""; ' +
       'try { abs(-1); } catch (e) { why = e.name; } why + abs(-2)', 'TypeError2', 'the callback''s engine told of it');
+    { native code writes to the caller's bytes after a callback of the other engine's had the caller collect: they stay
+      where the call found them }
+    InC := TVisit.Create(A, C);
+    InC.Act := CallOther;
+    Eval(A, 'globalThis.turn = FFI.callback({ args: ["pointer", "pointer"], returns: "i32" }).create(() => { host(""); return 1; });');
+    Eval(C, 'globalThis.runs = 0; globalThis.back = () => { runs++; Goccia.gc(); return ""; };');
+    Expect(C, 'const sort = FFI.open("libc.so.6").bind("qsort", { args: ["pointer", "u64", "u64", "u64"], returns: "void" }); ' +
+      'const list = new Int32Array([1, 2]); sort(list, 2, 4, ' + UnicodeString(Eval(A, 'String(turn.address)')) + '); ' +
+      'list.join() + ":" + runs', '2,1:1', 'bytes that native code has while the caller collects');
     {$ENDIF}
     Expect(A, 'cb.close(); sum', '12', 'the callback''s engine');
   finally
@@ -953,6 +963,7 @@ begin
     C.Free;
     InA.Free;
     InB.Free;
+    InC.Free;
   end;
 end;
 {$ELSE}
@@ -1029,11 +1040,13 @@ const
   MOST = 64;
 var
   Before, Low: TRLimit;
+  Mine: TEngineState;
   Made: TGocciaEngine;
   Failures: Integer;
 begin
   Failures := 0;
   Made := nil;
+  Mine := CurrentEngine;
   Check(FpGetRLimit(RLIMIT_AS, @Before) = 0, 'the limit of the address space');
   while (Made = nil) and (Failures < MOST) do
   begin
@@ -1052,6 +1065,7 @@ begin
     if Made = nil then
     begin
       Check(EnginesOnThread = 2, 'the thread''s engines after one that could not be made');
+      Check(CurrentEngine = Mine, 'the calling engine has the thread back from one that could not be made');
       Expect(AVisit.Other, '1 + 1', '2', 'another engine after one that could not be made');
     end;
   end;
@@ -1061,6 +1075,7 @@ begin
   finally
     Made.Free;
   end;
+  Check(CurrentEngine = Mine, 'the calling engine has the thread back from the one that could be made');
   Check(Failures > 1, 'every engine could be made');
   Result := 'made';
 end;

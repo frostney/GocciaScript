@@ -5,7 +5,7 @@
 
 ## Executive Summary
 
-- **Any number, in any order** — A thread can make and free as many engines as it likes, and each is called as if it were alone. They share nothing but the thread
+- **Any number, in any order** — A thread can make and free as many engines as it likes, and each is called as if it were alone. They share the thread, and what the process keeps for all of them
 - **No switching by hand** — A call on an engine makes it the thread's current one, also from inside another engine's call
 - **One engine costs nothing extra** — With several, changing the engine takes less than a microsecond
 - **Refused, not mixed up** — An engine that is inside a call cannot be freed or run again from further inside, and another engine's value is refused
@@ -39,7 +39,7 @@ The inner call gives the thread back as it ends, however it ends. A call from ou
 
 ## Limits and Stops
 
-Each engine has its own [limits](embedding.md#execution-limits), and a stop request, an instruction count and a memory limit never reach another engine. A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once that goes on, never the inner one. A host that wants both to end by the same time gives the inner engine what is left.
+Each engine has its own [limits](embedding.md#execution-limits), and a stop request, an instruction count and a full heap never reach another engine. One thing counts for all: the blocks of `SharedArrayBuffer`s are the process's, so those that one engine holds count against the memory limit of every other, on this thread or another ([Garbage Collector](garbage-collector.md#threading-model)). A deadline is the clock's: the outer engine's passes while an inner one runs, and ends the outer one once that goes on, never the inner one. A host that wants both to end by the same time gives the inner engine what is left.
 
 The native stack is the thread's, so engines that call each other without end get a `RangeError`, as a function that calls itself does.
 
