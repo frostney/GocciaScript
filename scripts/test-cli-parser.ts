@@ -2720,6 +2720,10 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal after an asserted type and instanceof", source: "let a: (x = n as Foo instanceof { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 39 },
       { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
       { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal at the end of a chain of comparisons", source: "let a: (x = n < 1 > { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
+      { desc: "a ';' in braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 33 },
+      { desc: "a ';' in braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 28 },
+      { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
       { desc: "a ';' in an object literal in a computed key of an asserted object type", source: "let a: (x = n as { [{ a: 1; b: n++ }]: Foo }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
     ];

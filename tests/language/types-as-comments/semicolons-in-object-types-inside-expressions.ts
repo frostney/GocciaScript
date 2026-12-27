@@ -44,6 +44,18 @@ describe("a ; between an object type's members in an expression inside a type", 
     expect(typeof mapped).toBe("undefined");
   });
 
+  test("leaves a body its own after type arguments in its head", () => {
+    let heritage: (p: T = class extends Box<Map<A, B>> { a = 1; b = 2; }) => void;
+    let parameters: (p: T = class C<A extends keyof { a: T; b: T } = B<T>> extends D<A> { a = 1; b = 2; }) => void;
+    let grouped: (p: T = class extends (class extends Box<T> { a = 1; b = 2; }) { a = 1; b = 2; }) => void;
+    let predicate: (p: T = { m(y): y is { a: T; b: T } { a; b; }, n(): keyof { a: T; b: T } { a; b; } }) => void;
+    let returned: (p: T = { m(): Map<A, B> { a; b; } }) => void;
+    let branch: (p: T = c ? class extends Box<A> { a = 1; b = 2; } : { m(): Box<A> { a; b; } }) => void;
+    let arrow: (p: T = c ? (y): { a: A; b: B } => { a; b; } : d) => void;
+    let inner: (p: T = x as (y = class extends Box<A> { a = 1; b = 2; }) => void) => void;
+    expect(typeof heritage).toBe("undefined");
+  });
+
   test("ends a member in a type alias, an interface and a declare declaration", () => {
     type Alias = { [f<[{ a: number; b: number }]>(1)]: string };
     interface Members {

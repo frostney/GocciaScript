@@ -391,10 +391,8 @@ end;
 // `(x = 1; n++) => void` or `(x = (1; n++)) => void`, that erasing the type
 // would never run. Two kinds of '{' hold a ';' of their own:
 //
-// - A function's or a class's body. A '{' after `=>`, `class`, a closing
-//   bracket, a name or the end of a return type (a literal, `this`, or `void`
-//   after its ':') opens one, as no object literal follows those, and a ';'
-//   anywhere inside it is its own.
+// - A function's or a class's body. A '{' after `=>`, a ')', a class's head or
+//   a return type opens one, and a ';' anywhere inside it is its own.
 // - An object type, wherever it stands in a type (#3679), where a ';' right
 //   inside it ends a member. A type starts after `as` or `satisfies`, after
 //   the ':' of a parameter or a return type, and after a '<' that a '>' closes.
@@ -431,11 +429,13 @@ type
     // belong to it, and how many of its '<' are open.
     TypeOpen, OwnType, HasExtends: Boolean;
     TypeAngles: Integer;
-    // Of the expression here: each '<' that no '>' followed yet, how many '<'
-    // its '<<' stand for, and each '?' that waits for its ':'.
-    Angles, ShiftAngles, Questions: Integer;
-    // The last '>' here closed a '<' and compared nothing.
-    ClosedAngle: Boolean;
+    // The type an expression started is a return type, which a body can follow.
+    ReturnType: Boolean;
+    // Of the expression here: each '<' that no '>' followed yet, and each '?'
+    // that waits for its ':'.
+    Angles, Questions: Integer;
+    // A `class` or a `function` here has not come to its body yet.
+    ClassHead, FunctionHead: Boolean;
   end;
 var
   Levels: array of TLevel;
@@ -477,20 +477,45 @@ var
         gttColon, gttDot, gttBitwiseOr, gttBitwiseAnd]);
   end;
 
+  // Whether the word at AIndex takes the type after it, `keyof {}` or
+  // `x is {}`, and is no name, `typeof keyof`.
+  function TakesType(const AIndex: Integer): Boolean;
+  begin
+    if (ATokens.At(AIndex).TokenType <> gttIdentifier) or (AIndex <= AFrom) then
+      Exit(False);
+    if ATokens.At(AIndex).Lexeme = KEYWORD_IS then
+      Exit(ATokens.At(AIndex - 1).TokenType in BINDING_TOKENS + [gttThis]);
+    Result := ((ATokens.At(AIndex).Lexeme = KEYWORD_KEYOF) or
+      (ATokens.At(AIndex).Lexeme = KEYWORD_READONLY) or
+      (ATokens.At(AIndex).Lexeme = KEYWORD_UNIQUE)) and
+      not (ATokens.At(AIndex - 1).TokenType in [gttTypeof, gttDot]);
+  end;
+
+  // Whether a type, or the name of a class, can be complete with the token at
+  // AIndex: no object type follows it.
+  function CompletesType(const AIndex: Integer): Boolean;
+  begin
+    Result := (ATokens.At(AIndex).TokenType in BINDING_TOKENS +
+      [gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
+      gttUnsignedRightShift, gttString, gttNumber, gttBigInt, gttTrue,
+      gttFalse, gttNull, gttThis, gttVoid, gttTemplate, gttTemplateTail]) and
+      not Asserts(AIndex) and
+      not ((ADepth >= 0) and
+        (Levels[ADepth].TypeOpen or (Levels[ADepth].Angles > 0)) and
+        TakesType(AIndex));
+  end;
+
+  // Whether the '{' at AIndex opens a function's or a class's body: after '=>'
+  // or a ')', or where a class's head or a return type is complete.
   function OpensBody(const AIndex: Integer): Boolean;
   begin
     if AIndex <= AFrom then
       Exit(False);
-    // No body after the '>' of a comparison, `a > {}`.
-    if AngleCount(ATokens.At(AIndex - 1).TokenType) > 0 then
-      Exit((ADepth < 0) or Levels[ADepth].ClosedAngle);
-    Result := ((ATokens.At(AIndex - 1).TokenType in BINDING_TOKENS +
-      [gttArrow, gttRightParen, gttClass, gttRightBracket, gttRightBrace,
-      gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
-      gttTemplate, gttTemplateTail]) and not Asserts(AIndex - 1)) or
-      ((ATokens.At(AIndex - 1).TokenType = gttVoid) and
-       (AIndex - 1 > AFrom) and
-       (ATokens.At(AIndex - 2).TokenType = gttColon));
+    if ATokens.At(AIndex - 1).TokenType in [gttArrow, gttRightParen, gttClass] then
+      Exit(True);
+    Result := CompletesType(AIndex - 1) and ((ADepth < 0) or
+      Levels[ADepth].ClassHead or
+      (Levels[ADepth].TypeOpen and Levels[ADepth].ReturnType));
   end;
 
   // Starts reading the types a bracket that stands in a type holds.
@@ -523,7 +548,9 @@ var
   begin
     InType := (ADepth >= 0) and Levels[ADepth].TypeOpen and
       not ((ATokens.At(AIndex).TokenType = gttLeftBracket) and
-        Levels[ADepth].OwnType and OpensComputedKey(AIndex));
+        Levels[ADepth].OwnType and OpensComputedKey(AIndex)) and
+      not ((ATokens.At(AIndex).TokenType = gttLeftBrace) and
+        (AIndex > AFrom) and CompletesType(AIndex - 1));
     Inc(ADepth);
     // More brackets closed than were opened: another check reports them.
     if ADepth <= 0 then
@@ -537,13 +564,17 @@ var
       StartOwnType(Levels[ADepth]);
   end;
 
-  // Whether the '+', '-', `in` or `instanceof` at AIndex, in a type, is an
-  // operator that ends it, and not part of the type.
+  // Whether the token at AIndex, in a type, is an operator that ends it: any of
+  // EXPRESSION_OPERATORS, and a '+', '-', `in` or `instanceof` that is no part
+  // of the type.
   function EndsType(const AIndex: Integer; const ALevel: TLevel): Boolean;
   var
     InObjectType: Boolean;
     Following, Previous: TGocciaTokenType;
   begin
+    if not (ATokens.At(AIndex).TokenType in [gttPlus, gttMinus, gttIn,
+       gttInstanceof]) then
+      Exit(ATokens.At(AIndex).TokenType in EXPRESSION_OPERATORS);
     InObjectType := ALevel.OwnType and (ALevel.Opener = gttLeftBrace);
     Previous := ATokens.At(AIndex - 1).TokenType;
     Following := gttEOF;
@@ -572,16 +603,28 @@ var
         (ATokens.At(AIndex - 2).TokenType = gttLeftBracket));
   end;
 
+  // Whether the reserved word at AIndex names a property, `a.class` or
+  // `{ class: 1 }`.
+  function IsName(const AIndex: Integer): Boolean;
+  begin
+    Result := ((AIndex > AFrom) and (ATokens.At(AIndex - 1).TokenType in
+      [gttDot, gttOptionalChaining])) or
+      ((AIndex + 1 < ATo) and
+       (ATokens.At(AIndex + 1).TokenType = gttColon));
+  end;
+
   // Reads what the token at AIndex, no bracket, says of where a type starts
   // and ends at the level it stands at.
   procedure ReadAtLevel(const AIndex: Integer; var ALevel: TLevel);
   var
     CurrentType: TGocciaTokenType;
+    AfterParameters: Boolean;
 
-    procedure StartType;
+    procedure StartType(const AReturnType: Boolean);
     begin
       ALevel.TypeOpen := True;
       ALevel.OwnType := False;
+      ALevel.ReturnType := AReturnType;
       ALevel.HasExtends := False;
       ALevel.TypeAngles := 0;
     end;
@@ -599,7 +642,6 @@ var
           begin
             Dec(ALevel.TypeAngles, AngleCount(CurrentType));
             ALevel.TypeOpen := ALevel.TypeAngles >= 0;
-            ALevel.ClosedAngle := ALevel.TypeOpen;
           end;
         // Its '>'s close lists and its '=' starts a default.
         gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
@@ -619,11 +661,8 @@ var
         gttArrow:
           ALevel.TypeOpen := (ALevel.TypeAngles > 0) or
             (ATokens.At(AIndex - 1).TokenType = gttRightParen);
-        gttPlus, gttMinus, gttIn, gttInstanceof:
-          ALevel.TypeOpen := not EndsType(AIndex, ALevel);
       else
-        if CurrentType in EXPRESSION_OPERATORS then
-          ALevel.TypeOpen := False;
+        ALevel.TypeOpen := not EndsType(AIndex, ALevel);
       end;
       if ALevel.TypeOpen then
         Exit;
@@ -634,12 +673,8 @@ var
           StartOwnType(ALevel);
       gttLess:
         Inc(ALevel.Angles);
-      gttLeftShift:
-        Inc(ALevel.ShiftAngles, 2);
       gttGreater, gttRightShift, gttUnsignedRightShift:
         begin
-          ALevel.ClosedAngle := ALevel.Angles + ALevel.ShiftAngles >=
-            AngleCount(CurrentType);
           Dec(ALevel.Angles, AngleCount(CurrentType));
           if ALevel.Angles < 0 then
             ALevel.Angles := 0;
@@ -650,15 +685,23 @@ var
            [gttColon, gttComma, gttRightParen]) then
           Inc(ALevel.Questions);
       gttColon:
-        if ALevel.Questions > 0 then
-          Dec(ALevel.Questions)
-        // A property's value follows its ':' in an object literal.
-        else if (ALevel.Opener <> gttLeftBrace) or ((AIndex > AFrom) and
-           (ATokens.At(AIndex - 1).TokenType = gttRightParen)) then
-          StartType;
+        begin
+          AfterParameters := (AIndex > AFrom) and
+            (ATokens.At(AIndex - 1).TokenType = gttRightParen);
+          if (ALevel.Questions > 0) and
+             not (ALevel.FunctionHead and AfterParameters) then
+            Dec(ALevel.Questions)
+          // A property's value follows its ':' in an object literal.
+          else if (ALevel.Opener <> gttLeftBrace) or AfterParameters then
+            StartType(AfterParameters);
+        end;
+      gttClass:
+        ALevel.ClassHead := not IsName(AIndex);
+      gttFunction:
+        ALevel.FunctionHead := not IsName(AIndex);
     else
       if Asserts(AIndex) then
-        StartType;
+        StartType(False);
     end;
   end;
 
@@ -708,12 +751,9 @@ var
         begin
           if CurrentType = gttLess then
             Inc(Angles)
-          else if (CurrentType in EXPRESSION_OPERATORS + [gttPlus,
-             gttSemicolon, gttGreaterEqual, gttRightShiftAssign,
-             gttUnsignedRightShiftAssign]) or
-             ((CurrentType in [gttMinus, gttIn, gttInstanceof]) and
-              not (ATokens.At(Index - 1).TokenType in BEFORE_TYPE_TOKENS +
-              [gttDot])) then
+          else if (CurrentType in [gttSemicolon, gttGreaterEqual,
+             gttRightShiftAssign, gttUnsignedRightShiftAssign]) or
+             EndsType(Index, Levels[Depth]) then
             MayClose := False
           else if AngleCount(CurrentType) > 0 then
           begin
@@ -750,8 +790,13 @@ begin
           begin
             BodyDepth := ADepth;
             // The type before it was the function's return type.
-            if (ADepth >= 0) and not Levels[ADepth].OwnType then
-              Levels[ADepth].TypeOpen := False;
+            if ADepth >= 0 then
+            begin
+              if not Levels[ADepth].OwnType then
+                Levels[ADepth].TypeOpen := False;
+              Levels[ADepth].ClassHead := False;
+              Levels[ADepth].FunctionHead := False;
+            end;
           end;
           OpenLevel(I);
         end;
