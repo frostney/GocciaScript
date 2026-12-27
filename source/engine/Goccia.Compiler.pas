@@ -5784,13 +5784,12 @@ var Save, Obj, Reg, PrevReg, Names, I, T, S, J, K: Integer;
     counted from one), and which }
   PrevKnown: Boolean; PrevValue: Double;
   Lit: TGocciaLiteralExpression;
-  { each member's register, and whether its value is one the compiler cannot see is a Number or a String }
-  MemberRegs: array of Integer; Unknown: array of Boolean;
+  { whether each member's value is one the compiler cannot see is a Number or a String }
+  Unknown: array of Boolean;
   Allowed: array[0..2] of Integer;
 const
   AllowedTypes: array[0..3] of UnicodeString = ('number', 'string', 'symbol', 'bigint');
 begin
-  SetLength(MemberRegs, Length(D.Members));
   SetLength(Unknown, Length(D.Members));
   Save := FS.FreeReg;
   Obj := AllocReg;
@@ -5810,7 +5809,6 @@ begin
   begin
     if D.Members[I].IsBinding then Reg := DeclareLocalInternal(D.Members[I].Name, True)
     else Reg := AllocReg;
-    MemberRegs[I] := Reg;
     Unknown[I] := False;
     if Assigned(D.Members[I].Initializer) then
     begin
@@ -5864,16 +5862,17 @@ begin
   end;
   { Each member must be a Number, String, Symbol or BigInt (TC39 proposal-enum, as GocciaScript has it), looked at
     once every initializer has run, in declaration order: a member whose value the compiler cannot see is a Number
-    or a String is looked at here, while its register still holds it (the scope is open, and a member is a
-    constant), and its TypeError is at its initializer (#2932). A member is defined once and is neither writable
-    nor configurable, so its register holds what the enum's property does. enumFinalize (builtins5.js) checks the
-    values again, which only bytecode compiled before this check can fail. }
+    or a String is read from the enum, as enumFinalize (builtins5.js) reads it, and its TypeError is at its
+    initializer (#2932). A member is neither writable nor configurable, so in compiled code its own register holds
+    the same value, but in a file whose definitions were pointed elsewhere only the enum's property is what the enum
+    holds. enumFinalize checks the values again, which only bytecode compiled before this check can fail. }
   for I := 0 to High(D.Members) do
     if Unknown[I] then
     begin
       T := AllocReg;
       S := AllocReg;
-      Emit(Ins(opTypeof, T, MemberRegs[I], 0));
+      Emit(Ins(opGetProp, T, Obj, NewIC(D.Members[I].Name)));
+      Emit(Ins(opTypeof, T, T, 0));
       for K := 0 to High(Allowed) do
       begin
         LoadString(AllowedTypes[K], S);
