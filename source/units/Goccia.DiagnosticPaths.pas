@@ -366,21 +366,34 @@ begin
   ClearShownNames;
 end;
 
+{ The name's characters are compared where they are, with no copy or other
+  string made: a stack trace asks this for each frame of a prelude, whose
+  source is named <...> too, and a managed temporary would give every call an
+  exception frame. }
 function IsStdinSourceName(const AName: UnicodeString): Boolean;
 const
   PART_PREFIX = STDIN_SOURCE_NAME + SECTION_PART_OPEN;
 var
-  I: Integer;
+  I, NameLength: Integer;
 begin
-  if AName = STDIN_SOURCE_NAME then
-    Exit(True);
   Result := False;
-  if (Length(AName) < Length(PART_PREFIX) + 1 + Length(SECTION_PART_CLOSE)) or
-     (Copy(AName, 1, Length(PART_PREFIX)) <> PART_PREFIX) or
-     (Copy(AName, Length(AName) - Length(SECTION_PART_CLOSE) + 1,
-       Length(SECTION_PART_CLOSE)) <> SECTION_PART_CLOSE) then
-    Exit;
-  for I := Length(PART_PREFIX) + 1 to Length(AName) - Length(SECTION_PART_CLOSE) do
+  NameLength := Length(AName);
+  { the length and the last character first, which turn away a prelude's
+    name: <stdin> alone, or a section's, whose number has a digit at least,
+    between the prefix and the closing mark, which is one character }
+  if NameLength <> Length(STDIN_SOURCE_NAME) then
+    if (NameLength < Length(PART_PREFIX) + 2) or
+       (Ord(AName[NameLength]) <> Ord(SECTION_PART_CLOSE)) then
+      Exit;
+  for I := 1 to Length(STDIN_SOURCE_NAME) do
+    if Ord(AName[I]) <> Ord(STDIN_SOURCE_NAME[I]) then
+      Exit;
+  if NameLength = Length(STDIN_SOURCE_NAME) then
+    Exit(True);
+  for I := Length(STDIN_SOURCE_NAME) + 1 to Length(PART_PREFIX) do
+    if Ord(AName[I]) <> Ord(PART_PREFIX[I]) then
+      Exit;
+  for I := Length(PART_PREFIX) + 1 to NameLength - 1 do
     if (AName[I] < '0') or (AName[I] > '9') then
       Exit;
   Result := True;
