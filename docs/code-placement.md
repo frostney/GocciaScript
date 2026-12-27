@@ -1,11 +1,12 @@
 # Code Placement
 
-*For contributors judging whether a benchmark delta is work the code does or where the linker put it.*
+*For contributors judging whether a benchmark delta is work the code does, or where the linker put it or the thread's stack started.*
 
 ## Executive Summary
 
 - **Placement moves benchmarks** — Where a binary's code sits changes its speed without changing its work, by up to 15% on PR micro-benchmarks for a change that only moves code ([#1917](https://github.com/frostney/GocciaScript/issues/1917))
 - **Code layouts** — `scripts/layout/ld.bfd` links a program again with its code at other addresses and the same instructions; the PR comparison runs each build over five of them ([Benchmarks](benchmarks.md#pr-benchmark-comparison), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md))
+- **Stack places** — Where a benchmark thread's stack starts changes its speed too, by more than 20%, and a few bytes of thread variables move it; each run of the PR comparison starts it at another place ([#3723](https://github.com/frostney/GocciaScript/issues/3723), [ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md))
 - **Hardware counters** — Where `perf` can count, the AWFY driver records instructions retired and cache misses per sample, which tell work from placement directly
 
 ## Why placement matters
@@ -31,25 +32,59 @@ linked, so the linker pads 0 to 4095 bytes in front of that procedure. Code
 from there on moves and code before it stays, as when a change inserts code
 at one place. Each object's instruction bytes are the same, relocated operands
 such as call displacements take the new addresses, and the padding never
-runs, so a layout does the same work as the program at other addresses. The
+runs, so a layout does the same work as the program at other addresses. In a
+program with the engine, the seeds pick among the procedures linked up to the
+interpreter's first one, so every layout moves the interpreter and the JIT. The
 same objects with the same seed give the same binary. FPC calls it when the build
 passes `-FDscripts/layout`:
 
 ```bash
-./build.pas --prod benchmarkrunner
-GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
-  ./build.pas --prod benchmarkrunner
-# build/GocciaBenchmarkRunner and build/GocciaBenchmarkRunner-layout1 to -layout4
+GOCCIA_LAYOUT_SEEDS="1 2 3 4" lwpt build --mode release --no-cache benchmarkrunner-layouts
+# build/layouts/GocciaBenchmarkRunner and build/layouts/GocciaBenchmarkRunner-layout1 to -layout4
 ```
 
-The second command compiles only the program file again and links it five
-times. It needs Linux (ELF64 objects) and node. `scripts/benchmark-ab.js` takes
-a build as several binaries, `--baseline` and `--candidate` once per layout,
-and runs repetition *r* of both builds on layout *r*; the PR comparison runs
-five layouts this way. A layout of `GocciaRunner` (`./build.pas --prod runner`
-with the same variables) is a placement control for the AWFY driver, which
-takes one binary a side: `main` against its own layout shows how far placement
-alone moves each AWFY benchmark on that machine.
+The entry's compiler profile in `lwpt.toml` passes the option. `--no-cache` is
+needed because linking makes the copies, and lwpt does not link a program it
+takes from its cache. It needs Linux (ELF64 objects) and node.
+`scripts/benchmark-ab.js` takes a build as several binaries, `--baseline` and
+`--candidate` once per layout, and runs repetition *r* of both builds on layout
+*r*; the PR comparison runs five layouts this way. A layout of `GocciaRunner`
+(an entry like `benchmarkrunner-layouts` with the runner's source) is a
+placement control for the AWFY driver, which takes one binary a side: `main`
+against its own layout shows how far placement alone moves each AWFY benchmark
+on that machine.
+
+## Stack places
+
+A benchmark file runs on a thread of its own. glibc puts the thread's variables
+at the top of its stack, so their total size decides where in a 4,096-byte page
+the stack starts. That is one place for a given binary, and another once a
+change adds a few bytes of thread variables. On the hosted runners' AMD
+processors, a few places run a benchmark more than 20% slower or 10% faster
+than all others, with the same instructions
+([#3723](https://github.com/frostney/GocciaScript/issues/3723)).
+
+`scripts/benchmark-ab.js` therefore gives each repetition a place of its own:
+the first runs the program as it starts by itself, and each later one starts
+the stack 832 bytes further into the page, for both builds. One bad or lucky
+place then touches one of five runs: it widens the benchmark's range and barely
+moves its median, so it makes no mark.
+It sets `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=<512 + shift>`, the
+space glibc keeps free between the variables and the stack (512 bytes without
+it). The same variable shows whether a difference seen elsewhere is the stack's
+place: run both programs over several shifts.
+
+```bash
+for shift in 0 832 1664 2496 3328; do
+  GLIBC_TUNABLES=glibc.rtld.optional_static_tls=$((512 + shift)) \
+    ./build/GocciaBenchmarkRunner benchmarks/closures.js --jobs=1
+done
+```
+
+It moves the stacks of threads the program starts, not the main thread's, which
+Linux places at random. `GocciaRunner` also runs each script on a thread of its
+own, so the variable moves that stack too. The AWFY, JetStream and Web Tooling
+drivers run it and do not vary the place.
 
 ## Hardware counters
 

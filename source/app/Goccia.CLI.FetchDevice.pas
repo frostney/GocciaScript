@@ -34,7 +34,9 @@ uses
   Math,
   SysUtils,
 
-  HTTPTypes;
+  HTTPClient.Types,
+
+  Goccia.HTTP;
 
 const
   FETCH_DEVICE_READ_CHUNK = 64 * 1024;
@@ -71,7 +73,7 @@ begin
     Exit;
   end;
   try
-    Host := HTTPURLHost(ARequest.URL);
+    Host := ParseHTTPRequestURL(ARequest.URL, False).Host;
   except
     on EHTTPError do
       Host := ARequest.URL;

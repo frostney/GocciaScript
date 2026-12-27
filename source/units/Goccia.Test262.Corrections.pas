@@ -4,7 +4,7 @@ unit Goccia.Test262.Corrections;
 
 { The corrections GocciaTest262Runner applies to its test262 checkout before
   it discovers a test. Each is an upstream tc39/test262 pull request's diff,
-  kept in scripts/test262-patches and compiled into the runner by build.pas,
+  kept in scripts/test262-patches and compiled into the runner by its build,
   that corrects a test the pinned suite still has wrong against the current
   specification. The runner applies them itself so that every run, in CI or
   on a contributor's machine, grades the same corrected tests.
@@ -27,7 +27,7 @@ type
   TTest262Correction = record
     { the patch's file name in scripts/test262-patches }
     Name: string;
-    { its bytes, base64-encoded so that the include build.pas writes keeps
+    { its bytes, base64-encoded so that the include the build writes keeps
       them exactly, CR included: a git diff with paths relative to the
       suite's root }
     EncodedPatch: string;
@@ -447,7 +447,7 @@ begin
   if not TryDecodeBase64Standard(ACorrection.EncodedPatch, Bytes) then
     raise ETest262Correction.CreateFmt(
       'the test262 correction %s is not valid base64: rebuild the runner ' +
-      'with build.pas, which embeds it', [ACorrection.Name]);
+      'with lwpt, which embeds it', [ACorrection.Name]);
   SetString(Patch, PAnsiChar(Pointer(Bytes)), Length(Bytes));
   if not TryReadTest262CorrectionPaths(Patch, Paths) then
     raise ETest262Correction.CreateFmt(

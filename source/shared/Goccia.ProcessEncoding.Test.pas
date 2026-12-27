@@ -98,7 +98,7 @@ end;
   lone surrogate, which UTF-8 cannot hold, becomes U+FFFD }
 procedure TProcessEncodingTests.TestTextIsUTF8WhateverTheLocale;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Text: AnsiString;
   Wide, Lone: string;
 begin
@@ -107,7 +107,8 @@ begin
   Wide := MixedText;
   Lone := 'd';
   Lone := Lone + Char($D800) + 'x';
-  Saved := UseProcessCodePage(CP_ASCII);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_ASCII);
   try
     Expect<Integer>(DefaultSystemCodePage).ToBe(CP_UTF8);
     Text := Wide;
@@ -117,7 +118,7 @@ begin
     Text := Lone;
     Expect<string>(string(Text)).ToBe('d' + Char($FFFD) + 'x');
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -200,28 +201,31 @@ end;
   locale's code page; elsewhere they reach the process as UTF-8 }
 procedure TProcessEncodingTests.TestLocaleBytesAreReadInTheLocalesCodePage;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
 begin
-  Saved := UseProcessCodePage(CP_UTF8);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_UTF8);
   try
     Expect<string>(TextFromLocaleBytes(Bytes([$64, $C3, $A9]))).ToBe('d' + Char($00E9));
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
   {$IFDEF UNIX}
-  Saved := UseProcessCodePage(CP_LATIN1);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_LATIN1);
   try
     Expect<string>(TextFromLocaleBytes(Bytes([$64, $E9]))).ToBe('d' + Char($00E9));
     Expect<string>(TextFromLocaleBytes(Bytes([$64, $C3, $A9]))).ToBe(
       'd' + Char($00C3) + Char($00A9));
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
-  Saved := UseProcessCodePage(CP_ASCII);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_ASCII);
   try
     Expect<string>(TextFromLocaleBytes(Bytes([$64, $E9]))).ToBe('d' + Char($FFFD));
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
   {$ENDIF}
 end;

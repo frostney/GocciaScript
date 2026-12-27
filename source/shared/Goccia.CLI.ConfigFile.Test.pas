@@ -8,9 +8,11 @@ uses
   SysUtils,
 
   Goccia.CLI.ConfigFile,
+  Goccia.CLI.OptionTraits,
   CLI.Options,
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextSemantics;
 
 type
@@ -1269,12 +1271,12 @@ end;
 
 procedure TConfigFileTests.TestRemovedKeyRaises;
 var
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
   Options: TOptionArray;
   Message: string;
   IsUsageError: Boolean;
 begin
-  Removed := TRemovedOption.Create('allowed-host', 'allowed-hosts',
+  Removed := TGocciaRemovedOption.Create('allowed-host', 'allowed-hosts',
     'use --allow-net instead', 'use "permissions" instead');
   try
     SetLength(Options, 1);
@@ -1393,20 +1395,32 @@ begin
   end;
 end;
 
+type
+  TTestValidateMode = (tvmScript, tvmModule);
+
 procedure TConfigFileTests.TestValidateConfigEntries;
 var
   Flag: TFlagOption;
-  Removed: TRemovedOption;
+  Removed: TGocciaRemovedOption;
+  SourceType: TEnumOption<TTestValidateMode>;
+  Depth: TIntegerOption;
   Options: TOptionArray;
   Raised: Boolean;
 begin
   Flag := TFlagOption.Create('strict-types', 'Strict');
-  Removed := TRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
+  Removed := TGocciaRemovedOption.Create('unsafe-ffi', 'unsafe-ffi',
     'use --allow-ffi instead', 'use "permissions" instead');
+  SourceType := TEnumOption<TTestValidateMode>.Create('source-type', 'Source type');
+  Depth := TIntegerOption.Create('inspect-depth', 'Depth');
   try
-    SetLength(Options, 2);
+    SetLength(Options, 4);
     Options[0] := Flag;
     Options[1] := Removed;
+    Options[2] := SourceType;
+    Options[3] := Depth;
+    { the program that reads these warns about such a value and goes on }
+    ValidateConfigEntries(SingleEntry('source-type', 'commonjs'), Options);
+    ValidateConfigEntries(SingleEntry('inspect-depth', 'deep'), Options);
     ValidateConfigEntries(SingleEntry('strict-types', 'true', cvkBoolean),
       Options);
     Expect<Boolean>(Flag.Present).ToBe(False);
@@ -1422,6 +1436,8 @@ begin
   finally
     Flag.Free;
     Removed.Free;
+    SourceType.Free;
+    Depth.Free;
   end;
 end;
 

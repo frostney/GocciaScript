@@ -19,7 +19,7 @@
 // object property, parameter and piece of type syntax is a node as well.
 //
 // Run:
-//   ./build.pas runner
+//   lwpt build runner
 //   ./build/GocciaRunner examples/_experimental/ast-ranges.mjs \
 //     --experimental-ast --copy <your-source-dir>=/src
 //

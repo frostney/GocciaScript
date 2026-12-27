@@ -18,7 +18,7 @@
 //   4. Every entry of `comments` is a comment token with the same range.
 //
 // Run:
-//   ./build.pas runner
+//   lwpt build runner
 //   ./build/GocciaRunner examples/_experimental/ast-tokens.mjs \
 //     --experimental-ast --copy <your-source-dir>=/src
 //

@@ -16,7 +16,7 @@
 {$IFEND}
 
 { ICU linked into a wasm32-wasip1 module, which then reads ICU's data from a file its host offers (Goccia.ICU.pas,
-  docs/webassembly.md#icu). build.pas defines it when GOCCIA_WASM_ICU names the build of ICU to link. }
+  docs/webassembly.md#icu). The WebAssembly programs in lwpt.toml define it. }
 {$IF DEFINED(GOCCIA_STATIC_ICU) AND NOT DEFINED(WASI)}
   {$FATAL GOCCIA_STATIC_ICU links ICU into a WASI module only}
 {$IFEND}
