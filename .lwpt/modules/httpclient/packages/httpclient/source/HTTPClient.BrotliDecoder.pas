@@ -1,16 +1,16 @@
-unit BrotliDecoder;
+unit HTTPClient.BrotliDecoder;
 
-{ Decodes Brotli data (RFC 7932). See CompressedData for how hostile input is
+{ Decodes Brotli data (RFC 7932). See HTTPClient.CompressedData for how hostile input is
   bounded. The whole output is kept, so it is its own sliding window. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
 uses
   SysUtils,
 
-  CompressedData;
+  HTTPClient.CompressedData;
 
 { Decodes one Brotli stream; bytes after it are ignored. Raises
   ECompressedData; at most AMaximumOutput bytes come out. }
@@ -20,7 +20,7 @@ function DecodeBrotli(const AData: TBytes; const AMaximumOutput: Integer;
 implementation
 
 uses
-  Generated.BrotliData;
+  HTTPClient.BrotliData;
 
 const
   LITERAL_ALPHABET = 256;

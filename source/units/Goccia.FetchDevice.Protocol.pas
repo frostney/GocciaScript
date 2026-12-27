@@ -13,8 +13,9 @@ interface
 uses
   SysUtils,
 
-  Goccia.Capabilities,
-  HTTPTypes;
+  HTTPClient.Types,
+
+  Goccia.Capabilities;
 
 const
   { The device a host offers: a file in a directory it preopens. }
@@ -95,6 +96,7 @@ implementation
 uses
   Math,
 
+  Goccia.HTTP,
   Goccia.JSON.Utils,
   Goccia.JSONParser;
 
@@ -469,7 +471,7 @@ begin
   AScope := '';
   AReason := '';
   try
-    Parsed := ParseHTTPURL(AURL);
+    Parsed := ParseHTTPRequestURL(AURL);
   except
     { the engine refuses an invalid URL itself }
     on EHTTPError do

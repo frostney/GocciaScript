@@ -20,46 +20,10 @@ inputs:
 runs:
   using: composite
   steps:
-    # lwpt 1.0 is not released yet: this commit of its main builds in the runner. frostney/setup-lwpt replaces the
-    # next three steps when it is.
-    - id: lwpt
-      shell: bash
-      run: |
-        echo "commit=$(tr -d '[:space:]' < "$GITHUB_ACTION_PATH/lwpt-commit.txt")" >> "$GITHUB_OUTPUT"
-        if command -v cygpath > /dev/null; then
-          echo "directory=$(cygpath -m "$RUNNER_TEMP")/lwpt-bin" >> "$GITHUB_OUTPUT"
-        else
-          echo "directory=$RUNNER_TEMP/lwpt-bin" >> "$GITHUB_OUTPUT"
-        fi
-
-    - id: cache
-      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+    # The release that lwpt.toml's [dependencies] name too: lwpt and its packages move together.
+    - uses: frostney/setup-lwpt@69024b2f93fdfa2534c2fbc8acb124e0965d8c1d # main, 20 December 2026
       with:
-        path: ${{ steps.lwpt.outputs.directory }}
-        key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ steps.lwpt.outputs.commit }}-${{ hashFiles('toolchain.lock') }}
-
-    - if: steps.cache.outputs.cache-hit != 'true'
-      shell: bash
-      env:
-        COMMIT: ${{ steps.lwpt.outputs.commit }}
-        DIRECTORY: ${{ steps.lwpt.outputs.directory }}
-      run: |
-        set -euo pipefail
-        source=$(mktemp -d "$RUNNER_TEMP/lwpt-source.XXXXXX")
-        git init -q "$source"
-        git -C "$source" fetch -q --depth 1 https://github.com/frostney/lwpt.git "$COMMIT"
-        git -C "$source" checkout -q --detach FETCH_HEAD
-        (cd "$source" && sh bootstrap.sh)
-        mkdir -p "$DIRECTORY"
-        cp "$source"/build/lwpt* "$DIRECTORY/"
-        rm -rf "$source"
-
-    - shell: bash
-      env:
-        DIRECTORY: ${{ steps.lwpt.outputs.directory }}
-      run: |
-        echo "$DIRECTORY" >> "$GITHUB_PATH"
-        "$DIRECTORY/lwpt" --version
+        version: '1.0.0'
 
     - id: target
       shell: bash

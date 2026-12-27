@@ -104,7 +104,7 @@ path is not UTF-8, which a link swapped between the check and the open can lead 
 | `*.example.com` | any subdomain of `example.com`, not `example.com` itself |
 | `203.0.113.7`, `[2001:db8::1]:8080` | that address literal |
 | `10.0.0.0/8`, `2001:db8::/32` | any address literal in the range |
-| `private` | every private, loopback, and link-local destination |
+| `private` | every destination that is not globally reachable: private, loopback, link-local and the like |
 
 Any `net` allow or deny scope may begin with an optional uppercase or case-insensitive method prefix (`GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, or a `+`-joined combination such as `GET+HEAD`, followed by a space) to restrict that scope to those HTTP methods; an unprefixed scope covers all supported methods, the ones that change data on the server included, so a read-only grant is written `GET+HEAD`. A deny covers a whole host only without a prefix or with all six methods: `GET+HEAD+POST` lets the other three through ([ADR 0310](adr/0310-fetch-supports-put-patch-and-delete-requests.md)). Using `+` avoids colliding with the comma delimiter used in `--allow-net` and `--deny-net` lists. Duplicate or unknown methods in a prefix are invalid scopes. On redirects, each hop is judged with the method actually sent on that hop: `307` and `308` keep it, `303` changes every method but `HEAD` to `GET`, and `301` and `302` change only `POST` to `GET`. When a host is allowed for another method but not the requested one, `PermissionDenied` names the method and destination (for example `net: POST api.example.com`).
 
@@ -119,8 +119,9 @@ and `fetch` give a request's host, so `bücher.example` and
 a denial names the scope in that form. A scope ToASCII refuses is invalid, and
 so is one whose `*`, `/` or `private` only mapping makes, such as a full-width
 `＊` ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)). An IP or CIDR scope matches only a URL that names an
-address; host names are never resolved to match one. An IPv4-mapped IPv6
-address (`::ffff:169.254.169.254`) is judged as the IPv4 address it names. An IP
+address; host names are never resolved to match one. A host that ends in a number is an address or nothing, as in
+the URL Standard, so `010.0.0.1` and `8.8.8` are invalid scopes, as is an address with a zone identifier. An
+IPv4-mapped IPv6 address (`::ffff:169.254.169.254`) is judged as the IPv4 address it names. An IP
 or CIDR **deny** also matches the IPv4 host a NAT64 (`64:ff9b::/96`) or 6to4
 (`2002::/16`) address reaches: a deny on `169.254.169.254` covers
 `64:ff9b::a9fe:a9fe` and `2002:a9fe:a9fe::1`. An **allow** does not extend that
@@ -128,7 +129,8 @@ way — a 6to4 prefix names a relay site, not the IPv4 host, and NAT64 follows
 the same rule — so allowing `10.0.0.5` does not allow `2002:a00:5::1` or
 `64:ff9b::a00:5`; name those spellings explicitly to reach them.
 
-Private, loopback, link-local, CGNAT, and similar ranges are denied unless they
+Private, loopback, link-local, CGNAT, documentation, benchmarking, and similar
+ranges, every one that is not globally reachable, are denied unless they
 are **named**: either the `private` scope is allowed, or the destination address
 is covered by an explicit IP or CIDR allow. An unscoped allow does not name
 them, but an explicit range does, however broad: `0.0.0.0/0` covers loopback,
@@ -137,10 +139,11 @@ a port names the address for that port only: `127.0.0.1:18765` lifts the
 private refusal for port 18765, not for port 22, whether the URL names the
 address or a host name that resolves to it. A `private` **deny**
 wins over every allow, explicit addresses and ranges included. The
-[IANA IPv6 special-purpose registry](https://www.iana.org/assignments/iana-ipv6-special-registry/)
-defines the non-public IPv6 ranges. IPv4-mapped addresses, well-known NAT64
-(`64:ff9b::/96`) and 6to4 (`2002::/16`) also apply the IPv4 rules to the
-address they carry. Deprecated IPv4-compatible addresses are non-public.
+IANA special-purpose registries for [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/)
+and [IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) define
+these ranges. IPv4-mapped, deprecated IPv4-compatible and well-known NAT64
+(`64:ff9b::/96`) addresses are judged as the IPv4 address they carry. A 6to4
+address (`2002::/16`) is never public, whatever IPv4 address it carries.
 
 Fetch checks the URL's host before lookup and each numeric address before
 connecting. A rejected address is skipped, and the fetch fails with

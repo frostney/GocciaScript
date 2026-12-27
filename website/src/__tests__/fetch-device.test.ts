@@ -894,6 +894,8 @@ describe("the XMLHttpRequest device", () => {
 });
 
 describe("the constants the hosts share with the engine", () => {
+  /** The sources of lwpt's HTTP client, as lwpt installs them. */
+  const CLIENT_SOURCE = ".lwpt/modules/httpclient/packages/httpclient/source";
   /** A constant's value in a Pascal unit of the repository. */
   const pascalConstant = (file: string, name: string) => {
     const source = readFileSync(
@@ -926,20 +928,23 @@ describe("the constants the hosts share with the engine", () => {
   });
   test("the Node host asks for and undoes the content codings the built-in client does", () => {
     const source = readFileSync(
-      path.join(import.meta.dir, "../../../source/shared/ContentCoding.pas"),
+      path.join(
+        import.meta.dir,
+        "../../..",
+        CLIENT_SOURCE,
+        "HTTPClient.ContentCodings.pas",
+      ),
       "utf8",
     );
-    const text = (name: string) =>
-      source.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)';`))?.[1];
-    expect(text("ACCEPTED_CONTENT_CODINGS_HTTPS")).toBe(
-      ACCEPTED_CONTENT_CODINGS_HTTPS,
-    );
-    expect(text("ACCEPTED_CONTENT_CODINGS_HTTP")).toBe(
-      ACCEPTED_CONTENT_CODINGS_HTTP,
-    );
+    const [, http, httpsOnly] =
+      source.match(
+        /Result := '([^']*)';\s+if AIsHTTPS then\s+Result := Result \+ '([^']*)';/,
+      ) ?? [];
+    expect(http).toBe(ACCEPTED_CONTENT_CODINGS_HTTP);
+    expect(`${http}${httpsOnly}`).toBe(ACCEPTED_CONTENT_CODINGS_HTTPS);
     expect(
       pascalConstant(
-        "source/shared/ContentCoding.pas",
+        `${CLIENT_SOURCE}/HTTPClient.ContentCodings.pas`,
         "MAXIMUM_CONTENT_CODINGS",
       ),
     ).toBe(MAXIMUM_CONTENT_CODINGS);
@@ -950,7 +955,10 @@ describe("the constants the hosts share with the engine", () => {
   });
   test("the Node host follows as many redirects as the built-in client", () => {
     expect(
-      pascalConstant("source/shared/HTTPClient.pas", "MAX_REDIRECTS"),
+      pascalConstant(
+        `${CLIENT_SOURCE}/HTTPClient.Types.pas`,
+        "DEFAULT_MAXIMUM_REDIRECTS",
+      ),
     ).toBe(MAX_REDIRECTS);
   });
 });

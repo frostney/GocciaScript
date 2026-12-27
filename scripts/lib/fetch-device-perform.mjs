@@ -34,8 +34,9 @@ const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorizat
 const BODY_HEADERS = new Set(['content-encoding', 'content-language', 'content-location', 'content-type']);
 const FRAMING_HEADERS = new Set(['host', 'content-length', 'transfer-encoding']);
 const LOCALHOST_ADDRESSES = ['127.0.0.1', '::1'];
-// the built-in client's (HTTPClient.pas): a script's Host, Content-Length and Transfer-Encoding never
-// reach the server, as the client owns framing, and a request without a User-Agent gets this one
+// the built-in client's (lwpt's HTTPClient): a script's Host, Content-Length and Transfer-Encoding never
+// reach the server, as the client owns framing, and a request without a User-Agent gets
+// GocciaScript's (GOCCIA_USER_AGENT in source/units/Goccia.HTTP.pas)
 const CLIENT_USER_AGENT = 'GocciaScript/1.0';
 
 /** The script's headers as the built-in client sends them: without its framing headers, with a User-Agent. */
@@ -45,12 +46,12 @@ function clientHeaders(headers) {
   return sent;
 }
 
-// the content codings as the built-in client has them (ContentCoding.pas)
+// the content codings as the built-in client has them (HTTPClient.ContentCodings)
 export const ACCEPTED_CONTENT_CODINGS_HTTPS = 'gzip, deflate, br';
 export const ACCEPTED_CONTENT_CODINGS_HTTP = 'gzip, deflate';
 export const MAXIMUM_CONTENT_CODINGS = 5;
 
-/** The built-in client's Accept-Encoding for a hop whose request names none (HTTPClient.pas, AcceptedContentCodings). */
+/** The built-in client's Accept-Encoding for a hop whose request names none (HTTPClient.ContentCodings, Accepted). */
 function withAcceptEncoding(headers, scheme) {
   const names = new Set(headers.map(([name]) => name.toLowerCase()));
   if (names.has('accept-encoding')) return headers;
@@ -108,7 +109,7 @@ const CONTENT_DECODERS = new Map([
 ]);
 export const CONTENT_CODINGS = [...CONTENT_DECODERS.keys()];
 
-/** The body with its content codings undone, as the built-in client does it (ContentCoding.pas), but with zlib's
+/** The body with its content codings undone, as the built-in client does it (HTTPClient.ContentCodings), but with zlib's
  * words for what is wrong with a body that does not decode. */
 function decodeContentCodings(contentEncoding, body, limit) {
   const codings = contentEncoding
@@ -195,7 +196,7 @@ function requestOnce(url, address, method, headers, body, signal, transports = {
   const transport = url.protocol === 'https:' ? transports.https : transports.http;
   const family = address.includes(':') ? 6 : 4;
   const headerObj = Object.fromEntries(headers);
-  // the built-in client's rule (HTTPClient.pas): DELETE states only the length of a body it has
+  // the built-in client's rule (HTTPClient): DELETE states only the length of a body it has
   if (body.length > 0 || (method !== 'DELETE' && !isReadOnlyMethod(method))) {
     headerObj['content-length'] = String(body.length);
   }
@@ -273,7 +274,7 @@ export async function perform(request, deps = {}) {
         break;
       } catch (error) {
         if (signal?.aborted) throw new DeviceError(CLIENT_MESSAGES.timedOut);
-        failure = CLIENT_MESSAGES.connectFailed(address, portOf(url), error.code ?? error.message);
+        failure = CLIENT_MESSAGES.connectFailed(url.hostname.replace(/^\[|\]$/g, ''), portOf(url), error.code ?? error.message);
         // Never retry a request that may change something on another resolved address once
         // the TCP connection succeeded (request bytes may already be transmitted).
         if (!isReadOnlyMethod(method) && error && error.afterConnect) break;

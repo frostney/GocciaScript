@@ -798,13 +798,6 @@ jobs:
           retention-days: 1
           path: test-results.json
 
-      # HTTPClient.Test.pas resolves a loopback name only the hosts file lists,
-      # which the runner image does not have, to show fetch resolves through
-      # the system resolver. GOCCIA_HOSTS_FILE_FIXTURE makes that test fail,
-      # rather than skip, when the name is missing.
-      - name: Add hosts-file-only names
-        run: .github/scripts/add-hosts-file-fixtures.sh
-
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
@@ -814,8 +807,6 @@ jobs:
       # Each program runs with an empty temp folder of its own and fails when
       # it leaves anything there (fail-on-leftovers in lwpt.toml).
       - name: Run Pascal unit tests
-        env:
-          GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
         run: lwpt test --mode release
 
   benchmark:

@@ -181,13 +181,21 @@ try {
   # the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its host
   # (ADR 0374); the client's own refusal of it stays behind that
   check_with "a scoped IPv6 literal is an invalid URL" \
-    "--allow-net=[::1]:${IPV6_PORT}" 0 "
+    "--allow-net" 0 "
 try {
   await fetch('http://[::1%25lo]:${IPV6_PORT}/text')
 } catch (error) {
   console.log(error.message)
 }
 " "Invalid fetch URL: 'http://[::1%25lo]:${IPV6_PORT}/text' is not a valid URL without credentials"
+  check_with "an address grant does not cover the address with a zone" \
+    "--allow-net=[::1]:${IPV6_PORT}" 0 "
+try {
+  await fetch('http://[::1%25lo]:${IPV6_PORT}/text')
+} catch (error) {
+  console.log(error.name)
+}
+" "PermissionDenied"
   if [ -n "$IPV6_FIXTURE_HOST" ]; then
     check_with "the system resolver returns IPv6 for a hostname" \
       "--allow-net=${IPV6_FIXTURE_HOST}:${IPV6_PORT},[::1]:${IPV6_PORT}" 0 "
@@ -225,6 +233,14 @@ const data = await r.json()
 const val = data.headers['X-Goccia-Test'] || data.headers['x-goccia-test']
 console.log(val)
 " "hello123"
+
+check "a request names GocciaScript as its User-Agent unless the script names one" 0 "
+const agent = async (init) => {
+  const { headers } = await (await fetch('${BASE}/echo-headers', init)).json()
+  return Object.entries(headers).filter(([name]) => name.toLowerCase() === 'user-agent').map(([, value]) => value).join()
+}
+console.log(await agent(), await agent({ headers: { 'user-agent': 'own/2' } }))
+" "GocciaScript/1.0 own/2"
 
 # --- Headers init: pairs and a record's enumerable keys (WHATWG Fetch HeadersInit) ---
 check "headers given as name/value pairs are sent by name" 0 "

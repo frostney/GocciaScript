@@ -149,8 +149,8 @@ workflows:
         - packages/gocciascript/tsconfig.json
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
-        - source/shared/ContentCoding.pas
-        - source/shared/HTTPClient.pas
+        - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.ContentCodings.pas
+        - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.Types.pas
         - source/units/Goccia.FetchDevice.Protocol.pas
     wasm:
       reads:

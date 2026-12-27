@@ -1,8 +1,9 @@
-unit CompressedData;
+unit HTTPClient.CompressedData;
 
-{ What the decoders of compressed bytes share (Inflate, BrotliDecoder): the
-  bit reader, the prefix code tables, the output they grow, and the limits
-  that keep hostile input from taking unbounded memory or time.
+{ What the decoders of compressed bytes share (HTTPClient.Inflate,
+  HTTPClient.BrotliDecoder): the bit reader, the prefix code tables, the
+  output they grow, and the limits that keep hostile input from taking
+  unbounded memory or time.
 
   The input comes from a server. Every read is checked against its end, every
   copy against what was written, and every table entry is made before it is
@@ -10,7 +11,7 @@ unit CompressedData;
   output stops at a limit the caller gives, and a check the caller may give
   runs once every COMPRESSED_DATA_WORK_SLICE units of work. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
@@ -44,7 +45,7 @@ type
     FWorkLeft: Integer;
     procedure RunCheck;
     procedure GrowOutput(const ACount: Integer);
-    procedure Refill; {$IFDEF FPC}inline;{$ENDIF}
+    procedure Refill; inline;
     procedure RefillAtEnd;
     function DecodeLongSymbol(const ATables: TPrefixTables;
       const AEntry: UInt32; const ARootBits: Integer): Integer;
@@ -59,13 +60,13 @@ type
     { Where the output a distance may reach back to starts. }
     FWindowStart: Integer;
     { Counts AUnits (about a byte read or written, or a table entry made). }
-    procedure Work(const AUnits: Integer); {$IFDEF FPC}inline;{$ENDIF}
+    procedure Work(const AUnits: Integer); inline;
     { Makes up to 56 bits ready, fewer only at the input's end. }
-    procedure FillBits; {$IFDEF FPC}inline;{$ENDIF}
+    procedure FillBits; inline;
     { The next ACount (0 to 24) bits, the first one lowest. }
-    function ReadBits(const ACount: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}
+    function ReadBits(const ACount: Integer): Integer; inline;
     { Drops ACount bits that FillBits made ready. }
-    procedure DropBits(const ACount: Integer); {$IFDEF FPC}inline;{$ENDIF}
+    procedure DropBits(const ACount: Integer); inline;
     { Drops the bits left of a started byte and returns them. }
     function AlignToByte: Integer;
     { After AlignToByte: the index of the next unread byte of FInput. }
@@ -84,8 +85,8 @@ type
       const ASymbol, ARootBits: Integer): Integer;
     { The next symbol of the code at ATable. FillBits comes first. }
     function DecodeSymbol(const ATables: TPrefixTables;
-      const ATable, ARootBits: Integer): Integer; {$IFDEF FPC}inline;{$ENDIF}
-    procedure WriteByte(const AValue: Byte); {$IFDEF FPC}inline;{$ENDIF}
+      const ATable, ARootBits: Integer): Integer; inline;
+    procedure WriteByte(const AValue: Byte); inline;
     procedure WriteBytes(const ASource: Pointer; const ACount: Integer);
     { Repeats the ACount bytes that start ADistance bytes back. }
     procedure CopyBack(const ADistance, ACount: Integer);
@@ -171,8 +172,7 @@ begin
   if Length(FInput) - FInputPosition >= SizeOf(UInt64) then
   begin
     FBitBuffer := FBitBuffer or
-      ({$IFDEF FPC}LEtoN(Unaligned{$ENDIF}(PUInt64(
-      @FInput[FInputPosition])^){$IFDEF FPC}){$ENDIF} shl FBitCount);
+      (LEtoN(Unaligned(PUInt64(@FInput[FInputPosition])^)) shl FBitCount);
     Loaded := (63 - FBitCount) shr 3;
     Inc(FInputPosition, Loaded);
     Inc(FBitCount, Loaded shl 3);

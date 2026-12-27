@@ -1,24 +1,22 @@
-unit HTTP2Connection;
+unit HTTPClient.HTTP2Connection;
 
 { An HTTP/2 connection that several requests use at the same time, each on the
   thread that performs it. The connection has no thread of its own: of the
   threads that wait for a response, one waits for the socket and reads for all
   of them, and hands that role on when its own response has arrived. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
-{$IFNDEF GOCCIA_NO_SOCKETS}
 uses
   SyncObjs,
   SysUtils,
 
-  Goccia.CriticalSections,
-  HTTP2Session,
-  HTTPConnection,
-  HTTPTypes,
-  NetworkCancellation;
+  HTTPClient.Connection,
+  HTTPClient.HTTP2Session,
+  HTTPClient.Limits,
+  HTTPClient.Types;
 
 type
   THTTP2Outcome = (
@@ -30,12 +28,16 @@ type
     hoRefused,
     { The connection ended before the response began. }
     hoLost,
+    { The request's limits ended it. }
+    hoEnded,
     hoFailed);
 
   THTTP2Response = record
     Outcome: THTTP2Outcome;
-    { Why the outcome is not hoAnswered. }
+    { Why the outcome is hoRefused, hoLost or hoFailed. }
     Error: string;
+    { The error is a body larger than the request takes. }
+    IsTooLarge: Boolean;
     { These are as THTTP2Stream has them. }
     RequestHeaders: THTTPHeaders;
     RequestHeaderBytes: Integer;
@@ -53,12 +55,13 @@ type
   public
     Stream: THTTP2Stream;
     StopsAtRedirect: Boolean;
+    { nil until the thread waits for another one that reads: a program with one
+      thread needs no thread manager. }
     Event: TEvent;
-    constructor Create(const AStream: THTTP2Stream;
-      const AStopsAtRedirect: Boolean);
     destructor Destroy; override;
 
     function IsDone: Boolean;
+    procedure Wake;
   end;
 
   THTTP2Use = (
@@ -75,7 +78,7 @@ type
   private
     FReferenceCount: Integer;
     { Guards everything below. }
-    FLock: TGocciaCriticalSection;
+    FLock: TRTLCriticalSection;
     FConnection: THTTPConnection;
     FSession: THTTP2Session;
     FUses: Integer;
@@ -98,8 +101,9 @@ type
       const AMilliseconds: Integer);
   public
     { Takes over AConnection, whose TLS handshake chose HTTP/2. The caller has
-      the first use. }
-    constructor Create(const AConnection: THTTPConnection);
+      the first use. AMaximumHeaderBytes limits each response's fields. }
+    constructor Create(const AConnection: THTTPConnection;
+      const AMaximumHeaderBytes: Integer);
     destructor Destroy; override;
     procedure AddReference;
     procedure Release;
@@ -115,22 +119,22 @@ type
     { Performs one request of a use. AStopsAtRedirect: a redirect status is
       the answer, whose body is not waited for. }
     function Perform(const ARequest: THTTP2Request;
-      const AStopsAtRedirect: Boolean; const ADeadlineNanoseconds: Int64;
-      const ACancellation: TNetworkCancellation): THTTP2Response;
+      const AStopsAtRedirect: Boolean;
+      const ALimits: THTTPRequestLimits): THTTP2Response;
 
     { When its last use ended, or 0 while it has one. }
     function IdleSinceNanoseconds: Int64;
-    function Origin: string;
-    function Address: string;
+    function Address: THTTPAddress;
+    {$IFDEF HTTPCLIENT_TESTING}
+    { Test-only: it was idle for ASeconds longer. }
+    procedure Age(const ASeconds: Integer);
+    {$ENDIF}
   end;
-{$ENDIF}
 
 implementation
 
-{$IFNDEF GOCCIA_NO_SOCKETS}
 uses
-  Goccia.TimingUtils,
-  TransportSecurity;
+  HTTPClient.Clock;
 
 const
   { As much as one TLS record holds, and how many are read before the output
@@ -151,15 +155,6 @@ const
 
 { THTTP2Waiter }
 
-constructor THTTP2Waiter.Create(const AStream: THTTP2Stream;
-  const AStopsAtRedirect: Boolean);
-begin
-  inherited Create;
-  Stream := AStream;
-  StopsAtRedirect := AStopsAtRedirect;
-  Event := TEvent.Create(nil, False, False, '');
-end;
-
 destructor THTTP2Waiter.Destroy;
 begin
   Event.Free;
@@ -169,40 +164,51 @@ end;
 function THTTP2Waiter.IsDone: Boolean;
 begin
   Result := Stream.IsFinished or
-    (StopsAtRedirect and IsRedirectStatus(Stream.StatusCode));
+    (StopsAtRedirect and IsHTTPRedirectStatus(Stream.StatusCode));
+end;
+
+procedure THTTP2Waiter.Wake;
+begin
+  if Assigned(Event) then
+    Event.SetEvent;
 end;
 
 { THTTP2Connection }
 
-constructor THTTP2Connection.Create(const AConnection: THTTPConnection);
+constructor THTTP2Connection.Create(const AConnection: THTTPConnection;
+  const AMaximumHeaderBytes: Integer);
 begin
   inherited Create;
   FReferenceCount := 1;
   FUses := 1;
-  CriticalSectionInit(FLock);
+  InitCriticalSection(FLock);
   FConnection := AConnection;
-  { No one request's deadline or cancellation ends it any more. }
-  FConnection.Bind(0, nil);
-  FSession := THTTP2Session.Create(MAX_HTTP_RESPONSE_HEADER_BYTES);
+  FSession := THTTP2Session.Create(AMaximumHeaderBytes);
   SetLength(FInput, INPUT_BYTES);
 end;
 
 destructor THTTP2Connection.Destroy;
 begin
   FSession.Free;
-  CloseIdleConnection(FConnection);
-  CriticalSectionDone(FLock);
+  FConnection.Free;
+  DoneCriticalSection(FLock);
   inherited;
 end;
 
 procedure THTTP2Connection.AddReference;
 begin
-  AtomicIncrementInt32(FReferenceCount);
+  InterlockedIncrement(FReferenceCount);
 end;
 
+{ The barriers are as in TNetworkCancellation.Release. }
 procedure THTTP2Connection.Release;
+var
+  Remaining: Integer;
 begin
-  if AtomicDecrementInt32(FReferenceCount) = 0 then
+  ReadWriteBarrier;
+  Remaining := InterlockedDecrement(FReferenceCount);
+  ReadWriteBarrier;
+  if Remaining = 0 then
     Free;
 end;
 
@@ -213,7 +219,7 @@ begin
   FOutput := nil;
   FOutputOffset := 0;
   FSession.EndConnection(AError);
-  ShutDownHTTPSocket(FConnection.Socket);
+  FConnection.ShutDown;
   WakeWaiters;
 end;
 
@@ -232,16 +238,16 @@ begin
         if Length(FOutput) = 0 then
           Exit;
       end;
-      Count := TransportSecurityWriteNow(FConnection.Transport,
-        @FOutput[FOutputOffset], Length(FOutput) - FOutputOffset);
+      Count := FConnection.SendNow(@FOutput[FOutputOffset],
+        Length(FOutput) - FOutputOffset);
       if Count > 0 then
         Inc(FOutputOffset, Count);
     until Count <= 0;
-    FWriteNeedsRoom := Count = TRANSPORT_WANTS_WRITE;
+    FWriteNeedsRoom := Count = HTTP_WANTS_WRITE;
     if Count = 0 then
       Lose(CONNECTION_CLOSED_ERROR);
   except
-    on E: ETransportSecurityError do
+    on E: EHTTPError do
       Lose(E.Message);
   end;
 end;
@@ -258,8 +264,8 @@ begin
     while (Reads < READS_BEFORE_SENDING) and (FSession.Error = '') and
       (FSession.OutputLength < UNSENT_OUTPUT_MAXIMUM) do
     begin
-      Count := TransportSecurityReadNow(FConnection.Transport, FInput);
-      FReadNeedsRoom := Count = TRANSPORT_WANTS_WRITE;
+      Count := FConnection.ReceiveNow(FInput);
+      FReadNeedsRoom := Count = HTTP_WANTS_WRITE;
       if Count < 0 then
         Break;
       Result := True;
@@ -270,7 +276,7 @@ begin
       Inc(Reads);
     end;
   except
-    on E: ETransportSecurityError do
+    on E: EHTTPError do
     begin
       Result := True;
       Lose(E.Message);
@@ -286,38 +292,34 @@ var
 begin
   for Waiter in FWaiters do
     if Waiter.IsDone then
-      Waiter.Event.SetEvent;
+      Waiter.Wake;
 end;
 
-{ Waits, for AMilliseconds (-1: no limit) at most, until there may be something
-  for AWaiter's thread to do. }
+{ Waits, for AMilliseconds at most, until there may be something for AWaiter's
+  thread to do. }
 procedure THTTP2Connection.Await(const AWaiter: THTTP2Waiter;
   const AMilliseconds: Integer);
 var
-  Descriptors: array[0..0] of TSocketPollDescriptor;
   Milliseconds: Integer;
-  WillRead: Boolean;
+  ForRead, ForWrite, WillRead: Boolean;
 begin
   if FIsAwaited and not FWriteNeedsRoom then
   begin
-    CriticalSectionLeave(FLock);
+    if not Assigned(AWaiter.Event) then
+      AWaiter.Event := TEvent.Create(nil, False, False, '');
+    LeaveCriticalSection(FLock);
     try
       AWaiter.Event.WaitFor(Cardinal(AMilliseconds));
     finally
-      CriticalSectionEnter(FLock);
+      EnterCriticalSection(FLock);
     end;
     Exit;
   end;
 
   WillRead := not FIsAwaited;
-  Descriptors[0].fd := FConnection.Socket;
-  Descriptors[0].events := 0;
-  Descriptors[0].revents := 0;
-  if WillRead and (FSession.OutputLength < UNSENT_OUTPUT_MAXIMUM) then
-    Descriptors[0].events := SOCKET_POLL_READABLE;
-  if FWriteNeedsRoom or FReadNeedsRoom then
-    Descriptors[0].events := Descriptors[0].events or SOCKET_POLL_WRITABLE;
-  if Descriptors[0].events = 0 then
+  ForRead := WillRead and (FSession.OutputLength < UNSENT_OUTPUT_MAXIMUM);
+  ForWrite := FWriteNeedsRoom or FReadNeedsRoom;
+  if not ForRead and not ForWrite then
   begin
     { Its output is full, and TLS wants to read before it writes. }
     Lose(CONNECTION_STALLED_ERROR);
@@ -326,13 +328,13 @@ begin
   Milliseconds := AMilliseconds;
   if WillRead then
     FIsAwaited := True
-  else if (Milliseconds < 0) or (Milliseconds > ROLE_POLL_MILLISECONDS) then
+  else if Milliseconds > ROLE_POLL_MILLISECONDS then
     Milliseconds := ROLE_POLL_MILLISECONDS;
-  CriticalSectionLeave(FLock);
+  LeaveCriticalSection(FLock);
   try
-    PollSockets(Descriptors, 1, Milliseconds);
+    FConnection.WaitUntilReady(ForRead, ForWrite, Milliseconds);
   finally
-    CriticalSectionEnter(FLock);
+    EnterCriticalSection(FLock);
     if WillRead then
       FIsAwaited := False;
   end;
@@ -340,7 +342,7 @@ end;
 
 function THTTP2Connection.TryUse: THTTP2Use;
 begin
-  CriticalSectionEnter(FLock);
+  EnterCriticalSection(FLock);
   try
     if not FIsAwaited then
     begin
@@ -355,54 +357,45 @@ begin
     AddReference;
     Result := huGranted;
   finally
-    CriticalSectionLeave(FLock);
+    LeaveCriticalSection(FLock);
   end;
 end;
 
 function THTTP2Connection.StreamsMaximum(out AIsSettled: Boolean): Int64;
 begin
-  CriticalSectionEnter(FLock);
+  EnterCriticalSection(FLock);
   AIsSettled := FSession.HasPeerSettings;
   Result := FSession.StreamsMaximum;
-  CriticalSectionLeave(FLock);
+  LeaveCriticalSection(FLock);
 end;
 
 procedure THTTP2Connection.ExpectStreamsMaximum(const ACount: Int64);
 begin
-  CriticalSectionEnter(FLock);
+  EnterCriticalSection(FLock);
   FSession.ExpectStreamsMaximum(ACount);
-  CriticalSectionLeave(FLock);
+  LeaveCriticalSection(FLock);
 end;
 
 procedure THTTP2Connection.EndUse;
 begin
-  CriticalSectionEnter(FLock);
+  EnterCriticalSection(FLock);
   try
     Dec(FUses);
     if FUses = 0 then
-      FIdleSinceNanoseconds := GetNanoseconds;
+      FIdleSinceNanoseconds := MonotonicNanoseconds;
   finally
-    CriticalSectionLeave(FLock);
+    LeaveCriticalSection(FLock);
   end;
   Release;
 end;
 
 function THTTP2Connection.Perform(const ARequest: THTTP2Request;
-  const AStopsAtRedirect: Boolean; const ADeadlineNanoseconds: Int64;
-  const ACancellation: TNetworkCancellation): THTTP2Response;
+  const AStopsAtRedirect: Boolean;
+  const ALimits: THTTPRequestLimits): THTTP2Response;
 var
+  IsOver: Boolean;
   Stream: THTTP2Stream;
   Waiter: THTTP2Waiter;
-
-  { Why the request ends before its response, or ''. }
-  function EndReason: string;
-  begin
-    Result := '';
-    if NetworkCancelled(ACancellation) then
-      Result := HTTP_REQUEST_CANCELLED_MESSAGE
-    else if DeadlinePassed(ADeadlineNanoseconds) then
-      Result := HTTP_REQUEST_TIMED_OUT_MESSAGE;
-  end;
 
   procedure DropWaiter;
   var
@@ -416,7 +409,7 @@ var
 
 begin
   Result := Default(THTTP2Response);
-  CriticalSectionEnter(FLock);
+  EnterCriticalSection(FLock);
   try
     if not FSession.CanOpenStream then
     begin
@@ -426,19 +419,21 @@ begin
     end;
     Result.FollowedAnother := FHasAnswered;
     Stream := FSession.OpenStream(ARequest);
-    Waiter := THTTP2Waiter.Create(Stream, AStopsAtRedirect);
+    Waiter := THTTP2Waiter.Create;
+    Waiter.Stream := Stream;
+    Waiter.StopsAtRedirect := AStopsAtRedirect;
+    IsOver := False;
     try
       Insert(Waiter, FWaiters, Length(FWaiters));
       repeat
         SendOutput;
         if Waiter.IsDone then
           Break;
-        Result.Error := EndReason;
-        if Result.Error <> '' then
+        IsOver := ALimits.AreOver;
+        if IsOver then
           Break;
         if FIsAwaited or not ReadInput then
-          Await(Waiter, Integer(RequestWaitMilliseconds(ADeadlineNanoseconds,
-            ACancellation)));
+          Await(Waiter, ALimits.WaitMilliseconds);
       until Waiter.IsDone;
 
       Result.RequestHeaders := Stream.RequestHeaders;
@@ -450,11 +445,13 @@ begin
       Result.SentNanoseconds := Stream.SentNanoseconds;
       Result.AnsweredNanoseconds := Stream.AnsweredNanoseconds;
       Result.FinishedNanoseconds := Stream.FinishedNanoseconds;
-      if Result.Error = '' then
-        Result.Error := Stream.Error;
+      Result.Error := Stream.Error;
+      Result.IsTooLarge := Stream.IsTooLarge;
       if Stream.IsFinished then
         Result.Body := Stream.ResponseBody;
-      if Result.Error = '' then
+      if IsOver then
+        Result.Outcome := hoEnded
+      else if Result.Error = '' then
         Result.Outcome := hoAnswered
       else if Stream.IsRefused then
         Result.Outcome := hoRefused
@@ -471,32 +468,35 @@ begin
         thread has unsent bytes: only what is read lets more of a request go,
         and the thread that read it waits until they are written. }
       if not FIsAwaited and (Length(FWaiters) > 0) then
-        FWaiters[0].Event.SetEvent;
+        FWaiters[0].Wake;
     end;
   finally
-    CriticalSectionLeave(FLock);
+    LeaveCriticalSection(FLock);
   end;
 end;
 
 function THTTP2Connection.IdleSinceNanoseconds: Int64;
 begin
-  CriticalSectionEnter(FLock);
+  EnterCriticalSection(FLock);
   if FUses = 0 then
     Result := FIdleSinceNanoseconds
   else
     Result := 0;
-  CriticalSectionLeave(FLock);
+  LeaveCriticalSection(FLock);
 end;
 
-function THTTP2Connection.Origin: string;
+{$IFDEF HTTPCLIENT_TESTING}
+procedure THTTP2Connection.Age(const ASeconds: Integer);
 begin
-  Result := FConnection.Origin;
+  EnterCriticalSection(FLock);
+  Dec(FIdleSinceNanoseconds, Int64(ASeconds) * 1000000000);
+  LeaveCriticalSection(FLock);
 end;
+{$ENDIF}
 
-function THTTP2Connection.Address: string;
+function THTTP2Connection.Address: THTTPAddress;
 begin
   Result := FConnection.Address;
 end;
-{$ENDIF}
 
 end.

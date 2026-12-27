@@ -14,7 +14,7 @@ program FetchTransportTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, HTTPClient, HTTPTypes, NetworkCancellation,
+  Classes, SysUtils, Goccia.HTTP, HTTPClient.Cancellation, HTTPClient.Connections, HTTPClient.Types,
   Goccia.CapabilityAudit,
   Goccia.Capabilities,
   Goccia.CLI.SandboxHost,
@@ -341,7 +341,7 @@ begin
   Check(Length(T.Last.Body) = 0, 'no request body');
   Check(T.Last.Redirect = hrmFollow, 'redirect follow by default');
   Check(T.Last.TimeoutMilliseconds = 0, 'no deadline without a timeout or a signal timeout');
-  Check(T.Last.MaxResponseBytes = DEFAULT_MAX_RESPONSE_BODY_BYTES, 'the resolved default ceiling');
+  Check(T.Last.MaxResponseBytes = DEFAULT_FETCH_RESPONSE_BYTES, 'the resolved default ceiling');
   Check(T.Last.Capabilities.AllowsNetHost('example.test', 80), 'the engine''s capability set');
 
   { the redirect mode, a HEAD request, the run's deadline and a signal timeout, the ceiling the engine sets }
@@ -711,7 +711,7 @@ var T: TTestTransport; Ref: IGocciaFetchTransport; First: string; Canceller: TCa
 begin
   T := TTestTransport.Create(mForward);
   Ref := T;
-  T.Connections := CreateHTTPConnections;
+  T.Connections := THTTPConnectionPool.Create;
   try
     First := RunWith(Ref, READ_PORT_SCRIPT);
     Expect(RunWith(Ref, READ_PORT_SCRIPT), First, 'the next engine''s request uses the connection the first one left');

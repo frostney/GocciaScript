@@ -1,4 +1,4 @@
-unit HTTP2Session;
+unit HTTPClient.HTTP2Session;
 
 { The client's side of one HTTP/2 connection (RFC 9113) without its socket:
   Receive takes the bytes that arrived, TakeOutput returns the bytes to send,
@@ -9,15 +9,15 @@ unit HTTP2Session;
   bounded: the header block being read, HPACK's table, each stream's body, and
   the answers to the frames of one Receive. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
 uses
   SysUtils,
 
-  HPACK,
-  HTTPTypes;
+  HTTPClient.HPACK,
+  HTTPClient.Types;
 
 const
   { The name the protocol has in a TLS handshake (ALPN). }
@@ -60,7 +60,7 @@ type
     FDeclaredLength: Int64;
     FBody: TBytes;
     FBodyLength: Integer;
-    FIsFinished, FIsRefused: Boolean;
+    FIsFinished, FIsRefused, FIsTooLarge: Boolean;
     FError: string;
     FSentNanoseconds, FAnsweredNanoseconds, FFinishedNanoseconds: Int64;
     function IsRequestSent: Boolean;
@@ -79,11 +79,13 @@ type
     { The response arrived whole, or Error says why it did not. }
     property IsFinished: Boolean read FIsFinished;
     property Error: string read FError;
+    { The error is a body larger than MaximumResponseBytes. }
+    property IsTooLarge: Boolean read FIsTooLarge;
     { The server did nothing with the request, so any request may be sent
       again on another connection (RFC 9113 section 8.7). }
     property IsRefused: Boolean read FIsRefused;
     { When the request's last frame was taken, the response's first field
-      arrived and the response ended (GetNanoseconds), or 0. }
+      arrived and the response ended (MonotonicNanoseconds), or 0. }
     property SentNanoseconds: Int64 read FSentNanoseconds;
     property AnsweredNanoseconds: Int64 read FAnsweredNanoseconds;
     property FinishedNanoseconds: Int64 read FFinishedNanoseconds;
@@ -130,6 +132,7 @@ type
     procedure RefuseStream(const AStream: THTTP2Stream; const AError: string);
     procedure ResetStream(const AStream: THTTP2Stream; const ACode: Cardinal;
       const AError: string);
+    procedure RefuseLargeBody(const AStream: THTTP2Stream);
     procedure FailConnection(const ACode: Cardinal; const AError: string);
     procedure ReadFrame;
     procedure ReadData(const AIdentifier: Integer; const AFlags: Byte;
@@ -192,7 +195,8 @@ implementation
 uses
   Math,
 
-  Goccia.TimingUtils;
+  HTTPClient.Clock,
+  HTTPClient.Framing;
 
 const
   CONNECTION_PREFACE = 'PRI * HTTP/2.0'#13#10#13#10'SM'#13#10#13#10;
@@ -275,7 +279,12 @@ const
     to the server's table, so no size the server asks for needs an answer. }
   EMPTY_HPACK_TABLE = $20;
 
-  LONG_BODY_ERROR = 'HTTP response body is longer than its declared length';
+  MALFORMED_RESPONSE_ERROR = 'Invalid HTTP response: %s';
+  LONG_BODY_ERROR =
+    'Invalid HTTP response: body longer than its declared length';
+  SHORT_BODY_ERROR = 'Invalid HTTP response: truncated fixed-length body';
+  HEADER_LIMIT_ERROR =
+    'HTTP response headers exceed configured limit of %d bytes';
   WRONG_SIZE_ERROR = 'a frame has the wrong size';
   WRONG_SETTINGS_ERROR = 'the server''s settings are not allowed';
   LARGE_WINDOW_ERROR = 'the server''s window is too large';
@@ -375,7 +384,7 @@ var
   Status: Int64;
 begin
   if (Length(AText) = STATUS_DIGITS) and
-     TryParseHTTPContentLength(AText, Status) then
+     TryParseHTTPLength(AText, 10, Status) then
     Result := Integer(Status)
   else
     Result := 0;
@@ -523,7 +532,7 @@ begin
       Dec(FSendWindow, Size);
       FEmptyFrameCount := 0;
       if Size = Unsent then
-        Stream.FSentNanoseconds := GetNanoseconds;
+        Stream.FSentNanoseconds := MonotonicNanoseconds;
       HasAdded := True;
     end;
   until not HasAdded;
@@ -618,7 +627,7 @@ begin
   Result.FRequestHeaderBytes := Length(Block);
   AppendHeaderBlock(Result.FIdentifier, Block, Length(ARequest.Body) = 0);
   if Length(ARequest.Body) = 0 then
-    Result.FSentNanoseconds := GetNanoseconds;
+    Result.FSentNanoseconds := MonotonicNanoseconds;
 end;
 
 procedure THTTP2Session.CloseStream(const AStream: THTTP2Stream);
@@ -644,7 +653,7 @@ procedure THTTP2Session.EndStream(const AStream: THTTP2Stream;
 begin
   AStream.FIsFinished := True;
   AStream.FError := AError;
-  AStream.FFinishedNanoseconds := GetNanoseconds;
+  AStream.FFinishedNanoseconds := MonotonicNanoseconds;
 end;
 
 { The server says it did nothing with AStream's request. One it has begun to
@@ -661,6 +670,12 @@ procedure THTTP2Session.ResetStream(const AStream: THTTP2Stream;
 begin
   AppendNumberFrame(FRAME_RST_STREAM, AStream.FIdentifier, ACode);
   EndStream(AStream, AError);
+end;
+
+procedure THTTP2Session.RefuseLargeBody(const AStream: THTTP2Stream);
+begin
+  AStream.FIsTooLarge := True;
+  ResetStream(AStream, CODE_CANCEL, 'the response body is too large');
 end;
 
 procedure THTTP2Session.EndConnection(const AError: string);
@@ -858,13 +873,12 @@ begin
      (Stream.FHasNoResponseBody and (Length(Data) > 0)) then
   begin
     ResetStream(Stream, CODE_PROTOCOL_ERROR,
-      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, ['data without a place in it']));
+      Format(MALFORMED_RESPONSE_ERROR, ['data without a place in it']));
     Exit;
   end;
   if Length(Data) > Stream.FMaximumBodyBytes - Stream.FBodyLength then
   begin
-    ResetStream(Stream, CODE_CANCEL,
-      Format(HTTP_BODY_LIMIT_MESSAGE, [Stream.FMaximumBodyBytes]));
+    RefuseLargeBody(Stream);
     Exit;
   end;
   if (Stream.FDeclaredLength >= 0) and
@@ -943,13 +957,15 @@ begin
     ReadFields(Stream, Headers, Size, FBlockEndsStream)
   else
     ResetStream(Stream, CODE_CANCEL,
-      Format(HTTP_RESPONSE_LIMIT_MESSAGE, [FMaximumHeaderBytes]));
+      Format(HEADER_LIMIT_ERROR, [FMaximumHeaderBytes]));
 end;
 
 // RFC 9113 sections 8.1 to 8.3
 procedure THTTP2Session.ReadFields(const AStream: THTTP2Stream;
   const AHeaders: THTTPHeaders; const ABlockBytes: Integer;
   const AEndsStream: Boolean);
+const
+  FIRST_STATUS = 100;
 var
   Declared: Int64;
   Fields: THTTPHeaders;
@@ -958,12 +974,12 @@ var
   procedure Refuse(const AReason: string);
   begin
     ResetStream(AStream, CODE_PROTOCOL_ERROR,
-      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, [AReason]));
+      Format(MALFORMED_RESPONSE_ERROR, [AReason]));
   end;
 
 begin
   if AStream.FAnsweredNanoseconds = 0 then
-    AStream.FAnsweredNanoseconds := GetNanoseconds;
+    AStream.FAnsweredNanoseconds := MonotonicNanoseconds;
   First := 0;
   Status := 0;
   { A second block is the trailer section, which has no status. }
@@ -975,7 +991,8 @@ begin
       Exit;
     end;
     Status := ParseStatus(AHeaders[0].Value);
-    if (Status < HTTP_STATUS_FIRST) or (Status = HTTP_STATUS_SWITCHING_PROTOCOLS) then
+    if (Status < FIRST_STATUS) or
+       (Status = HTTP_STATUS_SWITCHING_PROTOCOLS) then
     begin
       Refuse('a status that is none');
       Exit;
@@ -1003,17 +1020,22 @@ begin
     Exit;
   end;
   { An interim response: the final one follows. }
-  if Status < HTTP_STATUS_FIRST_FINAL then
+  if IsHTTPInterimStatus(Status) then
   begin
     if AEndsStream then
       Refuse('no final status');
     Exit;
   end;
 
-  if not TryReadHTTPContentLength(Fields, Declared) then
-  begin
-    Refuse(HTTP_MALFORMED_LENGTH_REASON);
-    Exit;
+  try
+    if not TryGetHTTPContentLength(Fields, Declared) then
+      Declared := -1;
+  except
+    on E: EHTTPError do
+    begin
+      ResetStream(AStream, CODE_PROTOCOL_ERROR, E.Message);
+      Exit;
+    end;
   end;
 
   FEmptyFrameCount := 0;
@@ -1025,8 +1047,7 @@ begin
   if not AStream.FHasNoResponseBody then
     AStream.FDeclaredLength := Declared;
   if AStream.FDeclaredLength > AStream.FMaximumBodyBytes then
-    ResetStream(AStream, CODE_CANCEL,
-      Format(HTTP_BODY_LIMIT_MESSAGE, [AStream.FMaximumBodyBytes]))
+    RefuseLargeBody(AStream)
   else if AEndsStream then
     CompleteResponse(AStream);
 end;
@@ -1036,7 +1057,7 @@ begin
   if (AStream.FDeclaredLength >= 0) and
      (AStream.FDeclaredLength <> AStream.FBodyLength) then
   begin
-    ResetStream(AStream, CODE_PROTOCOL_ERROR, HTTP_BODY_CUT_SHORT_MESSAGE);
+    ResetStream(AStream, CODE_PROTOCOL_ERROR, SHORT_BODY_ERROR);
     Exit;
   end;
   { The server answered without the rest of the request (section 8.1). }
@@ -1160,10 +1181,10 @@ begin
   Inc(Stream.FSendWindow, Value);
   if Value = 0 then
     ResetStream(Stream, CODE_PROTOCOL_ERROR,
-      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, ['a window that does not grow']))
+      Format(MALFORMED_RESPONSE_ERROR, ['a window that does not grow']))
   else if Stream.FSendWindow > WINDOW_MAXIMUM then
     ResetStream(Stream, CODE_FLOW_CONTROL_ERROR,
-      Format(HTTP_MALFORMED_RESPONSE_MESSAGE, ['a window that is too large']));
+      Format(MALFORMED_RESPONSE_ERROR, ['a window that is too large']));
 end;
 
 end.

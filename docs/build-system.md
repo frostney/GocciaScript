@@ -679,7 +679,7 @@ Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchai
 GocciaScript/
 ├── lwpt.toml          # Package, build entries, tests and formatter
 ├── lwpt.lock          # The exact versions of lwpt's packages
-├── .lwpt/             # Those packages (cli, semver, testing), written by lwpt install
+├── .lwpt/             # Those packages (cli, httpclient, semver, testing), written by lwpt install
 ├── scripts/hooks/     # What a build runs before and after compiling
 ├── source/
 │   ├── app/              # CLI applications
@@ -749,10 +749,6 @@ RegExp embeds this generated UCD resource by default through `source/shared/Gocc
 ### Generated Encoding Data
 
 `source/generated/Generated.EncodingData.pas` is produced by `scripts/generate-encoding-data.js` from `encodings.json` and `indexes.json` at one commit of the Encoding Standard's repository (whatwg/encoding; the commit is the script's default and is recorded in the unit): the labels of every encoding but the replacement encoding, sorted for the label lookup; each single-byte encoding's index, with the one the script writes for x-user-defined (U+F780 to U+F7FF for the bytes 0x80 to 0xFF); and the indexes the legacy multi-byte decoders read (index gb18030 and its ranges, index Big5, index jis0208, index jis0212 and index EUC-KR), each trimmed to the pointers from its first to its last with a code point, which `TextDecoder` decodes with ([Built-ins](built-ins.md#textdecoder)). Run it again with a newer commit to take the standard's changes.
-
-### Generated Brotli Data
-
-`source/generated/Generated.BrotliData.pas` is produced by `scripts/generate-brotli-data.js` from one commit of the reference implementation (google/brotli; the commit is the script's default and is recorded in the unit): the format's static dictionary and its 121 word transforms, which `BrotliDecoder` reads for [compressed responses](built-ins-fetch.md#compressed-responses). The format fixes both, so the script refuses a dictionary whose SHA-256 is not the one it knows.
 
 ## CI/CD
 

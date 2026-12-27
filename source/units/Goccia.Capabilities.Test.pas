@@ -150,8 +150,8 @@ begin
     TestAllowsUnscoped);
   Test('A trailing dot names the same host', TestNetTrailingDot);
   Test('IPv4-mapped IPv6 literals are judged as IPv4', TestNetMappedIPv6);
-  Test('NAT64, 6to4, and IPv4-compatible forms of private addresses stay ' +
-    'private', TestNetEmbeddedIPv4Ranges);
+  Test('NAT64 and IPv4-compatible addresses are judged as the IPv4 address, ' +
+    '6to4 ones are never public', TestNetEmbeddedIPv4Ranges);
   Test('IP and CIDR denies match the IPv4 host a NAT64 or 6to4 address ' +
     'embeds; allows do not', TestNetEmbeddedIPv4Scopes);
   Test('A trailing dot on an IP-literal scope names the same address',
@@ -815,7 +815,7 @@ begin
   Expect<Boolean>(Capabilities.AllowsNetAddress('example.com', 80,
     '198.51.100.9')).ToBe(False);
   Expect<Boolean>(Capabilities.AllowsNetAddress('example.com', 80,
-    '203.0.113.9')).ToBe(True);
+    '93.184.216.34')).ToBe(True);
 end;
 
 procedure TCapabilitiesTests.TestNetIPv6;
@@ -1319,7 +1319,7 @@ begin
     .ToBe(False);
   Expect<Boolean>(Capabilities.AllowsNetAddress('example.com', 80,
     '2002:808:808::1'))
-    .ToBe(True);
+    .ToBe(False);
   Expect<Boolean>(Capabilities.AllowsNetAddress('example.com', 80,
     '2606:4700::1111'))
     .ToBe(True);
@@ -1421,15 +1421,15 @@ begin
     '127.0.0.1')).ToBe(True);
   { A port-scoped deny applies to its port; with no port known it applies. }
   Capabilities := TGocciaCapabilities.None.Allow(gcNet)
-    .Deny(gcNet, '198.51.100.7:22');
-  Expect<Boolean>(Capabilities.AllowsNetAddress('198.51.100.7', 80,
-    '198.51.100.7'))
+    .Deny(gcNet, '93.184.216.34:22');
+  Expect<Boolean>(Capabilities.AllowsNetAddress('93.184.216.34', 80,
+    '93.184.216.34'))
     .ToBe(True);
-  Expect<Boolean>(Capabilities.AllowsNetAddress('198.51.100.7', 22,
-    '198.51.100.7'))
+  Expect<Boolean>(Capabilities.AllowsNetAddress('93.184.216.34', 22,
+    '93.184.216.34'))
     .ToBe(False);
-  Expect<Boolean>(Capabilities.AllowsNetAddress('198.51.100.7', 0,
-    '198.51.100.7')).ToBe(False);
+  Expect<Boolean>(Capabilities.AllowsNetAddress('93.184.216.34', 0,
+    '93.184.216.34')).ToBe(False);
 end;
 
 { macOS hands out temporary directories under /var, a symlink to

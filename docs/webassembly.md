@@ -232,7 +232,7 @@ branches on `WASI`.
 
 | Symbol | The host has no | So |
 | --- | --- | --- |
-| `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run |
+| `GOCCIA_NO_SOCKETS` | socket API | a network request goes to the host's fetch device, or fails before it connects without one; URL and host checks still run. lwpt's HTTP client has a define of its own for this, `HTTPCLIENT_NO_SOCKETS`, which the WebAssembly entries in `lwpt.toml` pass |
 | `GOCCIA_NO_DYNAMIC_LIBRARIES` | shared libraries | FFI libraries are not found; ICU is there only when linked in (`GOCCIA_STATIC_ICU`, [ICU](#icu)) |
 | `GOCCIA_NO_THREADS` | threads (only `wasm32-wasip1threads` has them) | `Goccia.ThreadLaunch` runs a thread's work on the caller's thread; the deadline is polled from the instruction counter |
 | `GOCCIA_HIDDEN_CALL_STACK` | call stack in linear memory | the native stack guard counts nested calls (`NATIVE_DEPTH_MAX` in `Goccia.Core`) instead of reading addresses |

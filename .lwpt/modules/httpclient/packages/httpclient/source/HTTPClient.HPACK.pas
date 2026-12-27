@@ -1,18 +1,18 @@
-unit HPACK;
+unit HTTPClient.HPACK;
 
 { Header compression for HTTP/2 (RFC 7541). Header names and values hold one
-  byte per character, as HTTPClient's do. The blocks come from a server: every
+  byte per character, as HTTPClient.Types' do. The blocks come from a server: every
   length is checked before it is used, and both the decoder's table and a
   block's decoded size are bounded. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
 uses
   SysUtils,
 
-  HTTPTypes;
+  HTTPClient.Types;
 
 const
   { SETTINGS_HEADER_TABLE_SIZE's initial value, which the client keeps. }
@@ -443,6 +443,13 @@ begin
   ABytes[High(ABytes)] := Byte(AValue);
 end;
 
+{ The fields whose values an attacker gains by guessing. }
+function IsSensitive(const AName: string): Boolean;
+begin
+  Result := (AName = 'authorization') or (AName = 'cookie') or
+    (AName = 'proxy-authorization');
+end;
+
 procedure AppendInteger(var ABytes: TBytes; const AFlags, APrefixBits,
   AValue: Integer);
 var
@@ -505,7 +512,7 @@ begin
       Continue;
     end;
     Flags := 0;
-    if IsCredentialHTTPHeader(Header.Name) then
+    if IsSensitive(Header.Name) then
       Flags := NEVER_INDEXED_FLAG;
     AppendInteger(Result, Flags, LITERAL_PREFIX_BITS, NameIndex);
     if NameIndex = 0 then

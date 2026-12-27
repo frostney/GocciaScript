@@ -2,39 +2,40 @@
 
 [package]
 name = "gocciascript"
-version = "0.21.0"
+version = "0.22.0"
 units = ["source/engine", "source/units", "source/shared", "source/generated", "source/app"]
 
-# A commit of lwpt's main until 1.0 is released; its packages are committed in .lwpt/.
+# lwpt's packages, committed in .lwpt/ (docs/build-system.md).
 [dependencies]
-semver = { source = "frostney/lwpt", version = "9fd83d4ecbf856de584b8de7e10faa8d3a0232db", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
-cli = { source = "frostney/lwpt", version = "9fd83d4ecbf856de584b8de7e10faa8d3a0232db", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+semver = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/semver/**"], exclude = ["**/*.Test.pas"] }
+cli = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/cli/**"], exclude = ["**/*.Test.pas"] }
+httpclient = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/httpclient/lwpt.toml", "packages/httpclient/source/*.*"], exclude = ["**/*.Test.pas", "**/Tests.*"] }
 
 [dev-dependencies]
-testing = { source = "frostney/lwpt", version = "9fd83d4ecbf856de584b8de7e10faa8d3a0232db", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
+testing = { source = "frostney/lwpt", version = "1.0.0", include = ["packages/testing/**"], exclude = ["**/*.Test.pas"] }
 
 # The compiler is the fpc on PATH. toolchain.lock names the exact build; CI installs that one.
 [compiler]
 default = "fpc"
 
-# lwpt's cli package compiles with GocciaScript's Unicode strings.
+# lwpt's cli and httpclient packages compile with GocciaScript's Unicode strings.
 [compiler.profiles.fpc]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS"]
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS"]
 
 # Assembles through scripts/afl/as, which adds AFL++'s instrumentation.
 [compiler.profiles.afl]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS", "-Aas", "-FDscripts/afl"]
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS", "-Aas", "-FDscripts/afl"]
 inputs = ["scripts/afl"]
 
 # Links through scripts/layout/ld.bfd, which also links copies with their code at other addresses (ADR 0243).
 [compiler.profiles.layout]
 driver = "fpc"
 version = "3.3.1"
-args = ["-dCLI_UNICODE_STRINGS", "-FDscripts/layout"]
+args = ["-dCLI_UNICODE_STRINGS", "-dHTTPCLIENT_UNICODE_STRINGS", "-FDscripts/layout"]
 inputs = ["scripts/layout"]
 
 # What runs before a build or a test run: a warning when the compiler is not the build toolchain.lock pins, the
@@ -376,7 +377,7 @@ output = "build/wasm32-wasip1/GocciaRunner"
 default = false
 depends = ["runner-recorder"]
 target = { os = "wasip1", architecture = "wasm32" }
-flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-Flbuild/wasm-icu/lib"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/runner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-dHTTPCLIENT_NO_SOCKETS", "-Flbuild/wasm-icu/lib"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
@@ -386,6 +387,6 @@ output = "build/wasm32-wasip1/GocciaTestRunner"
 default = false
 depends = ["testrunner-recorder"]
 target = { os = "wasip1", architecture = "wasm32" }
-flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-Flbuild/wasm-icu/lib"]
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/testrunner", "-Xe", "-CTwasmexceptions", "-g-", "-Xs", "-k--compress-relocations", "-k-O2", "-k--keep-section=target_features", "-dGOCCIA_STATIC_ICU", "-dHTTPCLIENT_NO_SOCKETS", "-Flbuild/wasm-icu/lib"]
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/testrunner", "build/snapshots/testrunner"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }

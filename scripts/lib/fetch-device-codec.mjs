@@ -24,7 +24,7 @@ export const MAX_REDIRECTS = 20;
 
 /** The methods fetch() sends, and so a request names, in a net scope's order. */
 export const FETCH_DEVICE_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
-/** Whether a method sends no body and may be requested again (IsReadOnlyHTTPMethod in HTTPTypes.pas). */
+/** Whether a method sends no body and may be requested again (IsReadOnlyHTTPMethod in HTTPClient.Types). */
 export const isReadOnlyMethod = (/** @type {string} */ method) => method === 'GET' || method === 'HEAD';
 
 /** The built-in client's wording, so a host's errors read as the server's,
@@ -40,7 +40,7 @@ export const CLIENT_MESSAGES = {
   undecodableBody: (reason) => `HTTP response body could not be decoded: ${reason}`,
   /**
    * The client's connect failure (`Failed to connect to %s:%d (%s)`): the
-   * address or host, an IPv6 one in brackets, the port and why.
+   * URL's host, an IPv6 one in brackets, the port and why.
    * @param {string} endpoint @param {number} port @param {string} reason
    */
   connectFailed: (endpoint, port, reason) =>
@@ -218,8 +218,8 @@ export function networkErrorAnswer(error, deniedScope) {
 }
 
 /**
- * A destination as a refusal names it (HTTPDestinationScope in
- * source/shared/HTTPTypes.pas): the host, an IPv6 literal in brackets, and the
+ * A destination as a refusal names it (HTTPDestinationScope in lwpt's
+ * HTTPClient.Types): the host, an IPv6 literal in brackets, and the
  * port when it is not the scheme's default.
  * @param {URL} url
  */

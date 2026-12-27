@@ -1,21 +1,21 @@
-unit Inflate;
+unit HTTPClient.Inflate;
 
 { Decodes DEFLATE (RFC 1951) in its two containers: gzip (RFC 1952) and zlib
-  (RFC 1950). See CompressedData for how hostile input is bounded. }
+  (RFC 1950). See HTTPClient.CompressedData for how hostile input is bounded. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
 uses
   SysUtils,
 
-  CompressedData;
+  HTTPClient.CompressedData;
 
 { Decodes gzip data: every member, one after another. Bytes after the last
   member that do not start another one are ignored, as gzip and browsers
-  ignore them. Raises ECompressedData; at most AMaximumOutput bytes come
-  out. }
+  ignore them; a damaged further member is an error. Raises ECompressedData;
+  at most AMaximumOutput bytes come out. }
 function DecodeGzip(const AData: TBytes; const AMaximumOutput: Integer;
   const ACheck: TCompressedDataCheck = nil): TBytes;
 

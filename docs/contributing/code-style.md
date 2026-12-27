@@ -83,7 +83,7 @@ Generated units should contain generated data, generated resource links, and the
 
 **`source/engine/` is outside these Pascal rules.** `lwpt format` covers everything `[format]` in `lwpt.toml` names, which leaves `source/engine` out, and the pre-commit format hook also skips the engine's test programs in `scripts/engine`. The engine's units and those programs keep their own style (parameters without the `A` prefix, short type names such as `TValue` and `PObj`, threadvars for engine state) and follow the engine's own [working rules](../engine/README.md#working-rules).
 
-**Units without the prefix:** the HTTP client with the units that only serve it, until lwpt's `httpclient` package replaces them ([#880](https://github.com/frostney/GocciaScript/issues/880)). Units that come from lwpt's packages, such as `CLI.Options`, `Semver` and `TestingPascalLibrary`, live in `.lwpt/modules/`, which `lwpt install` writes: change them in lwpt, not here.
+**Units without the prefix** come from lwpt's packages. They, such as `CLI.Options`, `HTTPClient`, `Semver` and `TestingPascalLibrary`, live in `.lwpt/modules/`, which `lwpt install` writes: change them in lwpt, not here.
 
 **CLI program naming:** Application `.dpr` files use `Goccia` as a prefix without a dot separator — `GocciaTestRunner.dpr`, `GocciaRunner.dpr`, `GocciaREPL.dpr`. This produces binary names like `build/GocciaTestRunner`.
 

@@ -246,10 +246,11 @@ function IsPathWithinScope(const APath, AScope: string): Boolean;
 implementation
 
 uses
+  HTTPClient.NetworkAddress,
+
   Goccia.JSON.Utils,
   Goccia.Packages.Address,
-  Goccia.URL.Parser,
-  NetworkAddress;
+  Goccia.URL.Parser;
 
 const
   { Port argument that matches a scope whatever port it names. }
@@ -438,6 +439,15 @@ begin
       Exit(False);
     end;
   Result := Pos('..', AHost) = 0;
+end;
+
+{ Whether AHost is a name, not an IP address or text the URL Standard's host
+  parser never takes for a name: one that ends in a number is an address or a
+  mistake, such as 010.0.0.1, which parsers read as 8.0.0.1 or 10.0.0.1. As a
+  name it would match no request, so a deny of it would deny nothing. }
+function IsNetHostName(const AHost: string): Boolean;
+begin
+  Result := IsValidHostName(AHost) and not EndsInANumber(AHost);
 end;
 
 { A net scope's host name with a non-ASCII code point is read in the ASCII
@@ -706,12 +716,12 @@ begin
   begin
     ANetScope.Kind := nskWildcard;
     ANetScope.Host := HostPart;
-    Exit(IsValidHostName(ANetScope.Host));
+    Exit(IsNetHostName(ANetScope.Host));
   end;
 
   ANetScope.Kind := nskHost;
   ANetScope.Host := HostPart;
-  Result := IsValidHostName(HostPart);
+  Result := IsNetHostName(HostPart);
 end;
 
 function TryParseNetScope(const AScope: string;
@@ -1374,7 +1384,7 @@ begin
     ARequest.Address := ARequest.HostAddress;
     ARequest.AddressIsPrivate := IsPrivateIPAddress(ARequest.Address);
   end;
-  Result := True;
+  Result := ARequest.HostIsAddress or not EndsInANumber(ARequest.Host);
 end;
 
 function TGocciaCapabilities.NetHostVerdict(const AHost: string;

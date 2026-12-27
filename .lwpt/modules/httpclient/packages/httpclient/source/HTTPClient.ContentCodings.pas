@@ -1,29 +1,37 @@
-unit ContentCoding;
+unit HTTPClient.ContentCodings;
 
 { HTTP content codings (RFC 9110 section 8.4): what a response's
-  Content-Encoding header says was done to its body, undone. Socket-free. }
+  Content-Encoding header says was done to its body, undone. Uses no
+  sockets. }
 
-{$I Goccia.inc}
+{$I Shared.inc}
 
 interface
 
 uses
   SysUtils,
 
-  CompressedData;
+  HTTPClient.CompressedData,
+  HTTPClient.Types;
 
-const
-  { What the client asks for. Browsers offer br over https only, because
-    proxies on plain http have damaged codings they did not know. }
-  ACCEPTED_CONTENT_CODINGS_HTTPS = 'gzip, deflate, br';
-  ACCEPTED_CONTENT_CODINGS_HTTP = 'gzip, deflate';
+type
+  { gzip (and x-gzip), deflate and br, for THTTPRequestOptions.ContentDecoder.
+    As browsers do, it asks for br over https only: proxies on plain http have
+    damaged codings they did not know. }
+  THTTPContentCodings = class(THTTPContentDecoder)
+  public
+    class function Accepted(const AIsHTTPS: Boolean): string; override;
+    class function Decode(const AContentEncoding: string;
+      const ABody: TBytes; const AMaximumBytes: Integer;
+      const ACheck: THTTPCheck): TBytes; override;
+  end;
 
-{ ABody with the codings of AContentEncoding undone, the last one named first:
-  gzip (and x-gzip), deflate and br, in any case. As WHATWG Fetch says, a list
-  that names any other coding leaves the body as it came. An empty body has
-  nothing to undo, whatever the header says. No step's result may be longer
-  than AMaximumBytes. Raises ECompressedData for a body that does not decode,
-  or a list longer than MAXIMUM_CONTENT_CODINGS. }
+{ ABody with the codings of AContentEncoding undone, the last one named first,
+  their names in any case. As WHATWG Fetch says, a list that names any other
+  coding leaves the body as it came. An empty body has nothing to undo,
+  whatever the header says. No step's result may be longer than
+  AMaximumBytes. Raises ECompressedData for a body that does not decode, or a
+  list longer than MAXIMUM_CONTENT_CODINGS. }
 function DecodeContentCodings(const AContentEncoding: string;
   const ABody: TBytes; const AMaximumBytes: Integer;
   const ACheck: TCompressedDataCheck = nil): TBytes;
@@ -31,8 +39,8 @@ function DecodeContentCodings(const AContentEncoding: string;
 implementation
 
 uses
-  BrotliDecoder,
-  Inflate;
+  HTTPClient.BrotliDecoder,
+  HTTPClient.Inflate;
 
 const
   { Each coding can multiply a body's size again, so a short body could keep
@@ -113,6 +121,30 @@ begin
       ccIdentity:
         ;
     end;
+end;
+
+class function THTTPContentCodings.Accepted(
+  const AIsHTTPS: Boolean): string;
+begin
+  Result := 'gzip, deflate';
+  if AIsHTTPS then
+    Result := Result + ', br';
+end;
+
+class function THTTPContentCodings.Decode(const AContentEncoding: string;
+  const ABody: TBytes; const AMaximumBytes: Integer;
+  const ACheck: THTTPCheck): TBytes;
+begin
+  try
+    Result := DecodeContentCodings(AContentEncoding, ABody, AMaximumBytes,
+      TCompressedDataCheck(ACheck));
+  except
+    on E: ECompressedDataTooLarge do
+      raise EHTTPResponseTooLarge.CreateForLimit(AMaximumBytes);
+    on E: ECompressedData do
+      raise EHTTPError.Create('HTTP response body could not be decoded: ' +
+        E.Message);
+  end;
 end;
 
 end.
