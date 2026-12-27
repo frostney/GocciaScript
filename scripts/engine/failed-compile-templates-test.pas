@@ -385,7 +385,9 @@ begin
   Host.TimeoutMs := 0;
   Host.MaxInstructions := 0;
   Stage := 0;
-  Check(not R.Ok and (R.Aborted = Expect), What + ': the run ended with ' + R.ErrorMessage);
+  Check(not R.Ok and (R.Aborted = Expect), What + ': the run ended with ok ' + BoolToStr(R.Ok, True) + ', abort ' +
+    IntToStr(Ord(R.Aborted)) + ', ' + R.ErrorMessage + ' (the compile attempted ' + BoolToStr(Attempted, True) +
+    ', failed ' + BoolToStr(CompileFailed, True) + ')');
   Check(Attempted and CompileFailed, What + ': the compile was not stopped');
   Check(StubKept, What + ': the stopped compile was remembered as failed');
   RunOk(What + '-after', 'if (globalThis.' + Fn + '() !== 5000) throw new Error("wrong result");');
@@ -400,8 +402,8 @@ begin
   BeforeLazy := LazyCompileCount;
   RegExpFault := Fault;
   RunOk(What,
-    'let caught = null; try { globalThis.' + Fn + '(); } catch (e) { caught = e; }' + #10 +
-    'if (!(caught instanceof ' + ExpectName + ')) throw new Error("got " + caught);');
+    '{ let caught = null; try { globalThis.' + Fn + '(); } catch (e) { caught = e; }' + #10 +
+    'if (!(caught instanceof ' + ExpectName + ')) throw new Error("got " + caught); }');
   Check(RegExpFault = 0, What + ': the compile did not reach the regular expression');
   Check(NotRemembered(TemplateOf(GetGlobalVal(Fn))), What + ': the failure was remembered');
   RunOk(What + '-after', 'if (globalThis.' + Fn + '() !== 5000) throw new Error("wrong result");');
@@ -428,7 +430,7 @@ begin
 end;
 
 procedure TestNotRemembered;
-var Err: UnicodeString; Body, Src: UnicodeString; I: Integer; FnV: TValue;
+var Err: UnicodeString; Body, Src: UnicodeString; I: Integer; FnV: TValue; T: PFuncTemplate;
 begin
   Host := TGocciaEngine.Create;
   try
@@ -448,9 +450,17 @@ begin
     Src := '';
     for I := 1 to 9 do
       Src := Src + 'globalThis.valid' + IntToStr(I) + ' = () => { const re = /x+/; const inner = () => re; ' + Body + ' };' + #10;
-    { the helper compiles before any stage, so that each stage compiles only its own function }
-    Src := Src + 'compileAfterLimit(() => {}, () => 1);';
-    RunOk('install', Src);
+    { a host's entry compiles whole (TGocciaEngine.Run): the functions come from a script compiled as a lazy one is
+      (ParseAndCompile) and run on the host's engine }
+    RunOk('ready', 'globalThis.ready = true;');
+    T := nil;
+    Err := '';
+    Check(ParseAndCompile(Src, '/install.js', False, T, Err, 1), 'install: ' + Err);
+    Check(RunScript(T), 'install did not run');
+    { the helper runs before any stage, so that each stage compiles only its own function }
+    RunOk('helper', 'compileAfterLimit(() => {}, () => 1);');
+    for I := 1 to 9 do
+      Check(TemplateOf(GetGlobalVal('valid' + IntToStr(I)))^.Lazy <> nil, 'valid' + IntToStr(I) + ' is not lazy');
 
     CheckStoppedCompile('the host''s cancel', 'valid1', STAGE_ABORT, gaHostAbort);
     Host.MaxInstructions := 100000;
