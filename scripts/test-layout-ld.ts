@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
-const { procedureSections, textAddress, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
+const { procedureSections, textAddress, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
 
 let passed = 0;
 
@@ -141,6 +141,23 @@ console.log("rankSections()...");
   const kept = firsts.filter((p, i) => rankSections(grown, String(i + 1))[0].name === p.name).length;
   assert(kept >= 6, `a build with one more procedure keeps most seeds' first picks (${kept} of 8)`);
   assertEqual(rankSections([[], []], "1").length, 0, "no procedure, nothing ranked");
+}
+
+console.log("sectionsToMove()...");
+{
+  const section = (name: string) => ({ name: `.text.n_${name}`, alignAt: 0 });
+  const objects = [
+    [section("system_$$_a"), section("system_$$_b")],
+    [section("goccia.vm$_$tlimittimer_$__$$_run"), section("goccia.vm_$$_first"), section("goccia.vm_$$_fastloop")],
+    [section("goccia.embed_$$_c")],
+  ];
+  const names = (sections: Array<Array<{ name: string }>>) => sections.map((object) => object.map(({ name }) => name.slice(8)));
+  assertEqual(
+    names(sectionsToMove(objects)),
+    [["system_$$_a", "system_$$_b"], ["goccia.vm$_$tlimittimer_$__$$_run", "goccia.vm_$$_first"], []],
+    "nothing behind the interpreter's first procedure, so every layout moves the interpreter",
+  );
+  assertEqual(names(sectionsToMove([objects[0], objects[2]])), names([objects[0], objects[2]]), "a program without the engine: any procedure");
 }
 
 console.log("shiftSection()...");

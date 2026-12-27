@@ -166,7 +166,8 @@ jobs:
   # ways: as built, and with its code at other addresses for each of four
   # seeds (scripts/layout/ld.bfd). The `benchmark` job runs each of its five
   # repetitions on another layout of each build, so the comparison's ranges
-  # cover how far code placement alone moves a benchmark (#1917, ADR 0243).
+  # cover how far code placement alone moves a benchmark (#1917, ADR 0243),
+  # and starts each one's stack at another place (#3723, ADR 0397).
   # Both sides build here, the same way and with the PR's toolchain.lock and
   # linker wrapper, beside `build` rather than after it.
   benchmark-layouts:
