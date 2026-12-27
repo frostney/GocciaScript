@@ -122,7 +122,9 @@ const STACK_STEP = 832; // of 4096 bytes, five places far from each other, in wh
 function stackPlacement(repetition, env = process.env) {
   const shift = (repetition * STACK_STEP) % 4096;
   if (shift === 0) return env;
-  const tunable = `glibc.rtld.optional_static_tls=${512 + shift}`;
+  // A caller's own size is where repetition 0 starts; glibc takes the last one given.
+  const own = [...(env.GLIBC_TUNABLES ?? '').matchAll(/(?:^|:)glibc\.rtld\.optional_static_tls=(\d+)(?=:|$)/g)].at(-1);
+  const tunable = `glibc.rtld.optional_static_tls=${(own ? Number(own[1]) : 512) + shift}`;
   return { ...env, GLIBC_TUNABLES: env.GLIBC_TUNABLES ? `${env.GLIBC_TUNABLES}:${tunable}` : tunable };
 }
 

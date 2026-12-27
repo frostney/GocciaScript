@@ -11,9 +11,10 @@
 // build/GocciaBenchmarkRunner-layout1 to -layout4.
 //
 // FPC puts each procedure in a section of its own (.text.n_<name>). For a
-// seed, one procedure section of all the objects FPC links, the one whose
-// name hashes lowest with the seed, asks for a 4096-byte alignment, and the
-// output .text starts where it did in the program as linked. The linker then
+// seed, one procedure section of the objects FPC links up to the interpreter
+// (below), the one whose name hashes lowest with the seed, asks for a
+// 4096-byte alignment, and the output .text starts where it did in the
+// program as linked. The linker then
 // pads in front of that procedure, by 0 to 4095 bytes depending on where it
 // falls, which moves it and all code after it to other offsets in their
 // cache lines and pages, and leaves all code before it where it was. That is
@@ -117,7 +118,7 @@ function textSection(bytes) {
 // Where a linked program's .text starts.
 const textAddress = (bytes) => textSection(bytes).addr;
 
-// The procedure sections in the order a seed tries them, of all the objects'
+// The procedure sections in the order a seed tries them, of the given objects'
 // sections: by how low each name hashes with the seed, so the same procedure
 // comes first in every build that has it.
 function rankSections(objects, seed) {
@@ -306,4 +307,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, SHIFT_ALIGNMENT };
+module.exports = { procedureSections, textAddress, textSection, rankSections, sectionsToMove, shiftSection, scriptObjects, scriptPath, layoutSeeds, hash, ENGINE_PREFIX, SHIFT_ALIGNMENT };

@@ -77,6 +77,11 @@ console.log("stackPlacement()...");
   const places = [0, ...shifts].sort((a, b) => a - b);
   assert(places.every((place, i) => (places[i + 1] ?? 4096) - place >= 768), `five places far from each other: ${places}`);
   assertEqual(stackPlacement(1, { GLIBC_TUNABLES: "glibc.malloc.arena_max=1" }).GLIBC_TUNABLES, "glibc.malloc.arena_max=1:glibc.rtld.optional_static_tls=1344", "the caller's own tunables stay");
+  assertEqual(
+    stackPlacement(1, { GLIBC_TUNABLES: "glibc.rtld.optional_static_tls=2048:glibc.malloc.arena_max=1" }).GLIBC_TUNABLES,
+    "glibc.rtld.optional_static_tls=2048:glibc.malloc.arena_max=1:glibc.rtld.optional_static_tls=2880",
+    "the caller's own size is where the first repetition starts, and the shift adds to it",
+  );
   assertEqual(stackPlacement(1, env).PATH, "/bin", "and the rest of the environment");
 }
 

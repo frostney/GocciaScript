@@ -65,13 +65,18 @@ each binary's median over 64 stack places, 64 bytes apart, on an AMD EPYC 9V74
 | #3706 | 77 | 77 | 100 |
 
 - With only its stack moved by 64 bytes, #3706 ran "function returning
-  function" within −3.4% to +1.9% of `main` on four AMD runners, against −12.6%
-  to −18.2% at its own place (run 52151441841).
+  function" within −3.4% to +1.9% of `main` on three EPYC 7763 and one 9V74,
+  against −12.6% to −18.2% at its own place (run 52151441841). On the two EPYC
+  9V45 and two Intel runners it was within −3.2% to +2.0% at its own place.
 - With only its stack moved by 64 bytes, `main` lost 6% to 11% of its single
   module reads on the 9V74 in that run: it starts at one of the few fast places.
-- Moving all code by 16, 32, 48 or 64 bytes changed neither row, and the two
-  builds' instructions for the interpreter's loop are the same.
-- The Intel runners showed no such place.
+- Moving all code by 16, 32, 48 or 64 bytes left "function returning function"
+  as slow on those four runners, and the two builds' instructions for the
+  interpreter's loop are the same. The module reads moved by 5% to 7% with two of
+  the four shifts on the 9V74, less than their spread of 8% to 10% in that run.
+- One Intel runner, a Xeon 6973P-C, had single places at 82% (#3706) and 86%
+  (`main`) of the median, at about the same offsets in both builds. The 6975P-C
+  was flat.
 
 The comparison as it was and as it is now, each over the same two builds
 (`main` and #3706) and the same 53 benchmarks in `modules.js`, `closures.js`,
@@ -96,8 +101,12 @@ difference of that size still makes a mark.
 ## Consequences
 
 - One bad or lucky stack place touches one of a build's five runs. That widens
-  the benchmark's range and leaves its median, so it makes no mark. A place
-  that repeats every few hundred bytes would still touch several.
+  the benchmark's range and barely moves its median, so it makes no mark. A
+  place that repeats every few hundred bytes would still touch several.
+- A benchmark with such a place has a wide floor: that of "function returning
+  function" was ±19.5% to ±32.2% on the 9V74, 7763 and 9V45 runners above, and a
+  real change of up to that size in it reads as noise there. Before, it was
+  narrow, and the mark could be false.
 - Which two addresses collide at a bad place is not known. The samples of a
   slow run show the wait in the return path of compiled functions.
 - The places are glibc's. On another system the variable does nothing, and the

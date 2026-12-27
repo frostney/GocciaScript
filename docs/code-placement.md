@@ -67,7 +67,8 @@ all others, with the same instructions
 `scripts/benchmark-ab.js` therefore gives each repetition a place of its own:
 the first runs the program as it starts by itself, and each later one starts
 the stack 832 bytes further into the page, for both builds. One bad or lucky
-place then touches one of five runs, which moves neither the median nor a mark.
+place then touches one of five runs: it widens the benchmark's range and barely
+moves its median, so it makes no mark.
 It sets `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=<512 + shift>`, the
 space glibc keeps free between the variables and the stack (512 bytes without
 it). The same variable shows whether a difference seen elsewhere is the stack's
@@ -81,7 +82,9 @@ done
 ```
 
 It moves the stacks of threads the program starts, not the main thread's, which
-Linux places at random. `GocciaRunner` runs a script on its main thread.
+Linux places at random. `GocciaRunner` also runs each script on a thread of its
+own, so the variable moves that stack too. The AWFY, JetStream and Web Tooling
+drivers run it and do not vary the place.
 
 ## Hardware counters
 
