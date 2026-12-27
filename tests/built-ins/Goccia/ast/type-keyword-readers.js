@@ -1,0 +1,113 @@
+/*---
+description: The type grammar and a call's type argument look read every TypeScript keyword alike, written plainly or with an escape, in every place a type reads a word
+features: [Goccia, experimental-ast]
+---*/
+
+import { parse } from "goccia:ast";
+
+// TypeScript 5.9's keywords, from FirstKeyword to LastKeyword.
+const KEYWORDS = [
+  "abstract", "accessor", "any", "as", "assert", "asserts", "async", "await",
+  "bigint", "boolean", "break", "case", "catch", "class", "const",
+  "constructor", "continue", "debugger", "declare", "default", "defer",
+  "delete", "do", "else", "enum", "export", "extends", "false", "finally",
+  "for", "from", "function", "get", "global", "if", "implements", "import",
+  "in", "infer", "instanceof", "interface", "intrinsic", "is", "keyof", "let",
+  "module", "namespace", "never", "new", "null", "number", "object", "of",
+  "out", "override", "package", "private", "protected", "public", "readonly",
+  "require", "return", "satisfies", "set", "static", "string", "super",
+  "switch", "symbol", "this", "throw", "true", "try", "type", "typeof",
+  "undefined", "unique", "unknown", "using", "var", "void", "while", "with",
+  "yield",
+];
+
+const hex = (letter) => letter.charCodeAt(0).toString(16);
+
+// Each word plainly, and with its first or last letter escaped as \uXXXX and
+// as \u{...}.
+const forms = (word) => [
+  word,
+  `\\u${hex(word[0]).padStart(4, "0")}${word.slice(1)}`,
+  `${word.slice(0, -1)}\\u${hex(word.at(-1)).padStart(4, "0")}`,
+  `\\u{${hex(word[0])}}${word.slice(1)}`,
+  `${word.slice(0, -1)}\\u{${hex(word.at(-1))}}`,
+];
+
+// The places a type reads a word. A mapped type's key and the modifiers
+// before one are left out: where the word is no binding name or no
+// `readonly`, the `[` opens a computed name that holds an expression,
+// `{ [true in K]: 1 }`, which a type argument list does not read.
+const PLACES = [
+  (w) => w,
+  (w) => `${w}[]`,
+  (w) => `[string, ${w}]`,
+  (w) => `[a: ${w}]`,
+  (w) => `[${w}: string]`,
+  (w) => `[...${w}]`,
+  (w) => `Foo<${w}>`,
+  (w) => `string | ${w}`,
+  (w) => `string & ${w}`,
+  (w) => `keyof ${w}`,
+  (w) => `${w} A`,
+  (w) => `(a: 1) => ${w} is string`,
+  (w) => `(a: 1) => asserts ${w}`,
+  (w) => `(a: 1) => a ${w} string`,
+  (w) => `(a: 1) => asserts a ${w} string`,
+  (w) => `(this: 1) => this ${w} string`,
+  (w) => `<${w}>() => 1`,
+  (w) => `<${w} T>() => 1`,
+  (w) => `<T extends ${w}>() => 1`,
+  (w) => `<T = ${w}>() => 1`,
+  (w) => `(a: ${w}) => 1`,
+  (w) => `() => ${w}`,
+  (w) => `{ ${w}: 1 }`,
+  (w) => `{ ${w} a: 1 }`,
+  (w) => `{ ${w} a(): 1 }`,
+  (w) => `{ [K in T]: ${w} }`,
+  (w) => `${w}.A`,
+  (w) => `A.${w}`,
+  (w) => `import("a").${w}`,
+  (w) => `import("a", { ${w}: {} })`,
+  (w) => `typeof ${w}`,
+  (w) => `typeof a.${w}`,
+  (w) => `${w} new () => 1`,
+  (w) => `A ${w} B ? C : D`,
+  (w) => `A extends B ? ${w} : D`,
+  (w) => `A extends infer ${w} ? 1 : 0`,
+  (w) => `A[${w}]`,
+  (w) => `\`a\${${w}}\``,
+];
+
+// What the last statement of a TypeScript source reads as: its expression's
+// kind, or SyntaxError.
+const reads = (source) => {
+  try {
+    const { root } = parse(source, { fileName: "t.ts", expressions: true });
+    const statement = root.children[root.children.length - 1];
+    return statement.children[0]?.kind ?? statement.kind;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return "SyntaxError";
+    }
+    throw error;
+  }
+};
+
+describe("the type grammar and a call's type arguments read each word alike", () => {
+  test("a call takes the list exactly where the annotation's type arguments read", () => {
+    const differences = [];
+    for (const word of KEYWORDS) {
+      for (const form of forms(word)) {
+        for (const place of PLACES) {
+          const type = place(form);
+          const annotation = reads(`let x: Foo<${type}>;`) !== "SyntaxError";
+          const call = reads(`f<${type}>(1);`) === "CallExpression";
+          if (annotation !== call) {
+            differences.push(`${type}: the annotation ${annotation ? "reads" : "refuses"} it, the call ${call ? "takes" : "does not take"} it`);
+          }
+        }
+      }
+    }
+    expect(differences).toEqual([]);
+  });
+});
