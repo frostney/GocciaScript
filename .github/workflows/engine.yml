@@ -570,7 +570,7 @@ jobs:
           scripts/engine/unit-fpc.sh engine -gh \
             -obuild/jit-thread-heaptrc-test scripts/engine/jit-thread-test.pas
           rm -f build/jit-thread-heaptrc.log
-          GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 60 build/jit-thread-heaptrc-test \
+          GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 120 build/jit-thread-heaptrc-test 4 \
             2> build/jit-thread-opt.log || { cat build/jit-thread-opt.log; exit 1; }
           cat build/jit-thread-opt.log build/jit-thread-heaptrc.log
           grep -qE '^opt run .* inlined [1-9]' build/jit-thread-opt.log ||

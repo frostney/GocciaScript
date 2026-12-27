@@ -11039,7 +11039,7 @@ begin
     if OptLog then WriteLn(ErrOutput, 'opt ', OptName(T), ' pc ', PC, ' postponed (calls not run yet)');
     Exit;
   end;
-  if (OptMax >= 0) and (OptCompiles >= OptMax) then Exit;
+  if JitNoPlace or ((OptMax >= 0) and (OptCompiles >= OptMax)) then Exit;
   Inc(OptCompiles);
   if OptCompile(Fr, PC) then
   begin

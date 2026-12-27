@@ -786,7 +786,7 @@ static void *use_registers(void *number) {
   if (gs() != host_gs) fail("creating an engine changed the host's gs");
   snprintf(source, sizeof source, HOT_SCRIPT, s, 600);
   snprintf(text, sizeof text, "%d,%d,%d,%d,%d", s, 300 * 299 / 2 + 300 * s, 45 * 40 * s, 600 * 2100, 620 + 40 * s);
-  signals = wrong_signals = 0; /* those that came while the engine was made */
+  signals = 0; /* those that came while the engine was made; what they saw still counts */
   for (i = 0; i <= 20; i++) {
     /* the last run ends with an error */
     const char *script = i < 20 ? source : "null.missing";

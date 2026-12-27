@@ -57,14 +57,22 @@ if differ or len(cloned) != len(interpreted):
     sys.exit(f"{len(differ)} of {len(cloned)} cloned runs differ ({len(interpreted)} interpreted)")
 print(f"{len(cloned)} runs agree on cloned engines ({clone_counts[-1]})")
 
-for env in ({"GOCCIA_JIT": "0"}, {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1"}):
-    sys.stdout.write(run(["stops"], env).stdout)
+def base_lines(done, name=""):
+    """how many templates called name (any without one) a run with GOCCIA_JITMAP compiled"""
+    return sum(1 for line in done.stderr.splitlines() if line.startswith("jitmap ") and f" base {name}" in line)
+
+
+sys.stdout.write(run(["stops"], {"GOCCIA_JIT": "0"}).stdout)
+stops = run(["stops"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
+if base_lines(stops) < 6:
+    sys.exit(f"the six engines of the stops compiled {base_lines(stops)} loops")
+sys.stdout.write(stops.stdout)
 
 # a compiled engine's define and private-member caches outlive another thread's engine that compiled and ended meanwhile
 sys.stdout.write(run(["between"], {"GOCCIA_JIT": "0"}).stdout)
 between = run(["between"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
-if sum(1 for line in between.stderr.splitlines() if line.startswith("jitmap ") and " base " in line) < 2:
-    sys.exit("the between compiled less than both engines' code")
+if base_lines(between, "mk ") < 2:
+    sys.exit("not both engines of the between compiled mk")
 sys.stdout.write(between.stdout)
 
 # a counted run on an engine whose earlier, uncounted run compiled its code: the interpreter's count, and no
@@ -88,10 +96,6 @@ if not any(" base " in line and " work" in line for line in uncounted_jit.stderr
 sys.stdout.write(uncounted_jit.stdout)
 
 # a host's compile threshold: 60 entries compile under 50 and not under 100, with the same count and output
-def base_lines(done):
-    return sum(1 for line in done.stderr.splitlines() if line.startswith("jitmap ") and " base " in line)
-
-
 low = run(["threshold", "50"], {"GOCCIA_JIT": "1", "GOCCIA_JITMAP": "1"})
 high = run(["threshold", "100"], {"GOCCIA_JIT": "1", "GOCCIA_JITMAP": "1"})
 plain = run(["threshold", "50"], {"GOCCIA_JIT": "0"})

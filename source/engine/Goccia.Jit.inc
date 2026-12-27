@@ -137,9 +137,11 @@ threadvar
   JitNoPlace: Boolean;             { there is no place for code, or it may not be executable: the engine compiles
                                      nothing more }
 
+threadvar { thread-scratch: a wish: after an engine that left another one, the system picks the place }
+  JitNextCode: Pointer;            { where the thread's next code is asked for, past its last (JitMapNear; nil: no
+                                     place found yet) }
+
 threadvar
-  { thread-owned: where the thread's next code is asked for, past its last (JitMapNear; nil: no place found yet) }
-  JitNextCode: Pointer;
   { thread-owned: the thread's engines that compiled; with the last one go what they share (JitCompilerDone) }
   JitEngines: Integer;
   { thread-owned: the shared stubs' mappings }

@@ -15,8 +15,8 @@
  *
  * and one after the word `threadvar` itself, for every threadvar of that section:
  *
- *   threadvar { thread-scratch: <why> }   what a call fills for itself and no later one reads: nothing saves it
- *                                         (ThreadStateAddScratch)
+ *   threadvar { thread-scratch: <why> }   what a call fills for itself and no later one reads, or puts
+ *                                         back to its resting value, or a hint: nothing saves it (ThreadStateAddScratch)
  *
  * Threadvars in an include file (`{$I x.inc}`) belong to the unit
  * that includes it, under the conditions around the include.

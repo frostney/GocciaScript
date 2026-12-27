@@ -9,9 +9,9 @@
     clone does not clear it (ThreadStateAddContext).
   - `thread-owned`: the thread's, whichever engine it runs. Nothing saves it; it is registered by name so that a
     test can tell it from a threadvar that nobody registered (ThreadStateAddOwned).
-  - `thread-scratch`, of a whole section: what a call fills for itself and no later one reads, such as the JIT's code
-    buffer and lists. Nothing saves it, and one engine may leave in it what another then overwrites
-    (ThreadStateAddScratch).
+  - `thread-scratch`, of a whole section: what a call fills for itself and no later one reads, or puts back to its
+    resting value before it ends, such as the JIT's code buffer and lists, and a hint that serves whichever engine
+    left it. Nothing saves it, and one engine may leave in it what another then overwrites (ThreadStateAddScratch).
 
   Offsets are taken on the main thread during unit initialization: a program's threadvars are one block per thread
   (FPC's threadvar block, or the module's ELF TLS block), laid out the same way in every thread, so a threadvar's
