@@ -1046,7 +1046,7 @@ uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -6773,7 +6773,7 @@ begin
     if D > 0 then Exit(-1);
     Exit(1);
   end;
-  T := Int(D);
+  T := WholePart(D);
   C := ValueToBig(Big).Compare(TBigInteger.FromDouble(T));
   if C < 0 then Exit(-1);
   if C > 0 then Exit(1);

@@ -303,7 +303,7 @@ uses
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
-  Goccia.ThreadState, Goccia.Compiler;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1323,7 +1323,7 @@ begin
   Result := False;
   if not IsNumber(V) then Exit;
   E := NumOf(V);
-  if (E < First) or (E > Last) or (Frac(E) <> 0) then Exit;
+  if (E < First) or (E > Last) or not IsWhole(E) then Exit;
   Enc := Trunc(E);
   Result := True;
 end;
@@ -1489,7 +1489,7 @@ begin
   Result := False;
   if not IsNumber(V) then Exit;
   D := NumOf(V);
-  if (D < 0) or (D > 2147483647) or (Frac(D) <> 0) then Exit;
+  if (D < 0) or (D > 2147483647) or not IsWhole(D) then Exit;
   P := Cardinal(Trunc(D));
   S.First := P and $FF;
   S.Second := (P shr 8) and $FF;

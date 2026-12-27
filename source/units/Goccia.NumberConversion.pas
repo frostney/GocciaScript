@@ -17,6 +17,7 @@ implementation
 uses
   Math,
 
+  Goccia.NumberBits,
   Goccia.NumberRemainder;
 
 const
@@ -34,7 +35,7 @@ begin
     Exit(0);
 
   // ES2026 §7.1.8 steps 3-4: truncate, then reduce modulo 2^32.
-  IntegerValue := Int(AValue);
+  IntegerValue := WholePart(AValue);
   WrappedValue := NumberRemainder(IntegerValue, UINT32_MODULUS);
   if WrappedValue < 0.0 then
     WrappedValue := WrappedValue + UINT32_MODULUS;

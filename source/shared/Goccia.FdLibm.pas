@@ -281,7 +281,7 @@ begin
 
     { compute n }
     Z := ScaleBN(Z, Q0);
-    Z := Z - 8.0 * Int(Z * 0.125); { trim off integer >= 8 (z >= 0) }
+    Z := Z - 8.0 * WholePart(Z * 0.125); { trim off integer >= 8 (z >= 0) }
     N := Trunc(Z);
     Z := Z - N;
     Ih := 0;

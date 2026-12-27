@@ -233,6 +233,10 @@ Result := Goccia.NumberBits.IsNegativeZero(V);
 
 This works because `DoubleToBits` copies the whole `Double` into a `UInt64`, so the sign is bit 63 of the integer regardless of byte ordering. Use `DoubleToBits` / `BitsToDouble` for any other bit-level test.
 
+### `Int` and `Frac` on x86-64
+
+Use `WholePart` and `IsWhole` from `Goccia.NumberBits` instead of the RTL's `Int(D)` and `Frac(D) = 0`. On x86-64 Linux and macOS both RTL functions go through the x87 unit and change its rounding mode twice, which takes up to 0.1 µs a call on some AMD processors. On the other targets `WholePart` is `Int`.
+
 ### `Int64` Loop Counters and Lengths on 32-bit Targets
 
 `i386-win32` is a 32-bit target, and only full CI builds it (see

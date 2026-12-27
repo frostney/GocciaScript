@@ -16,7 +16,7 @@ implementation
 uses
   SysUtils, Math, DateUtils, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
   Goccia.FdLibm,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -798,7 +798,7 @@ var IntPart, Frac_, Rem: Double; Digit, IC, FC: Integer;
 begin
   IC := RadixTextMax div 2;
   FC := IC;
-  IntPart := Int(D);
+  IntPart := WholePart(D);
   Frac_ := D - IntPart;
   if Frac_ > 0 then
   begin
@@ -817,7 +817,7 @@ begin
     Dec(IC); Text.Chars[IC] := '0';
   end;
   repeat
-    Rem := IntPart - Int(IntPart / Radix) * Radix;
+    Rem := IntPart - WholePart(IntPart / Radix) * Radix;
     if Rem < 0 then Rem := Rem + Radix;
     if Rem >= Radix then Rem := Rem - Radix;
     Dec(IC); Text.Chars[IC] := RadixDigitChars[Trunc(Rem) + 1];
@@ -837,7 +837,7 @@ begin
   begin
     if not NumArg(Args, Argc, 1, RD) then Exit(False);
     if IsNaN(RD) then RD := 0;
-    RD := Int(RD);
+    RD := WholePart(RD);
   end;
   if (RD < 2) or (RD > 36) then Exit(ThrowError('RangeError', 'toString() radix must be between 2 and 36'));
   Radix := Trunc(RD);

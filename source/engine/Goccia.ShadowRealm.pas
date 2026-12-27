@@ -16,7 +16,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 threadvar
   ShadowRealmProto: TValue;
@@ -68,7 +68,7 @@ begin
       L := NumOf(V);
       if IsNaN(L) then L := 0
       else if IsInfinite(L) then begin if L < 0 then L := 0; end
-      else L := Max(Int(L), 0);
+      else L := Max(WholePart(L), 0);
     end;
   end;
   DefineOwn(RootAt(TempTop - 2), AtomLength, MkNumber(L), pfConfigurable);

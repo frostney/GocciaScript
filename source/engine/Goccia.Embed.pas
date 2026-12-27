@@ -751,7 +751,7 @@ uses
   Math, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -1112,7 +1112,7 @@ begin
   if IsNumber(R) then
   begin
     D := NumOf(R);
-    if IsNan(D) or IsInfinite(D) or (Frac(D) <> 0) or (Abs(D) > 9007199254740991.0) then
+    if IsNan(D) or IsInfinite(D) or not IsWhole(D) or (Abs(D) > 9007199254740991.0) then
       Exit(ThrowError('RangeError', 'Host environment export "' + Name +
         '" must return a safe integer Number or Int64-range BigInt'));
     Ns := Trunc(D);

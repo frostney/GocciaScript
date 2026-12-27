@@ -4338,7 +4338,7 @@ var B, T, N, M, Q, P, U, Pass: Integer; Changed: Boolean; Cnt, User, Refs, Bits:
     Result := False;
     if (ON[M].Op <> onConst) or (ON[M].Kind <> vkDbl) then Exit;
     D := PDouble(@ON[M].Imm)^;
-    if not ((D > -4294967296.0) and (D < 4294967296.0)) or (Frac(D) <> 0) then Exit;
+    if not ((D > -4294967296.0) and (D < 4294967296.0)) or not IsWhole(D) then Exit;
     V := Trunc(D);
     if (V = 0) and (PInt64(@ON[M].Imm)^ <> 0) then Exit;   { (-0) }
     Result := True;
