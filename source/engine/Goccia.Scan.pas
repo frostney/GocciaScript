@@ -94,7 +94,7 @@ type
     BufLen: Integer;
     CookedValid: Boolean;        { templates: the cooked value exists (no invalid escape) }
     RegexBodyStart, RegexBodyLen, RegexFlagsStart, RegexFlagsLen: Integer;
-    constructor Create(ASrc: PWideChar; ALen: Integer);
+    constructor Create(ASrc: PWideChar; ALen: Int64);
     procedure Next(Goal: TScanGoal);
     function Save: TScanState;
     procedure Restore(const S: TScanState);
@@ -116,7 +116,8 @@ function TokName(K: TTok): string;
 implementation
 
 uses
-  Goccia.Identifier, Goccia.NativeLimits, Goccia.TextSemantics, Goccia.NumericText, Goccia.StringHash;
+  Goccia.Identifier, Goccia.NativeLimits, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.NumericText,
+  Goccia.StringHash;
 
 const
   LS = #$2028;
@@ -233,9 +234,11 @@ begin
   Pos := APos;
 end;
 
-constructor TScanner.Create(ASrc: PWideChar; ALen: Integer);
+constructor TScanner.Create(ASrc: PWideChar; ALen: Int64);
 begin
   inherited Create;
+  { its positions are 32-bit numbers; the parse that follows a failed pre-parse refuses the source by name }
+  if ALen > MAX_TEXT_LENGTH then raise EScanError.CreatePos('Source is too long', 0);
   FSrc := ASrc;
   FLen := ALen;
   FPos := 0;
