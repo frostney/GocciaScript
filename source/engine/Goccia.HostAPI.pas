@@ -225,11 +225,6 @@ function RunHoistedMocks(const FileName: string): Boolean;
   a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
   may be set when the report itself failed too (False, Err its error) }
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-{ a thrown value as text without running script: for a symbol or an object, made from strings the heap already holds
-  (an object with a string name or message as Error.prototype.toString joins them, any other object as
-  "[object Tag]"); for another primitive, its string ('' for a BigInt whose string an interrupt stopped, or during an
-  abort the abort error's text), and then clears Pending }
-function ThrownText(V: TValue): UnicodeString;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -287,7 +282,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
@@ -2047,7 +2042,17 @@ function Host_WriteLine(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Sink: TConsoleSink;
 begin
   Sink := ConsoleSink;
-  if Assigned(Sink) then Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1))
+  if Assigned(Sink) then
+    try
+      Sink(ArgStr(Args, Argc, 2), ArgStr(Args, Argc, 1));
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        CarryHostException;
+        Exit(False);
+      end;
+    end
   else   { the output's encoder writes an unpaired surrogate as U+FFFD }
     WriteConsoleLine(ConsoleMethodWritesToStderr(string(ArgStr(Args, Argc, 2))), ArgStr(Args, Argc, 1));
   Res := VUndefined;
@@ -2257,9 +2262,8 @@ begin
   EmbedderWork := Work;
 end;
 
-procedure HostModulesDone;
+procedure FreeHostModules;
 begin
-  SetEmbedderWork(nil);
   RealmHostInit := nil;
   FreeAndNil(NativeModuleFactories);
   FreeAndNil(ModuleProviders);
@@ -2269,6 +2273,17 @@ begin
   FreeAndNil(ImportSpecifiers);
   ProvidedResolver := nil;
   ResolveCandidate := '';
+end;
+
+procedure HostModulesDone;
+begin
+  { the embedder's HasPending and Discard may raise }
+  try
+    DiscardEmbedderWork;
+  finally
+    EmbedderWork := nil;
+    FreeHostModules;
+  end;
 end;
 
 function TakeResolveCandidate: UnicodeString;
@@ -2290,63 +2305,6 @@ begin
   if not SameEngine(HostErrorRootedGen) then Exit(VUndefined);
   Result := HostErrorV;
   HostErrorV := VUndefined;
-end;
-
-{ the uncaught value as text without running script, its string properties read with Goccia.ObjModel's
-  StringDataProperty (no getter or trap runs): a symbol's descriptive string, an object with a string name or message
-  as Error.prototype.toString joins them (20.5.3.4), any other object as "[object Tag]", and a primitive's string. For
-  a symbol or an object the text is made from strings the heap already holds, outside the collected heap; only a
-  BigInt's string can fail (an interrupt while it is made), which gives '', or during an abort the abort error's text.
-  A primitive's path clears Pending }
-function ThrownText(V: TValue): UnicodeString;
-const
-  okDate = 18; { Goccia.Date's }
-var S, D: TValue; Tag, N, M, HN, HM: UnicodeString; HasN, HasM: Boolean;
-begin
-  if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
-  begin
-    D := SymbolDescription(V);
-    if D = VUndefined then Exit('Symbol()');
-    Exit('Symbol(' + StrToUnicode(StrOf(D)) + ')');
-  end;
-  if IsObject(V) then
-  begin
-    if ObjOf(V)^.OKind = okProxy then Exit('[object Proxy]');
-    HasN := StringDataProperty(V, AtomOf('name'), N);
-    HasM := StringDataProperty(V, AtomOf('message'), M);
-    { a host prelude's error (a DOMException) reads them through getters: the name and message it was made with }
-    if not (HasN and HasM) and ErrorHeader(V, HN, HM) then
-    begin
-      if not HasN then N := HN;
-      if not HasM then M := HM;
-      HasN := True;
-      HasM := True;
-    end;
-    if HasN or HasM then
-    begin
-      if not HasN then N := 'Error';
-      if N = '' then Exit(M);
-      if M = '' then Exit(N);
-      Exit(N + ': ' + M);
-    end;
-    if not StringDataProperty(V, SymKey(SymToStringTagW), Tag) then
-      case ObjOf(V)^.OKind of
-        okArray: Tag := 'Array';
-        okArguments, okArgumentsOrd: Tag := 'Arguments';
-        okFunction, okNative, okBound: Tag := 'Function';
-        okError: Tag := 'Error';
-        okBoolean: Tag := 'Boolean';
-        okNumber: Tag := 'Number';
-        okStringObj: Tag := 'String';
-        okDate: Tag := 'Date';
-      else Tag := 'Object';
-      end;
-    Exit('[object ' + Tag + ']');
-  end;
-  Result := '';
-  if ToStringV(V, S) and IsString(S) then Result := StrToUnicode(StrOf(S))
-  else if (AbortKind <> 0) and IsObject(Pending) then Result := ThrownText(Pending);
-  Pending := VUndefined;
 end;
 
 { the pending exception's string form (Error: message), taken; the error itself stays for the host, as
@@ -3553,7 +3511,7 @@ end;
 
 { errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
   the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
-  as the host's own printers do (ThrownText), and no getter or trap runs }
+  as the host's own printers do (Goccia.Thrown ThrownText), and no getter or trap runs }
 function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Nm, Msg: UnicodeString;
 begin
@@ -4749,14 +4707,14 @@ begin
   Result := True;
 end;
 
-{ snapshot.matchExternal(testName, hint, received, propertyMatched) }
+{ snapshot.matchExternal(testName, hint, received) }
 function Snap_MatchExternal(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Msg: string; Passed: Boolean;
 begin
   if SnapshotState = nil then Exit(ThrowError('Error', 'toMatchSnapshot is only available when a snapshot host is installed'));
   try
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
-      ArgStr(Args, Argc, 3), (Argc >= 4) and ToBool(Args[4]), Msg);
+      ArgStr(Args, Argc, 3), Msg);
   except
     on E: Exception do
     begin
@@ -4767,8 +4725,8 @@ begin
   Result := SnapshotOutcome(Passed, Msg, Res);
 end;
 
-{ snapshot.matchInline(testName, hint, received, inline, hasInline, propertyMatched, argumentIndex): the call site is
-  the user's frame that called the matcher }
+{ snapshot.matchInline(testName, hint, received, inline, hasInline, argumentIndex): the call site is the user's frame
+  that called the matcher }
 function Snap_MatchInline(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Msg: string; Passed: Boolean; Src: UnicodeString; Line, Col, ArgIndex: Integer;
 begin
@@ -4779,11 +4737,11 @@ begin
   Col := 0;
   CallSiteNow(Src, Line, Col);
   ArgIndex := 0;
-  if (Argc >= 7) and IsNumber(Args[7]) then ArgIndex := Trunc(NumOf(Args[7]));
+  if (Argc >= 6) and IsNumber(Args[6]) then ArgIndex := Trunc(NumOf(Args[6]));
   try
     Passed := SnapshotState.MatchInline(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
-      (Argc >= 6) and ToBool(Args[6]), U8(Src), Line, Col, ArgIndex, Msg);
+      U8(Src), Line, Col, ArgIndex, Msg);
   except
     on E: Exception do
     begin
@@ -4792,6 +4750,16 @@ begin
     end;
   end;
   Result := SnapshotOutcome(Passed, Msg, Res);
+end;
+
+{ snapshot.check(testName, hint, keepExternal): a matcher that ends before it compares counts its snapshot's key and
+  marks it checked (TGocciaSnapshotState.CheckKey) }
+function Snap_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if SnapshotState <> nil then
+    SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+  Res := VUndefined;
+  Result := True;
 end;
 
 { snapshot.preserve(testName): a skipped or todo test keeps its snapshots }
@@ -5133,8 +5101,9 @@ begin
   { shared.snapshot: the snapshot natives the matchers call }
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'available', Snap_Available, 0);
-  DefineNative(RootAt(TempTop - 1), 'matchExternal', Snap_MatchExternal, 4);
-  DefineNative(RootAt(TempTop - 1), 'matchInline', Snap_MatchInline, 7);
+  DefineNative(RootAt(TempTop - 1), 'matchExternal', Snap_MatchExternal, 3);
+  DefineNative(RootAt(TempTop - 1), 'matchInline', Snap_MatchInline, 6);
+  DefineNative(RootAt(TempTop - 1), 'check', Snap_Check, 3);
   DefineNative(RootAt(TempTop - 1), 'preserve', Snap_Preserve, 1);
   DefineNative(RootAt(TempTop - 1), 'finish', Snap_Finish, 1);
   { --heap-snapshots: expect() hands what it is given to the round trip (Goccia.HeapSnapshot) }

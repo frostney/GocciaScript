@@ -3,7 +3,9 @@ import { VStack } from "@astryxdesign/core/VStack";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { docsMdxComponents, textContent } from "@/components/docs-mdx";
+import { DocsMovedAnchors } from "@/components/docs-moved-anchors";
 import { DocsPager } from "@/components/docs-pager";
+import { DOCS_MOVED } from "@/lib/docs-moved";
 import {
   docsPageDescription,
   docsPageTitle,
@@ -53,6 +55,7 @@ export default async function DocsPage({ params }: Props) {
 
   return (
     <>
+      {DOCS_MOVED[slug] && <DocsMovedAnchors moved={DOCS_MOVED[slug]} />}
       <VStack maxWidth="72ch" gap={10}>
         <VStack as="article" className="docs-prose">
           <Content components={docsMdxComponents(page)} />

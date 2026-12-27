@@ -438,7 +438,7 @@ test("user", () => {
 });
 ```
 
-The first object argument is a snapshot property shape. Matching happens before any write: a shape that does not match fails with `Snapshot properties mismatched` before the value is formatted, so no snapshot serializer runs, nothing is written and the snapshot still counts as checked, as in Vitest. The stored value replaces
+The first object argument is a snapshot property shape. Matching happens before any write: a shape that does not match fails with `Snapshot properties mismatched` before the value is formatted, so no snapshot serializer runs, nothing is written and the snapshot still counts as checked, as in Vitest. A received value that is not an object under a shape, a shape comparison that throws and a serializer that throws end the matcher the same way: the snapshot counts and is checked, so a later snapshot in the test keeps its number and the stored entry is neither obsolete under CI nor removed by `-u`. Of these, only an inline snapshot whose serializer throws leaves an external entry of the same name unchecked, as an inline snapshot that is compared does in Vitest's `SnapshotState.match`. The stored value replaces
 shaped fields with their asymmetric matcher descriptions. It is matched as `.toMatchObject()` matches ([Test Framework API](testing-api.md)), and under a key a value that is not an object, which a shape without keys matches, is stored as it is, as is an array an object shape describes there or at the top. Snapshot shapes support `expect.anything`, `expect.any`,
 `expect.closeTo`, `expect.arrayContaining`, `expect.objectContaining`,
 `expect.stringContaining`, `expect.stringMatching`, and

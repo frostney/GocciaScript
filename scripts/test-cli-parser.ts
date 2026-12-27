@@ -2316,6 +2316,60 @@ console.log("JSX preprocessor termination...");
       column,
     });
 
+  // A tag name is read as the JSX grammar spells it, with no `-` in a member
+  // name and no member of a namespaced name, and holds no escape sequence.
+  for (const { desc, source, message, line = 1, column } of [
+    {
+      desc: "JSX tag name with an escape sequence",
+      source: "const e = <\\u0061 />;\n",
+      message: "JSX: A tag name cannot hold an escape sequence",
+      column: 12,
+    },
+    {
+      desc: "JSX member tag name with an escape sequence after its dot",
+      source: "const e = <ui.\\u0062 />;\n",
+      message: "JSX: A tag name cannot hold an escape sequence",
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with a dash in its last part",
+      source: "const e = <a.b-c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a.b->',
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with a dash in its first part",
+      source: "const e = <a-b.c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a-b.>',
+      column: 15,
+    },
+    {
+      desc: "JSX namespaced tag name with a member",
+      source: "const e = <a:b.c />;\n",
+      message: "JSX: The namespaced tag name <a:b> cannot have a member",
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with nothing after its dot",
+      source: "const e = <p><a. /></p>;\n",
+      message: 'JSX: Expected a name after "." in the tag <a.>',
+      column: 18,
+    },
+    {
+      desc: "JSX member tag name with a dash after a line break in it",
+      source: "const e = <a.\n  b-c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a.b->',
+      line: 2,
+      column: 4,
+    },
+  ])
+    assertSyntaxError(source, desc, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message,
+      line,
+      column,
+    });
+
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
   // U+2028 and U+2029 end a line as a line feed does.
@@ -2391,9 +2445,18 @@ console.log("JSX preprocessor termination...");
   }
 
   // The attribute-list stall is extension-sensitive, so it is pinned to real
-  // files instead of extensionless stdin. `: <T>` looks like a JSX opening tag,
-  // so the children scan runs on the rest of the file and reaches `<T,`, where
-  // no attribute branch consumes the ','.
+  // files instead of extensionless stdin. Among an element's children `<T,`
+  // opens a child, and no attribute branch consumes the ','.
+  const stallSource = [
+    "const e = <a>",
+    "<T,>(v: T): T => v;",
+    "</a>;",
+    "console.log(e);",
+    "",
+  ].join("\n");
+
+  // A type annotation holds no element, so `: <T>` is type syntax in every
+  // extension and the generic arrow after it runs.
   const angleBracketSource = [
     "const g: <T>(x: T) => T = (x) => x;",
     "const w = <T,>(v: T): T => v;",
@@ -2407,7 +2470,7 @@ console.log("JSX preprocessor termination...");
     // zero-progress guard must still turn the stall into a clean error rather
     // than spinning.
     const jsxFile = join(tmp, "stall.jsx");
-    writeFileSync(jsxFile, angleBracketSource);
+    writeFileSync(jsxFile, stallSource);
 
     {
       const label = "attribute list stall in .jsx";
@@ -2420,6 +2483,22 @@ console.log("JSX preprocessor termination...");
         throw new Error(`${label}: expected SyntaxError, got ${JSON.stringify(res.json.error)}`);
       if (!String(res.json.error?.message ?? "").includes("attribute list"))
         throw new Error(`${label}: expected an attribute-list stall, got ${res.json.error?.message}`);
+    }
+
+    // In a '.jsx' file the transformer reads `: <T>` as an annotation's type,
+    // and `<T,>` where an expression starts as no element.
+    const annotationsJsxFile = join(tmp, "annotations.jsx");
+    writeFileSync(annotationsJsxFile, angleBracketSource);
+
+    {
+      const label = "angle-bracket type syntax in .jsx";
+      const res = runLoaderJson("", [annotationsJsxFile], {
+        timeout: JSX_SCAN_TIMEOUT_MS,
+      });
+      if (res.exitCode !== 0)
+        throw new Error(`${label}: should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== "ab\n")
+        throw new Error(`${label}: expected "ab", got ${JSON.stringify(res.json.output)}`);
     }
 
     // The same source in a '.ts' file is never handed to the transformer, so
@@ -2461,6 +2540,37 @@ console.log("JSX preprocessor termination...");
       ...parseWork({ before: "", open: "new a < (<i>it's</i>);\n", inner: "", close: "", after: "" }, { jsx: true, fileName: "t.tsx" }),
       unit: "comparisons",
     }, 1000, { bound: 2.5, timeout: 180_000 });
+
+    // A `<` or `:` before where a scan of the transformer stopped is not
+    // scanned again, so the pass stays linear on these: comparisons in
+    // square brackets in an object literal, which a member's computed name
+    // could start, and, left open, a type alias's type parameter list and a
+    // `case` whose `:` follows a `)`. On x86_64 Linux one read of the larger
+    // size took 1.0 to 1.1 times as long as eight of the smaller; with the
+    // scans repeated, the alias and `case` inputs took 8.2 and 7.9 times.
+    // Neither was measured on the macOS Intel runner.
+    expectGrowsLinearly("comparisons in square brackets in an object literal", tmp, {
+      ...parseWork({ before: "const o = { k: [", open: "a < b, ", inner: "0", close: "", after: "] };\n" }, { jsx: true, fileName: "t.tsx" }),
+      unit: "comparisons",
+    }, 1000, { bound: 2.5, timeout: 180_000 });
+    for (const { label, before, open, size } of [
+      { label: "type aliases with an open type parameter list", before: "", open: "type A<", size: 1000 },
+      { label: "case clauses whose blocks stay open", before: "switch (x) {", open: "case (a):{", size: 1000 },
+    ])
+      // Each source is refused, so the work catches the error.
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => ${JSON.stringify(before)} + ${JSON.stringify(open)}.repeat(size);
+const work = (text) => {
+  try {
+    parse(text, { jsx: true, fileName: "t.tsx" });
+  } catch {}
+};`,
+        unit: "repeats",
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

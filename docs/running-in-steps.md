@@ -18,14 +18,17 @@
 R := Engine.Start('app.js',
   'globalThis.onOrder = (id) => { setTimeout(() => console.log("order", id), 500); return "accepted"; };');
 if not R.Ok then Exit(Report(R));
+Values := Engine.Values;
+OnOrder := Values.GetProperty(Values.GlobalObject, 'onOrder');
 
 while Serving do
 begin
   if TakeOrder(Id) then
   begin
-    GetV(GlobalObj, AtomOf('onOrder'), OnOrder);
-    R := Engine.Call(OnOrder, VUndefined, [MkInt(Id)], Answer);
+    Scope := Values.OpenScope;
+    R := Engine.Call(OnOrder, Values.Undefined, [Values.NewNumber(Id)]);
     if not R.Ok then Report(R);
+    Values.CloseScope(Scope);
   end;
   R := Engine.RunPending(20);
   if not R.Ok then Report(R);
@@ -36,11 +39,11 @@ Every entry runs on the engine's own thread, one at a time: called from inside a
 
 | Entry | What it runs | What it returns besides the result fields |
 |-------|--------------|-------------------------------------------|
-| `Start(FileName, Source)`, `StartArtifact(FileName, Bytes)` | The entry, then the promise callbacks that are ready. It waits for nothing | `ResultText`, when the entry came to its end |
-| `Call(F, This, Args, Value)` | The function, then the promise callbacks that are ready | `Value`: what the function returned, or the value it threw |
+| `Start(FileName, Source)`, `StartArtifact(FileName, Bytes)` | The entry, then the promise callbacks that are ready. It waits for nothing | When the entry came to its end, its completion value as `ResultForm` asks: `ResultText`, or `Value` for `grfValue` |
+| `Call(F, This, Args)` | The function, then the promise callbacks that are ready | `Value`: what the function returned, or `Thrown`: the value it threw |
 | `RunPending(TimeoutMs)` | One turn of the work that is left, after a wait when nothing is ready | |
 
-`F`, `This`, `Args` and `Value` are plain values: a host that keeps one across another use of the engine [roots it](embedding.md#garbage-collector).
+`F`, `This`, `Args`, `Value` and `Thrown` are [handles](embedding.md#values). [`Values.Call`](embedding.md#making-reading-and-converting) runs the same way and raises what the function threw. A second form of `Call` takes [raw values](raw-values.md) and returns its result in its last parameter.
 
 ## What Is Left
 
@@ -49,7 +52,7 @@ Three fields say what an entry left. `Run` does not set them.
 | Field | Meaning |
 |-------|---------|
 | `HasPending` | Work is left for `RunPending` |
-| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch` and [the host's own work](embedding.md#asynchronous-host-work) come without one |
+| `NextDueMs` | The milliseconds until something is due by the clock: 0 when it is ready now, -1 when nothing has a time. The answer to a `fetch` and [the host's own work](raw-values.md#asynchronous-host-work) come without one |
 | `Waiting` | A module, or a Script's imports, waits at a top-level `await` |
 
 A module may still wait when `Start` returns. It goes on in the entry that settles what it waits for, and when it fails after that, the next `RunPending` returns its error with its file and line. `Waiting` without `HasPending` means that only the host can settle it, for example by a `Call` of a function the module exposed. An `Atomics.waitAsync` wait without a timeout counts as such until something notifies it. `RunPending` then returns at once, and does not fail as `Run` does.
@@ -66,7 +69,7 @@ FWake := Engine.WakeHandle;      // on the engine's thread, once
 FWake.Wake;                      // on any thread
 ```
 
-A wake ends the wait that is under way, or the next one when none is, so it is never lost. A `RunPending` that has something to run at once does not wait and leaves the wake for the next one. The handle may be kept and used after the engine was freed. Besides waking, another thread may only [stop an entry](embedding.md#aborting-a-run-from-another-thread): `CaptureAbortHandle` works for `Start`, `Call` and `RunPending` as for `Run`, and the request ends a wait too.
+A wake ends the wait that is under way, or the next one when none is, so it is never lost. A `RunPending` that has something to run at once does not wait and leaves the wake for the next one. The handle may be kept and used after the engine was freed. Besides waking, another thread may only [release a handle](embedding.md#handles-on-other-threads) or [stop an entry](embedding.md#aborting-a-run-from-another-thread): `CaptureAbortHandle` works for `Start`, `Call` and `RunPending` as for `Run`, and the request ends a wait too.
 
 ## Timers
 
@@ -93,7 +96,7 @@ With `FailOnUnhandledRejection`, a promise rejected with no handler is returned 
 
 [The limits](embedding.md#execution-limits) are set as for `Run` and hold for each entry anew: `TimeoutMs` and `MaxInstructions` bound one `Start`, one `Call` or one turn, with the promise callbacks it runs. The time that `RunPending` waits is not counted, nor is it charged as instructions. A wait in which the host's own `Pump` runs script, such as the `then` getter of a result it delivers, is counted as a whole. A globals module, a data file, a config and a manifest that the host loads between steps are held to them too, as every set-up step is ([ADR 0367](adr/0367-every-step-before-the-entry-runs-under-the-runs-limits.md)), and run the promise callbacks that are left.
 
-When a limit or a stop request ends an entry, `Aborted` says which, and the engine drops all the work that is left, that of earlier steps included, as [after a run](embedding.md#execution-limits). The engine itself stays usable. An entry that was stopped before it began made nothing, so it leaves the work as it was.
+When a limit or a stop request ends an entry, `Aborted` says which, and the engine drops all the work that is left, that of earlier steps included, as [after a run](embedding.md#execution-limits). The engine itself stays usable. An entry that was stopped before it began made nothing, so it leaves the work as it was. [An exception of the host's](embedding.md#error-handling) ends only the code it went through: the other work stays, and a module that it ended no longer waits.
 
 A `fetch` may take longer than the entry that started it, and `TimeoutMs` does not end it. Give it an `AbortSignal.timeout` to bound it.
 

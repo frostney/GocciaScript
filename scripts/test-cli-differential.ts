@@ -201,6 +201,7 @@ const CLASSIFICATION: Record<string, Classification> = {
   // specifier, which drops bun's injected globals and dies on
   // `describe is not defined`.
   "r-faketimers.test.js": { kind: "timers", bun: "skip", vitest: "gate" },
+  "s-each.test.js": { kind: "lifecycle", bun: "advisory", vitest: "gate" },
 };
 
 type Verdict = {
