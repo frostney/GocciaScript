@@ -75,77 +75,30 @@ test("stack includes function names", () => {
 });
 
 test("a trace reads the same at every length its text reaches", () => {
-  // The engine writes a trace's text into 512 characters and moves it when
-  // it outgrows them. Each subset of these functions, whose names are 1 to 64
-  // characters long, puts that move at another place in the text. No call is
-  // in tail position, so a proper tail call never drops a frame.
-  const a = (mask, i) => {
-    const error = step(mask, i);
-    return error;
+  // The engine writes a trace's text into 512 characters and moves it when it
+  // outgrows them. A built-in's frame shows its name: names of 1 to 1,200
+  // characters put that move at every place in the text after the name. Every
+  // trace is made from the same call, so all the frames below it are the same.
+  const getTime = Date.prototype.getTime;
+  const original = Object.getOwnPropertyDescriptor(getTime, "name");
+  const traceFor = (length) => {
+    const name = "f".repeat(length);
+    Object.defineProperty(getTime, "name", { value: name });
+    let stack = "";
+    try {
+      getTime.call({});
+    } catch (e) {
+      stack = e.stack;
+    }
+    return stack.replace(`    at ${name} (native)`, "    at NAME (native)");
   };
-  const bb = (mask, i) => {
-    const error = step(mask, i);
-    return error;
-  };
-  const cccc = (mask, i) => {
-    const error = step(mask, i);
-    return error;
-  };
-  const dddddddd = (mask, i) => {
-    const error = step(mask, i);
-    return error;
-  };
-  const eeeeeeeeeeeeeeee = (mask, i) => {
-    const error = step(mask, i);
-    return error;
-  };
-  const ffffffffffffffffffffffffffffffff = (mask, i) => {
-    const error = step(mask, i);
-    return error;
-  };
-  const gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg = (mask, i) => {
-    const error = step(mask, i);
-    return error;
-  };
-  const chain = [
-    a,
-    bb,
-    cccc,
-    dddddddd,
-    eeeeeeeeeeeeeeee,
-    ffffffffffffffffffffffffffffffff,
-    gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg,
-  ];
-  const step = (mask, i) => {
-    const next = chain.findIndex((_, j) => j >= i && (mask & (1 << j)) !== 0);
-    const error = next < 0 ? new Error("chain") : chain[next](mask, next + 1);
-    return error;
-  };
-  // The trace's lines down to this function's own frame: those below it
-  // depend on where it is called from.
-  const linesOf = (mask) => {
-    const lines = step(mask, 0).stack.split("\n").slice(1);
-    return lines.slice(0, lines.findIndex((line) => line.startsWith("    at linesOf (")) + 1);
-  };
-
-  // Every function called: the error's frame, then each function above the
-  // step that called it, then linesOf's frame.
-  const all = linesOf(127);
-  const lineOf = (fn) => all.find((line) => line.startsWith(`    at ${fn.name} (`));
-  const [made, , calling] = all;
-  const below = all.slice(all.indexOf(lineOf(chain[0])) + 2);
-  const expected = (mask) => [
-    made,
-    ...chain
-      .filter((_, j) => (mask & (1 << j)) !== 0)
-      .reverse()
-      .flatMap((fn) => [lineOf(fn), calling]),
-    ...below,
-  ];
-  expect(made.startsWith("    at step (")).toBe(true);
-  expect(chain.every((fn) => lineOf(fn) !== undefined)).toBe(true);
-  const masks = Array.from({ length: 128 }, (_, mask) => mask);
-  expect(masks.filter((mask) => linesOf(mask).join("\n") !== expected(mask).join("\n"))).toEqual([]);
+  try {
+    const traces = Array.from({ length: 1200 }, (_, i) => i + 1).map(traceFor);
+    expect(traces[0].split("\n")[1]).toBe("    at NAME (native)");
+    expect(traces.filter((trace) => trace !== traces[0])).toEqual([]);
+  } finally {
+    Object.defineProperty(getTime, "name", original);
+  }
 });
 
 test("stack from caught runtime error has trace", () => {

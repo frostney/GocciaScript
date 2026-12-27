@@ -394,7 +394,7 @@ begin
     if Ord(AName[I]) <> Ord(PART_PREFIX[I]) then
       Exit;
   { no digit to read for <stdin> alone }
-  for I := Length(PART_PREFIX) + 1 to NameLength - 1 do
+  for I := Length(PART_PREFIX) + 1 to NameLength - Length(SECTION_PART_CLOSE) do
     if (AName[I] < '0') or (AName[I] > '9') then
       Exit;
   Result := True;

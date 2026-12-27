@@ -303,6 +303,11 @@ begin
   { one character away from a valid name, at each place the name is compared,
     and a character either side of the digits }
   Expect<Boolean>(IsStdinSourceName('xstdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<xtdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<sxdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stxin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdxn>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdix>')).ToBe(False);
   Expect<Boolean>(IsStdinSourceName('<stdinx')).ToBe(False);
   Expect<Boolean>(IsStdinSourceName('xstdin>[part1]')).ToBe(False);
   Expect<Boolean>(IsStdinSourceName('<stdin)[part1]')).ToBe(False);
