@@ -1,4 +1,4 @@
-name: Calling rules probe
+name: Calling rules probe, ARM Linux
 on:
   push:
     branches: [probe/library-calling-rules]
@@ -13,12 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: aarch64-darwin, runner: macos-15, p: "", out: libhandles.dylib}
-          - {target: x86_64-darwin, runner: macos-15-intel, p: "", out: libhandles.dylib}
           - {target: aarch64-linux, runner: ubuntu-latest, p: "-Paarch64 -Tlinux -Xd", out: libhandles.so}
-          - {target: x86_64-linux, runner: ubuntu-latest, p: "", out: libhandles.so}
-          - {target: x86_64-win64, runner: ubuntu-latest, p: "-Px86_64 -Twin64", out: handles.dll}
-          - {target: i386-win32, runner: ubuntu-latest, p: "-Pi386 -Twin32", out: handles.dll}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
@@ -28,6 +23,10 @@ jobs:
           targets: ${{ matrix.target }}
       - run: |
           flags=(${{ matrix.p }})
+          curl -fsSL --retry 3 https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases/download/crosslibs_all/Linux_AArch64_Ubuntu_1804.zip -o "$RUNNER_TEMP/l.zip"
+          echo "3f7d776411e3f9023655c5eff900c08922fc4f8c0882624dcffdf14ecc89d158  $RUNNER_TEMP/l.zip" | sha256sum -c -
+          mkdir -p link-libs && unzip -qo "$RUNNER_TEMP/l.zip" -d link-libs
+          flags+=(-Fl"$(dirname "$(find "$PWD/link-libs" -name libc.so | head -1)")")
           [ "$RUNNER_OS" != macOS ] || flags+=(-Fl"$(xcrun --show-sdk-path)/usr/lib")
           fpc -O3 -Cg "${flags[@]}" handles.dpr
           mkdir out && cp ${{ matrix.out }} out/
@@ -40,12 +39,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {target: aarch64-darwin, runner: macos-15}
-          - {target: x86_64-darwin, runner: macos-15-intel}
           - {target: aarch64-linux, runner: ubuntu-24.04-arm}
-          - {target: x86_64-linux, runner: ubuntu-latest}
-          - {target: x86_64-win64, runner: windows-latest, vc: x64, rust: x86_64-pc-windows-msvc, rid: win-x64, mingw: mingw64}
-          - {target: i386-win32, runner: windows-latest, vc: x86, rust: i686-pc-windows-msvc, rid: win-x86, mingw: mingw32}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
