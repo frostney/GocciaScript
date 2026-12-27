@@ -14,7 +14,8 @@ without `[EnforceRange]` or `[Clamp]` by taking the integer part modulo 2^32 and
 (ConvertToInt), and HTML's timer initialization steps then make a negative timeout 0. Under the standard, `2 ** 31`
 runs at once (0 ms), `2 ** 32 + 5` after 5 ms and `Infinity` at once.
 
-The runtimes a GocciaScript program is most often compared with do something else, observed with the probe in #3645:
+The runtimes a GocciaScript program is most often compared with do something else, observed with the probe in #3645
+and with probes of `Infinity` and of an interval:
 
 | Runtime | A timeout past 2^31 - 1 | `Infinity` | An interval past 2^31 - 1 |
 |---|---|---|---|
@@ -30,8 +31,11 @@ timers, and the testing API promises Vitest's fake-timer semantics.
 
 **A timeout past 2^31 - 1 is 1 ms, for real and fake timers alike.** `delayOf` in `source/engine/prelude/timers.js`
 makes a negative or `NaN` timeout 0, one past 2^31 - 1 (`Infinity` included) 1 ms, and truncates the rest.
-`setInterval` repeats at the delay that gives, so an interval past the range repeats every millisecond. This is the
-rule of Node, Bun and Vitest's fake timers, and a stated departure from HTML.
+`setInterval` repeats at the delay that gives: under fake timers an interval past the range repeats every millisecond,
+and under real timers HTML's 4 ms minimum for nested timers still applies from its seventh tick on, as for any short
+interval ([ADR 0259](0259-idle-drains-run-intervals-while-another-timer-is-pending.md)). For a finite timeout past the
+range this is the rule of Node, Bun and Vitest's fake timers; for `Infinity`, that of Node and Bun. It is a stated
+departure from HTML.
 
 The other rules were weighed:
 
@@ -48,4 +52,4 @@ The other rules were weighed:
   delay that is not finite 0 before it applies the 1 ms rule; the testing API lists this difference.
 - A host timer is not affected: `AbortSignal.timeout`'s timeout is an `unsigned long long`, which the queue caps only at
   its clock's range (#3628).
-- `tests/built-ins/Timers/argument-conversion.js` pins the rule for real and fake timers.
+- `tests/built-ins/Timers/argument-conversion.js` pins the rule for real and fake timers, `Infinity` included.

@@ -83,10 +83,11 @@ describe("timer argument conversion", () => {
     await new Promise((resolve) => {
       setTimeout(() => log.push("2**32 + 5"), 2 ** 32 + 5);
       setTimeout(() => log.push("2**31"), 2 ** 31);
+      setTimeout(() => log.push("Infinity"), Infinity);
       setTimeout(() => log.push("3"), 3);
       setTimeout(resolve, 4);
     });
-    expect(log).toEqual(["2**32 + 5", "2**31", "3"]);
+    expect(log).toEqual(["2**32 + 5", "2**31", "Infinity", "3"]);
   });
 
   test("a handler that is not a function converts as a DOMString, then the timeout, then it is refused", () => {
