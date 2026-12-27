@@ -300,6 +300,21 @@ begin
   Expect<Boolean>(IsStdinSourceName('<')).ToBe(False);
   Expect<Boolean>(IsStdinSourceName('')).ToBe(False);
   Expect<Boolean>(IsStdinSourceName('<goccia:modules>')).ToBe(False);
+  { one character away from a valid name, at each place the name is compared,
+    and a character either side of the digits }
+  Expect<Boolean>(IsStdinSourceName('xstdin>')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdinx')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('xstdin>[part1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin)[part1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>(part1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[qart1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[pxrt1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[paxt1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[parx1]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part1)')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part/]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part:]')).ToBe(False);
+  Expect<Boolean>(IsStdinSourceName('<stdin>[part9]')).ToBe(True);
   { each generated name is told as the copies told it }
   for Name in GeneratedNames do
     if IsStdinSourceName(Name) <> StdinSourceNameByCopies(Name) then

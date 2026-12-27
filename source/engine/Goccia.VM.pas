@@ -4419,7 +4419,7 @@ begin
   if 2 * B.Cap > B.N + L + 256 then NewCap := 2 * B.Cap else NewCap := B.N + L + 256;
   SetLength(B.C, NewCap);
   { the text so far moves off the stack the first time }
-  if (B.P = @B.F[0]) and (B.N > 0) then Move(B.F[0], B.C[0], B.N * SizeOf(WideChar));
+  if B.P = @B.F[0] then Move(B.F[0], B.C[0], B.N * SizeOf(WideChar));
   B.P := @B.C[0];
   B.Cap := NewCap;
 end;

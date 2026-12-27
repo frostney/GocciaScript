@@ -374,25 +374,26 @@ function IsStdinSourceName(const AName: UnicodeString): Boolean;
 const
   PART_PREFIX = STDIN_SOURCE_NAME + SECTION_PART_OPEN;
 var
-  I, NameLength: Integer;
+  I, NameLength, PrefixLength: Integer;
 begin
   Result := False;
   NameLength := Length(AName);
   { the length and the last character first, which turn away a prelude's
     name: <stdin> alone, or a section's, whose number has a digit at least,
-    between the prefix and the closing mark, which is one character }
-  if NameLength <> Length(STDIN_SOURCE_NAME) then
-    if (NameLength < Length(PART_PREFIX) + 2) or
-       (Ord(AName[NameLength]) <> Ord(SECTION_PART_CLOSE)) then
-      Exit;
-  for I := 1 to Length(STDIN_SOURCE_NAME) do
-    if Ord(AName[I]) <> Ord(STDIN_SOURCE_NAME[I]) then
-      Exit;
+    between the prefix and the closing mark }
   if NameLength = Length(STDIN_SOURCE_NAME) then
-    Exit(True);
-  for I := Length(STDIN_SOURCE_NAME) + 1 to Length(PART_PREFIX) do
+    PrefixLength := NameLength
+  else if (NameLength < Length(PART_PREFIX) + 1 +
+           Length(SECTION_PART_CLOSE)) or
+          (Ord(AName[NameLength]) <> Ord(SECTION_PART_CLOSE)) then
+    Exit
+  else
+    PrefixLength := Length(PART_PREFIX);
+  { PART_PREFIX begins with <stdin> }
+  for I := 1 to PrefixLength do
     if Ord(AName[I]) <> Ord(PART_PREFIX[I]) then
       Exit;
+  { no digit to read for <stdin> alone }
   for I := Length(PART_PREFIX) + 1 to NameLength - 1 do
     if (AName[I] < '0') or (AName[I] > '9') then
       Exit;
