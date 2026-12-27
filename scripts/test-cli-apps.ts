@@ -58,7 +58,7 @@ import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCollidingModuleNamesStayLinear, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleEntryParsedOnce, verifyModuleNameLookupBound, verifyModuleProfiles, verifyModuleRecordLookupBound, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -12918,6 +12918,7 @@ await section("Compile profiling: every counter grows with its shape...", verify
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
+await section("Module loading: names built to collide under a fixed hash load in linear time (#3661)...", () => verifyCollidingModuleNamesStayLinear());
 await section("Compile profiling: a program's modules cost lookups in proportion to their count (#3016)...", verifyModuleRecordLookupBound);
 await section("Compile profiling: a module entry is lexed and parsed once (#3010)...", verifyModuleEntryParsedOnce);
 
@@ -14013,7 +14014,7 @@ await section("Runner sandbox mode: a thrown stack cannot read a host file into 
 });
 
 await section("Runner: an aborted fetch frees its slot at once, so requests queued behind aborted ones start...", async () => {
-  // docs/built-ins-fetch.md: each host thread runs at most 16 requests, and an
+  // docs/built-ins-fetch.md: each engine runs at most 16 requests, and an
   // abort stops the request's worker wherever it waits on the network, so its
   // slot frees within one poll (#2216). Sixteen requests to a server that
   // accepts and never answers hold every slot, plus four waiting their turn;

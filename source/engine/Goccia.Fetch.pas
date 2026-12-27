@@ -6,7 +6,7 @@ unit Goccia.Fetch;
   each finished request through the prelude's settle function.
 
   A run's requests belong to its engine: FetchDone detaches the ones still running, whose answers are dropped. At
-  most 16 requests of a thread are in flight at once, each on its own worker; the ones past that wait their turn, in
+  most 16 requests of an engine are in flight at once, each on its own worker; the ones past that wait their turn, in
   the order they were made, with no thread of their own, and start as workers finish. A waiting request is the
   engine's as a running one is: its storage counts against the memory limit, its signal's deadline runs from the
   call, the run waits for it, and an abort or an aborted run drops it before it starts. A running request that is
@@ -1036,7 +1036,7 @@ begin
 end;
 
 { fetchStart(url, method, headers, redirect, signalTimeoutMs, body): the request's id. It starts on a worker when one
-  of the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
+  of the engine's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
   the request's AbortSignal.timeout (-1 none); body is a TypedArray (its bytes), a string (sent as UTF-8, an unpaired
   surrogate as U+FFFD) or null/undefined. The request keeps the one copy of the body made here: fetch() passes a view

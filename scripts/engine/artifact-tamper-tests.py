@@ -58,14 +58,21 @@ specifier since bytecode version 211 (#3116), into text in no such form: the ver
 Another case edits a module's record so that its parts disagree, one rule at a time (#3605): an import, an indirect
 export, a star export and the evaluation order each naming a request the module does not have, a request named
 twice, named by nothing or with no place, the evaluation order naming a request twice in one phase, deferring one an import needs eagerly or
-one no deferred namespace import names, or leaving out the request of a deferred namespace import, an import in
-another's cell, under a name another import has, with an export name, with no place, half a place or a negative
-one, or with a name that is not well-formed UTF-16, a local export of an imported binding, in an import's cell, with
+one no deferred namespace import names, or leaving out the request of a deferred namespace import or evaluating it
+eagerly, an import in another's cell, under a name another import has, with an export name, with no place, half a
+place or a negative one, with a name that is not well-formed UTF-16 or with the mark of a name that spells a kind
+of import before a text that is no kind, a local export of an imported binding, in an import's cell, with
 a place or with an ill-formed name, an indirect export with a cell or a local name, an export name declared twice, a
 cell no declaration has, a negative cell count, and top-level await the module's function does not have: the
 verifier must refuse each with its own message. Two edits agree with themselves but name a cell the module's code
 does not make (an import added with the cells moved up, an export added): linking must refuse them before a
 namespace or an importer reads the cell.
+
+A case compiles imports and re-exports of the string names "*namespace*", "*defernamespace*" and "*source*" (#3660):
+the file must hold each with its mark before it and the kinds as their texts, and must give the names' bindings
+when it runs. Edited to hold one such name as a kind's text, as a file written before names were told apart from
+kinds holds it, it must read as that kind; edited to hold a kind in the form a module record holds it in memory,
+it must be refused.
 
 One more turns the kind of a throw (opThrowConst's B) into 2, which no compiler writes since bytecode version 210:
 the verifier must refuse it.
@@ -893,7 +900,13 @@ ENTRY_CASES = [
 # phases.js: import defer * as d from dep; import source s from dep: one request, deferred and imported as source
 PHASE_CASES = [
     ('a deferred namespace import whose request is in no phase', lambda mi: mi['EvalOrder'].clear(),
-     'module request missing from the evaluation order'),
+     'module request missing from the deferred evaluation order'),
+    # the compiler lists the request of every deferred namespace import as deferred; only a string import name that
+    # spelled the kind's text made an eager one stand for it, before names were told apart from kinds (#3660)
+    ('a deferred namespace import whose request is evaluated eagerly', lambda mi: mi['EvalOrder'][0].__setitem__(1, 1),
+     'module request missing from the deferred evaluation order'),
+    ('an import name with the escape mark before a text that is no kind',
+     lambda mi: mi['Imports'][0].__setitem__(3, '\udc00namespace'), 'module name that is not well-formed UTF-16'),
 ]
 
 
@@ -955,6 +968,68 @@ def run_entries_case(tmp):
         why = _refused_edits(tmp, gbc, flags, cases)
         if why:
             return '%s: %s' % (name, why)
+    return None
+
+
+KIND_TEXTS = ('*namespace*', '*defernamespace*', '*source*')
+
+
+def run_kind_names_case(tmp):
+    """an import or re-export of a string name that spells the text a bytecode file holds for a kind of import
+    (namespace, deferred namespace, source phase) is of that name, from a .gbc file as from source; the file holds
+    such a name with a lone surrogate before it, which no name has, and the kinds as their texts, as a file written
+    before names were told apart from kinds holds them (#3660)"""
+    for name, text in (('kinds-dep.js', 'const x = 41;\n'
+                                        'export { x as "*namespace*", x as "*defernamespace*", x as "*source*" };\n'),
+                       ('kinds.js', 'import { "*namespace*" as a, "*defernamespace*" as b, "*source*" as c }'
+                                    ' from "./kinds-dep.js";\n'
+                                    'import * as ns from "./kinds-dep.js";\n'
+                                    'import defer * as dns from "./kinds-dep.js";\n'
+                                    'import source src from "./kinds-dep.js";\n'
+                                    'export { "*namespace*" as n, "*source*" } from "./kinds-dep.js";\n'
+                                    'console.log(typeof a, a === 41, b, c, typeof ns, ns === dns, typeof src);\n')):
+        open(os.path.join(tmp, name), 'w').write(text)
+    flags = ['--experimental-js-module-source']
+    js = os.path.join(tmp, 'kinds.js')
+    gbc = os.path.join(tmp, 'kinds.gbc')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc] + flags, capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: %s' % p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    head, mi, tail = module_part(data)
+    names = sorted(e[3] for e in mi['Imports'] + mi['IndirectExports'])
+    want = sorted(['\udc00' + t for t in KIND_TEXTS] + ['\udc00*namespace*', '\udc00*source*'] + list(KIND_TEXTS))
+    if names != want:
+        return 'the file holds the import names %r, expected %r' % (names, want)
+
+    def run(path, ran):
+        p = subprocess.run([RUNNER, path, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if p.returncode != 0 or ran not in out:
+            return '%s: rc %d, expected %r, got %r' % (os.path.basename(path), p.returncode, ran, out[-300:])
+        return None
+    why = run(gbc, 'number true 41 41 object false object')
+    if why:
+        return why
+    # the import of "*namespace*" as a held as a kind: a namespace import, as such a file reads
+    for e in mi['Imports']:
+        if e[1] == 'a':
+            e[3] = '*namespace*'
+    edited = os.path.join(tmp, 'kinds-kind.gbc')
+    open(edited, 'wb').write(head + write_module_part(mi) + tail)
+    why = run(edited, 'object false 41 41 object false object')
+    if why:
+        return why
+    # a kind in the form a module record holds it in memory, a lone U+D800 and its name, is no text a file holds
+    for e in mi['Imports']:
+        if e[1] == 'a':
+            e[3] = '\ud800namespace'
+    raw = os.path.join(tmp, 'kinds-raw.gbc')
+    open(raw, 'wb').write(head + write_module_part(mi) + tail)
+    p = subprocess.run([RUNNER, raw, '--allow-read=' + tmp] + flags, capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+    if p.returncode != 1 or 'module name that is not well-formed UTF-16 in bytecode file' not in out:
+        return 'a kind in its in-memory form: rc %d, got %r' % (p.returncode, out[-300:])
     return None
 
 
@@ -1180,6 +1255,12 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD a module record whose parts disagree: %s' % why)
     else:
         print('OK a module record whose parts disagree')
+    why = run_kind_names_case(tmp)
+    if why:
+        bad += 1
+        print('BAD import names that spell a kind of import: %s' % why)
+    else:
+        print('OK import names that spell a kind of import')
     why = run_throw_kind_case(tmp)
     if why:
         bad += 1
