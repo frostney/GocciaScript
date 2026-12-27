@@ -853,7 +853,19 @@ end;
 
 function ExpandHostFileName(const APath: string): string;
 begin
-  Result := ExpandFileName(APath);
+  { `..` would fold away the segment holding an embedded NUL or an unpaired
+    surrogate, and the result would name a file the text does not: such a
+    path is made absolute but kept as written, so each check after this one
+    still refuses it (ADR 0296, ADR 0372). }
+  if HostPathIsMalformed(APath) then
+  begin
+    if IsAbsoluteHostPath(APath) then
+      Result := APath
+    else
+      Result := IncludeTrailingPathDelimiter(HostCurrentDirectory) + APath;
+  end
+  else
+    Result := ExpandFileName(APath);
 end;
 
 function IsHostRootPath(const APath: string): Boolean;

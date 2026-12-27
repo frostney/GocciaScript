@@ -878,7 +878,7 @@ begin
       { the error the host made (ResolveError), not a message }
       -2: begin Result.Path := #0#1; Exit; end;
     end;
-  if HostPathIsMalformed(Spec) then
+  if HostPathHasNul(Spec) then
   begin
     Result.Path := #0 + 'Module not found: "' + Spec + '"';
     Exit;

@@ -463,9 +463,9 @@ end;
 function ConfigInputPath(const AWritten, AConfigPath: string): string;
 begin
   if IsAbsoluteFilePath(AWritten) then
-    Result := ExpandFileName(AWritten)
+    Result := ExpandHostFileName(AWritten)
   else
-    Result := ExpandFileName(IncludeTrailingPathDelimiter(
+    Result := ExpandHostFileName(IncludeTrailingPathDelimiter(
       ExtractFileDir(AConfigPath)) + AWritten);
 end;
 

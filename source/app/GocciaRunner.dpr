@@ -497,7 +497,7 @@ var
 begin
   if EngineOptions.ImportMap.Present then
   begin
-    ImportMapPath := ExpandFileName(EngineOptions.ImportMap.Value);
+    ImportMapPath := ExpandHostFileName(EngineOptions.ImportMap.Value);
     Editable := False;
   end
   else
@@ -974,7 +974,7 @@ begin
   if FHostEnvironmentModule.FromCommandLine then
   begin
     Written := FHostEnvironmentModule.Value;
-    Result := ExpandFileName(Written);
+    Result := ExpandHostFileName(Written);
   end
   else
   begin
@@ -1001,6 +1001,9 @@ begin
     { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
     if IsAbsoluteHostPath(Written) then
       Written := EngineOptions.ShownPathWhen(Written, ResolveFlagOption(EngineOptions.HidePaths, AFileConfig));
+    { a path with an embedded NUL or an unpaired surrogate names no file; said so (ADR 0372) }
+    if HostPathIsMalformed(Result) then
+      raise EFOpenError.Create('Module not found: "' + Written + '" (' + HOST_PATH_MALFORMED_REASON + ')');
     raise EFOpenError.Create('Module not found: "' + Written + '"');
   end;
 end;

@@ -3289,9 +3289,8 @@ begin
       -1: Exit(ResolveLookupFailed);
     end;
   end;
-  { a specifier with an unpaired surrogate names no host file, and the conversions below would drop the surrogate and
-    reach the file named by the rest: a missing module, named as written (ADR 0360). Only a registered key with the
-    same code units, looked up above, names a module }
+  { a specifier with an unpaired surrogate names no host file: a missing module, named as written (ADR 0360). Only a
+    registered key with the same code units, looked up above, names a module }
   if not IsWellFormedUTF16(Spec) then
   begin
     Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';

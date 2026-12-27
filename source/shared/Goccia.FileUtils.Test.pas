@@ -89,6 +89,7 @@ type
     procedure TestEmbeddedNulPathIsRefusedByHostFileCalls;
     procedure TestUnpairedSurrogatePathIsRefusedByHostFileCalls;
     procedure TestHostPathIsMalformed;
+    procedure TestExpandHostFileNameKeepsAMalformedSegment;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -274,6 +275,9 @@ begin
   Test('HostPathIsMalformed finds a NUL or an unpaired surrogate anywhere ' +
     'in a path, and a surrogate pair is a character',
     TestHostPathIsMalformed);
+  Test('ExpandHostFileName makes a path with a NUL or an unpaired surrogate ' +
+    'absolute without folding away the segment that holds it',
+    TestExpandHostFileNameKeepsAMalformedSegment);
   {$IFDEF UNIX}
   Test('ResolveHostRealPath reports a link loop, and a path below one, as ' +
     'unresolved rather than missing',
@@ -2538,6 +2542,28 @@ begin
   Expect<Boolean>(HostPathIsMalformed('a' + HIGH_SURROGATE + LOW_SURROGATE +
     LOW_SURROGATE)).ToBe(True);
   Expect<Boolean>(HostPathIsWellFormed('a' + HIGH_SURROGATE + 'b')).ToBe(False);
+end;
+
+procedure TFileUtilsTests.TestExpandHostFileNameKeepsAMalformedSegment;
+const
+  HIGH_SURROGATE = Char($D800);
+  FOLDED = '/../b.txt';
+var
+  Base: string;
+begin
+  Base := IncludeTrailingPathDelimiter(HostCurrentDirectory);
+  { a `..` after the segment would drop it and name b.txt; kept, every later
+    check still sees the malformed code unit }
+  Expect<string>(ExpandHostFileName('x' + HIGH_SURROGATE + FOLDED)).ToBe(
+    Base + 'x' + HIGH_SURROGATE + FOLDED);
+  Expect<string>(ExpandHostFileName('x' + #0 + FOLDED)).ToBe(
+    Base + 'x' + #0 + FOLDED);
+  Expect<Boolean>(HostPathIsMalformed(ExpandHostFileName(
+    'x' + HIGH_SURROGATE + FOLDED))).ToBe(True);
+  { a well-formed path is folded as before }
+  Expect<string>(ExpandHostFileName('x' + FOLDED)).ToBe(
+    ExpandFileName('x' + FOLDED));
+  Expect<Boolean>(Pos('..', ExpandHostFileName('x' + FOLDED)) = 0).ToBe(True);
 end;
 
 procedure TFileUtilsTests.TestUnpairedSurrogatePathIsRefusedByHostFileCalls;

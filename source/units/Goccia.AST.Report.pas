@@ -214,6 +214,7 @@ uses
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.SourceSpan,
+  Goccia.StringBuffer,
   Goccia.TextSemantics,
   Goccia.Token;
 
@@ -1460,38 +1461,34 @@ end;
 
 function JSONString(const AText: string): string;
 var
-  Buffer: TUnicodeStringBuilder;
+  Buffer: TStringBuffer;
   I: Integer;
   C: Char;
 begin
-  Buffer := TUnicodeStringBuilder.Create(Length(AText) + 2);
-  try
-    Buffer.Append('"');
-    for I := 1 to Length(AText) do
-    begin
-      // the source's own text is one of these strings: a look at the run's
-      // limits every COMPILE_LIMIT_STEPS characters
-      if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
-        CheckCompileLimitsNow;
-      C := AText[I];
-      case C of
-        '"': Buffer.Append('\"');
-        '\': Buffer.Append('\\');
-        #10: Buffer.Append('\n');
-        #13: Buffer.Append('\r');
-        #9: Buffer.Append('\t');
+  Buffer := TStringBuffer.Create(Length(AText) + 2);
+  Buffer.AppendChar('"');
+  for I := 1 to Length(AText) do
+  begin
+    // the source's own text is one of these strings: a look at the run's
+    // limits every COMPILE_LIMIT_STEPS characters
+    if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+      CheckCompileLimitsNow;
+    C := AText[I];
+    case C of
+      '"': Buffer.Append('\"');
+      '\': Buffer.Append('\\');
+      #10: Buffer.Append('\n');
+      #13: Buffer.Append('\r');
+      #9: Buffer.Append('\t');
+    else
+      if Ord(C) < 32 then
+        Buffer.Append('\u' + IntToHex(Ord(C), 4))
       else
-        if Ord(C) < 32 then
-          Buffer.Append('\u' + IntToHex(Ord(C), 4))
-        else
-          Buffer.Append(C);
-      end;
+        Buffer.AppendChar(C);
     end;
-    Buffer.Append('"');
-    Result := Buffer.ToString;
-  finally
-    Buffer.Free;
   end;
+  Buffer.AppendChar('"');
+  Result := Buffer.ToString;
 end;
 
 const
@@ -1510,7 +1507,7 @@ begin
     [StartLine, StartColumn, EndLine, EndColumn]);
 end;
 
-procedure AppendNodeJSON(const ABuffer: TUnicodeStringBuilder;
+procedure AppendNodeJSON(var ABuffer: TStringBuffer;
   const AFlattener: TASTFlattener; const ACoordinates: IGocciaSourceCoordinates;
   const AIndex: Integer);
 var
@@ -1534,21 +1531,21 @@ begin
     Child := AFlattener.NodeAt(Child)^.NextSibling;
   end;
   Node := AFlattener.NodeAt(AIndex);
-  ABuffer.Append('],"kind":').Append(JSONString(Node^.Kind));
-  ABuffer.Append(',"start":').Append(IntToStr(Node^.StartOffset));
-  ABuffer.Append(',"end":').Append(IntToStr(Node^.EndOffset));
-  ABuffer.Append(',"loc":').Append(LocJSON(ACoordinates, Node^.StartOffset,
+  ABuffer.Append('],"kind":' + JSONString(Node^.Kind));
+  ABuffer.Append(',"start":' + IntToStr(Node^.StartOffset));
+  ABuffer.Append(',"end":' + IntToStr(Node^.EndOffset));
+  ABuffer.Append(',"loc":' + LocJSON(ACoordinates, Node^.StartOffset,
     Node^.EndOffset));
   if Node^.OperatorText <> '' then
-    ABuffer.Append(',"operator":').Append(JSONString(Node^.OperatorText));
+    ABuffer.Append(',"operator":' + JSONString(Node^.OperatorText));
   if Node^.BodyKind <> '' then
-    ABuffer.Append(',"bodyKind":').Append(JSONString(Node^.BodyKind));
+    ABuffer.Append(',"bodyKind":' + JSONString(Node^.BodyKind));
   for Flag := Low(TASTNodeFlag) to High(TASTNodeFlag) do
     if Flag in Node^.FlagKinds then
-      ABuffer.Append(',"').Append(FLAG_JSON_NAMES[Flag]).Append('":')
-        .Append(LowerCase(BoolToStr(Flag in Node^.Flags, True)));
+      ABuffer.Append(',"' + FLAG_JSON_NAMES[Flag] + '":' +
+        LowerCase(BoolToStr(Flag in Node^.Flags, True)));
   if Node^.HasTypeOnly then
-    ABuffer.Append(',"typeOnly":').Append(LowerCase(BoolToStr(Node^.TypeOnly, True)));
+    ABuffer.Append(',"typeOnly":' + LowerCase(BoolToStr(Node^.TypeOnly, True)));
   ABuffer.Append('}');
 end;
 
@@ -1563,7 +1560,7 @@ var
   Flattener: TASTFlattener;
   Coordinates: IGocciaSourceCoordinates;
   CommentSpans: TGocciaCommentSpanArray;
-  Buffer: TUnicodeStringBuilder;
+  Buffer: TStringBuffer;
   TokenCollector: TASTTokenCollector;
   FlatTokens: TASTFlatTokenArray;
   I, StartOffset, EndOffset: Integer;
@@ -1603,10 +1600,11 @@ begin
     SourceLines.Free;
   end;
 
-  Buffer := TUnicodeStringBuilder.Create(Length(SourceText) * 4 + 64);
+  Buffer := TStringBuffer.Create(Length(SourceText) * 4 + 64);
   try
     Coordinates := TGocciaSourceCoordinates.Create(SourceText);
-    Buffer.Append('{"source":').Append(JSONString(SourceText));
+    Buffer.Append('{"source":');
+    Buffer.Append(JSONString(SourceText));
     Buffer.Append(',"comments":[');
     CommentSpans := OriginalComments(PipelineResult);
     First := True;
@@ -1625,10 +1623,10 @@ begin
         Buffer.Append('{"kind":"Line"')
       else
         Buffer.Append('{"kind":"Block"');
-      Buffer.Append(',"start":').Append(IntToStr(StartOffset));
-      Buffer.Append(',"end":').Append(IntToStr(EndOffset));
-      Buffer.Append(',"loc":').Append(LocJSON(Coordinates, StartOffset,
-        EndOffset)).Append('}');
+      Buffer.Append(',"start":' + IntToStr(StartOffset));
+      Buffer.Append(',"end":' + IntToStr(EndOffset));
+      Buffer.Append(',"loc":' + LocJSON(Coordinates, StartOffset,
+        EndOffset) + '}');
     end;
     Buffer.Append('],"root":');
     Flattener := TASTFlattener.Create(PipelineResult.OriginMap, AExpressions);
@@ -1653,16 +1651,15 @@ begin
           CheckCompileLimitsNow;
         if I > 0 then
           Buffer.Append(',');
-        Buffer.Append('{"type":"').Append(TOKEN_TYPE_NAMES[FlatTokens[I].TokenType]);
-        Buffer.Append('","start":').Append(IntToStr(FlatTokens[I].StartOffset));
-        Buffer.Append(',"end":').Append(IntToStr(FlatTokens[I].EndOffset)).Append('}');
+        Buffer.Append('{"type":"' + TOKEN_TYPE_NAMES[FlatTokens[I].TokenType]);
+        Buffer.Append('","start":' + IntToStr(FlatTokens[I].StartOffset));
+        Buffer.Append(',"end":' + IntToStr(FlatTokens[I].EndOffset) + '}');
       end;
       Buffer.Append(']');
     end;
     Buffer.Append('}');
     Result := Buffer.ToString;
   finally
-    Buffer.Free;
     PipelineResult.Free;
   end;
 end;

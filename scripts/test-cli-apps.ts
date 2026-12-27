@@ -6542,9 +6542,10 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
         throw new Error(`engine text ${label} failed checks: ${res.json.files?.[0]?.result}`);
     }
 
-    // A lone surrogate in an import specifier or a config module manifest names no file (ADR 0372): the request fails
-    // as a missing module or manifest does, under a read deny on the file named without it and outside the project
-    // alike, and never reads that file, under an ASCII locale too
+    // A lone surrogate in an import specifier or a config module manifest names no file: the import fails as a
+    // missing module does (ADR 0360; a guard here), and the manifest is refused as the config is read, naming the
+    // entry (ADR 0372), under a read deny on the file named without it and outside the project alike, and never
+    // reads that file, under an ASCII locale too
     if (process.platform !== "win32") {
       const cEnv = { ...process.env, LC_ALL: "C" };
       const permRoot = join(tmp, "surrogate-read-perms");
@@ -22980,6 +22981,34 @@ await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF
     const cfg = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: cfgDir, stdout: "pipe", stderr: "pipe" });
     if (cfg.exitCode !== 0 || !containsLine(cfg.stdout.toString(), "KEPT"))
       throw new Error(`A config's module with an unpaired surrogate should load whole: ${cfg.stdout.toString()}${cfg.stderr.toString()}`);
+    // vi.mock finds such a module by its exact address, and leaves the one
+    // named without the surrogate alone
+    const mockDir = join(tmp, "mock-module");
+    mkdirSync(mockDir, { recursive: true });
+    writeFileSync(
+      join(mockDir, "goccia.json"),
+      '{"module": ["v:a\\ud800b=export default \\"a\\";", "v:ab=export default \\"ab\\";"]}\n',
+    );
+    writeFileSync(
+      join(mockDir, "mock.test.js"),
+      [
+        'import { test, expect, vi } from "vitest";',
+        'import a from "v:a\\uD800b";',
+        'import b from "v:ab";',
+        'vi.mock("v:a\\uD800b", () => ({ default: "MOCKED" }));',
+        'test("mocks only the module with the surrogate", () => {',
+        '  expect(a).toBe("MOCKED");',
+        '  expect(b).toBe("ab");',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const mock = spawnSync([resolve(TESTRUNNER), "mock.test.js", "--no-progress", "--output=compact-json"], {
+      cwd: mockDir, stdout: "pipe", stderr: "pipe",
+    });
+    const mockReport = JSON.parse(mock.stdout.toString());
+    if (mock.exitCode !== 0 || mockReport.passed !== 1 || mockReport.totalTests !== 1)
+      throw new Error(`vi.mock should mock the virtual module with an unpaired surrogate only: ${mock.stdout.toString()}${mock.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

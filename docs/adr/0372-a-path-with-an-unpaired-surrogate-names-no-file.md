@@ -20,14 +20,16 @@ dropped it, and an 8-bit string, a `TStringList` or `Format` put U+FFFD in its p
 the process's code page UTF-8 everywhere). So a path with one reached a file whose name lacked it:
 
 ```js
-await import("./mod-\uD800e.js"); // loaded ./mod-e.js
+await import("./mod-\uD800e.js"); // before ADR 0360: loaded ./mod-e.js
 import.meta.resolve("./mod-\uD800e.js"); // file:///.../mod-e.js
 ```
 
-The import resolved and was judged as `./mod-e.js`, so `--deny-read=./mod-e.js` still refused it, but
-`--allow-read=./mod-e.js` granted it: a scope that did not match the path the script wrote covered it. A config's
+Before ADR 0360 the import resolved and was judged as `./mod-e.js`, so `--deny-read=./mod-e.js` still refused it, but
+`--allow-read=./mod-e.js` granted it: a scope that did not match the path the script wrote covered it. ADR 0360 made
+that import a missing module; `import.meta.resolve` still named the shorter file. A config's
 `"globals": ["./g-\uD800e.json"]` defined nothing and reported nothing, because the entry was looked for under its
-converted spelling and not found. A `modules` manifest with one failed naming the shortened path. On Windows a name
+converted spelling and not found. A `modules` manifest with one failed naming the shortened path. A `..` after the
+segment that held one folded that segment away, so `./x\uD800/../key.txt` named `key.txt`. On Windows a name
 does reach the system as UTF-16, so NTFS would open a file whose name holds the lone surrogate itself.
 
 ADR 0262 and ADR 0292 already refuse such a path for `FFI.open`, `extends`, config outputs and sandbox paths,
@@ -50,10 +52,13 @@ paths a script or config writes, and the targets an import map, alias or package
    embedded NUL or an unpaired surrogate)`.
 3. **A scope with one is an invalid value.** A `read`, `ffi` or `import` scope with an unpaired surrogate is refused
    as a scope with a NUL is (ADR 0296, point 4): it names nothing a request could match. An `import` scope's
-   `node_modules=<dir>` ceiling is a path, and no provider name holds one either.
+   `node_modules=<dir>` ceiling is a path, and no provider name holds one either, so an `import` scope with an
+   embedded NUL is refused too, as ADR 0296 has it for `read` and `ffi` scopes.
 4. **A path is never converted on the way.** The engine's module host passes paths, specifiers and referrers as
    UTF-16 to the resolver, the read policy and the file calls, without a round trip through `UTF8Encode`, so a
-   permission is judged on the string that is opened.
+   permission is judged on the string that is opened. Nor is such a path folded: `ExpandHostFileName` makes it
+   absolute but keeps a `..` after the segment that holds the NUL or surrogate, so a config path, scope or import map
+   target spelled `./x\uD800/../key.txt` is refused or not found like any other with one, never read as `key.txt`.
 5. **A config value an option cannot hold is refused as the config is read.** A repeatable option (`globals`,
    `modules`, `alias`, `global`) keeps its values as 8-bit text, which would put U+FFFD in a surrogate's place. A
    config value for one with an unpaired surrogate fails the run as the config is read: `<config>: "<key>" names
@@ -79,4 +84,6 @@ paths a script or config writes, and the targets an import map, alias or package
   command-line parser keeps positional paths, repeatable values and permission scopes as 8-bit text, so such an
   argument becomes the U+FFFD spelling and names that file. That parser is outside this record; refusing such an
   argument is left to it ([#3657](https://github.com/frostney/GocciaScript/issues/3657)).
+- A directory a runner lists (on Windows, where a name can hold a lone surrogate) leaves out a file whose path holds
+  one: the listing's check that the name is a regular file refuses it, as every host call does.
 - A message names the path as written; how the console prints its surrogate is unchanged ([Errors](../errors.md)).

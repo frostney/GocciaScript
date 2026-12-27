@@ -1300,9 +1300,9 @@ begin
       Continue;
     { Relative to the file that wrote it, like a permission scope. }
     if IsAbsoluteFilePath(Value) then
-      Path := ExpandFileName(Value)
+      Path := ExpandHostFileName(Value)
     else
-      Path := ExpandFileName(IncludeTrailingPathDelimiter(
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entry.SourcePath)) + Value);
     ConfineConfigOutputPath(Value, Path, Entry.SourcePath, Key,
       Option.LongName);
@@ -1753,9 +1753,9 @@ begin
   for I := 0 to High(Entries) do
   begin
     if IsAbsoluteFilePath(Entries[I].Value) then
-      Path := ExpandFileName(Entries[I].Value)
+      Path := ExpandHostFileName(Entries[I].Value)
     else
-      Path := ExpandFileName(IncludeTrailingPathDelimiter(
+      Path := ExpandHostFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entries[I].SourcePath)) + Entries[I].Value);
     AInputs.Add(AOption.LongName + '=' + Path);
   end;
@@ -1784,9 +1784,9 @@ begin
        (FRootConfigEntries[I].Value <> '') then
     begin
       if IsAbsoluteFilePath(FRootConfigEntries[I].Value) then
-        Path := ExpandFileName(FRootConfigEntries[I].Value)
+        Path := ExpandHostFileName(FRootConfigEntries[I].Value)
       else
-        Path := ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
+        Path := ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
           FRootConfigEntries[I].SourcePath)) + FRootConfigEntries[I].Value);
       AInputs.Add(FEngineOptions.ModuleManifests.LongName + '=' + Path);
     end;

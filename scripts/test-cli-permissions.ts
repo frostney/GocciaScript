@@ -2973,6 +2973,13 @@ console.log("Module specifiers and config paths with embedded NUL characters are
       JSON.stringify({ name: "badpkg", type: "module", exports: { ".": "./index.js\u0000zzz" } }),
     );
     writeFileSync(join(badPkg, "index.js"), 'export const b = "badpkg";\n');
+    // a package target with an unpaired surrogate names no file either (ADR 0372)
+    mkdirSync(join(badPkg, "..", "badsurr"), { recursive: true });
+    writeFileSync(
+      join(badPkg, "..", "badsurr", "package.json"),
+      JSON.stringify({ name: "badsurr", type: "module", exports: { ".": "./index.js\uD800" } }),
+    );
+    writeFileSync(join(badPkg, "..", "badsurr", "index.js"), 'export const b = "badsurr";\n');
 
     // The issue's dynamic imports: each fails as a missing module would, and no file is read. Under a deny-read on the
     // file before the NUL the import is refused before any capability decision, so it is not PermissionDenied either.
@@ -3049,7 +3056,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     writeFileSync(
       join(proj, "bare-and-alias.mjs"),
       [
-        'for (const p of ["legacy/sub.js\\0zzz", "wild/sub.js\\0zzz", "badpkg", "@d/key.txt\\0zzz"]) {',
+        'for (const p of ["legacy/sub.js\\0zzz", "wild/sub.js\\0zzz", "badpkg", "badsurr", "@d/key.txt\\0zzz"]) {',
         "  try {",
         '    const m = p.startsWith("@d/") ? await import(p, { with: { type: "text" } }) : await import(p);',
         '    console.log("LOADED " + JSON.stringify(p) + " " + String(m.default ?? m.v ?? m.w ?? m.b));',
@@ -3069,6 +3076,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     expectIncludes(bareRes.stdout, 'Module not found: \\"legacy/sub.js\\u0000zzz\\"', "bare legacy NUL");
     expectIncludes(bareRes.stdout, 'Module not found: \\"wild/sub.js\\u0000zzz\\"', "bare wild NUL");
     expectIncludes(bareRes.stdout, 'Module not found: \\"badpkg\\"', "package.json exports NUL target");
+    expectIncludes(bareRes.stdout, 'Module not found: \\"badsurr\\"', "package.json exports surrogate target");
     expectIncludes(bareRes.stdout, 'Module not found: \\"@d/key.txt\\u0000zzz\\"', "prefix alias NUL");
 
     // Sandbox mode dynamic import with NUL.
@@ -3453,7 +3461,7 @@ console.log("Module specifiers and config paths with an unpaired surrogate are r
         label: "host-environment",
         files: twins("env.js", 3, 'console.log("LOADED");\n'),
         config: { "host-environment": "./env\uDC00.js" },
-        expected: ['Module not found: "./env'],
+        expected: ['Module not found: "./env', MALFORMED_PATH],
         unexpected: ['Module not found: "./env.js"'],
       },
       {
@@ -3467,6 +3475,58 @@ console.log("Module specifiers and config paths with an unpaired surrogate are r
         files: twins("key.txt", 3, "LOADED\n"),
         config: { permissions: { "allow-read": ["./key.txt\uDC00"] } },
         expected: ['invalid scope in "permissions.allow-read": "./key.txt', MALFORMED_PATH],
+      },
+      {
+        label: "allow-ffi scope",
+        files: twins("l.so", 3, "not a library\n"),
+        config: { permissions: { "allow-ffi": ["./l.so\uD800"] } },
+        expected: ['invalid scope in "permissions.allow-ffi": "./l.so', MALFORMED_PATH],
+      },
+      // A `..` after the segment that holds the surrogate would fold that segment away and name the file after it;
+      // such a path is never folded, so each kind of config path is refused or not found as any other with one is.
+      {
+        label: "allow-read scope folded by dot-dot",
+        files: { "data/key.txt": "LOADED\n" },
+        config: { permissions: { "allow-read": ["./x\uD800/../data/key.txt"] } },
+        expected: ['invalid scope in "permissions.allow-read": "./x', MALFORMED_PATH],
+      },
+      {
+        label: "deny-read scope folded by dot-dot",
+        files: { "data/key.txt": "LOADED\n" },
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./x\uDC00/../data/key.txt"] } },
+        expected: ['invalid scope in "permissions.deny-read": "./x', MALFORMED_PATH],
+      },
+      {
+        label: "allow-ffi scope folded by dot-dot",
+        files: { "l.so": "not a library\n" },
+        config: { permissions: { "allow-ffi": ["./x\uD800/../l.so"] } },
+        expected: ['invalid scope in "permissions.allow-ffi": "./x', MALFORMED_PATH],
+      },
+      {
+        label: "allow-import scope folded by dot-dot",
+        files: { "nm/node_modules/pkg/index.js": 'console.log("LOADED");\n' },
+        config: { permissions: { "allow-import": ["node_modules=./x\uD800/../nm"] } },
+        expected: ['invalid scope in "permissions.allow-import": "node_modules=./x', MALFORMED_PATH],
+      },
+      {
+        label: "import map folded by dot-dot",
+        files: { "im.json": JSON.stringify({ imports: { m: "./real.js" } }), "real.js": 'export const x = "LOADED";\n' },
+        config: { "import-map": "./x\uD800/../im.json" },
+        script: 'import { x } from "m";\nconsole.log("R" + "AN " + x);\n',
+        expected: ["Import map not found", MALFORMED_PATH],
+      },
+      {
+        label: "imports target folded by dot-dot",
+        files: { "real.js": 'export const x = "LOADED";\n' },
+        config: { imports: { m: "./x\uDC00/../real.js" } },
+        script: 'import { x } from "m";\nconsole.log("R" + "AN " + x);\n',
+        expected: ['Module not found: "m"'],
+      },
+      {
+        label: "host-environment folded by dot-dot",
+        files: { "env.js": 'console.log("LOADED");\n' },
+        config: { "host-environment": "./x\uDC00/../env.js" },
+        expected: ['Module not found: "./x', MALFORMED_PATH],
       },
       {
         // An import scope's node_modules ceiling is a path too.

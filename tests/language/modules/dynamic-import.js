@@ -282,9 +282,9 @@ describe("dynamic import()", () => {
   });
 
   test("rejects specifiers with an unpaired surrogate instead of loading the file named without it", async () => {
-    // helpers/math-utils.js, note.txt, config.json and asset.bin exist: a
-    // conversion that dropped the surrogate, or put U+FFFD in its place,
-    // would load another file than the one named
+    // Guard for ADR 0360 and ADR 0372: helpers/math-utils.js, note.txt,
+    // config.json and asset.bin exist, so a conversion that dropped the
+    // surrogate would load another file than the one named
     const cases = [
       ["./helpers/math-utils.js\uD800", undefined],
       ["./helpers/math-\uD800utils.js", undefined],
