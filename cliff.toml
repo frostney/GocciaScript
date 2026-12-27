@@ -192,7 +192,7 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 
 - **Bytecode:** the format is version 211, where 0.21.0 wrote 205. A `.gbc` file compiled by 0.21.0 is refused and must be compiled again.
 - **Network permissions:** a `net` grant without a method list now also allows `PUT`, `PATCH` and `DELETE`, and a deny that lists `GET+HEAD+POST` no longer blocks the whole host. Write a read-only grant as `GET+HEAD host`, and a full deny without a method list (#3306).
-- **Endless timers fail the run:** a run whose timers keep starting timers stopped silently after 10,000 callbacks and counted as a success. It now fails with `Timer limit reached` (#3552).
+- **Endless timers fail the run:** a run whose timers keep starting timers stopped silently after 10,000 callbacks and counted as a success. It now fails with `Timer limit reached`. In `GocciaTestRunner` only a test or file that waits for such timers fails, as before, now with this message (#3552).
 - **Results of `Math`, `**` and `%`:** the last bit can differ from 0.21.0 on native builds. Update snapshots and exact comparisons that hold such values (#3410).
 - **`ShadowRealm.prototype.importValue()`** of a project file needs a `read` grant, as a computed `import()` does (#3541).
 - **Limits:** a script close to `--max-memory` or `--max-instructions` can now reach it, because more work is counted: concatenations and large arrays before they are made, matches of `replace` and `split`, and the loops of native built-ins (#3384, #3386, #3562, #3583, #3676). A string longer than 536,870,888 code units is a `RangeError` (#3676).
@@ -229,10 +229,10 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 - **Global object:** `Object.keys(globalThis)` lists web platform globals such as `performance` and `atob`, where it was empty (#3181).
 - **Clocks:** `event.timeStamp` uses the clock of `performance.now()`, and `console.time` prints fractions of a millisecond (#3239). Under `--deterministic` the clocks no longer start to move after the first timer (#3225).
 - **`structuredClone`** refuses a `ShadowRealm`, FFI objects and module sources with a `DataCloneError` (#3131).
-- **Inherited read-only properties:** a strict write to one throws a `TypeError` where it made an own property, as in `Object.create(namespace).x = 1` (#3162).
+- **Inherited read-only properties:** a strict write to one held by a module namespace, a `String` object or a frozen array (its `length`) throws a `TypeError` where it made an own property, as in `Object.create(namespace).x = 1` (#3162).
 - **`Function` constructor:** arguments that form a function only once they are joined are a `SyntaxError` (#3610).
 - **Temporal and Intl:** `Temporal.Duration` refuses `"P5"`, which it read as five years (#3210). `trailingZeroDisplay: "stripIfInteger"` and the `roundingMode` of `Intl.PluralRules` take effect (#3100, #3130).
-- **YAML and TOML:** a YAML integer past 64 bits is a number, where it was a string; quote it to keep its digits. A TOML hexadecimal, octal or binary integer past 64 bits is a `SyntaxError` (#3420).
+- **YAML and TOML:** a decimal YAML integer past 64 bits is a number, where it was a string; quote it to keep its digits. A hexadecimal or octal one, which was read as a wrong number, is now the nearest number. A TOML hexadecimal, octal or binary integer past 64 bits is a `SyntaxError` (#3420).
 - **`goccia:semver`:** `1.2.3 - 2.3.4` is a range that includes both ends (#3501).
 
 **Tests**
@@ -250,10 +250,10 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 
 - **`console.log`** applies `%s`, `%d` and the like when more arguments follow. Log untrusted text as `console.log("%s", text, value)`. A `Date`, a class instance, a cycle and others print as in Node 24, and a getter prints as `[Getter]` (#3478, #3533).
 - **Shell:** `await` on a `$$` command runs it (#3345), and `cd` in `$$` also moves `fs`'s relative paths (#3343). `sed` refuses what GNU `sed` refuses, such as `3p5p`, and `s/a/b/2g` replaces from the second match on (#3321, #3335, #3352, #3373).
-- **Copying:** `--copy` stops at a directory it cannot read. On a volume that ignores case, write-back skips a script's `readme.md` instead of replacing `README.md`, and exits 1 (#3520). `--diff=unified` marks every changed line (#3375).
+- **Copying:** `--copy` stops at a directory it cannot read. On a volume that ignores case, write-back skips a script's `readme.md` instead of replacing `README.md`, and exits 1 (#3520). `--diff=unified` marks every line of a changed file, where it marked only the first (#3375).
 - **File names** are UTF-8 in every locale on Linux and macOS. A path argument or working directory in other bytes ends the run with exit 2 (#3538).
 - **Reports:** a program read from stdin is named `<stdin>`, without a directory (#3615), and under `--source-type=script` a failed static import names the file as you gave it, not by its absolute path (#3670).
-- **`GocciaBundler`:** an `output` set in a config file no longer writes through a hard link, and its derived source map through no link at all; use `--output` for that (#3104, #3111).
+- **`GocciaBundler`:** an `output` set in a config file no longer writes through a hard link on Linux and macOS. Its derived source map no longer writes through a symbolic link, nor on Linux and macOS through a hard link. Use `--output` for that (#3104, #3111).
 
 **Pascal hosts**
 
@@ -266,7 +266,7 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 - **`Deterministic` together with `HostEnvironment`** is a `TypeError` (#3225), and a fetch transport can receive `PUT`, `PATCH` and `DELETE` (#3306).
 - **`TGocciaSandboxHost.DiffText`** takes a format instead of a Boolean: write `sdfUnified` for `True` and `sdfJson` for `False`, with `Goccia.CLI.SandboxMode` in `uses` (#3343).
 - **Compiler:** build with Free Pascal 3.3.1+22, which `toolchain.lock` pins. `build.pas` still accepts older 3.3.1 builds, but with those the engine can keep the missed regular expression matches on x86-64, and a 32-bit Windows build can be wrong (#3639, #3678).
-- **Your own compile command** needs `source/generated` on its include path, ahead of an old `build/engine/gen` (#3560).
+- **Your own compile command** needs `source/generated` on its include path, ahead of an old `build/engine/gen`. If you make your own `Goccia.PreludeSnapshot.inc`, put its folder before both, or the empty one in `source/generated` is used (#3560).
 """ },
 ]
 
