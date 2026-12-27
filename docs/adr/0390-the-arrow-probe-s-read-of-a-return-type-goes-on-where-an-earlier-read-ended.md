@@ -10,6 +10,7 @@ or a template still cost the square of their depth;
 [ADR 0361](0361-the-arrow-probe-keeps-where-each-body-scan-ends.md), whose records of where a scan ends this follows;
 [#2884](https://github.com/frostney/GocciaScript/issues/2884),
 [#3074](https://github.com/frostney/GocciaScript/issues/3074),
+[#3728](https://github.com/frostney/GocciaScript/issues/3728),
 [Type annotations](../type-annotations.md)
 
 ## Context
@@ -36,9 +37,10 @@ program is refused at the `?` after `b`. A read that ended at that `?` would fin
   read that reaches the same point in the same state takes the record and goes on from where it ended.
 - **A record is kept only where nothing in its tokens depends on more than the point.** Not kept: a stretch with a
   `/` or a template, whose tokens depend on the lexical goal; a `>` split off a longer token; a nested level; a look
-  at a `<` open below its own bracket; a look back past where either read's type starts. A default or a computed key
-  is stepped over by a scan of its own tokens, and a `<<` looks back only over the name before it, so either may be
-  in a record.
+  at a `<` open below its own bracket; a look back past where either read's type starts; a look at a generic function
+  type's head that stopped at the limit on nested heads, which a later look may pass once the heads inside it are
+  known. A default or a computed key is stepped over by a scan of its own tokens, and a `<<` looks back only over the
+  name before it, so either may be in a record.
 - **Both reads start more than 16 tokens before the point.** That is further than the type scanner looks back from
   inside a stretch, except for two looks that can reach back to where the type starts: `IsReturnTypeStart` and
   `ClosesLeadingTypeParameters`. Each of those reports how far it looked (`NoteTypeLookback`), and a record is taken
@@ -67,6 +69,10 @@ program is refused at the `?` after `b`. A read that ended at that `?` would fin
   `r = d / 2;`, still costs the square of its size. So does a `>=`, `>>=` or `>>>=` whose `>` closes a `<` the read
   opened, as in `r = d >= e;` after those statements, since the read splits it and a probe gives the split back. That
   is #2882's cause, a probe dropping tokens it read, and is left to it.
+- A few other shapes still have every probe read the same tokens again, as on `main`, and are left to #3728: each level
+  in an assignment inside a bracket of the one around it, `c ? (a) : (r = c ? (a) : (r = ...`, since the read steps
+  over a default whole and keeps no point inside it; an `extends` outside brackets before the `?`, which makes the `?`
+  a conditional type's; and statements before a token the lexer refuses, up to which every read goes.
 - Every probe's verdict is unchanged. Over generated `.js`, `.ts`, `.jsx` and `.tsx` programs, with and without
   automatic semicolon insertion, whole and broken, both builds gave the same verdict at each probe, the same result
   and the same `goccia:ast` tree, and a build that read each type again without the records found no read that ended

@@ -397,8 +397,8 @@ describe("return-typed arrow bodies the scan reads to their end", () => {
 // In a consequent the probe at `(a)` reads what follows its ':' as a return
 // type, and a later probe goes on where an earlier read ended (ADR 0390). The
 // chain, the long return types and the block are long enough for a later read
-// to take what an earlier one kept; the first two cases show what must stay as
-// it was.
+// to take what an earlier one kept; the first and third cases show what must
+// stay as it was.
 describe("return types read once across a chain or a block (#2884, #3074)", () => {
   test("a return type with type arguments across lines stays one", () => {
     const c = true;
@@ -440,6 +440,15 @@ describe("return types read once across a chain or a block (#2884, #3074)", () =
       f: (x = 1) => void } => b : null);
 
     expect(f(8)).toBe(8);
+  });
+
+  // The type after `q:` nests 33 generic function type heads, one past the
+  // limit of a single look; a later look reads it once the inner heads are known.
+  test("an arrow whose return type holds heads nested past the limit of one look", () => {
+    const k = false, c = true, a = 1;
+    const v = k ? (a) : c ? (a): [{ a: x, b: x, c: x, d: x, e: x }, (q: A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<<T extends A<x>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>>(x: T) => T>) => x] => 1 : 2;
+
+    expect(typeof v).toBe("function");
   });
 
   test("comparisons after a conditional's ':', then a block with an assignment", () => {

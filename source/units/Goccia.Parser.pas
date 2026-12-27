@@ -21364,6 +21364,9 @@ begin
   begin
     // the look that started the outermost one is the '<<' to report
     FGenericFunctionTypeHeadLimitFor := FGenericFunctionTypeHeadOuter;
+    // A later look may say yes here once the heads inside are recorded, so a
+    // stretch of the arrow probe's read that holds this no is not kept.
+    Inc(FTypeReadTaints);
     Exit;
   end;
   ShiftIndex := FCurrent;
