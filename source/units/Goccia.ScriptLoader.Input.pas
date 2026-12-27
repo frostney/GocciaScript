@@ -121,10 +121,19 @@ var
   procedure AddSection(const AEnd: Integer);
   var
     SectionText: string;
+    I: Integer;
   begin
     SectionText := Copy(Text, SectionStart, AEnd - SectionStart);
-    if Trim(SectionText) <> '' then
-      Result.Add(CreateFileTextLines(SectionText));
+    { a section has content when one of its lines does, as
+      MultifileSectionLineOffset (Goccia.TestRunner.SnapshotHost) counts
+      sections: Trim leaves U+2028 and U+2029, which end lines here }
+    for I := 1 to Length(SectionText) do
+      if (SectionText[I] > ' ') and
+         not IsSourceLineTerminator(SectionText[I]) then
+      begin
+        Result.Add(CreateFileTextLines(SectionText));
+        Exit;
+      end;
   end;
 
 begin

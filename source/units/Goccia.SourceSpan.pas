@@ -91,6 +91,12 @@ type
       diagnostics that name an expression the way the author wrote it. }
     function Text: string;
     function OffsetAtPosition(const ALine, AColumn: Integer): Integer;
+    { Sets ALine and AColumn to AOffset in this span's source, for an error
+      reported at a place the parser kept as an offset (#2769); leaves them
+      as they are when AOffset is not above 0 or the span has no
+      coordinates. }
+    procedure MovePositionToOffset(const AOffset: Integer; var ALine,
+      AColumn: Integer);
     property StartOffset: Integer read FStartOffset;
     property EndOffset: Integer read FEndOffset;
     property StartLine: Integer read GetStartLine;
@@ -234,6 +240,13 @@ begin
     Result := FCoordinates.GetSource
   else
     Result := '';
+end;
+
+procedure TGocciaSourceSpan.MovePositionToOffset(const AOffset: Integer;
+  var ALine, AColumn: Integer);
+begin
+  if (AOffset > 0) and Assigned(FCoordinates) then
+    FCoordinates.PositionAtOffset(AOffset, ALine, AColumn);
 end;
 
 function TGocciaSourceSpan.OffsetAtPosition(const ALine,

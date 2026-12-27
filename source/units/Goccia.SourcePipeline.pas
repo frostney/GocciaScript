@@ -475,13 +475,12 @@ var
   procedure RaiseImportRedeclaration(const ADecl: TGocciaImportDeclaration;
     const AName: string; const AOccurrence: Integer = 1);
   var
-    Line, Column, Offset: Integer;
+    Line, Column: Integer;
   begin
     Line := ADecl.Line;
     Column := ADecl.Column;
-    Offset := ADecl.SpecifierOffset(AName, AOccurrence);
-    if (Offset > 0) and Assigned(ADecl.Span.Coordinates) then
-      ADecl.Span.Coordinates.PositionAtOffset(Offset, Line, Column);
+    ADecl.Span.MovePositionToOffset(ADecl.SpecifierOffset(AName, AOccurrence),
+      Line, Column);
     RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Line, Column);
   end;
 

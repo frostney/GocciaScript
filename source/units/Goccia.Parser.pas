@@ -1923,7 +1923,7 @@ procedure TGocciaParser.ValidateParameterEarlyErrors(
   const ARejectDuplicateBindingNames, ARejectAwaitExpression,
   ARejectYieldExpression, ARejectStrictBindingNames: Boolean);
 var
-  I, L, C, Offset: Integer;
+  I, ErrorLine, ErrorColumn: Integer;
   Word: string;
 begin
   if FEarlyErrorsChecked then
@@ -1935,13 +1935,12 @@ begin
      (ARejectDuplicateBindingNames or not ParameterListIsSimple(AParameters)) then
   begin
     { at the repeated name (#2769) }
-    L := ALine;
-    C := AColumn;
-    Offset := ParameterListDuplicateBindingOffset(AParameters);
-    if (Offset > 0) and Assigned(Previous.Span.Coordinates) then
-      Previous.Span.Coordinates.PositionAtOffset(Offset, L, C);
-    raise TGocciaSyntaxError.Create(
-      'Duplicate parameter name not allowed', L, C, FFileName, FSourceLines);
+    ErrorLine := ALine;
+    ErrorColumn := AColumn;
+    Previous.Span.MovePositionToOffset(
+      ParameterListDuplicateBindingOffset(AParameters), ErrorLine, ErrorColumn);
+    raise TGocciaSyntaxError.Create('Duplicate parameter name not allowed',
+      ErrorLine, ErrorColumn, FFileName, FSourceLines);
   end;
 
   if ARejectAwaitExpression and
@@ -2163,15 +2162,14 @@ var
     when no offset is recorded }
   procedure RaiseAlreadyDeclared(const AName: string; const AOffset: Integer);
   var
-    L, C: Integer;
+    ErrorLine, ErrorColumn: Integer;
   begin
-    L := Node.Line;
-    C := Node.Column;
-    if (AOffset > 0) and Assigned(Node.Span.Coordinates) then
-      Node.Span.Coordinates.PositionAtOffset(AOffset, L, C);
+    ErrorLine := Node.Line;
+    ErrorColumn := Node.Column;
+    Node.Span.MovePositionToOffset(AOffset, ErrorLine, ErrorColumn);
     raise TGocciaSyntaxError.Create(
-      Format(SErrorIdentifierAlreadyDeclared, [AName]), L, C, AFileName,
-      ASourceLines(), SSuggestAlreadyDeclared);
+      Format(SErrorIdentifierAlreadyDeclared, [AName]), ErrorLine, ErrorColumn,
+      AFileName, ASourceLines(), SSuggestAlreadyDeclared);
   end;
 
 begin
@@ -2328,8 +2326,7 @@ var
   BindingName: string;
   RejectVarNames, IsCatch: Boolean;
   DeclarationNodes: array of TGocciaASTNode;
-  I, Offset, L, C: Integer;
-
+  I, Offset, ErrorLine, ErrorColumn: Integer;
 begin
   if not ((ANode is TGocciaForStatement) or
           (ANode is TGocciaForOfStatement) or
@@ -2404,13 +2401,12 @@ begin
         SeenNames.Add(Names[I]);
         Continue;
       end;
-      L := ANode.Line;
-      C := ANode.Column;
-      if (Offset > 0) and Assigned(ANode.Span.Coordinates) then
-        ANode.Span.Coordinates.PositionAtOffset(Offset, L, C);
+      ErrorLine := ANode.Line;
+      ErrorColumn := ANode.Column;
+      ANode.Span.MovePositionToOffset(Offset, ErrorLine, ErrorColumn);
       raise TGocciaSyntaxError.Create(
-        Format(SErrorIdentifierAlreadyDeclared, [Names[I]]), L, C, AFileName,
-        ASourceLines(), SSuggestAlreadyDeclared);
+        Format(SErrorIdentifierAlreadyDeclared, [Names[I]]), ErrorLine,
+        ErrorColumn, AFileName, ASourceLines(), SSuggestAlreadyDeclared);
     end;
     if IsCatch and Assigned(Body) then
     begin
@@ -12520,7 +12516,7 @@ function TGocciaParser.ReadTraditionalDeclarationHead(const ALine, AColumn,
 var
   Variables: TArray<TGocciaVariableInfo>;
   VarCount: Integer;
-  I, J, DupOffset, DupLine, DupColumn: Integer;
+  I, J, RepeatedOffset, ErrorLine, ErrorColumn: Integer;
   BindingNames, VariableBindingNames: TUnicodeStringList;
   InExpr: TGocciaExpression;
   HeadExprs: TObjectList<TGocciaExpression>;
@@ -12637,20 +12633,19 @@ begin
             if BindingNameSeen(BindingNames, VariableBindingNames[J], FCompileProfile) then
             begin
               { at the repeated name (#2769): its place in this declarator }
-              DupLine := ADeclLine;
-              DupColumn := ADeclColumn;
+              ErrorLine := ADeclLine;
+              ErrorColumn := ADeclColumn;
               if Variables[I].IsPattern or Assigned(Variables[I].Pattern) then
-                DupOffset := PatternBindingNameOffset(Variables[I].Pattern,
+                RepeatedOffset := PatternBindingNameOffset(Variables[I].Pattern,
                   VariableBindingNames[J], CountNameBefore(
                   VariableBindingNames, VariableBindingNames[J], J))
               else
-                DupOffset := Variables[I].NameOffset;
-              if (DupOffset > 0) and Assigned(Previous.Span.Coordinates) then
-                Previous.Span.Coordinates.PositionAtOffset(DupOffset, DupLine,
-                  DupColumn);
+                RepeatedOffset := Variables[I].NameOffset;
+              Previous.Span.MovePositionToOffset(RepeatedOffset, ErrorLine,
+                ErrorColumn);
               raise TGocciaSyntaxError.Create(
                 'Duplicate lexical binding in for-loop initializer',
-                DupLine, DupColumn, FFileName, FSourceLines);
+                ErrorLine, ErrorColumn, FFileName, FSourceLines);
             end;
             BindingNames.Add(VariableBindingNames[J]);
           end;

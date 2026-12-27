@@ -111,7 +111,7 @@ SyntaxError: Expected ";" after variable declaration
    4 | console.log(z);
 ```
 
-A duplicate parameter or declared name reports the name where it repeats, the later of the two, and a name that an import and another declaration both bind reports the imported name; a class or function declaration that repeats a name reports the start of that declaration, and a duplicate `export default` its `export` keyword. An enum member whose value is not a Number, String, Symbol or BigInt is reported at the start of its initializer.
+A duplicate parameter or declared name reports the name where it repeats, the later of the two; a class or function declaration that repeats a name reports the start of that declaration, and a duplicate `export default` its `export` keyword. An enum member whose value is not a Number, String, Symbol or BigInt is reported at the start of its initializer.
 
 An error at a token that spans lines is reported where the token starts, not on the line it ends on. A string with a line continuation or an unescaped U+2028 or U+2029 starts at its opening quote. A template literal with a line break starts at its opening backtick, and the part of it after a `${…}` at the character after that substitution's `}`.
 

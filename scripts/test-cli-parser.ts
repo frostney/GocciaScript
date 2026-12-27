@@ -17818,9 +17818,9 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
 
 console.log("An error points at the text that is wrong: duplicate names, enum members, U+2028 and U+2029...");
 {
-  // A duplicate parameter or declared name is reported where the name repeats,
-  // as V8 reports it; a class or function declaration that repeats a name at
-  // its start, as V8 does too (#2769).
+  // A duplicate parameter or declared name is reported where the name
+  // repeats, the later of the two; a class or function declaration that
+  // repeats a name at its start (#2769).
   const PARAM = "Duplicate parameter name not allowed";
   const FOR_HEAD = "Duplicate lexical binding in for-loop initializer";
   const declared = (name: string) => `Identifier '${name}' has already been declared`;
