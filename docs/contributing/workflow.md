@@ -249,6 +249,8 @@ file. A path that can hold something a person asked for or put there stays
 out: `tmp/`, where commands write the results and probes they were asked for,
 `.lwpt/edits/`, where `lwpt patch` keeps a dependency someone is editing,
 `.lwpt/tmp/`, where an interrupted `lwpt install` leaves the copies it restores,
+`.lwpt/session-roots`, which names session directories outside the worktree that
+only `lwpt repair` run here cleans up,
 and `.goccia/`, the package cache of provider imports, which no build writes.
 `website/vendor/` is listed whole although an offline build
 (`SKIP_VENDOR_FETCH=1`) uses engines placed there by hand: the clean-up removes
