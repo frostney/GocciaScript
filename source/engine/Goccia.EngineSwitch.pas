@@ -1,15 +1,15 @@
 { The engines of one thread, and which of them is current (ADR 0387).
 
-  An engine's state is its thread's threadvars (Goccia.ThreadState), and compiled code reads them where the thread
-  has them, so one engine at a time can have them: the current one. The others' are saved in a block of memory each.
-  A use of an engine makes it current and, when it took the thread from an engine that is in use further
-  up the stack, gives the thread back as it ends. An engine displaced between two uses is left saved, so a host that
-  stays with one engine for a while pays for one change. The only engine of a thread is always current: it has no
-  block, and nothing is ever copied for it.
+  An engine's state is its thread's threadvars (Goccia.ThreadState), and compiled code reads them where the thread has
+  them, so one engine at a time can have them: the current one. The others' are saved in a block of memory each. A use
+  of an engine makes it current and, when it took the thread from an engine that is in use further up the stack, gives
+  the thread back as it ends. An engine displaced between two uses is left saved, so a host that stays with one engine
+  for a while pays for one change. The only engine of a thread is always current: it has no block, and nothing is ever
+  copied for it.
 
   What does not move: the thread-owned and thread-scratch threadvars, and the engine's own memory, whose addresses
-  stay what they are. What another thread writes into an engine's threadvars (its deadline, its abort handle) is told where they went
-  (Goccia.VM StopsLeaveThread). Every use of an engine is on the thread that made it. }
+  stay what they are. What another thread writes into an engine's threadvars (its deadline, its abort handle) is told
+  where they went (Goccia.VM StopsLeaveThread). Every use of an engine is on the thread that made it. }
 
 unit Goccia.EngineSwitch;
 
