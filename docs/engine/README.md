@@ -32,7 +32,7 @@ the Web Tooling Benchmark.
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
 [`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS once installed ([Build System
 — Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
-drop part of a threadvar's address at -O1 (fixed by patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile,
+drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile,
 which `build.pas` retries clean (0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a
 loop into a copy it then indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a
 threadvar's or global's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working
