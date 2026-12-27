@@ -537,12 +537,14 @@ const
     >= UsedStart are immutable forever, and indices < UsedStart are free prefix space. }
   kfPrependBuf = 8;
   { a concatenation buffer's Hdr.Extra: sbPrepended once a prepend made the buffer or wrote into it, sbAppended once
-    an append wrote into it in place or copied a buffered string into it; a new buffer carries the marks of the buffer
-    it copies. Only a prepend whose carried marks show an earlier one gives a new buffer room at the front, all of it,
-    or half when they show an append too, so that a one-off "<" + s + ">" copies s once and an append makes no room it
-    will not use }
+    an append wrote into it in place or copied a buffered string into it, sbPrependedInPlace once a prepend wrote into
+    it in place; a new buffer carries the marks of the buffer it copies. Only a prepend whose carried marks show an
+    earlier one gives a new buffer room at the front: all of it once prepends have written in place and no append has
+    (a run of prepends), else half, so that a wrap of a once-prefixed string still appends in place. A one-off
+    "<" + s + ">" copies s once, and an append makes no room before the text }
   sbPrepended = 1;
   sbAppended = 2;
+  sbPrependedInPlace = 4;
   { the code units between where a concatenation buffer's characters start and where a flat string's do (4 on 64-bit
     targets, 2 on 32-bit): a slice of a buffer from its code unit K holds the offset K - STRBUF_SLICE_SHIFT }
   STRBUF_SLICE_SHIFT = (SizeOf(TStr) - SizeOf(TStrBuf)) div SizeOf(WideChar);
@@ -566,8 +568,8 @@ function KeyPayload(K: PStr): PValue; inline;
   when A ends where its buffer's text ends and room follows, A prepended in place when B starts where its buffer's
   text starts and room precedes, else both written into a new buffer: 1,024 code units for a result of 512 or fewer,
   made at once as a short string is; a larger one is reserved first (ADR 0202, ConcatBufferCap): twice the result
-  when that fits, else the result and half the room left beside it. The room goes after the text, or before it once a
-  string is prepended to twice in a row (sbPrepended). VHole, which no concatenation is, when the result would be
+  when that fits, else the result and half the room left beside it. The room goes after the text, or, for a prepend to a
+  string a prepend made, half before it, or all before it once prepends have written in place (the sb marks). VHole, which no concatenation is, when the result would be
   longer than MAX_STRING_LENGTH, tested before anything else, so nothing is reserved, collected or allocated (the
   caller throws RangeError 'Invalid string length'); VUndefined, which no concatenation is either, when not even the
   result fits under HeapCeiling after a full collection, with nothing allocated and the refusal recorded for the
@@ -2949,7 +2951,7 @@ begin
     PopRoots(3);
     Dec(Buf^.Start, LA);
     Move(StrChars(A)^, Buf^.Chars[Buf^.Start], LA * 2);
-    Buf^.Hdr.Extra := Buf^.Hdr.Extra or sbPrepended;
+    Buf^.Hdr.Extra := Buf^.Hdr.Extra or (sbPrepended or sbPrependedInPlace);
     Exit(MkPtr(R));
   end;
   { a new buffer. A prepend (A the shorter, B flat or at its buffer's start, so that a prefix made by its own
@@ -2958,7 +2960,7 @@ begin
     append's: one of the least, 1,024 code units, is as bounded as a short string and is made at once; a larger one
     is reserved before it is made (A and B stay rooted across the collection a reservation may run). The room beyond
     the result goes after it, as for appends, unless this is a prepend and the marks carried show an earlier one: then
-    before it, or half before and half after when they show appends too }
+    all before it when they show prepends in place and no append, else half before and half after }
   Prepend := (LA < LB) and ((BufB = nil) or AtStart);
   Marks := 0;
   if Prepend then
@@ -2979,7 +2981,7 @@ begin
   Front := 0;
   if Prepend and ((Marks and sbPrepended) <> 0) then
   begin
-    if (Marks and sbAppended) = 0 then Front := Cap - Total
+    if (Marks and (sbAppended or sbPrependedInPlace)) = sbPrependedInPlace then Front := Cap - Total
     else Front := (Cap - Total) div 2;
     if Front < STRBUF_SLICE_SHIFT then Front := 0;
   end;

@@ -3753,10 +3753,11 @@ begin
   Result := MkPtr(O);
 end;
 
-{ entry K, V appended to M. The entries' and the index's growth are reserved before either is made (HeapReserveCell,
-  ADR 0202), so that a table an iterable fills stays within the memory limit: False, with M unchanged and the refusal
-  recorded for the caller's RangeError (ThrowMemoryLimit), when one does not fit after a full collection. Collects:
-  M, K and V stay rooted }
+{ entry K, V appended to M. The entries' growth is reserved before it is made, and the index's after the entries
+  have grown, so that the new entries count and the old ones can be collected (HeapReserveCell, ADR 0202), and a
+  table an iterable fills stays within the memory limit: False, with M's contents unchanged (its entries may have
+  grown room) and the refusal recorded for the caller's RangeError (ThrowMemoryLimit), when one does not fit after a
+  full collection. Collects: M, K and V stay rooted }
 function MapAppend(M, K, V: TValue): Boolean;
 var E, NE, Ix: PValueArray; N, Cap, IxCap: Integer;
 begin
@@ -3768,19 +3769,6 @@ begin
   begin
     PopRoots(3);
     Exit(False);
-  end;
-  Ix := MapIndex(RootAt(TempTop - 3));
-  Cap := IntOf(Ix^.Data[MIX_MASK]) + 1;
-  if (N div 2 + 1) * 2 > Cap then
-  begin
-    { MapRebuild's index for N div 2 + 1 entries }
-    IxCap := 8;
-    while IxCap < (N div 2 + 1) * 2 + 2 do IxCap := IxCap * 2;
-    if not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(MIX_SLOTS + IxCap) * SizeOf(TValue)) then
-    begin
-      PopRoots(3);
-      Exit(False);
-    end;
   end;
   M := RootAt(TempTop - 3);
   E := MapEntries(M);
@@ -3797,9 +3785,20 @@ begin
     { the entries keep their places: an iterator in the old list goes on at the same index in the new one }
     if (E^.Hdr.Extra and MEL_ITERATED) <> 0 then MapListForward(E, NE, False);
   end;
-  { room in the index for one more entry, current for this GC epoch }
+  { room in the index for one more entry, current for this GC epoch; a larger index reserved first (MapRebuild's for
+    N div 2 + 1 entries) }
   Ix := MapIndex(RootAt(TempTop - 3));
   Cap := IntOf(Ix^.Data[MIX_MASK]) + 1;
+  if (N div 2 + 1) * 2 > Cap then
+  begin
+    IxCap := 8;
+    while IxCap < (N div 2 + 1) * 2 + 2 do IxCap := IxCap * 2;
+    if not HeapReserveCell(SizeOf(TValueArray) - SizeOf(TValue) + Int64(MIX_SLOTS + IxCap) * SizeOf(TValue)) then
+    begin
+      PopRoots(3);
+      Exit(False);
+    end;
+  end;
   if not MapIndexValid(RootAt(TempTop - 3)) or ((N div 2 + 1) * 2 > Cap) then
   begin
     M := RootAt(TempTop - 3);

@@ -27,12 +27,14 @@ for the start of the text would have made every buffer 8 bytes larger on a 64-bi
   reservation, made before the buffer). A concatenation that makes a new buffer is a prepend when its left operand is
   the shorter and its right one is flat or starts where its buffer's text starts, whatever the left one is, so a
   prefix built by a concatenation of its own counts. The room goes after the text, as before, unless the
-  concatenation is a prepend and the buffer it copies from was itself made by one (`sbPrepended`): then before the
-  text, or half before and half after when that buffer was also appended to (`sbAppended`), in place or by an append
-  that copied a buffered string into a new buffer, which carries both marks on. So a wrap after a prepend splits the
-  room between the two ends instead of copying at each one. The first
-  prepend to a string copies it into a buffer with room at the end, the second copies it into one with room at the
-  front, and later ones write in place. A one-off `"<" + s + ">"` copies `s` once, as before; an append never makes
+  concatenation is a prepend and the buffer it copies from was itself made by one (`sbPrepended`): then half before
+  the text and half after it, or all before it when prepends have written into that buffer in place
+  (`sbPrependedInPlace`) and no append has (`sbAppended`, set by an append in place or by one that copied a buffered
+  string into a new buffer; a new buffer carries the marks on). So the first prepend to a string copies it into a
+  buffer with room at the end, the second into one with half the room at the front, later ones write in place, and
+  once a run of prepends has filled that room the next buffer puts all its room at the front. A wrap of a string
+  that was prefixed once copies it once, as before, and a run of wraps after a run of prepends splits the room
+  between the two ends after its first wrap instead of copying at each one. A one-off `"<" + s + ">"` copies `s` once, as before; an append never makes
   room before the text, so a run of appends after a prepend grows as an append's buffer does; and the room in a buffer
   is never more than an append's buffer would hold: at most the result's length when the result is longer than 512
   code units, counted in what is reserved.

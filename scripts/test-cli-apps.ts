@@ -23556,15 +23556,16 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // prepends: the bytes allocated during the run, which count every copy, and the
 // collections. A copy per prepend makes the larger run allocate about sixteen
 // times what the smaller does; these allocate about three times as much, with
-// at most one collection, and under PREPEND_BYTES (16 MB; 1.0 to 4.3 MB
-// measured, where main allocated 441 MB to 12.96 GB). One-byte and two-byte
+// at most one collection, and under PREPEND_BYTES (16 MB; 1.0 to 6.5 MB
+// measured, where main allocated 441 MB to 22.6 GB). One-byte and two-byte
 // text, a loop that prepends and appends in each step (`s = "<" + s + ">"`),
 // the same after one earlier prepend (`s = "<b>" + s + "</b>"`), and one whose
 // prefix is built by a concatenation of its own (1,000 and 4,000 steps of 300
 // code units, under 40 MB, where main allocated 607 MB and 9.6 GB) are
 // counted. A run of
 // appends after one prepend allocates at most a quarter more than the same
-// appends alone, and 400 substrings of 40 code units kept from
+// appends alone, 500 wraps of a string prefixed once at most a quarter more
+// than the same wraps of a flat string, and 400 substrings of 40 code units kept from
 // prepended strings of 50,000 run within 32 MiB, as on main.
 // Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
 // runs until the limit refuses a step. That ends in the script's catch block
@@ -23685,6 +23686,26 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
       failures.push(`appends after a prepend: ${afterBytes} bytes allocated, more than 1.25 times the ${aloneBytes} of the same appends alone`);
     if ((after?.stdout ?? "").trim() !== String(1002 + 299 * 30000))
       failures.push(`appends after a prepend: expected length ${1002 + 299 * 30000}, got ${JSON.stringify(after?.error ?? after?.stdout)}`);
+    // a wrap of a string that was prefixed once copies it once, as a wrap of a
+    // flat string does: the second prepend splits the room between both ends
+    const wraps = (start: string) =>
+      [
+        `const s = ${start};`,
+        "let n = 0;",
+        'for (const _ of Array.from({ length: 500 })) n += ("<b>" + s + "</b> and more text").length;',
+        "console.log(n);",
+        "",
+      ].join("\n");
+    const flatWraps = report("wraps of a flat string", wraps('"k".repeat(20005)'), []);
+    const prefixedWraps = report("wraps of a string prefixed once", wraps('"key: " + "v".repeat(20000)'), []);
+    const flatBytes = flatWraps?.memory?.gc?.allocatedDuringRunBytes;
+    const prefixedBytes = prefixedWraps?.memory?.gc?.allocatedDuringRunBytes;
+    if (typeof flatBytes !== "number" || typeof prefixedBytes !== "number")
+      failures.push("wraps of a string prefixed once: a report has no memory.gc");
+    else if (prefixedBytes > 1.25 * flatBytes)
+      failures.push(`wraps of a string prefixed once: ${prefixedBytes} bytes allocated, more than 1.25 times the ${flatBytes} of the same wraps of a flat string`);
+    if ((prefixedWraps?.stdout ?? "").trim() !== String(500 * 20026))
+      failures.push(`wraps of a string prefixed once: expected ${500 * 20026}, got ${JSON.stringify(prefixedWraps?.error ?? prefixedWraps?.stdout)}`);
     // a short substring kept from a prepended string is a copy, so it does not
     // keep the string's buffer alive: 400 of them from strings of 50,000 code
     // units stay far within 32 MiB
@@ -23716,8 +23737,11 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
 // 86 MB, the refusal reaching the script only at the next call after the
 // loop; Promise.any and Promise.race, AggregateError of a long string's
 // characters and a Set of 900,000 keys passed it the same way (36 to 71 MB),
-// a Set or Map of 400,000 at 24.5 MB, and under 4 MiB Intl.ListFormat's parts
-// of 20,000 items at 7.9 MB. Each now peaks within a tenth past the limit. A script's own loop that grows an array passes the limit by
+// a Set or Map of 400,000 at 24.5 MB, a Set or Map an endless iterator fills
+// a fifth past a 33 MiB limit (the entries and the index grow together), and
+// under 4 MiB Intl.ListFormat's parts of 20,000 items at 7.9 MB. Each now
+// peaks within a tenth past the limit. Left: Promise.race of more values
+// than these passes the limit by up to a third (#3669). A script's own loop that grows an array passes the limit by
 // a little too, on main as here (#3655): one that pushes pairs peaks at
 // 17.2 MB under 16 MiB.
 await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
@@ -23780,6 +23804,18 @@ await section("Memory budget: a native loop that fills a list stays within the l
         "a Map of 400,000 entries",
         'try { console.log("done " + new Map(new Array(400000).entries()).size); } catch (e) { console.log("caught " + e.name); }',
         /^caught RangeError$/,
+      ],
+      [
+        "a Set of an endless iterator's values",
+        'const it = { [Symbol.iterator]() { let i = 0; return { next() { i++; return { value: i, done: false }; } }; } }; try { console.log("done " + new Set(it).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+        "33MiB",
+      ],
+      [
+        "a Map of an endless iterator's entries",
+        'const it = { [Symbol.iterator]() { let i = 0; return { next() { i++; return { value: [i, i], done: false }; } }; } }; try { console.log("done " + new Map(it).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+        "33MiB",
       ],
       [
         "Intl.ListFormat's parts of many items",
