@@ -67,8 +67,8 @@ Measured on an x86_64 Linux machine: every cover, nested in a default or in a ta
 most 7 ms at 40 levels and at most 80 ms at 320 levels, where three of the 13 forms measured pass the nesting limit and
 are refused; a file of 800 chains 40 levels deep takes time in proportion to its size; 4.5 MB of the repository's tests
 pre-parse in about 2% more time (61.5 ms against 60 ms, the median of 12 runs); with a native stack of 512 KiB or 1 MiB,
-arrows and patterns nested in arrays and parentheses run as deep as before, within the one or two levels by which one
-build differs from run to run.
+arrows and patterns nested in arrays and parentheses run to within three levels of the depth they reached before, about
+140 and 290 levels, where one build's own depth differs by one or two from run to run.
 
 The output stays the same: the same files are refused at the same offset, and the same function records and free names
 are recorded. This was checked by comparing the whole output of the pre-parser before and after on the repository's
