@@ -618,7 +618,9 @@ gone.
 ### Memory safety
 
 The scheduled [fuzz workflow](../../.github/workflows/fuzz.yml) runs the full
-JavaScript suite under two tools that answer different questions:
+JavaScript suite under two tools that answer different questions. Build the
+library the FFI tests load once in a new checkout, with
+`bash fixtures/ffi/build.sh`:
 
 | Tool | Catches | Invocation |
 |------|---------|-----------|

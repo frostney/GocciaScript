@@ -395,6 +395,9 @@ jobs:
         # covers the Pascal side.
         run: lwpt build testrunner testrunner-heaptrc
 
+      - name: Build FFI fixture library
+        run: ./fixtures/ffi/build.sh
+
       - name: Run suite under heaptrc
         id: heaptrc
         run: |

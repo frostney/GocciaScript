@@ -79,8 +79,8 @@ procedure RegisterConfigParser(const AExtension: string;
 procedure ApplyConfigEntries(const AEntries: TConfigEntryArray;
   const AOptions: TOptionArray);
 
-{ The checks ApplyConfigEntries makes, without applying anything, plus each
-  option's value check (CheckValue). For per-file configs, which are read
+{ The checks ApplyConfigEntries makes, without applying anything, plus the
+  value check (CheckValue) of a TInt64Option. For per-file configs, which are read
   through FindConfigEntry instead of being applied to the options. Options
   marked ConfigIgnored are skipped entirely. }
 procedure ValidateConfigEntries(const AEntries: TConfigEntryArray;
@@ -601,7 +601,8 @@ begin
     Option := FindOptionByName(AOptions, AEntries[I].Key);
     if (Option = nil) or not CheckConfigEntry(AEntries[I], Option) then
       Continue;
-    if (Option is TFlagOption) or
+    { a value of another kind of option is read, and judged, where it is used }
+    if not (Option is TInt64Option) or
        (AEntries[I].Kind in [cvkEmptyArray, cvkObject]) then
       Continue;
     try

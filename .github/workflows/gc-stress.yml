@@ -79,6 +79,9 @@ jobs:
       - name: Build the engine, the test runner and the test262 runner
         run: lwpt build --mode release engine testrunner test262runner
 
+      - name: Build FFI fixture library
+        run: ./fixtures/ffi/build.sh
+
       - name: Run plainly and under stress, and compare
         id: stress
         # --jobs=4 matches the 4 vCPUs of ubuntu-latest for public

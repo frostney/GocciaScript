@@ -947,7 +947,7 @@ To compile one program or unit with `fpc` itself, against units that stay betwee
 
 ```bash
 lwpt install   # writes lwpt.cfg, FPC's search paths of the project and its packages
-bash scripts/engine/unit-fpc.sh runner source/app/GocciaRunner.dpr
+bash scripts/engine/unit-fpc.sh runner -FEbuild source/app/GocciaRunner.dpr
 ```
 
 The script passes the entry's flags and keeps the units in `build/units/<entry>`.
