@@ -4708,14 +4708,14 @@ begin
   Result := True;
 end;
 
-{ snapshot.matchExternal(testName, hint, received, propertyMatched) }
+{ snapshot.matchExternal(testName, hint, received) }
 function Snap_MatchExternal(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Msg: string; Passed: Boolean;
 begin
   if SnapshotState = nil then Exit(ThrowError('Error', 'toMatchSnapshot is only available when a snapshot host is installed'));
   try
     Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
-      ArgStr(Args, Argc, 3), (Argc >= 4) and ToBool(Args[4]), Msg);
+      ArgStr(Args, Argc, 3), Msg);
   except
     on E: Exception do
     begin
@@ -4726,8 +4726,8 @@ begin
   Result := SnapshotOutcome(Passed, Msg, Res);
 end;
 
-{ snapshot.matchInline(testName, hint, received, inline, hasInline, propertyMatched, argumentIndex): the call site is
-  the user's frame that called the matcher }
+{ snapshot.matchInline(testName, hint, received, inline, hasInline, argumentIndex): the call site is the user's frame
+  that called the matcher }
 function Snap_MatchInline(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Msg: string; Passed: Boolean; Src: UnicodeString; Line, Col, ArgIndex: Integer;
 begin
@@ -4738,11 +4738,11 @@ begin
   Col := 0;
   CallSiteNow(Src, Line, Col);
   ArgIndex := 0;
-  if (Argc >= 7) and IsNumber(Args[7]) then ArgIndex := Trunc(NumOf(Args[7]));
+  if (Argc >= 6) and IsNumber(Args[6]) then ArgIndex := Trunc(NumOf(Args[6]));
   try
     Passed := SnapshotState.MatchInline(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
       ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
-      (Argc >= 6) and ToBool(Args[6]), U8(Src), Line, Col, ArgIndex, Msg);
+      U8(Src), Line, Col, ArgIndex, Msg);
   except
     on E: Exception do
     begin
@@ -4751,6 +4751,16 @@ begin
     end;
   end;
   Result := SnapshotOutcome(Passed, Msg, Res);
+end;
+
+{ snapshot.check(testName, hint, keepExternal): a matcher that ends before it compares counts its snapshot's key and
+  marks it checked (TGocciaSnapshotState.CheckKey) }
+function Snap_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if SnapshotState <> nil then
+    SnapshotState.CheckKey(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2), (Argc >= 3) and ToBool(Args[3]));
+  Res := VUndefined;
+  Result := True;
 end;
 
 { snapshot.preserve(testName): a skipped or todo test keeps its snapshots }
@@ -5092,8 +5102,9 @@ begin
   { shared.snapshot: the snapshot natives the matchers call }
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'available', Snap_Available, 0);
-  DefineNative(RootAt(TempTop - 1), 'matchExternal', Snap_MatchExternal, 4);
-  DefineNative(RootAt(TempTop - 1), 'matchInline', Snap_MatchInline, 7);
+  DefineNative(RootAt(TempTop - 1), 'matchExternal', Snap_MatchExternal, 3);
+  DefineNative(RootAt(TempTop - 1), 'matchInline', Snap_MatchInline, 6);
+  DefineNative(RootAt(TempTop - 1), 'check', Snap_Check, 3);
   DefineNative(RootAt(TempTop - 1), 'preserve', Snap_Preserve, 1);
   DefineNative(RootAt(TempTop - 1), 'finish', Snap_Finish, 1);
   { --heap-snapshots: expect() hands what it is given to the round trip (Goccia.HeapSnapshot) }

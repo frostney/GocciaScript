@@ -41,6 +41,29 @@ describe("test.for", () => {
 
   test.todo.for([1, 2])("todo %i");
 
+  // Vitest reads a .for table through its forEach alone: holes are passed
+  // over, a table needs only forEach, an array with more arguments is a
+  // template, and a template's short last row is dropped
+  test.for([[1], , [2]])("hole %#", (item) => {
+    got.push(["hole", item]);
+  });
+
+  test.for({ forEach: (f) => f([1], 0) })("own forEach", (item) => {
+    got.push(["own forEach", item]);
+  });
+
+  test.for([1, 2], 3)("more arguments", (item) => {
+    got.push(["more arguments", item]);
+  });
+
+  test.for`
+    a | b
+    ${1} | ${2}
+    ${3}
+  `("short row $a", (row) => {
+    got.push(["short row", row]);
+  });
+
   test("ran each case with its item", () => {
     expect(got).toEqual([
       ["array", [1, 2]],
@@ -53,6 +76,11 @@ describe("test.for", () => {
       ["tagged", { a: 3, b: 4 }],
       ["context", "function", "function"],
       ["finished"],
+      ["hole", [1]],
+      ["hole", [2]],
+      ["own forEach", [1]],
+      ["more arguments", { 12: 3 }],
+      ["short row", { a: 1, b: 2 }],
     ]);
   });
 });
