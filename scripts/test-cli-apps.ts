@@ -15481,8 +15481,8 @@ await section("Runner sandbox mode: a nested isolated child cannot read the pare
 });
 
 await section("Runner sandbox mode: a nested child's first use of Temporal and Intl reads as the engine without deferred set-up...", async () => {
-  // ADR 0266: Temporal and Intl are set up on their first use. A sandbox child is an engine of its own on a thread
-  // of its own; its first use, by each path below, under the parent's deadline and instruction limit, must print
+  // ADR 0266: Temporal and Intl are set up on their first use. A sandbox child has an engine of
+  // its own; its first use, by each path below, under the parent's deadline and instruction limit, must print
   // what it prints when every build runs with the engine's set-up (GOCCIA_LAZY_SETUP=0).
   const tmp = makeNativeTmp();
   try {

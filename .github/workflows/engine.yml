@@ -1084,7 +1084,7 @@ jobs:
 
       # The waits of a host that runs an engine in steps, its floating-point settings, its threads, the numbers a
       # handle is packed into and where its threadvars lie are each platform's own. The JavaScript suite job below runs these tests
-      - name: Build the tests of an engine run in steps, of a host's handles and of several engines on a thread (macOS)
+      - name: Build the tests of an engine run in steps, of a host's handles, of several engines on a thread and of nested sandbox runs (macOS)
         if: matrix.os == 'darwin'
         run: |
           set -euo pipefail
@@ -1093,10 +1093,16 @@ jobs:
             fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
               -Fubuild/compiled/targets/testrunner -Fusource/shared -obuild/$t scripts/engine/$t.pas
           done
+          # its units that GocciaTestRunner has not are compiled from source, in a directory of their own
+          mkdir -p build/sandbox-host-nesting
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -dPRODUCTION -Fl"${SDK_ROOT}/usr/lib" \
+            -k-F"${SDK_ROOT}/System/Library/Frameworks" -Fubuild/compiled/targets/testrunner -Fusource/engine \
+            -Fusource/units -Fusource/shared -Fisource/shared -Fisource/units -FUbuild/sandbox-host-nesting \
+            -obuild/sandbox-host-nesting-test scripts/engine/sandbox-host-nesting-test.pas
 
       # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
       # runs it
-      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles and of several engines (Linux, Windows)
+      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles, of several engines and of nested sandbox runs (Linux, Windows)
         if: matrix.os != 'darwin'
         run: |
           set -euo pipefail
@@ -1111,6 +1117,12 @@ jobs:
             scripts/engine/unit-fpc.sh "$units" -P${{ matrix.cpu }} -T${{ matrix.os }} -vw-n-h-i-l-d-u-t-p-c-x- \
               "${flags[@]}" "-Fu$units" -Fusource/shared "-obuild/$t$suffix" scripts/engine/$t.pas
           done
+          # its units that GocciaTestRunner has not are compiled from source, in a directory of their own
+          mkdir -p build/sandbox-host-nesting
+          scripts/engine/unit-fpc.sh "$units" -P${{ matrix.cpu }} -T${{ matrix.os }} -vw-n-h-i-l-d-u-t-p-c-x- \
+            -dPRODUCTION "${flags[@]}" "-Fu$units" -Fusource/engine -Fusource/units -Fusource/shared \
+            -Fisource/shared -Fisource/units -FUbuild/sandbox-host-nesting \
+            "-obuild/sandbox-host-nesting-test$suffix" scripts/engine/sandbox-host-nesting-test.pas
 
       # For the heap-verification step of the JavaScript suite job below:
       # it runs with --gc-verify, which only the goccia host takes.
@@ -1168,6 +1180,7 @@ jobs:
             build/pending-steps-test*
             build/value-handles-test*
             build/several-engines-test*
+            build/sandbox-host-nesting-test*
             build/engine/goccia.exe
             build/library/*goccia.*
 
@@ -1296,6 +1309,13 @@ jobs:
           chmod +x build/several-engines-test*
           if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 600; exec @ARGV or die' build/several-engines-test
           else timeout 600 build/several-engines-test; fi
+
+      # How much of the native stack an engine's set-up takes is each platform's own
+      - name: Nested sandbox runs end in an error on small stacks, and stops, limits and host exceptions reach them
+        run: |
+          chmod +x build/sandbox-host-nesting-test*
+          if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 600; exec @ARGV or die' build/sandbox-host-nesting-test
+          else timeout 600 build/sandbox-host-nesting-test; fi
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through

@@ -15,6 +15,9 @@
 ## A Run
 
 ```pascal
+uses
+  SysUtils, Goccia.Sandbox.Context, Goccia.Sandbox.Host;
+// ...
 Host := TGocciaSandboxHost.Create(DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
 try
   Host.TimeoutMilliseconds := 5000;
@@ -51,7 +54,7 @@ The third argument of `Create` is an optional `TSandboxFsClock` that stamps the 
 | `Context.Files` | The path of every file, in order |
 | `Context.Fs.AddReadOnlyPath(path)` | Makes a path and everything under it read-only, whether or not it exists yet. A script's change there fails with an `Error` whose `code` is `"EROFS"` ([ADR 0144](adr/0144-read-only-paths-are-enforced-by-the-virtual-filesystem.md)). It refuses the host's own writes too, so fill the files first |
 | `CopyIn(hostPath, path, readWrite)` | Copies a file or a directory of the machine in |
-| `CaptureBaseline`, then `Context.Changes` | What changed since: a `TGocciaSandboxChange` for each path, with its kind (`schCreate`, `schMakeDirectory`, `schModify`, `schReplace`, `schDelete`), whether it is a file, and its sizes before and after. A file's size is in bytes, a directory's is its number of entries |
+| `CaptureBaseline`, then `Context.Changes` | What changed since: a `TGocciaSandboxChange` for each path, with its kind (`schCreate`, `schMakeDirectory`, `schModify`, `schReplace`, `schDelete`), whether it is a file, and its sizes before and after. A file's size is in bytes. A deleted directory, and one that a file took the place of, has its number of entries; a new one has 0 |
 | `DiffText(format)` | The same as text: JSON, JSON with the new bytes, or a unified diff |
 
 The first two arguments of `Create` are the quotas: how many bytes the files may hold, and how many files and directories there may be. 0 is no limit. A script's write past one throws an `Error` whose `code` is `"ENOSPC"`, and an isolated nested run whose copied files need more than what is left ends as `sfkResourceLimit`. When nothing is left at all, asking for an isolated run ends the run that asks.
@@ -69,7 +72,7 @@ An `ESandboxFsError` is how the filesystem refuses a call of the host's: a path 
 | `OnFormatFailure(run, result)` | For a script's error, to give the text that the result has |
 | `OnRunEnded(run)` | Once for each run that was configured, however it ended, after its engine was freed. What the host made for the run and kept in `run.Data` can go here |
 
-Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
+Each is called on the thread that called `Host.Run`, so a callback can use what belongs to that thread. An exception that a callback of a nested run raises ends that run and the ones that started it, past every `catch` of theirs, and `Host.Run` returns `sfkHostError` with its message. Under an [attached engine](#an-engine-of-the-hosts-own) the exception itself leaves the engine's `Run` or step. Only one from before the nested program starts, in `OnEngineTemplate` or `OnConfigureEngine`, is that run's result alone: the script that started it gets `failureKind: "host-error"`.
 
 ## Nested Runs
 
@@ -78,7 +81,7 @@ A script starts another program with `runScript`, or with the shell's `goccia`. 
 
 - **Settings.** It starts with its caller's language profile, script configuration (`ConfigJson`), timers, capabilities, audit sink, and instruction, memory and frame limits. An engine from `OnEngineTemplate` keeps its template's profile, configuration and timers. `OnConfigureEngine` then changes what the host wants to be different.
 - **What it does not get.** Globals, modules, host functions, a `HostEnvironment`, a `ModuleFallback`, an `OnWarning` and a transport for `fetch` that the host gave its caller. Set each in `OnConfigureEngine` for every run that is to have it.
-- **Time.** It gets at most the time its caller has left. The caller's own clock waits meanwhile, so that the caller can still report what ended the nested run: a program that starts many nested runs can take longer in all than `TimeoutMilliseconds`. Each nested run also has the whole of `MaxInstructions`, unless the caller's engine has a shared [`InstructionBudget`](embedding.md#sharing-an-instruction-budget), which is then the nested run's too. To bound the time of the whole, stop the run that the host started with an [abort handle](embedding.md#aborting-a-run-from-another-thread).
+- **Time.** It gets at most the time its caller has left. The caller's own clock waits meanwhile, so that the caller can still report what ended the nested run: a program that starts many nested runs can take longer in all than `TimeoutMilliseconds`. Each nested run also has the whole of `MaxInstructions`, unless the caller's engine has a shared [`InstructionBudget`](embedding.md#sharing-an-instruction-budget), which is then the nested run's too. `MaxMemory` too is each engine's: up to 33 engines can be alive at once. To bound the time of the whole, stop the run that the host started with an [abort handle](embedding.md#aborting-a-run-from-another-thread).
 - **Stop requests.** An [abort handle](embedding.md#aborting-a-run-from-another-thread) of a run stops the nested run that executes, and then the run itself. A handle captured for the nested run stops only that one, and its caller goes on.
 - **Depth.** At most 32 runs may be nested. A run that asks for one more ends as `sfkResourceLimit`, which the run that started it sees in the result. All of them use the native stack that is left of the thread's. When it has no room for another, `runScript` throws a `RangeError` that the script can catch, as a function that calls itself too often does.
 - **Clean-up.** A nested run's engine is freed before `runScript` returns or throws.
@@ -107,7 +110,7 @@ Its imports, `"fs"` and `"goccia"` then use the host's files, and what its scrip
 ## Outcomes
 
 <!-- search: why a sandbox run ended, failure kind -->
-`Run` returns a `TGocciaSandboxRunResult` whose `FailureKind` tells a script error, a resource ceiling, a timeout and a host error apart (`SandboxFailureKindName`). A host error (`sfkHostError`) is a run the host could not carry out, such as one whose `OnConfigureEngine` raised an exception, or a run the host stopped. `Run` raises an exception only for an audit the sink could not take.
+`Run` returns a `TGocciaSandboxRunResult` whose `FailureKind` tells a script error, a resource ceiling, a timeout and a host error apart (`SandboxFailureKindName`). A host error (`sfkHostError`) is a run the host could not carry out, such as one whose `OnConfigureEngine` raised an exception, or a run the host stopped. `Run` raises an exception for an audit the sink could not take, and for a call that is a mistake: a path that is none (`ESandboxFsError`), or `Run` on a host that has an [attached engine](#an-engine-of-the-hosts-own).
 
 - **The host's stop.** An abort handle that `OnConfigureEngine` captures ([Aborting a Run from Another Thread](embedding.md#aborting-a-run-from-another-thread)) stops that run, which `Run` returns as `sfkHostError` with the abort's message, so the host that requested it decides what it was.
 - **The host's ceiling.** A native the host installs can end the run at a ceiling of its own, such as its native memory budget, with `SandboxCeiling(Msg)` (`Goccia.Sandbox`), as the sandbox's own natives end it at the nesting depth: past every handler, reported as `sfkResourceLimit` with `Msg`.

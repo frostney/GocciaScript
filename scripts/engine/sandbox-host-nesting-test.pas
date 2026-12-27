@@ -23,6 +23,7 @@ uses
   Goccia.Embed,
   Goccia.EngineSwitch,
   Goccia.Handles,
+  Goccia.Sandbox,
   Goccia.Sandbox.Context,
   Goccia.Sandbox.Host,
   Goccia.SandboxVirtualFileSystem,
@@ -69,6 +70,8 @@ type
       ended, or audit }
     Raises: string;
     Template: TGocciaEngineTemplate;
+    { a module of globals that the run At is given, '' for none }
+    Globals: UnicodeString;
     constructor Create;
     destructor Destroy; override;
     procedure Here(const AWhat: string);
@@ -143,6 +146,7 @@ begin
   D := TRunData(AData);
   D.Box.Here('a host function');
   Inc(D.Box.Calls);
+  if (D.Box.Stopper <> nil) and (AValues.ToText(AArgs[0]) = 'there') then InterlockedExchange(D.Box.Stopper.There, 1);
   if (D.Box.Raises = 'function') and (D.Depth = D.Box.At) then raise EArgumentException.Create('the host function failed');
   if (D.Box.Raises = 'memory') and (D.Depth = D.Box.At) then raise EOutOfMemory.Create('the host has no memory');
   AResult := AValues.NewString(UnicodeString(IntToStr(D.Depth)));
@@ -192,6 +196,8 @@ var
   Data: TRunData;
   F: TGocciaHandle;
   Profile: TLangProfile;
+  Err: UnicodeString;
+  Spent: EGocciaSandboxSetUpAbort;
 begin
   Here('OnConfigureEngine');
   Inc(Configured);
@@ -229,6 +235,18 @@ begin
   F := ARun.Engine.Values.NewFunction('host', 1, HostFunction, Data, FunctionGone);
   ARun.Engine.Values.DefineGlobal('host', F);
   ARun.Engine.Values.Release(F);
+  if (ARun.Depth <> At) or (Globals = '') then Exit;
+  { a file of the machine's }
+  SandboxHostReads(True);
+  try
+    if ARun.Engine.InjectModuleGlobals(Globals, Err) then Exit;
+    if ARun.Engine.SetupAborted = gaNone then raise Exception.Create('the globals: ' + string(Err));
+    Spent := EGocciaSandboxSetUpAbort.Create(string(Err));
+    Spent.Aborted := ARun.Engine.SetupAborted;
+    raise Spent;
+  finally
+    SandboxHostReads(False);
+  end;
 end;
 
 procedure TBox.RunEnded(const ARun: TGocciaSandboxRun);
@@ -363,6 +381,8 @@ var
   Box: TBox;
   Depth: Integer;
   R: TGocciaSandboxRunResult;
+  Lines: TStringList;
+  Module: string;
 
   procedure NewStopper;
   begin
@@ -385,6 +405,23 @@ begin
       Check(Box.Lines.IndexOf('there') = 0, 'the nested run was there');
       Box.Stopper.WaitFor;
     end;
+    { while a nested run's module of globals is evaluated }
+    NewStopper;
+    Box.At := 1;
+    Module := ExpandFileName(GetTempFileName('', 'nesting') + '.js');
+    Lines := TStringList.Create;
+    try
+      Lines.Text := 'host("there"); ' + LOOP + ' export const given = 1;';
+      Lines.SaveToFile(Module);
+      Box.Globals := UnicodeString(Module);
+      Ends(Box, NEST + 'runScript("/value.js"); console.log("after");', sfkHostError, '', 'a stop during a nested set-up');
+    finally
+      Lines.Free;
+      DeleteFile(Module);
+    end;
+    Check(Box.Stopper.There = 1, 'the nested set-up was there');
+    Box.Stopper.WaitFor;
+    Box.Globals := '';
     { a nested run's own handle ends that run alone }
     NewStopper;
     Box.StopSelf := True;
@@ -448,6 +485,18 @@ begin
         sfkHostError, WHERE_RAISED[I][2], 'an exception in ' + WHERE_RAISED[I][0]);
       Check(Box.Lines.IndexOf('caught') < 0, 'no script catches the host''s exception');
     end;
+    { from an isolated run, from one that the shell starts, and from two runs down }
+    Box.Raises := 'function';
+    Ends(Box, NEST + 'try { runScript("/calls.js", { sandbox: true, copy: "/calls.js" }); } catch {} console.log("after");',
+      sfkHostError, 'the host function failed', 'an exception in an isolated run');
+    Ends(Box, 'import { $ } from "goccia"; try { await $`goccia /calls.js`.text(); } catch {} console.log("after");',
+      sfkHostError, 'the host function failed', 'an exception in a run of the shell''s');
+    Box.At := 2;
+    Box.Write('/passes.js', NEST + 'try { runScript("/calls.js"); } catch { console.log("caught"); } console.log("after");');
+    Ends(Box, NEST + 'try { runScript("/passes.js"); } catch {} console.log("after");', sfkHostError,
+      'the host function failed', 'an exception two runs down');
+    Check(Box.Lines.IndexOf('caught') < 0, 'no script between catches the host''s exception');
+    Box.At := 1;
     { a set-up that failed is the nested run's result }
     Box.Raises := 'configure';
     Expect(Box, NEST + 'const r = runScript("/value.js"); console.log(r.failureKind, r.stderr.trim());',

@@ -511,6 +511,9 @@ procedure HoldHostException(AException: TObject; AAddr: CodePointer);
 { in the handler of an exception that an entry raised: whether it is the one RaiseHostException raised, a callback's,
   and not one of the engine's own }
 function CameFromHost(AException: TObject): Boolean;
+{ no exception was raised that way yet: an entry begins. The run-time library raises one and the same object each time
+  the process has no memory }
+procedure ForgetHostException;
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -2511,6 +2514,11 @@ end;
 function CameFromHost(AException: TObject): Boolean;
 begin
   Result := Pointer(AException) = HostExceptionRaised;
+end;
+
+procedure ForgetHostException;
+begin
+  HostExceptionRaised := nil;
 end;
 
 procedure DropHostException;

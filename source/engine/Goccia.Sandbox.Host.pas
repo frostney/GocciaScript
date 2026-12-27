@@ -62,7 +62,7 @@ type
     FText: string;
     FFromTemplate: Boolean;
     FConfigured: Boolean;
-    { the program has started: an exception from here on is a host callback's }
+    { the program runs, or a callback after it: an exception is a host callback's }
     FRunning: Boolean;
     { while FRunning: the process had no memory for what the engine itself needed, which is no callback's exception }
     FOutOfMemory: Boolean;
@@ -165,8 +165,9 @@ type
       overload;
     { What Context.Changes, DiffText and the other diffs compare with: the files as they are now. }
     procedure CaptureBaseline;
-    { Runs AEntryPath, a sandbox path, as the root program, on this thread. A failure is returned, classified; only a
-      capability audit the sink could not take is raised (EGocciaCapabilityAuditDeliveryError). }
+    { Runs AEntryPath, a sandbox path, as the root program, on this thread. A failure of the run is returned, classified;
+      only a capability audit the sink could not take is raised (EGocciaCapabilityAuditDeliveryError). A call that is a
+      mistake raises: a path that is none (ESandboxFsError), or Run after Attach (EInvalidOperation). }
     function Run(const AEntryPath: string): TGocciaSandboxRunResult;
     { Gives AEngine, a new engine of the host's that it goes on using itself, this file system in place of the machine's
       files, with fs, goccia and goccia:search. What its scripts start with runScript are nested runs of this host. Call
@@ -228,6 +229,7 @@ uses
   Goccia.HostAPI,
   Goccia.Sandbox,
   Goccia.Sandbox.Modules,
+  Goccia.TextEncoding,
   Goccia.TextSemantics;
 
 const
@@ -481,7 +483,11 @@ begin
       in a slot the script cannot set) left uncaught: the host's ceiling, as the run the limit ends }
     EndAs(sfkResourceLimit, 'memory limit exceeded: ' + AResult.ErrorText)
   else if Assigned(FHost.OnFormatFailure) then
-    EndAs(sfkScriptError, FHost.OnFormatFailure(Self, AResult))
+  begin
+    FRunning := True;
+    EndAs(sfkScriptError, FHost.OnFormatFailure(Self, AResult));
+    FRunning := False;
+  end
   else
     EndAs(sfkScriptError, AResult.ErrorMessage);
 end;
@@ -510,8 +516,8 @@ begin
     finally
       Context.Fs.RootClampCallback := FPreviousClamp;
     end;
-    Classify(EngineResult);
     FRunning := False;
+    Classify(EngineResult);
   except
     on E: EGocciaSandboxSetUpAbort do
     begin
@@ -703,11 +709,7 @@ begin
         ImportVirtualPath(AParentContext.Fs, AChildContext.Fs,
           CopySpec.FromPath, CopySpec.ToPath, CopySpec.ToDirectory);
       sckText:
-        begin
-          AChildContext.Fs.MakeDirectory(SandboxParentPath(CopySpec.Path),
-            True);
-          AChildContext.Fs.WriteAllText(CopySpec.Path, CopySpec.Text);
-        end;
+        AChildContext.StoreFile(CopySpec.Path, EncodeUTF8WithReplacement(CopySpec.Text));
       sckBytes:
         AChildContext.StoreFile(CopySpec.Path, CopySpec.Bytes);
     end;

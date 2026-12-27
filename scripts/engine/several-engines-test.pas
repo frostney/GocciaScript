@@ -595,7 +595,7 @@ end;
 var
   { the outer engine's deadline }
   OuterMs: Integer;
-  { how the engine that followed the outer one's stop ended (Follow) }
+  { how the engine that followed the outer one's stop ended (Follow); "handle" is "values" with a handle captured }
   Followed: string;
 
 { the inner engine works until the outer one's deadline is past, or its stop was asked for on another thread }
@@ -640,6 +640,7 @@ begin
   Result := 'went on';
   AVisit.Other.FollowStop(RunAbortSignal);
   try
+    if AText = 'handle' then AVisit.Other.CaptureAbortHandle;
     if AText = 'run' then
     begin
       if AVisit.Other.Run('/spin.js', 'spin()').Aborted = gaHostAbort then Result := 'stopped';
@@ -769,7 +770,7 @@ begin
     { for the outer one, which the inner one follows }
     Eval(B, 'globalThis.spin = () => { host(""); while (true) {} };');
     InA.Act := Follow;
-    for How in TArray<string>.Create('run', 'values') do
+    for How in TArray<string>.Create('run', 'values', 'handle') do
     begin
       Stopper := TStopper.Create(True);
       Stopper.Handle := A.CaptureAbortHandle;
@@ -779,6 +780,7 @@ begin
       FreeAndNil(Stopper);
       Check((R.Aborted = gaHostAbort) and (Followed = 'stopped'), 'the engine that follows a stop, ' + How + ': ' + Followed +
         ', ' + string(R.ErrorMessage));
+      { also the entry that the handle captured during the use was for, which nobody asked to stop }
       Expect(B, '[].owner', 'e2', 'the engine that followed, ' + How);
       Expect(A, 'typeof heard', 'undefined', 'the stopped engine, ' + How);
     end;
