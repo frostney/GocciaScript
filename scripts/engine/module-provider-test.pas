@@ -208,8 +208,8 @@ begin
   Result := False;
 end;
 
-{ the bytecode file of ASource compiled as a module, for the address ASpecifier, by an engine of its own (one engine
-  per thread at a time: before the engine under test exists); AOtherProfile flips one compatibility flag }
+{ the bytecode file of ASource compiled as a module, for the address ASpecifier, by an engine of its own;
+  AOtherProfile flips one compatibility flag }
 function CompileModule(const ASpecifier: string; const ASource: UnicodeString; AOtherProfile: Boolean): TBytes;
 var
   Engine: TGocciaEngine;
@@ -1000,7 +1000,6 @@ var
   Started: QWord;
   PackedModule: TBytes;
 begin
-  // (a thread runs one engine at a time)
   PackedModule := CompileModule('host:packed', 'import { b } from "host:b"; export const packed = b + 1;', False);
   Engine := TGocciaEngine.Create;
   Work := TLaterWork.Create(Engine);

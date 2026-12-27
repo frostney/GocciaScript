@@ -194,7 +194,8 @@ implementation
 
 uses
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}BaseUnix,{$IFEND}
-  Goccia.ConsoleStreams;
+  Goccia.ConsoleStreams,
+  Goccia.ThreadState;
 
 procedure FpcHandleError(AErrno: LongInt); external name 'FPC_HANDLEERROR';
 
@@ -379,5 +380,8 @@ procedure StopOnEngineCheck(const ACheck: string);
 begin
   ReportAndTerminate('the engine''s ' + ACheck + ' check failed (see above)');
 end;
+
+initialization
+  {$I Goccia.EngineFault.ThreadState.inc}
 
 end.

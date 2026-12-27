@@ -265,9 +265,9 @@ workflows:
       # embedding-examples-test.py compiles and runs the guides' programs
       checks: [docs/embedding.md, docs/late-modules.md]
     platform-build:
-      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test and the shared library's C
-      # test, which use what this job builds
-      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/unit-fpc.sh]
+      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test and the
+      # shared library's C test, which use what this job builds
+      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/unit-fpc.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]

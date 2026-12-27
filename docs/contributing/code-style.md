@@ -280,10 +280,10 @@ The codebase provides purpose-built hash maps that replace `TDictionary` on hot 
 
 | Use case | Map type | Notes |
 |----------|----------|-------|
-| String keys, insertion order | `TOrderedStringMap<V>` | 4-6x faster inserts than `TDictionary` at N=20-100; `static inline` DJB2 hash/equality; tracks deleted buckets and compacts after delete-heavy phases to bound probe chains |
+| String keys, insertion order | `TOrderedStringMap<V>` | 4-6x faster inserts than `TDictionary` at N=20-100; the per-process seeded hash of `Goccia.StringHash` ([Core patterns § Hashing text a program chooses](../core-patterns.md#hashing-text-a-program-chooses)); tracks deleted buckets and compacts after delete-heavy phases to bound probe chains |
 | Generic keys, insertion order | `TOrderedMap<K,V>` | Virtual `HashKey`/`KeysEqual`; default: DJB2 over raw key bytes |
 | Any key, unordered | `THashMap<K,V>` | Backshift deletion (no tombstones); `static inline` hash/equality; 2x faster inserts for pointer keys |
-| Cold-path / diagnostic | `TDictionary<K,V>` | Acceptable where performance is not critical |
+| Cold-path / diagnostic | `TDictionary<K,V>` | Acceptable where performance is not critical. Keyed by text a program or a file supplies, it takes `TSeededUnicodeStringComparer` or `TSeededRawByteStringComparer` and is never walked where its order could show; the exceptions are named in [Core patterns § Hashing text a program chooses](../core-patterns.md#hashing-text-a-program-chooses) |
 
 **Never use** `TFPDataHashTable` — it has catastrophic insert performance (400,000 ns/insert vs 50 ns for `TOrderedStringMap` at N=20). See [spikes/fpc-hashmap-performance.md](../spikes/fpc-hashmap-performance.md) for the full benchmark analysis.
 
@@ -428,4 +428,4 @@ When a method only needs to expose elements for iteration, an indexed getter wit
 
 4. **Minimal public API** — Units expose only what's needed. Implementation details stay in the `implementation` section.
 
-5. **No global mutable state** — In `source/units`, `source/shared` and `source/app`, state flows through parameters and objects rather than global variables; per-thread state (a profiler, a coverage tracker) is a threadvar instance. The engine is the exception by design: every piece of its state is a threadvar, one engine per thread (`Goccia.Engine`).
+5. **No global mutable state** — In `source/units`, `source/shared` and `source/app`, state flows through parameters and objects rather than global variables; per-thread state (a profiler, a coverage tracker) is a threadvar instance. The engine is the exception by design: every piece of its state is a threadvar, which moves with it when the thread changes engine (`Goccia.EngineSwitch`).

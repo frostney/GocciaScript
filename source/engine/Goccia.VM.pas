@@ -499,6 +499,10 @@ function HostExceptionHeld: Boolean;
 procedure EndHostExceptionAbort;
 { raises the exception when there is one, once HostExceptionLeaves has seen it }
 procedure RaiseHostException;
+{ the same without raising it, nil when there is none: for one that goes on in another engine, which HoldHostException
+  gives it to as CarryHostException would }
+function TakeHostException(out AAddr: CodePointer): TObject;
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -986,6 +990,27 @@ type
     Frames, Handlers, Stack, Roots, Realm, Nesting: Integer;
   end;
 function ActivationNow: TActivation;
+
+{ ---- a thread that changes engine (Goccia.EngineSwitch) ---- }
+type
+  { the nested calls counted where the native stack's bounds do not say how deep the thread is: entries into the
+    interpreter (GOCCIA_HIDDEN_CALL_STACK) and activations of compiled code }
+  TNesting = record
+    Entries, Compiled: Integer;
+  end;
+function CountNesting: TNesting;
+procedure SetNesting(const N: TNesting);
+{ how many entries an engine set up on this thread starts from (0 unless that is inside another engine's call); the
+  number until now }
+function SetNestingFloor(AEntries: Integer): Integer;
+{ the two threadvars through which another thread stops this one's engine }
+procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
+{ the running engine's threadvars were copied and it is about to leave the thread: its deadline and its abort handle
+  stop it at the copies of the two words from now on }
+procedure StopsLeaveThread(AInterrupt, AFrameLimit: PLongInt);
+{ the reverse, once its threadvars are back; AInterrupt is the copy that they were taken from }
+procedure StopsTakeThread(AInterrupt: PLongInt);
+
 { an exception of the host's (its console, a native function of its) left the engine through the script that called it:
   the calls it cut short end here, as those an uncaught error leaves do, with no handler or finally block run }
 procedure UnwindActivation(const Kept: TActivation);
@@ -1370,6 +1395,8 @@ begin
 end;
 
 threadvar
+  { thread-owned: how deep the engine is that the running one is used inside of (SetNestingFloor) }
+  NestingFloor: Integer;
   { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
   JitSetupDepth: Integer;
 
@@ -2389,9 +2416,18 @@ threadvar
 procedure CarryHostException;
 begin
   { the first one stays the cause }
-  if HostException <> nil then Exit;
-  HostExceptionAddr := ExceptAddr;
-  HostException := TObject(AcquireExceptionObject);
+  if HostException = nil then HoldHostException(TObject(AcquireExceptionObject), ExceptAddr);
+end;
+
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+begin
+  if HostException <> nil then
+  begin
+    AException.Free;
+    Exit;
+  end;
+  HostExceptionAddr := AAddr;
+  HostException := AException;
   HostExceptionAborts := AbortKind = 0;
   HostAbort('A host callback raised an exception');
 end;
@@ -2420,16 +2456,23 @@ begin
   JitBlocked := MemRefusePending or JitBlockedNow;
 end;
 
-procedure RaiseHostException;
-var E: TObject;
+function TakeHostException(out AAddr: CodePointer): TObject;
 begin
-  if HostException = nil then Exit;
+  AAddr := nil;
+  if HostException = nil then Exit(nil);
   if Assigned(HostExceptionLeaves) then HostExceptionLeaves;
   EndHostExceptionAbort;
   Pending := VUndefined;
-  E := HostException;
+  Result := HostException;
   HostException := nil;
-  raise E at HostExceptionAddr;
+  AAddr := HostExceptionAddr;
+end;
+
+procedure RaiseHostException;
+var E: TObject; Addr: CodePointer;
+begin
+  E := TakeHostException(Addr);
+  if E <> nil then raise E at Addr;
 end;
 
 procedure DropHostException;
@@ -11245,9 +11288,6 @@ end;
 procedure JitTakeThread;
 begin
   {$IFDEF GOCCIA_JIT}
-  { instanceof's cache holds the shapes of the previous holder's engine, which can end while this thread holds the
-    JIT and leave its addresses to this thread's objects: the new holder starts it empty }
-  if GetCurrentThreadId <> JitMainThread then FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := GetCurrentThreadId;
   {$ENDIF}
   { an engine this thread already made runs its next code compiled }
@@ -11298,8 +11338,6 @@ procedure JitReleaseThread;
 begin
   {$IFDEF GOCCIA_JIT}
   if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
-  { (instanceof's cache: this thread's shapes, which the thread the JIT goes back to never had) }
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := JitClaimPrev;
   JitBlocked := JitBlockedNow;
   InterLockedExchange(JitClaim, 0);
@@ -14115,7 +14153,7 @@ begin
 end;
 {$ENDIF}
 
-{ Release the engine's compiled code and clear the instanceof cache before HeapDone frees its shapes.
+{ Release the engine's compiled code and its instanceof cache before HeapDone frees its shapes.
   The compiling thread keeps the shared executable stubs for the next engine. }
 procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
@@ -14130,9 +14168,7 @@ begin
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
   OptReleaseCells;
-  { the caches only the JIT's thread's code reads and writes }
-  if GetCurrentThreadId <> JitMainThread then Exit;
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitFreeInstOf;
 end;
 {$ELSE}
 begin
@@ -14210,14 +14246,82 @@ begin
   {$ENDIF}
 end;
 
+{ ---- a thread that changes engine ---- }
+
+function CountNesting: TNesting;
+begin
+  Result.Entries := {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth{$ELSE}0{$ENDIF};
+  Result.Compiled := {$IFDEF GOCCIA_JIT}JitDepth{$ELSE}0{$ENDIF};
+end;
+
+procedure SetNesting(const N: TNesting);
+begin
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}NativeDepth := N.Entries;{$ENDIF}
+  {$IFDEF GOCCIA_JIT}JitDepth := N.Compiled;{$ENDIF}
+end;
+
+function SetNestingFloor(AEntries: Integer): Integer;
+begin
+  Result := NestingFloor;
+  NestingFloor := AEntries;
+end;
+
+procedure StopWords(out AInterrupt, AFrameLimit: PLongInt);
+begin
+  AInterrupt := @Interrupt;
+  AFrameLimit := @FrameLimit;
+end;
+
+{ where a stop of the engine's arrives from now on: its two words at the addresses AInterrupt and AFrameLimit, and one
+  that reached the old ones since they were copied carried over. The timer thread stores with its lock held, and the
+  abort signal stores a request it has again when it is bound }
+procedure MoveStops(AOldInterrupt, AInterrupt, AFrameLimit: PLongInt);
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
+begin
+  {$IFNDEF GOCCIA_NO_THREADS}
+  { a host without threads looks at the clock itself, for the engine that runs }
+  T := LimitTimer;
+  if T <> nil then
+  begin
+    LockLimitTimer(T);
+    T.PInterrupt := AInterrupt;
+    T.PFrameLimit := AFrameLimit;
+    { both words, also when the copy of the interrupt has it: a stop that came during the copy can have missed the
+      frame limit's }
+    if AOldInterrupt^ <> 0 then
+    begin
+      AInterrupt^ := 1;
+      AFrameLimit^ := 0;
+    end;
+    LeaveCriticalSection(T.Lock);
+  end;
+  {$ENDIF}
+  if ActiveRunAbort <> nil then ActiveRunAbort.Bind(AInterrupt, AFrameLimit);
+end;
+
+procedure StopsLeaveThread(AInterrupt, AFrameLimit: PLongInt);
+begin
+  MoveStops(@Interrupt, AInterrupt, AFrameLimit);
+end;
+
+procedure StopsTakeThread(AInterrupt: PLongInt);
+begin
+  MoveStops(AInterrupt, @Interrupt, @FrameLimit);
+  { the JIT can have gone to another thread meanwhile }
+  if JitBlockedNow then JitBlocked := True;
+end;
+
 procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
   StackGuardInit;
   FollowStackGuard;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-  { a new engine nests from nothing, whatever an exception that left the counted entries kept counted }
-  NativeDepth := 0;
+  { a new engine nests from where the thread is (NestingFloor), whatever an exception that left the counted entries
+    kept counted }
+  NativeDepth := NestingFloor;
   NativeDepthLent := 0;
   {$ENDIF}
   GCDescribeNative := @DescribeTemplate;
@@ -14426,6 +14530,7 @@ begin
   {$IFDEF GOCCIA_JIT}
   JitReleaseCodeMappings;
   OptReleaseCells;
+  JitFreeInstOf;
   {$ENDIF}
   {$IFDEF CPUWASM}
   FreeFrameChunks;
