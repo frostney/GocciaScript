@@ -891,6 +891,14 @@ jobs:
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/pending-steps-test
           fi
 
+      - name: Imports, an entry's own included, wait for a module the host supplies later
+        # the second run checks the heap at every collection of a small nursery
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/late-modules-test scripts/engine/late-modules-test.pas
+          timeout 60 build/late-modules-test
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+
       - name: A provider package's download ends at the run's deadline
         run: |
           fixture=$(mktemp -d build/provider-deadline.XXXXXX)
