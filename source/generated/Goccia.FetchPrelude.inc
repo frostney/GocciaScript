@@ -22,6 +22,8 @@ const
     '  // what the functions below call, captured before any script runs: a script that replaces a prototype method or a'#10 +
     '  // global does not reach into these interfaces'#10 +
     '  const { TypeError, RangeError, String, Number, Promise, Uint8Array } = G;'#10 +
+    '  // a further realm of the host''s (Goccia.HostAPI CreateHostRealm) has no fetch: the engine settles the first one''s'#10 +
+    '  const isFurtherRealm = shared.furtherRealm === true;'#10 +
     '  const NumberIsNaN = Number.isNaN, NumberIsFinite = Number.isFinite;'#10 +
     '  const MathFloor = Math.floor, MathTrunc = Math.trunc, MathMax = Math.max, MathMin = Math.min, ownKeys = Reflect.ownKeys;'#10 +
     '  const JSONParse = JSON.parse, JSONStringify = JSON.stringify, isView = ArrayBuffer.isView;'#10 +
@@ -1190,8 +1192,8 @@ const
     '    } }.fetch;'#10 +
     '    // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);'#10 +
     '    // 3: nothing (the run''s interrupt ends the run at this call). fetchTasks: Goccia.Fetch''s RunFetchTask takes each'#10 +
-    '    // task from the front and calls it. A further realm of the host''s has no fetch: the engine settles the first one''s'#10 +
-    '    if (!shared.furtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {'#10 +
+    '    // task from the front and calls it'#10 +
+    '    if (!isFurtherRealm) n.fetchRegister((id, kind, a, b, c, d, e, f) => {'#10 +
     '      if (kind === 3) return;'#10 +
     '      if (kind === 2) {'#10 +
     '        const signals = [];'#10 +
@@ -1212,7 +1214,7 @@ const
     '    }, pendingFetches, fetchTasks);'#10 +
     '    lazy.resolve(G, ''Headers'', Headers);'#10 +
     '    lazy.resolve(G, ''Response'', Response);'#10 +
-    '    if (!shared.furtherRealm) lazy.resolve(G, ''fetch'', fetch);'#10 +
+    '    if (!isFurtherRealm) lazy.resolve(G, ''fetch'', fetch);'#10 +
     '  });'#10 +
     ''#10 +
     '  lazy.property(blobGroup, G, ''Blob'', 5);'#10 +
@@ -1220,7 +1222,7 @@ const
     '  lazy.property(fetchGroup, G, ''Headers'', 5);'#10 +
     '  lazy.property(fetchGroup, G, ''Response'', 5);'#10 +
     '  // 7 = pfWritable | pfEnumerable | pfConfigurable: Web IDL '#$00A7'3.7.7 operation of WindowOrWorkerGlobalScope'#10 +
-    '  if (!shared.furtherRealm) lazy.property(fetchGroup, G, ''fetch'', 7);'#10 +
+    '  if (!isFurtherRealm) lazy.property(fetchGroup, G, ''fetch'', 7);'#10 +
     '  // structuredClone''s serialization of a Blob or File: a value without the stamp is none (the group need not be'#10 +
     '  // built for it), and one with it goes through the group, which its constructor built'#10 +
     '  shared.cloneBlob = (v) => (hasBlobBrand(v) ? force(blobGroup).cloneBlob(v) : undefined);'#10 +

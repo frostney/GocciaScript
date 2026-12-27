@@ -1616,7 +1616,7 @@ begin
     FreeAllLegacy;
   end;
   RealmVals([@RegExpProto, @StrReplaceOrig, @StrSplitOrig, @StrReplaceAllOrig, @IntactOrig, @SpeciesOrig,
-    @RegExpCtorV, @JSFns, @RSIterProto]);
+    @RegExpCtorV, @JSFns, @RSIterProto, @Scratch]);
   RealmPtrs([@RegExpShape, @MatchShape, @IntactShape, @Legacy]);
   RealmInts([@IntactVersion]);
   AddRoot(@RegExpProto); AddRoot(@StrReplaceOrig); AddRoot(@StrSplitOrig); AddRoot(@StrReplaceAllOrig); AddRoot(@Scratch);

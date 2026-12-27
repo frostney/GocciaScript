@@ -62,9 +62,10 @@ function LazyNatives: TValue;
   exception pending) }
 function LazyMark: Integer;
 function LazyFinishInstall(AMark: Integer): Boolean;
-{ the builds declared since AMark forgotten: those of a realm that is dropped (Goccia.VM AbandonRealm), whose
-  placeholders nothing reaches any more }
-procedure LazyForget(AMark: Integer);
+{ after realms were dropped (Goccia.VM AbandonRealm, or a CreateRealm that failed): what the engine still keeps of
+  them, which would keep all of them, goes: the builds declared since AMark, whose placeholders nothing reaches any
+  more, and their cleanup functions }
+procedure ForgetDroppedRealms(AMark: Integer);
 { whether builds run at the end of their install (GOCCIA_LAZY_SETUP=0, SetLazySetup(False), or a realm being made) }
 function LazyEager: Boolean;
 { deferred set-up on (the default, unless GOCCIA_LAZY_SETUP=0) or off for the engines made from now on, in every
@@ -112,7 +113,8 @@ uses
   Goccia.Promise,
   Goccia.RegExpV,
   Goccia.ThreadState,
-  Goccia.VM;
+  Goccia.VM,
+  Goccia.Weak;
 
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
@@ -398,9 +400,10 @@ begin
   if Ready then Result := Count(LzGrp, GRP) else Result := 0;
 end;
 
-procedure LazyForget(AMark: Integer);
+procedure ForgetDroppedRealms(AMark: Integer);
 var E: Integer;
 begin
+  WeakForgetRealms(RealmCount);
   if not Ready then Exit;
   { the entries of the groups since AMark come after those of the groups before it }
   E := Count(LzEnt, ENT);

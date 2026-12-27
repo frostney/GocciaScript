@@ -24,12 +24,16 @@ prototypes to change.
 - **No timers, `fetch` or `Goccia` object.** The engine has one queue of timers and one of requests, which settle through
   the first realm's functions. The embedder decides what those globals do in a further realm and defines them itself.
   `AbortSignal.timeout` works, since it waits in the engine's timers without a global.
+- **Rejected promises stay the engine's.** Its one list reports to the first realm's events, as it does for a `ShadowRealm`'s.
+  A further realm therefore has no `onunhandledrejection` or `onrejectionhandled`, which nothing would call.
+- **Not for a bare host.** Its first realm has no web globals, so a further one would have more than it.
 - **Only when asked for.** A realm that `CreateRealm` makes for a `ShadowRealm`, a config's module or the conformance host
   stays as it was.
 - **A set-up, not a script's work.** It runs as a deferred build does (`RunSetup`): no instruction is charged, the
   deadline waits, and the memory limit is held back until it ends. A realm that then does not fit is dropped again and the
   call throws the limit's `RangeError`. Without that check realms made one after another passed the limit unseen, since
-  the limit is met where the heap collects.
+  the limit is met where the heap collects. The templates of its preludes stay with the engine, so once one was refused
+  the next is set up only when there is room for as much as that one took.
 
 Not chosen:
 

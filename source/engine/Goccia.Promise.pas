@@ -1950,7 +1950,7 @@ begin
   end;
   AtomThen := AtomOf('then');
   AtomResolve := AtomOf('resolve');
-  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn]);
+  RealmVals([@PromiseProto, @PromiseCtor, @ThenFn, @AsyncGenNextFn, @Scratch]);
   { the agent's job queue (9.5): all realms share it }
   if not RealmInit then
   begin

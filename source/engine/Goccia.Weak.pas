@@ -34,8 +34,8 @@ function WeakGetNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function WeakTakeHeldNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function WeakKeepNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 function WeakSetCleanupNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-{ realm R, the one made last, is dropped (Goccia.VM AbandonRealm): its cleanup function goes, which would keep all of it }
-procedure WeakForgetRealm(R: Integer);
+{ the realms from R on are dropped (Goccia.VM AbandonRealm): their cleanup functions go, which would keep all of them }
+procedure WeakForgetRealms(R: Integer);
 { the ephemeron tables of WeakMap and WeakSet: tableNew(), tableGet(t, key), tableHas(t, key),
   tableSet(t, key, value), tableDelete(t, key) (the caller checked that key can be held weakly) }
 function TableNewNative(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -571,13 +571,13 @@ begin
   end;
 end;
 
-procedure WeakForgetRealm(R: Integer);
+procedure WeakForgetRealms(R: Integer);
 var S: PWeakState; N: Integer;
 begin
   S := WeakStateNow;
   if (S = nil) or not IsObject(S^.CleanupFns) then Exit;
   N := Integer(ArrayLength(ObjOf(S^.CleanupFns)));
-  while (N > 0) and (FnRealm(ObjOf(ObjOf(S^.CleanupFns)^.Elements^.Data[N - 1])) = R) do Dec(N);
+  while (N > 0) and (FnRealm(ObjOf(ObjOf(S^.CleanupFns)^.Elements^.Data[N - 1])) >= R) do Dec(N);
   ArraySetLength(ObjOf(S^.CleanupFns), N);
   ArraySetLength(ObjOf(S^.CleanupQueues), N);
 end;

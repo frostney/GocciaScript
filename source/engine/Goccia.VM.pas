@@ -970,8 +970,10 @@ procedure SwitchRealm(R: Integer);
 { 9.3.1 InitializeHostDefinedRealm for a new realm, left as the running realm's sibling: R its index }
 function CreateRealm(var R: Integer): Boolean;
 { the realm made last, NewR, whose set-up could not finish or did not fit: dropped, and Old the running realm.
-  Nothing may refer to a function of it any more }
+  Nothing may refer to a function of it any more (Goccia.LazySetup ForgetDroppedRealms) }
 procedure AbandonRealm(Old, NewR: Integer);
+{ how many realms the engine has, the first one included }
+function RealmCount: Integer;
 { deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
   preludes, wherever a script is when it runs. No limit is charged or checked meanwhile: instructions are not counted,
   the deadline waits (the run gets the time back), the memory limit, the frame bound and a host's abort request are
@@ -3094,6 +3096,12 @@ var I: Integer;
 begin
   for I := 0 to PreludePrivCount - 1 do
     if R < Length(PreludePriv[I].Taken) then PreludePriv[I].Taken[R] := 0;
+end;
+
+function RealmCount: Integer;
+begin
+  Result := Length(Realms);
+  if Result = 0 then Result := 1;   { (the list starts with the second one) }
 end;
 
 procedure AbandonRealm(Old, NewR: Integer);

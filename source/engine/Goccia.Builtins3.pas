@@ -758,7 +758,7 @@ var C, G: TValue; M: TValue;
 begin
   AddRoot(@DateProto); AddRoot(@WeakMapProto); AddRoot(@WeakSetProto); AddRoot(@Scratch); AddRoot(@Scratch2);
   AddRoot(@SymbolRegistry);
-  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto]);
+  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto, @Scratch, @Scratch2]);
   { 20.4.2.2: the GlobalSymbolRegistry is shared by all realms }
   if not RealmInit then SymbolRegistry := MkPtr(NewPlainObject(VNull, 8));
 

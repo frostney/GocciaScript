@@ -160,9 +160,11 @@ finally
 end;
 ```
 
-- **Its globals** are the language's and the host's web globals, each the realm's own: `console`, `URL`, the encoders, `DOMException`, `structuredClone`, `performance`, events, `AbortController`, `Blob`, `Headers` and `Response`. It has no timers, no `fetch` and no `Goccia` object: a host that wants them defines them.
+- **Its globals** are the language's and the host's web globals, each the realm's own: `console`, `URL`, `URLSearchParams`, the encoders, `atob`, `btoa`, `DOMException`, `structuredClone`, `queueMicrotask`, `performance`, events, `AbortController`, `Blob`, `File`, `Headers` and `Response`, and `ShadowRealm` where the first realm has it. It has no timers, no `fetch` and no `Goccia` object: a host that wants them defines them.
+- **What stays the engine's.** Rejected promises of every realm go to the first one's `unhandledrejection` and `rejectionhandled`, so a further realm has no `onunhandledrejection`. A JSON import gives the same objects, made in the realm that imported it first, to all of them.
+- **A bare host** (`Engine.Bare`) has no web globals to give, and the call is a `TypeError`.
 - **Calls cross realms by themselves.** A function runs in the realm it was made in, whoever calls it, and the caller's realm is back when it returns. Values pass between realms freely, so keep from a script what it must not reach.
-- **Limits.** Making a realm charges no instruction and no time to the run. One that does not fit under the memory limit is dropped, and the call throws the limit's `RangeError`.
+- **Limits.** Making a realm charges no instruction to the run, and its set-up no time. One that does not fit under the memory limit is dropped, and the call throws the limit's `RangeError`. From then on the engine makes one only when there is room for it, so a script that keeps asking ends as with any other request the limit refuses.
 - **Lifetime.** A realm lives until its engine ends, and an engine holds at most 127 further ones, those of `ShadowRealm` included. One more is a `RangeError`.
 
 `scripts/engine/host-realms-test.pas` exercises the contract.
