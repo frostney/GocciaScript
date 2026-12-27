@@ -31,6 +31,7 @@ Which sets:
 ```pascal
 {$mode delphiunicode}    // Delphi-compatible mode, UnicodeString by default
 {$H+}                     // Long strings by default
+{$codepage utf8}          // Source files are UTF-8, also for a compiler that runs on Windows
 {$overflowchecks on}     // Runtime overflow checking (off with -dPRODUCTION)
 {$rangechecks on}        // Runtime range checking (off with -dPRODUCTION)
 {$modeswitch advancedrecords}   // Records with methods

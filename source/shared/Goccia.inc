@@ -1,5 +1,8 @@
 {$IFDEF FPC}
   {$mode delphiunicode} {$H+}
+  { Without this, FPC reads a source file in the encoding of the system it runs on, which is not UTF-8 on Windows.
+    It has to follow the mode, which discards an earlier one and the -Fc flag. }
+  {$codepage utf8}
 {$ENDIF}
 
 { FPC 3.2.4 changed three RTL interfaces this code uses. Generics.Defaults

@@ -636,6 +636,7 @@ It provides:
 ```pascal
 {$IFDEF FPC}
   {$mode delphiunicode} {$H+}      // Delphi syntax and UTF-16 `string`
+  {$codepage utf8}                 // Source files are UTF-8, also for a compiler that runs on Windows
 {$ENDIF}
 {$IFNDEF PRODUCTION}
   {$overflowchecks on}            // Runtime arithmetic overflow detection
