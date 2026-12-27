@@ -706,6 +706,13 @@ function ProxyGetTrap(PV: TValue; const Name: UnicodeString; var Trap: TValue): 
 function ProxyCallTrap(PV, Trap: TValue; Argc: Integer; A1, A2, A3: TValue; var Res: TValue): Boolean;
 function ArrayDenseOK(E: PValueArray; Idx: Int64): Boolean; inline;
 function ToPropKey(V: TValue; var Key: PStr): Boolean;
+{ ToPropKey for a read of Obj, its [[Get]], [[HasProperty]], or with Own its [[GetOwnProperty]] or [[Delete]]: Key nil,
+  and no atom made, when V's text has no atom and no object the read asks could see it (KeyHeldNowhere). Every key an
+  ordinary object holds is an atom, so the read answers that the property is missing (#3634) }
+function ToReadKey(Obj, V: TValue; Own: Boolean; var Key: PStr): Boolean;
+{ opToPropKey's value of ToPropertyKey(V): a symbol, an int, the key's atom, or the string itself when its text has no
+  atom, which every use of the value converts again (a read that finds nothing makes none) }
+function ToKeyValue(V: TValue; var Res: TValue): Boolean;
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 function ToNumberV(V: TValue; var D: Double): Boolean;
 type
@@ -779,6 +786,11 @@ function ConcatRefused(R: TValue): Boolean;
 { Goccia.Core's ArrayPushReserved, else ThrowMemoryLimit: a push in a native loop that pushes as many values as the
   script's input decides, whose growth is refused before it is made. Collects }
 function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
+{ Goccia.Core's EnsureElementsCapReserved, else ThrowMemoryLimit: the growth of an array's elements that a script
+  asks for (push, an index at the end, unshift, splice, spread), refused before it is made, so that the old elements
+  and the new ones, live together while they are copied, stay within the memory limit (#3655). Collects: A stays
+  rooted, and the caller roots what else it holds }
+function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -4754,6 +4766,11 @@ begin
   Result := ArrayPushReserved(A, V) or ThrowMemoryLimit;
 end;
 
+function EnsureElementsCapChecked(A: PObj; Need: Integer): Boolean; inline;
+begin
+  Result := EnsureElementsCapReserved(A, Need) or ThrowMemoryLimit;
+end;
+
 function ReserveStringHeap(Len: Int64): Boolean; inline;
 begin
   Result := HeapReserveString(Len) or ThrowMemoryLimit;
@@ -4773,10 +4790,12 @@ function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
 var P: PObj;
 begin
   P := ObjOf(A);
+  { the elements grown here, to the capacity GrowValueCap gives, reserved and made before ArraySetLengthAny finds
+    room for NewLen (#3655) }
   if ((P^.OFlags and ofBigLen) = 0) and (NewLen > Int64(P^.Elements^.Cap)) and (NewLen <= ArrayDenseMax) then
   begin
     PushRoot(A);
-    Result := ReserveHeap(ValueArrayBytes(NewLen));
+    Result := EnsureElementsCapChecked(P, Integer(NewLen));
     A := RootAt(TempTop - 1);
     PopRoots(1);
     if not Result then Exit;
@@ -6156,7 +6175,11 @@ begin
      ((Idx < O^.Elements^.Len) or (((O^.OFlags and ofBigLen) = 0) and ArrayDenseOK(O^.Elements, Idx))) then
   begin
     PushRoot(Obj); PushRoot(V);
-    if Idx >= O^.Elements^.Cap then EnsureElementsCap(O, Idx + 1);
+    if (Idx >= O^.Elements^.Cap) and not EnsureElementsCapChecked(O, Idx + 1) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
     O := ObjOf(RootAt(TempTop - 2));
     V := RootAt(TempTop - 1);
     PopRoots(2);
@@ -6289,6 +6312,110 @@ begin
   Result := AtomizeChecked(StrOf(S), Key);
 end;
 
+{ the atom of S's text, nil when there is none, as AtomizeChecked looks at the limits on a long text }
+function FindAtomLong(S: PStr; var Key: PStr): Boolean; noinline;
+begin
+  if TryFindAtom(S, Key) then Exit(True);
+  Result := PollDeadlineLimits;
+  if Result then Key := FindAtom(S);
+end;
+
+function FindAtomChecked(S: PStr; var Key: PStr): Boolean; inline;
+begin
+  Key := PStr(S^.Atom);
+  if Key <> nil then Exit(True);
+  if S^.Len > STR_CMP_POLL_UNITS then Exit(FindAtomLong(S, Key));
+  Key := FindAtom(S);
+  Result := True;
+end;
+
+{ whether a read of Obj under S, a text with no atom, finds nothing: S is no array index (an element of an array, a
+  string, an arguments object or a typed array is held without its key's atom), and no object the read asks, Obj and
+  without Own its prototypes, sees a key by its text (a proxy's traps, a module namespace, whose deferred kind
+  evaluates on a read of any name). A typed array's other canonical numeric keys are missing there too. Not for
+  undefined or null, whose read throws as before }
+function KeyHeldNowhere(Obj: TValue; S: PStr; Own: Boolean): Boolean;
+var P: TValue; O: PObj; I, Len, C: Integer; N: Int64; T: PWideChar;
+begin
+  Len := S^.Len;
+  if (Len > 0) and (Len <= 10) then
+  begin
+    T := StrChars(S);
+    if (Ord(T[0]) >= 48) and (Ord(T[0]) <= 57) then
+    begin
+      N := 0;
+      I := 0;
+      while I < Len do
+      begin
+        C := Ord(T[I]) - 48;
+        if (C < 0) or (C > 9) then Break;
+        N := N * 10 + C;
+        Inc(I);
+      end;
+      if (I = Len) and ((T[0] <> '0') or (Len = 1)) and (N < 4294967295) then Exit(False);
+    end;
+  end;
+  if IsObject(Obj) then P := Obj
+  else if IsNullish(Obj) then Exit(False)
+  else P := ProtoForPrimitive(Obj);
+  while IsObject(P) do
+  begin
+    O := ObjOf(P);
+    if (O^.OKind = okProxy) or (O^.OKind = okModuleNS) then Exit(False);
+    if Own then Break;
+    P := O^.Shape^.Proto;
+  end;
+  Result := True;
+end;
+
+function ToReadKey(Obj, V: TValue; Own: Boolean; var Key: PStr): Boolean;
+var S: TValue;
+begin
+  if IsString(V) then S := V
+  else if (IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol)) or IsInt(V) then Exit(ToPropKey(V, Key))
+  else
+  begin
+    { 7.1.19 ToPropertyKey: ToPrimitive(hint string), and a symbol is the key; Obj rooted across them }
+    PushRoot(Obj);
+    S := V;
+    if IsObject(S) then
+    begin
+      if not ToPrimitiveV(V, True, S) then begin PopRoots(1); Exit(False); end;
+      if (IsPtr(S) and (PCell(PtrOf(S))^.Kind = ckSymbol)) or IsInt(S) then
+      begin
+        PopRoots(1);
+        Exit(ToPropKey(S, Key));
+      end;
+    end;
+    if not IsString(S) and not ToStringV(S, S) then begin PopRoots(1); Exit(False); end;
+    Obj := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
+  if not FindAtomChecked(StrOf(S), Key) then Exit(False);
+  if (Key = nil) and not KeyHeldNowhere(Obj, StrOf(S), Own) then Exit(AtomizeChecked(StrOf(S), Key));
+  Result := True;
+end;
+
+function ToKeyValue(V: TValue; var Res: TValue): Boolean;
+var K: PStr; P: TValue;
+begin
+  if IsString(V) then
+  begin
+    if not FindAtomChecked(StrOf(V), K) then Exit(False);
+    if K <> nil then Res := MkPtr(K) else Res := V;
+    Exit(True);
+  end;
+  if (IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol)) or IsInt(V) then begin Res := V; Exit(True); end;
+  { 7.1.19 ToPropertyKey: ToPrimitive(hint string), and a symbol is the key }
+  if IsObject(V) then
+  begin
+    if not ToPrimitiveV(V, True, P) then Exit(False);
+    Exit(ToKeyValue(P, Res));
+  end;
+  if not ToStringV(V, P) then Exit(False);
+  Result := ToKeyValue(P, Res);
+end;
+
 { cold: the TypeError for a property access on undefined or null, naming the key when it is a primitive }
 function ThrowNullishBase(Obj, Key: TValue; Setting: Boolean): Boolean; noinline;
 var N, T: UnicodeString; V: TValue;
@@ -6376,9 +6503,10 @@ begin
   { 13.3.2.1 / 6.2.5.5 GetValue: ToObject(base) comes before ToPropertyKey(name) }
   if IsNullish(Obj) then Exit(ThrowNullishBase(Obj, Key, False));
   PushRoot(Obj);
-  if not ToPropKey(Key, K) then begin PopRoots(1); Exit(False); end;
+  if not ToReadKey(Obj, Key, False, K) then begin PopRoots(1); Exit(False); end;
   Obj := RootAt(TempTop - 1);
   PopRoots(1);
+  if K = nil then begin Res := VUndefined; Exit(True); end;
   Result := GetV(Obj, K, Res);
 end;
 
@@ -6487,7 +6615,7 @@ begin
         if Idx >= E^.Cap then
         begin
           PushRoot(Obj); PushRoot(V);
-          EnsureElementsCap(O, Idx + 1);
+          if not EnsureElementsCapChecked(O, Idx + 1) then begin PopRoots(2); Exit(False); end;
           Obj := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
           PopRoots(2);
           O := ObjOf(Obj);
@@ -9119,7 +9247,8 @@ begin
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       V := E^.Data[I];
       if (V = VHole) and not GetElemV(RootAt(TempTop - 1), MkInt(I), V) then begin PopRoots(2); Exit(False); end;
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+      { each growth reserved before it is made (#3655) }
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(2); Exit(False); end;
       Inc(I);
     end;
     PopRoots(2);
@@ -9138,7 +9267,7 @@ begin
          (Ord(StrChars(StrOf(RootAt(TempTop - 1)))[I + 1]) <= $DFFF) then N := 2;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
       V := ShortSubString(StrOf(RootAt(TempTop - 1)), I, N);
-      ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
+      if not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then begin PopRoots(2); Exit(False); end;
       Inc(I, N);
     end;
     PopRoots(2);
@@ -9153,7 +9282,7 @@ begin
     if not PollInterrupt then begin PopRoots(3); Exit(False); end;
     if not IteratorStepRec(RootAt(TempTop - 2), RootAt(TempTop - 1), V, Done) then begin PopRoots(3); Exit(False); end;
     if Done then Break;
-    ArrayPush(ObjOf(RootAt(TempTop - 3)), V);
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 3)), V) then begin PopRoots(3); Exit(False); end;
   end;
   PopRoots(3);
   Result := True;
@@ -10485,10 +10614,11 @@ begin
   if CI < 0 then
   begin
     PushRoot(Base); PushRoot(This);
-    Ok := ToPropKey(KeyV, Key);
+    Ok := ToReadKey(Base, KeyV, False, Key);
     This := RootAt(TempTop - 1); Base := RootAt(TempTop - 2);
     PopRoots(2);
     if not Ok then Exit(False);
+    if Key = nil then begin Res := VUndefined; Exit(True); end;
   end
   else Key := Tpl^.ICs[CI].Key;
   Result := GetFromObject(ObjOf(Base), Key, This, Res);
@@ -10516,10 +10646,12 @@ begin
   if Key = nil then
   begin
     PushRoot(W);
-    Ok := ToPropKey(KeyV, Key);
+    Ok := ToReadKey(W, KeyV, True, Key);
     W := RootAt(TempTop - 1);
     PopRoots(1);
     if not Ok then Exit(False);
+    { a key held nowhere: nothing to delete }
+    if Key = nil then begin Res := True; Exit(True); end;
   end;
   Res := DeleteIfConfigurable(ObjOf(W), Key);
   if not Res and Strict then
@@ -12137,16 +12269,20 @@ LReload:
               O^.Elements^.Data[Idx] := VHole
             else
             begin
-              if not ToPropKey(VB, Key) then goto LThrow;
-              if ObjOf(R[(I shr 24) and $FFFF])^.OKind = okProxy then
+              if not ToReadKey(VA, VB, True, Key) then goto LThrow;
+              { Key nil: held nowhere, nothing to delete (Bool stays True) }
+              if Key <> nil then
               begin
-                if not ProxyDelete(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
-              end
-              else Bool := DeleteIfConfigurable(ObjOf(R[(I shr 24) and $FFFF]), Key);
-              if not Bool and Tpl^.IsStrict then
-              begin
-                XThrowCannotDelete(Key);
-                goto LThrow;
+                if ObjOf(R[(I shr 24) and $FFFF])^.OKind = okProxy then
+                begin
+                  if not ProxyDelete(R[(I shr 24) and $FFFF], Key, Bool) then goto LThrow;
+                end
+                else Bool := DeleteIfConfigurable(ObjOf(R[(I shr 24) and $FFFF]), Key);
+                if not Bool and Tpl^.IsStrict then
+                begin
+                  XThrowCannotDelete(Key);
+                  goto LThrow;
+                end;
               end;
             end;
           end
@@ -12165,8 +12301,9 @@ LReload:
              (O^.Elements^.Data[Idx] <> VHole) then Bool := True
           else
           begin
-            if not ToPropKey(VA, Key) then goto LThrow;
-            if not HasPropertyV(R[I shr 40], Key, Bool) then goto LThrow;
+            if not ToReadKey(VB, VA, False, Key) then goto LThrow;
+            { Key nil: held nowhere (Bool stays False) }
+            if (Key <> nil) and not HasPropertyV(R[I shr 40], Key, Bool) then goto LThrow;
           end;
           R[A] := MkBool(Bool);
         end;
@@ -12445,11 +12582,10 @@ LReload:
               ThrowNullishBase(R[(I shr 40) - 1], VUndefined, False);
               goto LThrow;
             end;
-            if not ToPropKey(VA, Key) then goto LThrow;
-            if IsPtr(R[(I shr 24) and $FFFF]) and (PCell(PtrOf(R[(I shr 24) and $FFFF]))^.Kind = ckSymbol) then
-              R[A] := R[(I shr 24) and $FFFF]
-            else
-              R[A] := MkPtr(Key);
+            { the key's value: a text with no atom stays its string, made into an atom only by a use that
+              stores it (a read of a key no object holds makes none) }
+            if not ToKeyValue(VA, V) then goto LThrow;
+            R[A] := V;
           end
           else R[A] := VA;
         end;
@@ -12879,8 +13015,9 @@ LReload:
       opArrPush, opArrHole:
         begin
           if Tpl^.Loaded and not OpdPushArray(R[A]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          if TOp(I and $FF) = opArrPush then ArrayPush(ObjOf(R[A]), R[(I shr 24) and $FFFF])
-          else ArrayPush(ObjOf(R[A]), VHole);
+          { an element after a spread grows an array as long as the script's data: reserved first (#3655) }
+          if TOp(I and $FF) = opArrPush then V := R[(I shr 24) and $FFFF] else V := VHole;
+          if not ArrayPushChecked(ObjOf(R[A]), V) then begin Fr^.PC := PC; goto LThrow; end;
         end;
       opArrSpread:
         begin

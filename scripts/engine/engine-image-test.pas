@@ -388,12 +388,16 @@ begin
 end;
 
 const
-  HOST_SCRIPTS: array[0..3] of UnicodeString = (
+  HOST_SCRIPTS: array[0..4] of UnicodeString = (
     'const u = new URL("https://example.com/a?b=1"); u.searchParams.get("b") + u.host + ' +
       'new TextEncoder().encode("hé").length + structuredClone({ a: [1] }).a[0] + typeof setTimeout',
     'let out = ""; await new Promise(r => setTimeout(() => { out = "timer"; r(); }, 1)); ' +
       'out + typeof Temporal.Now.instant + typeof performance.now() + new Blob(["ab"]).size + typeof fetch',
     'console.log("from the clone"); String(typeof Math.random()) + [3, 1, 2].toSorted().join("")',
+    { the job queue's segments (its threadvars in the image): 1,000 jobs fill several, in order }
+    'const order = []; for (let i = 0; i < 1000; i++) { if (i % 3) queueMicrotask(() => order.push(i)); ' +
+      'else Promise.resolve(i).then(v => order.push(v)); } await null; ' +
+      'order.length + String(order.every((v, i) => v === i))',
     'String(Math.random())'
   );
 

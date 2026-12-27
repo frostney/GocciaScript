@@ -515,6 +515,12 @@ function AtomOf(const S: UnicodeString): PStr;
 { Atomize and AtomOf, which look at the limits as they hash, compare and copy the text. False: the run is to stop, and
   no atom was made }
 function TryAtomize(S: PStr; out Atom: PStr): Boolean;
+{ the atom of S's text, or nil when there is none: none is made (a read of a key no object holds, #3634). A found atom
+  is kept in S as Atomize keeps it }
+function FindAtom(S: PStr): PStr;
+{ FindAtom, which looks at the limits as it hashes and compares a long text. False: the run is to stop, and Atom is not
+  the answer }
+function TryFindAtom(S: PStr; out Atom: PStr): Boolean;
 function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
@@ -2714,6 +2720,22 @@ begin
   if Atom <> nil then Exit(True);
   Result := TryStrHash(S) and TryAtomOfCharsHashed(StrChars(S), S^.Len, S^.Hash, Atom);
   if Result then S^.Atom := Atom;
+end;
+
+function FindAtom(S: PStr): PStr;
+begin
+  Result := PStr(S^.Atom);
+  if Result <> nil then Exit;
+  Result := AtomFind(StrChars(S), S^.Len, StrHash(S));
+  if Result <> nil then S^.Atom := Result;
+end;
+
+function TryFindAtom(S: PStr; out Atom: PStr): Boolean;
+begin
+  Atom := PStr(S^.Atom);
+  if Atom <> nil then Exit(True);
+  Result := TryStrHash(S) and TryAtomFind(StrChars(S), S^.Len, S^.Hash, Atom);
+  if Result and (Atom <> nil) then S^.Atom := Atom;
 end;
 
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;

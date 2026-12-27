@@ -9,7 +9,9 @@ unit Goccia.Promise;
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
   value array [promise, resolve, reject] from NewPromiseCapability of another constructor. An await reaction
   holds the suspended async function instead of handlers and resumes it.
-  Jobs are quads [kind, a, b, c] in one ring buffer, so queueing a job allocates nothing. }
+  Jobs are quads [kind, a, b, c] in a chain of segments of JOB_SEG_JOBS jobs each, so queueing a job allocates
+  nothing until a segment fills, and then only one small segment: the queue never copies what it holds, and its
+  growth is a cell as small as the nursery's, which the memory limit's collections test as any other (#3669). }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -123,17 +125,24 @@ const
   pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4; pfCutShort = 16;
   rkThen = 0; rkAwait = 1;
   jkReaction = 1; jkThenable = 2; jkCallback = 3;
+  { a job segment: slot 0 the next segment (undefined for none), then JOB_SEG_JOBS quads, 4,088 bytes in all, so
+    that it starts in a nursery of 64 KiB (a sixteenth of it, AllocCell) }
+  JOB_SEG_JOBS = 127;
+  JOB_SEG_SLOTS = 1 + 4 * JOB_SEG_JOBS;
 
 type
   TArgs = PValue;
 
 threadvar
-  PromiseProto, PromiseCtor, ThenFn, AsyncGenNextFn, Jobs, Scratch: TValue;
+  { Jobs the oldest segment, JobTail the newest, JobSpare one drained segment kept for the next growth }
+  PromiseProto, PromiseCtor, ThenFn, AsyncGenNextFn, Jobs, JobTail, JobSpare, Scratch: TValue;
   AsyncCtx: TValue;
   { KeepAsyncContext's }
   EntryAsyncCtx: TValue;
   AsyncCtxRootedGen: Integer;
-  JobHead, JobCount: Integer;
+  { JobHead the first job's index in Jobs (JOB_SEG_JOBS once Jobs is drained), JobTailN the jobs in JobTail,
+    JobCount the jobs in all }
+  JobHead, JobTailN, JobCount: Integer;
   AtomThen, AtomResolve: PStr;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
@@ -214,38 +223,58 @@ begin
   Result := JobCount;
 end;
 
-procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
-var Q, N: PValueArray; Cap, I, J: Integer;
+{ an empty job segment }
+function NewJobSegment: PValueArray;
+var I: Integer;
 begin
-  Q := VA(Jobs);
-  Cap := Integer(Q^.Len) div 4;
-  if JobCount = Cap then
+  Result := NewValueArray(JOB_SEG_SLOTS);
+  Result^.Len := JOB_SEG_SLOTS;
+  for I := 0 to JOB_SEG_SLOTS - 1 do Result^.Data[I] := VUndefined;
+end;
+
+procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
+var Q, N: PValueArray; J: Integer;
+begin
+  if JobTailN = JOB_SEG_JOBS then
   begin
-    PushRoot(A); PushRoot(B); PushRoot(C);
-    N := NewValueArray(Cap * 8);
-    N^.Len := Cap * 8;
-    Q := VA(Jobs);
-    for I := 0 to JobCount - 1 do
+    { the newest segment is full: a segment linked after it, the spare one or a new one (nothing is copied) }
+    if JobSpare <> VUndefined then
     begin
-      J := ((JobHead + I) mod Cap) * 4;
-      N^.Data[I * 4] := Q^.Data[J]; N^.Data[I * 4 + 1] := Q^.Data[J + 1];
-      N^.Data[I * 4 + 2] := Q^.Data[J + 2]; N^.Data[I * 4 + 3] := Q^.Data[J + 3];
+      N := VA(JobSpare);
+      JobSpare := VUndefined;
+    end
+    else
+    begin
+      PushRoot(A); PushRoot(B); PushRoot(C);
+      N := NewJobSegment;
+      C := RootAt(TempTop - 1); B := RootAt(TempTop - 2); A := RootAt(TempTop - 3);
+      PopRoots(3);
     end;
-    for I := JobCount * 4 to Cap * 8 - 1 do N^.Data[I] := VUndefined;
-    if (N^.Hdr.Flags and cfOld) <> 0 then Remember(@N^.Hdr);
-    Jobs := MkPtr(N);
-    JobHead := 0;
-    Cap := Cap * 2;
-    C := RootAt(TempTop - 1); B := RootAt(TempTop - 2); A := RootAt(TempTop - 3);
-    PopRoots(3);
-    Q := VA(Jobs);
+    ValueArrayStore(VA(JobTail), 0, MkPtr(N));
+    JobTail := MkPtr(N);
+    JobTailN := 0;
   end;
-  J := ((JobHead + JobCount) mod Cap) * 4;
-  ValueArrayStore(Q, J, MkInt(Kind));
+  Q := VA(JobTail);
+  J := 1 + JobTailN * 4;
+  Q^.Data[J] := MkInt(Kind);
   ValueArrayStore(Q, J + 1, A);
   ValueArrayStore(Q, J + 2, B);
   ValueArrayStore(Q, J + 3, C);
+  Inc(JobTailN);
   Inc(JobCount);
+end;
+
+{ the queue empty, in one segment (the newest), its slots cleared from the first job's on }
+procedure ResetJobs;
+var Q: PValueArray; I: Integer;
+begin
+  Jobs := JobTail;
+  Q := VA(Jobs);
+  Q^.Data[0] := VUndefined;
+  for I := 1 to JOB_SEG_SLOTS - 1 do Q^.Data[I] := VUndefined;
+  JobHead := 0;
+  JobTailN := 0;
+  JobCount := 0;
 end;
 
 { ---------------- promise core ---------------- }
@@ -582,29 +611,32 @@ begin
 end;
 
 procedure DiscardJobs;
-var Q: PValueArray; I: Integer;
 begin
   if JobCount = 0 then Exit;
-  Q := VA(Jobs);
-  for I := 0 to Integer(Q^.Len) - 1 do Q^.Data[I] := VUndefined;
-  JobHead := 0;
-  JobCount := 0;
+  ResetJobs;
 end;
 
 procedure DiscardJobsAfter(Keep: Integer);
-var Q: PValueArray; Cap, I, J, K: Integer;
+var S: TValue; Q: PValueArray; L, I: Integer;
 begin
   if Keep < 0 then Keep := 0;
   if JobCount <= Keep then Exit;
-  Q := VA(Jobs);
-  Cap := Integer(Q^.Len) div 4;
-  for I := Keep to JobCount - 1 do
+  if Keep = 0 then begin ResetJobs; Exit; end;
+  { the segment and index past the oldest Keep jobs become the queue's end: the jobs from there on, and the segments
+    after it, are dropped }
+  S := Jobs;
+  L := JobHead + Keep;
+  while L > JOB_SEG_JOBS do
   begin
-    J := ((JobHead + I) mod Cap) * 4;
-    for K := 0 to 3 do Q^.Data[J + K] := VUndefined;
+    S := VA(S)^.Data[0];
+    Dec(L, JOB_SEG_JOBS);
   end;
+  Q := VA(S);
+  Q^.Data[0] := VUndefined;
+  for I := 1 + L * 4 to JOB_SEG_SLOTS - 1 do Q^.Data[I] := VUndefined;
+  JobTail := S;
+  JobTailN := L;
   JobCount := Keep;
-  if JobCount = 0 then JobHead := 0;
 end;
 
 procedure Settle(P: TValue; State: Integer; V: TValue);
@@ -1456,14 +1488,25 @@ begin
   while JobCount > 0 do
   begin
     Q := VA(Jobs);
-    J := JobHead * 4;
+    if JobHead = JOB_SEG_JOBS then
+    begin
+      { the oldest segment is drained: the next one is the oldest, and this one the spare (or garbage) }
+      Jobs := Q^.Data[0];
+      Q^.Data[0] := VUndefined;
+      if JobSpare = VUndefined then JobSpare := MkPtr(Q);
+      JobHead := 0;
+      Q := VA(Jobs);
+    end;
+    J := 1 + JobHead * 4;
     Kind := IntOf(Q^.Data[J]);
     { 9.10 ClearKeptObjects: the previous job's synchronous run is over }
     ClearKeptObjects;
     A := Q^.Data[J + 1]; B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
     Q^.Data[J + 1] := VUndefined; Q^.Data[J + 2] := VUndefined; Q^.Data[J + 3] := VUndefined;
-    JobHead := (JobHead + 1) mod (Integer(Q^.Len) div 4);
+    Inc(JobHead);
     Dec(JobCount);
+    { the queue empty: the jobs this one queues start its segment again (it is the newest) }
+    if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
     { a spent execution limit ends the run: the job that met it may have caught the abort (a reaction rejects) }
     if Aborting then Exit(False);
     case Kind of
@@ -1497,7 +1540,6 @@ begin
     end;
     if Aborting then Exit(False);
   end;
-  JobHead := 0;
 end;
 
 { ---------------- constructor and statics ---------------- }
@@ -1931,7 +1973,7 @@ begin
 end;
 
 procedure InitPromise;
-var Q: PValueArray; I: Integer; F: TValue;
+var Q: PValueArray; F: TValue;
   { the function is made before the target is read: an argument list that read it first would keep its old cell
     when the allocation moves it (i386-win32 reads arguments in that order, #2662) }
   procedure Def(var Target: TValue; Key: PStr; Fn: TNativeFn; const Name: UnicodeString; Data: UInt32);
@@ -1941,7 +1983,8 @@ var Q: PValueArray; I: Integer; F: TValue;
     DefineOwn(Target, Key, Fun, pfHidden);
   end;
 begin
-  AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@Scratch);
+  AddRoot(@PromiseProto); AddRoot(@PromiseCtor); AddRoot(@ThenFn); AddRoot(@AsyncGenNextFn); AddRoot(@Jobs); AddRoot(@JobTail); AddRoot(@JobSpare);
+  AddRoot(@Scratch);
   if FirstInEngine(AsyncCtxRootedGen) then
   begin
     AddRoot(@AsyncCtx); AddRoot(@EntryAsyncCtx);
@@ -1954,11 +1997,11 @@ begin
   { the agent's job queue (9.5): all realms share it }
   if not RealmInit then
   begin
-    Q := NewValueArray(256);
-    Q^.Len := 256;
-    for I := 0 to 255 do Q^.Data[I] := VUndefined;
+    Q := NewJobSegment;
     Jobs := MkPtr(Q);
-    JobHead := 0; JobCount := 0;
+    JobTail := Jobs;
+    JobSpare := VUndefined;
+    JobHead := 0; JobTailN := 0; JobCount := 0;
     { a test runner's attribution is its engine's: an engine made after a test host on this thread reports a
       throwing callback as uncaught }
     JobErrorsToHost := False;
