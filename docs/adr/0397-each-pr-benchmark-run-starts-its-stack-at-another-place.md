@@ -72,11 +72,11 @@ each binary's median over 64 stack places, 64 bytes apart, on an AMD EPYC 9V74
   module reads on the 9V74 in that run: it starts at one of the few fast places.
 - Moving all code by 16, 32, 48 or 64 bytes left "function returning function"
   as slow on those four runners, and the two builds' instructions for the
-  interpreter's loop are the same. The module reads moved by 5% to 7% with two of
-  the four shifts on the 9V74, less than their spread of 8% to 10% in that run.
-- One Intel runner, a Xeon 6973P-C, had single places at 82% (#3706) and 86%
-  (`main`) of the median, at about the same offsets in both builds. The 6975P-C
-  was flat.
+  interpreter's loop are the same. The module reads moved by up to 7% on the
+  9V74, less than their spread of 8% to 11% in that run.
+- On one Intel runner, a Xeon 6973P-C, both builds had slow places, at 86% to 90%
+  of the median, around 2,432 to 2,624 bytes. #3706 had one more, at 82%, that
+  `main` did not. The 6975P-C was flat.
 
 The comparison as it was and as it is now, each over the same two builds
 (`main` and #3706) and the same 53 benchmarks in `modules.js`, `closures.js`,
@@ -106,7 +106,7 @@ difference of that size still makes a mark.
 - A benchmark with such a place has a wide floor: that of "function returning
   function" was ±19.5% to ±32.2% on the 9V74, 7763 and 9V45 runners above, and a
   real change of up to that size in it reads as noise there. Before, it was
-  narrow, and the mark could be false.
+  narrower (already ±18.1% on the 9V45), and the mark could be false.
 - Which two addresses collide at a bad place is not known. The samples of a
   slow run show the wait in the return path of compiled functions.
 - The places are glibc's. On another system the variable does nothing, and the

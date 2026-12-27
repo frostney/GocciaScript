@@ -113,7 +113,7 @@ const layoutFor = (commands, repetition) => commands[repetition % commands.lengt
 // thread of its own, glibc puts that thread's variables at the top of its
 // stack, and so their total size decides where in a 4096-byte page the stack
 // starts: always the same place in one binary, another one in a build with a
-// few more bytes of them. Single places run a benchmark up to 20% slower or
+// few more bytes of them. Single places run a benchmark more than 20% slower or
 // 10% faster than all others, so each repetition gets a place of its own, the
 // same distance from both builds' first. glibc reads how many bytes to keep
 // free between the two from GLIBC_TUNABLES, 512 without it; a program without

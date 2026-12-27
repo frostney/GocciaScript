@@ -29,10 +29,11 @@
 // boundary moves nothing, and one an earlier seed took gives that seed's
 // layout again, so a seed then takes the next procedure in its order.
 //
-// A program that has the engine takes its procedures from those linked before
-// the interpreter and the JIT (Goccia.VM), so every layout moves those two:
-// most of a program's code is linked behind them, and a procedure there would
-// leave the code that nearly every benchmark runs where it was (ADR 0397).
+// A program that has the engine takes its procedures from those linked up to
+// the first one of the interpreter and the JIT (Goccia.VM), so every layout
+// moves those two: most of a program's code is linked behind them, and a
+// procedure there would leave the code that nearly every benchmark runs where
+// it was (ADR 0397).
 //
 // Only that section's header changes: a copy of its object is written to a
 // temporary directory with its sh_addralign rewritten, and a copy of FPC's

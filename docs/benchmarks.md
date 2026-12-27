@@ -571,11 +571,11 @@ run a dedicated diagnostic pass; do not mix profiled timings into ratio claims.
 
 ### Judging a change by work and placement
 
-A binary's speed depends on where its code sits as well as on what it
-executes ([#1917](https://github.com/frostney/GocciaScript/issues/1917)).
-[Code Placement](code-placement.md) describes the code layouts the PR
-comparison runs over and the AWFY driver's hardware counters, which tell work
-from placement.
+A binary's speed depends on where its code sits ([#1917](https://github.com/frostney/GocciaScript/issues/1917))
+and where its thread's stack starts ([#3723](https://github.com/frostney/GocciaScript/issues/3723)),
+as well as on what it executes. [Code Placement](code-placement.md) describes
+the code layouts and stack places the PR comparison runs over and the AWFY
+driver's hardware counters, which tell work from placement.
 
 ### Issue Acceptance Criteria
 

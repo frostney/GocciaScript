@@ -1,12 +1,12 @@
 # Code Placement
 
-*For contributors judging whether a benchmark delta is work the code does or where the linker put it.*
+*For contributors judging whether a benchmark delta is work the code does, or where the linker put it or the thread's stack started.*
 
 ## Executive Summary
 
 - **Placement moves benchmarks** — Where a binary's code sits changes its speed without changing its work, by up to 15% on PR micro-benchmarks for a change that only moves code ([#1917](https://github.com/frostney/GocciaScript/issues/1917))
 - **Code layouts** — `scripts/layout/ld.bfd` links a program again with its code at other addresses and the same instructions; the PR comparison runs each build over five of them ([Benchmarks](benchmarks.md#pr-benchmark-comparison), [ADR 0243](adr/0243-pr-benchmark-runs-measure-other-code-layouts.md))
-- **Stack places** — Where a benchmark thread's stack starts changes its speed too, by up to 20%, and a few bytes of thread variables move it; each run of the PR comparison starts it at another place ([#3723](https://github.com/frostney/GocciaScript/issues/3723), [ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md))
+- **Stack places** — Where a benchmark thread's stack starts changes its speed too, by more than 20%, and a few bytes of thread variables move it; each run of the PR comparison starts it at another place ([#3723](https://github.com/frostney/GocciaScript/issues/3723), [ADR 0397](adr/0397-each-pr-benchmark-run-starts-its-stack-at-another-place.md))
 - **Hardware counters** — Where `perf` can count, the AWFY driver records instructions retired and cache misses per sample, which tell work from placement directly
 
 ## Why placement matters
@@ -33,8 +33,8 @@ from there on moves and code before it stays, as when a change inserts code
 at one place. Each object's instruction bytes are the same, relocated operands
 such as call displacements take the new addresses, and the padding never
 runs, so a layout does the same work as the program at other addresses. In a
-program with the engine, the seeds pick among the procedures linked before the
-interpreter and the JIT, so every layout moves those two. The
+program with the engine, the seeds pick among the procedures linked up to the
+interpreter's first one, so every layout moves the interpreter and the JIT. The
 same objects with the same seed give the same binary. FPC calls it when the build
 passes `-FDscripts/layout`:
 
@@ -60,8 +60,8 @@ A benchmark file runs on a thread of its own. glibc puts the thread's variables
 at the top of its stack, so their total size decides where in a 4,096-byte page
 the stack starts. That is one place for a given binary, and another once a
 change adds a few bytes of thread variables. On the hosted runners' AMD
-processors, a few places run a benchmark up to 20% slower or 10% faster than
-all others, with the same instructions
+processors, a few places run a benchmark more than 20% slower or 10% faster
+than all others, with the same instructions
 ([#3723](https://github.com/frostney/GocciaScript/issues/3723)).
 
 `scripts/benchmark-ab.js` therefore gives each repetition a place of its own:
