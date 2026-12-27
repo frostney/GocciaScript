@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 812 -->
+<!-- doc-length-limit: 825 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -52,6 +52,19 @@ with status `2` and print the error and usage line to stderr before running anyt
 files whose names start with `-` can still be run. On Windows the binary never receives an empty argument: the compiler
 runtime that splits the command line makes an argument only once it has a character for it, and reads `""` as one quote
 character. `scripts/engine/cli-options-test.sh` checks every refusal and that each option is still accepted.
+
+The binary's exit statuses follow the [CLI conventions](../contributing/cli-conventions.md#exit-codes):
+
+| Status | When |
+|---|---|
+| `0` | The file ran to its end; `--help`; `--test` printed the file's report or its suite error, a failed test, a syntax error and a spent limit included |
+| `1` | The file did not run or failed: a syntax error (`parse error: ...` on stdout), an early error the compiler finds (`compile error: ...`), an uncaught exception (`Uncaught ...`), a spent limit (`Fatal error: ...`), a file that is not there, or an invalid option value (`Invalid value for --<option>: ...` on stderr) |
+| `2` | The command line could not be run: no file, an unknown option, a value on a boolean flag, a missing option value, an empty or a second file argument, a file name or working directory that is not UTF-8 |
+| `4` | `--test`: the test host's own set-up failed (`__GOCCIATEST__ setup error: ...`), before the file ran |
+| `9` | `GOCCIA_WATCHDOG=N`: the development watchdog, which after N seconds prints the frames on the stack to stderr and ends the process, to see where a run hangs |
+
+`--max-memory=0` is the engine's default ceiling, as for `GocciaRunner`, and wins over a test file's `max-memory`;
+`--max-instructions=0` and `--timeout=0` set no limit, and `--max-stack=0` leaves the VM's own bound.
 
 The `goccia` target brings the Pascal include of each JS prelude in `source/generated` up to date, then builds in two stages:
 the first binary compiles the preludes and writes their bytecode, the second embeds it. It always compiles

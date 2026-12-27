@@ -1,0 +1,76 @@
+# The pre-parser reads each cover grammar's first reading once
+
+**Date:** 2026-12-27
+**Area:** `engine`, `pre-parser`
+**Related:** [#2857](https://github.com/frostney/GocciaScript/issues/2857),
+[ADR 0264](0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md) and
+[ADR 0361](0361-the-arrow-probe-keeps-where-each-body-scan-ends.md), which keep what the parser's arrow probe read,
+[Bytecode VM](../bytecode-vm.md#overview)
+
+## Context
+
+Where the engine compiles lazily, `Goccia.PreParse` reads the whole file before the parser and decides whether it is
+refused. Four constructs of the grammar are covers, whose meaning is known only at the token after them:
+
+- a parenthesized expression, which is an arrow function's parameters when `=>` follows;
+- `async(...)`, which is an async arrow's parameters when `=>` follows;
+- an array or object literal, which is an assignment pattern when `=` follows;
+- an array or object literal at the start of a `for` head, which is a pattern when `in` or `of` follows.
+
+The pre-parser reads such a construct as an expression first and, when the token after it says otherwise, drops what
+that reading recorded (references, function records, private names) and reads it again as what it is. A cover in a
+default value inside another cover is read in both readings of the one around it, and so on at every level, so a
+chain `n` levels deep was read `2^n` times. The engine binary took 0.5 s for 20 nested arrow defaults and 18 s for 24
+nested for-of and for-in heads on an x86_64 Linux machine, and a file of 40 levels did not finish (#2857). The parser
+has no such cost: it reads the same files in time that grows with their size (ADR 0264, ADR 0361).
+
+Three designs were compared.
+
+- **Read each cover once.** Read the construct in a form that can be either, and decide at the token after it, as a
+  parser that builds a cover tree does. The pre-parser records as it reads: a name is a reference in an expression and
+  a binding in parameters, and early errors such as `yield` in a parameter default or a duplicate parameter depend on
+  which it is. Every record would have to be held until the decision.
+- **Remember where a reading ended.** As the parser's probe does (ADR 0361), keep the end of each first reading. The
+  second reading still has to read the construct, so a nested cover is still read again by every reading around it.
+- **Remember the first reading's outcome.** A first reading that ends in a second reading ends the same way whenever
+  it is met at the same token in the same context, so it need not run again.
+
+## Decision
+
+The pre-parser remembers each first reading of a cover that ends in a second reading, when it is read inside another
+first reading, whose second reading is where it is met again. Met again, the cover goes straight to its second
+reading.
+
+- **The key.** A first reading is remembered by the offset of its first token, which of the four covers it is, and
+  what of its context changes how it reads: whether `yield` and `await` are operators, strict mode, whether `await`,
+  `arguments`, `super` and `new.target` are allowed, and for an assignment pattern whether `in` is an operator and a
+  cover is allowed. Being inside parameters is left out: a cover in an arrow's parameters is met first in the
+  expression that the arrow's head is read as, and then in the parameters, where the context refuses `yield` and
+  `await` expressions at its own level only.
+- **What it leaves.** A skipped first reading leaves nothing that its second reading does not leave too, but for two
+  things, which are kept with it and put back: the function flags it set in the function it is read in (such as a use
+  of `arguments` or `super`), and the deepest level of nesting it reached. When the skipped reading would pass the
+  nesting limit from where it is met, the cover is read in full, so that a file is refused where it was refused before,
+  with the same message.
+- **What it costs.** A cover is read about once for each cover around it, not twice for each: a chain `n` levels deep
+  costs in the order of `n²`, which the nesting limit of 1,024 levels bounds. Measured on an x86_64 Linux machine,
+  every cover and a mixture of them run in at most 11 ms at 40 levels and at most 76 ms at 320, and a file of 800
+  chains 40 levels deep takes time in proportion to its size. The memory is a table of three numbers for each cover
+  remembered, freed with the pre-parser.
+
+The output stays the same: the same files are refused with the same message at the same offset, and the same function
+records and free names are recorded. This was checked by comparing the whole output of the pre-parser before and after
+on the repository's tests, benchmarks, examples and website and on the test262 suite, each as a script, a strict script
+and a module, and on generated programs: covers nested in each other in every context, chains up to 13 levels deep,
+and chains placed so that the nesting limit falls in and around them.
+
+## Consequences
+
+- A program whose covers nest is read in time that the depth of the nesting multiplies at most, not doubles per level.
+  `scripts/engine/limits-test.sh` runs each cover, and a mixture of them, nested 40 levels deep under a time limit, and
+  past the nesting limit for its message.
+- A first and a second reading of a cover must stay the same reading wherever the cover is met in the same context. A
+  new context flag that changes how a token reads goes into the key, or a remembered reading can stand for one that
+  would have read differently.
+- `preparse --dump` (`source/engine/tools/preparse.dpr`) prints the pre-parser's whole result for a list of files, so
+  two builds of it can be compared the same way after a later change.

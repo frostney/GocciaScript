@@ -3,8 +3,8 @@
 # Checks that unknown options, values on boolean flags, missing option values, empty file arguments, and multiple file
 # arguments are refused before anything runs with an error and usage line on stderr and exit status 2; that -- ends
 # options so files starting with - can run; that --help/-h prints the usage and every option on stdout with exit 0;
-# that --test262 applies the same rules (including --harness with no value); and that all existing options and
-# bad-value messages keep working.
+# that --test262 applies the same rules (including --harness with no value); and that all existing options keep working
+# and a bad option value prints its message and exits 1 (#2858).
 # Prints one line per failing case and exits 1 when any fails.
 set -u
 ENGINE=${1:-build/engine/goccia}
@@ -91,17 +91,18 @@ check_refusal() {
 }
 
 # check_stderr_line NAME LINE -- ARGS...
-# Expects exit 2, empty stdout, and stderr equal to LINE alone (the usage line, or the message for a bad option value).
+# Expects exit 2 (WANT_RC when set), empty stdout, and stderr equal to LINE alone (the usage line, or the message for a
+# bad option value).
 check_stderr_line() {
-  local name=$1 usage=$2
+  local name=$1 usage=$2 want_rc=${WANT_RC:-2}
   shift 2
   [ "${1:-}" = "--" ] && shift
   run_in_d "$@"
   local out err
   out=$(cat "$D/out")
   err=$(cat "$D/err")
-  if [ "$LAST_RC" -ne 2 ] || [ -n "$out" ] || [ "$err" != "$usage" ]; then
-    fail_case "$name" "exit $LAST_RC stdout='$out' stderr='$err' (want exit 2 stderr='$usage')"
+  if [ "$LAST_RC" -ne "$want_rc" ] || [ -n "$out" ] || [ "$err" != "$usage" ]; then
+    fail_case "$name" "exit $LAST_RC stdout='$out' stderr='$err' (want exit $want_rc stderr='$usage')"
     return
   fi
   pass_case "$name"
@@ -255,6 +256,12 @@ else
   pass_case guard-opt-trace-throw
 fi
 check_ok guard-opt-max-memory "a-ran" -- --max-memory=32MiB a.js
+# 0 is the default ceiling, as for GocciaRunner (#2858), and wins over a test file's goccia.json
+check_ok guard-opt-max-memory-zero "a-ran" -- --max-memory=0 a.js
+mkdir "$D/tiny-memory"
+printf '{ "max-memory": 1000 }\n' > "$D/tiny-memory/goccia.json"
+printf 'test("ok", () => { expect(1 + 1).toBe(2); });\n' > "$D/tiny-memory/t.js"
+check_ok guard-opt-max-memory-zero-over-config '"passed":1,' -- --max-memory=0 --test tiny-memory/t.js
 check_ok guard-opt-timeout "a-ran" -- --timeout=5s a.js
 check_ok guard-opt-max-instructions "a-ran" -- --max-instructions=100000 a.js
 check_ok guard-opt-max-stack "a-ran" -- --max-stack=100 a.js
@@ -264,18 +271,22 @@ check_ok guard-t262-strict "strict-ok" -- --test262 --strict t262-strict.js
 check_ok guard-t262-module "module-ok" -- --test262 --module t262-module.js
 check_ok guard-t262-harness "harness-ok" -- --test262 --harness harness.js t262-uses-harness.js
 
-check_stderr_line guard-bad-max-memory \
+# a bad value is a command that was attempted and failed: exit 1, as docs/contributing/cli-conventions.md lists it
+WANT_RC=1 check_stderr_line guard-bad-max-memory \
   "Invalid value for --max-memory: --max-memory=bogus (use a whole number of bytes, KiB, MiB, or GiB)" \
   -- --max-memory=bogus a.js
-check_stderr_line guard-bad-timeout \
+WANT_RC=1 check_stderr_line guard-bad-timeout \
   "Invalid value for --timeout: --timeout=bogus (use a duration such as 500ms, 5s, or 2m, or plain milliseconds)" \
   -- --timeout=bogus a.js
-check_stderr_line guard-bad-max-instructions \
+WANT_RC=1 check_stderr_line guard-bad-max-instructions \
   "Invalid value for --max-instructions: --max-instructions=bogus" \
   -- --max-instructions=bogus a.js
-check_stderr_line guard-bad-max-stack \
+WANT_RC=1 check_stderr_line guard-bad-max-stack \
   "Invalid value for --max-stack: --max-stack=bogus" \
   -- --max-stack=bogus a.js
+WANT_RC=1 check_stderr_line guard-bad-max-memory-negative \
+  "Invalid value for --max-memory: --max-memory=-1 (use a whole number of bytes, KiB, MiB, or GiB)" \
+  -- --max-memory=-1 a.js
 
 run_in_d missing.js
 if [ "$LAST_RC" -ne 1 ] || [ "$(cat "$D/err")" != "Error: Path not found: missing.js" ]; then
