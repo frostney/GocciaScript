@@ -767,6 +767,8 @@ type
     function ParseSetterExpressionImpl(
       const AAllowSignature: Boolean): TGocciaSetterExpression;
     function ClassMemberSignatureEnds: Boolean;
+    function ClassIndexSignatureAhead: Boolean;
+    procedure SkipClassIndexSignature;
 
     // Auto-accessor desugaring (TC39 proposal-decorators)
     function AutoAccessorStorageName(const AMemberName: string;
@@ -968,7 +970,8 @@ type
     function CollectExpressionTypeAnnotation(
       const AForTarget: Boolean = False): string;
     function CollectGenericParameters(
-      const ARaiseOnBracketError: Boolean = True): string; overload;
+      const ARaiseOnBracketError: Boolean = True;
+      const ALeftShiftOpens: Boolean = False): string; overload;
     function CollectGenericParameters(
       out ATypeRanges: TGocciaTypeRangeArray): string; overload;
     { What the parse records of type syntax it erases (ADR 0172): the tokens
@@ -1034,7 +1037,8 @@ type
     procedure RaiseSlashNotTypeSyntax;
     procedure RaiseOperatorAfterType(const AStartIndex, APreviousIndex: Integer);
     procedure SkipDeclarationTypeList(var ABracketStack: TTypeBracketStack;
-      const AStartIndex: Integer; const AContext: TGocciaTypeGrammarContext);
+      const AStartIndex: Integer; const AContext: TGocciaTypeGrammarContext;
+      const ALeftShiftOpens: Boolean = False);
     procedure SkipHeritageNameList(var ABracketStack: TTypeBracketStack;
       const AStartIndex: Integer; const AAfterKeywordMessage,
       ANameSuggestion, AEndMessage, AEndSuggestion,
@@ -5011,7 +5015,8 @@ begin
     Exit;
   case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
     gttLeftParen, gttDot, gttOptionalChaining, gttLeftBracket,
-    gttNot, gttIncrement, gttDecrement, gttTemplate, gttTemplateHead, gttLess:
+    gttNot, gttIncrement, gttDecrement, gttTemplate, gttTemplateHead, gttLess,
+    gttLeftShift:
       Result := CallTail(Result);
   end;
 end;
@@ -5160,7 +5165,7 @@ begin
           Result.AddTypeRanges(TypeArguments);
           CountChainLink;
         end;
-      gttLess:
+      gttLess, gttLeftShift:
         begin
           // Call-site type arguments — `fn<T>(x)`, erased like every other type
           // annotation. Anything the probe declines is left for the relational
@@ -7029,6 +7034,8 @@ var
   IsGenerator: Boolean;
   CanBeShorthand: Boolean;
   MethodFunction: TGocciaFunctionExpression;
+  MethodTypeRanges: TGocciaTypeRangeArray;
+  KeyLine, KeyColumn: Integer;
   GetterExpression: TGocciaGetterExpression;
   SetterExpression: TGocciaSetterExpression;
   ComputedCount, SourceOrderCount: Integer;
@@ -7077,7 +7084,8 @@ begin
       // Check for async method syntax. ES2026 §15.8 / §15.6: AsyncMethod and
       // AsyncGeneratorMethod are `async [no LineTerminator here] ...`; after a
       // line break, or before `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
-      // CoverInitializedName), `async` is a property name.
+      // CoverInitializedName), `async` is a property name, and so it is before
+      // a method's type parameters, `async<T>(x: T) {}`, as in a class.
       // No expression starts after it either, so the token after it is read
       // under the Div goal and kept: a `/` there is the method name that is
       // missing, as a `+` is (#3438).
@@ -7086,6 +7094,7 @@ begin
          not CheckNextWithLexicalGoal(gttComma, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttRightBrace, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttLeftParen, glgInputElementDiv) and
+         not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) and
          not CheckNextWithLexicalGoal(gttAssign, glgInputElementDiv) and
          (FCurrent + 1 < FTokens.Count) and
          not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
@@ -7098,13 +7107,14 @@ begin
       // so `get` and `set` are property names rather than accessor prefixes.
       // Without `async`, `get` or `set` is itself the property name when the
       // next token is `:`, `(`, `,`, `}`, or `=` (ES2026 §13.2.5
-      // CoverInitializedName); before any other token it starts an accessor.
-      if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) then
+      // CoverInitializedName), or the `<` of a method's type parameters
+      // (`get<T>(x: T) {}`); before any other token it starts an accessor.
+      if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_GET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) and not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) then
       begin
         Advance;
         IsGetter := True;
       end
-      else if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) then
+      else if not IsAsync and CheckUnescapedIdentifierKeyword(KEYWORD_SET) and not CheckNext(gttColon) and not CheckNext(gttLeftParen) and not CheckNext(gttComma) and not CheckNext(gttRightBrace) and not CheckNext(gttAssign) and not CheckNextWithLexicalGoal(gttLess, glgInputElementDiv) then
       begin
         Advance;
         IsSetter := True;
@@ -7120,6 +7130,10 @@ begin
         Advance;
         IsGenerator := True;
       end;
+
+      // Where the key starts, for an error about the member at its name.
+      KeyLine := Peek.StartLine;
+      KeyColumn := Peek.Column;
 
       // Handle spread syntax: ...obj
       // ES2026 §13.2.5, §15.4: `async`, `*`, `get` and `set` begin a
@@ -7201,9 +7215,17 @@ begin
         KeyRange := KeyRangeAtPrevious(False);
 
       // ES2026 §13.2.5 / §15.4: an `async` or `*` prefix makes a method: a
-      // parameter list must follow the key.
+      // parameter list, or its type parameters, must follow the key.
       if IsAsync or IsGenerator then
-        EnsureMethodParameterList(False);
+        EnsureMethodParameterList(True);
+
+      // An accessor takes no type parameters: TypeScript's checker reports
+      // them at the accessor's name (TS1094).
+      if (IsGetter or IsSetter) and
+         CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+        raise TGocciaSyntaxError.Create('An accessor cannot have type parameters',
+          KeyLine, KeyColumn, FFileName, FSourceLines,
+          SSuggestRemoveAccessorTypeParameters);
 
       // Handle getter/setter syntax
       if IsGetter then
@@ -7278,11 +7300,16 @@ begin
           PropertySourceOrder[SourceOrderCount - 1].Accessor := SetterExpression;
         end;
       end
-      // Check for method shorthand syntax: methodName() { ... } or [expr]() { ... }
-      else if Check(gttLeftParen) then
+      // Check for method shorthand syntax: methodName() { ... } or [expr]() { ... },
+      // with type parameters before the parameter list as on a class's method
+      // (ClassMethodImpl): methodName<T>(x: T) { ... }.
+      else if Check(gttLeftParen) or
+        CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
       begin
+        CollectGenericParameters(MethodTypeRanges);
         MethodFunction := TGocciaFunctionExpression(ParseFunctionBodyExpression(
           MemberStartLine, MemberStartColumn, IsAsync, IsGenerator, False, True));
+        MethodFunction.AddTypeRanges(MethodTypeRanges);
         ValidateParameterEarlyErrors(MethodFunction.Parameters,
           MemberStartLine, MemberStartColumn, True, False, False);
         MethodFunction.SourceRange := ExtractSourceRangeLazy(
@@ -7590,6 +7617,168 @@ begin
      not Check(gttLeftBrace));
   if Result then
     Match(gttSemicolon);
+end;
+
+// TypeScript's parseClassElement reads an index signature where the member's
+// modifiers (parseModifiers, `const` among them) are followed by a '[' that
+// isUnambiguouslyIndexSignature takes: `[key: string]: T`,
+// `static readonly [key: string]: T`, `[]`, `[...k]`, `[k?]`, `[public k]`.
+// A `[a, b]`, which that function takes too, is no signature here: as one it
+// has two parameters, which TypeScript's checker refuses (TS1096), and read as
+// a computed name it is the SyntaxError it is in JavaScript, where a computed
+// name holds no comma expression. `[k]: T = 1`, `[k]() {}`, `[k as string]: T` and
+// `[a ? b : c]: T` are computed members, as in TypeScript. Looks at tokens
+// only, under the division goal, never raises, and gives back what it
+// scanned, so that the parse which reaches a token scans it under its own
+// goal.
+function TGocciaParser.ClassIndexSignatureAhead: Boolean;
+var
+  SavedLexer: TGocciaLexerCheckpoint;
+  Index: Integer;
+
+  function TypeAt(const AIndex: Integer): TGocciaTokenType;
+  begin
+    EnsureToken(AIndex, glgInputElementDiv);
+    if AIndex < FTokens.Count then
+      Result := FTokens[AIndex].TokenType
+    else
+      Result := gttEOF;
+  end;
+
+  // isModifierKind, written without an escape.
+  function IsModifierAt(const AIndex: Integer): Boolean;
+  var
+    Lexeme: string;
+  begin
+    case TypeAt(AIndex) of
+      gttConst, gttDefault, gttExport, gttIn, gttStatic:
+        Result := not FTokens[AIndex].ContainsEscape;
+      gttIdentifier:
+        begin
+          Lexeme := FTokens[AIndex].Lexeme;
+          Result := not FTokens[AIndex].ContainsEscape and
+            ((Lexeme = KEYWORD_PUBLIC) or (Lexeme = KEYWORD_PROTECTED) or
+             (Lexeme = KEYWORD_PRIVATE) or (Lexeme = KEYWORD_READONLY) or
+             (Lexeme = KEYWORD_OVERRIDE) or (Lexeme = KEYWORD_ABSTRACT) or
+             (Lexeme = KEYWORD_DECLARE) or (Lexeme = KEYWORD_ACCESSOR) or
+             (Lexeme = KEYWORD_ASYNC) or (Lexeme = KEYWORD_OUT));
+        end;
+    else
+      Result := False;
+    end;
+  end;
+
+  // canFollowModifier.
+  function CanFollowModifierAt(const AIndex: Integer): Boolean;
+  begin
+    Result := TypeAt(AIndex) in [gttLeftBracket, gttLeftBrace, gttStar,
+      gttSpread, gttHash, gttString, gttNumber, gttBigInt,
+      gttTrue..gttFunction, gttTypeof, gttVoid, gttInstanceof, gttIn,
+      gttDelete];
+  end;
+
+  // nextTokenCanFollowModifier from the modifier at AIndex. A `default` is
+  // one only before `class`, `function` or `interface`, which no '[' is.
+  function NextCanFollowModifierAt(const AIndex: Integer): Boolean;
+  begin
+    case TypeAt(AIndex) of
+      gttDefault:
+        Result := False;
+      gttExport:
+        Result := not (TypeAt(AIndex + 1) in [gttStar, gttAs, gttLeftBrace])
+          and CanFollowModifierAt(AIndex + 1);
+      gttStatic:
+        Result := CanFollowModifierAt(AIndex + 1);
+    else
+      Result := CanFollowModifierAt(AIndex + 1) and
+        not HasLineTerminatorBetween(FTokens[AIndex], FTokens[AIndex + 1]);
+    end;
+  end;
+
+  function IsBindingAt(const AIndex: Integer): Boolean;
+  begin
+    Result := TypeAt(AIndex) in [gttIdentifier, gttAs, gttFrom, gttStatic,
+      gttLet];
+  end;
+
+begin
+  Result := False;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    Index := FCurrent;
+    while IsModifierAt(Index) and NextCanFollowModifierAt(Index) do
+      Inc(Index);
+    if TypeAt(Index) = gttLeftBracket then
+    begin
+      Inc(Index);
+      if TypeAt(Index) in [gttSpread, gttRightBracket] then
+        Result := True
+      else
+      begin
+        if IsModifierAt(Index) then
+        begin
+          Inc(Index);
+          Result := IsBindingAt(Index);
+        end
+        else if IsBindingAt(Index) then
+          Inc(Index)
+        else
+          Index := -1;
+        if not Result and (Index >= 0) then
+          case TypeAt(Index) of
+            gttColon:
+              Result := True;
+            gttQuestion:
+              Result := TypeAt(Index + 1) in [gttColon, gttComma,
+                gttRightBracket];
+          else
+            ;
+          end;
+      end;
+    end;
+  except
+    // A token that does not scan starts no signature.
+    on TGocciaLexerError do
+      Result := False;
+  end;
+  if Assigned(FLexer) then
+    FLexer.RestoreCheckpoint(SavedLexer);
+end;
+
+// An index signature in a class body, which ClassIndexSignatureAhead found
+// at the cursor: TypeScript erases it with the class's other types (#3644).
+// Its modifiers and parameters are held to the type grammar, as an
+// interface's index signature is, its type is an annotation, and it ends as
+// TypeScript's parseTypeMemberSemicolon ends it: at a `;` or a `,`, before
+// the body's `}`, or at a line break under ASI. It adds no element to the
+// class, so nothing of it is checked at run time.
+procedure TGocciaParser.SkipClassIndexSignature;
+var
+  StartIndex: Integer;
+begin
+  StartIndex := FCurrent;
+  while not CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) do
+    Advance;
+  CollectTypeAnnotationTokens([gttColon, gttSemicolon, gttComma,
+    gttRightBrace], '', '', False, False, '', True);
+  CheckSkippedTypeGrammar(StartIndex, FCurrent, tgcClassIndexSignature);
+  if CheckWithLexicalGoal(gttColon, glgInputElementDiv) then
+  begin
+    Advance;
+    // As a field's type: a JavaScript file keeps a type before `}` a
+    // SyntaxError, as test262 requires of a script.
+    if FAllowsTypeScriptOnlySyntax then
+      CollectTypeAnnotation([gttSemicolon, gttComma, gttRightBrace], '', '',
+        False, True)
+    else
+      CollectTypeAnnotation([gttSemicolon, gttComma], '', '', False, True);
+  end;
+  if CheckWithLexicalGoal(gttComma, glgInputElementDiv) then
+    Advance
+  else
+    ConsumeSemicolonOrASI('Expected ";" after an index signature',
+      SSuggestAddSemicolon);
 end;
 
 function TGocciaParser.ParseGetterExpressionImpl(
@@ -13700,7 +13889,7 @@ function TGocciaParser.CollectImplementsClause: string;
 var
   Buffer: TStringBuffer;
   Token: TGocciaToken;
-  AfterComma: Boolean;
+  AfterComma, OpensList, ShiftOpens: Boolean;
   TypeReferenceStart, TypeArgumentsStart: Integer;
   TypeArgumentsText: string;
 
@@ -13806,10 +13995,31 @@ begin
       Buffer.Append(Advance.Lexeme);
     end;
 
-    if PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLess then
+    // A '<<' opens the type arguments where it opens the head of a generic
+    // function type, `I<<T>(x: T) => T>`, as TypeScript reads it: there the
+    // clause's name is an expression and the list its type arguments, which
+    // only a token that can follow them in an expression may follow
+    // (canFollowTypeArgumentsInExpression). A `,` or a line break can; the
+    // body's `{` on the same line cannot, so TypeScript reads a shift and
+    // refuses the clause at the '<<' (#3073).
+    // A look that says no may scan the '<<' again, so the token is read anew
+    // after it.
+    OpensList := PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLess;
+    ShiftOpens := not OpensList and
+      (PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLeftShift) and
+      ReadsGenericFunctionTypeHead;
+    if OpensList or ShiftOpens then
     begin
+      Token := Peek;
       TypeArgumentsStart := FCurrent;
-      TypeArgumentsText := CollectGenericParameters(True);
+      TypeArgumentsText := CollectGenericParameters(True, True);
+      if ShiftOpens and
+         (PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLeftBrace) and
+         not HasLineTerminatorBeforePeek then
+        raise TGocciaSyntaxError.Create(
+          'Expected "," or "{" after implemented interface', Token.StartLine,
+          Token.Column, FFileName, FSourceLines,
+          SSuggestLeftShiftBeforeClassBody);
       ValidateTypeSyntaxTokens(TypeReferenceStart, FCurrent);
       CheckImplementsTypeArguments(TypeArgumentsStart, FCurrent);
       CheckTypeGrammar(TypeReferenceStart, FCurrent, tgcHeritage);
@@ -13895,6 +14105,7 @@ var
   ClassGenericParams, ClassImplementsClause, FieldType: string;
   ClassTypeRanges, FieldTypeRanges: TGocciaTypeRangeArray;
   TypeStart: Integer;
+  ShiftToken: TGocciaToken;
   LastAssertion: TGocciaTypeAssertion;
   InstancePropertyTypes: TStringStringMap;
   MemberDecorators: TGocciaDecoratorList;
@@ -13907,6 +14118,7 @@ var
   MemberStartLine, MemberStartColumn: Integer;
   DecoratorLine, DecoratorColumn, DeclareLine, DeclareColumn: Integer;
   ComputedLine, ComputedColumn, DefiniteLine, DefiniteColumn: Integer;
+  AccessorNameLine, AccessorNameColumn: Integer;
   KeyLine, KeyColumn: Integer;
   MemberSourceLine, MemberSourceColumn: Integer;
   TypePair: TStringStringMap.TKeyValuePair;
@@ -14062,6 +14274,29 @@ begin
         CheckSkippedTypeGrammar(TypeStart, FCurrent, tgcTypeArguments);
         AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
           TypeStart, FCurrent));
+      end
+      // A '<<' that opens the head of a generic function type opens the
+      // clause's type arguments where a line break follows them, as
+      // TypeScript reads them as the value's (#3073). Call reads them so in a
+      // `.ts` file; a `.tsx` file keeps a comparison before a '{' there
+      // (CanFollowInstantiationTypeArguments), so the head reads them here.
+      // Before the body's '{' or an `implements` on their line TypeScript reads
+      // a shift and refuses the clause at the '<<'. A look that says no may
+      // scan the '<<' again, so the token is read anew after it.
+      else if (PeekWithLexicalGoal(glgInputElementDiv).TokenType =
+         gttLeftShift) and ReadsGenericFunctionTypeHead then
+      begin
+        ShiftToken := Peek;
+        TypeStart := FCurrent;
+        CollectGenericParameters(True, True);
+        if not HasLineTerminatorBeforePeek and
+           (PeekWithLexicalGoal(glgInputElementDiv).TokenType <> gttEOF) then
+          raise TGocciaSyntaxError.Create('Expected "{" before class body',
+            ShiftToken.StartLine, ShiftToken.Column, FFileName, FSourceLines,
+            SSuggestLeftShiftBeforeClassBody);
+        CheckSkippedTypeGrammar(TypeStart, FCurrent, tgcTypeArguments);
+        AppendTypeRanges(ClassTypeRanges, TypeRangesBetween(tsTypeArguments,
+          TypeStart, FCurrent));
       end;
     end
     else
@@ -14137,6 +14372,18 @@ begin
       DecoratorColumn := Peek.Column;
       MemberDecorators := ParseDecorators(True);
       EnsureToken(FCurrent, glgInputElementDiv);
+      // TypeScript's index signature, `static [key: string]: T;`, erased with
+      // the class's types (#3644). A decorator on it would be erased with it,
+      // and TypeScript's checker refuses one there (TS1206).
+      if ClassIndexSignatureAhead then
+      begin
+        if Length(MemberDecorators) > 0 then
+          raise TGocciaSyntaxError.Create('Decorators are not valid here',
+            DecoratorLine, DecoratorColumn, FFileName, FSourceLines,
+            SSuggestIndexSignatureNoDecorators);
+        SkipClassIndexSignature;
+        Continue;
+      end;
       IsAccessor := False;
       MemberStartLine := Peek.StartLine;
       MemberStartColumn := Peek.Column;
@@ -14301,6 +14548,8 @@ begin
       begin
         Advance;
         IsGetter := True;
+        AccessorNameLine := Peek.StartLine;
+        AccessorNameColumn := Peek.Column;
 
         if CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) then
         begin
@@ -14330,6 +14579,8 @@ begin
       begin
         Advance;
         IsSetter := True;
+        AccessorNameLine := Peek.StartLine;
+        AccessorNameColumn := Peek.Column;
 
         if CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) then
         begin
@@ -14728,6 +14979,13 @@ begin
       end
       else if IsGetter then
       begin
+        // An accessor takes no type parameters: TypeScript's checker reports
+        // them at the accessor's name (TS1094).
+        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+          raise TGocciaSyntaxError.Create(
+            'An accessor cannot have type parameters', AccessorNameLine,
+            AccessorNameColumn, FFileName, FSourceLines,
+            SSuggestRemoveAccessorTypeParameters);
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndGetter, IsStatic);
 
@@ -14772,6 +15030,13 @@ begin
       end
       else if IsSetter then
       begin
+        // An accessor takes no type parameters: TypeScript's checker reports
+        // them at the accessor's name (TS1094).
+        if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+          raise TGocciaSyntaxError.Create(
+            'An accessor cannot have type parameters', AccessorNameLine,
+            AccessorNameColumn, FFileName, FSourceLines,
+            SSuggestRemoveAccessorTypeParameters);
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndSetter, IsStatic);
 
@@ -16250,6 +16515,30 @@ var
             FProbeRefused := True;
           Exit;
         end;
+        // A '<<' that opens the head of a generic function type opens a
+        // value's type arguments, as Call reads it (#3073); any other is a
+        // shift.
+        if not NeedsOperand and (HeritageType = gttLeftShift) then
+        begin
+          if not Assigned(Starts) then
+            Starts := TGocciaTypeArgumentStarts.Create;
+          if TryCollectCallExpressionTypeArguments(TypeArguments,
+             Instantiation, False, Starts) then
+          begin
+            NeedsOperand := False;
+            Continue;
+          end;
+          // The clause's own list, which the head reads before a line break
+          // (ParseClassBodyImpl).
+          if ReadsGenericFunctionTypeHead then
+          begin
+            Result := (CollectGenericParameters(False, True) <> '') and
+              HasLineTerminatorBeforePeek;
+            if not Result then
+              FProbeRefused := True;
+            Exit;
+          end;
+        end;
         // A class or function expression is one operand, its body
         // included, on any line after its head.
         if ((NeedsOperand and (HeritageType = gttClass)) or
@@ -16556,7 +16845,10 @@ begin
         // After an asserted type or a postfix `++` or `--` a '<' stays a
         // comparison here, as it did before this scan read type arguments:
         // `x as any < b, c > (d)` and `x++ < b, c > (d)` end at the ','.
-        if (CurrentType = gttLess) and not Levels[Depth].AfterAssertion and
+        // A '<<' opens them too where it opens a generic function type's
+        // head, as Call reads it (#3073).
+        if (CurrentType in [gttLess, gttLeftShift]) and
+           not Levels[Depth].AfterAssertion and
            not (Previous.TokenType in [gttIncrement, gttDecrement]) and
            SkipTypeArguments then
         begin
@@ -18425,7 +18717,8 @@ var
           // call/`new` type argument lists so their ',' does not end this scan
           // before the enclosing conditional's ':'.
           if (not InPotentialReturnType) and (not ProbeInAssertion) and
-             (ProbeType = gttLess) and (not ProbeNeedsOperand) then
+             (ProbeType in [gttLess, gttLeftShift]) and
+             (not ProbeNeedsOperand) then
           begin
             ProbeTypeArgumentStarts := nil;
             if (not AUseLexer) or (ScanIndex < FTokens.Count - 1) then
@@ -19158,7 +19451,7 @@ begin
         end
         else
         begin
-          if (TokenType = gttLess) and (not NeedsOperand) then
+          if (TokenType in [gttLess, gttLeftShift]) and (not NeedsOperand) then
           begin
             ActiveTypeArgumentStarts := nil;
             if (not AUseLexer) or (AIndex < FTokens.Count - 1) then
@@ -21221,8 +21514,18 @@ begin
       if (TokenType = gttIdentifier) and (PreviousIndex >= StartIndex) and
          not TypeTokenExpectsOperand(PreviousIndex, StartIndex, Peek) then
       begin
+        // An assertion's type ends at `is`, which starts a match, except
+        // where TypeScript reads a return type's predicate, as an annotation
+        // reads it: `v as (x: unknown) => x is string` and
+        // `v as () => asserts x is string` are each one type (#2832).
         if (AContextualTerminator <> '') and
-           (Peek.Lexeme = AContextualTerminator) then
+           (Peek.Lexeme = AContextualTerminator) and
+           not ((AContextualTerminator = KEYWORD_IS) and
+                (IsReturnTypePredicateTarget(PreviousIndex, StartIndex, Peek,
+                   -1, -1) or
+                 (IsAssertsTarget(PreviousIndex, StartIndex) and
+                  IsReturnTypeStart(PreviousIndex - 1, StartIndex, -1,
+                    -1)))) then
           Exit;
         if (ASecondaryContextualTerminator <> '') and
            (Peek.Lexeme = ASecondaryContextualTerminator) then
@@ -21472,7 +21775,7 @@ end;
   at a generic arrow, and must be able to back out. The probe validates the
   span itself once it has committed. }
 function TGocciaParser.CollectGenericParameters(
-  const ARaiseOnBracketError: Boolean): string;
+  const ARaiseOnBracketError, ALeftShiftOpens: Boolean): string;
 var
   BracketStack: TTypeBracketStack;
   Buffer: TStringBuffer;
@@ -21491,11 +21794,16 @@ var
 
 begin
   Result := '';
-  if not Check(gttLess) then
-    Exit;
-
   BracketStack.Initialize;
-  BracketStack.Open(tbkTypeParameters, FCurrent);
+  // ALeftShiftOpens: a '<<' that ReadsGenericFunctionTypeHead has read opens
+  // the list and the type parameters of the generic function type that is
+  // its first type, `I<<T>(x: T) => T>`.
+  if ALeftShiftOpens and Check(gttLeftShift) then
+    BracketStack.OpenAngles(gttLeftShift, FCurrent, True)
+  else if Check(gttLess) then
+    BracketStack.Open(tbkTypeParameters, FCurrent)
+  else
+    Exit;
   Buffer := TStringBuffer.Create;
   Buffer.Append(Peek.Lexeme);
   Advance;
@@ -21775,10 +22083,15 @@ var
   // it a '>' each, and a '>=' owes the '=' of a type parameter's default.
   OwedGreater: Integer;
   OwedAssign: Boolean;
+  // A '<<' that opened a list owes the '<' of the generic function type's
+  // type parameters that is its first type (ReadsGenericFunctionTypeHead).
+  OwedLess: Boolean;
 
   function PeekType: TGocciaTokenType;
   begin
-    if OwedGreater > 0 then
+    if OwedLess then
+      Result := gttLess
+    else if OwedGreater > 0 then
       Result := gttGreater
     else if OwedAssign then
       Result := gttAssign
@@ -21807,7 +22120,9 @@ var
 
   procedure AdvanceType;
   begin
-    if OwedGreater > 0 then
+    if OwedLess then
+      OwedLess := False
+    else if OwedGreater > 0 then
       Dec(OwedGreater)
     else if OwedAssign then
       OwedAssign := False
@@ -21880,7 +22195,14 @@ var
     StartOffset := Peek.Span.StartOffset;
     if Assigned(AStarts) then
       AStarts.AddOrSetValue(StartOffset, []);
-    AdvanceType;
+    // The caller has read the head a '<<' opens.
+    if PeekType = gttLeftShift then
+    begin
+      AdvanceType;
+      OwedLess := True;
+    end
+    else
+      AdvanceType;
     repeat
       if not SkipType(ADepth, True) then
         Exit;
@@ -21920,11 +22242,15 @@ var
     // Type arguments after a name, `Map<K, V>`, if any. As in TypeScript,
     // a '<' after a line break or after a primitive type such as `string`
     // opens none, so `x` then `< y >> (0)` on the next line is a comparison.
+    // A '<<' opens them where it opens the head of a generic function type,
+    // `Array<<T>(x: T) => T>`, as in an annotation.
     function SkipTypeArgumentsSuffix(const AName: string): Boolean;
     var
       ListUses: TGocciaTypeArgumentUses;
     begin
-      Result := (PeekType <> gttLess) or HasLineTerminatorBeforePeek or
+      Result := not ((PeekType = gttLess) or
+          ((PeekType = gttLeftShift) and ReadsGenericFunctionTypeHead)) or
+        HasLineTerminatorBeforePeek or
         IsPrimitiveTypeName(AName) or SkipList(ADepth + 1, ListUses);
     end;
 
@@ -22541,6 +22867,7 @@ var
 begin
   OwedGreater := 0;
   OwedAssign := False;
+  OwedLess := False;
   SkipList(0, Result);
 end;
 
@@ -22670,7 +22997,12 @@ begin
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
-    if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    // TypeScript reads the first '<' of a '<<' on its own here
+    // (parseTypeArgumentsInExpression): a '<<' opens the list where it opens
+    // the head of a generic function type, `f<<T>(x: T) => T>(g)` (#3073).
+    if CheckWithLexicalGoal(gttLess, glgInputElementDiv) or
+       (CheckWithLexicalGoal(gttLeftShift, glgInputElementDiv) and
+        ReadsGenericFunctionTypeHead) then
     begin
       Starts := AStarts;
       if not Assigned(Starts) and
@@ -23629,13 +23961,21 @@ end;
 // cursor, to the token after the '>' that closes it, and reads what it holds
 // by the type grammar in AContext (ADR 0356, #2828). ABracketStack and
 // AStartIndex are the head's, as StepTypeScannerToken takes them.
+// ALeftShiftOpens: the list opens at a '<<' that ReadsGenericFunctionTypeHead
+// has read, with the type parameters of the generic function type that is
+// its first type.
 procedure TGocciaParser.SkipDeclarationTypeList(
   var ABracketStack: TTypeBracketStack; const AStartIndex: Integer;
-  const AContext: TGocciaTypeGrammarContext);
+  const AContext: TGocciaTypeGrammarContext; const ALeftShiftOpens: Boolean);
 var
   SkippedStart, ListIndex: Integer;
 begin
   ListIndex := FCurrent;
+  if ALeftShiftOpens then
+  begin
+    ABracketStack.OpenAngles(gttLeftShift, FCurrent, True);
+    Advance;
+  end;
   repeat
     // Excess `>` in `interface I<T>>= 2 {}` or `interface I<T>> {}` closes
     // the list so the head reports the leftover token (#3137).
@@ -23668,7 +24008,8 @@ procedure TGocciaParser.SkipHeritageNameList(
   const AAfterKeywordMessage, ANameSuggestion, AEndMessage, AEndSuggestion,
   AExtendsSuggestion: string);
 var
-  AfterComma: Boolean;
+  AfterComma, ShiftOpens: Boolean;
+  ShiftToken: TGocciaToken;
 begin
   AfterComma := False;
   repeat
@@ -23692,8 +24033,24 @@ begin
           SSuggestQualifiedTypeNameIdentifier);
       Advance;
     end;
-    if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
-      SkipDeclarationTypeList(ABracketStack, AStartIndex, tgcTypeArguments);
+    // A '<<' opens the type arguments where it opens the head of a generic
+    // function type, as in a class's `implements` clause
+    // (CollectImplementsClause), and so not before the body's `{` on its
+    // line (#3073).
+    ShiftOpens := (PeekWithLexicalGoal(glgInputElementDiv).TokenType =
+      gttLeftShift) and ReadsGenericFunctionTypeHead;
+    if CheckWithLexicalGoal(gttLess, glgInputElementDiv) or ShiftOpens then
+    begin
+      ShiftToken := Peek;
+      SkipDeclarationTypeList(ABracketStack, AStartIndex, tgcTypeArguments,
+        ShiftOpens);
+      if ShiftOpens and
+         (PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLeftBrace) and
+         not HasLineTerminatorBeforePeek then
+        raise TGocciaSyntaxError.Create(AEndMessage, ShiftToken.StartLine,
+          ShiftToken.Column, FFileName, FSourceLines,
+          SSuggestLeftShiftBeforeClassBody);
+    end;
     AfterComma := MatchWithLexicalGoal(gttComma, glgInputElementDiv);
   until not AfterComma;
   if Check(gttExtends) then
@@ -24049,6 +24406,31 @@ begin
             if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
                CALL_TYPE_ARGUMENT_FOLLOWERS) then
               Break;
+          end;
+        // A '<<' that opens the head of a generic function type opens type
+        // arguments before a call, a template or a line break, as for a class
+        // that is not ambient (ParseClassBodyImpl); any other '<<' ends the
+        // expression, and the head refuses it.
+        gttLeftShift:
+          begin
+            if not ReadsGenericFunctionTypeHead then
+              Break;
+            OpenToken := Peek;
+            ListIndex := FCurrent;
+            CollectGenericParameters(True, True);
+            CheckSkippedTypeGrammar(ListIndex, FCurrent, tgcTypeArguments);
+            if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               CALL_TYPE_ARGUMENT_FOLLOWERS) then
+            begin
+              if not HasLineTerminatorBeforePeek and
+                 (PeekWithLexicalGoal(glgInputElementDiv).TokenType <>
+                  gttEOF) then
+                raise TGocciaSyntaxError.Create(
+                  'Expected "{" before class body', OpenToken.StartLine,
+                  OpenToken.Column, FFileName, FSourceLines,
+                  SSuggestLeftShiftBeforeClassBody);
+              Break;
+            end;
           end;
         gttNot:
           if not HasLineTerminatorBeforePeek then

@@ -96,6 +96,10 @@ type
     tgcTypeArguments,
     // An interface's body from its '{' (parseObjectTypeMembers)
     tgcInterfaceBody,
+    // An index signature in a class body without its type, from its first
+    // modifier or its '[' up to and past its ']': `static [key: string]`
+    // (parseIndexSignatureDeclaration). Its type is read as an annotation.
+    tgcClassIndexSignature,
     // An ambient class's body from its '{': the members of parseClassElement,
     // none of them with a body (ADR 0356)
     tgcAmbientClassBody,
@@ -168,6 +172,7 @@ uses
   Goccia.Error.Messages,
   Goccia.Error.Suggestions,
   Goccia.Keywords.Contextual,
+  Goccia.Keywords.Reserved,
   Goccia.NestingLimit,
   Goccia.SourceSpan;
 
@@ -319,9 +324,15 @@ type
     function IsStartOfType: Boolean;
     function IsLiteralPropertyName(const ATokenType: TGocciaTokenType): Boolean;
     procedure SkipModifiers;
+    procedure RefuseReservedName;
+    procedure NextName;
+    function IsEscapedWord(const AWord: string): Boolean;
+    function IsEscapedTypeStartWord: Boolean;
+    procedure RefuseNonExpressionStart;
+    procedure RefuseIncompleteComputedName;
 
     procedure ReadType;
-    procedure ReadTypeOrTypePredicate;
+    procedure ReadTypeOrTypePredicate(const AAtTop: Boolean = False);
     procedure ReadFunctionOrConstructorType;
     procedure ReadUnion;
     procedure ReadIntersection;
@@ -348,7 +359,7 @@ type
     procedure ReadMemberEnd(const AName: Integer);
     procedure ReadTypeParameters(const AAllowEmpty: Boolean = False);
     procedure ReadParameters(const ACloser: TGocciaTokenType);
-    function ReadParameter: Boolean;
+    function ReadParameter(const AInParentheses: Boolean): Boolean;
     procedure RefuseStatementEnd(const AFrom, ATo: Integer;
       const AWhat, AWhere: string);
     procedure ReadBindingName;
@@ -1049,6 +1060,112 @@ begin
     Next;
 end;
 
+// A name the run takes as a binding or a reference, which lexes as an
+// identifier when it is `debugger`, however written, or a reserved word
+// written with an escape. Each is refused with the message the parser gives
+// for the same name outside a type (ValidateReservedIdentifierName), where
+// TypeScript's parser refuses it too; the other reserved words lex as tokens
+// of their own, which no binding takes.
+procedure TTypeGrammarReader.RefuseReservedName;
+var
+  Token: TGocciaToken;
+begin
+  if (TypeAt <> gttIdentifier) or (FOwedLess > 0) then
+    Exit;
+  Token := FTokens.At(CurrentIndex);
+  if Token.Lexeme = KEYWORD_DEBUGGER then
+    Fail('Unexpected reserved word "debugger"', '');
+  if Token.ContainsEscape and IsReservedKeyword(Token.Lexeme) and
+     (Token.Lexeme <> KEYWORD_LET) then
+    Fail('Keyword must not contain escaped characters', '');
+end;
+
+// A computed property name's expression from its first token, which a ':',
+// an `in`, a ',' or the ']' follows: `{ [true: string]: T }` and
+// `{ [new in K]: T }` are no index signature and no mapped type, since a
+// reserved word names neither's parameter, and no expression either, so
+// TypeScript's parser refuses them. Each is refused with the message the
+// parser gives for the same computed name outside a type; the token-level
+// check steps over the expression without reading it.
+procedure TTypeGrammarReader.RefuseIncompleteComputedName;
+begin
+  if not (TypeAfter in [gttColon, gttIn, gttComma, gttRightBracket]) then
+    Exit;
+  // Each at the token the parser reports it at: the one after the word,
+  // where the operand or the name it needs belongs, but for `super`.
+  case TypeAt of
+    gttSuper:
+      Fail('''super'' keyword unexpected here', '');
+    gttClass:
+      begin
+        Next;
+        Fail('Expected class name', '');
+      end;
+    gttImport:
+      begin
+        Next;
+        Fail('Expected "." or "(" after "import" in expression context', '');
+      end;
+    gttNew, gttDelete, gttTypeof, gttVoid, gttFunction:
+      begin
+        Next;
+        Fail('Expected expression', '');
+      end;
+  else
+    if TypeAfter = gttColon then
+    begin
+      Next;
+      Fail('Expected "]" after computed property name', '');
+    end;
+  end;
+end;
+
+// Steps past a name, refusing a reserved one.
+procedure TTypeGrammarReader.NextName;
+begin
+  RefuseReservedName;
+  Next;
+end;
+
+// Whether the token at the run is AWord written with an escape. TypeScript's
+// scanner reads such a word as the keyword itself, so it stands where the
+// keyword may: `(\u0074his: T) => R` has a `this` parameter.
+function TTypeGrammarReader.IsEscapedWord(const AWord: string): Boolean;
+var
+  Token: TGocciaToken;
+begin
+  if (TypeAt <> gttIdentifier) or (FOwedLess > 0) then
+    Exit(False);
+  Token := FTokens.At(CurrentIndex);
+  Result := Token.ContainsEscape and (Token.Lexeme = AWord);
+end;
+
+// Whether the token at the run is a reserved word that starts a type
+// (isStartOfType), written with an escape: as a tuple element's label it is
+// one, as the word is written plainly, `[\u0074rue: string]`.
+function TTypeGrammarReader.IsEscapedTypeStartWord: Boolean;
+begin
+  Result := IsEscapedWord(KEYWORD_VOID) or IsEscapedWord(KEYWORD_NULL) or
+    IsEscapedWord(KEYWORD_THIS) or IsEscapedWord(KEYWORD_TYPEOF) or
+    IsEscapedWord(KEYWORD_NEW) or IsEscapedWord(KEYWORD_TRUE) or
+    IsEscapedWord(KEYWORD_FALSE) or IsEscapedWord(KEYWORD_IMPORT) or
+    IsEscapedWord(KEYWORD_FUNCTION);
+end;
+
+// A computed property name's expression, which the token-level check steps
+// over, from its first token: a reserved word that starts no expression,
+// `{ [if: string]: T }` or `{ [break in K]: T }`, is refused as the parser
+// refuses it outside a type, and so is a name RefuseReservedName refuses.
+procedure TTypeGrammarReader.RefuseNonExpressionStart;
+begin
+  if TypeAt in [gttConst, gttEnum, gttExtends, gttReturn, gttIf, gttElse,
+    gttFor, gttWhile, gttDo, gttSwitch, gttCase, gttDefault, gttBreak,
+    gttContinue, gttThrow, gttTry, gttCatch, gttFinally, gttExport, gttVar,
+    gttWith, gttInstanceof, gttIn] then
+    Fail('Expected expression', '');
+  RefuseReservedName;
+end;
+
 // isStartOfMappedType: from a '{'.
 // Looks ahead in the function after it and steps back, with no try block,
 // which would give each call an exception frame.
@@ -1211,10 +1328,15 @@ begin
   Leave;
 end;
 
-// parseTypeOrTypePredicate: a type, or `x is T`.
-procedure TTypeGrammarReader.ReadTypeOrTypePredicate;
+// parseTypeOrTypePredicate: a type, or `x is T`. AAtTop when the run is an
+// annotation, which may not be a return type: `keyof is` that ends it is the
+// operator applied to a type named `is`. A function type's or a signature's
+// return type is one, where TypeScript takes `x is` as a predicate's start
+// whatever follows, so `() => asserts is` is a predicate whose type is
+// missing, not `asserts` and its target.
+procedure TTypeGrammarReader.ReadTypeOrTypePredicate(const AAtTop: Boolean);
 var
-  Start: TTypeGrammarMark;
+  Start, Taken: TTypeGrammarMark;
 begin
   if TypeAt in BINDING_TOKENS then
   begin
@@ -1225,10 +1347,16 @@ begin
     if IsWord(KEYWORD_IS) and not BreakBefore then
     begin
       Next;
-      if AtEnd then
+      if AtEnd and AAtTop then
         Reset(Start)
       else
+      begin
+        Taken := Mark;
+        Reset(Start);
+        RefuseReservedName;
+        Reset(Taken);
         FTookPredicate := FDepth = 0;
+      end;
     end
     else
       Reset(Start);
@@ -1345,7 +1473,7 @@ begin
   Next;
   if not (TypeAt in BINDING_TOKENS) then
     FailExpected('a name', 'after "infer"');
-  Next;
+  NextName;
   if TypeAt <> gttExtends then
     Exit;
   BeforeExtends := Mark;
@@ -1441,7 +1569,7 @@ begin
         if TypeAt = gttThis then
           Next
         else if TypeAt in BINDING_TOKENS then
-          Next
+          NextName
         else
           FailExpected('a parameter name', 'after "asserts"');
         if IsWord(KEYWORD_IS) then
@@ -1625,7 +1753,12 @@ begin
     begin
       if TypeAt = gttSpread then
         Next;
-      Next;
+      // A label is any word that starts a type, the reserved ones however
+      // written.
+      if IsEscapedTypeStartWord then
+        Next
+      else
+        NextName;
       if TypeAt = gttQuestion then
         Next;
       Next;
@@ -1680,7 +1813,7 @@ begin
   Expect(gttLeftBracket, '"["', 'to open a mapped type''s key');
   if not (TypeAt in BINDING_TOKENS) then
     FailExpected('a name', 'as a mapped type''s key');
-  Next;
+  NextName;
   Expect(gttIn, '"in"', 'after a mapped type''s key');
   ReadType;
   if TypeAt = gttAs then
@@ -1829,6 +1962,11 @@ begin
     Exit;
   end;
   Start := FPosition;
+  Next;
+  RefuseNonExpressionStart;
+  RefuseIncompleteComputedName;
+  FPosition := Start;
+  Sync;
   SkipGroup;
   RefuseStatementEnd(Start + 1, FPosition - 1, '"]"',
     'after a computed property name');
@@ -1866,7 +2004,7 @@ begin
   // parser takes it; a reserved word, `[enum]`, stays refused.
   else if TypeAt in BINDING_TOKENS then
   begin
-    Next;
+    NextName;
     while True do
       if (TypeAt = gttDot) and (TypeAfter in WORD_TOKENS) then
       begin
@@ -1943,7 +2081,7 @@ begin
       Next;
     if not (TypeAt in BINDING_TOKENS) then
       FailExpected('a type parameter''s name', 'here');
-    Next;
+    NextName;
     if TypeAt = gttExtends then
     begin
       Next;
@@ -1972,7 +2110,7 @@ begin
   Next;
   while TypeAt <> ACloser do
   begin
-    Typed := ReadParameter;
+    Typed := ReadParameter(ACloser = gttRightParen);
     if TypeAt = gttComma then
       Next
     else if TypeAt = ACloser then
@@ -1986,8 +2124,11 @@ begin
 end;
 
 // parseParameterWorker, without the initializer it would erase. Whether the
-// parameter ends with its type.
-function TTypeGrammarReader.ReadParameter: Boolean;
+// parameter ends with its type. AInParentheses is False for an index
+// signature's parameter, where an escaped `this` is no `this` parameter and
+// TypeScript refuses it (TS1260).
+function TTypeGrammarReader.ReadParameter(
+  const AInParentheses: Boolean): Boolean;
 var
   Start: TTypeGrammarMark;
   First: Integer;
@@ -1998,7 +2139,8 @@ begin
   Start := Mark;
   First := CurrentIndex;
   SkipModifiers;
-  if TypeAt = gttThis then
+  if (TypeAt = gttThis) or
+     (AInParentheses and IsEscapedWord(KEYWORD_THIS)) then
   begin
     // TS1433, which TypeScript's parser reports at the first modifier.
     if CurrentIndex <> First then
@@ -2058,7 +2200,7 @@ begin
   if TypeAt in [gttLeftBracket, gttLeftBrace] then
     ReadBindingPattern
   else if TypeAt in BINDING_TOKENS then
-    Next
+    NextName
   else
     FailExpected('a parameter name', 'here');
 end;
@@ -2093,7 +2235,9 @@ begin
       if TypeAt = gttSpread then
         Next;
       Shorthand := TypeAt in BINDING_TOKENS;
-      if IsLiteralPropertyName(TypeAt) then
+      if Shorthand and not (TypeAfter = gttColon) then
+        NextName
+      else if IsLiteralPropertyName(TypeAt) then
         Next
       else if TypeAt = gttLeftBracket then
         SkipComputedName
@@ -2348,7 +2492,7 @@ begin
     // A name alone reads a variable.
     if not (TypeAfter in [gttDot, gttLeftBracket]) then
       RefuseAmbientInitializer;
-    Next;
+    NextName;
     while TypeAt = gttDot do
     begin
       Next;
@@ -2401,7 +2545,7 @@ begin
       FAmbientBindings := False;
     end
     else if TypeAt in BINDING_TOKENS then
-      Next
+      NextName
     else
       FailExpected('a variable name', 'here');
     if TypeAt = gttNot then
@@ -2471,14 +2615,14 @@ begin
         if not ((TypeAt in BINDING_TOKENS) and (TypeAfter = gttIdentifier) and
                 SameWord(FTokens.At(FPosition + 1).Lexeme, KEYWORD_IS)) then
         begin
-          ReadTypeOrTypePredicate;
+          ReadTypeOrTypePredicate(True);
           if not AtEnd then
             FailAfterType;
           Exit;
         end;
         Start := Mark;
         try
-          ReadTypeOrTypePredicate;
+          ReadTypeOrTypePredicate(True);
           if not AtEnd then
             FailAfterType;
           Exit;
@@ -2548,6 +2692,15 @@ begin
           ReadClassMember;
         end;
         Next;
+      end;
+    tgcClassIndexSignature:
+      begin
+        // parseClassElement's modifiers, where `const` is one too.
+        while IsModifierWord and NextCanFollowModifier(True) do
+          Next;
+        if TypeAt <> gttLeftBracket then
+          FailExpected('"["', 'to open an index signature');
+        ReadParameters(gttRightBracket);
       end;
     tgcAmbientVariables:
       ReadAmbientVariables;
