@@ -199,6 +199,10 @@ begin
   { a repetition after the limit is not copied, so it meets no other size limit }
   Expect<string>(CompileErrorKind('a{99999999}b{16777215}', '')).ToBe('limit');
   Expect<string>(CompileErrorKind('(?:(?:(?:a{99999999}){1000}){1000}){1000}', '')).ToBe('limit');
+  { a program too large from code before the count is the limit's too; without the count it is not }
+  Expect<string>(CompileErrorKind('a{9000000}b{99999999}(?=c)', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('(?=a{9000000}b{99999999})', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('a{9000000}(?=c)', '')).ToBe('syntax');
   Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 

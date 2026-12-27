@@ -593,9 +593,14 @@ end;
 // emitted instruction, can be inlined: in FPC 3.2.2 a function that raises
 // gets a full frame and is not inlined (docs/core-patterns.md, "Managed
 // Locals on Hot Paths").
+type
+  { the program past the compiler's size: Compile tells it apart from a syntax error, as a program it meets after a
+    count past the limit is the limit's (#3122) }
+  ERegExpTooLarge = class(EConvertError);
+
 procedure RaiseRegExpTooLarge;
 begin
-  raise EConvertError.Create(SErrorRegExpTooLarge);
+  raise ERegExpTooLarge.Create(SErrorRegExpTooLarge);
 end;
 
 procedure RaiseRegExpNestingLimit(const ADepth: Integer);
@@ -4378,7 +4383,15 @@ var
 begin
   PreScanNamedGroups;
   ValidateNamedGroups;
-  CompilePattern;
+  try
+    CompilePattern;
+  except
+    { code written before a count past the limit can still make the program too large: the pattern met the limit
+      first, so it is the limit's error, as when nothing after it is copied }
+    on ERegExpTooLarge do
+      if not FQuantifierLimitHit then
+        raise;
+  end;
   if FQuantifierLimitHit then
     raise ERegExpQuantifierLimit.Create(
       'Invalid regular expression: quantifier bound too large');
