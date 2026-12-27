@@ -4,7 +4,7 @@
 **Area:** `engine`, `embedding`
 **Related:** [ADR 0266](0266-temporal-and-intl-are-set-up-on-their-first-use.md),
 [ADR 0269](0269-the-web-platform-is-set-up-on-its-first-use.md),
-[Embedding — Holding a built-in before a script runs](../embedding.md#holding-a-built-in-before-a-script-runs)
+[Embedding — Holding a built-in before a script runs](../raw-values.md#holding-a-built-in-before-a-script-runs)
 
 ## Context
 

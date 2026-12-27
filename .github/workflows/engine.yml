@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build GocciaTestRunner
         run: ./build.pas --prod testrunner
@@ -201,7 +201,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build GocciaTest262Runner
         run: ./build.pas --prod test262runner
@@ -259,10 +259,25 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
         run: ./build.pas --prod engine runner bundler fuzzharness
+
+      # The shared library is built by lwpt, which build/lwpt is (docs/build-system.md, Shared Library)
+      - name: Restore lwpt
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/lwpt
+            build/lwpt.built-from
+          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
+
+      - name: Build the shared library and use it from C
+        run: |
+          scripts/library/install-lwpt.sh
+          build/lwpt build goccia --mode release
+          scripts/library/library-test.sh build/engine/goccia
 
       # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
       # when N is in memory (frostney/fpc-toolchain#23), and returns a function
@@ -806,6 +821,19 @@ jobs:
             -obuild/import-records-test scripts/engine/import-records-test.pas
           timeout 60 build/import-records-test
 
+      - name: A host's handles keep their values over collections, are checked on every thread, and cost the same however many
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/value-handles-test scripts/engine/value-handles-test.pas
+          timeout 60 build/value-handles-test
+          # the program's own part collects at every allocation; small nurseries move the rest
+          for kb in 16 64; do
+            GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=$kb timeout 120 build/value-handles-test held
+          done
+
+      - name: The programs of the embedding guide compile, run and print what it says
+        run: python3 scripts/engine/embedding-examples-test.py build/compiled/targets/engine
+
       - name: A script's import follows its engine's settings whenever it runs, and a set-up load reaches none
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
@@ -951,7 +979,7 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: ${{ matrix.target }}
 
@@ -1010,20 +1038,21 @@ jobs:
           perl -e 'alarm 180; exec @ARGV or die' build/limit-timer-on-time-test
           perl -e 'alarm 120; exec @ARGV or die' build/test-deadline-end-test
 
-      # The waits of a host that runs an engine in steps, and its floating-point settings, are each platform's own. The
-      # JavaScript suite job below runs this test
-      - name: Build the test of an engine run in steps (macOS)
+      # The waits of a host that runs an engine in steps, its floating-point settings, its threads and the numbers a
+      # handle is packed into are each platform's own. The JavaScript suite job below runs these tests
+      - name: Build the tests of an engine run in steps and of a host's handles (macOS)
         if: matrix.os == 'darwin'
         run: |
           set -euo pipefail
           SDK_ROOT="$(xcrun --show-sdk-path)"
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
-            -Fubuild/compiled/targets/testrunner -Fusource/shared -obuild/pending-steps-test \
-            scripts/engine/pending-steps-test.pas
+          for t in pending-steps-test value-handles-test; do
+            fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
+              -Fubuild/compiled/targets/testrunner -Fusource/shared -obuild/$t scripts/engine/$t.pas
+          done
 
       # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
       # runs it
-      - name: Build the tests of a deadline's timer kept for the next run and of an engine run in steps (Linux, Windows)
+      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps and of handles (Linux, Windows)
         if: matrix.os != 'darwin'
         run: |
           set -euo pipefail
@@ -1034,7 +1063,7 @@ jobs:
             suffix=
             flags=(-Xd "-Fl$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)")
           fi
-          for t in limit-timer-kept-test pending-steps-test; do
+          for t in limit-timer-kept-test pending-steps-test value-handles-test; do
             scripts/engine/unit-fpc.sh "$units" -P${{ matrix.cpu }} -T${{ matrix.os }} -vw-n-h-i-l-d-u-t-p-c-x- \
               "${flags[@]}" "-Fu$units" -Fusource/shared "-obuild/$t$suffix" scripts/engine/$t.pas
           done
@@ -1047,6 +1076,32 @@ jobs:
           FPC_TARGET_CPU: ${{ matrix.cpu }}
           FPC_TARGET_OS: ${{ matrix.os }}
         run: ./build.pas --prod engine
+
+      # The shared library is built by lwpt, which build/lwpt is (docs/build-system.md, Shared Library)
+      - name: Restore lwpt
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build/lwpt
+            build/lwpt.built-from
+          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
+
+      # platform-test below uses it from C
+      - name: Build the shared library
+        env:
+          FPC_TARGET_CPU: ${{ matrix.cpu }}
+          FPC_TARGET_OS: ${{ matrix.os }}
+        run: |
+          set -euo pipefail
+          scripts/library/install-lwpt.sh
+          if [ "${{ matrix.target }}" = aarch64-linux ]; then
+            # the compiler with the downloaded glibc, as the testrunner step above gives it to build.pas
+            libraries=$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)
+            export LWPT_FPC="$RUNNER_TEMP/fpc-aarch64-linux"
+            printf '#!/bin/sh\nexec fpc -Xd "-Fl%s" "$@"\n' "$libraries" > "$LWPT_FPC"
+            chmod +x "$LWPT_FPC"
+          fi
+          build/lwpt build goccia --mode release
 
       # As the engine job's step, for this target. The masked-test scanner
       # finds nothing to report in aarch64 code (it has no je or jne); the
@@ -1067,7 +1122,9 @@ jobs:
             build/GocciaTestRunner*
             build/limit-timer-kept-test*
             build/pending-steps-test*
+            build/value-handles-test*
             build/engine/goccia.exe
+            build/library/*goccia.*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -1138,6 +1195,15 @@ jobs:
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
 
+      - name: Use the shared library from C
+        if: matrix.target != 'i386-win32'
+        run: bash scripts/library/library-test.sh
+
+      - name: Use the shared library from C (Windows 32-bit)
+        if: matrix.target == 'i386-win32'
+        shell: msys2 {0}
+        run: CC=gcc scripts/library/library-test.sh build/engine/goccia.exe
+
       - name: Regress scripts under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
         # arguments in: a root read before an allocating argument went stale there (#2311).
@@ -1171,6 +1237,14 @@ jobs:
           chmod +x build/pending-steps-test*
           if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 300; exec @ARGV or die' build/pending-steps-test
           else timeout 300 build/pending-steps-test; fi
+
+      - name: A host's handles keep their values over collections and are checked on every thread
+        # the second run checks the heap at every collection of a small nursery
+        run: |
+          chmod +x build/value-handles-test*
+          run() { if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 300; exec @ARGV or die' "$@"; else timeout 300 "$@"; fi; }
+          run build/value-handles-test
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 run build/value-handles-test held
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through

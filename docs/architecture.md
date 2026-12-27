@@ -5,7 +5,7 @@
 ## Executive Summary
 
 - **One engine** — GocciaScript runs on one engine (`source/engine`): its own compiler, register bytecode, interpreter, baseline JIT and optimizing tier (Linux x86-64), object model, generational GC and built-ins. Goccia's lexer, parser and AST (`source/units`) are its front end
-- **Embedding API** — `TGocciaEngine` (`Goccia.Embed`) is what hosts build on: it makes the thread's engine, takes the run's settings, and `Run` compiles and runs one entry as a Script or a module, then its event loop, and reports how the run ended in a `TGocciaRunResult`
+- **Embedding API** — `TGocciaEngine` (`Goccia.Embed`) is what hosts build on: it makes the thread's engine, takes the run's settings, and `Run` compiles and runs one entry as a Script or a module, then its event loop, and reports how the run ended in a `TGocciaRunResult`. `Goccia.Handles` lets a host keep and use the engine's values: a `TGocciaHandle` is a counted hold on one, reached through the engine's `Values` and a run's result ([Embedding](embedding.md#values), [ADR 0362](adr/0362-a-host-holds-an-engine-s-values-through-counted-handles.md))
 - **One engine per thread** — every piece of engine state (heap, atoms, shapes, stacks, built-ins, job queue) is a threadvar, so a thread has at most one engine and values never cross threads; the CLI tools run each file on a thread of its own
 - **Source pipeline** — `TGocciaSourcePipeline` (preprocessors, compatibility flags, warnings, source type) parses every `TGocciaEngine` entry, and the modules it imports under a restricted language profile; the whole-language profile parses its imports, `Function` code and the `goccia` host's entries with the lexer and parser directly and compiles functions lazily
 - **Host as preludes** — the CLI host's globals and `goccia:*` modules are JavaScript preludes (`source/engine/prelude`) over natives in `Goccia.HostAPI`; the core built-ins are native Pascal plus engine preludes compiled at build time into a snapshot
@@ -32,7 +32,7 @@ Source -> Preprocessors (optional, e.g. JSX) -> Lexer -> Parser -> Goccia.Compil
 
 | Layer | Units | Responsibility |
 |-------|-------|----------------|
-| Embedding API | `Goccia.Embed`, `Goccia.Engine` | `TGocciaEngine`: the thread's engine, run settings (language profile, source kind, limits, capabilities, host config), `Run`, `RunArtifact`, `CompileArtifact`, `RunTests`, `RunBenchmarks`; `EngineInit` / `EngineDone` underneath |
+| Embedding API | `Goccia.Embed`, `Goccia.Handles`, `Goccia.Engine` | `TGocciaEngine`: the thread's engine, run settings (language profile, source kind, limits, capabilities, host config), `Run`, `RunArtifact`, `CompileArtifact`, `RunTests`, `RunBenchmarks`; `IGocciaValues`: counted handles on the engine's values; `EngineInit` / `EngineDone` underneath |
 | CLI host | `Goccia.HostAPI`, the host preludes in `source/engine/prelude`, `Goccia.Fetch`, `Goccia.FFI`, `Goccia.Sandbox`, `Goccia.HostSemver`, `Goccia.Profile`, `Goccia.HeapSnapshot` | The globals and modules the CLI tools give a script beyond the language (console, timers, URL, fetch, `goccia:*` data modules, testing and benchmark APIs), the event loop, module resolution hooks, globals injection and virtual modules |
 | CLI applications | `source/app` (`Goccia.CLI.Application`, `Goccia.CLI.FileEngine`, `Goccia.CLI.SandboxHost`, the `.dpr` programs) | Options, configuration and trust, file discovery, worker threads, reports |
 | Front end (shared) | `Goccia.SourcePipeline`, `Goccia.JSX.Transformer`, `Goccia.Lexer`, `Goccia.Parser`, `Goccia.AST.*` | Source text to AST, parser policy, preprocessor dispatch, source maps, warnings |
@@ -184,7 +184,7 @@ GocciaScript implements ECMAScript Promises with a synchronous job queue that dr
 5. the `fetch` requests that finished, waiting for those still in flight before any timer fires (`Goccia.Fetch`);
 6. the next timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) (`prelude/timers.js`, `shared.timers.fireNext`). Nothing there waits on wall time: the clock jumps to the next due timer when the engine has nothing else to do, or moves only when a test moves it under fake timers. Each timer is followed by the microtasks it queued, which is the macrotask-then-microtask order of an event loop without real elapsed time. Timers that keep starting timers end the run at [the timer limit](errors.md#the-timer-limit). A callback that throws ends the run as an uncaught exception, except while a test runner attributes it to the test, hook or file that scheduled it ([ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)).
 
-When [an embedder has outstanding work](embedding.md#asynchronous-host-work), the loop also
+When [an embedder has outstanding work](raw-values.md#asynchronous-host-work), the loop also
 pumps its ready results and drains the reactions they queue. It polls ready Atomics and fetch
 results without blocking on either. Pending host work, like an in-flight fetch, prevents a virtual timer jump: while
 it waits, only timers already due at the current virtual time run.

@@ -32,6 +32,11 @@ type
     procedure TestPragmaThatIsNotANameIsIgnored;
     procedure TestTypeParametersOnTheLineAfterAName;
     procedure TestTypeParametersOnTheLineAfterFunction;
+    procedure TestTypesHoldNoElement;
+    procedure TestElementsAfterOtherColonsStayElements;
+    procedure TestElementAfterAStatementsEndStaysAnElement;
+    procedure TestTagNames;
+    procedure TestTagNameErrors;
   public
     procedure SetupTests; override;
   end;
@@ -108,6 +113,13 @@ begin
     TestTypeParametersOnTheLineAfterAName);
   Test('type parameters on the line after function or a function''s name',
     TestTypeParametersOnTheLineAfterFunction);
+  Test('a type holds no element', TestTypesHoldNoElement);
+  Test('an element after a colon that is no annotation''s stays an element',
+    TestElementsAfterOtherColonsStayElements);
+  Test('an element after a statement''s end stays an element',
+    TestElementAfterAStatementsEndStaysAnElement);
+  Test('a tag name is created as TypeScript creates it', TestTagNames);
+  Test('a tag name the grammar refuses is a syntax error', TestTagNameErrors);
 end;
 
 { The message of the syntax error that transforming ASource raises, with
@@ -611,6 +623,242 @@ begin
     Expect<string>(TransformedSource(HEADS + 'function k() {}' + #10 +
       '<b />;', FileName)).ToBe(HEADS + 'function k() {}' + #10 +
       'createElement("b", null);');
+end;
+
+(* TypeScript reads a `<` in a type as type syntax, so the pass leaves every
+  type alone in a `.tsx` file: an optional method's type parameters after its
+  `?` (#3617), a method signature's on the line after its name in an object
+  type after a function type's `=>` (#3623), and a generic function type in
+  each type annotation, type parameter list and declaration it can stand in. *)
+procedure TJSXTransformerTests.TestTypesHoldNoElement;
+const
+  TYPES: array[0..37] of string = (
+    'class M { m?<T>(t: T): T { return t; } }',
+    'class M { static async m?<T>(t: T): Promise<T>; }',
+    'class M { "m"?<T>(t: T): T; 1?<T>(t: T): T; [k]?<T>(t: T): T; }',
+    'class M { #m?<T>(t: T): T { return t; } }',
+    'class M { m?' + #10 + '  <T>(t: T): T { return t; } }',
+    'abstract class A { abstract m?<T>(t: T): T; }',
+    'interface I { m?<T>(t: T): T }',
+    'interface I { [Symbol.iterator]?<T>(t: T): T; <T>(t: T): T; new <T>(t: T): T }',
+    'type L = { m?<T>(t: T): T };',
+    'let l: { m?<T>(t: T): T; <T>(t: T): T } = x;',
+    'type R = () => { m' + #10 + '<T>(t: T): T };',
+    'type F = (x: () => { m' + #10 + '<T>(t: T): T }) => void;',
+    'type U = string | (() => { m' + #10 + '<T>(t: T): T });',
+    'type C<X> = X extends string ? () => { m' + #10 + '<T>(t: T): T } : never;',
+    'const g = (h: () => { m' + #10 + '<T>(t: T): T }) => 1;',
+    'class K { f: () => { m' + #10 + '<T>(t: T): T } = x; }',
+    'let f: <T>(t: T) => T = x;',
+    'let f!: <T>(t: T) => T;',
+    'const { a }: { a: <T>(t: T) => T } = x;',
+    'const [a]: [<T>(t: T) => T] = x;',
+    'const g = (h: <T>(t: T) => T, i?: <T>(t: T) => T) => h;',
+    'const g = (): <T>(t: T) => T => x;',
+    'function g(h: <T>(t: T) => T): <T>(t: T) => T { return h; }',
+    'class K { m(h: <T>(t: T) => T): <T>(t: T) => T { return h; } }',
+    'const o = { m(): <T>(t: T) => T { return x; }, a: (): <T>(t: T) => T => x };',
+    'class K { f: <T>(t: T) => T = x; g?: <T>(t: T) => T; h!: <T>(t: T) => T; }',
+    'class K { static f: <T>(t: T) => T = x; #f: <T>(t: T) => T = x; }',
+    'class K { [k: string]: <T>(t: T) => T; }',
+    'interface I { readonly m?: <T>(t: T) => T; get n(): <T>(t: T) => T }',
+    'type P = [f: <T>(t: T) => T];',
+    'type M<X> = { -readonly [K in keyof X]-?: <T>(t: T) => T };',
+    'let u: string | (<T>(t: T) => T) = x;',
+    'const r = ((h: <T>(t: T) => T) => h)(x);',
+    'function f<T extends { m: <U>(u: U) => U }>(t: T) { return t; }',
+    'const f = <T extends { m: <U>(u: U) => U }>(t: T) => t;',
+    'class K { m<T extends { m: <U>(u: U) => U }>(t: T) { return t; } }',
+    'switch (v) { case ((h: <T>(t: T) => T) => 1)(x): break; }',
+    'const g = (x: unknown): x is <T>(t: T) => T => true;'
+  );
+var
+  Source: string;
+begin
+  for Source in TYPES do
+    Expect<string>(TransformedSource(Source, 'input.tsx')).ToBe(Source);
+end;
+
+(* A `:` that is no type annotation's keeps an element after it an element: a
+  conditional's, an object literal property's, a `case`'s, a `default`'s and
+  a label's, also where the rules above look for an annotation. *)
+procedure TJSXTransformerTests.TestElementsAfterOtherColonsStayElements;
+const
+  CASES: array[0..13, 0..1] of string = (
+    ('const e = (c ? <b /> : <i />);',
+     'const e = (c ? createElement("b", null) : createElement("i", null));'),
+    ('const o = { a: c ? <b /> : <i />, b: <u /> };',
+     'const o = { a: c ? createElement("b", null) : createElement("i", null), b: createElement("u", null) };'),
+    ('class K { x = c ? <b /> : <i />; }',
+     'class K { x = c ? createElement("b", null) : createElement("i", null); }'),
+    ('class K { x = c' + #10 + '  ? <b />' + #10 + '  : <i />; }',
+     'class K { x = c' + #10 + '  ? createElement("b", null)' + #10 + '  : createElement("i", null); }'),
+    ('class K { x: any = <b />; }',
+     'class K { x: any = createElement("b", null); }'),
+    ('const f = (a?: number, b = c ? <b /> : 1): any => <i />;',
+     'const f = (a?: number, b = c ? createElement("b", null) : 1): any => createElement("i", null);'),
+    ('const r = o?.p ? <b /> : c ?.5 : <i />;',
+     'const r = o?.p ? createElement("b", null) : c ?.5 : createElement("i", null);'),
+    ('const s = `${c ? 1 : 2}${<b />}`;',
+     'const s = `${c ? 1 : 2}${createElement("b", null)}`;'),
+    ('switch (v) { case c ? 1 : 2: <b />; default: <i />; }',
+     'switch (v) { case c ? 1 : 2: createElement("b", null); default: createElement("i", null); }'),
+    ('lab: <b />;', 'lab: createElement("b", null);'),
+    ('v' + #10 + 'lab: <b />', 'v' + #10 + 'lab: createElement("b", null)'),
+    ('const q = 1' + #10 + 'lab: <b />', 'const q = 1' + #10 + 'lab: createElement("b", null)'),
+    ('const { a = c ? <b /> : 1 } = x;',
+     'const { a = c ? createElement("b", null) : 1 } = x;'),
+    ('[c ? <b /> : 1, { [c ? 1 : 2]: <i /> }];',
+     '[c ? createElement("b", null) : 1, { [c ? 1 : 2]: createElement("i", null) }];')
+  );
+var
+  I: Integer;
+begin
+  for I := Low(CASES) to High(CASES) do
+  begin
+    Expect<string>(TransformedSource(CASES[I, 0], 'input.tsx')).ToBe(
+      CASES[I, 1]);
+    Expect<string>(TransformedSource(CASES[I, 0], 'input.jsx')).ToBe(
+      CASES[I, 1]);
+  end;
+end;
+
+(* A statement may start after the `}` that ends a statement, so an element
+  there is an element, on the same line too (#3631): after a block, at a
+  statement's start or after its header, `else`, `do`, `try`, `finally`, a
+  `case`'s, a `default`'s or a label's `:`, and after the body of a function,
+  class or interface declaration. A `case` whose expression holds a `switch`
+  or an arrow function with a return type ends at its own `:`, and a label
+  on the line after an expression's end, or a block after a type alias that a
+  line break ended, holds statements. *)
+procedure TJSXTransformerTests.TestElementAfterAStatementsEndStaysAnElement;
+const
+  HEADS: array[0..23] of string = (
+    'if (v) {} ',
+    '{ v; } ',
+    'if (v) {} else {} ',
+    'while (v) {} ',
+    'for (;;) {} ',
+    'do {} while (v); ',
+    'try {} catch (e) {} finally {} ',
+    'switch (v) {} ',
+    'lab: {} ',
+    'function g() {} ',
+    'export function g() {} ',
+    'function g(): { a: 1 } { return x; } ',
+    'class G {} ',
+    'interface G {} ',
+    'switch (v) { case 1: {} ',
+    'switch (v) { case f(() => { switch (v) { case 1: { v; } } }): { if (v) {} ',
+    'switch (v) { case (a: number): number => 1: { if (v) {} ',
+    'v++' + #10 + 'lab: { if (v) {} ',
+    'try {} catch {} ',
+    'async function g() {} ',
+    '@d class G {} ',
+    '@a.b(c) @(d) class G {} ',
+    'namespace N.M {} ',
+    'declare module "x" {} '
+  );
+  TAILS: array[0..23] of string = ('', '', '', '', '', '', '', '', '', '',
+    '', '', '', '', ' }', ' } }', ' } }', ' }', '', '', '', '', '', '');
+var
+  I: Integer;
+begin
+  for I := Low(HEADS) to High(HEADS) do
+    Expect<string>(TransformedSource(HEADS[I] + '<b />;' + TAILS[I],
+      'input.tsx')).ToBe(HEADS[I] + 'createElement("b", null);' + TAILS[I]);
+  Expect<string>(TransformedSource('type Z = void' + #10 + '{' + #10 +
+    '  if (v) {}' + #10 + '  <b />' + #10 + '}', 'input.tsx')).ToBe(
+    'type Z = void' + #10 + '{' + #10 + '  if (v) {}' + #10 +
+    '  createElement("b", null)' + #10 + '}');
+  // The body of a function or class expression, and an object literal, end
+  // no statement.
+  Expect<string>(TransformedSource('const g = class {} <b> (c);', 'input.jsx'))
+    .ToBe('const g = class {} <b> (c);');
+  Expect<string>(TransformedSource('const g = function () {} <b> (c);',
+    'input.jsx')).ToBe('const g = function () {} <b> (c);');
+  Expect<string>(TransformedSource('const g = async function () {} <b> (c);',
+    'input.jsx')).ToBe('const g = async function () {} <b> (c);');
+  Expect<string>(TransformedSource('const g = {} <b> (c);', 'input.jsx'))
+    .ToBe('const g = {} <b> (c);');
+  // `1..return` reads the property `return` of the number `1.`.
+  Expect<string>(TransformedSource('const r = 1..return / <b/>;',
+    'input.jsx')).ToBe('const r = 1..return / createElement("b", null);');
+end;
+
+(* A tag name is created as TypeScript and Babel create it (#3618, #3619): a
+  name with a `-`, whatever its case, a namespaced name and a lowercase name
+  as a string, `this`, a member name and every other name as the value it
+  spells. Whitespace and comments may stand around a `.` or `:`. *)
+procedure TJSXTransformerTests.TestTagNames;
+const
+  CASES: array[0..17, 0..1] of string = (
+    ('<my-element />', '"my-element"'),
+    ('<A-B />', '"A-B"'),
+    ('<a-></a->', '"a-"'),
+    ('<a--b />', '"a--b"'),
+    ('<this-x />', '"this-x"'),
+    ('<a-b></a-b>', '"a-b"'),
+    ('<x.y />', 'x.y'),
+    ('<a.b.c />', 'a.b.c'),
+    ('<x.class />', 'x.class'),
+    ('<this />', 'this'),
+    ('<this.x />', 'this.x'),
+    ('<a:b></a:b>', '"a:b"'),
+    ('<A:B />', '"A:B"'),
+    ('<a :b />', '"a:b"'),
+    ('<$x />', '$x'),
+    ('<_x />', '_x'),
+    ('<a . b></ a /* c */ . b >', 'a.b'),
+    ('<' + #$C3#$A9 + 'x />', #$C3#$A9 + 'x')
+  );
+var
+  I: Integer;
+begin
+  for I := Low(CASES) to High(CASES) do
+    Expect<string>(TransformedSource('const e = ' + CASES[I, 0] + ';',
+      'input.jsx')).ToBe('const e = createElement(' + CASES[I, 1] +
+      ', null);');
+end;
+
+(* What the JSX grammar or TypeScript refuses in a tag name is a syntax error
+  that says what is wrong, and a closing tag that names another element
+  names both. *)
+procedure TJSXTransformerTests.TestTagNameErrors;
+const
+  CASES: array[0..9, 0..1] of string = (
+    ('const e = <\u0061 />;',
+     'JSX: A tag name cannot hold an escape sequence'),
+    ('const e = <a\u0062 />;',
+     'JSX: A tag name cannot hold an escape sequence'),
+    ('const e = <ui.\u0062 />;',
+     'JSX: A tag name cannot hold an escape sequence'),
+    ('const e = <a:\u0062 />;',
+     'JSX: A tag name cannot hold an escape sequence'),
+    ('const e = <a.b-c />;', 'JSX: A member tag name cannot hold "-": <a.b->'),
+    ('const e = <a-b.c />;', 'JSX: A member tag name cannot hold "-": <a-b.>'),
+    ('const e = <a:b.c />;',
+     'JSX: The namespaced tag name <a:b> cannot have a member'),
+    ('const e = <a></b>;',
+     'JSX: Expected closing tag </a> but found </b>'),
+    ('const e = <a.b></a.c>;',
+     'JSX: Expected closing tag </a.b> but found </a.c>'),
+    ('const e = <a ' + #$E9 + '="1" />;',
+     'JSX: Unsupported attribute syntax at "\xe9"')
+  );
+  (* The column of each error: at the escape, the `-` or the `.` that the
+    name cannot hold, after a closing tag that names another element, and at
+    the attribute name that a non-ASCII letter starts. *)
+  COLUMNS: array[0..9] of Integer = (12, 13, 15, 14, 15, 15, 15, 18, 22, 14);
+var
+  I, Line, Column: Integer;
+begin
+  for I := Low(CASES) to High(CASES) do
+  begin
+    Expect<string>(TransformError(CASES[I, 0], Line, Column)).ToBe(CASES[I, 1]);
+    Expect<Integer>(Line).ToBe(1);
+    Expect<Integer>(Column).ToBe(COLUMNS[I]);
+  end;
 end;
 
 begin

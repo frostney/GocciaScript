@@ -618,6 +618,64 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
   }
 });
 
+await section("Runners: a Script's failed static import is located at the name it was run under...", async () => {
+  // #3614: a missing module or export in a Script's static import is reported at the name the Script was run
+  // under, in the text, its code frame and the JSON, as its other errors are; a bytecode Script's at its file's path
+  // with its source's extension, as its frames are.
+  const tmp = makeNativeTmp();
+  try {
+    mkdirSync(join(tmp, "sub"), { recursive: true });
+    writeFileSync(join(tmp, "dep.js"), "export const a = 1;\n");
+    writeFileSync(join(tmp, "sub", "dep.js"), "export const zz = 'sub';\n");
+    const missingModule = 'const q = 1;\nimport "./nope.js";\n';
+    const missingExport = 'const q = 1;\nimport { zz } from "./dep.js";\nconsole.log(zz);\n';
+    const run = (args: string[], source?: string) => {
+      const proc = spawnSync([resolve(RUNNER), ...args, "--source-type=script", "--allow-read=."], {
+        cwd: tmp,
+        stdin: source === undefined ? "ignore" : new TextEncoder().encode(source),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
+    };
+    for (const [what, source, type] of [["a missing module", missingModule, "RuntimeError"],
+      ["a missing export", missingExport, "SyntaxError"]] as const) {
+      writeFileSync(join(tmp, "s.js"), source);
+      for (const [from, args, stdin, name] of [["a file", ["s.js"], undefined, "s.js"],
+        ["stdin", ["-"], source, "<stdin>"]] as const) {
+        const text = run([...args], stdin);
+        if (text.exitCode !== 1 || !text.out.includes(`${type}: `) || !text.out.includes(`  --> ${name}:2:1\n`))
+          throw new Error(`${what} from ${from} should be located at ${name}:2:1: ${text.out}`);
+        if (type === "SyntaxError" && !text.out.includes(`  --> ${name}:2:1\n   1 | const q = 1;\n   2 | import { zz }`))
+          throw new Error(`${what} from ${from} should frame the declaration: ${text.out}`);
+        if (text.out.includes(`--> ${tmp}`)) throw new Error(`${what} from ${from} should not be located at its absolute path: ${text.out}`);
+        const json = JSON.parse(run([...args, "--output=compact-json"], stdin).stdout);
+        const error = json.files?.[0]?.error;
+        if (error?.type !== type || error?.fileName !== name || error?.line !== 2 || error?.column !== 1)
+          throw new Error(`${what} from ${from} should name ${name} in the JSON: ${JSON.stringify(error)}`);
+      }
+    }
+    // a Script of the same name in another directory is located at its own name and resolves from its own directory
+    writeFileSync(join(tmp, "s.js"), missingExport);
+    writeFileSync(join(tmp, "sub", "s.js"), missingExport);
+    const both = JSON.parse(run(["s.js", "sub/s.js", "--output=compact-json"]).stdout);
+    const files = (both.files ?? []).map((file: { fileName: string; ok: boolean; output: string[]; error?: { fileName: string } }) =>
+      [file.fileName, file.ok, file.output.join(""), file.error?.fileName ?? null]);
+    if (!isDeepStrictEqual(files, [["s.js", false, "", "s.js"], ["sub/s.js", true, "sub", null]]))
+      throw new Error(`two Scripts named s.js should stay two Scripts: ${JSON.stringify(both.files)}`);
+    // a bytecode Script is located at its file's path with its source's extension, as its frames are
+    writeFileSync(join(tmp, "s.js"), missingModule);
+    const bundled = spawnSync([resolve(BUNDLER), "s.js", "--source-type=script", "--output=s.gbc"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    if (bundled.exitCode !== 0) throw new Error(`s.js should compile: ${bundled.stdout}${bundled.stderr}`);
+    const fromBytecode = run(["s.gbc"]);
+    if (fromBytecode.exitCode !== 1 || !fromBytecode.out.includes(`  --> ${join(tmp, "s.js")}:2:1\n`))
+      throw new Error(`a bytecode Script's missing module should be located at its source: ${fromBytecode.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
   // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
   // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and
@@ -9312,6 +9370,74 @@ await section("TestRunner: a snapshot whose property shape does not match runs n
   }
 });
 
+await section("TestRunner: a snapshot matcher that stops before it compares keeps its stored entry, as Vitest's does (#3613)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "checked.test.js");
+    const snapshot = join(tmp, "__snapshots__", "checked.test.js.snap");
+    // each test stops its matcher early: a received value that is no object, a shape comparison that throws or does
+    // not match, a serializer that throws, a hint that is no string, a soft failure before a second snapshot, and an
+    // inline matcher over an external entry of the same key
+    const source = [
+      'const throwing = () => ({ get a() { throw new Error("getter threw"); } });',
+      'test("not object", () => { expect(5).toMatchSnapshot({ a: 1 }); });',
+      'test("null", () => { expect(null).toMatchSnapshot({ a: 1 }); });',
+      'test("compare throws", () => { expect(throwing()).toMatchSnapshot({ a: 1 }); });',
+      'test("mismatch", () => { expect({ a: 2 }).toMatchSnapshot({ a: 1 }); });',
+      'test("serializer throws", () => { expect(throwing()).toMatchSnapshot(); });',
+      'test("hint", () => { expect(5).toMatchSnapshot({ a: 1 }, 5); });',
+      'test("soft", () => { expect.soft(5).toMatchSnapshot({ a: 1 }); expect(2).toMatchSnapshot(); });',
+      'test("inline not object", () => { expect(5).toMatchInlineSnapshot({ a: 1 }); });',
+      'test("inline serializer throws", () => { expect(throwing()).toMatchInlineSnapshot(); });',
+      "",
+    ].join("\n");
+    const header = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
+    const entries = (keys: string[]) =>
+      header + keys.map((k) => `exports[\`${k}\`] = \`${k === "soft 2" ? "2" : '"kept"'}\`;\n`).join("\n");
+    const kept = ["compare throws 1", "hint > 5 1", "inline not object 1", "mismatch 1", "not object 1", "null 1",
+      "serializer throws 1", "soft 1", "soft 2"];
+    const seed = entries([...kept.slice(0, 3), "inline serializer throws 1", ...kept.slice(3)]);
+    const notObject = "Error: Received value must be an object when the matcher has properties";
+    const failures = [
+      `Test "not object": ${notObject}`,
+      `Test "null": ${notObject}`,
+      'Test "compare throws": Error: getter threw',
+      'Test "mismatch": Snapshot properties mismatched',
+      'Test "serializer throws": Error: getter threw',
+      `Test "hint": ${notObject}`,
+      `Test "soft": ${notObject}`,
+      `Test "inline not object": ${notObject}`,
+      'Test "inline serializer throws": Error: getter threw',
+    ];
+    // what Vitest 4.1.10 does from the same file: every early exit marks its key checked, but a serializer that
+    // throws under an inline matcher leaves the external entry of its key unchecked, so CI reports it obsolete and
+    // -u removes it
+    for (const [label, extra, env, obsolete, after] of [
+      ["local", [], localEnv, [], seed],
+      ["CI", [], { ...localEnv, CI: "1" }, ["Obsolete snapshot: inline serializer throws 1"], seed],
+      ["update", ["-u"], localEnv, [], entries(kept)],
+    ] as const) {
+      writeFileSync(file, source);
+      mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
+      writeFileSync(snapshot, seed);
+      const proc = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      });
+      const failed: string[] = JSON.parse(proc.stdout.toString()).files[0].failedTests.map((f: string) => f.split("\n")[0]);
+      const written = existsSync(snapshot) ? normalizeLineEndings(readFileSync(snapshot, "utf8")) : null;
+      if (proc.exitCode !== 1 || JSON.stringify(failed) !== JSON.stringify([...failures, ...obsolete]) ||
+          written !== after || readFileSync(file, "utf8") !== source)
+        throw new Error(`${label}: early snapshot exits (exit ${proc.exitCode}), failures ${JSON.stringify(failed)}, file ${JSON.stringify(written)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };
@@ -14999,6 +15125,40 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
     if (containsLine(out, "loop-done"))
       throw new Error(`the eighth refusal should end the run before all 200 calls are made:\n${out}`);
+  } finally {
+    silent.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Runner: a script that catches every refused fetch still ends at --max-memory (ADR 0210)...", async () => {
+  // Each call is let through by net, its URL checked, then charged as it waits; past the limit every call is refused
+  // and the script catches the rejection and goes on. The refusals must count as a row and end the run while the loop
+  // is still calling: when fetch() built a URL object to check the URL, that copy was refused first, what each
+  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const tmp = makeNativeTmp();
+  try {
+    const url = `http://127.0.0.1:${silent.port}/`;
+    const { out, exitCode } = await runFetchScript(
+      tmp,
+      "caught.js",
+      [
+        `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
+        "let refused = 0;",
+        "for (const _ of Array.from({ length: 400 })) {",
+        "  fetch(url).catch(() => { refused++; });",
+        "  await null;",
+        "}",
+        'console.log("loop-done", refused);',
+      ],
+      ["--max-memory=32MiB", "--timeout=20s"],
+    );
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+      throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+    // a line of its own: an error's source excerpt can show the line that prints the word
+    if (/^loop-done \d+$/m.test(out))
+      throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
     clean(tmp);
@@ -22253,6 +22413,97 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
     if (!events.some((event) =>
       event.kind === "net.fetch" && event.decision === "deny" && event.subject === "localhost"))
       throw new Error(`The refused redirect hop should be audited: ${JSON.stringify(events)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: a fetch whose arguments fail to convert sends nothing and writes no net.fetch event...", async () => {
+  // fetch converts its input and every RequestInit member, and runs the Request constructor's checks, before it asks the
+  // net capability (#3628): a call that fails there rejects with its own error, reaches no server and is not audited.
+  // The last call converts, so the server sees one request and the log holds the same events as a run of that call alone.
+  const tmp = makeTmp();
+  const seen: string[] = [];
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        seen.push(new URL(request.url).pathname);
+        return new Response("ok");
+      },
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    const failing = [
+      `await attempt("${base}/getter", { get method() { throw new RangeError("method"); } });`,
+      `await attempt("${base}/enum", { cache: "bogus" });`,
+      `await attempt("${base}/body", { method: "GET", body: "x" });`,
+      `await attempt("${base}/verb", { method: "OPTIONS" });`,
+      `await attempt("${base}/header", { headers: [["bad name", "v"]] });`,
+      `await attempt({ toString() { throw new EvalError("input"); } });`,
+    ];
+    const runCalls = (calls: string[], audit: string) => runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name); });",
+        ...calls,
+        `await attempt("${base}/sent");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    // what the log holds for the one call that converts, without its source position (its line differs between runs)
+    const logOf = (audit: string) =>
+      JSON.stringify(readCapabilityEvents(audit).events.map(({ source, ...event }) => event));
+    const alone = await runCalls([], join(tmp, "alone.jsonl"));
+    if (alone.exitCode !== 0 || alone.json.files?.[0]?.result !== "sent 200")
+      throw new Error(`The call that converts should be sent, got ${alone.exitCode} ${alone.json.files?.[0]?.result}: ${alone.stderr}`);
+    seen.length = 0;
+    const { exitCode, json, stderr } = await runCalls(failing, join(tmp, "conversion.jsonl"));
+    if (exitCode !== 0) throw new Error(`Conversion run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcome = json.files?.[0]?.result;
+    if (outcome !== "RangeError,TypeError,TypeError,TypeError,TypeError,EvalError,sent 200")
+      throw new Error(`Each failed conversion should reject with its own error, got ${outcome}`);
+    if (seen.join(",") !== "/sent")
+      throw new Error(`Only the call that converted should reach the server, got ${JSON.stringify(seen)}`);
+    const log = logOf(join(tmp, "conversion.jsonl"));
+    if (log !== logOf(join(tmp, "alone.jsonl")))
+      throw new Error(`Only the call that converted should be audited: ${log}`);
+    // The URL parses before the Request constructor's checks (#3646). A URL the net layer cannot read is refused with
+    // one audit line, also when a check would fail; a member that fails to convert comes first and writes none; a URL
+    // only the URL Standard refuses (a space in its host) writes none and is not sent
+    seen.length = 0;
+    const urlAudit = join(tmp, "url.jsonl");
+    const urls = await runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name + (e.message.startsWith(\"Invalid fetch URL\") ? \" URL\" : \"\")); });",
+        "await attempt(\"http://[bad\", { method: \"GET\", body: \"x\" });",
+        "await attempt(\"http://[bad\", { cache: \"bogus\" });",
+        `await attempt("http://127.0.0.1 :${server.port}/space");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${urlAudit}`],
+      { timeout: 10_000 },
+    );
+    if (urls.exitCode !== 0) throw new Error(`URL run should exit 0, got ${urls.exitCode}: ${urls.stderr}`);
+    if (urls.json.files?.[0]?.result !== "TypeError URL,TypeError,TypeError URL")
+      throw new Error(`Each bad URL should reject with the URL's error unless a conversion fails first, got ${urls.json.files?.[0]?.result}`);
+    if (seen.length !== 0) throw new Error(`No bad URL should reach the server, got ${JSON.stringify(seen)}`);
+    const fetchEvents = readCapabilityEvents(urlAudit).events
+      .filter((event) => event.kind === "net.fetch")
+      .map(({ decision, subject, reason }) => `${decision} ${subject} ${reason}`);
+    if (fetchEvents.join(",") !== "deny <invalid URL> fetch URL is invalid")
+      throw new Error(`Only the URL the net layer cannot read should be audited, once: ${JSON.stringify(fetchEvents)}`);
   } finally {
     server?.stop(true);
     clean(tmp);
