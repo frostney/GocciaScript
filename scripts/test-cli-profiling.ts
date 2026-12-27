@@ -768,7 +768,9 @@ export function verifyModuleRecordLookupBound(): void {
  * reading every nested group again at each level quadruples it. The type
  * syntax in a return-typed arrow's body inside a conditional is read by the
  * same look-ahead (#3475), and its shapes are checked for both counters;
- * only the arrow probe counter bounds those that hold no type argument list. */
+ * only the arrow probe counter bounds those that hold no type argument list.
+ * A nest with a `/` or a template in it costs the square of its depth, since a
+ * look-ahead drops the tokens it read when one depends on the lexical goal. */
 export function verifyArrowProbeBound(): void {
   const tmp = mkdtemp("goccia-arrow-probes-");
   try {
@@ -796,6 +798,29 @@ export function verifyArrowProbeBound(): void {
           `"${open}${inner}${close}" nested ${depth} deep (.${extension})`).arrowProbeTokens);
       if (!(short > 0) || long > short * 2.5)
         throw new Error(`"${open}${inner}${close}" (.${extension}) must cost arrow probe tokens in proportion to its size: ${short} at 150 levels, ${long} at 300`);
+    }
+
+    // The same with a division after type syntax in brackets, a pattern or a
+    // template (#3643). The first is what a division of a name costs, and the
+    // rest cost no more than the square either: twice the depth, four times
+    // the tokens.
+    const divided: [string, string, string][] = [
+      ["(p = (", "x / 2", ")) => p"],
+      ["(p = (", "new Box<number> / 2", ")) => p"],
+      ["(p = [", "x as Array<number> / 2", "]) => p"],
+      ["(p = `${", "new Box<number> / 2", "}`) => p"],
+      ["({ k = ", "new Box<number> / 2", " }) => k"],
+      ["([k = (", "x as Array<number> / 2", ")]) => k"],
+      ["(p = c ? (", "new Box<number> / 2", ") : 1) => p"],
+      ["(p = (function (q = ", "new Box<number> / 2", ") { return q; })) => p"],
+    ];
+    for (const [open, inner, close] of divided) {
+      const [short, long] = [75, 150].map((depth) =>
+        compileCounters(tmp, `divided-${depth}`, "ts",
+          `const c = 1, x = 3;\nclass Box {}\nconst nest = () => ${open.repeat(depth)}${inner}${close.repeat(depth)};\n`,
+          `"${open}${inner}${close}" nested ${depth} deep (.ts)`, ["--compat-function"]).arrowProbeTokens);
+      if (!(short > 0) || long > short * 4.5)
+        throw new Error(`"${open}${inner}${close}" must cost arrow probe tokens within the square of its depth: ${short} at 75 levels, ${long} at 150`);
     }
 
     // The probe reads the type syntax in a return-typed arrow's body as the
