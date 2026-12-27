@@ -766,6 +766,8 @@ type
     procedure SkipGroupForProbe;
     function ScannedGroupClose(var AScannedUntil: Integer;
       const ACounted: Boolean): Integer;
+    procedure SkipErasedTemplate(var AScannedUntil: Integer);
+    procedure SkipToErasedGroupClose(var AScannedUntil: Integer);
     function ExtractSourceRange(const AStartLine, AStartColumn: Integer): string;
     function ExtractSourceRangeLazy(const AStartLine, AStartColumn: Integer): TGocciaLazySourceText;
     function ConvertNumberLiteral(const ALexeme: string): Double;
@@ -17883,6 +17885,36 @@ begin
   end;
 end;
 
+// Steps over the template at the cursor in a declaration that is erased whole,
+// its substitutions read as ScannedGroupClose reads a group, so that a '/'
+// after `new C<T>` or an asserted type divides there (#3664).
+procedure TGocciaParser.SkipErasedTemplate(var AScannedUntil: Integer);
+var
+  CloseIndex: Integer;
+begin
+  CloseIndex := -1;
+  if Check(gttTemplateHead) then
+    CloseIndex := ScannedGroupClose(AScannedUntil, False);
+  if CloseIndex >= 0 then
+    FCurrent := CloseIndex + 1
+  else
+    SkipTemplateLiteral;
+end;
+
+// The same for the group whose opening bracket is at the cursor: moves to the
+// bracket that closes it, or past the opening one when the brackets in it do
+// not pair by their kinds, for the caller to step over them and report it.
+procedure TGocciaParser.SkipToErasedGroupClose(var AScannedUntil: Integer);
+var
+  CloseIndex: Integer;
+begin
+  CloseIndex := ScannedGroupClose(AScannedUntil, False);
+  if CloseIndex >= 0 then
+    FCurrent := CloseIndex
+  else
+    Advance;
+end;
+
 { Type annotation helpers (Types as Comments) }
 
 // Whether a token can stand on its own as a type operand — a type name, or a
@@ -24273,7 +24305,8 @@ type
     stkTypeParameters
   );
 var
-  StartIndex, TypeAngleDepth, TypeStartIndex, ClosingAngles: Integer;
+  StartIndex, TypeAngleDepth, TypeStartIndex: Integer;
+  ClosingAngles, ScannedUntil: Integer;
   TypeKind: TSkipTypeKind;
   OpenerFollowsImport, InInitializer: Boolean;
   ScanState: TScanLexicalState;
@@ -24454,6 +24487,7 @@ begin
   AliasWalk := StartTypeAliasAngleWalk(StartIndex);
   TypeAngleDepth := 0;
   TypeStartIndex := FCurrent;
+  ScannedUntil := 0;
   TypeKind := stkNone;
   OpenerFollowsImport := False;
   InInitializer := False;
@@ -24491,7 +24525,7 @@ begin
       // miscounted as a structural brace (see SkipTemplateLiteral).
       if CurrentType in [gttTemplateHead, gttTemplate] then
       begin
-        SkipTemplateLiteral;
+        SkipErasedTemplate(ScannedUntil);
         FinishScanTemplate(ScanState);
         Continue;
       end;
@@ -24561,7 +24595,10 @@ begin
           (FCurrent > TypeStartIndex) and
           (FTokens[FCurrent - 1].TokenType = gttImport);
       AdvanceScanLexicalState(ScanState, CurrentType);
-      Advance;
+      if CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+        SkipToErasedGroupClose(ScannedUntil)
+      else
+        Advance;
     end;
   finally
     EndScanLexicalState(ScanState);
@@ -24784,14 +24821,16 @@ begin
 end;
 
 // Skips a '{ ... }' body from its '{', with every brace inside it; nothing
-// when the current token is not a '{'. Template literals are skipped whole,
-// and '/' is scanned operand-aware through the shared scan lexical state so
-// divisions inside computed keys or parameter defaults are not mis-lexed as
-// unterminated regular expressions. Raises when EOF is reached before the
+// when the current token is not a '{'. The body is one group to
+// ScannedGroupClose, which reads the type syntax among its expressions, so a
+// '/' after `new C<T>` or an asserted type divides (#3664). A body whose
+// brackets do not pair by their kinds is stepped over by its braces alone:
+// template literals are skipped whole, and '/' is scanned operand-aware
+// through the shared scan lexical state. Raises when EOF is reached before the
 // body closes so an unclosed body cannot swallow the rest of the file.
 procedure TGocciaParser.SkipBracedBody;
 var
-  Depth: Integer;
+  CloseIndex, Depth, ScannedUntil: Integer;
   OpenBraceToken: TGocciaToken;
   CurrentType: TGocciaTokenType;
   ScanState: TScanLexicalState;
@@ -24799,6 +24838,13 @@ begin
   if not Check(gttLeftBrace) then
     Exit;
   OpenBraceToken := Peek;
+  ScannedUntil := 0;
+  CloseIndex := ScannedGroupClose(ScannedUntil, False);
+  if CloseIndex >= 0 then
+  begin
+    FCurrent := CloseIndex + 1;
+    Exit;
+  end;
   Advance;
   Depth := 1;
   InitScanLexicalState(ScanState);
@@ -24984,7 +25030,7 @@ end;
 // class that is not ambient: `extends A<B>.C` stops at the `.` (#3115).
 procedure TGocciaParser.SkipAmbientClassExtendsExpression;
 var
-  ListIndex: Integer;
+  ListIndex, ScannedUntil: Integer;
   HasPrimary: Boolean;
   CurrentType: TGocciaTokenType;
   OpenToken: TGocciaToken;
@@ -25034,6 +25080,7 @@ begin
   EnterNesting;
   try
     HasPrimary := False;
+    ScannedUntil := 0;
     while Check(gttNew) do
     begin
       Advance;
@@ -25057,7 +25104,7 @@ begin
         gttLeftBrace:
           SkipBracedBody;
         gttTemplate, gttTemplateHead:
-          SkipTemplateLiteral;
+          SkipErasedTemplate(ScannedUntil);
         gttClass:
           SkipAmbientClass(True);
         gttFunction:
@@ -25115,7 +25162,7 @@ begin
         gttLeftBracket:
           SkipBracketedExpression(gttRightBracket);
         gttTemplate, gttTemplateHead:
-          SkipTemplateLiteral;
+          SkipErasedTemplate(ScannedUntil);
         gttLess:
           begin
             ListIndex := FCurrent;
