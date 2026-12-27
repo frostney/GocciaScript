@@ -175,11 +175,17 @@ type
 
   { BeginSetUp's, for EndSetUp }
   TSetUpScope = record
-    { under the engine's limits, and in an entry scope of its own: one that code of an entry's asks for is the entry's }
+    { under the engine's limits, and in an entry scope of its own: one that code of an entry's asks for is the entry's,
+      and one between a test or benchmark file's entry and its suites runs under the limits that entry left them }
     Limited, Scoped: Boolean;
+    { Loads: the step loads modules (BeginSetUpLoads); DiscardOnError: a failure discards its work as a spent limit
+      does }
+    Loads, DiscardOnError: Boolean;
     Rules: TLoadRules;
     Sources: Boolean;
     Entry: TEntryScope;
+    { the audit hook in place when it began (one an entry left between entries), which it puts back }
+    AuditHook: TAuditHook;
   end;
 
   TGocciaEngine = class
@@ -194,6 +200,7 @@ type
     FMeasureInstructions: Boolean;
     FInstructionBudget: IGocciaInstructionBudget;
     FSetupAborted: TGocciaAbort;
+    FSetupAbortFile: UnicodeString;
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
@@ -328,8 +335,14 @@ type
     procedure InstallReadPolicy;
     procedure InstallImportSettings;
     function BeginSetUpLoads: TLoadRules;
-    procedure BeginSetUp(out S: TSetUpScope; Limited: Boolean);
-    procedure EndSetUp(var S: TSetUpScope; Ok: Boolean; var Err: UnicodeString);
+    { a set-up step: what the host reads or evaluates for the engine between entries (a globals module or data file, a
+      --global value, a manifest, a config's virtual modules, a --module definition) runs under the engine's four
+      limits as an entry does: the memory limit, a timeout and an instruction budget of its own (a shared
+      InstructionBudget, when one is attached, is charged instead, as for an entry), and the frame bound. The caller
+      arms the time and instructions inside its try when S.Limited. EndSetUp sets SetupAborted, and SetupAbortFile from
+      Path, when a limit stopped it }
+    procedure BeginSetUp(out S: TSetUpScope; Loads, DiscardOnError: Boolean);
+    procedure EndSetUp(var S: TSetUpScope; const Path: UnicodeString; var Ok: Boolean; var Err: UnicodeString);
     procedure OpenScope(out S: TEntryScope);
     procedure CloseScope(var S: TEntryScope);
     procedure NeedThread;
@@ -347,7 +360,6 @@ type
     function GetValues: IGocciaValues;
     procedure GiveHandles(var R: TGocciaRunResult);
     procedure DropHandles(var R: TGocciaRunResult);
-    function SetUpRunsSteps: Boolean;
     function ProviderRandom(Realm: Integer; out D: Double): Boolean;
     function ProviderClock(Kind: Integer; out Ns: Int64): Boolean;
     function LoadHostEnvironment: Boolean;
@@ -653,9 +665,13 @@ type
     property FailOnUnhandledRejection: Boolean read FFailOnUnhandledRejection write FFailOnUnhandledRejection;
     { 0 for none }
     property TimeoutMs: Int64 read FTimeoutMs write FTimeoutMs;
-    { the limit that stopped the last InjectModuleGlobals (gaNone: none), which the host reports as it reports a
-      run's }
+    { the limit that stopped the last set-up step (gaNone: none): InjectModuleGlobals, InjectDataGlobals,
+      InjectInlineGlobal, DefineModuleManifestVirtualModules, DefineManifestVirtualModules, DefineConfigVirtualModules
+      or DefineInlineVirtualModule, which the host reports as it reports a run's; SetupAbortFile is the file the step
+      read or evaluated then (a config's manifest rather than the config), '' for a --global value or a --module
+      definition }
     property SetupAborted: TGocciaAbort read FSetupAborted;
+    property SetupAbortFile: UnicodeString read FSetupAbortFile;
     property MaxInstructions: Int64 read FMaxInstructions write FMaxInstructions;
     { Count instructions when MaxInstructions is zero. Capped runs always report a count. }
     property MeasureInstructions: Boolean read FMeasureInstructions write FMeasureInstructions;
@@ -1682,17 +1698,37 @@ begin
 end;
 
 function TGocciaEngine.InjectDataGlobals(const Text, Ext, Path: UnicodeString; var Err: UnicodeString): Boolean;
+var S: TSetUpScope;
 begin
   NeedUsable;
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUp(S, False, False);
+  try
+    if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+    Result := Goccia.HostAPI.InjectDataGlobals(Text, Ext, Path, Err);
+    S.Entry.Returned := True;
+  finally
+    EndSetUp(S, Path, Result, Err);
+  end;
 end;
 
 function TGocciaEngine.InjectInlineGlobal(const Name, ValueText: UnicodeString; var Err: UnicodeString): Boolean;
+var S: TSetUpScope;
 begin
   NeedUsable;
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUp(S, False, False);
+  try
+    if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+    Result := Goccia.HostAPI.InjectInlineGlobal(Name, ValueText, Err);
+    S.Entry.Returned := True;
+  finally
+    EndSetUp(S, '', Result, Err);
+  end;
 end;
 
 function TGocciaEngine.DefineConfigVirtualModules(const ConfigPath: UnicodeString; var Err: UnicodeString): Boolean;
@@ -1714,7 +1750,7 @@ begin
   TakeHostError;
   if not HostReady(Err) then Exit(False);
   Result := False;
-  BeginSetUp(S, SetUpRunsSteps);
+  BeginSetUp(S, True, False);
   try
     if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
     if Held then
@@ -1723,22 +1759,42 @@ begin
       Result := Goccia.HostAPI.DefineConfigVirtualModules(ConfigPath, Err);
     S.Entry.Returned := True;
   finally
-    EndSetUp(S, Result, Err);
+    EndSetUp(S, ConfigPath, Result, Err);
   end;
 end;
 
 function TGocciaEngine.DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
+var S: TSetUpScope;
 begin
   NeedUsable;
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUp(S, False, False);
+  try
+    if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+    Result := Goccia.HostAPI.DefineManifestVirtualModules(ManifestPath, Err);
+    S.Entry.Returned := True;
+  finally
+    EndSetUp(S, ManifestPath, Result, Err);
+  end;
 end;
 
 function TGocciaEngine.DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
+var S: TSetUpScope;
 begin
   NeedUsable;
   TakeHostError;
-  Result := HostReady(Err) and Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
+  if not HostReady(Err) then Exit(False);
+  Result := False;
+  BeginSetUp(S, False, False);
+  try
+    if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+    Result := Goccia.HostAPI.DefineInlineVirtualModule(Definition, Base, Err);
+    S.Entry.Returned := True;
+  finally
+    EndSetUp(S, '', Result, Err);
+  end;
 end;
 
 { an entry asked for while the engine runs one (from a host callback: a native function, a module provider): the
@@ -1785,15 +1841,23 @@ begin
   end;
 end;
 
-{ a module of the host's evaluated between entries (S.Scoped), or loaded by code of an entry's }
-procedure TGocciaEngine.BeginSetUp(out S: TSetUpScope; Limited: Boolean);
+{ a set-up step of the host's between entries (S.Scoped): under the engine's limits (S.Limited), or, between a test or
+  benchmark file's entry and its suites, under the limits that entry left them. One asked for from inside an entry or
+  from a callback of another step is that entry's or step's, runs under the limits in force and leaves the record of a
+  spent limit to whoever armed them }
+procedure TGocciaEngine.BeginSetUp(out S: TSetUpScope; Loads, DiscardOnError: Boolean);
 begin
   S := Default(TSetUpScope);
-  S.Limited := Limited;
+  S.Loads := Loads;
+  S.DiscardOnError := DiscardOnError;
   S.Scoped := FEntryDepth = 0;
-  S.Rules := BeginSetUpLoads;
-  S.Sources := JSModuleSourcesEnabled;
-  SetJSModuleSources(FJSModuleSources);
+  S.Limited := S.Scoped and not FSuiteLimits;
+  if Loads then
+  begin
+    S.Rules := BeginSetUpLoads;
+    S.Sources := JSModuleSourcesEnabled;
+    SetJSModuleSources(FJSModuleSources);
+  end;
   if not S.Scoped then
   begin
     S.Entry.Activation := ActivationNow;
@@ -1801,21 +1865,39 @@ begin
   end;
   { what its code calls enters nothing beside it }
   OpenScope(S.Entry);
+  { the suites' discard keeps the marks their entry took }
+  if not S.Limited then Exit;
   TakeMarks;
-  if not Limited then Exit;
   { its code runs under the engine's limits, as an entry's does }
   FSetupAborted := gaNone;
+  FSetupAbortFile := '';
+  TakeAbortedSetUpFile;
+  TakeDataRefused;
+  S.AuditHook := AuditHook;
   { it runs the promise callbacks that steps left }
   if FStepsLeft then ApplyHostHooks;
+  { the decisions its code makes reach the audit log, located where it made them, as an entry's do }
+  if Assigned(FAuditSink) then AuditHook := AuditFromScript;
+  { the memory limit from the first step on: what a step keeps alive stays counted while the entry runs }
   ApplyMemoryLimit;
   SetMaxFrames(FMaxFrames);
 end;
 
-procedure TGocciaEngine.EndSetUp(var S: TSetUpScope; Ok: Boolean; var Err: UnicodeString);
-var Aborted, Drop: Boolean;
+procedure TGocciaEngine.EndSetUp(var S: TSetUpScope; const Path: UnicodeString; var Ok: Boolean;
+  var Err: UnicodeString);
+var Aborted, Drop: Boolean; Spent: UnicodeString;
 begin
-  SetHostLoadRules(S.Rules);
-  SetJSModuleSources(S.Sources);
+  if S.Loads then
+  begin
+    SetHostLoadRules(S.Rules);
+    SetJSModuleSources(S.Sources);
+  end;
+  if not S.Limited then
+  begin
+    { what it marked, a data parse the memory limit refused that its caller handled, goes with it }
+    TakeDataRefused;
+    if LimitAbortKind = 0 then TakeAbortedSetUpFile;
+  end;
   if not S.Scoped then
   begin
     if not S.Entry.Returned then UnwindActivation(S.Entry.Activation);
@@ -1827,13 +1909,31 @@ begin
   Aborted := False;
   if S.Limited then
   begin
+    { the host's own parse of a data file that the memory limit refused (a --global value then falls back to its
+      text, which the step does not let stand), or a refusal still waiting for a back edge or call when the step's code
+      is done: no script can catch either any more, and disarming would drop the second, so the step ends as the spent
+      limit does }
+    if TakeDataRefused or MemoryRefusalOutstanding then EndOnMemoryRefusal;
+    { the last look, as a step's entry has (CloseValues): a step whose native work ran past the deadline with nothing
+      after it to look is stopped by it, not done, unless the host's exception ends it }
+    if not Drop then ObserveStop(True);
     FSetupAborted := AbortOf(LimitAbortKind);
     Aborted := FSetupAborted <> gaNone;
-    if Aborted then Err := AbortErrorMessage;
-    { the work a globals module that failed left goes with it, unless steps have left work, which a failure leaves in
-      place as an entry that throws does; a module that loads leaves its jobs to the entry }
-    Drop := Aborted or not (Ok and not Drop or FStepsLeft);
+    if Aborted then
+    begin
+      Ok := False;
+      Err := AbortErrorMessage;
+      { the file that spent it: a config's manifest, else the file the step was given }
+      Spent := TakeAbortedSetUpFile;
+      if Spent = '' then Spent := Path;
+      { by its full path, as a module's error names it (a report shows it relative under --hide-paths) }
+      if Spent <> '' then FSetupAbortFile := UnicodeString(ExpandFileName(UTF8Encode(Spent)));
+    end;
   end;
+  { the work a step that a limit stopped left goes with it, as does that of a host exception or of a globals module
+    that failed, unless steps have left work, which a failure leaves in place as an entry that throws does; a module
+    that loads leaves its jobs to the entry }
+  Drop := Aborted or ((Drop or (S.Limited and S.DiscardOnError and not Ok)) and not FStepsLeft);
   { each step runs whatever the one before it did: the discard calls the embedder's own Discard, which may raise }
   try
     if Drop then DiscardWork(VUndefined, Err, False);
@@ -1842,17 +1942,14 @@ begin
       { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
       if Aborted then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
     finally
-      if S.Limited then DisarmLimits;
+      if S.Limited then
+      begin
+        AuditHook := S.AuditHook;
+        DisarmLimits;
+      end;
       CloseScope(S.Entry);
     end;
   end;
-end;
-
-{ a manifest's module drains the engine's one queue of promise callbacks, those that steps left included: only then does
-  its evaluation need the engine's limits }
-function TGocciaEngine.SetUpRunsSteps: Boolean;
-begin
-  Result := (FEntryDepth = 0) and FStepsLeft;
 end;
 
 function TGocciaEngine.InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString): Boolean;
@@ -1869,14 +1966,16 @@ begin
   end;
   if not HostReady(Err) then Exit(False);
   Result := False;
-  BeginSetUp(S, True);
+  { a globals module's code runs under the engine's limits, as an entry's does; the work one that failed left goes
+    with it }
+  BeginSetUp(S, True, True);
   { armed inside: a system without room for another thread refuses the deadline its timer }
   try
-    LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+    if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
     Result := Goccia.HostAPI.InjectModuleGlobals(Path, Err);
     S.Entry.Returned := True;
   finally
-    EndSetUp(S, Result, Err);
+    EndSetUp(S, Path, Result, Err);
   end;
 end;
 
@@ -1887,13 +1986,13 @@ begin
   TakeHostError;
   if not HostReady(Err) then Exit(False);
   Result := False;
-  BeginSetUp(S, SetUpRunsSteps);
+  BeginSetUp(S, True, False);
   try
     if S.Limited then LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
     Result := Goccia.HostAPI.DefineModuleManifestVirtualModules(Path, Err);
     S.Entry.Returned := True;
   finally
-    EndSetUp(S, Result, Err);
+    EndSetUp(S, Path, Result, Err);
   end;
 end;
 
@@ -2586,11 +2685,14 @@ begin
     EnvEvaluationMark := ModuleEvaluationStartMark;
     EnvRules := SetHostLoadRules(lrHostEnvironment);
     try
-      { the provider module's code runs under the run's limits, as the entry's does }
+      { the provider module's code runs under the run's limits, as the entry's does, its frame bound included }
       LimitsArm(FTimeoutMs, FMaxInstructions, False, FInstructionBudget);
+      SetMaxFrames(FMaxFrames);
       Compiled := LoadHostEnvironment;
     finally
       SetHostLoadRules(EnvRules);
+      { a refusal still waiting when the provider's code is done: disarming would drop it (EndSetUp) }
+      if MemoryRefusalOutstanding then EndOnMemoryRefusal;
       EnvAbort := AbortKind;
       { the abort's error, read while the limits are still in force }
       if EnvAbort <> 0 then
@@ -2627,6 +2729,8 @@ begin
     R.ErrorMessage := EnvAbortName + ': ' + EnvAbortMessage;
     R.ErrorName := EnvAbortName;
     R.ErrorText := EnvAbortMessage;
+    { the provider spent it, not the entry: a report names its file (Goccia.CLI.FileEngine SetupAbortOf) }
+    R.ErrorFile := UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment)));
   end
   else
   begin

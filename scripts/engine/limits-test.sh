@@ -455,10 +455,10 @@ for kind in pass broken; do
     fails=$((fails + 1))
   fi
 done
-# suites that end with no error to name (a test whose promise never settles): the suite error says so
+# a test whose promise never settles fails alone, once nothing is left to run, and the suites finish with the report
 printf '%s\n' 'test("pending", () => new Promise(() => {}));' > "$D/reason-pending.test.js"
 got=$(timeout 20 "$ENGINE" --test "$D/reason-pending.test.js" 2>&1); rc=$?
-if [ "$got" != '__GOCCIATEST__ {"suiteError":"the test suites did not finish"}' ] || [ $rc -ne 0 ]; then
+if [ "$got" != '__GOCCIATEST__ {"totalTests":1,"passed":0,"failed":1,"skipped":0,"totalRunTests":1,"assertions":1,"suiteErrors":0,"failedTests":[{"name":"Test \"pending\": Test did not finish: it waits on work that never comes","error":""}]}' ] || [ $rc -ne 0 ]; then
   echo "FAIL test-pending-reason (--test): exit $rc, output: $got"; fails=$((fails + 1))
 fi
 
