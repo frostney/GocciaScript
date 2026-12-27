@@ -47,7 +47,7 @@ CI cannot allocate a pseudo-terminal from the CLI harness, so the split is:
 
 ## End of options
 
-`--` ends the options: every argument after it is an input path, also one that starts with `-`. `GocciaRunner -- -app.js` runs the file `-app.js`.
+In a program built on `TGocciaCLIApplication`, `--` ends the options: every argument after it is an input path, also one that starts with `-`. `GocciaRunner -- -app.js` runs the file `-app.js`.
 
 ## Stdin conventions
 
@@ -100,7 +100,7 @@ Be aware that the boundary is not clean everywhere yet. Other errors raised out 
 - Help text is generated from the option declarations. Adding an option with `AddFlag`, `AddString`, `AddInteger`, or `AddRepeatable` and giving it a help string is all that is required — there is no second list to update, and option help should not be duplicated in prose.
 - A command whose input can come from stdin also gets an `Input:` section describing the pipe form, the `-` escape hatch, and the exit code, so `--help` alone answers "why did this just quit?".
 - An option's short name is listed before its long one (`-j, --jobs=<N>`), so the help string does not repeat it. A short option that takes a value accepts it attached (`-j2`, `-j=2`) only when it sets `AllowAttachedShortValue`.
-- What GocciaScript keeps about an option beside lwpt's own properties, such as `WritesHostFile`, `NamesHostPath` or `RequiresTrust`, comes from the class helper in `Goccia.CLI.OptionTraits`. `Goccia.CLI.Arguments` holds the one set of parsing rules every program uses.
+- What GocciaScript keeps about an option beside lwpt's own properties, such as `WritesHostFile`, `NamesHostPath` or `RequiresTrust`, comes from the class helper in `Goccia.CLI.OptionTraits`. `Goccia.CLI.Arguments` holds the one set of parsing rules of every program built on `TGocciaCLIApplication`; `GocciaScriptLoaderBare`, `GocciaTest262Runner`, `GocciaFuzzHarness` and the compliance runners read their own arguments.
 - Every option's help string is a sentence fragment in the imperative or descriptive mood, without a trailing period, matching the existing entries.
 
 ## Adding a new CLI

@@ -772,7 +772,7 @@ begin
 end;
 
 { The IPv4 address in the last four bytes of an IPv4-compatible address
-  (::/96, deprecated by RFC 4291), which IsPrivateAddress judges it by. ::
+  (::/96, deprecated by RFC 4291), which IsPrivateIPAddress judges it by. ::
   and ::1 are addresses of their own. }
 function TryGetCompatibleIPv4(const AAddress: TNetworkAddress;
   out AIPv4: TNetworkAddress): Boolean;

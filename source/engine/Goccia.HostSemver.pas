@@ -489,12 +489,13 @@ begin
   if not Known then raise ESemverError.Create(INVALID_RELEASE + ARelease);
 end;
 
-{ SemVer.prototype.inc on V: its build stays, and its raw text is written again }
-procedure IncrementSemver(var V: TSemver; const ARelease, AIdentifier: AnsiString; AFlags: Integer);
+{ SemVer.prototype.inc on V, whose text is AVersion: its build stays, and its raw text, which an error names, is written
+  again }
+procedure IncrementSemver(var V: TSemver; const AVersion, ARelease, AIdentifier: AnsiString; AFlags: Integer);
 var T: AnsiString; W: TSemver; P: Integer;
 begin
   RefuseIncrement(V, ARelease, AIdentifier, AFlags);
-  if not TryIncrement(V.Raw, ARelease, V.Options, AIdentifier, (AFlags and 12) <> 0, (AFlags and 8) <> 0, T) then
+  if not TryIncrement(AVersion, ARelease, V.Options, AIdentifier, (AFlags and 12) <> 0, (AFlags and 8) <> 0, T) then
     raise ESemverError.Create('invalid increment argument: identifier already exists');
   { the numbers are read on their own: a count past the safe integers is no version, but inc still gives it }
   P := Pos('.', T);
@@ -625,7 +626,7 @@ begin
       { inc(version, options, release, identifier, flags) }
       try
         V := MustParseSemver(A(2), O(3));
-        IncrementSemver(V, A(4), A(5), N(6));
+        IncrementSemver(V, V.Raw, A(4), A(5), N(6));
         Out_ := J(V.Version);
       except
         on ESemverError do Out_ := 'null';
@@ -633,10 +634,10 @@ begin
     end
     else if Op = 'incStrict' then
     begin
-      { SemVer.prototype.inc, with the same arguments }
+      { SemVer.prototype.inc, with the same arguments and the raw text }
       V := MustParseSemver(A(2), O(3));
-      V.Raw := A(2);
-      IncrementSemver(V, A(4), A(5), N(6));
+      V.Raw := A(7);
+      IncrementSemver(V, A(2), A(4), A(5), N(6));
       Out_ := SemverJSON(V);
     end
     else if Op = 'semverMethod' then

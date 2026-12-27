@@ -1,6 +1,6 @@
 unit Goccia.CLI.Arguments;
 
-{ The command line of every GocciaScript program, read by lwpt's cli package
+{ The command line of a TGocciaCLIApplication, read by lwpt's cli package
   under one set of rules. On Linux and macOS the arguments are bytes in the
   locale's code page, while a file name is UTF-8 in every locale (ADR 0340),
   so a value is decoded by what its option says it is. }

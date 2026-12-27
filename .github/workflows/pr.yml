@@ -318,6 +318,9 @@ jobs:
         run: |
           lwpt build --mode release
           lwpt build --mode release win32-exceptions
+          # ci.yml's build stages the program and checks it with its map under these names
+          test -f build/Goccia.Win32Exceptions.Test.exe
+          test -f build/maps/release/Goccia.Win32Exceptions.Test.map
 
   # lwpt compiles test programs where they run, so the Pascal tests' SafeSEH inputs are checked on Windows.
   win32-tests:

@@ -38,7 +38,20 @@ describe("semver.SemVer", () => {
     expect(version.compare("1.2.3-rc")).toBe(1);
     version.major = 2;
     expect(semver.gt(version, "1.9.9")).toBe(true);
+    expect(semver.satisfies(version, ">=2")).toBe(true);
+    expect(new semver.Range(">=2").test(version)).toBe(true);
+    expect(semver.gtr(version, "<2")).toBe(true);
+    expect(semver.maxSatisfying([version, "1.9.9"], "*")).toBe(version);
     expect(version.inc("minor").version).toBe("2.3.0");
+  });
+
+  test("parse() returns a SemVer as it is, whatever the options", () => {
+    const version = new semver.SemVer("1.2.3+b");
+    expect(semver.parse(version, { loose: true })).toBe(version);
+  });
+
+  test("inc() names the text a version was read from", () => {
+    expect(() => new semver.SemVer("v1.2.3").inc("release")).toThrow("version v1.2.3 is not a prerelease");
   });
 
   test("a loose version of 256 characters still compares", () => {

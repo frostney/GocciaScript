@@ -4,7 +4,6 @@
 // internals; registers the module.
 (function (G, n, shared) {
   'use strict';
-  const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into the module
   const { TypeError, String, Number, Symbol } = G;
@@ -34,14 +33,14 @@
     const bits = (o) => (o.loose ? 1 : 0) | (o.includePrerelease ? 2 : 0) | (o.rtl ? 4 : 0);
     const optionsObject = (o) => ({ loose: o.loose, includePrerelease: o.includePrerelease, rtl: o.rtl });
     const typeError = (m) => new TypeError(m);
-    // a list of versions as JSON for the dispatcher: a SemVer stands for its version text
+    // a list of versions as JSON for the dispatcher: a SemVer stands for the text of its fields
     function list(v) {
       if (!ArrayIsArray(v)) throw typeError('Expected an array of versions');
       // no prototype: JSON.stringify reads a list's toJSON, which a script may have put on Array.prototype or
       // Object.prototype
       const r = ObjectSetPrototypeOf([], null);
       // Array.prototype.sort puts undefined last without comparing it, and no range takes it
-      for (let i = 0; i < v.length; i++) if (v[i] !== undefined) append(r, v[i] instanceof SemVer ? String(v[i].version) : String(v[i]));
+      for (let i = 0; i < v.length; i++) if (v[i] !== undefined) append(r, v[i] instanceof SemVer ? semverText(v[i]) : String(v[i]));
       return JSONStringify(r);
     }
 
@@ -182,7 +181,7 @@
     def(SemVer.prototype, 'inc', function (release, identifier, identifierBase) {
       if (typeof release !== 'string') throw notText(release, 'release', 'startsWith');
       const r = call('incStrict', semverText(this), semverBits(this), release, identifier ? String(identifier) : '',
-        incFlags(identifier, identifierBase));
+        incFlags(identifier, identifierBase), String(this.raw));
       writeSemver(this, r);
       return this;
     }, 1);
@@ -197,7 +196,7 @@
       if (this.semver === ANY || version === ANY) return true;
       if (typeof version === 'string' || version instanceof SemVer) {
         const a = comparatorArgs(this);
-        return call('comparatorTest', a[0], a[1], a[2], a[3], a[4], versionText(version));
+        return call('comparatorTest', a[0], a[1], a[2], a[3], a[4], argText(version, optionsOf(this.options)));
       }
       throw typeError(`Invalid version. Must be a string. Got type "${typeof version}".`);
     }, 1);
@@ -210,7 +209,7 @@
     def(Range.prototype, 'format', function () { return this.range; }, 0);
     def(Range.prototype, 'test', function (version) {
       if (!version) return false;
-      return call('rangeTest', String(this.raw), bits(optionsOf(this.options)), versionText(version));
+      return call('rangeTest', String(this.raw), bits(optionsOf(this.options)), argText(version, optionsOf(this.options)));
     }, 1);
     def(Range.prototype, 'intersects', function (range, options) {
       if (!(range instanceof Range)) throw typeError('a Range is required');
@@ -226,7 +225,7 @@
     const pickFrom = (vs, text) => {
       if (text === '') return null;
       for (let i = 0; i < vs.length; i++) {
-        const t = vs[i] instanceof SemVer ? String(vs[i].version) : String(vs[i]);
+        const t = vs[i] instanceof SemVer ? semverText(vs[i]) : String(vs[i]);
         if (t === text) return vs[i];
       }
       return text;
@@ -265,12 +264,12 @@
       return [x, rangeText(b), o];
     }
     const fns = {
-      valid(version, options) { return orNull(() => semverOf(version, options).version); },
+      valid(version, options) { const v = fns.parse(version, options); return v === null ? null : v.version; },
       clean(version, options) {
         if (typeof version !== 'string') throw typeError('version.trim is not a function');
         return nullable(call('clean', version, bits(optionsOf(options))));
       },
-      parse(version, options) { return orNull(() => semverOf(version, options)); },
+      parse(version, options) { return version instanceof SemVer ? version : orNull(() => semverOf(version, options)); },
       inc(version, release, options, identifier, identifierBase) {
         if (typeof options === 'string') { identifierBase = identifier; identifier = options; options = undefined; }
         if (typeof release !== 'string') return null;
@@ -279,7 +278,7 @@
         return call('inc', text, bits(optionsOf(options)), release, identifier ? String(identifier) : '', incFlags(identifier, identifierBase));
       },
       prerelease(version, options) {
-        const v = orNull(() => semverOf(version, options));
+        const v = fns.parse(version, options);
         return v !== null && v.prerelease.length ? v.prerelease : null;
       },
       major(a, loose) { return semverOf(a, loose).major; },
@@ -311,9 +310,9 @@
       compareBuild(a, b, loose) { const p = pair(a, b, loose); return call('compareBuild', p[0], p[1], p[2]); },
       compareLoose(a, b) { return fns.compare(a, b, true); },
       diff(version1, version2) {
-        const a = versionText(version1);
+        const text = (v) => (v instanceof SemVer ? semverText(v) : versionText(v)), a = text(version1);
         if (!isVersion(version2)) call('semver', a, 0);
-        return nullable(call('diff', a, versionText(version2)));
+        return nullable(call('diff', a, text(version2)));
       },
       sort(list_, loose) { return sortList(list_, loose, 1); },
       rsort(list_, loose) { return sortList(list_, loose, -1); },
@@ -324,7 +323,7 @@
         if (!version) return false;
         // a version of another type is refused only once the range reads
         if (!isVersion(version) && fns.validRange(range, options) === null) return false;
-        return call('satisfies', versionText(version), text, bits(optionsOf(options)));
+        return call('satisfies', argText(version, optionsOf(options)), text, bits(optionsOf(options)));
       },
       maxSatisfying(versions, range, options) {
         const text = orNull(() => rangeText(range));
@@ -335,9 +334,9 @@
         return text === null ? null : pickFrom(versions, call('minSatisfying', list(versions), text, bits(optionsOf(options))));
       },
       minVersion(range, loose) { const v = call('minVersion', rangeText(range), bits(optionsOf(loose))); return v === null ? null : semverObject(v); },
-      gtr(version, range, options) { return call('gtr', versionText(version), rangeText(range), bits(optionsOf(options))); },
-      ltr(version, range, options) { return call('ltr', versionText(version), rangeText(range), bits(optionsOf(options))); },
-      outside(version, range, hilo, options) { return call('outside', versionText(version), rangeText(range), String(hilo), bits(optionsOf(options))); },
+      gtr(version, range, options) { return call('gtr', argText(version, optionsOf(options)), rangeText(range), bits(optionsOf(options))); },
+      ltr(version, range, options) { return call('ltr', argText(version, optionsOf(options)), rangeText(range), bits(optionsOf(options))); },
+      outside(version, range, hilo, options) { return call('outside', argText(version, optionsOf(options)), rangeText(range), String(hilo), bits(optionsOf(options))); },
       simplifyRange(versions, range, options) {
         // node-semver sorts the caller's list, and undefined, sorted last, ends the last run
         const v = sortList(versions, options, 0), first = v[0], ranges = [];

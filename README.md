@@ -483,6 +483,7 @@ the run with `-P` (or trust the suite once per checkout with
 
 ```bash
 lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 

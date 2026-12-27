@@ -45,6 +45,8 @@ type
     { mForward: what FetchOverNetwork is given besides }
     Connections: THTTPConnections;
     Cancellation: TNetworkCancellation;
+    { mForward: the request's time, when not 0 }
+    TimeoutMilliseconds: Integer;
     { mTwice: what the first and the second answer returned }
     FirstTaken, SecondTaken: Boolean;
     constructor Create(AMode: TMode);
@@ -206,6 +208,7 @@ begin
       begin
         F := TForwardThread.Create(True);
         F.Request := ARequest;
+        if TimeoutMilliseconds > 0 then F.Request.TimeoutMilliseconds := TimeoutMilliseconds;
         F.Responder := AResponder;
         F.Transport := Self;
         Threads.Add(F);
@@ -687,6 +690,9 @@ begin
     ' return seen;'),
     '["PUT","PUT","PATCH","PATCH","DELETE","DELETE"]', 'forwarded PUT, PATCH and DELETE requests with their bodies');
   Check(T.Last.Method = 'DELETE', 'the transport received method DELETE');
+  T.TimeoutMilliseconds := 200;
+  Expect(RunWith(Ref, 'await fetch(base + "/sleep/5000/late");'), 'threw TypeError: HTTP request timed out',
+    'a forwarded request past its time');
   T.WaitThreads;
 end;
 

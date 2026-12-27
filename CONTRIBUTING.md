@@ -103,6 +103,7 @@ JavaScript end-to-end tests are the **primary** way of testing GocciaScript. Whe
 - Always verify changes by running the JavaScript suite:
 
   ```bash
+  bash fixtures/ffi/build.sh   # once in a new checkout: the library the FFI tests load
   lwpt build testrunner
   ./build/GocciaTestRunner -P tests
   ```

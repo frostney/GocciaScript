@@ -8,6 +8,9 @@
 {$H+}
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
   Classes,
   Process,
   SysUtils;
@@ -30,6 +33,17 @@ begin
     if ForceDirectories(APath) then
       Exit(True);
   Result := False;
+end;
+
+{ Puts AFrom in the place of ATo in one step: a compiler of another build beside this one reads the old include or the new
+  one. Windows' own rename refuses a name that is taken. }
+function ReplaceFile(const AFrom, ATo: string): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := MoveFileExA(PAnsiChar(AFrom), PAnsiChar(ATo), MOVEFILE_REPLACE_EXISTING);
+  {$ELSE}
+  Result := RenameFile(AFrom, ATo);
+  {$ENDIF}
 end;
 
 function GitOutput(const AArguments: array of string): string;
@@ -97,13 +111,9 @@ begin
       Exit;
     if not MakeDirectories(INCLUDE_DIRECTORY) then
       raise Exception.Create('Cannot create ' + INCLUDE_DIRECTORY);
-    { renamed into place: a compiler of another build beside this one reads the old include or the new one }
     StagedPath := IncludePath + '.' + IntToStr(GetProcessID) + '.tmp';
     Lines.SaveToFile(StagedPath);
-    {$IFDEF MSWINDOWS}
-    DeleteFile(IncludePath);
-    {$ENDIF}
-    if not RenameFile(StagedPath, IncludePath) then
+    if not ReplaceFile(StagedPath, IncludePath) then
       raise Exception.Create('Cannot write ' + IncludePath);
   finally
     Existing.Free;

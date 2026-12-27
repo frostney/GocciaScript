@@ -45,13 +45,13 @@ inputs = ["scripts/layout"]
 toolchain = { command = "instantfpc", args = ["scripts/hooks/check-toolchain.pas"] }
 preludes = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/generate-preludes.pas"] }
 version = { command = "instantfpc", args = ["scripts/hooks/version-include.pas"] }
-test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"], inputs = ["scripts/hooks/test262-corrections.pas", "scripts/test262-patches/*"], output = "source/generated/Goccia.Test262Corrections.inc" }
+test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"] }
 
 [pretest]
 toolchain = { command = "instantfpc", args = ["scripts/hooks/check-toolchain.pas"] }
 preludes = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/generate-preludes.pas"] }
 version = { command = "instantfpc", args = ["scripts/hooks/version-include.pas"] }
-test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"], inputs = ["scripts/hooks/test262-corrections.pas", "scripts/test262-patches/*"], output = "source/generated/Goccia.Test262Corrections.inc" }
+test262-corrections = { command = "instantfpc", args = ["scripts/hooks/test262-corrections.pas"] }
 
 [test]
 flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]
@@ -361,7 +361,7 @@ postbuild = { layouts = { command = "sh", args = ["-c", "mkdir -p build/layouts 
 # The exception probes CI runs on 32-bit Windows beside a copy without its SafeSEH table (docs/contributing/win32-safeseh.md).
 [build.win32-exceptions]
 source = "source/shared/Goccia.Win32Exceptions.Test.pas"
-output = "build/Goccia.Win32Exceptions.Test"
+output = "build/Goccia.Win32Exceptions.Test.exe"
 default = false
 target = { os = "win32", architecture = "i386" }
 flags = ["-FaGoccia.TestSupport", "-Fibuild/generated"]

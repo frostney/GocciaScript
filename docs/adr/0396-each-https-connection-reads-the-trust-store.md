@@ -3,7 +3,8 @@
 **Date:** 2026-12-27
 **Area:** `runtime`, `embedding`
 **Refines:** [ADR 0170](0170-fetch-reuses-the-connection-within-an-origin.md), whose shared OpenSSL context this
-replaces. Its other decisions stand.
+replaces. Its reuse of a connection for a redirect, and `Connection: close` only when no reuse can follow, now hold
+only for requests with a connection pool, as `fetch` has. Its other decisions stand.
 **Related:** [ADR 0355](0355-gocciascript-is-an-lwpt-package.md), [#880](https://github.com/frostney/GocciaScript/issues/880),
 [lwpt#708](https://github.com/frostney/lwpt/issues/708)
 
@@ -18,6 +19,9 @@ context for each connection, because its options can give a request trust anchor
 **`fetch` takes the package's behavior.** On Linux each new HTTPS connection makes its own context and reads the trust
 store. GocciaScript keeps no TLS code of its own beside the package. Reading the store once again is work for the
 package ([lwpt#708](https://github.com/frostney/lwpt/issues/708)).
+
+**A request without a connection pool uses one connection for each redirect hop** and asks the server to close it.
+A package download and an embedder's `FetchOverNetwork` without `AConnections` are such requests.
 
 ## Consequences
 

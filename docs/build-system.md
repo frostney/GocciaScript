@@ -94,7 +94,7 @@ During development, always name the needed entries and run only the relevant tes
 lwpt test                                          # Compile and run every *.Test.pas program
 lwpt test source/shared/Goccia.HashMap.Test.pas    # Selected programs
 lwpt test --mode release                           # With the release flags, as CI does
-lwpt test --bail=0                                 # Do not stop at the first failure
+lwpt test --bail=1                                 # Stop at the first failure
 ```
 
 Each program runs with an empty temp folder of its own and fails when it leaves anything there ([Temp Directories in Pascal Tests](testing.md#temp-directories-in-pascal-tests)). The FFI tests load `fixtures/ffi/libfixture.*`: build it first with `bash fixtures/ffi/build.sh`, which needs a C compiler.
@@ -156,6 +156,7 @@ Coverage and profiling output are available from the runner:
 
 ```bash
 lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 
@@ -627,9 +628,8 @@ All compiled binaries go to the `build/` directory:
 | `build/GocciaFuzzHarness` | `source/app/GocciaFuzzHarness.dpr` | Crash harness that drives one input through the lexer, parser, compiler, and VM |
 | `build/GocciaBenchmarkRunner` | `source/app/GocciaBenchmarkRunner.dpr` | Performance benchmark runner for files or stdin input |
 | `build/GocciaBundler` | `source/app/GocciaBundler.dpr` | Bundler (source to `.gbc`) |
-| `build/Goccia.HashMap.Test` | `*.Test.pas` | Pascal unit test binaries |
 
-lwpt compiles in its own per-user cache directory, outside the checkout, and keeps no unit files in it. `build/generated/`, `build/recorders/`, `build/snapshots/` and `build/maps/` hold what the scripts of a build write ([What a Build Writes First](#what-a-build-writes-first)).
+lwpt compiles in a directory of its own for each run, under `.lwpt/sessions/`, and leaves no unit files in `build/`. `build/generated/`, `build/recorders/`, `build/snapshots/` and `build/maps/` hold what the scripts of a build write ([What a Build Writes First](#what-a-build-writes-first)).
 
 ## Compiler Configuration
 

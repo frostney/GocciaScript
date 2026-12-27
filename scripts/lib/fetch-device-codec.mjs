@@ -32,6 +32,7 @@ export const isReadOnlyMethod = (/** @type {string} */ method) => method === 'GE
 export const CLIENT_MESSAGES = {
   timedOut: 'HTTP request timed out',
   redirectRefused: 'redirect refused: the request\'s redirect mode is "error"',
+  userinfo: 'Invalid URL: userinfo is not allowed',
   /** @param {number} limit */
   redirectLimit: (limit) => `redirect limit exceeded: more than ${limit} redirects`,
   /** @param {number} limit */

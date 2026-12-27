@@ -341,10 +341,10 @@ file name, this repository and the environment `npm`.
 default, none with `--no-dir`) at the same path inside it, or under the name in `--dir <path>::<name>`:
 
 ```bash
-node scripts/run-wasi.js build/GocciaTestRunner -P tests/built-ins/Math
+node scripts/run-wasi.js build/wasm32-wasip1/GocciaTestRunner -P tests/built-ins/Math
 ```
 
-`scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu` runs every test file in a module
+`scripts/run-wasm-test-suite.js build/wasm32-wasip1/GocciaTestRunner --icu-data build/wasm-icu` runs every test file in a module
 instance of its own and compares the outcome with `tests/wasm-known-failures.txt`, which names each file that fails on
 WebAssembly, with ICU linked in and its data offered, and why.
 It fails on a file the list does not name, and on a listed file that passes, whose entry then goes; a listed file

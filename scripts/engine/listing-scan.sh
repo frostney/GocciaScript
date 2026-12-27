@@ -16,6 +16,7 @@ if [[ -n "${FPC_TARGET_CPU:-}" ]]; then
 fi
 rm -rf "$units"
 mkdir -p "$units"
+programs=$(python3 scripts/lwpt-flags.py --engine-programs | tr -d '\r')
 while read -r name source; do
   echo "Listing $source..."
   flags=()
@@ -27,17 +28,7 @@ while read -r name source; do
     echo "$source did not compile for the listing scan"
     exit 1
   }
-done <<'PROGRAMS'
-engine source/engine/goccia.dpr
-runner source/app/GocciaRunner.dpr
-testrunner source/app/GocciaTestRunner.dpr
-repl source/app/GocciaREPL.dpr
-benchmarkrunner source/app/GocciaBenchmarkRunner.dpr
-bundler source/app/GocciaBundler.dpr
-test262runner source/app/GocciaTest262Runner.dpr
-fuzzharness source/app/GocciaFuzzHarness.dpr
-loaderbare source/app/GocciaScriptLoaderBare.dpr
-PROGRAMS
+done <<< "$programs"
 python3 scripts/engine/flagscan.py "$units" || {
   echo "A masked test FPC compiled away; rewrite it as a countdown (Goccia.VM's StringToBigIntV does)"
   exit 1

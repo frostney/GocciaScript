@@ -61,6 +61,7 @@ Use `spec.search` when you do not know the clause id, `clause.get` when you do, 
 ## Quick checks
 
 ```bash
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 lwpt build testrunner && ./build/GocciaTestRunner -P tests  # after substantive changes
 lwpt build bundler && ./build/GocciaBundler example.js  # build and run the bundler
 lwpt format --check # before push / PR

@@ -7,7 +7,7 @@
 - **Local setup** — Install Lefthook for pre-commit formatting, then `lefthook install`
 - **Change workflow** — Git and pull request mechanics follow known-good-route `git-workflow`; a GocciaScript change adds spec verification, tests, and docs or ADR updates
 - **Pull request titles** — Conventional Commits, because `cliff.toml` builds the changelog from the squash-merge subject
-- **Verification** — Run the JavaScript suite before every push: `lwpt build testrunner` and `./build/GocciaTestRunner -P tests` ([Testing requirements](../../CONTRIBUTING.md#3-testing-requirements) explains `-P`)
+- **Verification** — Run the JavaScript suite before every push: `lwpt build testrunner` and `./build/GocciaTestRunner -P tests`, after `bash fixtures/ffi/build.sh` in a new checkout ([Testing requirements](../../CONTRIBUTING.md#3-testing-requirements) explains `-P`)
 - **After a merge** — `main` is delivered without a further step: CI runs on it, docs changes go live on the website, and a later nightly prerelease, built from a passing `main` commit that contains the merge, carries the programs ([After a merge](#after-a-merge)); `git-workflow`'s clean-up removes a merged worktree that holds only generated files ([Merged worktrees](#merged-worktrees))
 
 ## Local setup
@@ -95,6 +95,7 @@ stacked branch also needs a [full CI](#full-ci) run before it is marked ready.
 
 ```bash
 lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 

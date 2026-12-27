@@ -3,6 +3,7 @@
 
 Usage: lwpt-flags.py <entry name>       the compiler profile's and the entry's flags, for a script that runs fpc itself
        lwpt-flags.py --names <suffix>   the entries whose name ends in -<suffix>, for lwpt build
+       lwpt-flags.py --engine-programs  the name and source of each engine program that `lwpt build` builds
 """
 
 import pathlib
@@ -17,7 +18,10 @@ def main():
     manifest = pathlib.Path(__file__).resolve().parent.parent / "lwpt.toml"
     project = tomllib.loads(manifest.read_text(encoding="utf-8"))
     entries = project["build"]
-    if arguments[0] == "--names":
+    if arguments[0] == "--engine-programs":
+        lines = [f"{name} {entry['source']}" for name, entry in entries.items()
+                 if entry.get("default", True) and "--engine" in entry.get("postbuild", {}).get("finish", {}).get("args", [])]
+    elif arguments[0] == "--names":
         lines = [name for name in entries if name.endswith("-" + arguments[1])]
     else:
         entry = entries.get(arguments[0], {})

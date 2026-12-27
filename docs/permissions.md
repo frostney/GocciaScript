@@ -130,21 +130,20 @@ site, not the IPv4 host, and NAT64 follows the same rule — so allowing `10.0.0
 does not allow `2002:a00:5::1` or `64:ff9b::a00:5`; name those spellings
 explicitly to reach them.
 
-Private, loopback, link-local, CGNAT, documentation, benchmarking, and similar
-ranges, every one that is not globally reachable, are denied unless they are
-**named**: either the `private` scope is allowed, or the destination address is
-covered by an explicit IP or CIDR allow. An unscoped allow does not name them, but
-an explicit range does, however broad: `0.0.0.0/0` covers loopback, RFC 1918, and
-the `169.254.169.254` metadata address too. An address scope with a port names the
-address for that port only: `127.0.0.1:18765` lifts the private refusal for port
-18765, not for port 22, whether the URL names the address or a host name that
-resolves to it. A `private` **deny** wins over every allow, explicit addresses and
-ranges included. The IANA special-purpose registries for
+Private, loopback, link-local, CGNAT, documentation, benchmarking, and similar ranges, every one
+that is not globally reachable, are denied unless they are **named**: either the `private` scope
+is allowed, or the destination address is covered by an explicit IP or CIDR allow. An unscoped
+allow does not name them, but an explicit range does, however broad: `0.0.0.0/0` covers
+loopback, RFC 1918, and the `169.254.169.254` metadata address too. An address scope with a port
+names the address for that port only: `127.0.0.1:18765` lifts the private refusal for port
+18765, not for port 22, whether the URL names the address or a host name that resolves to it. A
+`private` **deny** wins over every allow, explicit addresses and ranges included. The IANA
+special-purpose registries for
 [IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/) and
-[IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) define these
-ranges. IPv4-mapped, deprecated IPv4-compatible and well-known NAT64
-(`64:ff9b::/96`) addresses are judged as the IPv4 address they carry. A 6to4 address
-(`2002::/16`) is never public, whatever IPv4 address it carries.
+[IPv6](https://www.iana.org/assignments/iana-ipv6-special-registry/) define these ranges.
+IPv4-mapped, deprecated IPv4-compatible and well-known NAT64 (`64:ff9b::/96`) addresses are
+judged as the IPv4 address they carry. A 6to4 address (`2002::/16`) is never public, whatever
+IPv4 address it carries.
 
 Fetch checks the URL's host before lookup and each numeric address before
 connecting. A rejected address is skipped, and the fetch fails with

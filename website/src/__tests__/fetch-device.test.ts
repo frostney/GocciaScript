@@ -293,7 +293,12 @@ describe("the XMLHttpRequest device", () => {
     expect(attempts).toEqual(["203.0.113.1"]);
   });
 
-  const makeNodeRedirectTransport = (statusCode: number) => ({
+  const makeNodeRedirectTransport = (
+    statusCode: number,
+    redirectHeaders: Record<string, string> = {
+      location: "http://93.184.216.35/target",
+    },
+  ) => ({
     request(opts: {
       host: string;
       method: string;
@@ -318,8 +323,8 @@ describe("the XMLHttpRequest device", () => {
           if (opts.host === "93.184.216.34") {
             res.statusCode = statusCode;
             res.statusMessage = "Redirect";
-            res.headers = { location: "http://93.184.216.35/target" };
-            res.rawHeaders = ["Location", "http://93.184.216.35/target"];
+            res.headers = redirectHeaders;
+            res.rawHeaders = Object.entries(redirectHeaders).flat();
             res[Symbol.asyncIterator] = async function* () {};
           } else {
             res.statusCode = 200;
@@ -548,6 +553,25 @@ describe("the XMLHttpRequest device", () => {
       seen[status] = decoder.decode(answer.body);
     }
     expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
+  });
+
+  test("Node WASI host refuses a redirect without a Location in error mode, and one to a URL with userinfo", async () => {
+    const answering = (location: Record<string, string>) => {
+      const redirecting = makeNodeRedirectTransport(302, location);
+      return { transports: { http: redirecting, https: redirecting } };
+    };
+    await expect(
+      performNodeFetch(
+        { ...nodeRedirectBaseRequest(), redirect: "error" },
+        answering({}),
+      ),
+    ).rejects.toThrow('the request\'s redirect mode is "error"');
+    await expect(
+      performNodeFetch(
+        nodeRedirectBaseRequest(),
+        answering({ location: "http://u:p@93.184.216.35/target" }),
+      ),
+    ).rejects.toThrow("userinfo is not allowed");
   });
 
   test("Node WASI host drops every header about the body when a redirect becomes GET", async () => {

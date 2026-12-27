@@ -286,9 +286,12 @@ export async function perform(request, deps = {}) {
     }
     if (!response) throw new DeviceError(failure);
     const location = response.headers.location;
+    if (REDIRECT_STATUSES.has(response.statusCode) && request.redirect === 'error') {
+      response.destroy();
+      throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
+    }
     if (REDIRECT_STATUSES.has(response.statusCode) && location !== undefined && request.redirect !== 'manual') {
       response.destroy();
-      if (request.redirect === 'error') throw new DeviceError(CLIENT_MESSAGES.redirectRefused);
       if (++redirects > MAX_REDIRECTS) throw new DeviceError(CLIENT_MESSAGES.redirectLimit(MAX_REDIRECTS));
       if (
         ((response.statusCode === 301 || response.statusCode === 302) && method === 'POST') ||
@@ -300,6 +303,7 @@ export async function perform(request, deps = {}) {
       }
       // a header's bytes arrive one character each; the built-in client reads Location as UTF-8
       url = new URL(Buffer.from(location, 'latin1').toString('utf8'), url);
+      if (url.username || url.password) throw new DeviceError(CLIENT_MESSAGES.userinfo);
       continue;
     }
     let responseBody;

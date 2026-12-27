@@ -13,6 +13,9 @@
 {$H+}
 
 uses
+  {$IFDEF MSWINDOWS}
+  Windows,
+  {$ENDIF}
   Classes,
   Process,
   SysUtils;
@@ -35,6 +38,17 @@ begin
     if ForceDirectories(APath) then
       Exit(True);
   Result := False;
+end;
+
+{ Puts AFrom in the place of ATo in one step: a compiler of another build beside this one reads the old include or the new
+  one. Windows' own rename refuses a name that is taken. }
+function ReplaceFile(const AFrom, ATo: string): Boolean;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := MoveFileExA(PAnsiChar(AFrom), PAnsiChar(ATo), MOVEFILE_REPLACE_EXISTING);
+  {$ELSE}
+  Result := RenameFile(AFrom, ATo);
+  {$ENDIF}
 end;
 
 procedure Fail(const AMessage: string);
@@ -223,13 +237,9 @@ begin
   { an unchanged include keeps its time, so Goccia.Snapshot does not compile again for it }
   if FileHolds(IncludePath, Text) then
     Exit;
-  { renamed into place: a compiler of another build beside this one reads the old include or the new one }
   WriteText(SnapshotPath, Text);
-  {$IFDEF MSWINDOWS}
-  DeleteFile(IncludePath);
-  {$ENDIF}
-  { Windows renames onto no existing file: a build beside this one that shares the snapshot may have put its own there }
-  if not RenameFile(SnapshotPath, IncludePath) then
+  { Windows replaces no file that is open: a build beside this one that shares the snapshot may have put its own there }
+  if not ReplaceFile(SnapshotPath, IncludePath) then
   begin
     DeleteFile(SnapshotPath);
     if not FileHolds(IncludePath, Text) then

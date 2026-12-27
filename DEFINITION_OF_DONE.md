@@ -12,7 +12,7 @@ Use this gate before handoff, review, or PR creation. A change is not done until
 ## Tests and Verification
 
 - Test coverage follows [Testing](docs/testing.md) and the public-surface testing strategy identified during readiness.
-- **JavaScript suite gate** — Always run `lwpt build testrunner` and `./build/GocciaTestRunner -P tests`. [Testing requirements](CONTRIBUTING.md#3-testing-requirements) explains `-P` and the `--trust` alternative.
+- **JavaScript suite gate** — Always run `lwpt build testrunner` and `./build/GocciaTestRunner -P tests`, after `bash fixtures/ffi/build.sh` in a new checkout. [Testing requirements](CONTRIBUTING.md#3-testing-requirements) explains `-P` and the `--trust` alternative.
 - **Format gate** — Run `lwpt format --check` before push or PR.
 - **Platform gate** — A platform-sensitive change has a green `ci.yml` run dispatched for its current head (see [Workflow — Full CI](docs/contributing/workflow.md#full-ci)); `pr.yml` tests on Linux x64 (its `wasm` job runs the WebAssembly build there, and `win32-link` compiles the production programs for `i386-win32` without running them; `win32-tests` runs the Pascal tests of that target), and the Engine workflow runs the JavaScript suite on the other platforms.
 
