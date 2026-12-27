@@ -7,14 +7,14 @@
 - **Naming** — PascalCase functions, `TGoccia*` classes, `F` prefix fields, `A` prefix parameters, no abbreviations
 - **Constants** — Use centralized constant units (`Goccia.Constants.*`, `Goccia.Keywords.*`, `Goccia.FileExtensions`) instead of hardcoded literals
 - **Performance** — Use `TStringBuffer` (not `TStringBuilder`), purpose-built hash maps (not `TDictionary`) on hot paths, and `TObjectList<T>` type aliases for cross-unit generics
-- **Auto-formatting** — `./format.pas` enforces uses clause ordering, PascalCase naming, and parameter prefixes; see [Tooling](tooling.md) for setup
+- **Auto-formatting** — `lwpt format` enforces uses clause ordering, PascalCase naming, and parameter prefixes; see [Tooling](tooling.md) for setup
 
 **At a glance** (details follow in the subsections):
 
 - **Naming** — PascalCase functions and methods; `TGoccia*` classes; **`F`** = private fields; **`A`** = multi-letter parameters; full words, no abbreviations (exceptions: `AST`, `JSON`, `GocciaREPL`, `ISO`, `Utils`); locals: PascalCase, no underscores, no numeric suffixes
 - **Constants** — `Goccia.Constants.*`, `Goccia.Keywords.*`, `Goccia.FileExtensions` (not string literals)
 - **Performance** — `TStringBuffer` not `TStringBuilder`; purpose-built maps on hot paths; `TObjectList<T>` **named aliases** across units
-- **Formatting** — `./format.pas` + Lefthook; rules under [Tooling](tooling.md)
+- **Formatting** — `lwpt format` + Lefthook; rules under [Tooling](tooling.md)
 
 ## Pascal Conventions
 
@@ -31,6 +31,7 @@ Which sets:
 ```pascal
 {$mode delphiunicode}    // Delphi-compatible mode, UnicodeString by default
 {$H+}                     // Long strings by default
+{$codepage utf8}          // Source files are UTF-8, also for a compiler that runs on Windows
 {$overflowchecks on}     // Runtime overflow checking (off with -dPRODUCTION)
 {$rangechecks on}        // Runtime range checking (off with -dPRODUCTION)
 {$modeswitch advancedrecords}   // Records with methods
@@ -38,7 +39,7 @@ Which sets:
 
 Overflow and range checks are **enabled** in a development build of the Pascal test programs, so they catch an
 out-of-range index or a wrapped integer there. The applications always build with `-dPRODUCTION`
-([Build System — Build Mode Flags](../build-system.md#build-mode-flags)), which turns them off, and the engine's
+([Build System — Compiler Flags](../build-system.md#compiler-flags)), which turns them off, and the engine's
 own units in `source/engine` turn them off in every build (`Goccia.Checks.inc`).
 
 Keep the entire compiler-conditional routine directive sequence on the
@@ -71,7 +72,7 @@ Source files live in six directories under `source/`, each with different naming
 |-----------|---------|-------------|-------------|---------|
 | `source/engine/` | The engine: compiler, bytecode, VM, object model, collector and built-ins, plus its JavaScript preludes in `source/engine/prelude/` | `Goccia.*` | `{$I Goccia.Checks.inc}` after the unit's own mode directives | `Goccia.VM.pas` |
 | `source/units/` | GocciaScript-specific units the engine and the applications share: lexer, parser and AST, the RegExp compiler, modules and packages, coverage and profiling, error text | `Goccia.*` | `{$I Goccia.inc}` | `Goccia.Parser.pas` |
-| `source/shared/` | Reusable infrastructure — not GocciaScript-specific | `Goccia.*`, except the units lwpt's packages will replace | `{$I Goccia.inc}`, which lives here | `Goccia.HashMap.pas`, `Goccia.StringBuffer.pas`, `CLI.Options.pas` |
+| `source/shared/` | Reusable infrastructure — not GocciaScript-specific | `Goccia.*` | `{$I Goccia.inc}`, which lives here | `Goccia.HashMap.pas`, `Goccia.StringBuffer.pas` |
 | `source/generated/` | Generated source and resources consumed by the runtime; do not edit by hand | No required prefix | Generator-defined | `Generated.TimeZoneData.pas`, `Generated.TimeZoneData.res` |
 | `source/app/` | CLI application entrypoints and app-level wiring | `Goccia.*` for units, `Goccia` prefix (no dot) for programs | `{$I Goccia.inc}` | `GocciaTestRunner.dpr`, `Goccia.CLI.Application.pas` |
 | `source/library/` | The shared library's source: its exports for programs in other languages | `Goccia` prefix (no dot) | `{$I Goccia.inc}` | `GocciaLibrary.dpr` |
@@ -80,9 +81,9 @@ Generated units should contain generated data, generated resource links, and the
 
 **When to use `Goccia.*`:** Every hand-written unit. GocciaScript is compiled from source inside other projects, where the units of all packages share one set of names, and lwpt's packages have a `StringBuffer` and a `FileUtils` of their own ([ADR 0355](../adr/0355-gocciascript-is-an-lwpt-package.md)).
 
-**`source/engine/` is outside these Pascal rules.** `./format.pas` covers `source/app`, `source/units`, `source/shared`, `build.pas` and `format.pas`, and the pre-commit format hook skips `source/engine` and the engine's test programs in `scripts/engine`. The engine's units and those programs keep their own style (parameters without the `A` prefix, short type names such as `TValue` and `PObj`, threadvars for engine state) and follow the engine's own [working rules](../engine/README.md#working-rules).
+**`source/engine/` is outside these Pascal rules.** `lwpt format` covers everything `[format]` in `lwpt.toml` names, which leaves `source/engine` out, and the pre-commit format hook also skips the engine's test programs in `scripts/engine`. The engine's units and those programs keep their own style (parameters without the `A` prefix, short type names such as `TValue` and `PObj`, threadvars for engine state) and follow the engine's own [working rules](../engine/README.md#working-rules).
 
-**Units without the prefix:** the command line (`CLI.Options`, `CLI.Parser`, `CLI.Units`), `TestingPascalLibrary` and the HTTP client with the units that only serve it. They keep their names until lwpt's packages replace them ([#880](https://github.com/frostney/GocciaScript/issues/880)).
+**Units without the prefix** come from lwpt's packages. They, such as `CLI.Options`, `HTTPClient`, `Semver` and `TestingPascalLibrary`, live in `.lwpt/modules/`, which `lwpt install` writes: change them in lwpt, not here.
 
 **CLI program naming:** Application `.dpr` files use `Goccia` as a prefix without a dot separator — `GocciaTestRunner.dpr`, `GocciaRunner.dpr`, `GocciaREPL.dpr`. This produces binary names like `build/GocciaTestRunner`.
 
@@ -307,14 +308,14 @@ procedure begin_entry;
 
 **Exception:** External C function bindings (declared with `external`) retain their original C naming (e.g., `clock_gettime`).
 
-This is auto-fixed by `./format.pas`.
+This is auto-fixed by `lwpt format`.
 
 ### Uses Clauses
 
 Each unit in the `uses` clause must appear on its own line, following [Embarcadero's recommended style](https://docwiki.embarcadero.com/RADStudio/Athens/en/Source_Code_Files_Units_and_Their_Structure). Units are grouped by category with a blank line between groups, and sorted alphabetically within each group:
 
 1. **System units** — FPC standard library (`Classes`, `SysUtils`, `Math`, `Generics.Collections`, etc.)
-2. **Third-party / non-prefixed project units** — units without `Goccia.*` prefix and without an `in` path (`HTTPClient`, etc.)
+2. **Third-party / non-prefixed project units** — units without `Goccia.*` prefix and without an `in` path (`CLI.Options`, `HTTPClient`, etc.)
 3. **Project units** — `Goccia.*` namespaced units
 4. **Relative units** — units with an explicit `in` path (`Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas'`, etc.)
 
@@ -332,7 +333,7 @@ uses
   Goccia.FileUtils in 'source/shared/Goccia.FileUtils.pas';
 ```
 
-This ordering is enforced automatically by `./format.pas` via Lefthook pre-commit hook.
+This ordering is enforced automatically by `lwpt format` via Lefthook pre-commit hook.
 
 ### Parameters
 

@@ -11,9 +11,10 @@
 // program linked with its code at other addresses (scripts/layout/ld.bfd),
 // runs repetition r on its binary r, wrapping around, so the repetitions
 // also sample where the linker places code (#1917, ADR 0243); repetition r
-// of both builds uses layout r. Each build's report has the runner's own
-// shape: a benchmark's opsPerSec is the median of its repetitions, its
-// min/max are the slowest and fastest repetition, and
+// of both builds uses layout r. Each repetition also starts the benchmark
+// thread's stack at another place (#3723, ADR 0397). Each build's report has
+// the runner's own shape: a benchmark's opsPerSec is the median of its
+// repetitions, its min/max are the slowest and fastest repetition, and
 // `repetitionOpsPerSec` lists them all, so the comparison's ranges are the
 // spread between whole runs rather than between the rounds of one run.
 //
@@ -105,11 +106,31 @@ function benchmarkFiles(paths) {
 // The binary a repetition runs: its layout, wrapping around.
 const layoutFor = (commands, repetition) => commands[repetition % commands.length];
 
+// Where a repetition's threads start their stacks. A benchmark runs on a
+// thread of its own, glibc puts that thread's variables at the top of its
+// stack, and so their total size decides where in a 4096-byte page the stack
+// starts: always the same place in one binary, another one in a build with a
+// few more bytes of them. Single places run a benchmark more than 20% slower or
+// 10% faster than all others, so each repetition gets a place of its own, the
+// same distance from both builds' first. glibc reads how many bytes to keep
+// free between the two from GLIBC_TUNABLES, 512 without it; a program without
+// glibc ignores the variable.
+const STACK_STEP = 832; // of 4096 bytes, five places far from each other, in whole cache lines
+function stackPlacement(repetition, env = process.env) {
+  const shift = (repetition * STACK_STEP) % 4096;
+  if (shift === 0) return env;
+  // A caller's own size is where repetition 0 starts; glibc takes the last one given.
+  const own = [...(env.GLIBC_TUNABLES ?? '').matchAll(/(?:^|:)glibc\.rtld\.optional_static_tls=(\d+)(?=:|$)/g)].at(-1);
+  const tunable = `glibc.rtld.optional_static_tls=${(own ? Number(own[1]) : 512) + shift}`;
+  return { ...env, GLIBC_TUNABLES: env.GLIBC_TUNABLES ? `${env.GLIBC_TUNABLES}:${tunable}` : tunable };
+}
+
 // One file, one binary, one repetition: the runner's own JSON report of it.
-function runOnce(command, file, outputFile, timeoutMs) {
+function runOnce(command, file, outputFile, timeoutMs, env = process.env) {
   fs.rmSync(outputFile, { force: true });
   const proc = spawnSync(command, [file, '--jobs=1', '--no-progress', '--format=json', `--output=${outputFile}`], {
     encoding: 'utf8',
+    env,
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -312,7 +333,7 @@ function main() {
           fs.copyFileSync(command, copy);
           fs.chmodSync(copy, 0o755);
           copies.push(copy);
-          run = runOnce(copy, file, path.join(tempDir, `${binary.name}.json`), options.timeoutMs);
+          run = runOnce(copy, file, path.join(tempDir, `${binary.name}.json`), options.timeoutMs, stackPlacement(repetition));
         }
         if (run.timedOut) timedOut.add(binary.name);
         binary.runs.get(file).push(run);
@@ -340,4 +361,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, passMemory, report, layoutFor };
+module.exports = { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, passMemory, report, layoutFor, stackPlacement };

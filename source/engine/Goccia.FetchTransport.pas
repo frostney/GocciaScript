@@ -9,7 +9,7 @@ unit Goccia.FetchTransport;
 interface
 
 uses
-  SysUtils, HTTPTypes, Goccia.Capabilities;
+  SysUtils, HTTPClient.Types, Goccia.Capabilities;
 
 type
   { One request a script made with fetch(), as the transport receives it. The engine has already applied everything

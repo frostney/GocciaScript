@@ -159,7 +159,7 @@ end;
 { Gives back all that the engine's units and Free Pascal's runtime keep for the
   calling thread, which has no engine any more. Detaching does not finalize
   thread variables, so the units let go of theirs first. The variables' own
-  place, 82 KiB on Linux x64, is the system's and stays until the thread ends. }
+  place, 84 KiB on Linux x64, is the system's and stays until the thread ends. }
 function ReleaseThread: Boolean;
 begin
   Result := False;

@@ -21,7 +21,7 @@ program PendingStepsTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  Classes, SysUtils, Math, HTTPTypes, Goccia.TimingUtils,
+  Classes, SysUtils, Math, HTTPClient.Types, Goccia.TimingUtils,
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,
@@ -29,7 +29,8 @@ uses
   Goccia.HostAPI,
   Goccia.Promise,
   Goccia.VM,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 const
   { longer than any step here takes on a busy machine }

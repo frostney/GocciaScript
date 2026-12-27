@@ -2,18 +2,18 @@
 # Builds a program of the engine's, or a test program, as a shared library that a launcher loads with dlopen, as a host
 # loads a plugin. What tests the program then tests the engine in a library, where its code and its thread variables
 # lie elsewhere (ADR 0399). Linux x64.
-# Usage: program-as-library.sh <program source> [<compiler option> ...]
-# writes build/library/<name>, to run in the program's place with the program's arguments, for a source <name>.dpr or
-# <name>.pas. Its units go to a directory for the compiler options given: delete build/library for a clean build.
+# Usage: program-as-library.sh <name in [build]> <program source> [<fpc argument> ...]
+# compiles it as scripts/engine/unit-fpc.sh does, with the flags of that entry of lwpt.toml, and writes
+# build/library/<program>, to run in the program's place with the program's arguments.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-source=$1
-shift
+entry=$1
+source=$2
+shift 2
 name=$(basename "${source%.*}")
-units=build/library/units-$(printf '%s ' "$@" | cksum | cut -d' ' -f1)
-mkdir -p "$units"
-main=$units/library_${name//-/_}.dpr
+mkdir -p build/library/sources
+main=build/library/sources/library_${name//-/_}.dpr
 python3 - "$source" "$main" <<'PY'
 import os, re, sys
 source, target = sys.argv[1:]
@@ -27,10 +27,7 @@ text = (text[:start] + "\nfunction run_program: LongInt; cdecl;" + main + "  Res
         "exports run_program;\n\nbegin\nend.\n")
 open(target, "w", encoding="utf-8").write(text)
 PY
-# the options come first: a directory they add (a program's prelude snapshot) is searched before the engine's
-fpc -Cg -vw-n-h-i-l-d-u-t-p-c-x- "$@" -Fusource/engine -Fusource/units -Fusource/shared -Fusource/generated \
-  -Fusource/app -Fisource/engine -Fisource/units -Fisource/shared -Fisource/generated -Fisource/app -Fisource \
-  -FU"$units" -o"build/library/$name.so" "$main"
+scripts/engine/unit-fpc.sh "$entry" -Cg "$@" -o"build/library/$name.so" "$main"
 "${CC:-cc}" -O1 -Wall -Wextra -Werror -o build/library/launch scripts/library/launch.c -ldl
 cat > "build/library/$name" <<'SH'
 #!/bin/sh

@@ -551,7 +551,7 @@ const selfTest = (): number => {
     groups: { engine: ["source/**"] },
     workflows: {
       "w.yml": {
-        build: { reads: ["@engine"], checks: ["format.pas"] },
+        build: { reads: ["@engine"], checks: ["lwpt.toml"] },
         test: { reads: ["tests/**"] },
         report: { reads: ["scripts/report.js"] },
         publish: null,
@@ -563,7 +563,7 @@ const selfTest = (): number => {
     ".github/workflows/w.yml",
     "LICENSE",
     "source/a.pas",
-    "format.pas",
+    "lwpt.toml",
     "tests/a.js",
     "scripts/report.js",
     "docs/a.md",
@@ -685,7 +685,7 @@ const selfTest = (): number => {
   const chain = ["build", "test", "report", "publish"];
   same("a test change runs the build it needs and everything after it", runs(["tests/a.js"]), chain);
   same("an engine change flows through every job after the build", runs(["source/a.pas"]), chain);
-  same("a build check runs the build alone", runs(["format.pas"]), ["build"]);
+  same("a build check runs the build alone", runs(["lwpt.toml"]), ["build"]);
   same("a report script runs its whole chain", runs(["scripts/report.js"]), chain);
   same("a path no job reads runs nothing", runs(["LICENSE"]), []);
   same("an unknown path runs every job", runs(["docs/a.md", "unknown.txt"]), [...chain, "docs"]);

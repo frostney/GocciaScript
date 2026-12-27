@@ -7,8 +7,8 @@ interface
 uses
   SysUtils,
 
-  Goccia.RegExp.&Program,
-  Goccia.RegExp.Compiler;
+  Goccia.RegExp.Compiler,
+  Goccia.RegExp.&Program;
 
 type
   ERegExpRuntimeError = class(Exception);
