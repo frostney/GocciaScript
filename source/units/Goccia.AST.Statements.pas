@@ -765,6 +765,7 @@ type
     FAttributeType: string;
     FExportsTable: TStringStringMap; // exported name -> source name
     FIsStarExport: Boolean;
+    FHasNamespaceName: Boolean;
     FNamespaceNameOffset: Integer;
     FModulePath: string;
     FNamespaceName: string;
@@ -791,6 +792,10 @@ type
     property IsStarExport: Boolean read FIsStarExport;
     property ModulePath: string read FModulePath;
     property NamespaceName: string read FNamespaceName;
+    { export * as <name> from, as against export * from: the name can be the
+      empty string, so its text cannot tell the two apart (#3660) }
+    property HasNamespaceName: Boolean read FHasNamespaceName
+      write FHasNamespaceName;
     property NamespaceNameOffset: Integer read FNamespaceNameOffset
       write FNamespaceNameOffset;
   end;
