@@ -841,7 +841,7 @@ begin
     on E: ETextTooLong do
     begin
       WriteLn('parse error: ', E.Message);
-      Halt(2);
+      Halt(1);
     end;
   end;
   if TestMode then RunTestFile(FileName, SrcText, Limits, EntryProfile.AnnexB);
