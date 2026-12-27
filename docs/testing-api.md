@@ -40,7 +40,7 @@ describe("Feature Name", () => {
 });
 ```
 
-Nested `describe` blocks compose their suite names with ` > ` separators. In the example above, the nested test's suite name would be `"Feature Name > sub-feature"`.
+Nested `describe` blocks compose their suite names with ` > ` separators. In the example above, the nested test's suite name would be `"Feature Name > sub-feature"`. A `describe` function is not called where `describe` is, but once the file's own code and the work it left have run: each suite's function is called in the order the suites were registered, a nested suite's once its parent's has finished, as Vitest 4.1.10's collector calls them. A function that returns a promise, an `async` one say, is awaited before the next is called, so the tests and hooks it registers after an `await` are its suite's, in registration order ([ADR 0392](adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)). A function that throws or rejects fails the file, and none of it runs, as in Vitest. One that never settles, or that `--describe-timeout` ends, aborts its suite: its tests do not run, a suite error fails the file and the rest of the file runs (Vitest has no such timeout and waits for ever). A `test` or `describe` called inside a test or its `beforeEach` hook fails that test with Vitest's message (`Calling the test function inside another test function is not allowed…`), and one called anywhere else once the tests run throws, as it could never run.
 
 ### Importing the API
 
@@ -87,7 +87,7 @@ if (results.failed > 0) {
 }
 ```
 
-`runTests` executes everything registered so far, running the jobs and timers the tests leave until none is left, prints its report unless `showTestResults` is `false`, and returns a result object with `passed`, `failed`, `skipped`, `totalTests`, `totalRunTests`, `assertions`, `duration` (nanoseconds), `suiteErrors`, `failedTests` (one string per failure), and `summary`. It accepts `{ exitOnFirstFailure, showTestResults }`; `exitOnFirstFailure` is accepted for compatibility and does not stop the run.
+`runTests` executes everything registered so far, running the jobs and timers the tests leave until none is left, prints its report unless `showTestResults` is `false`, and returns a result object whose `passed`, `failed`, `skipped`, `totalTests`, `totalRunTests`, `assertions` and `suiteErrors` are counts (numbers), `duration` a number of nanoseconds, `failedTests` an array of strings, one per failure (each suite error's included), and `summary` a string. With `showTestResults: false` it prints none of its report, neither the per-test lines nor the results block. It accepts `{ exitOnFirstFailure, showTestResults }`; `exitOnFirstFailure` is accepted for compatibility and does not stop the run.
 
 `runTests` reports; it does not decide. A failing test does not by itself change `GocciaRunner`'s exit status, because the runner has no notion of a test outcome — the script owns that decision, and throwing on `results.failed > 0` as above is what turns a failure into a non-zero exit. A second `runTests` call resets the statistics and re-runs the whole registry, not just the tests registered since the previous call — registration accumulates for the life of the script.
 
@@ -148,7 +148,7 @@ When `.toMatch()` receives a `RegExp`, the matcher uses regex semantics but does
 
 #### Counting assertions
 
-`expect.assertions(n)` fails a test that does not call `expect` exactly `n` times, and `expect.hasAssertions()` one that never calls it, as in Vitest 4.1.10. Each call of `expect` counts once, before any matcher runs, whatever the matcher then does: it passes, fails, throws while it compares, or is never called. So `const e = expect(1); e.toBe(1); e.not.toBe(2);` counts once, `.not`, `.resolves`, `.rejects` and an `expect.extend` matcher count with their `expect` call, and an asymmetric matcher such as `expect.any(Number)` is no call of `expect`. Calls in a `beforeEach` hook count for the test. `expect.soft(value)` counts once too. The count is checked when the test's body has finished, before its `afterEach` hooks and `onTestFinished` callbacks run, and not at all when the test has already failed, though a soft assertion's failure leaves it to be checked, as in Vitest.
+`expect.assertions(n)` fails a test that does not call `expect` exactly `n` times, and `expect.hasAssertions()` one that never calls it, as in Vitest 4.1.10. Each call of `expect` counts once, before any matcher runs, whatever the matcher then does: it passes, fails, throws while it compares, or is never called. So `const e = expect(1); e.toBe(1); e.not.toBe(2);` counts once, `.not`, `.resolves`, `.rejects` and an `expect.extend` matcher count with their `expect` call, and an asymmetric matcher such as `expect.any(Number)` is no call of `expect`. Calls in a `beforeEach` hook count for the test. `expect.soft(value)` counts once too. The count is checked when the test's body has finished, before its `afterEach` hooks and `onTestFinished` callbacks run, and not at all when the test has already failed, though a soft assertion's failure leaves it to be checked, as in Vitest. `expect(value, message)` takes Vitest's second argument: an assertion error of its matchers, under `.not`, `.resolves` and `.rejects` too, starts with the message, so `expect(1, "one is one").toBe(2)` fails with `one is one: Expected 1 to be 2`; an empty message adds nothing, and an argument after it is ignored.
 
 The `assertions` total of a test run (`Total Assertions` in the results block, `Test Results Assertions` from `GocciaTestRunner`, and `assertions` in the JSON report and in the `runTests` result) adds up, for each test that runs, the calls of `expect` made while the test, its `beforeEach` and `afterEach` hooks and its `onTestFinished` callbacks run, and one for each of its failures that no assertion made, such as an error the test throws, an error a matcher throws while it compares, a failed hook (an assertion a hook throws among them) or an unhandled rejection. Vitest has no such total.
 
@@ -380,7 +380,7 @@ expect(fn).not.toHaveBeenCalledWith(5, 6);
 
 All mock matchers use deep equality for argument and return value comparison: the call matchers as `.toEqual()` does, the return-value matchers without the iterable rule ([Deep equality](#deep-equality)).
 
-**GocciaScript vs Vitest/Jest:** `mock()` and `spyOn()` are standalone globals in GocciaScript (equivalent to `vi.fn()` / `vi.spyOn()` in Vitest or `jest.fn()` / `jest.spyOn()` in Jest). Tests using these APIs are GocciaScript-specific and will not run in Vitest without adaptation. `mock.contexts` stores the `this` value for every call, as in Vitest/Jest. `mock.instances` is present for shape compatibility but always empty: calling a mock (or the shim's `vi.fn()`) with `new` throws a `TypeError`, where Vitest records the instance ([#1278](https://github.com/frostney/GocciaScript/issues/1278)).
+**GocciaScript vs Vitest/Jest:** `mock()` and `spyOn()` are standalone globals in GocciaScript (equivalent to `vi.fn()` / `vi.spyOn()` in Vitest or `jest.fn()` / `jest.spyOn()` in Jest). Tests using these APIs are GocciaScript-specific and will not run in Vitest without adaptation. `mock.contexts` and `mock.instances` store the `this` value of every call, as in Vitest 4.1.10; a call with `new` constructs through the implementation (an empty function without one) and stores the object it made in both, or `undefined` when it threw, so `new C(1)` is `C.mock.instances[0]` also for a class implementation.
 
 ### Lifecycle Hooks
 
@@ -533,7 +533,7 @@ Both patterns work because the test framework awaits a returned Promise, and the
 
 A Promise a timer will settle also works, and settles instantly: the [virtual timer queue](#fake-timers) is run to the next due timer wherever the engine would otherwise be waiting, so `await new Promise((r) => setTimeout(r, 5000))` returns without 5000 milliseconds passing. Under `vi.useFakeTimers()` it does not — the suite owns the clock there, and the test advances it explicitly.
 
-**Important:** A test whose Promise is still pending once the microtasks, pending fetch completions, `Atomics.waitAsync` waits, an embedder's host work and every real-mode timer have run has nothing left that could settle it. It **fails** with `Test did not finish: it waits on work that never comes`, after any soft failure it recorded and the error a `beforeEach` hook or one of its timers threw, and so does a test whose `beforeEach` hook waits that way; its `afterEach` hooks and `onTestFinished` callbacks run, and the next test runs, as Vitest goes on after a test that reached its timeout. A `beforeAll`, `afterAll` or `afterEach` hook or an `onTestFinished` callback that waits the same way still stops the file, which then fails with "the test suites did not finish". So does a test that waits while an interval of its keeps running: the interval spends [the timer limit](errors.md#the-timer-limit), whose error fails the file ([#3694](https://github.com/frostney/GocciaScript/issues/3694)).
+**Important:** A test whose Promise is still pending once the microtasks, pending fetch completions, `Atomics.waitAsync` waits, an embedder's host work and every real-mode timer have run has nothing left that could settle it. It **fails** with `Test did not finish: it waits on work that never comes`, after any soft failure it recorded and the error a `beforeEach` hook or one of its timers threw, and so does a test whose `beforeEach` hook waits that way; its `afterEach` hooks and `onTestFinished` callbacks run, and the next test runs, as Vitest goes on after a test that reached its timeout. A `beforeAll`, `afterAll` or `afterEach` hook or an `onTestFinished` callback that waits the same way still stops the file, which then fails with "the test suites did not finish". A test that waits while an interval keeps running is not idle: it fails alone once the interval spends [the timer limit](errors.md#the-timer-limit), with the limit's error ([Without fake timers](#without-fake-timers)).
 
 When a returned Promise rejects, the failure line reports the reason as `Returned Promise rejected: <reason>`. An `Error` prints as it does in every failure message ([Errors in failure messages](#errors-in-failure-messages)) --- `Error: boom` --- except that a subclass that inherits `Error`'s `name` and has a string `message` is named by its class, such as `MyError: boom`. Any other reason is serialized as a value.
 
@@ -653,7 +653,7 @@ The shim re-exports `goccia:test` and adds the `vi` namespace. `vi` exists only 
 | `vi.unmock` | Supported where the host hoists it; hoisted with `vi.mock`, last directive in source order wins; throws in the module-only opt-in |
 | the unsupported members listed [below](#the-rest-of-the-vi-namespace) | Throws, naming the member and why it cannot be honored |
 
-None of these is a silent no-op, and each names its own reason. `vi.isMockFunction`, `vi.mockObject`, `vi.dynamicImportSettled`, and `vi.defineHelper` are absent, so calling one is an ordinary `is not a function` TypeError ([#1278](https://github.com/frostney/GocciaScript/issues/1278)).
+None of these is a silent no-op, and each names its own reason.
 
 #### `vi.mock` — what is supported
 
@@ -723,7 +723,7 @@ Further divergences from Vitest worth knowing:
 | Member | Status |
 |---|---|
 | `vi.fn`, `vi.spyOn` | Supported — the engine's `mock` and `spyOn`, registered so the bulk members below can drain them |
-| `vi.mocked` | Supported — the identity function it is in Vitest |
+| `vi.mocked`, `vi.isMockFunction`, `vi.defineHelper` | Supported, as in Vitest; a `defineHelper` helper's failure keeps its own stack, where Vitest's points at the caller |
 | `vi.stubGlobal`, `vi.unstubAllGlobals` | Supported |
 | `vi.stubEnv`, `vi.unstubAllEnvs` | Supported, over an injected `process.env` |
 | `vi.clearAllMocks`, `vi.resetAllMocks`, `vi.restoreAllMocks` | Supported |
@@ -731,7 +731,7 @@ Further divergences from Vitest worth knowing:
 | `vi.waitFor`, `vi.waitUntil` | Throws — async polling, which needs a suspension point |
 | `vi.hoisted` | Throws |
 | `vi.doMock`, `vi.doUnmock`, `vi.resetModules` | Throws |
-| `vi.importActual`, `vi.importMock` | Throws |
+| `vi.importActual`, `vi.importMock`, `vi.mockObject`, `vi.dynamicImportSettled` | Throws |
 | `vi.setConfig`, `vi.resetConfig` | Throws |
 
 `vi.stubGlobal` records the value a name held before its **first** stub, so restubbing the same name repeatedly still unwinds to the original, and `vi.unstubAllGlobals` deletes a name that did not exist rather than leaving it behind as an undefined global. `vi.stubEnv` and `vi.unstubAllEnvs` behave the same way over `process.env`, and match Vitest's remaining details: the value is coerced with `String()`, and an `undefined` value deletes the variable instead of setting it.
@@ -787,7 +787,7 @@ test("a timer settles the awaited promise", async () => {
 });
 ```
 
-A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads, after a test body and after its hooks run intervals only while a timer that is not an interval is still pending, and every drain is bounded by [the timer limit](errors.md#the-timer-limit), which the load, each test with its `beforeEach` hooks, each drain after its body or a hook, and the hooks from there to the next test have anew. A test that waits while its timers spend that limit fails with an error that names it: alone when it has a deadline of its own (`--test-timeout`), otherwise with its file. An interval's ticks spending it fail the file even then ([#3694](https://github.com/frostney/GocciaScript/issues/3694)). A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
+A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads, after a test body and after its hooks run intervals only while a timer that is not an interval is still pending, and every drain is bounded by [the timer limit](errors.md#the-timer-limit), which the load (the `describe` functions and what they start with it), each test with its `beforeEach` hooks, each drain after its body or a hook, and the hooks from there to the next test have anew. A test, or its `beforeEach` hook, that waits while timers spend that limit, an interval's ticks included, fails alone with the limit's error, with `--test-timeout` or without it ([ADR 0393](adr/0393-a-test-that-waits-while-timers-spend-the-limit-fails-alone.md)); the timers it started go with it, while an interval the file's own code started keeps running into the next test. A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
 
 Eight more rules make real mode predictable:
 

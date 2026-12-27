@@ -85,6 +85,8 @@ type
     FDirectiveCount: Integer;
     FSourcePath: string;
     FResolve: TGocciaMockResolveFunc;
+    { the place in the test file of the `vi.mock` call whose module is built }
+    FCallLine, FCallColumn: Integer;
     { the nodes left to visit before the next look at the run's limits (CheckCompileLimits) }
     FLimitSteps: Integer;
 
@@ -194,20 +196,51 @@ begin
 end;
 
 
+{ The text that puts what follows it at ALine and AColumn of the test file:
+  a mock module is compiled under the test file's name (Goccia.HostAPI
+  HostModule), so a location in it is the one in the test file the code there
+  was written at. ALine of 0 places nothing. }
+function PlacedAt(const ALine, AColumn: Integer): string;
+begin
+  if ALine <= 0 then
+    Exit('');
+  Result := StringOfChar(#10, ALine - 1);
+  if AColumn > 1 then
+    Result := Result + StringOfChar(' ', AColumn - 1);
+end;
+
 { Builds a module whose only job is to fail on first import. Used for the mock
   shapes the shim cannot generate a module for. Reporting at import time rather
   than at hoist time keeps the failure at the point Vitest would have run the
-  factory, and keeps a file that never imports the module running. }
+  factory, and keeps a file that never imports the module running. The error is
+  made at ALine and AColumn, the `vi.mock` call's place in the test file, which
+  is where its location points. }
 function BuildThrowingModuleSource(const ASpecifier, AErrorConstructor,
-  AMessage: string): string;
+  AMessage: string; const ALine: Integer = 0;
+  const AColumn: Integer = 0): string;
 const
   LB = sLineBreak;
+  THROW_PREFIX = 'throw ';
+var
+  Construction: string;
 begin
-  Result :=
-    '// GocciaScript vi.mock module for "' +
-      EscapeJavaScriptStringLiteral(ASpecifier) + '".' + LB +
-    'throw new ' + AErrorConstructor + '("' +
-      EscapeJavaScriptStringLiteral(AMessage) + '");' + LB;
+  Construction := 'new ' + AErrorConstructor + '("' +
+    EscapeJavaScriptStringLiteral(AMessage) + '")';
+  { `throw ` takes the columns before the call when there are enough of them,
+    else the line before it (a line break after `throw` itself would end the
+    statement) }
+  if ALine <= 0 then
+    Result := THROW_PREFIX + Construction + ';' + LB
+  else if AColumn > Length(THROW_PREFIX) then
+    Result := PlacedAt(ALine, AColumn - Length(THROW_PREFIX)) + THROW_PREFIX +
+      Construction + ';' + LB
+  else if ALine > 1 then
+    Result := PlacedAt(ALine - 1, 1) + THROW_PREFIX + '(' + #10 +
+      StringOfChar(' ', AColumn - 1) + Construction + ');' + LB
+  else
+    Result := THROW_PREFIX + Construction + ';' + LB;
+  Result := Result + '// GocciaScript vi.mock module for "' +
+    EscapeJavaScriptStringLiteral(ASpecifier) + '".' + LB;
 end;
 
 { TGocciaVitestMockHoister }
@@ -255,7 +288,7 @@ var
   Arrow: TGocciaArrowFunctionExpression;
   EmittedKeys: TStringList;
   Entry: TGocciaPropertySourceOrder;
-  ExportsText, FactorySource, Key: string;
+  ExportsText, FactorySource, Key, Prefix: string;
   I: Integer;
   ObjectLiteral: TGocciaObjectExpression;
 begin
@@ -266,7 +299,7 @@ begin
       'GocciaScript vitest compatibility shim: the factory must be an arrow ' +
       'function that directly returns an object literal, for example ' +
       'vi.mock("' + ASpecifier + '", () => ({ value: 1 })). ' +
-      DOCS_REFERENCE));
+      DOCS_REFERENCE, FCallLine, FCallColumn));
 
   Arrow := TGocciaArrowFunctionExpression(AFactory);
   { An async factory resolves to its object only after a microtask, and the
@@ -276,7 +309,7 @@ begin
       '[vitest] vi.mock("' + ASpecifier + '") could not be hoisted by the ' +
       'GocciaScript vitest compatibility shim: an async factory is not ' +
       'supported, because its exports would only exist after the module has ' +
-      'already been linked. Use a synchronous factory. ' + DOCS_REFERENCE));
+      'already been linked. Use a synchronous factory. ' + DOCS_REFERENCE, FCallLine, FCallColumn));
 
   if not (Arrow.Body is TGocciaObjectExpression) then
   begin
@@ -295,14 +328,14 @@ begin
       Exit(BuildThrowingModuleSource(ASpecifier, 'TypeError',
         '[vitest] vi.mock("' + ASpecifier + '", factory?: () => unknown) is ' +
         'not returning an object. Did you mean to return an object with a ' +
-        '"default" key?'));
+        '"default" key?', FCallLine, FCallColumn));
 
     Exit(BuildThrowingModuleSource(ASpecifier, 'Error',
       '[vitest] vi.mock("' + ASpecifier + '") could not be hoisted by the ' +
       'GocciaScript vitest compatibility shim: only a factory that directly ' +
       'returns an object literal is supported, for example ' +
       'vi.mock("' + ASpecifier + '", () => ({ value: 1 })). ' +
-      DOCS_REFERENCE));
+      DOCS_REFERENCE, FCallLine, FCallColumn));
   end;
 
   FactorySource := Copy(AFactory.Span.Source, AFactory.Span.StartOffset + 1,
@@ -311,7 +344,7 @@ begin
     Exit(BuildThrowingModuleSource(ASpecifier, 'Error',
       '[vitest] vi.mock("' + ASpecifier + '") could not be hoisted by the ' +
       'GocciaScript vitest compatibility shim: the factory source text could ' +
-      'not be recovered. ' + DOCS_REFERENCE));
+      'not be recovered. ' + DOCS_REFERENCE, FCallLine, FCallColumn));
 
   ObjectLiteral := TGocciaObjectExpression(Arrow.Body);
   ExportsText := '';
@@ -359,14 +392,14 @@ begin
           'the GocciaScript vitest compatibility shim: the factory object ' +
           'literal uses a spread, a computed key or an accessor, so its ' +
           'export names cannot be determined. List the mocked exports as ' +
-          'plain named properties instead. ' + DOCS_REFERENCE));
+          'plain named properties instead. ' + DOCS_REFERENCE, FCallLine, FCallColumn));
 
       Key := Entry.StaticKey;
       if not IsIdentifierLikeName(Key) then
         Exit(BuildThrowingModuleSource(ASpecifier, 'Error',
           '[vitest] vi.mock("' + ASpecifier + '") could not be hoisted by ' +
           'the GocciaScript vitest compatibility shim: "' + Key + '" is not ' +
-          'usable as an export name. ' + DOCS_REFERENCE));
+          'usable as an export name. ' + DOCS_REFERENCE, FCallLine, FCallColumn));
 
       if EmittedKeys.IndexOf(Key) >= 0 then
         Continue;
@@ -410,12 +443,22 @@ begin
     EmittedKeys.Free;
   end;
 
+  { the factory's text where it was written in the test file, its first line
+    at its own column, so a location inside it is the test file's; the
+    declaration it is assigned in comes on the line before, and the import of
+    vi, which a module may write anywhere, after it }
+  if AFactory.Span.StartLine > 1 then
+    Prefix := PlacedAt(AFactory.Span.StartLine - 1, 1) + 'const ' +
+      ResultBinding + ' = (' + #10 + StringOfChar(' ',
+      AFactory.Span.StartColumn - 1)
+  else
+    Prefix := 'const ' + ResultBinding + ' = (';
   Result :=
-    '// GocciaScript vi.mock factory module for "' +
-      EscapeJavaScriptStringLiteral(ASpecifier) + '".' + LB +
+    Prefix + FactorySource + ')();' + LB +
+    ExportsText +
     'import { vi } from "vitest";' + LB +
-    'const ' + ResultBinding + ' = (' + FactorySource + ')();' + LB +
-    ExportsText;
+    '// GocciaScript vi.mock factory module for "' +
+      EscapeJavaScriptStringLiteral(ASpecifier) + '".' + LB;
 end;
 
 function TGocciaVitestMockHoister.TryResolveSpecifier(const ASpecifier: string;
@@ -510,6 +553,8 @@ begin
     Exit;
   end;
 
+  FCallLine := ACall.Span.StartLine;
+  FCallColumn := ACall.Span.StartColumn;
   if ACall.Arguments.Count < 2 then
   begin
     AddDirective(vmdkMock, Address, Specifier,
@@ -518,7 +563,8 @@ begin
         'implemented by the GocciaScript vitest compatibility shim: ' +
         'automocking would have to deep-wrap the real module''s exports. ' +
         'Pass a factory instead, for example vi.mock("' + Specifier +
-        '", () => ({ value: 1 })). ' + DOCS_REFERENCE));
+        '", () => ({ value: 1 })). ' + DOCS_REFERENCE, FCallLine,
+        FCallColumn));
     Exit;
   end;
 

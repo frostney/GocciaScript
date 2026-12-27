@@ -366,8 +366,11 @@ const
     '  // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its'#10 +
     '  // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'''#10 +
     '  // API''s to run. It has a budget of its own, and so have the hooks that run after it'#10 +
-    '  async function drainTest() {'#10 +
-    '    refill();'#10 +
+    '  // collected: the drain once the suites are collected, which goes on with the load''s budget, since the suites'' callbacks'#10 +
+    '  // ran while the file loaded before (ADR 0392): a chain the load stopped at the limit goes on with the tests, and what'#10 +
+    '  // is left once nothing else runs stays queued, an interval the file started say'#10 +
+    '  async function drainTest(collected = false) {'#10 +
+    '    if (!collected) refill();'#10 +
     '    for (let waits = 0; ;) {'#10 +
     '      const tasks = shared.fetchTasks;'#10 +
     '      if (tasks !== undefined && tasks.pending()) {'#10 +
@@ -381,7 +384,7 @@ const
     '      await yieldTask();'#10 +
     '    }'#10 +
     '    const p = takeError();'#10 +
-    '    discard();'#10 +
+    '    if (!collected) discard();'#10 +
     '    refill();'#10 +
     '    return p;'#10 +
     '  }'#10 +
@@ -581,6 +584,14 @@ const
     '    discard();'#10 +
     '    hostTasks.length = 0;'#10 +
     '  }'#10 +
+    '  // the test runner, after a unit (a test, a suite''s callback) whose wait it ended: the real timers the unit started, and'#10 +
+    '  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit''s time or spends'#10 +
+    '  // its limit; the timers of the units before it, an interval the file''s own code started among them, stay'#10 +
+    '  function abandonOwn() {'#10 +
+    '    parked = null;'#10 +
+    '    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });'#10 +
+    '    hostTasks.length = 0;'#10 +
+    '  }'#10 +
     '  // a test''s or a describe''s own deadline stopped its code wherever it was, a callback''s or the queue''s here: what that'#10 +
     '  // left half done is put right, with the timers that wait kept. outer: what running() gave before that code ran, since'#10 +
     '  // a callback or an advance that called describe goes on'#10 +
@@ -598,7 +609,7 @@ const
     '  }'#10 +
     '  // the host, after a limit or a stop request ended an entry, whose timers it dropped'#10 +
     '  function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }'#10 +
-    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
+    '  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),'#10 +
     '    queue, oneShots, intervals, hostTasks, rearmed, settle };'#10 +
     '  if (exposed) shared.runtimeGlobals.push(''setTimeout'', ''setInterval'', ''clearTimeout'', ''clearInterval'');'#10 +
     '})'#10;

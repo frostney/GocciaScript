@@ -361,7 +361,7 @@ Those permission blocks, and the `unsafe-*` keys some folders set, only take eff
 | `--update-snapshots` / `-u` | Create, update, and prune snapshots |
 | `--update` | Vitest-compatible alias for `--update-snapshots` |
 | `--test-timeout=N` | Per-test timeout in ms (0 disables); the test is marked `TIMEOUT` and the run continues |
-| `--describe-timeout=N` | Per-`describe` timeout in ms (0 disables). It times only the `describe` callback, not the tests it registers; when it fires, the rest of the file does not run ([#1278](https://github.com/frostney/GocciaScript/issues/1278)) |
+| `--describe-timeout=N` | Per-`describe` timeout in ms (0 disables). It times only the `describe` callback, the wait for an `async` one included, not the tests it registers; when it fires, the suite is aborted: its tests do not run, a suite error fails the file, and the rest of the file runs ([Test File Structure](testing-api.md#test-file-structure)) |
 | `--output=json\|compact-json\|<file>` | JSON envelope to stdout (`compact-json` omits `build`, `memory`, `stdout`, `stderr`), or the full envelope to a file |
 | `--no-vitest-compat` | Leave the bare `vitest` specifier unresolved; see [the `vitest` shim](testing-api.md#the-vitest-compatibility-shim) |
 

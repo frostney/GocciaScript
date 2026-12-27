@@ -11716,17 +11716,18 @@ await section("TestRunner: a file that fails with work still queued does not rea
       throw new Error(`TestRunner should drop only the failed hook's timer, got exit ${keptProc.exitCode}: ${keptOutput.slice(-600)}`);
 
     // A describe body whose queued job throws fails the file, and the tests
-    // still run. The first of them pumps timers, and must not be handed the
-    // one the describe body left.
+    // still run. The body runs when the suites are collected (ADR 0392), and
+    // what it left runs then too, as under Vitest 4.1.10: the first test,
+    // which pumps timers, is not handed any of it.
     const collection = join(tmp, "collection.test.js");
     writeFileSync(
       collection,
       [
         'describe("collection", () => {',
-        '  setTimeout(() => console.log("leaked " + "timer ran"), 0);',
-        '  fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
+        '  setTimeout(() => console.log("collected " + "timer ran"), 0);',
+        '  fetch("data:,a").then(() => console.log("collected " + "fetch ran"));',
         '  queueMicrotask(() => { throw new Error("job from a describe body"); });',
-        '  queueMicrotask(() => console.log("leaked " + "job ran"));',
+        '  queueMicrotask(() => console.log("collected " + "job ran"));',
         '  test("runs", async () => {',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
         '    expect(await (await fetch("data:,b")).text()).toBe("b");',
@@ -11741,8 +11742,13 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const collectionOutput = collectionProc.stdout.toString() + collectionProc.stderr.toString();
-    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job|fetch) ran/.test(collectionOutput))
-      throw new Error(`TestRunner should drop what a describe body left pending when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
+    const firstTest = collectionOutput.indexOf("first test ran");
+    const beforeFirstTest = ["job", "fetch", "timer"].every((what) => {
+      const at = collectionOutput.indexOf(`collected ${what} ran`);
+      return at >= 0 && at < firstTest;
+    });
+    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || firstTest < 0 || !beforeFirstTest)
+      throw new Error(`TestRunner should run what a describe body left before the first test when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
   } finally {
     clean(tmp);
   }

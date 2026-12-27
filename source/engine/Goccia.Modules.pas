@@ -156,6 +156,11 @@ function DataParseFailed(const What: UnicodeString): Boolean;
 { the host's tasks a module it evaluates before its entry may wait on, which need no event loop turn (a data: URL's
   fetch task, ADR 0284): runs the next one, Ran telling whether one ran; False when script failed. nil: none }
 var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
+threadvar
+  { the name a host module hook's answer of source (2) is compiled and located under, when it is not the module's
+    key: a vitest mock module's is the test file its factory was written in (Goccia.HostAPI HostModule), so a location
+    in it is the test file's. The loader takes it as the hook returns }
+  HostSourceDiagPath: UnicodeString;
 { this thread's host resolution hook (nil: none) }
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
@@ -2085,11 +2090,12 @@ end;
 
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
-var Path, Src, Err, ErrName, Prov, Refusal: UnicodeString; I: Integer; V: TValue; Compiled, FromFile, Cacheable: Boolean;
-  Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup; Store: TModuleCacheStore;
-  Coverage, Completion: Boolean;
+var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath: UnicodeString; I: Integer; V: TValue;
+  Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
+  Store: TModuleCacheStore; Coverage, Completion: Boolean;
 begin
   Path := Address.Path;
+  SrcDiagPath := '';
   if (Length(Path) >= 2) and (Path[1] = #0) and (Path[2] = #1) then
   begin
     { a resolution the host refused with an error of its own }
@@ -2152,9 +2158,12 @@ begin
   begin
     Src := '';
     I := 0;
+    HostSourceDiagPath := '';
     if Assigned(HostModules) then
       if Address.VirtualKey then I := CallHostModules(Path, '', False, V)
       else I := CallHostModules(Path, Address.FilePath, False, V);
+    SrcDiagPath := HostSourceDiagPath;
+    HostSourceDiagPath := '';
     case I of
       1: Exit(MakeHostModule(Address, V, M));
       2: Src := StrToUnicode(StrOf(V));
@@ -2188,6 +2197,7 @@ begin
   if FromFile then M.Modified := Modified;
   M.Hash := SourceHashOf(Src);
   M.DiagPath := DiagnosticPathOf(Address);
+  if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;
   AddRecord(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);

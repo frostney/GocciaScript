@@ -53,6 +53,8 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     verifyTodoSuites(binary, tmp);
     verifyStalledTests(binary, tmp);
     verifySoftPromiseMatchers(binary, tmp);
+    verifyWaitingIntervals(binary, tmp);
+    verifyAsyncSuites(binary, tmp);
   } finally {
     clean(tmp);
   }
@@ -439,10 +441,117 @@ function verifyStalledTests(binary: string, tmp: string): void {
     'const r = g.runTests({ showTestResults: false });\nconsole.log(JSON.stringify([r.passed, r.failed, r.failedTests]));\n');
   const proc = spawnSync([resolve(RUNNER), script], { stdout: "pipe", stderr: "pipe" });
   const want = JSON.stringify([2, 1, stalled.split(",")]);
-  // the runner prints each failure and its timing around the script's own line
+  // the runner prints its timing around the script's own line
   if (proc.exitCode !== 0 || !normalizeLineEndings(proc.stdout.toString()).split("\n").includes(want))
     throw new Error(`Stalled test under runTests mismatch (exit=${proc.exitCode}, want ${want}):\n` +
       `${proc.stdout.toString()}${proc.stderr.toString()}`);
+}
+
+/**
+ * A test that waits while an interval keeps the event loop busy fails alone with the timer limit's error, with and
+ * without --test-timeout, and the file goes on (#3694): the interval the test started goes with it, the one the file's
+ * own code started keeps ticking in the next test, and a test that finishes while its interval runs passes.
+ */
+function verifyWaitingIntervals(binary: string, tmp: string): void {
+  const limit = "Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have " +
+    "run, and another is due.";
+  const cases: { name: string; source: string[]; failed: string; passed: string }[] = [
+    { name: "interval-waits.js", failed: "s", passed: "2 (66.67%)", source: [
+      'test("a", () => {});',
+      'test("s", async () => { setInterval(() => {}, 10); await new Promise(() => {}); });',
+      'test("b", () => {});',
+    ] },
+    { name: "interval-file.js", failed: "waits", passed: "2 (66.67%)", source: [
+      "let fileTicks = 0, testTicks = 0;",
+      "setInterval(() => { fileTicks++; }, 10);",
+      'test("waits", async () => { setInterval(() => { testTicks++; }, 5); await new Promise(() => {}); });',
+      'test("the file\'s interval ticks, the test\'s is gone", async () => {',
+      "  const own = testTicks, file = fileTicks;",
+      "  await new Promise((r) => setTimeout(r, 50));",
+      "  expect(testTicks).toBe(own);",
+      "  expect(fileTicks).toBeGreaterThan(file);",
+      "});",
+      'test("finishes while its interval runs", async () => {',
+      "  let n = 0;",
+      "  await new Promise((r) => { const i = setInterval(() => { if (++n === 3) { clearInterval(i); r(); } }, 1); });",
+      "  expect(n).toBe(3);",
+      "});",
+    ] },
+  ];
+  for (const { name, source, failed, passed } of cases) {
+    const file = join(tmp, name);
+    writeFileSync(file, source.join("\n") + "\n");
+    for (const options of [[], ["--test-timeout=300"]]) {
+      const run = spawnSync([resolve(binary), "-P", "--no-progress", ...options, file], { stdout: "pipe", stderr: "pipe" });
+      const text = normalizeLineEndings(run.stdout.toString());
+      const summary = text.split("\n").find(line => line.startsWith("Test Results Failed Tests: ")) ?? "";
+      if (run.exitCode !== 1 || !containsLine(text, `Test Results Passed: ${passed}`) ||
+          !containsLine(text, "Test Results Failed: 1 (33.33%)") ||
+          !summary.startsWith(`Test Results Failed Tests: Test "${failed}": ${limit}`))
+        throw new Error(`Waiting interval mismatch (${name} ${options.join(" ")}, exit=${run.exitCode}):\n` +
+          `${text}${run.stderr.toString()}`);
+    }
+  }
+}
+
+/**
+ * A describe callback runs once the file's own code has, and an async one is awaited before the next is collected
+ * (#3673). One that never settles, or that --describe-timeout ends, is a suite error and the rest of the file runs, as
+ * --help says (#1278); one that throws after an await fails the file, as Vitest fails it. Under GocciaRunner's
+ * module-only API, runTests({ showTestResults: false }) prints none of its report (#1278).
+ */
+function verifyAsyncSuites(binary: string, tmp: string): void {
+  const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+  const cases: { name: string; source: string[]; options: string[]; summary: string; passed: string }[] = [
+    { name: "suite-order.js", options: [], summary: "", passed: "3 (100.00%)", source: [
+      "const order = [];",
+      'describe("C", async () => {',
+      '  test("t1", () => { order.push("t1"); });',
+      "  await null;",
+      '  test("t2", () => { order.push("t2"); });',
+      "});",
+      'test("after", () => { expect(order).toEqual(["t1", "t2"]); });',
+    ] },
+    { name: "suite-never.js", options: [], passed: "1 (100.00%)",
+      summary: 'Describe "N": describe did not finish: it waits on work that never comes', source: [
+        'describe("N", async () => { test("in N", () => {}); await new Promise(() => {}); });',
+        'test("after", () => {});',
+      ] },
+    { name: "suite-timeout.js", options: ["--describe-timeout=50"], passed: "1 (100.00%)",
+      summary: 'Describe "slow": describe timed out after 50ms', source: [
+        `describe("slow", () => { ${loop} });`,
+        'test("later", () => {});',
+      ] },
+    { name: "suite-rejects.js", options: [], passed: "", summary: 'Describe "R": Error: late', source: [
+      'describe("R", async () => { await null; throw new Error("late"); });',
+      'test("after", () => {});',
+    ] },
+  ];
+  for (const { name, source, options, summary, passed } of cases) {
+    const file = join(tmp, name);
+    writeFileSync(file, source.join("\n") + "\n");
+    const run = spawnSync([resolve(binary), "-P", "--no-progress", ...options, file], { stdout: "pipe", stderr: "pipe" });
+    const text = normalizeLineEndings(run.stdout.toString());
+    if (run.exitCode !== (summary === "" ? 0 : 1) || !containsLine(text, `Test Results Failed Tests: ${summary}`) ||
+        (passed !== "" && !containsLine(text, `Test Results Passed: ${passed}`)) ||
+        (passed === "" && !containsLine(text, "Test Results Run Tests: 0")))
+      throw new Error(`Async suite mismatch (${name}, exit=${run.exitCode}):\n${text}${run.stderr.toString()}`);
+  }
+  const script = join(tmp, "quiet-module.mjs");
+  writeFileSync(script, [
+    'import * as g from "goccia:test";',
+    'g.test("fails", () => { g.expect(1).toBe(2); });',
+    'g.test("passes", () => {});',
+    "const r = g.runTests({ showTestResults: false });",
+    "console.log(JSON.stringify([r.passed, r.failed, r.failedTests]));",
+    "",
+  ].join("\n"));
+  const proc = spawnSync([resolve(RUNNER), script], { stdout: "pipe", stderr: "pipe" });
+  const out = normalizeLineEndings(proc.stdout.toString());
+  const want = JSON.stringify([1, 1, ['Test "fails": Expected 1 to be 2']]);
+  if (proc.exitCode !== 0 || !out.split("\n").includes(want) || out.includes("\u274C"))
+    throw new Error(`Quiet runTests mismatch (exit=${proc.exitCode}, want ${want} and no failure line):\n` +
+      `${out}${proc.stderr.toString()}`);
 }
 
 /**

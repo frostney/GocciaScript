@@ -252,10 +252,13 @@ const
     '    // ---------------- suites and tests ----------------'#10 +
     '    // mode: run, skip, todo or only, as registered; runMode: the mode of the current run (interpretModes)'#10 +
     '    function newSuite(name, parent, mode) {'#10 +
-    '      return { name, parent, mode, runMode: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };'#10 +
+    '      return { name, parent, mode, runMode: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [],'#10 +
+    '        factory: null, aborted: false };'#10 +
     '    }'#10 +
     '    const root = newSuite('''', null, ''run'');'#10 +
     '    let collectionError = null;'#10 +
+    '    // the suites collection aborted (abortSuite): each fails the file, and the rest of it runs'#10 +
+    '    const suiteErrors = [];'#10 +
     '    // the host work each unit leaves (Goccia.HostAPI''s work natives): rejections with no handler, queued jobs that threw'#10 +
     '    const work = shared && shared.work;'#10 +
     '    // a value''s promise state read from its slots (console.js, n.promiseState): undefined for one that is no Promise'#10 +
@@ -286,40 +289,111 @@ const
     '      requireRegistration(args, name);'#10 +
     '      registerSuite(arg(args, 0), arg(args, 1), mode);'#10 +
     '    }'#10 +
-    '    // the suite title names, its factory fn called now with test, as Vitest 4.1.10''s collector calls it'#10 +
+    '    // a suite and what it registers: its callback (factory) is not called here but once the file''s own code has run'#10 +
+    '    // (collectSuites), as Vitest 4.1.10''s collector calls it'#10 +
     '    function registerSuite(title, fn, mode) {'#10 +
+    '      refuseLate(''suite'');'#10 +
     '      const s = newSuite(title, current, mode);'#10 +
+    '      s.factory = fn;'#10 +
     '      append(current.children, { kind: ''suite'', suite: s });'#10 +
     '      if (mode === ''only'') hasOnly = true;'#10 +
+    '    }'#10 +
+    '    // registration: open while the file''s own code runs and while the suites are collected; once the tests run, a'#10 +
+    '    // test or suite registered then would never run, so it is refused (Vitest 4.1.10 refuses one a test or its'#10 +
+    '    // beforeEach hook registers with these messages). runTests of the module-only API opens it again when it returns'#10 +
+    '    let registration = ''open'';'#10 +
+    '    let inTest = false;'#10 +
+    '    function refuseLate(kind) {'#10 +
+    '      if (registration === ''open'') return;'#10 +
+    '      if (inTest) throw new Error(kind === ''test'''#10 +
+    '        ? ''Calling the test function inside another test function is not allowed. Please put it inside "describe" or "suite" so it can be properly collected.'''#10 +
+    '        : ''Calling the suite function inside test function is not allowed. It can be only called at the top level or inside another suite function.'');'#10 +
+    '      throw new Error(`Calling the ${kind} function after the file''s tests were collected is not allowed. It can be only called at the top level or inside a suite function.`);'#10 +
+    '    }'#10 +
+    '    // Vitest 4.1.10''s collector (#3673): each suite''s callback is called with test in the order the suites were'#10 +
+    '    // registered, a nested suite''s once its parent''s callback has finished, and a callback''s promise is awaited before'#10 +
+    '    // the next is called, so what it registers after an await is still its own suite''s. One suite is collected at a time,'#10 +
+    '    // so current names it across the await. A callback that returns no object is not awaited: a file whose callbacks'#10 +
+    '    // are synchronous is collected in one synchronous pass. undefined when the pass ended, else a promise of its end'#10 +
+    '    const describeTimeoutMs = shared && shared.deadline ? shared.deadline.describeTimeoutMs : 0;'#10 +
+    '    function collectSuites(suite, from) {'#10 +
+    '      const c = suite.children;'#10 +
+    '      for (let i = from; i < c.length; i++) {'#10 +
+    '        if (collectionError !== null) return undefined;'#10 +
+    '        if (c[i].kind !== ''suite'' || c[i].suite.factory === null) continue;'#10 +
+    '        const s = c[i].suite;'#10 +
+    '        const left = collectSuite(s);'#10 +
+    '        if (left !== undefined) return (async () => { await left; return collectSuites(suite, i + 1); })();'#10 +
+    '      }'#10 +
+    '      return undefined;'#10 +
+    '    }'#10 +
+    '    // a suite whose callback met its deadline or waits on work that never comes is aborted: its tests do not run, a suite'#10 +
+    '    // error fails the file, and the file goes on with the next suite (GocciaTestRunner --help: "Aborts the suite and'#10 +
+    '    // continues"); one that threw or rejected fails the file, and nothing of it runs (Vitest discards it whole)'#10 +
+    '    function pruneAborted(suite) {'#10 +
+    '      const kept = filterList(suite.children, (c) => c.kind !== ''suite'' || !c.suite.aborted);'#10 +
+    '      suite.children = kept;'#10 +
+    '      for (let i = 0; i < kept.length; i++) if (kept[i].kind === ''suite'') pruneAborted(kept[i].suite);'#10 +
+    '    }'#10 +
+    '    function abortSuite(s, why) {'#10 +
+    '      s.aborted = true;'#10 +
+    '      append(suiteErrors, `Describe "${fullName(s)}": ${why}`);'#10 +
+    '      // what its callback left on the real timers goes with it; the file''s own stay'#10 +
+    '      if (shared && shared.timers) shared.timers.abandonOwn();'#10 +
+    '    }'#10 +
+    '    // the end of a suite''s callback: the suite that was current comes back, and what the callback rejected belongs to'#10 +
+    '    // no test (checked when the run starts)'#10 +
+    '    function endCollect(saved, mark) {'#10 +
+    '      current = saved;'#10 +
+    '      if (work) {'#10 +
+    '        const taken = work.take(mark);'#10 +
+    '        for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);'#10 +
+    '      }'#10 +
+    '    }'#10 +
+    '    function collectThrew(s, e) {'#10 +
+    '      if (collectionError === null) collectionError = `Describe "${fullName(s)}": ${describeThrown(e)}`;'#10 +
+    '    }'#10 +
+    '    function collectSuite(s) {'#10 +
+    '      const fn = s.factory;'#10 +
+    '      s.factory = null;'#10 +
     '      const saved = current;'#10 +
     '      current = s;'#10 +
-    '      // a describe callback that throws aborts collection: nothing of the file runs, and the file fails with one'#10 +
-    '      // suite error (Vitest discards it whole)'#10 +
     '      const mark = work ? work.mark() : 0;'#10 +
-    '      const describeTimeoutMs = shared && shared.deadline ? shared.deadline.describeTimeoutMs : 0;'#10 +
+    '      if (shared && shared.timers) shared.timers.begin();'#10 +
+    '      let r;'#10 +
     '      try {'#10 +
-    '        // --describe-timeout: the callback (the suite''s registration) under a deadline of its own'#10 +
+    '        // --describe-timeout: the callback (the suite''s registration) under a deadline of its own, the work it waits on'#10 +
+    '        // run inside it'#10 +
     '        if (describeTimeoutMs > 0) {'#10 +
     '          const outer = shared.timers ? shared.timers.running() : null;'#10 +
-    '          const r = shared.deadline.callWithin(FunctionPrototypeBind(fn, undefined, test), describeTimeoutMs);'#10 +
-    '          if (r[0] === ''timeout'' && shared.timers) shared.timers.interrupted(outer);'#10 +
-    '          if (r[0] === ''timeout'' && collectionError === null)'#10 +
-    '            collectionError = `Describe "${fullName(s)}": describe timed out after ${describeTimeoutMs}ms`;'#10 +
-    '          if (r[0] === ''threw'') throw r[1];'#10 +
-    '        } else fn(test);'#10 +
-    '      } catch (e) {'#10 +
-    '        if (collectionError === null) collectionError = `Describe "${fullName(s)}": ${describeThrown(e)}`;'#10 +
-    '      } finally {'#10 +
-    '        current = saved;'#10 +
-    '        // what a describe body rejected belongs to no test: checked when the run starts'#10 +
-    '        if (work) {'#10 +
-    '          const taken = work.take(mark);'#10 +
-    '          for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);'#10 +
-    '        }'#10 +
+    '          const d = shared.deadline.callWithin(FunctionPrototypeBind(fn, undefined, test), describeTimeoutMs);'#10 +
+    '          if (d[0] === ''timeout'') {'#10 +
+    '            if (shared.timers) shared.timers.interrupted(outer);'#10 +
+    '            abortSuite(s, `describe timed out after ${describeTimeoutMs}ms`);'#10 +
+    '          } else if (d[0] === ''threw'') collectThrew(s, d[1]);'#10 +
+    '          else r = d[1];'#10 +
+    '        } else r = fn(test);'#10 +
+    '      } catch (e) { collectThrew(s, e); }'#10 +
+    '      if (r === null || (typeof r !== ''object'' && typeof r !== ''function'') || s.aborted || collectionError !== null) {'#10 +
+    '        endCollect(saved, mark);'#10 +
+    '        return s.aborted || collectionError !== null ? undefined : collectSuites(s, 0);'#10 +
     '      }'#10 +
+    '      return (async () => {'#10 +
+    '        stuckTest = false;'#10 +
+    '        try { await untilStalled(r); } catch (e) { collectThrew(s, e); }'#10 +
+    '        if (stuckTest) {'#10 +
+    '          stuckTest = false;'#10 +
+    '          abortSuite(s, stuckReason !== undefined ? describeThrown(stuckReason) : ''describe did not finish: it waits on work that never comes'');'#10 +
+    '          stuckReason = undefined;'#10 +
+    '        }'#10 +
+    '        endCollect(saved, mark);'#10 +
+    '        if (s.aborted || collectionError !== null) return undefined;'#10 +
+    '        return collectSuites(s, 0);'#10 +
+    '      })();'#10 +
     '    }'#10 +
     '    function addTest(args, name, mode) {'#10 +
     '      requireRegistration(args, name);'#10 +
+    '      refuseLate(''test'');'#10 +
     '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: arg(args, 1), mode, runMode: mode, suite: current });'#10 +
     '      if (mode === ''only'') hasOnly = true;'#10 +
     '    }'#10 +
@@ -799,7 +873,10 @@ const
     '      const fn = typeof second === ''function'' ? second : typeof third === ''function'' ? third : undefined;'#10 +
     '      const title = typeof name === ''string'' ? name'#10 +
     '        : typeof name === ''function'' ? name.name || ''<anonymous>'' : String(name);'#10 +
-    '      if (fn === undefined) append(current.children, { kind: ''suite'', suite: newSuite(title, current, ''todo'') });'#10 +
+    '      if (fn === undefined) {'#10 +
+    '        refuseLate(''suite'');'#10 +
+    '        append(current.children, { kind: ''suite'', suite: newSuite(title, current, ''todo'') });'#10 +
+    '      }'#10 +
     '      else registerSuite(title, fn, ''todo'');'#10 +
     '    });'#10 +
     '    put(describe, ''skipIf'', (...args) => {'#10 +
@@ -826,6 +903,7 @@ const
     '    put(test, ''todo'', (...args) => {'#10 +
     '      if (args.length < 1 || args.length > 2) requireExactly(args, args.length < 1 ? 1 : 2, ''test.todo'');'#10 +
     '      if (typeof arg(args, 0) !== ''string'') throw new TypeError(''test.todo expects first argument to be a string'');'#10 +
+    '      refuseLate(''test'');'#10 +
     '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: null, mode: ''todo'', runMode: ''todo'', suite: current });'#10 +
     '    });'#10 +
     '    put(test, ''skipIf'', (...args) => { requireExactly(args, 1, ''test.skipIf''); return arg(args, 0) ? test.skip : test; });'#10 +
@@ -3693,12 +3771,17 @@ const
     '      return actual;'#10 +
     '    }'#10 +
     ''#10 +
+    '    // expect(actual, message): the message an assertion error of the expectation''s matchers starts with (withMessage)'#10 +
+    '    let messageOf;'#10 +
     '    class Expectation {'#10 +
-    '      #actual; #not; #rejection;'#10 +
-    '      constructor(actual, negated, rejection) { this.#actual = actual; this.#not = negated; this.#rejection = rejection; }'#10 +
-    '      get not() { return new Expectation(this.#actual, true, this.#rejection); }'#10 +
-    '      get resolves() { return new PromiseExpectation(thenable(this.#actual, ''resolves''), this.#not, ''resolves''); }'#10 +
-    '      get rejects() { return new PromiseExpectation(thenable(this.#actual, ''rejects''), this.#not, ''rejects''); }'#10 +
+    '      #actual; #not; #rejection; #message;'#10 +
+    '      constructor(actual, negated, rejection, message) {'#10 +
+    '        this.#actual = actual; this.#not = negated; this.#rejection = rejection; this.#message = message;'#10 +
+    '      }'#10 +
+    '      static { messageOf = (x) => { try { return x.#message; } catch { return undefined; } }; }'#10 +
+    '      get not() { return new Expectation(this.#actual, true, this.#rejection, this.#message); }'#10 +
+    '      get resolves() { return new PromiseExpectation(thenable(this.#actual, ''resolves''), this.#not, ''resolves'', this.#message); }'#10 +
+    '      get rejects() { return new PromiseExpectation(thenable(this.#actual, ''rejects''), this.#not, ''rejects'', this.#message); }'#10 +
     '      // a matcher''s verdict: pass, or fail with the message for its polarity. vitest, when given, makes the reads'#10 +
     '      // Vitest''s message makes on that failure and returns the sides its error carries for the runner'#10 +
     '      #check(ok, message, vitest) {'#10 +
@@ -4174,7 +4257,7 @@ const
     '            }'#10 +
     '          }, reject]);'#10 +
     '        });'#10 +
-    '        put(Expectation.prototype, name, function (...args) {'#10 +
+    '        put(Expectation.prototype, name, withMessage(function (...args) {'#10 +
     '          const callArgs = [this.#actual];'#10 +
     '          for (let i = 0; i < args.length; i++) append(callArgs, args[i]);'#10 +
     '          const r = apply(fn, extendContext(this.#not), callArgs);'#10 +
@@ -4206,7 +4289,7 @@ const
     '          }'#10 +
     '          const outcome = matcherOutcome(r);'#10 +
     '          this.#check(!!outcome.pass, () => message(outcome), () => outcome.sides);'#10 +
-    '        });'#10 +
+    '        }));'#10 +
     '        forwardPromiseMatcher(name);'#10 +
     '      }; }'#10 +
     '    }'#10 +
@@ -4214,23 +4297,50 @@ const
     '    const ALIASES = [[''toBeCalled'', ''toHaveBeenCalled''], [''toBeCalledTimes'', ''toHaveBeenCalledTimes''],'#10 +
     '      [''toBeCalledWith'', ''toHaveBeenCalledWith''], [''toThrowError'', ''toThrow'']];'#10 +
     '    for (let i = 0; i < ALIASES.length; i++) put(Expectation.prototype, ALIASES[i][0], Expectation.prototype[ALIASES[i][1]]);'#10 +
+    '    // expect(actual, message): an assertion error a matcher of the expectation throws, or its promise rejects with,'#10 +
+    '    // starts with the message, as Vitest 4.1.10''s chai prefixes it ("message: ..."); an empty one adds nothing. What is'#10 +
+    '    // no assertion error (an argument the matcher refuses) is left as it is'#10 +
+    '    function withMessage(method) {'#10 +
+    '      const prefixed = (e, m) => {'#10 +
+    '        if (isAssertionError(e)) put(e, ''message'', m + '': '' + e.message);'#10 +
+    '        return e;'#10 +
+    '      };'#10 +
+    '      return function (...args) {'#10 +
+    '        const m = messageOf(this);'#10 +
+    '        if (!m) return apply(method, this, args);'#10 +
+    '        let r;'#10 +
+    '        try { r = apply(method, this, args); } catch (e) { throw prefixed(e, m); }'#10 +
+    '        if (isPromise(r)) return settledByState(r, [(v) => v, (e) => { throw prefixed(e, m); }]);'#10 +
+    '        return r;'#10 +
+    '      };'#10 +
+    '    }'#10 +
+    '    {'#10 +
+    '      const names = ObjectGetOwnPropertyNames(Expectation.prototype);'#10 +
+    '      for (let i = 0; i < names.length; i++) {'#10 +
+    '        const name = names[i];'#10 +
+    '        if (name !== ''constructor'' && name !== ''not'' && name !== ''resolves'' && name !== ''rejects'')'#10 +
+    '          put(Expectation.prototype, name, withMessage(Expectation.prototype[name]));'#10 +
+    '      }'#10 +
+    '    }'#10 +
     ''#10 +
     '    // expect(promise).resolves / .rejects: each matcher waits for the outcome, then runs on the value or the reason'#10 +
     '    // (made in its static block, as Expectation''s custom matchers are: a script reaches the class through the'#10 +
     '    // expectation''s constructor)'#10 +
     '    class PromiseExpectation {'#10 +
-    '      #actual; #not; #mode;'#10 +
-    '      constructor(actual, negated, mode) { this.#actual = actual; this.#not = negated; this.#mode = mode; }'#10 +
-    '      get not() { return new PromiseExpectation(this.#actual, true, this.#mode); }'#10 +
+    '      #actual; #not; #mode; #message;'#10 +
+    '      constructor(actual, negated, mode, message) {'#10 +
+    '        this.#actual = actual; this.#not = negated; this.#mode = mode; this.#message = message;'#10 +
+    '      }'#10 +
+    '      get not() { return new PromiseExpectation(this.#actual, true, this.#mode, this.#message); }'#10 +
     '      static { runPromiseMatcher = (pe, name, args) => {'#10 +
-    '        const actual = pe.#actual, negated = pe.#not, mode = pe.#mode;'#10 +
+    '        const actual = pe.#actual, negated = pe.#not, mode = pe.#mode, message = pe.#message;'#10 +
     '        // Vitest''s messages: chai''s inspect of the value, cut at 40 characters'#10 +
     '        const handlers = ['#10 +
     '          (v) => {'#10 +
     '            if (mode === ''rejects'')'#10 +
     '              failed(`promise resolved "${loupeText(v, 40)}" instead of rejecting`,'#10 +
     '                { actual: v, expected: new Error(''rejected promise''), showDiff: true });'#10 +
-    '            const ex = new Expectation(v, negated, false);'#10 +
+    '            const ex = new Expectation(v, negated, false, message);'#10 +
     '            return apply(ex[name], ex, args);'#10 +
     '          },'#10 +
     '          (e) => {'#10 +
@@ -4239,7 +4349,7 @@ const
     '              put(error, ''cause'', e);'#10 +
     '              throw error;'#10 +
     '            }'#10 +
-    '            const ex = new Expectation(e, negated, true);'#10 +
+    '            const ex = new Expectation(e, negated, true, message);'#10 +
     '            return apply(ex[name], ex, args);'#10 +
     '          }];'#10 +
     '        // a Promise of the realm by its own state; anything else, a thenable or another realm''s Promise, adopted as'#10 +
@@ -4299,11 +4409,13 @@ const
     ''#10 +
     '    // each call counts for expect.assertions and expect.hasAssertions before anything else runs, as Vitest counts its'#10 +
     '    // expect calls: whatever the matcher then does, passes, fails, throws or is never called'#10 +
+    '    // expect(actual, message): Vitest 4.1.10''s second argument, the message its failures start with (withMessage);'#10 +
+    '    // what follows it is ignored, as Vitest ignores it'#10 +
     '    function expect(...args) {'#10 +
     '      assertionCount++;'#10 +
-    '      requireExactly(args, 1, ''expect'');'#10 +
+    '      if (args.length < 1) requireExactly(args, 1, ''expect'');'#10 +
     '      if (observeHeap !== undefined) apply(observeHeap, snapshotNatives, [arg(args, 0)]);'#10 +
-    '      return new Expectation(arg(args, 0), false, false);'#10 +
+    '      return new Expectation(arg(args, 0), false, false, arg(args, 1));'#10 +
     '    }'#10 +
     '    put(expect, ''soft'', (...args) => new SoftExpectation(apply(expect, undefined, args), softFailure));'#10 +
     '    put(expect, ''anything'', () => anything());'#10 +
@@ -4399,23 +4511,31 @@ const
     '        throw new TypeError(''mock() expects a function argument or no arguments'');'#10 +
     '      return makeMock(arg(args, 0), ''Mock'', ''mock'');'#10 +
     '    }'#10 +
+    '    const emptyImplementation = function () {};'#10 +
     '    // functionName: the function''s own name; mockName: what getMockName answers until the mock is given a name'#10 +
     '    function makeMock(impl, functionName, mockName) {'#10 +
     '      const state = { calls: [], results: [], instances: [], contexts: [], lastCall: undefined };'#10 +
     '      let implementation = impl;'#10 +
     '      const once = [];'#10 +
     '      let name = mockName;'#10 +
+    '      // each call records its receiver as its context and its instance, as @vitest/spy 4.1.10 records them; a call'#10 +
+    '      // with new records what the implementation (an empty function without one) constructed for the mock, once it'#10 +
+    '      // has, and undefined when that threw'#10 +
     '      const f = function (...args) {'#10 +
     '        append(state.calls, args);'#10 +
     '        state.lastCall = args;'#10 +
-    '        append(state.contexts, this);'#10 +
-    '        if (new.target) append(state.instances, this);'#10 +
+    '        const context = new.target ? undefined : this;'#10 +
+    '        const at = state.contexts.length, instanceAt = state.instances.length;'#10 +
+    '        append(state.contexts, context);'#10 +
+    '        append(state.instances, context);'#10 +
     '        const result = { type: ''incomplete'', value: undefined };'#10 +
     '        append(state.results, result);'#10 +
     '        const fn = once.length ? ArrayPrototypeShift(once) : implementation;'#10 +
     '        try {'#10 +
-    '          const v = fn ? (new.target ? Reflect.construct(fn, args, new.target) : apply(fn, this, args)) : undefined;'#10 +
+    '          const v = new.target ? Reflect.construct(fn || emptyImplementation, args, new.target)'#10 +
+    '            : fn ? apply(fn, this, args) : undefined;'#10 +
     '          result.type = ''return''; result.value = v;'#10 +
+    '          if (new.target) { state.contexts[at] = v; state.instances[instanceAt] = v; }'#10 +
     '          return v;'#10 +
     '        } catch (e) {'#10 +
     '          result.type = ''throw''; result.value = e;'#10 +
@@ -4540,8 +4660,10 @@ const
     '    }'#10 +
     '    const NONE = {};'#10 +
     '    // the reporter''s console lines (GocciaTestRunner''s markers), unless the run reports JSON'#10 +
+    '    // quiet: runTests({ showTestResults: false }) of the module-only API, which prints none of its report'#10 +
+    '    let quiet = false;'#10 +
     '    function reportLine(text) {'#10 +
-    '      if (shared && shared.deadline && shared.deadline.reporter) shared.deadline.print(text);'#10 +
+    '      if (!quiet && shared && shared.deadline && shared.deadline.reporter) shared.deadline.print(text);'#10 +
     '    }'#10 +
     '    // a thrown value as a failure shows it (Goccia''s FormatThrowValueDetail): its stack, else its message'#10 +
     '    function throwValueDetail(v) {'#10 +
@@ -4633,12 +4755,14 @@ const
     '    // no value, so no then is asked of the result, and has its own constructor, so the caller''s await reads nothing a'#10 +
     '    // script made of Promise.prototype.constructor. A host without the native has the value alone'#10 +
     '    const stalled = work && typeof work.stalled === ''function'' ? work.stalled : undefined;'#10 +
-    '    let stuckTest = false, waiter = null, stallArmed = false;'#10 +
-    '    function stallFired() {'#10 +
+    '    // stuckReason: the error the host hands it when the wait spent the timer limit instead (an interval that keeps'#10 +
+    '    // the event loop busy), which the test fails with (#3694); undefined when nothing was left to run'#10 +
+    '    let stuckTest = false, waiter = null, stallArmed = false, stuckReason = undefined;'#10 +
+    '    function stallFired(reason) {'#10 +
     '      stallArmed = false;'#10 +
     '      const resolve = waiter;'#10 +
     '      waiter = null;'#10 +
-    '      if (resolve !== null) { stuckTest = true; resolve(); }'#10 +
+    '      if (resolve !== null) { stuckTest = true; stuckReason = reason; resolve(); }'#10 +
     '    }'#10 +
     '    function untilStalled(p) {'#10 +
     '      if (stalled === undefined || p === null || (typeof p !== ''object'' && typeof p !== ''function'')) return p;'#10 +
@@ -4695,7 +4819,12 @@ const
     '      for (let c = chain.length - 1; c >= 0; c--) { const l = chain[c][kind]; for (let i = 0; i < l.length; i++) append(out, l[i]); }'#10 +
     '      return kind === ''afterEach'' ? ArrayPrototypeReverse(out) : out;'#10 +
     '    }'#10 +
+    '    // registration opens again once a run ends: a file''s own runTests() call (GocciaTestRunner calls it once more) or'#10 +
+    '    // the module-only API''s, after which what is registered is collected by the next run'#10 +
     '    async function runTests() {'#10 +
+    '      try { return await runRegistered(); } finally { registration = ''open''; inTest = false; }'#10 +
+    '    }'#10 +
+    '    async function runRegistered() {'#10 +
     '      const result = {'#10 +
     '        totalTests: 0, passed: 0, failed: 0, skipped: 0, totalRunTests: 0, assertions: 0, suiteErrors: 0,'#10 +
     '        failedTests: [],'#10 +
@@ -4709,6 +4838,31 @@ const
     '      // a timer that threw while the file loaded is no test''s'#10 +
     '      const loading = shared && shared.timers ? shared.timers.takeError() : null;'#10 +
     '      if (loading !== null) outsideATest(loading.error);'#10 +
+    '      // from here a queued job that throws is recorded, not the work dropped: the collection''s own awaits are jobs too'#10 +
+    '      if (work) work.collected();'#10 +
+    '      // the suites'' callbacks, now that the file''s own code has run (collectSuites)'#10 +
+    '      registration = ''open'';'#10 +
+    '      const pass = collectSuites(root, 0);'#10 +
+    '      if (pass !== undefined) await pass;'#10 +
+    '      if (shared && shared.timers) {'#10 +
+    '        // the jobs the callbacks queued, then the timers they started, run before the first test, as what the file''s'#10 +
+    '        // own code left ran while it loaded; the intervals stay, and an exception a callback threw is no test''s'#10 +
+    '        while (work && work.pendingJobs() > 0) await undefined;'#10 +
+    '        const threw = shared.timers.count() > 0 ? await shared.timers.drainTest(true) : shared.timers.takeError();'#10 +
+    '        if (threw !== null) outsideATest(threw.error);'#10 +
+    '      }'#10 +
+    '      registration = ''running'';'#10 +
+    '      for (let i = 0; i < suiteErrors.length; i++) {'#10 +
+    '        result.suiteErrors++;'#10 +
+    '        append(result.failedTests, { name: suiteErrors[i], error: '''' });'#10 +
+    '      }'#10 +
+    '      if (suiteErrors.length > 0) {'#10 +
+    '        // an aborted suite is no part of the run: its tests are not counted, and a .only in it decides nothing'#10 +
+    '        pruneAborted(root);'#10 +
+    '        resetModes(root);'#10 +
+    '        hasOnly = someOnly(root);'#10 +
+    '      }'#10 +
+    '      suiteErrors.length = 0;'#10 +
     '      if (collectionError !== null) {'#10 +
     '        result.suiteErrors++;'#10 +
     '        append(result.failedTests, { name: collectionError, error: '''' });'#10 +
@@ -4728,7 +4882,6 @@ const
     '      const unitFailed = (u) => u.error !== NONE || u.rejection !== NONE || u.jobError !== NONE || u.timerError !== NONE;'#10 +
     '      // what the describe bodies and the file''s top level left: suite errors, and the tests still run'#10 +
     '      if (work) {'#10 +
-    '        work.collected();'#10 +
     '        // what the describe bodies and the top level left rejected is notified about before any of it is decided'#10 +
     '        if (work.rejectionsPending()) await notifyRejections();'#10 +
     '        const outside = work.jobErrors();'#10 +
@@ -4767,6 +4920,7 @@ const
     '            continue;'#10 +
     '          }'#10 +
     '          runnable = true;'#10 +
+    '          inTest = true;'#10 +
     '          assertionCount = 0; expectedAssertions = null; needAssertions = false; endMessage();'#10 +
     '          finishedHooks = [];'#10 +
     '          const testMark = work ? work.mark() : 0;'#10 +
@@ -4861,6 +5015,7 @@ const
     '          };'#10 +
     '          let timedOut = false;'#10 +
     '          stuckTest = false;'#10 +
+    '          stuckReason = undefined;'#10 +
     '          waiter = null;'#10 +
     '          try {'#10 +
     '            // --test-timeout: the body and the work it waits for run under the test''s own deadline'#10 +
@@ -4891,9 +5046,18 @@ const
     '            if (stuckTest) {'#10 +
     '              // what its body waited on stays unsettled, and what it left waiting for a turn ends with it, as after a'#10 +
     '              // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test'#10 +
-    '              // (an exception a timer of its threw first, as the drain it did not reach reports one)'#10 +
-    '              if (shared.timers) { timerFailure(shared.timers.takeError()); shared.timers.abandon(); shared.timers.refill(); }'#10 +
-    '              fail(''Test did not finish: it waits on work that never comes'');'#10 +
+    '              // (an exception a timer of its threw first, as the drain it did not reach reports one). A wait whose'#10 +
+    '              // timers spent the limit fails with the limit''s error, and only the timers the test started go: an'#10 +
+    '              // interval the file''s own code started keeps running in the next test (#3694)'#10 +
+    '              const reason = stuckReason;'#10 +
+    '              stuckReason = undefined;'#10 +
+    '              if (shared.timers) {'#10 +
+    '                timerFailure(shared.timers.takeError());'#10 +
+    '                if (reason !== undefined) shared.timers.abandonOwn(); else shared.timers.abandon();'#10 +
+    '                shared.timers.refill();'#10 +
+    '              }'#10 +
+    '              if (reason !== undefined) thrownFailure(reason);'#10 +
+    '              else fail(''Test did not finish: it waits on work that never comes'');'#10 +
     '            }'#10 +
     '          } catch (e) { thrownFailure(e); }'#10 +
     '          const afterHooks = chainHooks(suite, ''afterEach'');'#10 +
@@ -4925,6 +5089,7 @@ const
     '            if (details.length > 0 && !hadFailure && !timedOut) discardPendingWork();'#10 +
     '          }'#10 +
     '          softFailure = null;'#10 +
+    '          inTest = false;'#10 +
     '          ended = true;'#10 +
     '          result.assertions += assertionCount + otherFailures;'#10 +
     '          if (details.length > 0) {'#10 +
@@ -4982,7 +5147,9 @@ const
     '    function runTestsNow(options) {'#10 +
     '      const show = !(options && options.showTestResults === false);'#10 +
     '      const started = shared.deadline.clock();'#10 +
-    '      const r = shared.deadline.settle(runTests());'#10 +
+    '      let r;'#10 +
+    '      quiet = !show;'#10 +
+    '      try { r = shared.deadline.settle(runTests()); } finally { quiet = false; }'#10 +
     '      const failedTests = mapList(r.failedTests, f => (f.error ? f.name + '': '' + f.error : f.name));'#10 +
     '      const suites = mapList(filterList(root.children, c => c.kind === ''suite''), c => c.suite.name);'#10 +
     '      let summary = `Tests: ${r.totalRunTests} total, ${r.passed} passed, ${r.failed} failed, ${r.skipped} skipped`;'#10 +
@@ -5009,6 +5176,8 @@ const
     '    }'#10 +
     '    const exported = moduleOnly ? { ...api, runTests: runTestsNow } : api;'#10 +
     '    if (shared && shared.hostModules) shared.hostModules[''goccia:test''] = () => exported;'#10 +
+    '    // the vitest shim''s vi.isMockFunction: a mock or spy this library made'#10 +
+    '    if (shared) shared.isMockFunction = isMock;'#10 +
     '    return {'#10 +
     '      api: exported,'#10 +
     '      report(done) {'#10 +
