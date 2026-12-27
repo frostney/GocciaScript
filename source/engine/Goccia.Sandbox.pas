@@ -316,7 +316,7 @@ end;
   detached TypedArray none; such a DataView throws), and with AllowBuffer an ArrayBuffer whole (sbBytes's copy; a
   script's ArrayBuffer is refused, as Node refuses it) }
 function DataBytes(V: TValue; const Method: UnicodeString; AllowBuffer: Boolean; var Bytes: TBytes): Boolean;
-var O, B: PObj; Len, Off, BL: Int64; P: PByte;
+var Len: Int64; P: PByte;
 begin
   Bytes := nil;
   Result := True;
@@ -325,39 +325,21 @@ begin
     Bytes := EncodeUTF8WithReplacement(StrToUnicode(StrOf(V)));
     Exit;
   end;
-  if IsObject(V) then
-  begin
-    O := ObjOf(V);
-    if (O^.OKind = okArrayBuffer) and AllowBuffer then
-    begin
-      Len := BufferLen(O);
-      SetLength(Bytes, Len);
-      if Len > 0 then Move(BufferData(O)^, Bytes[0], Len);
-      Exit;
+  if AllowBuffer or not IsObject(V) or (ObjOf(V)^.OKind <> okArrayBuffer) then
+    case ReadBytesOf(V, P, Len) of
+      brRead:
+        begin
+          SetLength(Bytes, Len);
+          if Len > 0 then Move(P^, Bytes[0], Len);
+          Exit;
+        end;
+      brOutOfBounds:
+        begin
+          if ObjOf(V)^.OKind = okTypedArray then Exit;
+          Exit(ThrowTypeError('DataView cannot be used with a detached or out-of-bounds ArrayBuffer'));
+        end;
+      brNoBytes: ;
     end;
-    if O^.OKind = okTypedArray then
-    begin
-      Len := Int64(TALength(O)) * TAElemSize[TAKind(O)];
-      SetLength(Bytes, Len);
-      if Len > 0 then Move(TAData(O)^, Bytes[0], Len);
-      Exit;
-    end;
-    if O^.OKind = okDataView then
-    begin
-      B := ObjOf(O^.Aux1);
-      Off := O^.Pad;
-      if BufferDetached(B) then
-        Exit(ThrowTypeError('DataView cannot be used with a detached or out-of-bounds ArrayBuffer'));
-      BL := BufferLen(B);
-      if O^.Aux2 = MkInt(-1) then Len := BL - Off else Len := IntOf(O^.Aux2);
-      if (Off > BL) or (Off + Len > BL) then
-        Exit(ThrowTypeError('DataView cannot be used with a detached or out-of-bounds ArrayBuffer'));
-      SetLength(Bytes, Len);
-      P := BufferData(B) + Off;
-      if Len > 0 then Move(P^, Bytes[0], Len);
-      Exit;
-    end;
-  end;
   Result := ThrowTypeError(Method + ' requires string, TypedArray or DataView data');
 end;
 

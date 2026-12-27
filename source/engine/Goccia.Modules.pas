@@ -70,14 +70,16 @@ procedure SetResolveError(V: TValue);
 function ModuleRecordExists(const Key: UnicodeString): Boolean;
 { an explicit Script entry's import declarations and re-exports (GocciaScript accepts them, docs/language.md, Entry
   source type), Source a module of only them (Goccia.Eval ScriptImportSource), keyed EntryPath + ScriptImportsSuffix,
-  whose requests resolve as the entry's own would: from the base of ScriptId (NewScriptReferrer). Start loads and
+  whose requests resolve as the entry's own would: from the base of ScriptId (NewScriptReferrer). Its load and link
+  failures are located at ScriptName, the name the Script was run under, as the Script's other errors are; EntryPath
+  stays what identifies the module and the site a capability audit is given (#3614). Start loads and
   links it as one graph (a link error evaluates no module), then evaluates it, its microtasks run: Evaluation its
   promise, which the host settles through its event loop when a top-level await waits on more, and Imports the record
   Finish takes. Finish, once the promise fulfilled, binds each name the Script imports as a const global lexical
   binding on the binding it imports, for the Script to run against; False with the error pending. }
 const ScriptImportsSuffix = '#script-imports';
 
-function StartScriptImports(const EntryPath: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
+function StartScriptImports(const EntryPath, ScriptName: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
   var Evaluation: TValue; out Imports: TObject): Boolean;
 function FinishScriptImports(Evaluation: TValue; Imports: TObject): Boolean;
 
@@ -185,6 +187,10 @@ function ModuleEvaluationStartMark: Int64;
   promise, its error unless a deferred namespace may still read it, and import.meta unless a function of the module
   may }
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
+{ after an exception of the host's, while it is held (Goccia.VM HostExceptionLeaves): the same for the records whose
+  evaluation it ended, and no other. What else waits goes on, as the script around may when a host's function catches the
+  exception, or the engine's next step does }
+procedure SupersedeCutShortModules;
 { the file eligible for a code frame at Path, if a guest module loaded after Mark records came from it }
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
 { the entry's first module record (ModuleCount when the run starts): the records before it are the host's, and a
@@ -300,6 +306,9 @@ type
     ModuleType: UnicodeString;
     { A Script's privately compiled imports are never a normal file or host module. }
     ScriptOrigin: UnicodeString;
+    { a Script's imports: the name the Script was run under, where their failures are shown (DiagnosticSource); not
+      part of what identifies them, which ScriptOrigin is }
+    ScriptName: UnicodeString;
     VirtualKey: Boolean;
     { the base its requests resolve from when it is not FilePath (a Script entry's imports: the entry's), '' none }
     ImportBase: UnicodeString;
@@ -344,6 +353,8 @@ type
     HasModified: Boolean;
     Modified: TDateTime;
     Superseded: Boolean;
+    { an exception of the host's ended its evaluation (SupersedeCutShortModules) }
+    CutShort: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
       PathTable under this one's path (NextByPath); nil for the last, and for a superseded record }
     NextByKey, NextByPath: TModRec;
@@ -364,7 +375,9 @@ type
 
 const
   { the values of a module kept in ModRoots at Id * RS + k }
-  RS = 7; rTable = 0; rGen = 1; rNS = 2; rMeta = 3; rError = 4; rDNS = 5; rCap = 6;
+  RS = 8; rTable = 0; rGen = 1; rNS = 2; rMeta = 3; rError = 4; rDNS = 5; rCap = 6;
+  { the promise of a body with top-level await that has not ended }
+  rBody = 7;
 
 threadvar
   { A Script's imports form their own module for each entry. A REPL can reuse the same entry name. }
@@ -1697,11 +1710,22 @@ begin
   Result := Address.RealPath;
 end;
 
+{ where M's diagnostics are located: a Script's imports at the name the Script was run under (#3614), any other
+  module at its diagnostic path }
 function DiagnosticSource(M: TModRec): UnicodeString;
 begin
-  Result := M.Address.ScriptOrigin;
+  Result := M.Address.ScriptName;
+  if Result = '' then Result := M.Address.ScriptOrigin;
   if Result = '' then Result := M.DiagPath;
   if Result = '' then Result := M.Address.Path;
+end;
+
+{ the file a host's resolution decision for one of M's requests is made in (ImportSiteNow), which a capability audit
+  records: a Script's imports their entry's address, not the name DiagnosticSource shows }
+function SiteSource(M: TModRec): UnicodeString;
+begin
+  Result := M.Address.ScriptOrigin;
+  if Result = '' then Result := DiagnosticSource(M);
 end;
 
 function NativeModuleHasNoSource(const Address: TModuleAddress): Boolean;
@@ -1723,7 +1747,7 @@ end;
   still loaded, so that the host is asked for the whole graph it can reach, and the result is False with LoadWaits and no
   error pending; an error of any of them is the result instead. }
 function LinkRequests(M: TModRec): Boolean;
-var Resolved: TModuleAddress; Path: UnicodeString; I: Integer; D: TModRec; SourceOnly, Waits: Boolean;
+var Resolved: TModuleAddress; Path, Site: UnicodeString; I: Integer; D: TModRec; SourceOnly, Waits: Boolean;
 begin
   { two modules of the graph that is loading import M: its requests were walked for the first }
   if (LoadPass <> 0) and (M.WaitPass = LoadPass) then
@@ -1732,6 +1756,7 @@ begin
     Exit(False);
   end;
   Path := DiagnosticSource(M);
+  Site := SiteSource(M);
   M.RequestsState := 1;
   Result := False;
   Waits := False;
@@ -1751,7 +1776,7 @@ begin
     if (D <> nil) and not RequestsUnloaded(D) then Continue;
     LoadWaits := False;
     { the declaration is where a host's resolution decision is made (ImportSiteNow) }
-    SitePath := Path;
+    SitePath := Site;
     SiteLine := 0;
     SiteColumn := 0;
     if I <= High(M.Info.RequestLines) then
@@ -2867,6 +2892,19 @@ begin
       if not CallValue(RootAt(TempTop - 1), VUndefined, @Tbl, 1, Gen) then begin PopRoots(1); Exit(LinkFail(L)); end;
       PopRoots(1);
       SetRoot(M, rGen, Gen);
+      { the function made the cell of each local export (opMakeModCell): a namespace and an importer read them as
+        cells unchecked. A file whose record names a cell its code does not make is refused here (#3605) }
+      if M.Tpl^.Loaded then
+        for I := 0 to High(M.Info.LocalExports) do
+        begin
+          Tbl := ModCellsOf(ObjOf(GetRoot(M, rTable)))^.Data[M.Info.LocalExports[I].Slot];
+          if not IsPtr(Tbl) or (PCell(PtrOf(Tbl))^.Kind <> ckUpval) then
+          begin
+            ThrowError('TypeError', 'Invalid bytecode in ' + StackSourceForDisplay(DiagnosticSource(M)) +
+              ': the module''s code makes no cell for its export "' + M.Info.LocalExports[I].ExportName + '"');
+            Exit(LinkFail(L));
+          end;
+        end;
     end;
     { the namespace imports first: a re-export of one (export of the ns binding) is a local export whose cell is the import's
       table slot, which a named import or a namespace elsewhere in the graph may take. Their cells are made
@@ -2968,6 +3006,7 @@ end;
 procedure SetEvalError(M: TModRec; E: TValue);
 begin
   M.Errored := True;
+  if HostExceptionHeld then M.CutShort := True;
   SetRoot(M, rError, E);
 end;
 
@@ -3039,6 +3078,7 @@ begin
   if M.Status = msEvaluated then Exit;
   PushRoot(E);
   SetEvalError(M, RootAt(TempTop - 1));
+  SetRoot(M, rBody, VUndefined);
   M.Status := msEvaluated;
   M.AsyncOrder := -1;
   if HasCap(M) then RejectPendingPromise(GetRoot(M, rCap), RootAt(TempTop - 1));
@@ -3110,6 +3150,7 @@ procedure AsyncFulfilled(M: TModRec);
 var L: TRecordSet; I: Integer; P: TModRec; E: TValue;
 begin
   if M.Status = msEvaluated then Exit;
+  SetRoot(M, rBody, VUndefined);
   M.AsyncOrder := -1;
   M.Status := msEvaluated;
   if HasCap(M) then ResolvePendingPromise(GetRoot(M, rCap), VUndefined);
@@ -3176,6 +3217,7 @@ begin
     PopRoots(1);
   end;
   PushRoot(P);
+  SetRoot(M, rBody, P);
   PushRoot(NewNativeFunctionData(AsyncFulfilledFn, '', 0, M.Id));
   F := NewNativeFunctionData(AsyncRejectedFn, '', 1, M.Id);
   PushRoot(F);
@@ -3411,7 +3453,7 @@ begin
     end;
 end;
 
-function StartScriptImports(const EntryPath: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
+function StartScriptImports(const EntryPath, ScriptName: UnicodeString; ScriptId: Integer; const Source: UnicodeString;
   var Evaluation: TValue; out Imports: TObject): Boolean;
 var M: TModRec; R: TValue; Address: TModuleAddress;
 begin
@@ -3423,6 +3465,7 @@ begin
   Address.Path := EntryPath + ScriptImportsSuffix;
   if ScriptImportRuns > 1 then Address.Path := Address.Path + UnicodeString(IntToStr(ScriptImportRuns));
   Address.ScriptOrigin := EntryPath;
+  Address.ScriptName := ScriptName;
   { its requests resolve from the entry's real file (NewScriptReferrer) }
   Address.ImportBase := ScriptBaseOf(ScriptId);
   if not LoadAndLink(Address, M, Source) then Exit(False);
@@ -4301,33 +4344,20 @@ begin
   end;
 end;
 
-procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
-var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; WasSuperseded, KeepError: array of Boolean;
+{ which records are superseded now }
+function SupersededNow: TArray<Boolean>;
+var I: Integer;
 begin
-  if Mods = nil then Exit;
-  if RecordMark < 0 then RecordMark := 0;
-  if RecordMark > Mods.Count then RecordMark := Mods.Count;
-  SetLength(WasSuperseded, Mods.Count);
-  for I := 0 to Mods.Count - 1 do WasSuperseded[I] := Mods[I].Superseded;
-  for I := 0 to Mods.Count - 1 do
-  begin
-    M := Mods[I];
-    if M.Superseded then Continue;
-    { what the aborted work made: msLinked is linked but never started (an import.defer namespace nobody read), so it
-      stays as a loaded one does }
-    if I >= RecordMark then
-    begin
-      if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
-      then Supersede(M);
-    end
-    { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
-      evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
-      abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
-    else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
-      ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
-      Supersede(M);
-  end;
-  { what this call superseded, and what follows from it until neither rule adds a record: a record only loaded (a
+  Result := nil;
+  SetLength(Result, Mods.Count);
+  for I := 0 to Mods.Count - 1 do Result[I] := Mods[I].Superseded;
+end;
+
+{ the records that go with those superseded since WasSuperseded, and what all of them held }
+procedure SupersedeWithThem(const WasSuperseded: TArray<Boolean>);
+var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; KeepError: array of Boolean;
+begin
+  { what the caller superseded, and what follows from it until neither rule adds a record: a record only loaded (a
     source phase import's) or linked and never started ran nothing, so it stays, and with it the identity of its
     source, unless a record it links went; a cycle member that finished but waits on a cycle root that went (an async
     cycle the abort left) goes too.
@@ -4384,12 +4414,66 @@ begin
         SetRoot(M, rNS, VUndefined);
         SetRoot(M, rDNS, VUndefined);
         SetRoot(M, rCap, VUndefined);
+        SetRoot(M, rBody, VUndefined);
         { import.meta goes too, unless a function of the module may still read it and expects the same object }
         if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
       end;
   finally
     Fresh.Free;
   end;
+end;
+
+procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
+var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>;
+begin
+  if Mods = nil then Exit;
+  if RecordMark < 0 then RecordMark := 0;
+  if RecordMark > Mods.Count then RecordMark := Mods.Count;
+  WasSuperseded := SupersededNow;
+  for I := 0 to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    if M.Superseded then Continue;
+    { what the aborted work made: msLinked is linked but never started (an import.defer namespace nobody read), so it
+      stays as a loaded one does }
+    if I >= RecordMark then
+    begin
+      if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
+      then Supersede(M);
+    end
+    { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
+      evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
+      abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
+    else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
+      ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
+      Supersede(M);
+  end;
+  SupersedeWithThem(WasSuperseded);
+end;
+
+procedure SupersedeCutShortModules;
+var I: Integer; M: TModRec; WasSuperseded: TArray<Boolean>; Any: Boolean;
+begin
+  if Mods = nil then Exit;
+  { a body with top-level await, whose promise stays pending, and the modules that wait for it }
+  for M in Mods do
+    if (M.Status = msEvaluatingAsync) and RootInReach(M, rBody) and IsObject(GetRoot(M, rBody)) and
+      PromiseCutShort(GetRoot(M, rBody)) then AsyncRejected(M, VUndefined);
+  Any := False;
+  for M in Mods do Any := Any or (M.CutShort and not M.Superseded);
+  if not Any then Exit;
+  { what a deferred namespace that is still held throws from now on }
+  PushRoot(MakeError(ErrorProto, HostAbortMessage));
+  WasSuperseded := SupersededNow;
+  for I := 0 to Mods.Count - 1 do
+  begin
+    M := Mods[I];
+    if not M.CutShort or M.Superseded then Continue;
+    SetRoot(M, rError, RootAt(TempTop - 1));
+    Supersede(M);
+  end;
+  PopRoots(1);
+  SupersedeWithThem(WasSuperseded);
 end;
 
 function ModuleSourcePathSince(const Path: UnicodeString; Mark: Integer): UnicodeString;
@@ -4506,6 +4590,7 @@ end;
 initialization
   {$I Goccia.Modules.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
+  HostExceptionLeaves := @SupersedeCutShortModules;
   InitCriticalSection(StoredArtifactsLock);
   StoredArtifacts := TDictionary<RawByteString, Byte>.Create;
   StoredArtifactOrder := TQueue<RawByteString>.Create;

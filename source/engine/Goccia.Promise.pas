@@ -84,6 +84,8 @@ function NewPendingPromise: TValue;
 procedure ResolvePendingPromise(P, V: TValue);
 function IsPromiseValue(V: TValue): Boolean;
 procedure RejectPendingPromise(P, Reason: TValue);
+{ whether P stays pending because an exception of the host's ended what would have rejected it }
+function PromiseCutShort(P: TValue): Boolean;
 { 0 pending, 1 fulfilled, 2 rejected; the result (value or reason) once settled }
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;
 { a job that calls F with no arguments, after the current job (Goccia.Modules: import()'s loading) }
@@ -116,8 +118,9 @@ uses
 const
   okPromise = 20;
   psPending = 0; psFulfilled = 1; psRejected = 2;
-  { a promise's OFlags: [[PromiseIsHandled]], in the outstanding rejected promises set, its report canceled }
-  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4;
+  { a promise's OFlags: [[PromiseIsHandled]], in the outstanding rejected promises set, its report canceled,
+    PromiseCutShort }
+  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4; pfCutShort = 16;
   rkThen = 0; rkAwait = 1;
   jkReaction = 1; jkThenable = 2; jkCallback = 3;
 
@@ -639,7 +642,9 @@ end;
 
 procedure RejectPromise(P, Reason: TValue);
 begin
-  Settle(P, psRejected, Reason);
+  { an exception of the host's ends the script, which sees nothing of it }
+  if HostExceptionHeld then ObjOf(P)^.OFlags := ObjOf(P)^.OFlags or pfCutShort
+  else Settle(P, psRejected, Reason);
 end;
 
 { 27.2.1.3.2 Promise Resolve Functions, steps 7-16 }
@@ -2000,6 +2005,11 @@ end;
 procedure RejectPendingPromise(P, Reason: TValue);
 begin
   RejectPromise(P, Reason);
+end;
+
+function PromiseCutShort(P: TValue): Boolean;
+begin
+  Result := (ObjOf(P)^.OFlags and pfCutShort) <> 0;
 end;
 
 function PromiseStatus(P: TValue; var Result_: TValue): Integer;

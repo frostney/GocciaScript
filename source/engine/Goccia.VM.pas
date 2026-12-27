@@ -486,6 +486,20 @@ function AbortErrorMessage: UnicodeString;
 function HostAbort(const Msg: UnicodeString): Boolean;
 { the host abort's message (AbortKind 4) }
 function HostAbortMessage: UnicodeString;
+{ in the handler of an exception that a host's callback raised: keeps the exception, and has the script it would leave
+  end as a host abort ends it (HostAbort), so that every built-in on the way undoes what it had begun.
+  RaiseHostException raises it once they have }
+procedure CarryHostException;
+{ whether one is on its way: the promises it passes stay pending }
+function HostExceptionHeld: Boolean;
+{ ends the abort that carried it, and leaves any other limit or stop request in force }
+procedure EndHostExceptionAbort;
+{ raises the exception when there is one, once HostExceptionLeaves has seen it }
+procedure RaiseHostException;
+{ frees it, for an engine that ends }
+procedure DropHostException;
+{ Goccia.Modules': what the exception cut short, while it is still held }
+var HostExceptionLeaves: procedure = nil;
 { records the host's cancellation (AbortKind 4, SHostRunCancelled) without throwing, unless an abort is recorded: a
   run a request cancelled after its last check discards its work under it, so that what the discard reports (an audit
   the sink refuses, a ceiling) does not become the run's cause. LimitsDisarm clears it }
@@ -2336,6 +2350,64 @@ end;
 function HostAbortMessage: UnicodeString;
 begin
   Result := HostAbortText;
+end;
+
+threadvar
+  HostException: TObject;
+  HostExceptionAddr: CodePointer;
+  { the abort is the exception's own, not one that was there before it }
+  HostExceptionAborts: Boolean;
+
+procedure CarryHostException;
+begin
+  { the first one stays the cause }
+  if HostException <> nil then Exit;
+  HostExceptionAddr := ExceptAddr;
+  HostException := TObject(AcquireExceptionObject);
+  HostExceptionAborts := AbortKind = 0;
+  HostAbort('A host callback raised an exception');
+end;
+
+function HostExceptionHeld: Boolean;
+begin
+  Result := HostException <> nil;
+end;
+
+procedure EndHostExceptionAbort;
+begin
+  if not HostExceptionAborts then Exit;
+  HostExceptionAborts := False;
+  Aborting := False;
+  AbortKind := 0;
+  Interrupt := 0;
+  FrameLimit := FrameLimitBase;
+  ReadWriteBarrier;
+  { a stop that came meanwhile is in force again: its stores may be the ones just undone }
+  if MemRefusePending or LimitDeadlinePassed then
+  begin
+    InterLockedExchange(Interrupt, 1);
+    FrameLimit := 0;
+  end;
+  RestoreRunAbort;
+  JitBlocked := MemRefusePending or JitBlockedNow;
+end;
+
+procedure RaiseHostException;
+var E: TObject;
+begin
+  if HostException = nil then Exit;
+  if Assigned(HostExceptionLeaves) then HostExceptionLeaves;
+  EndHostExceptionAbort;
+  Pending := VUndefined;
+  E := HostException;
+  HostException := nil;
+  raise E at HostExceptionAddr;
+end;
+
+procedure DropHostException;
+begin
+  HostExceptionAborts := False;
+  FreeAndNil(HostException);
 end;
 
 procedure HoldHostCancellation;
@@ -4386,12 +4458,20 @@ begin
   if Nm = '' then Nm := '<anonymous>';
 end;
 
+const
+  { the characters a stack trace's text holds on the stack before it moves to the heap }
+  TRACE_INLINE = 512;
+
 type
   { a stack trace's text as it is built: one buffer that doubles, so a trace of n lines is written in O(n), not
-    copied again with each line (a dynamic array: a write is not a string's copy-on-write check) }
+    copied again with each line. It starts on the stack (F), so a short trace, as most errors under a few frames
+    have, asks the heap for no buffer; a longer one moves to a dynamic array (C), where a write is not a string's
+    copy-on-write check. P is where the text is, Cap how many characters it holds. }
   TTraceText = record
+    P: PWideChar;
+    N, Cap: Integer;
     C: array of WideChar;
-    N: Integer;
+    F: array[0..TRACE_INLINE - 1] of WideChar;
   end;
 
 const
@@ -4405,10 +4485,20 @@ const
   TRACE_MORE_OPEN: UnicodeString = #10'    ... ';
   TRACE_MORE_CLOSE: UnicodeString = ' more frames';
 
+procedure TraceGrow(var B: TTraceText; L: Integer); noinline;
+var NewCap: Integer;
+begin
+  if 2 * B.Cap > B.N + L + 256 then NewCap := 2 * B.Cap else NewCap := B.N + L + 256;
+  SetLength(B.C, NewCap);
+  { the text so far moves off the stack the first time }
+  if B.P = @B.F[0] then Move(B.F[0], B.C[0], B.N * SizeOf(WideChar));
+  B.P := @B.C[0];
+  B.Cap := NewCap;
+end;
+
 procedure TraceRoom(var B: TTraceText; L: Integer); inline;
 begin
-  if B.N + L > Length(B.C) then
-    if 2 * Length(B.C) > B.N + L + 256 then SetLength(B.C, 2 * Length(B.C)) else SetLength(B.C, B.N + L + 256);
+  if B.N + L > B.Cap then TraceGrow(B, L);
 end;
 
 procedure TracePut(var B: TTraceText; const T: UnicodeString);
@@ -4417,7 +4507,7 @@ begin
   L := Length(T);
   if L = 0 then Exit;
   TraceRoom(B, L);
-  Move(PWideChar(T)^, B.C[B.N], L * SizeOf(WideChar));
+  Move(PWideChar(T)^, B.P[B.N], L * SizeOf(WideChar));
   Inc(B.N, L);
 end;
 
@@ -4436,7 +4526,7 @@ begin
   TraceRoom(B, K);
   for I := K - 1 downto 0 do
   begin
-    B.C[B.N] := D[I];
+    B.P[B.N] := D[I];
     Inc(B.N);
   end;
 end;
@@ -4450,8 +4540,9 @@ function StackFramesText(AShown: Boolean = False): UnicodeString;
 var I, N, Skipped, PC, L, C: Integer; T: PFuncTemplate; Nm: UnicodeString; Raising, UserSrc: Boolean;
   B: TTraceText;
 begin
-  B.C := nil;
+  B.P := @B.F[0];
   B.N := 0;
+  B.Cap := TRACE_INLINE;
   N := 0;
   Skipped := 0;
   Raising := NativeRaising;
@@ -4512,7 +4603,7 @@ begin
     TracePut(B, TRACE_MORE_CLOSE);
   end;
   SetLength(Result, B.N);
-  if B.N > 0 then Move(B.C[0], PWideChar(Result)^, B.N * SizeOf(WideChar));
+  if B.N > 0 then Move(B.P^, PWideChar(Result)^, B.N * SizeOf(WideChar));
 end;
 
 function StackFramesNow: UnicodeString;

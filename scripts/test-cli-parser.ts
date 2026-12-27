@@ -16714,4 +16714,31 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
   }
 }
 
+// -- Mismatched brackets in erased code that holds type syntax -----------------
+{
+  console.log("A bracket that does not match is refused in an expression among types, whatever type syntax is around it...");
+  // The scan that reads type syntax inside brackets (#3643) counts them without
+  // their kinds, and nothing parses the superclass of an ambient class after it.
+  const cases: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["an asserted type ended by a parenthesis in a bracket", "declare class A extends f((x as Q[)) {}", ")", 35],
+    ["an asserted type ended in a brace, then a division", "declare class A extends f((x as Q[{) / k) {}", ")", 36],
+    ["a parenthesis closed by a bracket after a division", "declare class A extends f((new Box<number> / 2]) {}", "]", 47],
+    ["a bracket closed by a parenthesis after a template", "declare class A extends f([`${new Box<number> / 2}`)) {}", ")", 52],
+    ["a function's parameters that close each other's brackets", "declare class A extends f((function ([a), (b]) { return 1; })) {}", ")", 40],
+    ["a return type that closes the wrong bracket", "declare class A extends f((function (): (a] [b) 1)) {}", "]", 43],
+    ["a computed key in an annotation", "let v: { [(new Box<number> / 2]]: T };", "]", 31],
+    ["a parameter's default in a function type", "let v: (p: number = [new Box<number> / 2)) => void;", ")", 41],
+  ];
+  const tmp = mkdtemp("goccia-erased-brackets-");
+  try {
+    const path = join(tmp, "case.ts");
+    for (const [desc, source, token, column] of cases) {
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in type syntax`, line: 1, column });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
