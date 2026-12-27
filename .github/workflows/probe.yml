@@ -1,4 +1,4 @@
-name: Calling rules probe, Microsoft's compiler
+name: Calling rules probe, C# on macOS
 on:
   push:
     branches: [probe/library-calling-rules]
@@ -8,54 +8,23 @@ defaults:
   run:
     shell: bash
 jobs:
-  build:
+  call:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {target: x86_64-win64, p: "-Px86_64 -Twin64"}
-          - {target: i386-win32, p: "-Pi386 -Twin32"}
-    runs-on: ubuntu-latest
+          - {target: aarch64-darwin, runner: macos-15, p: "-Paarch64 -Tdarwin", rid: osx-arm64}
+          - {target: x86_64-darwin, runner: macos-15-intel, p: "-Px86_64 -Tdarwin", rid: osx-x64}
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
         with: {persist-credentials: false}
       - uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21
         with:
           targets: ${{ matrix.target }}
-      - run: |
-          fpc -O3 -Cg ${{ matrix.p }} handles.dpr
-          mkdir out && cp handles.dll out/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: {name: "${{ matrix.target }}", path: out}
-  call:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {target: x86_64-win64, vc: x64}
-          - {target: i386-win32, vc: x86}
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with: {persist-credentials: false}
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with: {name: "${{ matrix.target }}"}
-      - name: C (Windows, Microsoft)
-        shell: cmd
+      - run: fpc -O3 -Cg ${{ matrix.p }} -Fl"$(xcrun --show-sdk-path)/usr/lib" handles.dpr
+      - name: C#
         run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
-          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vc }}
-          cl /nologo /Od /Fe:mo0.exe handles.c && mo0.exe handles.dll nothing-returned && cl /nologo /O2 /Fe:mo2.exe handles.c && mo2.exe handles.dll nothing-returned || exit /b 1
-          mo0.exe handles.dll returned
-          echo a struct returned, -Od: %errorlevel%
-          mo2.exe handles.dll returned
-          echo a struct returned, -O2: %errorlevel%
-          exit /b 0
-      - name: The header after windows.h
-        if: ${{ !cancelled() }}
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
-          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.vc }}
-          cl /nologo /c /W3 /WX header.c && cl /nologo /c /W3 /WX /TP header.cpp && cl /nologo /c /W3 /WX /TP /std:c++20 /permissive- header.cpp
+          v=$(dotnet --version | cut -d. -f1); dotnet --version; sed -i.bak "s/net10.0/net$v.0/" handles.csproj
+          dotnet publish -c Release -r ${{ matrix.rid }} --self-contained -o cs handles.csproj
+          cp libhandles.dylib cs/; ./cs/calls
