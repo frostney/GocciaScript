@@ -1,6 +1,6 @@
 /*---
 description: In a JavaScript file a computed class member whose brackets hold a name alone or a conditional keeps its JavaScript meaning beside the index signatures types as comments erase
-features: [types-as-comments, class, computed-property-names]
+features: [types-as-comments, class, computed-property-names, pattern-matching]
 ---*/
 
 // An index signature needs a `:` or a `?` after its parameter's name
@@ -57,6 +57,19 @@ describe("a computed member that looks like an index signature", () => {
     expect(keys[0].includes("=>")).toBe(true);
     expect(statics.length).toBe(1);
     expect(C[statics[0]]()).toBe(3);
+  });
+
+  test("a modifier word as an operand of is, as or satisfies", () => {
+    const out = 1;
+    const declare = "d";
+    const readonly = "r";
+    class C {
+      [out is 1] = 1;
+      [declare as string] = 2;
+      [readonly satisfies string] = 3;
+    }
+
+    expect(Object.entries(new C())).toEqual([["true", 1], ["d", 2], ["r", 3]]);
   });
 
   test("beside an index signature, which is erased", () => {

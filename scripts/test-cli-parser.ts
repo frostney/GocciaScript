@@ -9047,11 +9047,8 @@ console.log("A generic function type as the first type argument...");
     },
   ];
 
-  // The type arguments of a call, of `new`, of a tagged template and of an
-  // instantiation expression are read this way too, in a .ts file, as
-  // TypeScript reads them (#3073): the '<<' opens the list and the head.
-  // A ',' or a line break after the list lets the '<<' open it there, as in
-  // TypeScript 5.9.3 (#3073).
+  // A ',' or a line break after a heritage type's list lets the '<<' open it
+  // there, as in TypeScript 5.9.3 (#3073).
   const heritageLists = [
     `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
     `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
@@ -9059,6 +9056,9 @@ console.log("A generic function type as the first type argument...");
     `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
   ];
 
+  // The type arguments of a call, of `new`, of a tagged template and of an
+  // instantiation expression are read this way too, in a .ts file, as
+  // TypeScript reads them (#3073): the '<<' opens the list and the head.
   const callSites = [
     {
       desc: "a call's type arguments",
@@ -16673,6 +16673,11 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     ["an object type's index parameter named super", "let o: { [super: string]: number };", { message: 'Expected "]" after computed property name', line: 1, column: 16 }],
     // The message the parser gives where it reads function expressions.
     ["an object type's index parameter named function", "let o: { [function: string]: number };", { message: 'Expected "(" before function parameters', line: 1, column: 19 }],
+    // An optional parameter's `?` ends the name too.
+    ["an object type's optional index parameter named new", "let o: { [new?: string]: number };", { message: "Expected expression", line: 1, column: 14 }],
+    ["an object type's optional index parameter named true", "let o: { [true?: string]: number };", { message: "Expected expression", line: 1, column: 16 }],
+    // A second `static` is the member's name, as in TypeScript (TS1434).
+    ["two statics before an index signature", "class Q { static static [k: string]: number; }", { message: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration', line: 1, column: 25 }],
     // #2832: a match pattern that goes on past a predicate's type was a match
     // before the predicate was read; TypeScript's parser refuses it too.
     ["a match pattern after a predicate's type", "const v = 5; v as (x: unknown) => x is 5 and 6;", { message: 'Unexpected "and" after the type "5"', line: 1, column: 42 }],
@@ -16686,6 +16691,19 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     for (const [desc, source, expected] of rows.filter(([, source]) => source.includes("<<"))) {
       writeFileSync(tsxPath, `${source}\n`);
       assertSyntaxError("", `${desc} (.tsx)`, [tsxPath], { messageIncludes: expected.message, line: expected.line, column: expected.column });
+    }
+    // An expression's type arguments hold binding names as an annotation
+    // does: a list with `debugger` or an escaped reserved word is no list, and
+    // the comparison it is then refuses the word.
+    for (const [desc, source, message, column] of [
+      ["a call's function type", "f<(debugger: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["a call's function type with an escaped break", "f<(\\u0062reak: number) => void>(1);", "Keyword must not contain escaped characters", 4],
+      ["a call's generic function type after '<<'", "f<<debugger>(x: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["new's function type", "new Map<string, (debugger: number) => void>();", 'Unexpected reserved word "debugger"', 18],
+    ] as const) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", `${desc} (.ts)`, [path], { messageIncludes: message, line: 1, column });
     }
     // An expression's type arguments take no '<<' before a '{' on their line,
     // as in TypeScript, in `.ts` and `.tsx` alike.
@@ -16721,16 +16739,18 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     // Where TypeScript takes any word, an escaped reserved word is a name:
     // a tuple element's label that starts a type, a rest element's label and
     // a `this` parameter.
-    // A rest element's label is any word, as the `...` already starts a type.
-    for (const source of ["let t: [\\u0074rue: string];\nconsole.log('ran');\n", "let f: (\\u0074his: number) => void;\nconsole.log('ran');\n", "let o: { [größe: string]: number };\nconsole.log('ran');\n", "let t: [...debugger: string[]];\nconsole.log('ran');\n", "type A = [...\\u0062reak?: string[]];\nconsole.log('ran');\n", "let t: [...größe: string[]];\nconsole.log('ran');\n"]) {
+    // A rest element's label is any word, as the `...` already starts a type,
+    // and so is a mapped type's key after a `+` or `-`.
+    for (const source of ["type K = 'a'; let m: { -readonly [debugger in K]: 1 };\nconsole.log('ran');\n", "type K = 'a'; let m: { +readonly [\\u0062reak in K]: 1 };\nconsole.log('ran');\n", "let t: [\\u0074rue: string];\nconsole.log('ran');\n", "let f: (\\u0074his: number) => void;\nconsole.log('ran');\n", "let o: { [größe: string]: number };\nconsole.log('ran');\n", "let t: [...debugger: string[]];\nconsole.log('ran');\n", "type A = [...\\u0062reak?: string[]];\nconsole.log('ran');\n", "let t: [...größe: string[]];\nconsole.log('ran');\n"]) {
       const res = runLoaderJson(source);
       if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "ran\n")
         throw new Error(`${JSON.stringify(source)} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
     }
 
     // Each look these forms add reads a bounded stretch of tokens: whether a
-    // class member's `[` opens an index signature, whose look stops after
-    // more modifiers than there are kinds of them, whether an object literal's
+    // class member's `[` opens an index signature, whose look stops at a
+    // second `static` or after more modifiers than there are kinds of them,
+    // whether an object literal's
     // method has type parameters, whether a `<<` opens a call's or a heritage
     // type's list, and whether a function type's return type is a predicate.
     // A larger size eight times the smaller grows linearly.
@@ -16746,8 +16766,8 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
         unit: "repeats",
       }, 500, { bound: 2.5, timeout: 180_000 });
     }
-    // Under ASI each `static` line of a run is a member, and each member's
-    // look reads the run of modifiers after it only as far as the bound.
+    // Under ASI a run of `static` lines is a member for each two lines, and
+    // each member's look stops at the second `static`, the member's name.
     expectGrowsLinearly("a run of static lines in a class body under ASI", tmp, {
       ...parseWork({ before: "class C {\n", open: "static\n", inner: "", close: "", after: "}\n" },
         { fileName: "t.js", compat: ["asi"] }),

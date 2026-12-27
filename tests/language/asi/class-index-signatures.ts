@@ -24,6 +24,17 @@ describe("a class index signature ended by a line break under ASI", () => {
     expect(C.s).toBe(4)
   })
 
+  test("a second static is a field's name, and the signature after it is erased", () => {
+    class Q {
+      static
+      static
+      [k: string]: number
+    }
+
+    expect(Object.hasOwn(Q, "static")).toBe(true)
+    expect(Q.static).toBe(undefined)
+  })
+
   // A field's initializer goes on into a '[' on the next line, as in
   // JavaScript, so each signature here follows a member that ends without one.
   test("a computed member on the next line stays a member", () => {

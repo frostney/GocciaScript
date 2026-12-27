@@ -7,8 +7,8 @@ features: [types-as-comments]
 // lex as names and are a SyntaxError wherever type syntax binds a name, with
 // the message the parser gives for the same name outside types
 // (scripts/test-cli-parser.ts). A contextual word is a binding name in
-// JavaScript, plain or escaped, and stays one in type syntax; TypeScript's
-// parser refuses the escaped form (TS1260).
+// JavaScript, plain or escaped, and stays one in type syntax, as TypeScript's
+// parser reads it.
 
 describe("a contextual word binds a name in type syntax", () => {
   test("in a function type's parameters and its predicate", () => {

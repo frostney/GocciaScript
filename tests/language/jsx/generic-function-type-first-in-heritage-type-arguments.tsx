@@ -54,4 +54,12 @@ describe("a generic function type first in type arguments in a .tsx file", () =>
 
     expect([g(pass)(2), element]).toEqual([2, { tag: "b", children: [1] }]);
   });
+
+  test("a call whose list holds further generic function types", () => {
+    const first = <A, B,>(a: A, b?: B): A => a;
+    const nested = id<<U>(x: U) => <W>(y: W) => W>(pass);
+    const two = first<<U>(x: U) => U, <W>(y: W) => W>(pass);
+
+    expect([nested(3), two(4)]).toEqual([3, 4]);
+  });
 });

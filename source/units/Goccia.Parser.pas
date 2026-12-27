@@ -7021,8 +7021,9 @@ begin
 end;
 
 // A '<<' that opened a heritage type's list where the list's line goes on
-// to the body's '{' or `implements`, where TypeScript reads a shift and
-// refuses the clause (#3073): reported at the '<<'.
+// to the body's '{', or after an `extends` type to `implements`, where
+// TypeScript reads a shift and refuses the clause (#3073): reported at the
+// '<<'.
 procedure TGocciaParser.RaiseLeftShiftBeforeBody(const AMessage: string;
   const AShiftToken: TGocciaToken);
 begin
@@ -7665,6 +7666,7 @@ const
 var
   SavedLexer: TGocciaLexerCheckpoint;
   Index: Integer;
+  SeenStatic: Boolean;
 
   function TypeAt(const AIndex: Integer): TGocciaTokenType;
   begin
@@ -7731,19 +7733,37 @@ var
       gttLet];
   end;
 
+  // A word that goes on an expression as an operator after an operand:
+  // `as`, `satisfies` and the match operator `is`.
+  function IsInfixWordAt(const AIndex: Integer): Boolean;
+  begin
+    Result := (TypeAt(AIndex) = gttAs) or
+      ((TypeAt(AIndex) = gttIdentifier) and
+       not FTokens[AIndex].ContainsEscape and
+       ((FTokens[AIndex].Lexeme = KEYWORD_IS) or
+        (FTokens[AIndex].Lexeme = KEYWORD_SATISFIES)));
+  end;
+
 begin
   Result := False;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   try
-    // A run of more modifiers than there are kinds of them repeats one,
-    // which TypeScript refuses (TS1030), so the look stops there and stays
-    // linear: under ASI each line of a run of `static` lines is a member
-    // whose look would otherwise read the rest of the run.
+    // A second `static` is no modifier but the member's name, as in
+    // TypeScript's parseModifiers, so under ASI a run of `static` lines is a
+    // member for each two lines, and each member's look reads two of them. A
+    // run of more modifiers than there are kinds of them repeats another,
+    // which TypeScript refuses (TS1030), so the look stops there too and
+    // reads a bounded stretch from any member.
     Index := FCurrent;
+    SeenStatic := False;
     while (Index - FCurrent <= MODIFIER_KIND_COUNT) and IsModifierAt(Index)
+      and not (SeenStatic and (TypeAt(Index) = gttStatic))
       and NextCanFollowModifierAt(Index) do
+    begin
+      SeenStatic := SeenStatic or (TypeAt(Index) = gttStatic);
       Inc(Index);
+    end;
     if (Index - FCurrent <= MODIFIER_KIND_COUNT) and
       (TypeAt(Index) = gttLeftBracket) then
     begin
@@ -7754,10 +7774,15 @@ begin
       begin
         // `[async x => x]` is a computed name in JavaScript: an `async`
         // arrow function, not a modifier, a name and nothing after them.
+        // `[out is 1]`, `[declare as T]` and `[readonly satisfies T]` are
+        // computed names too, an operator after a name, unless the word ends
+        // a parameter's name: `[readonly is: string]`.
         if IsModifierAt(Index) then
         begin
           Inc(Index);
-          Result := IsBindingAt(Index) and (TypeAt(Index + 1) <> gttArrow);
+          Result := IsBindingAt(Index) and (TypeAt(Index + 1) <> gttArrow) and
+            (not IsInfixWordAt(Index) or (TypeAt(Index + 1) in [gttColon,
+             gttQuestion, gttComma, gttRightBracket]));
         end
         else if IsBindingAt(Index) then
           Inc(Index)
@@ -22247,10 +22272,30 @@ var
       (PeekWithLexicalGoal(glgInputElementDiv).Lexeme = AKeyword);
   end;
 
+  // A word that a binding may take. `as`, `from`, `static` and `let` are
+  // names too, though they lex apart; `debugger`, which lexes as a name, and
+  // a reserved word written with an escape are not, as in the type grammar
+  // (RefuseReservedName), so a list that holds one is no type argument list.
   function PeekIsName: Boolean;
+  var
+    Token: TGocciaToken;
   begin
-    // `as`, `from`, `static` and `let` are names too, though they lex apart.
     Result := PeekType in DECLARED_NAME_TOKENS;
+    if Result and (PeekType = gttIdentifier) then
+    begin
+      Token := PeekWithLexicalGoal(glgInputElementDiv);
+      Result := (Token.Lexeme <> KEYWORD_DEBUGGER) and
+        not (Token.ContainsEscape and IsReservedKeywordName(Token.Lexeme));
+    end;
+  end;
+
+  // A `this` written with an escape, which a parameter list takes as a
+  // `this` parameter, as TypeScript's scanner reads it as the keyword.
+  function PeekIsEscapedThis: Boolean;
+  begin
+    Result := (PeekType = gttIdentifier) and
+      PeekWithLexicalGoal(glgInputElementDiv).ContainsEscape and
+      (PeekWithLexicalGoal(glgInputElementDiv).Lexeme = KEYWORD_THIS);
   end;
 
   // A member's name written as a word, a string or a number.
@@ -22590,7 +22635,8 @@ var
             end;
           end;
       else
-        if not PeekIsName and (PeekType <> gttThis) then
+        if not PeekIsName and (PeekType <> gttThis) and
+           not PeekIsEscapedThis then
           Exit;
       end;
       AdvanceType;

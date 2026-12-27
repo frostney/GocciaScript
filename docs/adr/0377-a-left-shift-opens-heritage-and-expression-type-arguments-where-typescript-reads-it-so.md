@@ -38,10 +38,12 @@ a `{` or an `implements` on the list's line cannot. There it reads a shift, and 
   `Expected "," or "{" after extended interface`), and a suggestion to put a space between the two `<` or to break
   the line.
 - **In an expression** the list closes where a list opened by `<` closes, and each extension reads it where it reads
-  that one: a `.js` file after `new` only, and a `.tsx` file as a `.ts` file does but for a value's list at the end
-  of a line, which keeps the shift there when an operand starts the next line
-  ([ADR 0351](0351-type-arguments-are-read-wherever-typescript-reads-them.md)). Before a `{` on the list's line no
-  extension reads a list, as in TypeScript.
+  that one: a `.js` file after `new` only, and a `.tsx` file as a `.ts` file does but for a value's list, which no
+  call follows: there it stands only before a token that starts no operand, so before `as` or before an operand on
+  the next line the `<<` stays a shift
+  ([ADR 0351](0351-type-arguments-are-read-wherever-typescript-reads-them.md)). The JSX pass asks the parser at a
+  `<<` after an operand as at a `<`, so a call's list in a `.tsx` file may hold further generic function types.
+  Before a `{` on the list's line no extension reads a list, as in TypeScript.
 - **Not after a `typeof` name.** A type query takes its type arguments from a `<` alone, in a call's list as in an
   annotation (ADR 0289).
 

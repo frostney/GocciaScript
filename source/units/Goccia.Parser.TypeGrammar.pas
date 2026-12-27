@@ -1091,7 +1091,12 @@ end;
 // over the expression without reading it.
 procedure TTypeGrammarReader.RefuseIncompleteComputedName;
 begin
-  if not (TypeAfter in [gttColon, gttIn, gttComma, gttRightBracket]) then
+  // An optional parameter's `?` before its `:`, `,` or `]` too:
+  // `{ [new?: string]: T }`.
+  if not ((TypeAfter in [gttColon, gttIn, gttComma, gttRightBracket]) or
+     ((TypeAfter = gttQuestion) and (FPosition + 2 < FEnd) and
+      (FTokens.At(FPosition + 2).TokenType in [gttColon, gttComma,
+       gttRightBracket]))) then
     Exit;
   // Each at the token the parser reports it at: the one after the word,
   // where the operand, the name or the bracket it needs belongs, but for a
@@ -1135,6 +1140,13 @@ begin
     begin
       Next;
       Fail('Expected "]" after computed property name', '');
+    end
+    // `[true?: string]`: a conditional with no consequent.
+    else if TypeAfter = gttQuestion then
+    begin
+      Next;
+      Next;
+      Fail('Expected expression', '');
     end;
   end;
 end;
@@ -1824,19 +1836,30 @@ begin
 end;
 
 // parseMappedType: `{ -readonly [K in T as U]-?: V; }`. Members after it are
-// read as an object type's, as TypeScript reads them.
+// read as an object type's, as TypeScript reads them. After a `+` or `-` the
+// key is any word, however written, as TypeScript's parser reads it
+// (parseMappedTypeParameter after isStartOfMappedType's sign); without one it
+// is a binding name.
 procedure TTypeGrammarReader.ReadMappedType;
+var
+  Signed: Boolean;
 begin
   Enter;
   Next;
-  if TypeAt in [gttPlus, gttMinus] then
+  Signed := TypeAt in [gttPlus, gttMinus];
+  if Signed then
     Next;
   if IsWord(KEYWORD_READONLY) then
     Next;
   Expect(gttLeftBracket, '"["', 'to open a mapped type''s key');
-  if not (TypeAt in BINDING_TOKENS) then
-    FailExpected('a name', 'as a mapped type''s key');
-  NextName;
+  if Signed and (TypeAt in WORD_TOKENS) then
+    Next
+  else
+  begin
+    if not (TypeAt in BINDING_TOKENS) then
+      FailExpected('a name', 'as a mapped type''s key');
+    NextName;
+  end;
   Expect(gttIn, '"in"', 'after a mapped type''s key');
   ReadType;
   if TypeAt = gttAs then
