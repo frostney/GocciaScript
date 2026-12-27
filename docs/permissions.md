@@ -969,7 +969,7 @@ Limits are settings, not capabilities. Each takes a unit:
 
 | Option | Value | `0` means |
 |---|---|---|
-| `--timeout` | a duration: `500ms`, `5s`, `2m`, or plain milliseconds, counted from the moment the file is handed to the engine, so its compile counts too | no timeout |
+| `--timeout` | a duration: `500ms`, `5s`, `2m`, or plain milliseconds, counted from the moment the file is handed to the engine, so its compile counts too; each step before the entry (a manifest, a globals module) has a window of its own ([Virtual Modules § Limits](virtual-modules.md#limits)) | no timeout |
 | `--max-memory` | a size: `64MiB`, `1GiB`, or plain bytes | the default: half the memory available, at most 8 GB (700 MB on a 32-bit build) |
 | `--max-instructions` | a count | no limit |
 | `--max-stack` | a count | no limit |

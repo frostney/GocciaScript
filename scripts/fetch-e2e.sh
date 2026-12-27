@@ -178,14 +178,16 @@ try {
   console.log(error.name)
 }
 " "PermissionDenied"
-  check_with "a scoped IPv6 literal gives an explicit error" \
+  # the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its host
+  # (ADR 0374); the client's own refusal of it stays behind that
+  check_with "a scoped IPv6 literal is an invalid URL" \
     "--allow-net=[::1]:${IPV6_PORT}" 0 "
 try {
   await fetch('http://[::1%25lo]:${IPV6_PORT}/text')
 } catch (error) {
   console.log(error.message)
 }
-" "Scoped IPv6 literals are not supported by HTTP"
+" "Invalid fetch URL: 'http://[::1%25lo]:${IPV6_PORT}/text' is not a valid URL without credentials"
   if [ -n "$IPV6_FIXTURE_HOST" ]; then
     check_with "the system resolver returns IPv6 for a hostname" \
       "--allow-net=${IPV6_FIXTURE_HOST}:${IPV6_PORT},[::1]:${IPV6_PORT}" 0 "

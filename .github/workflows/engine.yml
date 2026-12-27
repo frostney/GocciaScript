@@ -82,7 +82,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build GocciaTestRunner
         run: ./build.pas --prod testrunner
@@ -201,7 +201,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build GocciaTest262Runner
         run: ./build.pas --prod test262runner
@@ -259,7 +259,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
       - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
         run: ./build.pas --prod engine runner bundler fuzzharness
@@ -298,6 +298,17 @@ jobs:
         run: |
           for kb in 16 64; do
             out=$(GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/await-resolve-throws-moves.js)
+            test "$(printf '%s\n' "$out" | tail -1)" = ok
+          done
+
+      - name: Strings built in a buffer with room at both ends match a model under heap verification
+        # random prepends, appends, wraps, slices and shared strings, one-byte and two-byte, checked against arrays of
+        # code units after every step (#3616): a prepend in place never rewrites text another string holds, and the
+        # buffer and its views survive the collections a 16 KB nursery runs, interpreted and compiled. The script
+        # prints ok last, or bad and the count of mismatches.
+        run: |
+          for jit in GOCCIA_JIT=0 GOCCIA_JIT_HOT=1; do
+            out=$(env $jit GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/string-buffer-ends.js)
             test "$(printf '%s\n' "$out" | tail -1)" = ok
           done
 
@@ -880,6 +891,14 @@ jobs:
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/pending-steps-test
           fi
 
+      - name: Imports, an entry's own included, wait for a module the host supplies later
+        # the second run checks the heap at every collection of a small nursery
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+            -obuild/late-modules-test scripts/engine/late-modules-test.pas
+          timeout 60 build/late-modules-test
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
+
       - name: A provider package's download ends at the run's deadline
         run: |
           fixture=$(mktemp -d build/provider-deadline.XXXXXX)
@@ -979,7 +998,7 @@ jobs:
         run: bash .github/scripts/disable-spotlight.sh
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@04aaf66d87b3f86a0fcebefdecb38b4bdcbe20ee # tag 3.3.1-b21 (fpc-toolchain#149), ahead of v1
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
         with:
           targets: ${{ matrix.target }}
 

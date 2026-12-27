@@ -326,13 +326,13 @@ describe("every message that prints a value", () => {
 
   test("rejects, of a promise that resolved", async () => {
     expect(await messageOfAsync(() => expect(Promise.resolve(matcher())).rejects.toEqual(1))).toBe(
-      "Expected Promise to reject but it resolved with: { n: Any<Number> }",
+      'promise resolved "{ n: Any<Number> }" instead of rejecting',
     );
   });
 
   test("resolves, of a promise that rejected", async () => {
     expect(await messageOfAsync(() => expect(Promise.reject(matcher())).resolves.toEqual(1))).toBe(
-      "Expected Promise to resolve but it rejected with: { n: Any<Number> }",
+      'promise rejected "{ n: Any<Number> }" instead of resolving',
     );
   });
 });

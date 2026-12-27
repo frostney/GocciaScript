@@ -593,6 +593,42 @@ begin
   end;
 end;
 
+{ A test whose promise nothing can settle fails alone: the event loop has nothing left while it waits, so the test
+  library fails it with a message that says so, runs its afterEach hook and onTestFinished callback, and runs the next
+  test, and the suites finish. }
+procedure CheckStalledTest;
+var
+  Engine: TGocciaEngine;
+  Json, Err: UnicodeString;
+  Aborted: TGocciaAbort;
+  RunResult: TGocciaRunResult;
+  PromiseSlots: TPromiseSlots;
+  Ok: Boolean;
+begin
+  Engine := nil;
+  try
+    Engine := NewTestEngine(PromiseSlots);
+    RunResult := Engine.Run('stalled.test.js',
+      'const log = [];' +
+      'afterEach(() => { log.push("afterEach"); });' +
+      'test("a", () => { log.push("a"); });' +
+      'test("never", async () => { onTestFinished(() => { log.push("finished"); });' +
+      '  await new Promise(() => {}); });' +
+      'test("b", () => { expect(log).toEqual(["a", "afterEach", "afterEach", "finished"]); });');
+    Check(RunResult.Ok, 'stalled test file did not load: ' + RunResult.ErrorMessage);
+    Json := '';
+    Err := '';
+    Aborted := gaNone;
+    Ok := Engine.RunTests(Json, Err, Aborted);
+    Check(Ok and (Aborted = gaNone) and (Err = '') and (Pos('"passed":2', Json) > 0) and
+      (Pos('"failed":1', Json) > 0) and (Pos('Test \"never\": Test did not finish: it waits on work that never comes',
+      Json) > 0), 'a test whose promise nothing settles did not fail alone: ' + Json + Err);
+  finally
+    Engine.Free;
+    FreeAndNil(Work);
+  end;
+end;
+
 { An embedder's Discard that raises while a failed run is cleaned up: the exception reaches the embedder, and the rest
   of the clean-up still runs, so the run's limits are disarmed, its root is popped, and nothing it left pending (a
   job, a timer) runs in the next run on the same engine, which runs as a first run does }
@@ -655,5 +691,6 @@ begin
   CheckTestTimeout;
   CheckLateDelivery;
   CheckFailedSuite;
+  CheckStalledTest;
   WriteLn('Embedder host work: passed');
 end.

@@ -46,6 +46,9 @@ type
 
   TGocciaSyntaxError = class(TGocciaError);
   TGocciaLexerError = class(TGocciaSyntaxError);
+  // A feature that is off, refused where warning recovery would skip it: no
+  // error of the grammar of the code around it.
+  TGocciaUnsupportedFeatureError = class(TGocciaSyntaxError);
   TGocciaRuntimeError = class(TGocciaError);
   TGocciaTypeError = class(TGocciaRuntimeError);
   TGocciaReferenceError = class(TGocciaRuntimeError);

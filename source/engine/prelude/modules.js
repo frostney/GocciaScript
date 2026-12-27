@@ -3,8 +3,8 @@
 // Goccia.Modules asks Goccia.HostAPI's hook, which calls shared.loadHostModule(key, filePath): undefined for no host
 // module, the source text, or the export names and values interleaved. Called first, with the global object, the
 // host's natives (n) and the preludes' shared internals; gives the other preludes Web IDL's conversions of a string
-// argument and of a sequence (shared.toDOMString, toUSVString and sequenceOf), and the check that an array's iteration
-// and another built-in's are still the built-in ones (shared.iterationIntact).
+// argument, of a sequence and of a dictionary (shared.toDOMString, toUSVString, sequenceOf and dictionary), and the
+// check that an array's iteration and another built-in's are still the built-in ones (shared.iterationIntact).
 (function (G, n, shared) {
   'use strict';
   // what the functions below call, captured before any script runs: a module imported after a script changed a
@@ -96,9 +96,50 @@
       append(items, convert(r.value));
     }
   };
+  // Web IDL dictionary conversion: dictionary(name, layers...) takes the members of a dictionary and of those it
+  // inherits from, one object per dictionary and the least derived first, each member's value its conversion
+  // (convert(value, what)) or null for an `any` member, and returns the conversion of a value to that dictionary:
+  // convert(v, what). Undefined and null are the empty dictionary and any other value that is not an object a TypeError.
+  // Each member is then read once and converted before the next is read: the inherited dictionaries' members first,
+  // each dictionary's in lexicographic order of their names (code units), as Web IDL orders them. The result has no
+  // prototype and holds the members whose value is not undefined; defaults are the caller's. what opens the messages
+  // ("construct 'Response'")
+  const dictionary = (name, ...layers) => {
+    const names = [], converts = [];
+    for (let l = 0; l < layers.length; l++) {
+      const keys = ObjectKeys(layers[l]), from = names.length;
+      // (an insertion sort into place: the members are few, and a script cannot reach it)
+      for (let i = 0; i < keys.length; i++) {
+        let j = names.length;
+        append(names, keys[i]);
+        append(converts, layers[l][keys[i]]);
+        for (; j > from && names[j - 1] > keys[i]; j--) {
+          names[j] = names[j - 1];
+          converts[j] = converts[j - 1];
+        }
+        names[j] = keys[i];
+        converts[j] = layers[l][keys[i]];
+      }
+    }
+    const count = names.length;
+    return (v, what) => {
+      const r = { __proto__: null };
+      if (v === undefined || v === null) return r;
+      if (!isObject(v)) throw new TypeError(`Failed to ${what}: The provided value is not of type '${name}'.`);
+      for (let i = 0; i < count; i++) {
+        const k = names[i], x = v[k];
+        if (x !== undefined) {
+          const c = converts[i];
+          r[k] = c === null ? x : c(x, what);
+        }
+      }
+      return r;
+    };
+  };
   shared.toDOMString = toDOMString;
   shared.toUSVString = toUSVString;
   shared.sequenceOf = sequenceOf;
+  shared.dictionary = dictionary;
   shared.iterationIntact = iterationIntact;
 
   const registry = Object.create(null);

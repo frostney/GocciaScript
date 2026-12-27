@@ -12,7 +12,7 @@ const
     '// with the semantics probed against Vitest 4.1.10''s fake timers that the ADR tabulates.'#10 +
     '//'#10 +
     '// Called once per realm with the global object, the host''s natives (n) and the preludes'' shared internals'#10 +
-    '// (reads shared.webGlobal and shared.exposeTimers; sets shared.timers and shared.hostModules[''goccia:timers'']).'#10 +
+    '// (reads shared.webGlobal, toDOMString and exposeTimers; sets shared.timers and shared.hostModules[''goccia:timers'']).'#10 +
     '(function (G, n, shared) {'#10 +
     '  ''use strict'';'#10 +
     '  // what the functions below call, captured before any script runs: a script that replaces a prototype method or a'#10 +
@@ -28,7 +28,7 @@ const
     '  const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);'#10 +
     '  // an own element past the end, whatever a script put on Array.prototype'#10 +
     '  function append(list, value) { defineProperty(list, list.length, { __proto__: null, value, writable: true, enumerable: true, configurable: true }); }'#10 +
-    '  const webGlobal = shared.webGlobal;'#10 +
+    '  const webGlobal = shared.webGlobal, toDOMString = shared.toDOMString;'#10 +
     '  const LOOP_LIMIT = 10000;'#10 +
     '  // how often the drain after a test body waits for fetch tasks, which a response''s own handlers can queue for good'#10 +
     '  const FETCH_WAITS = 10000;'#10 +
@@ -151,10 +151,16 @@ const
     '    else n.setClock(NaN, NaN);'#10 +
     '  }'#10 +
     ''#10 +
+    '  // Web IDL long: ToNumber, which unary plus is (a BigInt or a Symbol is a TypeError), then ToInt32, which is the long'#10 +
+    '  // conversion (truncated, then taken modulo 2^32 into the signed range, NaN and the infinities 0)'#10 +
+    '  function toLong(v) { return (typeof v === ''number'' ? v : +v) | 0; }'#10 +
+    '  // a timeout: converted by ToNumber as a long is, then negative and NaN are 0, and past the 32-bit range it is 1, as'#10 +
+    '  // Node, Bun and Vitest''s fake timers have it (Infinity: Node and Bun only), where a long would wrap modulo 2^32'#10 +
+    '  // (ADR 0384)'#10 +
     '  function delayOf(ms) {'#10 +
-    '    let d = Number(ms);'#10 +
+    '    let d = typeof ms === ''number'' ? ms : +ms;'#10 +
     '    if (!(d > 0)) d = 0;   // NaN, negative and -0 alike'#10 +
-    '    if (d > 2147483647) d = 1;   // past the 32-bit range: as browsers and Node, almost at once'#10 +
+    '    if (d > 2147483647) d = 1;   // past the 32-bit range: as Node, almost at once'#10 +
     '    return MathTrunc(d);'#10 +
     '  }'#10 +
     '  // HTML "timer initialization steps": under real timers a timer started from a task nested more than 5 timers deep'#10 +
@@ -163,14 +169,21 @@ const
     '  function clamped(delay, nesting) { return !fake && nesting > MAX_NESTING && delay < NESTED_MIN_DELAY ? NESTED_MIN_DELAY : delay; }'#10 +
     '  // host: the host''s own timer (AbortSignal.timeout''s), HTML "run steps after a timeout", which has no nesting level:'#10 +
     '  // it is not clamped, and its task is not a timer task, so a timer started from it starts at nesting level 0'#10 +
+    '  // A host timer''s ms is already a whole number of milliseconds, of any size (AbortSignal.timeout''s unsigned long long).'#10 +
+    '  // Otherwise Web IDL converts the handler, then the timeout: a handler that is not a function is a DOMString (a Symbol'#10 +
+    '  // is a TypeError), which GocciaScript does not compile as code, so it is a TypeError once both have converted'#10 +
     '  function add(handler, ms, args, repeat, host = false) {'#10 +
+    '    if (!host && typeof handler !== ''function'') toDOMString(handler);'#10 +
+    '    // a host timer''s delay is capped at the clock''s range (about 292 years): past it the virtual clock would lose the'#10 +
+    '    // precision to step by a millisecond, and the timers after it would never come due'#10 +
+    '    const timeout = host ? (ms > MAX_CLOCK ? MAX_CLOCK : ms) : delayOf(ms);'#10 +
     '    if (typeof handler !== ''function'') throw new TypeError(''The "callback" argument must be of type function'');'#10 +
     '    if (paced) pace();'#10 +
     '    const id = nextId++;'#10 +
-    '    let delay = host ? delayOf(ms) : clamped(delayOf(ms), taskNesting);'#10 +
+    '    let delay = host ? timeout : clamped(timeout, taskNesting);'#10 +
     '    const at = host && fake ? realNow : now;'#10 +
     '    if (delay === 0 && ticking > 0 && !(host && fake)) delay = 1;'#10 +
-    '    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? delayOf(ms) : -1,'#10 +
+    '    const t = { id, callAt: at + delay, createdAt: at, order: nextOrder++, fn: handler, args, interval: repeat ? timeout : -1,'#10 +
     '      ctx: n.asyncGet(), host, nesting: host ? 0 : taskNesting + 1, armed: true,'#10 +
     '      root: active.length > 0 ? active[active.length - 1].root : id };'#10 +
     '    MapPrototypeSet(queue, id, t);'#10 +
@@ -186,12 +199,11 @@ const
     '  }'#10 +
     '  // fake timers installed or removed: the timers they replace are dropped, the host timers kept'#10 +
     '  function dropFaked() { MapPrototypeForEach(queue, (t) => { if (faked(t)) MapPrototypeDelete(queue, t.id); }); }'#10 +
+    '  // id: a Web IDL long (clearTimeout''s and clearInterval''s argument), converted once; but once the realm has started'#10 +
+    '  // 2^31 timers its ids are past a long''s range, and such an id clears the timer it was given to'#10 +
     '  function clear(id) {'#10 +
-    '    if (typeof id === ''number'') MapPrototypeDelete(queue, id);'#10 +
-    '    else if (id !== null && typeof id === ''object'' && typeof id.valueOf === ''function'') {'#10 +
-    '      const v = id.valueOf();'#10 +
-    '      if (typeof v === ''number'') MapPrototypeDelete(queue, v);'#10 +
-    '    }'#10 +
+    '    const v = typeof id === ''number'' ? id : +id;'#10 +
+    '    MapPrototypeDelete(queue, v > 2147483647 && v < nextId ? v : toLong(v));'#10 +
     '    if (!fake) buildHeaps();'#10 +
     '  }'#10 +
     '  // the earliest timer due at or before limit (all of them without one), by due time and then: under real timers the'#10 +

@@ -63,6 +63,10 @@ config still contributes its `deny-*` permissions.
 
 `net.fetch` subjects contain only the checked host. URL user information,
 paths, and query parameters are not included in host-authorization events.
+A `fetch` URL that the `net` layer cannot use is refused with the reason
+`fetch URL is invalid` and, as its subject, the URL's host when one can be read,
+as from a URL with credentials, or else `<invalid URL>`
+([fetch](built-ins-fetch.md#fetch)).
 Static imports inside the project are exempt from `read`
 ([the module graph](permissions.md#the-module-graph-exemption)) and emit
 nothing.
@@ -75,6 +79,10 @@ Sandbox root escapes retain their existing behavior: the escape portion is
 denied and reported once for the path normalization request, while the
 resulting in-jail path remains clamped and the filesystem operation continues.
 Ordinary sandbox reads and writes do not generate events.
+
+A globals module, a JavaScript manifest and the host environment module run
+before the entry, and their decisions reach the log as the entry's do, located
+in their own file.
 
 `capabilities.effective` is the first event of a run's log. `TGocciaEngine` does
 not emit it: the host does, before the entry runs, as GocciaRunner does in host and

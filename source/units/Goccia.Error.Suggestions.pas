@@ -42,6 +42,7 @@ const
   SSuggestOpenParenExpression = 'Add ''('' before the expression';
   SSuggestOpenParenGetterParameterList = 'Add ''('' to start the getter parameter list';
   SSuggestOpenParenSetterParameterList = 'Add ''('' to start the setter parameter list';
+  SSuggestRemoveAccessorTypeParameters = 'Remove the type parameters: a getter or setter takes none';
   SSuggestOpenParenMethodParameterList = 'Add ''('' to start the method parameter list';
   SSuggestOpenParenCatchClause = 'Add ''('' to start the catch clause';
   SSuggestOpenParenSwitchExpression = 'Add ''('' before the switch expression';
@@ -120,6 +121,8 @@ const
   SSuggestDecoratorParenthesized = 'Wrap any other expression in parentheses: @(expression)';
   SSuggestDecoratorsOneSideOfExport = 'Put all of the class''s decorators either before "export" or after it';
   SSuggestStaticBlockNoDecorators = 'Remove the decorator — static blocks cannot be decorated';
+  SSuggestLeftShiftBeforeClassBody = 'Put a space between the two ''<'', or break the line after the type arguments: before a ''{'' or ''implements'' on their line, ''<<'' is a shift';
+  SSuggestIndexSignatureNoDecorators = 'Remove the decorator: an index signature is erased with the class''s types, so its code would never run';
   SSuggestGetterNoParameters = 'Getters must have no parameters — remove the parameters';
   SSuggestSetterOneParameter = 'Setters take exactly one parameter: set name(value) { ... }';
   SSuggestProvideSetterParameterName = 'Provide a name for the setter parameter';
