@@ -1,0 +1,5 @@
+{
+  "compat-arguments-object": true,
+  "compat-function": true,
+  "compat-traditional-for-loop": true
+}

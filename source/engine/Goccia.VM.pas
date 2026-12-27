@@ -12,7 +12,8 @@ unit Goccia.VM;
 interface
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed;
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed,
+  Goccia.TextEncoding;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -359,6 +360,8 @@ procedure JitReleaseThread;
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
   decides }
 procedure JitInterpretThread(AOn: Boolean);
+{ this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
+function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
   default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
   GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
@@ -656,8 +659,6 @@ function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
-  { the longest string a native builder makes (V8's String::kMaxLength): longer is RangeError 'Invalid string length' }
-  MAX_STRING_LENGTH = 536870888;
   { the most bits a BigInt has (V8's BigInt::kMaxLengthBits): more is RangeError 'Maximum BigInt size exceeded' }
   MAX_BIGINT_BITS = 1 shl 30;
 function BindGlobalImport(Key: PStr; Cell: TValue): Boolean;
@@ -768,9 +769,16 @@ function ReserveHeap(Bytes: Int64): Boolean;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
-{ Goccia.Core's ConcatStrings, else ThrowMemoryLimit: A + B, whose buffer is refused before it is made when not even
-  the result fits. Collects }
+{ Goccia.Core's ConcatStrings, else its refusal thrown (ConcatRefused): A + B, a RangeError 'Invalid string length'
+  when it would be longer than MAX_STRING_LENGTH, and its buffer refused before it is made when not even the result
+  fits. Collects }
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
+{ throws ConcatStrings' refusal R: RangeError 'Invalid string length' for VHole (the result past MAX_STRING_LENGTH),
+  ThrowMemoryLimit for VUndefined (the memory limit). False }
+function ConcatRefused(R: TValue): Boolean;
+{ Goccia.Core's ArrayPushReserved, else ThrowMemoryLimit: a push in a native loop that pushes as many values as the
+  script's input decides, whose growth is refused before it is made. Collects }
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
 { HeapReserveString(Len), else ThrowMemoryLimit: the check before a heap string of Len code units whose length the
   script chose. Collects }
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -4458,12 +4466,20 @@ begin
   if Nm = '' then Nm := '<anonymous>';
 end;
 
+const
+  { the characters a stack trace's text holds on the stack before it moves to the heap }
+  TRACE_INLINE = 512;
+
 type
   { a stack trace's text as it is built: one buffer that doubles, so a trace of n lines is written in O(n), not
-    copied again with each line (a dynamic array: a write is not a string's copy-on-write check) }
+    copied again with each line. It starts on the stack (F), so a short trace, as most errors under a few frames
+    have, asks the heap for no buffer; a longer one moves to a dynamic array (C), where a write is not a string's
+    copy-on-write check. P is where the text is, Cap how many characters it holds. }
   TTraceText = record
+    P: PWideChar;
+    N, Cap: Integer;
     C: array of WideChar;
-    N: Integer;
+    F: array[0..TRACE_INLINE - 1] of WideChar;
   end;
 
 const
@@ -4477,10 +4493,20 @@ const
   TRACE_MORE_OPEN: UnicodeString = #10'    ... ';
   TRACE_MORE_CLOSE: UnicodeString = ' more frames';
 
+procedure TraceGrow(var B: TTraceText; L: Integer); noinline;
+var NewCap: Integer;
+begin
+  if 2 * B.Cap > B.N + L + 256 then NewCap := 2 * B.Cap else NewCap := B.N + L + 256;
+  SetLength(B.C, NewCap);
+  { the text so far moves off the stack the first time }
+  if B.P = @B.F[0] then Move(B.F[0], B.C[0], B.N * SizeOf(WideChar));
+  B.P := @B.C[0];
+  B.Cap := NewCap;
+end;
+
 procedure TraceRoom(var B: TTraceText; L: Integer); inline;
 begin
-  if B.N + L > Length(B.C) then
-    if 2 * Length(B.C) > B.N + L + 256 then SetLength(B.C, 2 * Length(B.C)) else SetLength(B.C, B.N + L + 256);
+  if B.N + L > B.Cap then TraceGrow(B, L);
 end;
 
 procedure TracePut(var B: TTraceText; const T: UnicodeString);
@@ -4489,7 +4515,7 @@ begin
   L := Length(T);
   if L = 0 then Exit;
   TraceRoom(B, L);
-  Move(PWideChar(T)^, B.C[B.N], L * SizeOf(WideChar));
+  Move(PWideChar(T)^, B.P[B.N], L * SizeOf(WideChar));
   Inc(B.N, L);
 end;
 
@@ -4508,7 +4534,7 @@ begin
   TraceRoom(B, K);
   for I := K - 1 downto 0 do
   begin
-    B.C[B.N] := D[I];
+    B.P[B.N] := D[I];
     Inc(B.N);
   end;
 end;
@@ -4522,8 +4548,9 @@ function StackFramesText(AShown: Boolean = False): UnicodeString;
 var I, N, Skipped, PC, L, C: Integer; T: PFuncTemplate; Nm: UnicodeString; Raising, UserSrc: Boolean;
   B: TTraceText;
 begin
-  B.C := nil;
+  B.P := @B.F[0];
   B.N := 0;
+  B.Cap := TRACE_INLINE;
   N := 0;
   Skipped := 0;
   Raising := NativeRaising;
@@ -4584,7 +4611,7 @@ begin
     TracePut(B, TRACE_MORE_CLOSE);
   end;
   SetLength(Result, B.N);
-  if B.N > 0 then Move(B.C[0], PWideChar(Result)^, B.N * SizeOf(WideChar));
+  if B.N > 0 then Move(B.P^, PWideChar(Result)^, B.N * SizeOf(WideChar));
 end;
 
 function StackFramesNow: UnicodeString;
@@ -4709,10 +4736,22 @@ begin
   Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
 end;
 
+function ConcatRefused(R: TValue): Boolean;
+begin
+  if R = VHole then Exit(ThrowError('RangeError', 'Invalid string length'));
+  Result := ThrowMemoryLimit;
+end;
+
 function ConcatStringsValue(A, B: PStr; out Res: TValue): Boolean; inline;
 begin
   Res := ConcatStrings(A, B);
-  Result := (Res <> VUndefined) or ThrowMemoryLimit;
+  { a result is a pointer; a refusal (VUndefined) and a length past the maximum (VHole) are not: one test for both }
+  Result := ((Res shr 48) = TAG_PTR_HI) or ConcatRefused(Res);
+end;
+
+function ArrayPushChecked(A: PObj; V: TValue): Boolean; inline;
+begin
+  Result := ArrayPushReserved(A, V) or ThrowMemoryLimit;
 end;
 
 function ReserveStringHeap(Len: Int64): Boolean; inline;
@@ -10687,12 +10726,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..88] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef, opArgCount);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -11178,6 +11217,11 @@ procedure JitInterpretThread(AOn: Boolean);
 begin
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
+end;
+
+function JitRunsHere: Boolean;
+begin
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -12190,10 +12234,11 @@ LReload:
           else if IsString(VA) and IsString(VB) then
           begin
             V := ConcatStrings(StrOf(VA), StrOf(VB));
-            if V = VUndefined then
+            { not a pointer: refused (VUndefined) or past the longest string (VHole) }
+            if (V shr 48) <> TAG_PTR_HI then
             begin
               Fr^.PC := PC;
-              ThrowMemoryLimit;
+              ConcatRefused(V);
               goto LThrow;
             end;
             R[A] := V;
@@ -13381,6 +13426,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
+      opArgCount: R[A] := MkInt(Fr^.Argc);
       opSuperCallUp:
         begin
           Fr^.PC := PC;

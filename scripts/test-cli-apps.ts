@@ -618,6 +618,64 @@ await section("Runners: a module read from stdin is named <stdin> in every repor
   }
 });
 
+await section("Runners: a Script's failed static import is located at the name it was run under...", async () => {
+  // #3614: a missing module or export in a Script's static import is reported at the name the Script was run
+  // under, in the text, its code frame and the JSON, as its other errors are; a bytecode Script's at its file's path
+  // with its source's extension, as its frames are.
+  const tmp = makeNativeTmp();
+  try {
+    mkdirSync(join(tmp, "sub"), { recursive: true });
+    writeFileSync(join(tmp, "dep.js"), "export const a = 1;\n");
+    writeFileSync(join(tmp, "sub", "dep.js"), "export const zz = 'sub';\n");
+    const missingModule = 'const q = 1;\nimport "./nope.js";\n';
+    const missingExport = 'const q = 1;\nimport { zz } from "./dep.js";\nconsole.log(zz);\n';
+    const run = (args: string[], source?: string) => {
+      const proc = spawnSync([resolve(RUNNER), ...args, "--source-type=script", "--allow-read=."], {
+        cwd: tmp,
+        stdin: source === undefined ? "ignore" : new TextEncoder().encode(source),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
+    };
+    for (const [what, source, type] of [["a missing module", missingModule, "RuntimeError"],
+      ["a missing export", missingExport, "SyntaxError"]] as const) {
+      writeFileSync(join(tmp, "s.js"), source);
+      for (const [from, args, stdin, name] of [["a file", ["s.js"], undefined, "s.js"],
+        ["stdin", ["-"], source, "<stdin>"]] as const) {
+        const text = run([...args], stdin);
+        if (text.exitCode !== 1 || !text.out.includes(`${type}: `) || !text.out.includes(`  --> ${name}:2:1\n`))
+          throw new Error(`${what} from ${from} should be located at ${name}:2:1: ${text.out}`);
+        if (type === "SyntaxError" && !text.out.includes(`  --> ${name}:2:1\n   1 | const q = 1;\n   2 | import { zz }`))
+          throw new Error(`${what} from ${from} should frame the declaration: ${text.out}`);
+        if (text.out.includes(`--> ${tmp}`)) throw new Error(`${what} from ${from} should not be located at its absolute path: ${text.out}`);
+        const json = JSON.parse(run([...args, "--output=compact-json"], stdin).stdout);
+        const error = json.files?.[0]?.error;
+        if (error?.type !== type || error?.fileName !== name || error?.line !== 2 || error?.column !== 1)
+          throw new Error(`${what} from ${from} should name ${name} in the JSON: ${JSON.stringify(error)}`);
+      }
+    }
+    // a Script of the same name in another directory is located at its own name and resolves from its own directory
+    writeFileSync(join(tmp, "s.js"), missingExport);
+    writeFileSync(join(tmp, "sub", "s.js"), missingExport);
+    const both = JSON.parse(run(["s.js", "sub/s.js", "--output=compact-json"]).stdout);
+    const files = (both.files ?? []).map((file: { fileName: string; ok: boolean; output: string[]; error?: { fileName: string } }) =>
+      [file.fileName, file.ok, file.output.join(""), file.error?.fileName ?? null]);
+    if (!isDeepStrictEqual(files, [["s.js", false, "", "s.js"], ["sub/s.js", true, "sub", null]]))
+      throw new Error(`two Scripts named s.js should stay two Scripts: ${JSON.stringify(both.files)}`);
+    // a bytecode Script is located at its file's path with its source's extension, as its frames are
+    writeFileSync(join(tmp, "s.js"), missingModule);
+    const bundled = spawnSync([resolve(BUNDLER), "s.js", "--source-type=script", "--output=s.gbc"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    if (bundled.exitCode !== 0) throw new Error(`s.js should compile: ${bundled.stdout}${bundled.stderr}`);
+    const fromBytecode = run(["s.gbc"]);
+    if (fromBytecode.exitCode !== 1 || !fromBytecode.out.includes(`  --> ${join(tmp, "s.js")}:2:1\n`))
+      throw new Error(`a bytecode Script's missing module should be located at its source: ${fromBytecode.out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runners: a specifier is resolved as written, U+0001 and every other control character included...", async () => {
   // #3116: an import's type comes only from its import attribute, never from text in its specifier. Files whose names
   // hold U+0001 to U+001F, U+007F or U+2028 load through static imports, import() and import.defer(), untyped and
@@ -15073,6 +15131,40 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
   }
 });
 
+await section("Runner: a script that catches every refused fetch still ends at --max-memory (ADR 0210)...", async () => {
+  // Each call is let through by net, its URL checked, then charged as it waits; past the limit every call is refused
+  // and the script catches the rejection and goes on. The refusals must count as a row and end the run while the loop
+  // is still calling: when fetch() built a URL object to check the URL, that copy was refused first, what each
+  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const tmp = makeNativeTmp();
+  try {
+    const url = `http://127.0.0.1:${silent.port}/`;
+    const { out, exitCode } = await runFetchScript(
+      tmp,
+      "caught.js",
+      [
+        `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
+        "let refused = 0;",
+        "for (const _ of Array.from({ length: 400 })) {",
+        "  fetch(url).catch(() => { refused++; });",
+        "  await null;",
+        "}",
+        'console.log("loop-done", refused);',
+      ],
+      ["--max-memory=32MiB", "--timeout=20s"],
+    );
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+      throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+    // a line of its own: an error's source excerpt can show the line that prints the word
+    if (/^loop-done \d+$/m.test(out))
+      throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+  } finally {
+    silent.stop(true);
+    clean(tmp);
+  }
+});
+
 /** Runs `script` with --output=json and returns the bytes the whole run allocated (-1 when the JSON has none);
  *  throws with `what` when the run does not exit 0. */
 function allocatedDuringRun(script: string, what: string): number {
@@ -22327,6 +22419,97 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
   }
 });
 
+await section("Loader: a fetch whose arguments fail to convert sends nothing and writes no net.fetch event...", async () => {
+  // fetch converts its input and every RequestInit member, and runs the Request constructor's checks, before it asks the
+  // net capability (#3628): a call that fails there rejects with its own error, reaches no server and is not audited.
+  // The last call converts, so the server sees one request and the log holds the same events as a run of that call alone.
+  const tmp = makeTmp();
+  const seen: string[] = [];
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        seen.push(new URL(request.url).pathname);
+        return new Response("ok");
+      },
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    const failing = [
+      `await attempt("${base}/getter", { get method() { throw new RangeError("method"); } });`,
+      `await attempt("${base}/enum", { cache: "bogus" });`,
+      `await attempt("${base}/body", { method: "GET", body: "x" });`,
+      `await attempt("${base}/verb", { method: "OPTIONS" });`,
+      `await attempt("${base}/header", { headers: [["bad name", "v"]] });`,
+      `await attempt({ toString() { throw new EvalError("input"); } });`,
+    ];
+    const runCalls = (calls: string[], audit: string) => runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name); });",
+        ...calls,
+        `await attempt("${base}/sent");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    // what the log holds for the one call that converts, without its source position (its line differs between runs)
+    const logOf = (audit: string) =>
+      JSON.stringify(readCapabilityEvents(audit).events.map(({ source, ...event }) => event));
+    const alone = await runCalls([], join(tmp, "alone.jsonl"));
+    if (alone.exitCode !== 0 || alone.json.files?.[0]?.result !== "sent 200")
+      throw new Error(`The call that converts should be sent, got ${alone.exitCode} ${alone.json.files?.[0]?.result}: ${alone.stderr}`);
+    seen.length = 0;
+    const { exitCode, json, stderr } = await runCalls(failing, join(tmp, "conversion.jsonl"));
+    if (exitCode !== 0) throw new Error(`Conversion run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcome = json.files?.[0]?.result;
+    if (outcome !== "RangeError,TypeError,TypeError,TypeError,TypeError,EvalError,sent 200")
+      throw new Error(`Each failed conversion should reject with its own error, got ${outcome}`);
+    if (seen.join(",") !== "/sent")
+      throw new Error(`Only the call that converted should reach the server, got ${JSON.stringify(seen)}`);
+    const log = logOf(join(tmp, "conversion.jsonl"));
+    if (log !== logOf(join(tmp, "alone.jsonl")))
+      throw new Error(`Only the call that converted should be audited: ${log}`);
+    // The URL parses before the Request constructor's checks (#3646). A URL the net layer cannot read is refused with
+    // one audit line, also when a check would fail; a member that fails to convert comes first and writes none; a URL
+    // only the URL Standard refuses (a space in its host) writes none and is not sent
+    seen.length = 0;
+    const urlAudit = join(tmp, "url.jsonl");
+    const urls = await runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name + (e.message.startsWith(\"Invalid fetch URL\") ? \" URL\" : \"\")); });",
+        "await attempt(\"http://[bad\", { method: \"GET\", body: \"x\" });",
+        "await attempt(\"http://[bad\", { cache: \"bogus\" });",
+        `await attempt("http://127.0.0.1 :${server.port}/space");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${urlAudit}`],
+      { timeout: 10_000 },
+    );
+    if (urls.exitCode !== 0) throw new Error(`URL run should exit 0, got ${urls.exitCode}: ${urls.stderr}`);
+    if (urls.json.files?.[0]?.result !== "TypeError URL,TypeError,TypeError URL")
+      throw new Error(`Each bad URL should reject with the URL's error unless a conversion fails first, got ${urls.json.files?.[0]?.result}`);
+    if (seen.length !== 0) throw new Error(`No bad URL should reach the server, got ${JSON.stringify(seen)}`);
+    const fetchEvents = readCapabilityEvents(urlAudit).events
+      .filter((event) => event.kind === "net.fetch")
+      .map(({ decision, subject, reason }) => `${decision} ${subject} ${reason}`);
+    if (fetchEvents.join(",") !== "deny <invalid URL> fetch URL is invalid")
+      throw new Error(`Only the URL the net layer cannot read should be audited, once: ${JSON.stringify(fetchEvents)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
 await section("Loader: a redirect to a non-ASCII host is checked in its ToASCII form against Unicode net scopes...", async () => {
   // The Location names b\u00fccher.invalid percent-encoded (a header value is bytes). The hop is checked as
   // xn--bcher-kva.invalid (ADR 0221): a Unicode deny refuses it, and a Unicode allow lets it reach name resolution,
@@ -24212,6 +24395,312 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
         failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 16 times the limit: the string is copied at every append`);
       if (grows && Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
         failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A run of prepends to one string is amortised linear, as a run of appends is
+// (#3616): a concatenation buffer keeps room before its text once a string is
+// prepended to twice in a row, and later prepends write into it in place.
+// Before, every `s = x + s` copied the whole string into a new buffer: 40,000
+// four-character prepends to a string of 1,000 allocated 12.96 GB over 1,180
+// collections, and a loop of them under --max-memory did not end in five
+// minutes. The work is counted, not timed, at two sizes, 10,000 and 40,000
+// prepends: the bytes allocated during the run, which count every copy, and the
+// collections. A copy per prepend makes the larger run allocate about sixteen
+// times what the smaller does; these allocate about three times as much, with
+// at most one collection, and under PREPEND_BYTES (16 MB; 1.0 to 6.5 MB
+// measured, where main allocated 441 MB to 22.6 GB). One-byte and two-byte
+// text, a loop that prepends and appends in each step (`s = "<" + s + ">"`),
+// the same after one earlier prepend (`s = "<b>" + s + "</b>"`), and one whose
+// prefix is built by a concatenation of its own (1,000 and 4,000 steps of 300
+// code units, under 40 MB, where main allocated 607 MB and 9.6 GB) are
+// counted. A run of
+// appends after one prepend allocates at most a quarter more than the same
+// appends alone, 500 wraps of a string prefixed once at most a quarter more
+// than the same wraps of a flat string, and 400 substrings of 40 code units kept from
+// prepended strings of 50,000 run within 32 MiB, as on main.
+// Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
+// runs until the limit refuses a step. That ends in the script's catch block
+// with the peak within the limit, after at most 200 collections and under 24
+// times the limit allocated, with the string at 40% of the limit or more, and
+// the refused step leaves the string it was given as it was. Near the limit
+// each new buffer takes a quarter of the room left, as an append's does, so the
+// string reaches the limit in a few dozen copies: 3.5 to 3.9 times the limit
+// allocated for prepends, 13 to 14 times for prepends and appends, measured.
+await section("Memory budget: a run of prepends writes in place, not a copy per prepend (#3616)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const PREPEND_BYTES = 16_000_000;
+    const loop = (step: string, n: number, start = '"a".repeat(1000)') =>
+      [
+        `let s = ${start};`,
+        `for (const _ of Array.from({ length: ${n} })) ${step};`,
+        "console.log(s.length);",
+        "",
+      ].join("\n");
+    const failures: string[] = [];
+    const report = (label: string, source: string, args: string[]) => {
+      const file = join(tmp, "prepends.js");
+      writeFileSync(file, source);
+      const run = spawnSync([RUNNER, ...args, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      try {
+        return JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        return null;
+      }
+    };
+    // label, the loop's step, the code units each step adds, the two sizes, the
+    // most bytes either may allocate (a prefix of 300 code units built by a
+    // concatenation is a buffer of 2 KB itself, at every step)
+    // the string of 1,000 code units the loop starts from, made by one prepend
+    const prepended = '"a" + "a".repeat(999)';
+    const loops: [label: string, step: string, adds: number, sizes: [number, number], most: number, start?: string][] = [
+      ["one-byte prepends", 's = "bcde" + s', 4, [10_000, 40_000], PREPEND_BYTES],
+      ["two-byte prepends", 's = "\\u0105\\u010d" + s', 2, [10_000, 40_000], PREPEND_BYTES],
+      ["prepends and appends in one loop", 's = "<" + s + ">"', 2, [10_000, 40_000], PREPEND_BYTES],
+      ["prepends and appends in one loop after one prepend", 's = "<b>" + s + "</b>"', 7, [10_000, 40_000], PREPEND_BYTES, prepended],
+      ["prepends of a prefix built by its own concatenation", 's = ("x".repeat(299) + "y") + s', 300, [1_000, 4_000], 40_000_000],
+    ];
+    for (const [label, step, adds, sizes, most, start] of loops) {
+      const counts: number[] = [];
+      for (const n of sizes) {
+        const json = report(`${label} (${n})`, loop(step, n, start), []);
+        if (json === null) continue;
+        const gc = json.memory?.gc;
+        if ((json.stdout ?? "").trim() !== String(1000 + adds * n))
+          failures.push(`${label} (${n}): expected length ${1000 + adds * n}, got ${JSON.stringify(json.error ?? json.stdout)}`);
+        if (typeof gc?.allocatedDuringRunBytes !== "number") {
+          failures.push(`${label} (${n}): the report has no memory.gc`);
+          continue;
+        }
+        counts.push(gc.allocatedDuringRunBytes);
+        if (gc.allocatedDuringRunBytes > most)
+          failures.push(`${label} (${n}): ${gc.allocatedDuringRunBytes} bytes allocated, more than ${most}: the string is copied at every prepend`);
+        if (gc.collections > 40)
+          failures.push(`${label} (${n}): ${gc.collections} collections, more than 40`);
+      }
+      if (counts.length === 2 && counts[1] > 8 * counts[0])
+        failures.push(`${label}: four times the prepends allocated ${(counts[1] / counts[0]).toFixed(1)} times the bytes, more than 8: the work grows with the square of the length`);
+    }
+    // label, the loop's step, the test that the string is whole after n steps
+    const limitLoops: [label: string, step: string, whole: string][] = [
+      ["prepends", 's = "bcde" + s', 's.length === 1000 + 4 * n && s.slice(0, 8) === "bcdebcde" && s.slice(-1000) === "a".repeat(1000)'],
+      ["prepends and appends", 's = "<" + s + ">"', 's.length === 1000 + 2 * n && s.slice(0, 4) === "<<<<" && s.slice(-4) === ">>>>" && s.slice(n, n + 1000) === "a".repeat(1000)'],
+    ];
+    for (const [kind, step, whole] of limitLoops) for (const limit of ["9MiB", "24MiB"]) {
+      const label = `${kind} until the limit refuses one at ${limit}`;
+      const json = report(label, [
+        'let s = "a".repeat(1000);',
+        "let n = 0;",
+        `try { while (true) { ${step}; n++; } } catch (e) {`,
+        `  const whole = ${whole};`,
+        '  console.log(e.name + " len=" + s.length + (whole ? " whole" : " changed"));',
+        "}",
+        "",
+      ].join("\n"), [`--max-memory=${limit}`, "--compat-while-loops"]);
+      if (json === null) continue;
+      const gc = json.memory?.gc;
+      const said = (json.stdout ?? "").trim();
+      const len = Number(/^RangeError len=(\d+) whole$/.exec(said)?.[1] ?? NaN);
+      if (!Number.isFinite(len))
+        failures.push(`${label}: the refusal should reach the script's catch block with the string whole, got ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.collections > 200)
+        failures.push(`${label}: ${gc.collections} collections, more than 200: the string is copied at every prepend`);
+      if (gc.allocatedDuringRunBytes > 24 * gc.limitBytes)
+        failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 24 times the limit`);
+      if (Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)
+        failures.push(`${label}: the string reached ${len} code units, less than 40% of the limit`);
+    }
+    // a run of appends after one prepend grows as a run of appends alone does:
+    // a prepend's mark makes no room before the text for an append
+    const appends = (start: string) =>
+      [
+        'const q = "q".repeat(299);',
+        `let s = ${start};`,
+        "for (const _ of Array.from({ length: 30000 })) s += q;",
+        "console.log(s.length);",
+        "",
+      ].join("\n");
+    const alone = report("appends alone", appends('"b".repeat(1000) + "c"'), []);
+    const after = report("appends after a prepend", appends('"<" + ("b".repeat(1000) + "c")'), []);
+    const aloneBytes = alone?.memory?.gc?.allocatedDuringRunBytes;
+    const afterBytes = after?.memory?.gc?.allocatedDuringRunBytes;
+    if (typeof aloneBytes !== "number" || typeof afterBytes !== "number")
+      failures.push("appends after a prepend: a report has no memory.gc");
+    else if (afterBytes > 1.25 * aloneBytes)
+      failures.push(`appends after a prepend: ${afterBytes} bytes allocated, more than 1.25 times the ${aloneBytes} of the same appends alone`);
+    if ((after?.stdout ?? "").trim() !== String(1002 + 299 * 30000))
+      failures.push(`appends after a prepend: expected length ${1002 + 299 * 30000}, got ${JSON.stringify(after?.error ?? after?.stdout)}`);
+    // a wrap of a string that was prefixed once copies it once, as a wrap of a
+    // flat string does: the second prepend splits the room between both ends
+    const wraps = (start: string) =>
+      [
+        `const s = ${start};`,
+        "let n = 0;",
+        'for (const _ of Array.from({ length: 500 })) n += ("<b>" + s + "</b> and more text").length;',
+        "console.log(n);",
+        "",
+      ].join("\n");
+    const flatWraps = report("wraps of a flat string", wraps('"k".repeat(20005)'), []);
+    const prefixedWraps = report("wraps of a string prefixed once", wraps('"key: " + "v".repeat(20000)'), []);
+    const flatBytes = flatWraps?.memory?.gc?.allocatedDuringRunBytes;
+    const prefixedBytes = prefixedWraps?.memory?.gc?.allocatedDuringRunBytes;
+    if (typeof flatBytes !== "number" || typeof prefixedBytes !== "number")
+      failures.push("wraps of a string prefixed once: a report has no memory.gc");
+    else if (prefixedBytes > 1.25 * flatBytes)
+      failures.push(`wraps of a string prefixed once: ${prefixedBytes} bytes allocated, more than 1.25 times the ${flatBytes} of the same wraps of a flat string`);
+    if ((prefixedWraps?.stdout ?? "").trim() !== String(500 * 20026))
+      failures.push(`wraps of a string prefixed once: expected ${500 * 20026}, got ${JSON.stringify(prefixedWraps?.error ?? prefixedWraps?.stdout)}`);
+    // a short substring kept from a prepended string is a copy, so it does not
+    // keep the string's buffer alive: 400 of them from strings of 50,000 code
+    // units stay far within 32 MiB
+    const pieces = report("short substrings kept from prepended strings", [
+      "const kept = [];",
+      "for (const _ of Array.from({ length: 400 })) {",
+      '  let s = "a".repeat(50000);',
+      '  for (const _ of Array.from({ length: 4 })) s = "p" + s;',
+      "  kept.push(s.slice(0, 40));",
+      "}",
+      'console.log(kept.length + " " + kept[399]);',
+      "",
+    ].join("\n"), ["--max-memory=32MiB"]);
+    if ((pieces?.stdout ?? "").trim() !== "400 pppp" + "a".repeat(36))
+      failures.push(`short substrings kept from prepended strings: expected 400 substrings, got ${JSON.stringify(pieces?.error ?? pieces?.stdout)}`);
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A native loop that fills one list reserves the list's growth, or polls the
+// limit, as each step goes (#3580): under --max-memory the limit refuses the
+// step that would pass it, and the live heap stays within the limit. Before,
+// such a loop reached no back edge or call where a refusal is delivered, so
+// under a 16 MiB limit Intl.Segmenter's segments of a 2,000,000-character
+// string peaked at 68 MB, [].concat of 1,000 shared 4,000-element arrays at
+// 63 MB, Promise.all of 200,000 values at 67 MB and Promise.allSettled at
+// 86 MB, the refusal reaching the script only at the next call after the
+// loop; Promise.any and Promise.race, AggregateError of a long string's
+// characters and a Set of 900,000 keys passed it the same way (36 to 71 MB),
+// a Set or Map of 400,000 at 24.5 MB, a Set or Map an endless iterator fills
+// a fifth past a 33 MiB limit (the entries and the index grow together), and
+// under 4 MiB Intl.ListFormat's parts of 20,000 items at 7.9 MB. Each now
+// peaks within a tenth past the limit. Left: Promise.race of more values
+// than these passes the limit by up to a third (#3669). A script's own loop that grows an array passes the limit by
+// a little too, on main as here (#3655): one that pushes pairs peaks at
+// 17.2 MB under 16 MiB.
+await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    // label, the script, what it should print, the limit (16 MiB unless named)
+    const cases: [label: string, source: string, expected: RegExp, limit?: string][] = [
+      [
+        "Intl.Segmenter's segments",
+        'try { let n = 0; for (const _ of new Intl.Segmenter().segment("a".repeat(2000000))) n++; console.log("done " + n); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "[].concat of shared arrays",
+        'try { console.log("done " + [].concat(...new Array(1000).fill(new Array(4000).fill(0))).length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "Promise.all of many values",
+        'try { Promise.all(new Array(200000).fill(0)).then((v) => console.log("resolved " + v.length), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.allSettled of many values",
+        'try { Promise.allSettled(new Array(200000).fill(0)).then((v) => console.log("resolved " + v.length), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.any of many values",
+        'try { Promise.any(new Array(200000).fill(0)).then((v) => console.log("resolved " + v), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.race of many values",
+        'try { Promise.race(new Array(200000).fill(0)).then((v) => console.log("resolved " + v), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }',
+        /^(rejected|caught) RangeError$/,
+      ],
+      [
+        "Promise.all of an endless iterator, closed once",
+        'let closed = 0; const it = { [Symbol.iterator]() { let i = 0; return { next() { i++; return { value: i, done: false }; }, return() { closed++; return {}; } }; } }; try { Promise.all(it).then((v) => console.log("resolved"), (e) => console.log("rejected " + e.name + " closed " + closed)); } catch (e) { console.log("caught " + e.name + " closed " + closed); }',
+        /^(rejected|caught) RangeError closed 1$/,
+      ],
+      [
+        "AggregateError of a long string's characters",
+        'try { console.log("done " + new AggregateError("a".repeat(4000000)).errors.length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "a Set of many keys",
+        'try { console.log("done " + new Set(new Array(900000).keys()).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "a Set of 400,000 keys",
+        'try { console.log("done " + new Set(new Array(400000).keys()).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "a Map of 400,000 entries",
+        'try { console.log("done " + new Map(new Array(400000).entries()).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+      ],
+      [
+        "a Set of an endless iterator's values",
+        'const it = { [Symbol.iterator]() { let i = 0; return { next() { i++; return { value: i, done: false }; } }; } }; try { console.log("done " + new Set(it).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+        "33MiB",
+      ],
+      [
+        "a Map of an endless iterator's entries",
+        'const it = { [Symbol.iterator]() { let i = 0; return { next() { i++; return { value: [i, i], done: false }; } }; } }; try { console.log("done " + new Map(it).size); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+        "33MiB",
+      ],
+      [
+        "Intl.ListFormat's parts of many items",
+        'try { console.log("done " + new Intl.ListFormat().formatToParts(new Array(20000).fill("a")).length); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError$/,
+        "4MiB",
+      ],
+    ];
+    for (const [label, source, expected, limit = "16MiB"] of cases) {
+      const file = join(tmp, "native-list.js");
+      writeFileSync(file, source + "\n");
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      const said = (json.stdout ?? "").trim();
+      if (!expected.test(said))
+        failures.push(`${label}: expected ${expected}, got ${JSON.stringify(json.error ?? json.stdout)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > 1.1 * gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within a tenth past the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {

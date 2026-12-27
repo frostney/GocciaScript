@@ -31,13 +31,13 @@ the Web Tooling Benchmark.
 
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
 [`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS once installed ([Build System
-— Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop
-the `@tpoff` relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar folded into an
-instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile, which `build.pas` retries clean
-(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists a load of an array or record field out of a loop into a copy it then
-indexes (0129 in 3.3.1+7); up to 3.3.1+16, code from -O2 on aarch64-darwin can reuse the register of a threadvar's or
-global's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to
-3.3.1+20, code from -O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21):
+— Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
+drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile,
+which `build.pas` retries clean (0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a
+loop into a copy it then indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a
+threadvar's or global's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working
+rules](#working-rules)); up to 3.3.1+20, -O3 on x86 can test a field through an address it no longer loads (0233 in
+3.3.1+21); up to 3.3.1+21, a loop in a routine with labels can overwrite a register it still reads (0251 in 3.3.1+22):
 
 ```sh
 ./build.pas --prod engine             # build/engine/goccia
@@ -248,9 +248,9 @@ of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stoppe
 for 160 million code units, and copies the JSON text it builds once more at the end. An import reads and decodes its
 file before that.
 
-Strings that `join`, `JSON.stringify`, `padStart`,
-`padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
-length`.
+Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
+template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`,
+before anything is made. A longer source does not compile (`Source is too long`): the passes over it count in 32 bits.
 
 The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
 (`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
@@ -339,8 +339,8 @@ An explicit `--source-type=script` entry keeps GocciaScript's acceptance of impo
 (`RefuseModuleDeclarations` in `Goccia.Eval`, [ADR 0212](../adr/0212-a-cjs-entry-is-always-a-script.md)). The engine takes the entry's import declarations and re-exports out of the
 Script and runs them, each at its own line and column, as a module of their own keyed by the entry's path plus
 `#script-imports`, so its requests resolve as the entry's would, from the entry file's real directory when a symlink
-names it. That module's graph links as one, so a missing
-export fails before any module evaluates. It then evaluates, through the event loop when a top-level await
+names it. That module's graph links as one, so a missing export fails before any module evaluates, and a missing
+module or export is located at the name the entry was run under ([Errors](../errors.md), a `.gbc` entry as its frames are). It then evaluates, through the event loop when a top-level await
 waits on more. Each imported name then becomes a const global lexical binding that shares the cell of the binding
 it imports: it reads live, throws in that binding's temporal dead zone, and refuses assignment. An export
 declaration declares its binding as it would without `export`. The entry's own file, imported by a module, loads
@@ -609,7 +609,7 @@ reader bounds every length and count (64 MiB, 256 nested functions). The verifie
 checks every operand of every instruction, the jump targets, a terminator at the end, the exception handler
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
 emits and an inline cache two instructions share, but for the compiler's two pairs, and makes every suspension keep
-all its registers. What the code cannot show, a register holding the
+all its registers. It refuses a module record whose parts disagree ([Validation](../bytecode-loading.md#validation)). What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
@@ -628,7 +628,7 @@ the cached shape in the register changes no member's attributes. The compiler's 
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
 TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
-function, points instructions at others' inline caches, which the verifier must refuse, and runs the compiler's pairs.
+function, points instructions at others' inline caches and module record entries at requests the record lacks, both of which the verifier must refuse, and runs the compiler's pairs.
 
 Code for a file names no global lexical binding by its index in the compiling engine's table: another engine
 numbers them differently, so such a binding is found by name at run time. `Goccia.Modules` loads a `.gbc` file as

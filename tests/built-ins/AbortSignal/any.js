@@ -184,4 +184,19 @@ describe("AbortSignal.any", () => {
   test("rejects a member that is not an AbortSignal", () => {
     expect(() => AbortSignal.any([{}])).toThrow(TypeError);
   });
+
+  test("converts its argument as a Web IDL sequence: an iterable object, each member checked as it comes", () => {
+    expect(() => AbortSignal.any()).toThrow("1 argument required, but only 0 present.");
+    // a string is iterable, but a sequence must be an object
+    expect(() => AbortSignal.any("")).toThrow("cannot be converted to a sequence");
+    expect(() => AbortSignal.any(5)).toThrow(TypeError);
+    expect(() => AbortSignal.any({})).toThrow("cannot be converted to a sequence");
+    // the iteration stops at the first member that is not an AbortSignal
+    const log = [];
+    const signal = new AbortController().signal;
+    const items = { *[Symbol.iterator]() { log.push(1); yield signal; log.push(2); yield {}; log.push(3); yield signal; } };
+    expect(() => AbortSignal.any(items)).toThrow("member is not of type 'AbortSignal'.");
+    expect(log).toEqual([1, 2]);
+    expect(AbortSignal.any(new Set([signal])).aborted).toBe(false);
+  });
 });

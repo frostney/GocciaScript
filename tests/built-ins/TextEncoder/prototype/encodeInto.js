@@ -214,13 +214,28 @@ describe("TextEncoder.prototype.encodeInto's argument conversion (Web IDL)", () 
     expect(log).toEqual(["source"]);
   });
 
-  // Web IDL first checks that both arguments are given; GocciaScript leaves that check out (#3629), and this test
-  // changes when it is added
-  test("a missing or undefined destination converts the source, then fails the destination check", () => {
+  test("fewer than two arguments is a TypeError before the source converts", () => {
     const log = [];
     const source = { toString() { log.push("source"); return "a"; } };
-    expect(() => new TextEncoder().encodeInto(source)).toThrow("parameter 2 is not of type 'Uint8Array'");
+    expect(() => new TextEncoder().encodeInto()).toThrow("2 arguments required, but only 0 present");
+    expect(() => new TextEncoder().encodeInto(source)).toThrow("2 arguments required, but only 1 present");
+    expect(log).toEqual([]);
+  });
+
+  test("an undefined destination converts the source, then fails the destination check", () => {
+    const log = [];
+    const source = { toString() { log.push("source"); return "a"; } };
     expect(() => new TextEncoder().encodeInto(source, undefined)).toThrow("parameter 2 is not of type 'Uint8Array'");
-    expect(log).toEqual(["source", "source"]);
+    expect(log).toEqual(["source"]);
+  });
+
+  test("an undefined source is the string \"undefined\" when both arguments are given", () => {
+    const d = new Uint8Array(16);
+    expect(new TextEncoder().encodeInto(undefined, d)).toEqual({ read: 9, written: 9 });
+    expect(new TextDecoder().decode(d.subarray(0, 9))).toBe("undefined");
+  });
+
+  test("the receiver is checked before the argument count", () => {
+    expect(() => TextEncoder.prototype.encodeInto.call({})).toThrow("Illegal invocation");
   });
 });

@@ -72,7 +72,7 @@ Bytecode files use the `.gbc` extension (`Goccia.Artifact`).
 
 ## Opcode Layout
 
-`TOp` declares 178 opcodes, grouped by purpose rather than by hotness:
+`TOp` declares 179 opcodes, grouped by purpose rather than by hotness:
 
 - loads and moves, upvalues, globals and global lexical bindings (`opGetGLex`, `opSetGLex`)
 - property and element access through inline caches, `delete`, `in`, `instanceof`, `super` references
@@ -84,7 +84,7 @@ Bytecode files use the `.gbc` extension (`Goccia.Artifact`).
 - module cells, `import()`, `import.meta`, `with` object environments, direct-eval hints
 - `opIntrinsic` (calls into the `builtins5` prelude for constructs the compiler lowers), `opCheckType`, `opMapArgTypes`, and the coverage counters `opCovStmt`, `opCovBranch` and `opCovFn`
 
-The hot set is a table, not a range: `InitFastOps` marks the 88 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
+The hot set is a table, not a range: `InitFastOps` marks the 89 opcodes `FastLoop` has fast paths for (`FastOp`). Opcode numbers are the enum's order, so adding, removing or renaming an opcode changes `EngineFingerprint` and every `.gbc` file written before it is refused.
 
 ## Execution Tiers
 
@@ -194,7 +194,7 @@ See [Errors](errors.md) for the messages and stack format.
 - Engine fingerprint: a hash of the opcode names and the intrinsic count (`EngineFingerprint`), so a build with another instruction set refuses the file
 - Little-endian; strings are UTF-16 code units after a u32 length
 
-The header continues with the source path and the compile profile (`TGocciaCompileProfile`'s fields, then the engine's unrestricted flag) and the kind (Script or Module). The body holds the source texts the templates' `Function.prototype.toString` ranges point into, the module record (`TModuleInfo`) or a Script's import text, and the top-level template with every nested function compiled eagerly. Constants carry explicit kinds (double, int32, special, string, BigInt decimal text), never raw value bits that could forge a pointer or a hole. Inline caches are stored as their keys. Code for a file names no global lexical binding by its index in the compiling engine's table (`SetArtifactCompile`); such bindings are found by name at run time.
+The header continues with the source path and the compile profile (`TGocciaCompileProfile`'s fields, then the engine's unrestricted flag) and the kind (Script or Module). The body holds the source texts the templates' `Function.prototype.toString` ranges point into, the module record (`TModuleInfo`) or a Script's import text, and the top-level template with every nested function compiled eagerly. Constants carry explicit kinds (double, int32, special, string, BigInt decimal text), never raw value bits that could forge a pointer or a hole. A module record whose parts disagree, such as an import naming a request the record does not list, is refused ([Bytecode loading § Validation](bytecode-loading.md#validation)). Inline caches are stored as their keys. Code for a file names no global lexical binding by its index in the compiling engine's table (`SetArtifactCompile`); such bindings are found by name at run time.
 
 Version 211 writes each module request with its import type apart from its specifier: the type's length in decimal digits, U+0001, the type, then the specifier as written (`ModuleRequestKey`), so a specifier that holds U+0001 is never read as a typed request. Earlier versions wrote an untyped request as its specifier and a typed one as the specifier, U+0001 and the type; the verifier refuses a request that is not in the new form.
 
@@ -242,7 +242,7 @@ The language profile (`TLangProfile` in `Goccia.Core`) decides which sloppy-mode
 
 - **Non-strict code** (`--compat-non-strict-mode`). Without it every Script and function is strict, except, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts made and the source given to `ShadowRealm.prototype.evaluate`, each non-strict unless it has a `"use strict"` directive ([Strictness Guarantees](language.md#strictness-guarantees)). With it, a non-strict function's `undefined` or `null` `this` becomes the global object at call time (ES2026 §10.2.1.2 OrdinaryCallBindThis). Assignment to an unresolvable name goes through `opSetGlobal`, or `opSetGlobalRef` when the value runs code or the name stands in a destructuring pattern, which creates a global property in sloppy code and throws a `ReferenceError` in strict code; `delete` of a global name is `opDelGlobal`.
 - **`with`** (§14.11). The object is converted once (`opWithObj`) into a hidden local; each identifier the body may resolve through it is tested with `opWithHas` (honouring `@@unscopables`) before `opWithGet` or `opWithSet`, falling back to the ordinary binding.
-- **`arguments`** (`--compat-arguments-object`). A function that reads `arguments` gets an object in a register (`ArgsReg`). It is mapped (§10.4.4.7 CreateMappedArgumentsObject) when the function is non-strict with simple parameters and the compiler cannot rule out aliasing (`MappedArgs`); otherwise it is unmapped (§10.4.4.6). Arrows and eval code use the enclosing function's.
+- **`arguments`** (`--compat-arguments-object`). A function that reads `arguments` gets an object in a register (`ArgsReg`). It is mapped (§10.4.4.7 CreateMappedArgumentsObject) when the function is non-strict with simple parameters and the compiler cannot rule out aliasing (`MappedArgs`); otherwise it is unmapped (§10.4.4.6). Arrows and eval code use the enclosing function's. A read of `arguments.length` builds no object when nothing else needs one: in a strict function that is not an arrow, a generator or an async function, the compiler emits `opArgCount`, which reads the frame's argument count (`Argc`), and when a later use of `arguments` needs the object after all, it turns each such site back into `opGetLength` on `ArgsReg` before the function is finished. A non-strict function keeps the object, as `f.arguments` reads it from outside the function, and a generator's or async function's resumed frame does not keep its count, so those always build it ([#3629](https://github.com/frostney/GocciaScript/issues/3629)).
 - **`var`** (`--compat-var`). A function's `var` bindings are registers; a Script's top-level `var` and function declarations become global object properties through `opDeclGlobals` and `opDefGlobalFunc`.
 
 ### Compiler Optimizer

@@ -21,6 +21,10 @@ describe("a ; between an object type's members in an expression inside a type", 
     let second: { [f<string, { a: number; b: number }>(1)]: string };
     let constructed: (p: T = new Map<string, Array<{ a: number; b: number }>>()) => void;
     let parameter: (p: T = <U extends { a: T; b: T } = { a: T; b: T }>(u: U) => u) => void;
+    let shifted: (p: T = x as Array<<U extends { a: T; b: T }>(u: { a: T; b: U }) => U>) => void;
+    let method: (p: T = { m<U extends { a: T; b: T }>(u: U): U { a; b; } }) => void;
+    let signature: (p: T = class { [k: string]: { a: T; b: T }; a = 1; }) => void;
+    let predicate: (p: T = x as (y: T) => y is { a: T; b: T }) => void;
     expect(typeof key).toBe("undefined");
   });
 

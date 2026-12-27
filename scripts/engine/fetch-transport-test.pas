@@ -552,8 +552,10 @@ begin
   Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("ftp://example.test/x");')) = 1,
     'an unsupported scheme is the client''s TypeError');
   Out_ := RunWith(Ref, 'await fetch("http://[2606:4700::1%25eth0]:8080/");', 0, 0, True);
-  Check(Pos('threw TypeError: Scoped IPv6 literals are not supported by HTTP', Out_) = 1,
-    'a scoped IPv6 literal is the client''s refusal: ' + Out_);
+  { the URL Standard refuses a zone identifier in an IPv6 literal, so fetch() rejects the URL once net allows its
+    host (ADR 0374); the client's own refusal of it stays behind that }
+  Check(Pos('threw TypeError: Invalid fetch URL', Out_) = 1,
+    'a scoped IPv6 literal is an invalid URL: ' + Out_);
   Out_ := RunWith(Ref, 'await fetch("http://example.test/x", { headers: { "x-a": "a\u0001b" } });');
   Check(Pos('threw TypeError', Out_) = 1, 'a header value with a control character is the client''s refusal: ' + Out_);
   Check(T.Calls = 0, 'the transport never sees a refused request');
