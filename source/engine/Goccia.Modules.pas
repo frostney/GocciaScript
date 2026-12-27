@@ -2094,7 +2094,7 @@ function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
 var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath: UnicodeString; I: Integer; V: TValue;
   Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
-  Store: TModuleCacheStore; Coverage, Completion: Boolean;
+  Store: TModuleCacheStore; Coverage, CoverageWas, Completion: Boolean;
 begin
   Path := Address.Path;
   SrcDiagPath := '';
@@ -2203,6 +2203,10 @@ begin
   AddRecord(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
+  { a host's source compiled under another module's name (a vi.mock module, under its test file's) is code the host
+    wrote: it carries no coverage counter, so a coverage report counts none of it as that file's }
+  CoverageWas := CompileCoverage;
+  if SrcDiagPath <> '' then CompileCoverage := False;
   try
     Completion := ModuleReturnLast;
     if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion, Lookup) then
@@ -2222,6 +2226,7 @@ begin
     end;
   finally
     ModuleReturnLast := False;
+    CompileCoverage := CoverageWas;
   end;
   if not Compiled then
   begin

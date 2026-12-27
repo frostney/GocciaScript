@@ -264,6 +264,8 @@ const
     '    // a value''s promise state read from its slots (console.js, n.promiseState): undefined for one that is no Promise'#10 +
     '    const promiseState = shared && typeof shared.promiseState === ''function'' ? shared.promiseState : undefined;'#10 +
     '    const describeRejections = [];'#10 +
+    '    // the exceptions the suites'' callbacks'' timers threw while the callbacks waited (endCollect): none is a test''s'#10 +
+    '    const collectedTimerErrors = [];'#10 +
     '    let current = root;'#10 +
     '    let hasOnly = false;'#10 +
     ''#10 +
@@ -370,10 +372,23 @@ const
     '    // (a callback its deadline ended: its promise, rejected by the expired deadline, is no second failure)'#10 +
     '    function endCollect(saved, mark, keep) {'#10 +
     '      current = saved;'#10 +
+    '      // an exception a timer of the callback threw while it waited is no later suite''s (an aborted one''s took it)'#10 +
+    '      if (shared && shared.timers) {'#10 +
+    '        const threw = shared.timers.takeError();'#10 +
+    '        if (threw !== null) append(collectedTimerErrors, threw.error);'#10 +
+    '      }'#10 +
     '      if (work) {'#10 +
     '        const taken = work.take(mark);'#10 +
     '        if (keep) for (let i = 0; i < taken.length; i++) append(describeRejections, taken[i]);'#10 +
     '      }'#10 +
+    '    }'#10 +
+    '    // promiseState''s answer for a promise still pending: [0, undefined]'#10 +
+    '    function isPending(state) { return state !== undefined && state[0] === 0; }'#10 +
+    '    // the error the host throws when a run''s timers spend its limit (Goccia.HostAPI TimerLimitText)'#10 +
+    '    function isTimerLimit(e) {'#10 +
+    '      if (!isError(e)) return false;'#10 +
+    '      try { return typeof e.message === ''string'' && StringPrototypeStartsWith(e.message, ''Timer limit reached: ''); }'#10 +
+    '      catch { return false; }'#10 +
     '    }'#10 +
     '    function collectThrew(s, e) {'#10 +
     '      if (collectionError === null) collectionError = `Describe "${fullName(s)}": ${describeThrown(e)}`;'#10 +
@@ -389,22 +404,33 @@ const
     '      if (shared && shared.timers) shared.timers.begin();'#10 +
     '      let r, timedOut = false;'#10 +
     '      try {'#10 +
-    '        // --describe-timeout: the callback (the suite''s registration) under a deadline of its own, the work it waits on'#10 +
-    '        // run inside it; that work spending the timer limit aborts the suite, as it does without the option'#10 +
+    '        // --describe-timeout: the callback (the suite''s registration) under a deadline of its own, the work left'#10 +
+    '        // pending run inside it. The timer limit that work meets aborts the suite while the callback''s promise still'#10 +
+    '        // waits on it, as without the option; a callback that waits on nothing, or no longer, goes on as without it'#10 +
     '        if (describeTimeoutMs > 0) {'#10 +
     '          const outer = shared.timers ? shared.timers.running() : null;'#10 +
-    '          const d = shared.deadline.callWithin(FunctionPrototypeBind(fn, undefined, test), describeTimeoutMs);'#10 +
+    '          let returned = false, value;'#10 +
+    '          const d = shared.deadline.callWithin(() => { value = fn(test); returned = true; return value; }, describeTimeoutMs);'#10 +
     '          if (d[0] === ''timeout'') {'#10 +
     '            timedOut = true;'#10 +
     '            if (shared.timers) shared.timers.interrupted(outer);'#10 +
     '            abortSuite(s, `describe timed out after ${describeTimeoutMs}ms`);'#10 +
     '          } else if (d[0] === ''threw'') {'#10 +
-    '            if (shared.timers && shared.timers.spent() && isError(d[1])) abortSuite(s, describeThrown(d[1]));'#10 +
-    '            else collectThrew(s, d[1]);'#10 +
+    '            if (!returned || !isTimerLimit(d[1])) collectThrew(s, d[1]);'#10 +
+    '            else if (promiseState !== undefined && isPending(promiseState(value))) abortSuite(s, describeThrown(d[1]));'#10 +
+    '            else r = value;'#10 +
     '          } else r = d[1];'#10 +
     '        } else r = fn(test);'#10 +
     '      } catch (e) { collectThrew(s, e); }'#10 +
     '      if (r === null || (typeof r !== ''object'' && typeof r !== ''function'') || s.aborted || collectionError !== null) {'#10 +
+    '        // Vitest awaits what a callback returns even when it is no promise: the jobs the callback queued run while its'#10 +
+    '        // suite is still current, for one turn. A callback that queued none is collected in the same synchronous pass'#10 +
+    '        if (!s.aborted && collectionError === null && work && work.pendingJobs() > 0)'#10 +
+    '          return (async () => {'#10 +
+    '            await undefined;'#10 +
+    '            endCollect(saved, mark, true);'#10 +
+    '            return s.aborted || collectionError !== null ? undefined : collectSuites(s, 0);'#10 +
+    '          })();'#10 +
     '        endCollect(saved, mark, !timedOut);'#10 +
     '        return s.aborted || collectionError !== null || s.children.length === 0 ? undefined : collectSuites(s, 0);'#10 +
     '      }'#10 +
@@ -4072,7 +4098,9 @@ const
     '          throw new TypeError(''toThrow expects a string, RegExp, error class, or Error instance'');'#10 +
     '        let threw = false, thrown;'#10 +
     '        if (this.#rejection) { threw = true; thrown = this.#actual; } else {'#10 +
-    '          if (typeof this.#actual !== ''function'') throw new TypeError(''toThrow expects actual value to be a function'');'#10 +
+    '          // (the expectation''s message first, as Vitest''s "expected 5 to be a function" starts with it)'#10 +
+    '          if (typeof this.#actual !== ''function'')'#10 +
+    '            throw new TypeError(prefixed(this.#message, ''toThrow expects actual value to be a function''));'#10 +
     '          try { apply(this.#actual, undefined, []); } catch (x) { threw = true; thrown = x; }'#10 +
     '        }'#10 +
     '        const named = throwReadsBefore(threw, thrown, hasExpectation ? e : undefined, this.#not);'#10 +
@@ -4828,7 +4856,16 @@ const
     '    }'#10 +
     '    // registration opens again once a run ends: a file''s own runTests() call (GocciaTestRunner calls it once more) or'#10 +
     '    // the module-only API''s, after which what is registered is collected by the next run'#10 +
+    '    // One run at a time: a run started while another goes on (a file''s runTests() it does not await, then the'#10 +
+    '    // runner''s) starts once that one has ended, so neither collects or runs inside the other'#10 +
+    '    let running = null;'#10 +
     '    async function runTests() {'#10 +
+    '      while (running !== null) { try { await running; } catch { /* that run''s caller is told */ } }'#10 +
+    '      const run = runOnce();'#10 +
+    '      running = run;'#10 +
+    '      try { return await run; } finally { if (running === run) running = null; }'#10 +
+    '    }'#10 +
+    '    async function runOnce() {'#10 +
     '      try { return await runRegistered(); } finally { registration = ''open''; inTest = false; }'#10 +
     '    }'#10 +
     '    async function runRegistered() {'#10 +
@@ -4867,6 +4904,8 @@ const
     '          if (threw !== null) outsideATest(threw.error);'#10 +
     '        }'#10 +
     '      }'#10 +
+    '      for (let i = 0; i < collectedTimerErrors.length; i++) outsideATest(collectedTimerErrors[i]);'#10 +
+    '      collectedTimerErrors.length = 0;'#10 +
     '      registration = ''running'';'#10 +
     '      for (let i = 0; i < suiteErrors.length; i++) {'#10 +
     '        result.suiteErrors++;'#10 +
@@ -5051,7 +5090,12 @@ const
     '                    shared.timers.refill();'#10 +
     '                  }'#10 +
     '                  fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);'#10 +
-    '                } else if (r[0] === ''threw'') thrownFailure(r[1]);'#10 +
+    '                } else if (r[0] === ''threw'') {'#10 +
+    '                  // an exception a timer of the test threw before its timers spent the limit comes first, as a stuck'#10 +
+    '                  // test reports it (the host kept it for that: Goccia.HostAPI TimerBudgetSpent)'#10 +
+    '                  if (shared.timers && isTimerLimit(r[1])) timerFailure(shared.timers.takeError());'#10 +
+    '                  thrownFailure(r[1]);'#10 +
+    '                }'#10 +
     '              });'#10 +
     '              // (the deadline''s own loop ends once nothing is left, so a body still pending then waits for no time)'#10 +
     '              if (r[0] === ''ok'') await r[1];'#10 +

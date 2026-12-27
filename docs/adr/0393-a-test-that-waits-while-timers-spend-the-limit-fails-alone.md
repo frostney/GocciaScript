@@ -27,7 +27,9 @@ Vitest 4.1.10 fails such a test at its timeout and runs the next one.
   without it; a suite's callback aborts its suite ([ADR 0392](0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)).
 - **The timers the test started go with it**, so its interval neither fires in the next test's time nor spends its
   budget. The timers the file's own code started, an interval say, are not dropped with them but left to the drains,
-  which drop what is left after a test's hooks or the next test, as after any test.
+  which drop what is left after a test's hooks or the next test, as after any test. Under `--test-timeout` a chain
+  of timers that are no interval meets the limit inside the test's own deadline instead, which ends the test with
+  the limit's error as ADR 0347 has it, every timer with it.
 - **A wait outside the tests and the suites' callbacks is as ADR 0347 has it**: a test file's top-level `await` that
   waits while timers spend the limit still fails the file with the limit's error.
 

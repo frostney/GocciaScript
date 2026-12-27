@@ -56,8 +56,9 @@ uses
 
 const
   { The prefix of the locals the generated mock module binds an aliased export
-    to (the factory's result has a short binding of its own). Prefixed so it
-    cannot collide with a plausible export name. }
+    to, and the factory's result's binding when its text has an escape (it
+    has a short one otherwise). Prefixed so it cannot collide with a plausible
+    export name. }
   MOCK_RESULT_BINDING = '__gocciaMockFactoryResult';
   MOCK_DEFAULT_KEY = 'default';
   MOCK_MEMBER_NAME = 'mock';
@@ -206,11 +207,9 @@ end;
 { The text that puts what follows it at ALine and AColumn of the test file:
   a mock module is compiled under the test file's name (Goccia.HostAPI
   HostModule), so a location in it is the one in the test file the code there
-  was written at. ALine of 0 places nothing. }
+  was written at. }
 function PlacedAt(const ALine, AColumn: Integer): string;
 begin
-  if ALine <= 0 then
-    Exit('');
   Result := StringOfChar(#10, ALine - 1);
   if AColumn > 1 then
     Result := Result + StringOfChar(' ', AColumn - 1);
@@ -223,29 +222,27 @@ end;
   made at ALine and AColumn, the `vi.mock` call's place in the test file, which
   is where its location points. }
 function BuildThrowingModuleSource(const ASpecifier, AErrorConstructor,
-  AMessage: string; const ALine: Integer = 0;
-  const AColumn: Integer = 0): string;
+  AMessage: string; const ALine, AColumn: Integer): string;
 const
   LB = sLineBreak;
   THROW_PREFIX = 'throw ';
+  { the form for fewer columns: the error made in an array, then thrown from
+    a callback after it on the same line }
+  ARRAY_PREFIX = '[';
+  ARRAY_SUFFIX = '].forEach((e) => { throw e; });';
 var
   Construction: string;
 begin
   Construction := 'new ' + AErrorConstructor + '("' +
     EscapeJavaScriptStringLiteral(AMessage) + '")';
   { `throw ` takes the columns before the call when there are enough of them,
-    else the line before it (a line break after `throw` itself would end the
-    statement) }
-  if ALine <= 0 then
-    Result := THROW_PREFIX + Construction + ';' + LB
-  else if AColumn > Length(THROW_PREFIX) then
+    else `[` does (a `vi.mock` call starts past column 3: `vi.` comes first) }
+  if AColumn > Length(THROW_PREFIX) then
     Result := PlacedAt(ALine, AColumn - Length(THROW_PREFIX)) + THROW_PREFIX +
       Construction + ';' + LB
-  else if ALine > 1 then
-    Result := PlacedAt(ALine - 1, 1) + THROW_PREFIX + '(' + #10 +
-      StringOfChar(' ', AColumn - 1) + Construction + ');' + LB
   else
-    Result := THROW_PREFIX + Construction + ';' + LB;
+    Result := PlacedAt(ALine, AColumn - Length(ARRAY_PREFIX)) +
+      ARRAY_PREFIX + Construction + ARRAY_SUFFIX + LB;
   Result := Result + '// GocciaScript vi.mock module for "' +
     EscapeJavaScriptStringLiteral(ASpecifier) + '".' + LB;
 end;
@@ -402,7 +399,11 @@ begin
     FactoryLine := AFactory.Span.StartLine;
     FactoryColumn := AFactory.Span.StartColumn;
     Place(FactoryLine, FactoryColumn);
+    { (a factory's text with an escape, `\u005f` say, can name it in a way the
+      text does not show: then the long name) }
     ResultBinding := '_';
+    if Pos('\', FactorySource) > 0 then
+      ResultBinding := MOCK_RESULT_BINDING;
     while (EmittedKeys.IndexOf(ResultBinding) >= 0) or
           (Pos(ResultBinding, FactorySource) > 0) do
       ResultBinding := ResultBinding + '_';
@@ -477,8 +478,8 @@ begin
     declaration it is assigned in before it on that line (on the line before
     when the columns are too few), and the exports and the import of vi,
     which a module may write anywhere, after it on its last line, so the
-    module's code is on the lines of the `vi.mock` call (a coverage report
-    counts them as the test file's) }
+    module adds no line to the test file's (Goccia.Modules compiles it with
+    no coverage counter) }
   Prefix := 'const ' + ResultBinding + '=(';
   if FactoryColumn - 1 >= Length(Prefix) then
     Prefix := PlacedAt(FactoryLine, 1) + Prefix +

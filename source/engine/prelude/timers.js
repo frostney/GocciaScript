@@ -569,9 +569,10 @@
   };
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit: what it left on the real timers does not run (fake timers are the suite's), and the
-  // exception kept for it is no other unit's
-  function discard() {
-    parked = null;
+  // exception kept for it is no other unit's. keepError: the host, when the timers spent the limit inside a unit (ADR
+  // 0347), which keeps the exception for the unit to report with the limit's error
+  function discard(keepError = false) {
+    if (!keepError) parked = null;
     if (!fake) dropAll();
     else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
   }

@@ -376,7 +376,8 @@ threadvar
   TestApiV: TValue;
   TestApiRootedGen: Integer;
   { the testing prelude's stall callback (work.stalled), called once when the event loop has nothing left to run
-    while a test waits; set for this thread's engine of StallRootedGen only }
+    while a test waits, or when the timers spend the limit while it waits; set for this thread's engine of
+    StallRootedGen only }
   StallV: TValue;
   StallRootedGen: Integer;
   ReportJson, ReportErr: UnicodeString;
@@ -5193,8 +5194,7 @@ var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start:
     what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
     step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
     lost to it (ADR 0285). A timeout of the deadline that is back in force reports that deadline's length again
-    (OuterLimit: the file's limit, or the limit of a test this body's describe callback was called in), not what
-    is left of it }
+    (OuterLimit: the limit in force when the body started, the file's), not what is left of it }
   procedure EndOwnDeadline;
   begin
     if not Binding then Exit;
@@ -5402,7 +5402,8 @@ begin
 end;
 
 { work.stalled(f): f is called once, with no arguments, when the event loop has nothing left to run, and nothing can
-  settle what the test it waits for waits on; undefined takes it back }
+  settle what the test it waits for waits on, or with the limit's error when the timers spend the limit while it
+  waits (TimerBudgetStalls); undefined takes it back }
 function Work_Stalled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   if FirstInEngine(StallRootedGen) then AddRoot(@StallV);
@@ -5738,10 +5739,12 @@ end;
   0393). Everywhere else, a test file whose top-level await still waits included, the run fails with an error that
   names the limit, or the test that ran under its own deadline does, and the timers go with it }
 function TimerBudgetSpent(Limit: TValue): Boolean;
-var R: TValue;
+var R, KeepError: TValue;
 begin
   if ReportDone or (JobErrorsDropWork and not EntryEvaluationPending) then Exit(True);
-  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
+  { the exception a timer threw before stays for the unit the limit ends to report (timers.js discard) }
+  KeepError := MkBool(True);
+  if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, @KeepError, 1, R) then Exit(False);
   TimerBudgetStarts := True;
   Result := ThrowError('Error', TimerLimitText(Limit));
 end;

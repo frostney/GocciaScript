@@ -453,7 +453,8 @@ function verifyStalledTests(binary: string, tmp: string): void {
 /**
  * A test that waits while an interval keeps the event loop busy fails alone with the timer limit's error, with and
  * without --test-timeout, and the file goes on (#3694): the interval the test started goes with it, the one the file's
- * own code started keeps ticking in the next test, and a test that finishes while its interval runs passes.
+ * own code started keeps ticking in the next test, and a test that finishes while its interval runs passes. A
+ * beforeEach hook that waits the same way fails its test alone too.
  */
 function verifyWaitingIntervals(binary: string, tmp: string): void {
   const limit = "Error: Timer limit reached: 10000 timers started or repeated since the run's first timer fired have " +
@@ -479,6 +480,15 @@ function verifyWaitingIntervals(binary: string, tmp: string): void {
       "  await new Promise((r) => { const i = setInterval(() => { if (++n === 3) { clearInterval(i); r(); } }, 1); });",
       "  expect(n).toBe(3);",
       "});",
+    ] },
+    // a beforeEach hook that waits out the limit fails its test alone, whose afterEach hook still runs
+    { name: "interval-hook.js", failed: "one", passed: "2 (66.67%)", source: [
+      "let n = 0, after = 0;",
+      "beforeEach(async () => { if (n++ === 0) { setInterval(() => {}, 10); await new Promise(() => {}); } });",
+      "afterEach(() => { after++; });",
+      'test("one", () => {});',
+      'test("two", () => { expect(after).toBe(1); });',
+      'test("three", () => { expect(after).toBe(2); });',
     ] },
   ];
   for (const { name, source, failed, passed } of cases) {
@@ -530,9 +540,10 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
       'describe("R", async () => { await null; throw new Error("late"); });',
       'test("after", () => {});',
     ] },
-    // a suite the work a callback left registers is collected in turn, and its tests run
+    // a suite the work a callback left registers is collected in turn, and its tests run; one a job registers while
+    // its callback's suite is current is that suite's, as in Vitest
     { name: "suite-late.js", options: [], passed: "1 (33.33%)",
-      summary: 'Test "fails 1" in suite "case 1": Expected 1 to be 0,Test "fails 2" in suite "case 2": Expected 2 to be 0', source: [
+      summary: 'Test "fails 1" in suite "A > case 1": Expected 1 to be 0,Test "fails 2" in suite "A > case 2": Expected 2 to be 0', source: [
         'describe("A", () => {',
         "  Promise.resolve([1, 2]).then((xs) => {",
         '    for (const x of xs) describe("case " + x, () => { test("fails " + x, () => { expect(x).toBe(0); }); });',
@@ -559,6 +570,62 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
         'describe("A", async () => { const again = () => setTimeout(again, 0); again(); await new Promise(() => {}); });',
         'test("t", () => {});',
       ] },
+    // under --describe-timeout the limit ends only a callback still waiting on its timers: a chain of timers a
+    // synchronous callback or the file's code started leaves the suites as it does without the option, a callback
+    // that throws still fails the file, and an exception a timer threw first is still reported
+    { name: "suite-limit-sync-deadline.js", options: ["--describe-timeout=3000"], passed: "2 (100.00%)", summary: "", source: [
+      "const again = () => setTimeout(again, 0);",
+      'describe("chain", () => { again(); test("a", () => {}); });',
+      'test("t", () => {});',
+    ] },
+    { name: "suite-limit-load-deadline.js", options: ["--describe-timeout=3000"], passed: "2 (100.00%)", summary: "", source: [
+      "const again = () => setTimeout(again, 0);",
+      "again();",
+      'describe("ok", () => { test("a", () => {}); });',
+      'test("t", () => {});',
+    ] },
+    { name: "suite-limit-throws-deadline.js", options: ["--describe-timeout=3000"], passed: "", summary: 'Describe "throws": Error: thrown',
+      source: [
+        "const again = () => setTimeout(again, 0);",
+        "again();",
+        'describe("throws", () => { test("a", () => {}); throw new Error("thrown"); });',
+        'test("t", () => {});',
+      ] },
+    { name: "suite-limit-timer-throws-deadline.js", options: ["--describe-timeout=3000"], passed: "1 (100.00%)",
+      summary: `Describe "boom": Uncaught exception in a timer callback: Error: boom,Describe "boom": ${LIMIT}`, source: [
+        'describe("boom", async () => {',
+        '  test("a", () => {});',
+        '  setTimeout(() => { throw new Error("boom"); }, 0);',
+        "  const again = () => setTimeout(again, 0);",
+        "  again();",
+        "  await new Promise(() => {});",
+        "});",
+        'test("t", () => {});',
+      ] },
+    // what the jobs a synchronous callback queued register is its suite's, with or without --describe-timeout, as
+    // Vitest awaits what the callback returned
+    ...[[], ["--describe-timeout=3000"]].map((options) => ({ name: "suite-jobs.js", options, passed: "3 (100.00%)", summary: "",
+      source: [
+        "const log = [];",
+        'describe("db", () => {',
+        '  (async () => { await null; beforeEach(() => { log.push("reset"); }); test("db", () => { log.push("db"); }); })();',
+        "});",
+        'describe("b", () => { test("r b", () => { log.push("r b"); }); });',
+        'test("order", () => { expect(log.join(",")).toBe("reset,db,r b"); });',
+      ] })),
+    // an exception a suite's timer threw is no later suite's
+    { name: "suite-timer-owner.js", options: [], passed: "2 (100.00%)",
+      summary: 'Describe "B": describe did not finish: it waits on work that never comes,Uncaught exception outside a test: Error: from A',
+      source: [
+        'describe("A", async () => { setTimeout(() => { throw new Error("from A"); }, 0); test("a", () => {}); });',
+        'describe("B", async () => { test("b", () => {}); await new Promise(() => {}); });',
+        'test("t", () => {});',
+      ] },
+    // two runs the file starts at once run one after the other
+    { name: "suite-two-runs.js", options: [], passed: "1 (100.00%)", summary: "", source: [
+      'describe("A", async () => { await null; test("in A", () => {}); });',
+      "await Promise.all([runTests(), runTests()]);",
+    ] },
     // an async callback its deadline ends is reported once
     { name: "suite-timeout-async.js", options: ["--describe-timeout=50"], passed: "1 (100.00%)",
       summary: 'Describe "slow": describe timed out after 50ms', source: [
@@ -642,16 +709,23 @@ function verifyMockLocations(binary: string, tmp: string): void {
     if (run.exitCode !== 1 || !containsLine(text, `  --> ${at}`))
       throw new Error(`vi.mock location mismatch (${name}, want ${at}, exit=${run.exitCode}):\n${text}`);
   }
-  // a factory that exports _: its result's binding is another name
+  // coverage counts only the lines written in the file, as main does: a factory that exports _ (its result's binding
+  // is another name) and an automock the shim refuses before line 3 runs
   writeFileSync(join(dir, "cover.test.js"), ['import { v, _ } from "./dep.js";', vi,
     'vi.mock("./dep.js", () => ({', "  v: 2, _: 3,", "}));", 'test("t", () => { expect([v, _]).toEqual([2, 3]); });', ""].join("\n"));
-  const lcov = join(dir, "cover.lcov");
-  const cover = spawnSync([resolve(binary), "-P", "--no-progress", "--coverage", "--coverage-format=lcov", `--coverage-output=${lcov}`,
-    "cover.test.js"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
-  const record = readFileSync(lcov, "utf8").split("end_of_record").find((r) => r.includes("cover.test.js")) ?? "";
-  const lines = [...record.matchAll(/^DA:(\d+),/gm)].map((m) => Number(m[1]));
-  if (cover.exitCode !== 0 || lines.length === 0 || lines.some((line) => line < 3 || line > 6))
-    throw new Error(`vi.mock coverage lines mismatch (exit=${cover.exitCode}, lines ${lines}):\n${cover.stdout.toString()}${record}`);
+  writeFileSync(join(dir, "uncovered.test.js"), ['import * as dep from "./dep.js";', vi, "const x = 1;",
+    '  vi.mock("./dep.js");', 'test("t", () => { expect(x).toBe(1); });', ""].join("\n"));
+  for (const [name, exit, want] of [["cover", 0, "3,1 6,1"], ["uncovered", 1, "3,0 4,0 5,0"]] as const) {
+    const lcov = join(dir, `${name}.lcov`);
+    const cover = spawnSync([resolve(binary), "-P", "--no-progress", "--coverage", "--coverage-format=lcov",
+      `--coverage-output=${lcov}`, `${name}.test.js`], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+    const record = existsSync(lcov) ?
+      readFileSync(lcov, "utf8").split("end_of_record").find((r) => r.includes(`${name}.test.js`)) ?? "" : "";
+    const lines = [...record.matchAll(/^DA:(\d+,\d+)/gm)].map((m) => m[1]).join(" ");
+    if (cover.exitCode !== exit || lines !== want)
+      throw new Error(`vi.mock coverage mismatch (${name}, exit=${cover.exitCode}, DA ${lines}, want ${want}):\n` +
+        `${cover.stdout.toString()}${record}`);
+  }
 }
 
 /**

@@ -40,8 +40,9 @@ program TestDeadlineEndTest;
   or call throw a RangeError, and it asks for that through the interrupt a timer's fire sets. A describe callback
   under a deadline of its own allocates past the limit in code that takes no back edge and makes no call, then throws
   a number, so the refusal is still waiting when the callback's deadline ends. It must still be waiting afterwards:
-  the runner's next call gets it, and the file fails to load with the memory limit's error. An engine that clears
-  the interrupt with the deadline loses the refusal and makes no later one: the file loads.
+  the runner's next call gets it, and the run reports the memory limit's error (the callback is called as RunTests
+  collects the suites, ADR 0392). An engine that clears the interrupt with the deadline loses the refusal and makes
+  no later one: the run reports the number.
 
   A timer that cannot start. Making a timer's event, lock or thread can fail, and Windows reports an event it could
   not make by giving nil, with no error raised. A run under a deadline whose timer's event comes back nil, and one
@@ -286,7 +287,8 @@ function WaitingRefusal: string;
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
-  ErrorText, Objects, Source: UnicodeString;
+  ErrorText, Objects, Source, Json, Err: UnicodeString;
+  Aborted: TGocciaAbort;
   I: Integer;
 begin
   Result := '';
@@ -306,10 +308,14 @@ begin
       Source := Source + 'keep[' + UnicodeString(IntToStr(I)) + '] = ' + Objects + ';';
     Source := Source + 'throw 1; });';
     RunResult := Engine.Run('waiting-refusal.test.js', Source);
-    if RunResult.Ok then
-      Result := 'the file should fail to load with the memory limit''s error: it loaded'
-    else if Pos('memory limit', string(RunResult.ErrorMessage)) = 0 then
-      Result := 'the file should fail to load with the memory limit''s error: ' + string(RunResult.ErrorMessage);
+    if not RunResult.Ok then
+      Exit('the file should load, its describe callback called by RunTests: ' + string(RunResult.ErrorMessage));
+    Json := '';
+    Err := '';
+    Aborted := gaNone;
+    Engine.RunTests(Json, Err, Aborted);
+    if Pos('memory limit', string(Json + Err)) = 0 then
+      Result := 'the run should report the memory limit''s error: ' + string(Json) + ' ' + string(Err);
   finally
     DescribeTimeoutMs := 0;
     Engine.Free;
