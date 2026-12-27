@@ -210,6 +210,7 @@ ThreadStateAdd(GISlotIP, SizeOf(GISlotIP), 'Goccia.VM.GISlotIP');
 ThreadStateAdd(GIOkGP, SizeOf(GIOkGP), 'Goccia.VM.GIOkGP');
 ThreadStateAdd(GIOkIP, SizeOf(GIOkIP), 'Goccia.VM.GIOkIP');
 ThreadStateAdd(InjectedGLex, SizeOf(InjectedGLex), 'Goccia.VM.InjectedGLex');
+ThreadStateAdd(InjectedGLexCount, SizeOf(InjectedGLexCount), 'Goccia.VM.InjectedGLexCount');
 ThreadStateAdd(NativeRaising, SizeOf(NativeRaising), 'Goccia.VM.NativeRaising');
 ThreadStateAdd(SuggestionKey, SizeOf(SuggestionKey), 'Goccia.VM.SuggestionKey');
 ThreadStateAdd(SuggestionKeyGen, SizeOf(SuggestionKeyGen), 'Goccia.VM.SuggestionKeyGen');
