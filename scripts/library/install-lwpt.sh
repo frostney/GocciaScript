@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Makes build/lwpt, the lwpt that builds the shared library: the exact commit lwpt-commit.txt names, compiled with
-# the Free Pascal build toolchain.lock pins. No release of lwpt builds libraries yet; the first one that does replaces
-# this script and that file (docs/build-system.md, Shared Library). Does nothing when build/lwpt is that lwpt already.
+# Makes build/lwpt, the lwpt that builds the shared library: the exact commit that
+# .github/actions/setup-lwpt/lwpt-commit.txt names, compiled with the Free Pascal build toolchain.lock pins. No
+# release of lwpt builds libraries yet; the first one that does replaces this script and that file
+# (docs/build-system.md, Shared Library). Does nothing when build/lwpt is that lwpt already.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-commit=$(tr -d '[:space:]' < scripts/library/lwpt-commit.txt)
+commit=$(tr -d '[:space:]' < .github/actions/setup-lwpt/lwpt-commit.txt)
 wanted=$(sed -n 's/^identity = //p' toolchain.lock)
 compiler=$(fpc -iW)
 if [[ "$compiler" != "$wanted" ]]; then

@@ -229,11 +229,21 @@ begin
   LeaveGocciaFloatingPointScope(Host);
 end;
 
+{ C puts an underscore before a name on macOS, and the compiler exports a name
+  given here as it is }
 exports
+{$IFDEF DARWIN}
+  EngineCreate name '_goccia_engine_create',
+  EngineRun name '_goccia_engine_run',
+  EngineText name '_goccia_engine_text',
+  EngineJit name '_goccia_engine_jit',
+  EngineFree name '_goccia_engine_free';
+{$ELSE}
   EngineCreate name 'goccia_engine_create',
   EngineRun name 'goccia_engine_run',
   EngineText name 'goccia_engine_text',
   EngineJit name 'goccia_engine_jit',
   EngineFree name 'goccia_engine_free';
+{$ENDIF}
 
 end.

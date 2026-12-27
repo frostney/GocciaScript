@@ -271,7 +271,7 @@ jobs:
           path: |
             build/lwpt
             build/lwpt.built-from
-          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', 'scripts/library/lwpt-commit.txt') }}
+          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
 
       - name: Build the shared library and use it from C
         run: |
@@ -1070,7 +1070,7 @@ jobs:
           path: |
             build/lwpt
             build/lwpt.built-from
-          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', 'scripts/library/lwpt-commit.txt') }}
+          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
 
       # platform-test below uses it from C
       - name: Build the shared library
