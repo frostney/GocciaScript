@@ -84,8 +84,11 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Build GocciaTestRunner
-        run: ./build.pas --prod testrunner
+        run: lwpt build --mode release testrunner
 
       - name: Build FFI fixture library
         run: ./fixtures/ffi/build.sh
@@ -203,8 +206,11 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Build GocciaTest262Runner
-        run: ./build.pas --prod test262runner
+        run: lwpt build --mode release test262runner
 
       - name: Read test262 pin
         id: test262-pin
@@ -261,22 +267,15 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
-      - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
-        run: ./build.pas --prod engine runner bundler fuzzharness
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
 
-      # The shared library is built by lwpt, which build/lwpt is (docs/build-system.md, Shared Library)
-      - name: Restore lwpt
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            build/lwpt
-            build/lwpt.built-from
-          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
+      - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
+        run: lwpt build --mode release engine runner bundler fuzzharness
 
       - name: Build the shared library and use it from C
         run: |
-          scripts/library/install-lwpt.sh
-          build/lwpt build goccia --mode release
+          lwpt build --mode release goccia
           scripts/library/library-test.sh build/engine/goccia
 
       # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
@@ -288,7 +287,7 @@ jobs:
         run: |
           python3 scripts/engine/flagscan.py --self-test
           python3 scripts/engine/resultscan.py --self-test
-          ./build.pas --prod listingscan
+          bash scripts/engine/listing-scan.sh
 
       - name: An await whose PromiseResolve throws, under small nurseries with heap verification
         # AsyncStep and AsyncGenResume threw the error back into the body with a generator object a collection had
@@ -323,14 +322,14 @@ jobs:
         # it links against the runner's units, as an embedder's sandbox does
         run: |
           fixture=$(mktemp -d build/jit-limits.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/jit-limits-test" scripts/engine/jit-limits-test.pas
           timeout 900 python3 scripts/engine/jit-limits-test.py "$fixture/jit-limits-test" scripts/engine/jit-limits
 
       - name: The sandbox host's root run compiles on its own thread and its nested runs do not
         run: |
           fixture=$(mktemp -d build/sandbox-host-jit.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/sandbox-host-jit-test" scripts/engine/sandbox-host-jit-test.pas
           timeout 60 "$fixture/sandbox-host-jit-test"
 
@@ -507,7 +506,7 @@ jobs:
           GOCCIA_JIT: "1"
           GOCCIA_OPT: "0"
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/jit-permissions-test scripts/engine/jit-permissions-test.pas
           timeout 20 strace -o build/jit-permissions.strace -e trace=mmap,mprotect,munmap build/jit-permissions-test
           python3 scripts/engine/check-jit-publication.py build/jit-permissions.strace
@@ -531,7 +530,7 @@ jobs:
 
       - name: The JIT skips setup and compiles hot application code
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner \
+          scripts/engine/unit-fpc.sh runner \
             -obuild/jit-setup-test scripts/engine/jit-setup-test.pas
           timeout 30 bash scripts/engine/jit-setup-test.sh
 
@@ -539,7 +538,7 @@ jobs:
         env:
           GOCCIA_JIT: "1"
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/jit-thread-test scripts/engine/jit-thread-test.pas
           timeout 20 build/jit-thread-test
 
@@ -550,7 +549,7 @@ jobs:
         env:
           GOCCIA_JIT: "1"
         run: |
-          fpc -gh -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine -gh \
             -obuild/jit-thread-heaptrc-test scripts/engine/jit-thread-test.pas
           rm -f build/jit-thread-heaptrc.log
           GOCCIA_OPTLOG=1 HEAPTRC="log=build/jit-thread-heaptrc.log" timeout 60 build/jit-thread-heaptrc-test \
@@ -563,31 +562,31 @@ jobs:
 
       - name: Capped and measured uncapped entries report the same instruction units
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/embedding-instruction-counts-test scripts/engine/embedding-instruction-counts-test.pas
           GOCCIA_JIT=1 GOCCIA_JIT_HOT=8 timeout 20 build/embedding-instruction-counts-test
 
       - name: Engines that share an instruction budget share one cap and count
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/shared-instruction-budget-test scripts/engine/shared-instruction-budget-test.pas
           timeout 60 build/shared-instruction-budget-test
 
       - name: Native work below the engine is charged to the run's limits outside a sandbox
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/native-work-hook-test scripts/engine/native-work-hook-test.pas
           timeout 30 build/native-work-hook-test
 
       - name: A compile stops at its deadline by the clock, with the timer thread held back
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/compile-deadline-clock-test scripts/engine/compile-deadline-clock-test.pas
           timeout 120 build/compile-deadline-clock-test
 
       - name: The end of a test's own deadline leaves no timer fire behind, loses none of the file's, and keeps a waiting memory refusal
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/test-deadline-end-test scripts/engine/test-deadline-end-test.pas
           timeout 120 build/test-deadline-end-test
           # the same ends of a deadline with the compiler on, which keeps the deadline too: it compiles a function
@@ -598,19 +597,19 @@ jobs:
 
       - name: The deadline's timer ends a wait the engine's thread is in as it fires
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/limit-timer-on-time-test scripts/engine/limit-timer-on-time-test.pas
           timeout 120 build/limit-timer-on-time-test
 
       - name: A deadline's timer that is kept for the next run never stops it, and stops it at its own deadline
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/limit-timer-kept-test scripts/engine/limit-timer-kept-test.pas
           timeout 300 build/limit-timer-kept-test
 
       - name: A stop published while the engine's thread raises its frame bound is noticed by the next call
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/frame-bound-stop-test scripts/engine/frame-bound-stop-test.pas
           timeout 120 build/frame-bound-stop-test
           # compiled calls check the same frame bound: every function compiled on its first entry (ADR 0276)
@@ -620,7 +619,7 @@ jobs:
 
       - name: A host's native finds the reserved stack however deep the script that calls it is
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/native-stack-reserve-test scripts/engine/native-stack-reserve-test.pas
           timeout 120 build/native-stack-reserve-test
           # compiled calls nest on the native stack too: every function compiled on its first entry (ADR 0276)
@@ -630,13 +629,13 @@ jobs:
 
       - name: A timeout reports the file's limit after tests and describe callbacks that ran under deadlines of their own
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/timeout-message-test scripts/engine/timeout-message-test.pas
           timeout 120 build/timeout-message-test
 
       - name: Host threads can abort a run without affecting the next run
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/host-run-abort-test scripts/engine/host-run-abort-test.pas
           python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
           # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
@@ -652,43 +651,43 @@ jobs:
 
       - name: A host reads a script function's captured bindings
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/closure-capture-test scripts/engine/closure-capture-test.pas
           timeout 20 build/closure-capture-test
 
       - name: A host's list of rejected promises skips what is no rejected promise
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
           timeout 20 build/unhandled-rejection-list-test
 
       - name: A module's cell table never travels in a heap snapshot
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/module-cell-table-snapshot-test scripts/engine/module-cell-table-snapshot-test.pas
           timeout 20 build/module-cell-table-snapshot-test
 
       - name: A thread's engines each start with no injected globals of an earlier engine
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/injected-globals-test scripts/engine/injected-globals-test.pas
           timeout 60 build/injected-globals-test
 
       - name: The host parses the JSON it is given whatever a script did to the global JSON
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/host-data-parse-test scripts/engine/host-data-parse-test.pas
           timeout 60 build/host-data-parse-test
 
       - name: Engines one after another on one thread run under GCStress
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
       - name: The engine's own clock is what a mocked one is laid over, and a mock ends with its engine
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/host-clock-test scripts/engine/host-clock-test.pas
           timeout 60 build/host-clock-test
 
@@ -698,7 +697,7 @@ jobs:
         # (it serves a module through the sandbox's resolver, so it links against the runner's units)
         run: |
           fixture=$(mktemp -d build/engine-image.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/engine-image-test" scripts/engine/engine-image-test.pas
           out=$(timeout 300 "$fixture/engine-image-test")
           printf '%s\n' "$out"
@@ -710,7 +709,7 @@ jobs:
         # threads read with no barrier, so a later manager is never wrapped
         run: |
           fixture=$(mktemp -d build/engine-image-manager.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/engine-image-manager-test" scripts/engine/engine-image-manager-test.pas
           timeout 60 "$fixture/engine-image-manager-test"
 
@@ -719,13 +718,13 @@ jobs:
         # regular expression's padding did not refuse the image
         run: |
           fixture=$(mktemp -d build/engine-image-engine-units.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -FU"$fixture" \
+          scripts/engine/unit-fpc.sh engine \
             -o"$fixture/engine-image-engine-units-test" scripts/engine/engine-image-engine-units-test.pas
           timeout 120 "$fixture/engine-image-engine-units-test"
 
       - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
           timeout 120 build/intrinsics-tenured-test
 
@@ -735,17 +734,17 @@ jobs:
         run: |
           fixture=$(mktemp -d build/lazy-setup.XXXXXX)
           mkdir "$fixture/runner" "$fixture/engine"
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture/runner" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/runner/lazy-setup-test" scripts/engine/lazy-setup-test.pas
           timeout 300 "$fixture/runner/lazy-setup-test"
           GOCCIA_JIT_HOT=8 timeout 300 "$fixture/runner/lazy-setup-test"
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -FU"$fixture/engine" \
+          scripts/engine/unit-fpc.sh engine \
             -o"$fixture/engine/lazy-setup-test" scripts/engine/lazy-setup-test.pas
           timeout 300 "$fixture/engine/lazy-setup-test" --first-uses
 
       - name: An embedder holds a deferred global before any script runs without building it, and gets the realm's own value
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
           timeout 120 build/lazy-hold-test
 
@@ -762,79 +761,79 @@ jobs:
 
       - name: A fetch POST holds its body once more while the request starts, for every kind of body
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/fetch-body-copies-test scripts/engine/fetch-body-copies-test.pas
           timeout 120 build/fetch-body-copies-test
 
       - name: Constructing a class with fields survives a single collection at each of its allocations
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
           timeout 120 build/new-field-init-collection-test
 
       - name: Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/proxy-get-own-property-collection-test scripts/engine/proxy-get-own-property-collection-test.pas
           timeout 120 build/proxy-get-own-property-collection-test
 
       - name: A run that creeps up to its memory limit keeps the young values it stores
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
           timeout 120 build/charge-cut-nursery-test
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/module-compile-cache-test scripts/engine/module-compile-cache-test.pas
           timeout 120 build/module-compile-cache-test
 
       - name: An embedder frees the templates of a compile it never runs
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/free-templates-test scripts/engine/free-templates-test.pas
           timeout 60 build/free-templates-test
 
       - name: Embedders can opt in to Vitest with module-only tests
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/module-only-vitest-test scripts/engine/module-only-vitest-test.pas
           timeout 20 build/module-only-vitest-test
 
       - name: Each evaluation of a prelude's class makes private names that every realm's same evaluation shares
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/prelude-private-names-test scripts/engine/prelude-private-names-test.pas
           timeout 20 build/prelude-private-names-test
 
       - name: TextDecoder.decode and String.fromCharCode make no RTL allocation per byte or call, and decode charges its bytes
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/text-decode-test scripts/engine/text-decode-test.pas
           timeout 20 build/text-decode-test
 
       - name: Native module factories preserve module and engine identity
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/native-module-test scripts/engine/native-module-test.pas
           timeout 20 build/native-module-test
 
       - name: Embedders supply modules as source or bytecode on first import
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/module-provider-test scripts/engine/module-provider-test.pas
           timeout 20 build/module-provider-test
 
       - name: An engine keeps nothing of an import() that settled or that a failed run dropped
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/import-records-test scripts/engine/import-records-test.pas
           timeout 60 build/import-records-test
 
       - name: A host's handles keep their values over collections, are checked on every thread, and cost the same however many
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/value-handles-test scripts/engine/value-handles-test.pas
           timeout 60 build/value-handles-test
           # the program's own part collects at every allocation; small nurseries move the rest
@@ -845,8 +844,7 @@ jobs:
       - name: Several engines on one thread stay apart, however they are made, called, collected and freed
         # -Xs- keeps the symbols that thread-state-test.py compares with the registered threadvars
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Xs- -Fubuild/compiled/targets/engine \
-            -obuild/several-engines-test scripts/engine/several-engines-test.pas
+          scripts/engine/unit-fpc.sh engine -Xs- -obuild/several-engines-test scripts/engine/several-engines-test.pas
           python3 scripts/engine/thread-state-test.py build/several-engines-test
           # one after another takes minutes: each part has an engine heap of its own and one thread
           pids=()
@@ -858,47 +856,47 @@ jobs:
           for pid in "${pids[@]}"; do wait "$pid"; done
 
       - name: The programs of the embedding guide compile, run and print what it says
-        run: python3 scripts/engine/embedding-examples-test.py build/compiled/targets/engine
+        run: python3 scripts/engine/embedding-examples-test.py engine
 
       - name: A script's import follows its engine's settings whenever it runs, and a set-up load reaches none
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/import-rules-test scripts/engine/import-rules-test.pas
           timeout 60 build/import-rules-test
 
       - name: A script imports no module file until the host names a folder or grants read
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/module-read-default-test scripts/engine/module-read-default-test.pas
           timeout 60 build/module-read-default-test
 
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/unrestricted-profile-test scripts/engine/unrestricted-profile-test.pas
           timeout 120 build/unrestricted-profile-test
 
       - name: Embedders share their own bytes with a script through an ArrayBuffer
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/external-buffer-test scripts/engine/external-buffer-test.pas
           timeout 20 build/external-buffer-test
 
       - name: Embedder host work interleaves with built-in events and is discarded on failure
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/embedder-host-work-test scripts/engine/embedder-host-work-test.pas
           python3 scripts/engine/embedder-host-work-test.py build/embedder-host-work-test
 
       - name: Each run has its own budget of virtual timers, and one that spends it fails
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/timer-budget-test scripts/engine/timer-budget-test.pas
           timeout 60 build/timer-budget-test
 
       - name: A host runs an engine in steps, with timers in real time and limits on direct calls
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/pending-steps-test scripts/engine/pending-steps-test.pas
           timeout 120 build/pending-steps-test
           # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
@@ -909,7 +907,7 @@ jobs:
       - name: Imports, an entry's own included, wait for a module the host supplies later
         # the second run checks the heap at every collection of a small nursery
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -Fusource/shared \
+          scripts/engine/unit-fpc.sh engine \
             -obuild/late-modules-test scripts/engine/late-modules-test.pas
           timeout 60 build/late-modules-test
           GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
@@ -917,21 +915,21 @@ jobs:
       - name: A provider package's download ends at the run's deadline
         run: |
           fixture=$(mktemp -d build/provider-deadline.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/provider-deadline-test" scripts/engine/provider-deadline-test.pas
           timeout 60 "$fixture/provider-deadline-test"
 
       - name: The sandbox host reports an embedder's abort and an embedder native's ceiling as results
         run: |
           fixture=$(mktemp -d build/sandbox-host-aborts.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/sandbox-host-aborts-test" scripts/engine/sandbox-host-aborts-test.pas
           timeout 60 "$fixture/sandbox-host-aborts-test"
 
       - name: Sandbox runs and their nested runs start as clones of an engine template and print what built engines print
         run: |
           fixture=$(mktemp -d build/sandbox-host-template.XXXXXX)
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+          scripts/engine/unit-fpc.sh runner \
             -o"$fixture/sandbox-host-template-test" scripts/engine/sandbox-host-template-test.pas
           timeout 120 "$fixture/sandbox-host-template-test"
 
@@ -939,7 +937,7 @@ jobs:
         run: |
           fixture=$(mktemp -d build/link-diagnostics.XXXXXX)
           trap 'rm -rf "$fixture"' EXIT
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+          scripts/engine/unit-fpc.sh engine \
             "-o$fixture/link-diagnostics-test" scripts/engine/artifact-link-diagnostics-test.pas
           timeout 20 "$fixture/link-diagnostics-test" "$fixture"
 
@@ -1017,45 +1015,13 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # As ci.yml: the aarch64 Linux build links against Ubuntu 18.04's glibc.
-      - name: Restore Linux link libraries
-        id: link-libs
-        if: matrix.target == 'aarch64-linux'
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
         with:
-          path: link-libs
-          key: link-libs-aarch64-linux-3f7d776411e3f9023655c5eff900c08922fc4f8c0882624dcffdf14ecc89d158
-
-      - name: Download Linux link libraries
-        if: matrix.target == 'aarch64-linux' && steps.link-libs.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -fsSL --retry 3 \
-            "https://github.com/LongDirtyAnimAlf/fpcupdeluxe/releases/download/crosslibs_all/Linux_AArch64_Ubuntu_1804.zip" \
-            -o "$RUNNER_TEMP/link-libs.zip"
-          echo "3f7d776411e3f9023655c5eff900c08922fc4f8c0882624dcffdf14ecc89d158  $RUNNER_TEMP/link-libs.zip" | sha256sum -c -
-          mkdir -p link-libs
-          unzip -qo "$RUNNER_TEMP/link-libs.zip" -d link-libs
+          target: ${{ matrix.target }}
 
       - name: Build GocciaTestRunner
-        # build.pas builds a cross target twice: for the host, to make the
-        # prelude snapshot, then for the target with it.
-        env:
-          FPC_TARGET_CPU: ${{ matrix.cpu }}
-          FPC_TARGET_OS: ${{ matrix.os }}
-        run: |
-          set -euo pipefail
-          case "${{ matrix.os }}" in
-            linux)
-              LIBDIR=$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)
-              export GOCCIA_FPC_FLAGS="-Xd -Fl${LIBDIR}"
-              ;;
-            darwin)
-              SDK_ROOT="$(xcrun --show-sdk-path)"
-              export GOCCIA_FPC_FLAGS="-Fl${SDK_ROOT}/usr/lib -k-F${SDK_ROOT}/System/Library/Frameworks"
-              ;;
-          esac
-          ./build.pas --prod testrunner
+        run: lwpt build --mode release testrunner
 
       # macOS delays a plain timed wait by up to 150 ms: the deadline's timer must still fire within 20 ms of each
       # deadline, because the timer thread sleeps on a critical kqueue timer (ADR 0314).
@@ -1064,10 +1030,8 @@ jobs:
         if: matrix.os == 'darwin'
         run: |
           set -euo pipefail
-          SDK_ROOT="$(xcrun --show-sdk-path)"
           for t in limit-timer-on-time-test test-deadline-end-test; do
-            fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
-              -Fubuild/compiled/targets/testrunner -obuild/$t scripts/engine/$t.pas
+            scripts/engine/unit-fpc.sh testrunner -obuild/$t scripts/engine/$t.pas
           done
           perl -e 'alarm 180; exec @ARGV or die' build/limit-timer-on-time-test
           perl -e 'alarm 120; exec @ARGV or die' build/test-deadline-end-test
@@ -1078,10 +1042,8 @@ jobs:
         if: matrix.os == 'darwin'
         run: |
           set -euo pipefail
-          SDK_ROOT="$(xcrun --show-sdk-path)"
           for t in pending-steps-test value-handles-test several-engines-test; do
-            fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fl"${SDK_ROOT}/usr/lib" -k-F"${SDK_ROOT}/System/Library/Frameworks" \
-              -Fubuild/compiled/targets/testrunner -Fusource/shared -obuild/$t scripts/engine/$t.pas
+            scripts/engine/unit-fpc.sh testrunner -obuild/$t scripts/engine/$t.pas
           done
 
       # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
@@ -1090,61 +1052,26 @@ jobs:
         if: matrix.os != 'darwin'
         run: |
           set -euo pipefail
-          units=build/compiled/targets/testrunner-${{ matrix.cpu }}-${{ matrix.os }}
-          suffix=.exe
-          flags=()
-          if [ "${{ matrix.os }}" = linux ]; then
-            suffix=
-            flags=(-Xd "-Fl$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)")
-          fi
           for t in limit-timer-kept-test pending-steps-test value-handles-test several-engines-test; do
-            scripts/engine/unit-fpc.sh "$units" -P${{ matrix.cpu }} -T${{ matrix.os }} -vw-n-h-i-l-d-u-t-p-c-x- \
-              "${flags[@]}" "-Fu$units" -Fusource/shared "-obuild/$t$suffix" scripts/engine/$t.pas
+            scripts/engine/unit-fpc.sh testrunner "-obuild/$t${{ matrix.os != 'linux' && '.exe' || '' }}" \
+              scripts/engine/$t.pas
           done
 
       # For the heap-verification step of the JavaScript suite job below:
       # it runs with --gc-verify, which only the goccia host takes.
       - name: Build the engine (i386-win32)
         if: matrix.target == 'i386-win32'
-        env:
-          FPC_TARGET_CPU: ${{ matrix.cpu }}
-          FPC_TARGET_OS: ${{ matrix.os }}
-        run: ./build.pas --prod engine
-
-      # The shared library is built by lwpt, which build/lwpt is (docs/build-system.md, Shared Library)
-      - name: Restore lwpt
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            build/lwpt
-            build/lwpt.built-from
-          key: lwpt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('toolchain.lock', '.github/actions/setup-lwpt/lwpt-commit.txt') }}
+        run: lwpt build --mode release engine
 
       # platform-test below uses it from C
       - name: Build the shared library
-        env:
-          FPC_TARGET_CPU: ${{ matrix.cpu }}
-          FPC_TARGET_OS: ${{ matrix.os }}
-        run: |
-          set -euo pipefail
-          scripts/library/install-lwpt.sh
-          if [ "${{ matrix.target }}" = aarch64-linux ]; then
-            # the compiler with the downloaded glibc, as the testrunner step above gives it to build.pas
-            libraries=$(find "$PWD/link-libs" -name "libc.so" -exec dirname {} \; | head -1)
-            export LWPT_FPC="$RUNNER_TEMP/fpc-aarch64-linux"
-            printf '#!/bin/sh\nexec fpc -Xd "-Fl%s" "$@"\n' "$libraries" > "$LWPT_FPC"
-            chmod +x "$LWPT_FPC"
-          fi
-          build/lwpt build goccia --mode release
+        run: lwpt build --mode release goccia
 
       # As the engine job's step, for this target. The masked-test scanner
       # finds nothing to report in aarch64 code (it has no je or jne); the
       # result scanner reads it.
       - name: Miscompiles in the compiler's listings
-        env:
-          FPC_TARGET_CPU: ${{ matrix.cpu }}
-          FPC_TARGET_OS: ${{ matrix.os }}
-        run: ./build.pas --prod listingscan
+        run: bash scripts/engine/listing-scan.sh
 
       - name: Upload the build
         uses: ./.github/actions/upload-artifact

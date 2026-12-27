@@ -82,21 +82,23 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Check formatting
-        run: ./format.pas --check
+        run: lwpt format --check
 
-      # Before any build, since build.pas brings the includes up to date itself
-      - name: Check prelude includes
-        run: ./scripts/generate-preludes.pas --check
+      - name: Check build hooks
+        run: python3 scripts/test-build-hooks.py
 
-      - name: Check build-system behavior
-        run: python3 scripts/test-build-system.py
-
-      - name: Check formatter behavior
-        run: python3 scripts/test-format.py
+      # Before any build, since a build brings the includes up to date itself
+      - name: Check prelude includes and test262 corrections
+        run: |
+          ./scripts/generate-preludes.pas --check
+          instantfpc scripts/hooks/test262-corrections.pas --check
 
       - name: Build all
-        run: ./build.pas --prod
+        run: lwpt build --mode release
 
       - name: Check YAML compliance runner behavior
         run: python3 scripts/test-yaml-compliance-runner.py
@@ -106,7 +108,7 @@ jobs:
         run: bash .github/scripts/run-yaml-compliance.sh build "$RUNNER_TEMP" yaml-test-results.json
 
       - name: Stage build artifacts
-        run: bash ./.github/scripts/stage-build-artifacts.sh build pr-artifacts --include-tests
+        run: bash ./.github/scripts/stage-build-artifacts.sh build pr-artifacts
 
       - name: Upload build
         uses: ./.github/actions/upload-artifact
@@ -143,15 +145,24 @@ jobs:
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
+          git checkout "$GITHUB_SHA" -- .github/actions/setup-lwpt
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      # A base from before the move to lwpt (ADR 0355) builds with its build.pas; its lwpt.toml has only the library.
+      # Remove both conditions once no pull request has such a base.
+      - name: Set up lwpt
+        if: hashFiles('build.pas') == ''
+        uses: ./.github/actions/setup-lwpt
+
       - name: Build benchmark runner and GocciaRunner (main base)
-        # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
-        # Remove this fallback after 0.14.0.
         run: |
-          if [ -f source/app/GocciaRunner.dpr ]; then ./build.pas --prod benchmarkrunner runner; else ./build.pas --prod benchmarkrunner loader && mv build/GocciaScriptLoader build/GocciaRunner; fi
+          if [ ! -f build.pas ]; then
+            lwpt build --mode release benchmarkrunner runner
+          else
+            ./build.pas --prod benchmarkrunner runner
+          fi
 
       - name: Upload main build artifacts
         uses: ./.github/actions/upload-artifact
@@ -195,25 +206,30 @@ jobs:
         run: |
           git fetch --no-tags origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
-          mkdir -p "$RUNNER_TEMP/layout"
-          git show "$GITHUB_SHA:scripts/layout/ld.bfd" > "$RUNNER_TEMP/layout/ld.bfd"
-          chmod +x "$RUNNER_TEMP/layout/ld.bfd"
+          git checkout "$GITHUB_SHA" -- scripts/layout/ld.bfd .github/actions/setup-lwpt
           git checkout "$GITHUB_SHA" -- .github/actions/upload-artifact
 
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
-      - name: Build benchmark runner
-        run: ./build.pas --prod benchmarkrunner
+      # As in build-main: a base from before the move to lwpt builds with its build.pas.
+      - name: Set up lwpt
+        if: hashFiles('build.pas') == ''
+        uses: ./.github/actions/setup-lwpt
 
-      # Compiles only the program again (its units are built) and links it
-      # through the wrapper: build/GocciaBenchmarkRunner as before, and
+      # build/GocciaBenchmarkRunner, and through the wrapper
       # build/GocciaBenchmarkRunner-layout<seed> for each seed.
-      - name: Link its code layouts
-        env:
-          GOCCIA_FPC_FLAGS: -FD${{ runner.temp }}/layout
+      - name: Build the benchmark runner and link its code layouts
         run: |
-          GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS" ./build.pas --prod benchmarkrunner
+          export GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS"
+          if [ ! -f build.pas ]; then
+            lwpt build --mode release benchmarkrunner
+            # linking makes the layouts, and a program from the cache is not linked
+            lwpt build --mode release --no-cache benchmarkrunner-layouts
+            mv build/layouts/GocciaBenchmarkRunner-layout* build/
+          else
+            GOCCIA_FPC_FLAGS=-FDscripts/layout ./build.pas --prod benchmarkrunner
+          fi
           for seed in $BENCHMARK_LAYOUT_SEEDS; do
             test -x "build/GocciaBenchmarkRunner-layout$seed"
           done
@@ -247,11 +263,11 @@ jobs:
       - name: Install FPC
         uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Build the fault-injection applications
-        env:
-          GOCCIA_VARIANT: FaultInjection
-          GOCCIA_FPC_FLAGS: -dGOCCIA_FAULT_INJECTION
-        run: ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
+        run: lwpt build --mode release $(python3 scripts/lwpt-flags.py --names faults)
 
       - name: Upload the fault-injection applications
         uses: ./.github/actions/upload-artifact
@@ -266,13 +282,14 @@ jobs:
   # (docs/contributing/win32-safeseh.md). Pull request CI built only the test
   # runner and the engine for that target (engine.yml), so #2551, which linked
   # fcl-base's base64 unit into the test262 runner and its Pascal test, passed
-  # here and broke ci.yml's i386-win32 build on main. It runs ci.yml's
-  # compiler driver for the target, which applies and checks SafeSEH on each
-  # program it builds. It runs when the pull request changes a path that can
-  # change what a Win32 program links (its entry in .github/job-plan.yml), and
-  # is skipped otherwise. It builds beside `build`, and no job waits on it.
-  # Left out: ci.yml's fault-build (fault injection adds only project units)
-  # and its debug build of Goccia.Win32Exceptions.Test. It uses this workflow's
+  # here and broke ci.yml's i386-win32 build on main. It builds what ci.yml
+  # does for the target, and the build applies and checks SafeSEH on each
+  # program; win32-tests does the same for the Pascal tests. Both run when the
+  # pull request changes a path that can change what a Win32 program links
+  # (their entries in .github/job-plan.yml), and are skipped otherwise. They
+  # build beside `build`, and no job waits on them. Left out: ci.yml's
+  # fault-build (fault injection adds only project units) and its development
+  # build of Goccia.Win32Exceptions.Test. It uses this workflow's
   # toolchain step and flags, so a change to ci.yml's own build settings still
   # needs a dispatched ci.yml run (docs/contributing/workflow.md, Full CI).
   win32-link:
@@ -293,12 +310,56 @@ jobs:
         with:
           targets: i386-win32
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+        with:
+          target: i386-win32
+
       - name: Build the production programs for i386-win32 and check their SafeSEH inputs
         run: |
-          set -euo pipefail
-          JOBS="$(nproc)"
-          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
-          python3 .github/scripts/compile-programs.py --jobs "$JOBS" i386 win32
+          lwpt build --mode release
+          lwpt build --mode release win32-exceptions
+          # ci.yml's build stages the program and checks it with its map under these names
+          test -f build/Goccia.Win32Exceptions.Test.exe
+          test -f build/maps/release/Goccia.Win32Exceptions.Test.map
+
+  # lwpt compiles test programs where they run, so the Pascal tests' SafeSEH inputs are checked on Windows.
+  win32-tests:
+    needs: plan
+    if: ${{ !contains(fromJSON(needs.plan.outputs.skip), 'win32-tests') }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
+        with:
+          targets: i386-win32
+
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+        with:
+          target: i386-win32
+
+      - name: Set up MSYS2 (MINGW32)
+        uses: msys2/setup-msys2@e9898307ac31d1a803454791be09ab9973336e1c # v2
+        with:
+          msystem: MINGW32
+          install: mingw-w64-i686-gcc
+
+      - name: Build FFI fixture library
+        shell: msys2 {0}
+        run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
+
+      - name: Run Pascal unit tests
+        run: lwpt test --mode release
 
   # ci.yml runs the same steps on pushes to main. Keep the two lists identical.
   docs:
@@ -383,9 +444,6 @@ jobs:
         # every program that links Goccia.FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
         run: node scripts/generate-windows-manifest.js --check
 
-      - name: Check parallel CI compilation
-        run: python3 .github/scripts/test-compile-programs.py
-
       - name: Check the glibc limit check
         run: python3 .github/scripts/test-check-glibc-floor.py
 
@@ -463,6 +521,9 @@ jobs:
         with:
           targets: wasm32-wasip1
 
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
@@ -516,21 +577,18 @@ jobs:
 
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
         env:
-          FPC_TARGET_CPU: wasm32
-          FPC_TARGET_OS: wasip1
-          GOCCIA_WASM_ICU: build/wasm-icu
           GOCCIA_WASM_OPT: '1'
         run: |
           export PATH="$GITHUB_WORKSPACE/build/binaryen/bin:$PATH"
-          ./build.pas --prod runner testrunner
+          lwpt build --mode release runner-wasm testrunner-wasm
 
       - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
-        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/GocciaRunner build/GocciaTestRunner
+        run: node scripts/check-wasm-modules.js --icu-data build/wasm-icu build/wasm32-wasip1/GocciaRunner build/wasm32-wasip1/GocciaTestRunner
 
       - name: Run this runner's shard of the test suite on the module
         run: >-
-          node scripts/run-wasm-test-suite.js build/GocciaTestRunner --icu-data build/wasm-icu
+          node scripts/run-wasm-test-suite.js build/wasm32-wasip1/GocciaTestRunner --icu-data build/wasm-icu
           --shard ${{ matrix.shard }}/${{ strategy.job-total }}
 
       # The website's browser runner (website/README.md#running-in-the-browser)
@@ -550,8 +608,8 @@ jobs:
         run: |
           modules="$RUNNER_TEMP/wasm-modules"
           mkdir -p "$modules"
-          cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
-          cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
+          cp ../build/wasm32-wasip1/GocciaRunner "$modules/GocciaRunner.wasm"
+          cp ../build/wasm32-wasip1/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
           GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
             bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts src/__tests__/sandbox-samples.test.ts
 
@@ -750,19 +808,16 @@ jobs:
           retention-days: 1
           path: test-results.json
 
-      # HTTPClient.Test.pas resolves a loopback name only the hosts file lists,
-      # which the runner image does not have, to show fetch resolves through
-      # the system resolver. GOCCIA_HOSTS_FILE_FIXTURE makes that test fail,
-      # rather than skip, when the name is missing.
-      - name: Add hosts-file-only names
-        run: .github/scripts/add-hosts-file-fixtures.sh
+      - name: Install FPC
+        uses: frostney/fpc-toolchain@4dcb21d1d4fd378c90c150b4c6ffe6498866e509 # tag 3.3.1-b22 (fpc-toolchain#152), ahead of v1
 
-      # Each program runs with an empty temp folder of its own and fails the
-      # step when it leaves anything there (scripts/run-unit-tests.sh).
+      - name: Set up lwpt
+        uses: ./.github/actions/setup-lwpt
+
+      # Each program runs with an empty temp folder of its own and fails when
+      # it leaves anything there (fail-on-leftovers in lwpt.toml).
       - name: Run Pascal unit tests
-        env:
-          GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
-        run: bash scripts/run-unit-tests.sh
+        run: lwpt test --mode release
 
   benchmark:
     # `needs` keeps build-main ordered before this job, but its failure must not
@@ -1461,7 +1516,8 @@ jobs:
       - name: Package and check the Linux, macOS and WebAssembly archive formats
         run: |
           # stand-ins for ICU's data and license, which ci.yml's wasm job uploads beside the modules
-          mkdir -p artifacts/build-pr/wasm-icu
+          mkdir -p artifacts/build-pr/wasm-icu artifacts/build-pr/wasm32-wasip1
+          cp artifacts/build-pr/GocciaRunner artifacts/build-pr/GocciaTestRunner artifacts/build-pr/wasm32-wasip1/
           : > artifacts/build-pr/wasm-icu/icudt79l.dat
           : > artifacts/build-pr/wasm-icu/ICU-LICENSE.txt
           # the Linux library under the macOS name, as the macOS archive holds the Linux binaries

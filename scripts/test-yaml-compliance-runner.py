@@ -18,7 +18,7 @@ RUNNER = REPO / "build" / "GocciaYAMLComplianceRunner"
 if not RUNNER.exists():
     RUNNER = RUNNER.with_suffix(".exe")
 if not RUNNER.exists():
-    raise SystemExit("build GocciaYAMLComplianceRunner first: ./build.pas yamlcompliancerunner")
+    raise SystemExit("build GocciaYAMLComplianceRunner first: lwpt build yamlcompliancerunner")
 
 # case ID -> files; "error" marks a case the parser must reject
 def events(*lines):

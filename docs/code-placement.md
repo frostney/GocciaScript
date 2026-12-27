@@ -39,20 +39,20 @@ same objects with the same seed give the same binary. FPC calls it when the buil
 passes `-FDscripts/layout`:
 
 ```bash
-./build.pas --prod benchmarkrunner
-GOCCIA_FPC_FLAGS=-FDscripts/layout GOCCIA_LAYOUT_SEEDS="1 2 3 4" \
-  ./build.pas --prod benchmarkrunner
-# build/GocciaBenchmarkRunner and build/GocciaBenchmarkRunner-layout1 to -layout4
+GOCCIA_LAYOUT_SEEDS="1 2 3 4" lwpt build --mode release --no-cache benchmarkrunner-layouts
+# build/layouts/GocciaBenchmarkRunner and build/layouts/GocciaBenchmarkRunner-layout1 to -layout4
 ```
 
-The second command compiles only the program file again and links it five
-times. It needs Linux (ELF64 objects) and node. `scripts/benchmark-ab.js` takes
-a build as several binaries, `--baseline` and `--candidate` once per layout,
-and runs repetition *r* of both builds on layout *r*; the PR comparison runs
-five layouts this way. A layout of `GocciaRunner` (`./build.pas --prod runner`
-with the same variables) is a placement control for the AWFY driver, which
-takes one binary a side: `main` against its own layout shows how far placement
-alone moves each AWFY benchmark on that machine.
+The entry's compiler profile in `lwpt.toml` passes the option. `--no-cache` is
+needed because linking makes the copies, and lwpt does not link a program it
+takes from its cache. It needs Linux (ELF64 objects) and node.
+`scripts/benchmark-ab.js` takes a build as several binaries, `--baseline` and
+`--candidate` once per layout, and runs repetition *r* of both builds on layout
+*r*; the PR comparison runs five layouts this way. A layout of `GocciaRunner`
+(an entry like `benchmarkrunner-layouts` with the runner's source) is a
+placement control for the AWFY driver, which takes one binary a side: `main`
+against its own layout shows how far placement alone moves each AWFY benchmark
+on that machine.
 
 ## Stack places
 

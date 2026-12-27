@@ -18,7 +18,8 @@ import re
 import subprocess
 import sys
 
-# Free Pascal's own units: the state of its runtime belongs to the thread, whichever engine it runs
+# Units that are not GocciaScript's: the state of Free Pascal's runtime, and the failure text of the server half of
+# lwpt's TLS unit, which no engine uses, belong to the thread, whichever engine it runs
 RUNTIME_UNITS = {
     "SYSTEM",
     "OBJPAS",
@@ -26,6 +27,7 @@ RUNTIME_UNITS = {
     "CLASSES",
     "CTHREADS",
     "SOCKETS",
+    "TRANSPORTSECURITY",
 }
 ANCHOR = "GOCCIA.THREADSTATE", "ANCHOR"
 

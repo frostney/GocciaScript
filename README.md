@@ -170,7 +170,7 @@ GocciaRunner agent-workspace/main.js \
 ```
 
 (From a source build, the binary is `./build/GocciaRunner` after
-`./build.pas runner`.)
+`lwpt build runner`.)
 
 The entry file lands at `/main.js` and the copied input at `/task.txt`.
 Nothing the script writes reaches the host unless the host asks for it: an
@@ -371,52 +371,51 @@ for a WASI host, with ICU's data file beside them; see
 Building needs the [FreePascal](https://www.freepascal.org/) compiler (`fpc`)
 3.3.1 from [fpc-toolchain](https://github.com/frostney/fpc-toolchain), build
 `3.3.1-b5` or later: the engine ([docs/engine](docs/engine/README.md)) relies on its
-native thread-local variables and code generator fixes. `build.pas` stops
-with a message on a compiler older than 3.3.1; it cannot tell the builds of
-3.3.1 apart, so an earlier one fails later, while compiling. The FPC 3.2.2 that package managers
-install builds only the code outside `source/engine`.
+native thread-local variables and code generator fixes. The FPC 3.2.2 that
+package managers install builds only the code outside `source/engine`.
+[lwpt](https://github.com/frostney/lwpt) 1.0 or later builds, tests and formats
+the project, and stops with a message on a compiler that is not 3.3.1.
 
 A 32-bit x86 build, such as `i386-win32`, does its `Double` arithmetic in
 SSE2, so it runs only on a Pentium 4, Athlon 64 or later CPU
 ([ADR 0191](docs/adr/0191-fpc-i386-builds-compute-doubles-in-sse2.md)).
 
 CI builds with the build [`toolchain.lock`](toolchain.lock) pins. Install it
-from the checkout's root, and on Linux and macOS `build.pas` compiles with it
+from the checkout's root, then lwpt, which compiles with the `fpc` on the `PATH`
 ([Build System — Prerequisites](docs/build-system.md#prerequisites)). On Linux
 it needs `xz` to unpack, and the build needs GCC and the C library's files to
 link: on Debian and Ubuntu, `apt-get install gcc libc6-dev xz-utils`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.sh | sh -s -- --lock toolchain.lock --default
-export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
+curl -fsSL https://raw.githubusercontent.com/frostney/lwpt/main/scripts/install.sh | INSTALL_DIR="$HOME/.local/bin" sh
+export PATH="$HOME/.local/bin:$HOME/.local/share/fpc-toolchains/bin:$PATH"
 ```
 
-`build.pas` starts through `instantfpc`, which these lines put on the `PATH`;
-put the second one in your shell's profile too. With another FPC on the `PATH`,
-leave both `--default` and the second line out.
+Put the last line in your shell's profile too.
 
-On Windows, PowerShell installs it, puts it on the `PATH` of the session and
-builds. The library that the FFI tests load needs `sh` and `gcc`, which MSYS2
-has; without them, `build.pas` says so and leaves it out:
+On Windows, PowerShell installs both, puts them on the `PATH` of the session and
+builds:
 
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/frostney/fpc-toolchain/main/scripts/install.ps1))) -Lock toolchain.lock
 $env:PATH = "$(Resolve-Path $env:LOCALAPPDATA\fpc-toolchains\toolchains\3.3.1\bin\*-win64);$env:PATH"
-$env:INSTANTFPCOPTIONS = "-Fu./source/shared"
-instantfpc build.pas runner testrunner repl
+irm https://raw.githubusercontent.com/frostney/lwpt/main/scripts/install.ps1 | iex
+$env:PATH = "$env:USERPROFILE\bin;$env:PATH"
+lwpt build --mode release runner testrunner repl
 ```
 
 On macOS and Linux:
 
 ```bash
 # Dev build of everything
-./build.pas
+lwpt build
 
 # Production build
-./build.pas --prod
+lwpt build --mode release
 
 # Build the runner only
-./build.pas runner
+lwpt build runner
 ```
 
 See [Build System](docs/build-system.md#build-commands) for build modes,
@@ -427,7 +426,7 @@ targets, clean builds, and troubleshooting. The commands below use
 ### Run a Script
 
 ```bash
-./build.pas runner && ./build/GocciaRunner example.js
+lwpt build runner && ./build/GocciaRunner example.js
 printf "const x = 2 + 2; x;" | ./build/GocciaRunner --print
 ```
 
@@ -471,7 +470,7 @@ For custom providers, pass a JavaScript module to `--host-environment` or implem
 ### Start the REPL
 
 ```bash
-./build.pas repl && ./build/GocciaREPL
+lwpt build repl && ./build/GocciaREPL
 ```
 
 ### Run Tests
@@ -483,7 +482,8 @@ the run with `-P` (or trust the suite once per checkout with
 `./build/GocciaTestRunner --trust tests/` and drop `-P`):
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 
@@ -502,7 +502,7 @@ See [Testing](docs/testing.md) for test organization and [Build System](docs/bui
 ### Run Benchmarks
 
 ```bash
-./build.pas benchmarkrunner && ./build/GocciaBenchmarkRunner benchmarks
+lwpt build benchmarkrunner && ./build/GocciaBenchmarkRunner benchmarks
 ./build/GocciaBenchmarkRunner benchmarks/fibonacci.js
 ```
 
@@ -664,7 +664,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 
 ## Contributing
 
-**[CONTRIBUTING.md](CONTRIBUTING.md)** is the **contributing guide for all contributors** (humans and AI): workflow, mandatory rules, testing, FreePascal code style, `./format.pas`, editor setup, build/run quick reference, and the documentation index.
+**[CONTRIBUTING.md](CONTRIBUTING.md)** is the **contributing guide for all contributors** (humans and AI): workflow, mandatory rules, testing, FreePascal code style, `lwpt format`, editor setup, build/run quick reference, and the documentation index.
 
 **[AGENTS.md](AGENTS.md)** (and **[CLAUDE.md](CLAUDE.md)**, which imports it with `@AGENTS.md`) is **only for AI assistants**—how to use the repo and defer to CONTRIBUTING. It is not a second contributing guide and should stay short.
 

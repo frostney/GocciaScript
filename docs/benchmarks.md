@@ -21,7 +21,7 @@ GocciaScript includes a benchmark runner for measuring execution performance. Be
 
 ```bash
 # Build the GocciaBenchmarkRunner
-./build.pas benchmarkrunner
+lwpt build benchmarkrunner
 
 # Run all benchmarks
 ./build/GocciaBenchmarkRunner benchmarks

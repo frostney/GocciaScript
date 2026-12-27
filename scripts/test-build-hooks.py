@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Exercises the hooks lwpt.toml runs (scripts/hooks, scripts/generate-preludes.pas) in a disposable directory.
+
+Run on a Unix host with fpc: python3 scripts/test-build-hooks.py
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+REPO = Path(__file__).resolve().parents[1]
+FPC = shutil.which("fpc")
+if not FPC:
+    raise SystemExit("fpc is required")
+
+
+def script(path, body):
+    path.write_text(f"#!{sys.executable}\n{body}")
+    path.chmod(0o755)
+    return path
+
+
+# The committed include has the package's version (docs/build-system.md): the release pull request changes both.
+committed = (REPO / "source/generated/Goccia.Version.Generated.inc").read_text()
+package = re.search(r'^version = "([^"]+)"$', (REPO / "lwpt.toml").read_text(), re.M).group(1)
+assert f"BAKED_VERSION = '{package}';" in committed, f"lwpt.toml has version {package}, the committed include\n{committed}"
+
+with tempfile.TemporaryDirectory(prefix="goccia-hooks-") as directory:
+    root = Path(directory)
+    tools = root / "tools"
+    tools.mkdir()
+
+    def compiled(source):
+        # a copy, as fpc does not read past the #! line that instantfpc skips; its units' paths are the repository's
+        copy = tools / Path(source).name
+        copy.write_text((REPO / source).read_text().replace("#!/", "//#!/", 1).replace("in 'source/", f"in '{REPO}/source/"))
+        result = subprocess.run([FPC, "-Fusource/shared", "-Fisource/shared", f"-FU{tools}", f"-FE{tools}", str(copy)],
+                                cwd=REPO, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return copy.with_suffix("")
+
+    def run(tool, *arguments, success=True, **variables):
+        result = subprocess.run([str(tool), *map(str, arguments)], cwd=root, capture_output=True, text=True,
+                                timeout=60, env=dict(os.environ, **{k: str(v) for k, v in variables.items()}))
+        assert (result.returncode == 0) == success, (tool, arguments, result.returncode, result.stdout, result.stderr)
+        return result
+
+    # The version include: the version without a tag, "unknown" outside a repository, the date CI gives, and an
+    # unchanged include that keeps its time, so that no unit compiles again for it.
+    version = compiled("scripts/hooks/version-include.pas")
+    include = root / "build/generated/Goccia.Version.Generated.inc"
+    outside = {"GIT_CEILING_DIRECTORIES": root.parent, "GOCCIA_BUILD_DATE": "2026-02-28"}
+    run(version, **outside)
+    text = include.read_text()
+    for line in ("BAKED_VERSION = '0.0.0-dev'", "BAKED_COMMIT = 'unknown'", "BAKED_BUILD_DATE = '2026-02-28'"):
+        assert line in text, text
+    os.utime(include, (1, 1))
+    run(version, **outside)
+    assert include.stat().st_mtime == 1
+    assert "2026-02-30" in run(version, success=False, **dict(outside, GOCCIA_BUILD_DATE="2026-02-30")).stderr
+    if shutil.which("git"):
+        def git(*arguments):
+            subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c",
+                            "commit.gpgsign=false", "-c", "tag.gpgsign=false", *arguments],
+                           cwd=root, check=True, capture_output=True)
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "first")
+        git("tag", "1.2.3")
+        run(version)
+        assert "BAKED_VERSION = '1.2.3'" in include.read_text(), include.read_text()
+        git("commit", "-q", "--allow-empty", "-m", "second")
+        run(version)
+        assert "BAKED_VERSION = '1.2.3-dev'" in include.read_text(), include.read_text()
+        # what git writes to standard error is no part of the version
+        run(version, GIT_TRACE="1")
+        assert "BAKED_VERSION = '1.2.3-dev'" in include.read_text(), include.read_text()
+
+    # A prelude is UTF-8 text, written as a Pascal constant that holds its UTF-16 code units: a delphiunicode program
+    # compiles the constant to the same text.
+    preludes = compiled("scripts/generate-preludes.pas")
+    sources = root / "source/engine/prelude"
+    shutil.copytree(REPO / "source/engine/prelude", sources)
+    (root / "source/generated").mkdir()
+    text = "// URL Standard \u00a74.5\r\nG.p = '\u00a7\u00e9\u20ac\U0001F600\\'';\n\n"
+    (sources / "url.js").write_bytes(text.encode("utf-8"))
+    run(preludes)
+    run(preludes, "--check")
+    probe = root / "PreludeProbe.pas"
+    probe.write_text("program PreludeProbe;\n{$mode delphiunicode}{$H+}\n"
+                     "{$I source/generated/Goccia.UrlPrelude.inc}\n"
+                     "var I: Integer;\nbegin\n"
+                     "  for I := 1 to Length(UrlSrc) do Write(Ord(UrlSrc[I]), ' ');\n"
+                     "end.\n")
+    subprocess.run([FPC, f"-FE{root}", f"-FU{root}", str(probe)], cwd=root, check=True, capture_output=True)
+    units = [int(unit) for unit in run(root / "PreludeProbe").stdout.split()]
+    encoded = (text.replace("\r\n", "\n").rstrip("\n") + "\n").encode("utf-16-le")
+    expected = [int.from_bytes(encoded[at:at + 2], "little") for at in range(0, len(encoded), 2)]
+    assert units == expected, (units, expected)
+    (sources / "url.js").write_bytes(b"void 0;\n")
+    assert "out of date" in run(preludes, "--check", success=False).stderr
+    # Text that is not UTF-8 is refused with its file, line and column.
+    (sources / "url.js").write_bytes(b"void 0;\n// \xa74.5\n")
+    assert "source/engine/prelude/url.js(2,4) Error: not valid UTF-8" in run(preludes, success=False).stderr
+
+    # The test262 corrections: every patch in name order, in a committed include that --check compares.
+    corrections = compiled("scripts/hooks/test262-corrections.pas")
+    patches = root / "scripts/test262-patches"
+    patches.mkdir(parents=True)
+    embedded = root / "source/generated/Goccia.Test262Corrections.inc"
+    assert "out of date" in run(corrections, "--check", success=False).stderr and not embedded.exists()
+    (patches / "b.patch").write_bytes(b"two\r\n")
+    (patches / "a.patch").write_bytes(b"one\n")
+    run(corrections)
+    text = embedded.read_bytes()
+    assert b"\r" not in text and text.index(b"'b25lCg=='),") < text.index(b"'dHdvDQo='));"), text
+    os.utime(embedded, (1, 1))
+    run(corrections)
+    run(corrections, "--check")
+    assert embedded.stat().st_mtime == 1
+    (patches / "a.patch").unlink()
+    assert "out of date" in run(corrections, "--check", success=False).stderr
+
+    # The prelude snapshot, from a recorder that writes Goccia.Snapshot's magic number and then its entries.
+    snapshot = compiled("scripts/hooks/prelude-snapshot.pas")
+    recorded = root / "recorded.json"
+    recorder = script(root / "recorder", f"""
+import json, os, pathlib, struct, sys
+pathlib.Path({str(recorded)!r}).write_text(json.dumps([sys.argv[1:], os.environ['GOCCIA_NO_SNAPSHOT']]))
+data = struct.pack('<I', 0x33533247)
+for name in ['<goccia:vitest>'] + (['<goccia:sandbox>'] if '--sandbox' in sys.argv else []):
+    data += struct.pack('<i', len(name)) + name.encode('utf-16-le') + struct.pack('<Qi', 0, 2) + b'ab'
+pathlib.Path(os.environ['GOCCIA_SNAPSHOT_OUT']).write_bytes(data)
+""")
+    include = root / "build/snapshots/runner/Goccia.PreludeSnapshot.inc"
+    required = ["--require=<goccia:sandbox>", "--require=<goccia:vitest>"]
+    run(snapshot, recorder, include.parent, "--sandbox", *required)
+    arguments, without_snapshot = json.loads(recorded.read_text())
+    assert arguments[0] == "--sandbox" and len(arguments) == 2 and without_snapshot == "1", arguments
+    assert "GocciaPreludeSnapshotSize = " in include.read_text()
+    assert [entry.name for entry in include.parent.iterdir()] == [include.name]
+    os.utime(include, (1, 1))
+    run(snapshot, recorder, include.parent, "--sandbox", *required)
+    assert include.stat().st_mtime == 1
+    # A prelude it must hold and does not stops the build (#2860), as does a recorder that fails.
+    assert "has no <goccia:sandbox> entry" in run(snapshot, recorder, include.parent, *required, success=False).stderr
+    failing = script(root / "failing", "import sys\nsys.exit(3)\n")
+    assert "failed (exit 3)" in run(snapshot, failing, include.parent, success=False).stderr
+    # Hooks of several programs start at once and make the same parent directories (#3035).
+    for attempt in range(20):
+        started = [subprocess.Popen([str(snapshot), str(recorder), f"race-{attempt}/snapshots/{number}"], cwd=root,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                   for number in range(8)]
+        for process in started:
+            output, _ = process.communicate(timeout=60)
+            assert process.returncode == 0, output
+
+    # A linked WebAssembly module goes through wasm-opt in a release build.
+    finish = compiled("scripts/hooks/finish-program.pas")
+    module = root / "module"
+    module.write_bytes(b"linked")
+    optimized = root / "wasm-opt.json"
+    optimizer = script(root / "wasm-opt", f"""
+import json, pathlib, sys
+pathlib.Path({str(optimized)!r}).write_text(json.dumps(sys.argv[1:]))
+pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes(b'optimized')
+""")
+    wasm = {"LWPT_BUILD_OUTPUT": module, "LWPT_BUILD_TARGET_ARCHITECTURE": "wasm32",
+            "LWPT_BUILD_TARGET_OS": "wasip1", "LWPT_BUILD_MODE": "release", "LWPT_BUILD_OBJECT_DIR": root}
+    run(finish, "--engine", GOCCIA_WASM_OPT="0", **wasm)
+    run(finish, "--engine", GOCCIA_WASM_OPT=optimizer, **dict(wasm, LWPT_BUILD_MODE="dev"))
+    assert module.read_bytes() == b"linked" and not optimized.exists()
+    for missing, path in (("1", str(root / "empty")), (str(root / "missing"), os.environ["PATH"])):
+        result = run(finish, "--engine", success=False, GOCCIA_WASM_OPT=missing, PATH=path, **wasm)
+        assert "wasm-opt" in result.stderr, result.stderr
+    run(finish, "--engine", GOCCIA_WASM_OPT=optimizer, **wasm)
+    arguments = json.loads(optimized.read_text())
+    for argument in ("-O3", "--one-caller-inline-max-function-size=100", "--strip-target-features"):
+        assert argument in arguments, arguments
+    assert module.read_bytes() == b"optimized"
+    refusing = script(root / "refusing", "import sys\nprint('synthetic failure', file=sys.stderr)\nsys.exit(1)\n")
+    assert "synthetic failure" in run(finish, "--engine", success=False, GOCCIA_WASM_OPT=refusing, **wasm).stderr
+
+print("the build hooks behave as expected")

@@ -1,7 +1,7 @@
 // The net capability's verdict on one destination, for a fetch-device host
 // that follows redirects and resolves names itself (fetch-device-perform.mjs):
 // a port of the engine's rules (source/units/Goccia.Capabilities.pas,
-// NetRequestVerdict, and source/shared/NetworkAddress.pas) over the net rules
+// NetRequestVerdict, and lwpt's HTTPClient.NetworkAddress) over the net rules
 // a request carries (its `net` field, TGocciaCapabilities.NetRulesJSON), so the
 // host refuses a redirect hop or a resolved address as the built-in client
 // does. The scopes arrive in NetRulesJSON's plain form: lower case, a host
@@ -42,7 +42,8 @@ function parseIPv4(text) {
   if (parts.length !== 4) return null;
   const octets = [];
   for (const part of parts) {
-    if (!/^[0-9]{1,3}$/.test(part)) return null;
+    // other parsers read an octet with a leading zero as octal
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(part)) return null;
     const value = Number(part);
     if (value > 255) return null;
     octets.push(value);
@@ -54,12 +55,8 @@ function parseIPv4(text) {
 function parseIPv6(value) {
   let text = value;
   if (text.length >= 2 && text.startsWith('[') && text.endsWith(']')) text = text.slice(1, -1);
-  const percent = text.indexOf('%');
-  if (percent >= 0) {
-    if (percent === text.length - 1) return null;
-    text = text.slice(0, percent);
-  }
-  if (text === '' || !text.includes(':')) return null;
+  // a zone identifier is refused
+  if (!text.includes(':') || text.includes('%')) return null;
   /** @param {string} part @param {boolean} allowIPv4Tail @returns {number[] | null} */
   const groups = (part, allowIPv4Tail) => {
     if (part === '') return [];
@@ -138,7 +135,7 @@ function inNetwork(address, network, prefix) {
 /** @param {Address} a @param {Address} b */
 const sameAddress = (a, b) => a.family === b.family && a.bytes.every((byte, i) => byte === b.bytes[i]);
 
-/** The IPv4 host a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address reaches. @param {Address} address */
+/** The IPv4 host a NAT64 (64:ff9b::/96), 6to4 (2002::/16) or IPv4-compatible (::/96) address stands for. @param {Address} address */
 function translatedIPv4(address) {
   if (address.family !== 6) return null;
   const b = address.bytes;
@@ -146,6 +143,8 @@ function translatedIPv4(address) {
     return b.slice(4, 12).every((x) => x === 0) ? embeddedIPv4(address, 12) : null;
   }
   if (b[0] === 0x20 && b[1] === 0x02) return embeddedIPv4(address, 2);
+  // :: and ::1 are addresses of their own
+  if (b.slice(0, 12).every((x) => x === 0) && (b[12] | b[13] | b[14] || b[15] > 1)) return embeddedIPv4(address, 12);
   return null;
 }
 
@@ -165,10 +164,11 @@ function isGlobalIETFIPv6(address) {
   );
 }
 
-/** A private, loopback, link-local or otherwise non-public address (IsPrivateIPAddress). @param {Address} address @returns {boolean} */
+/** An address that is not globally reachable (IsPrivateIPAddress). @param {Address} address @returns {boolean} */
 export function isPrivateAddress(address) {
   const b = address.bytes;
   if (address.family === 4) {
+    if (b[0] === 192 && b[1] === 0 && b[2] === 0) return b[3] !== 9 && b[3] !== 10;
     return (
       b[0] === 10 ||
       b[0] === 127 ||
@@ -177,19 +177,27 @@ export function isPrivateAddress(address) {
       (b[0] === 192 && b[1] === 168) ||
       (b[0] === 169 && b[1] === 254) ||
       (b[0] === 100 && b[1] >= 64 && b[1] <= 127) ||
-      (b[0] === 192 && b[1] === 0 && b[2] === 0) ||
+      (b[0] === 192 && b[1] === 0 && b[2] === 2) ||
+      (b[0] === 192 && b[1] === 88 && b[2] === 99) ||
+      (b[0] === 198 && (b[1] === 18 || b[1] === 19)) ||
+      (b[0] === 198 && b[1] === 51 && b[2] === 100) ||
+      (b[0] === 203 && b[1] === 0 && b[2] === 113) ||
       b[0] >= 224
     );
   }
   if (isIPv4Mapped(address)) return isPrivateAddress(embeddedIPv4(address, 12));
-  const translated = translatedIPv4(address);
-  if (translated) return isPrivateAddress(translated);
+  // NAT64 and IPv4-compatible addresses are judged as the IPv4 address in them
+  if (ipv6Prefix(address, 96, [0x00, 0x64, 0xff, 0x9b])) return isPrivateAddress(embeddedIPv4(address, 12));
+  if (ipv6Prefix(address, 96, [])) {
+    const loopbackOrUnspecified = b.slice(12, 15).every((x) => x === 0) && b[15] <= 1;
+    return loopbackOrUnspecified || isPrivateAddress(embeddedIPv4(address, 12));
+  }
   if (!ipv6Prefix(address, 3, [0x20])) return true;
   if (ipv6Prefix(address, 23, [0x20, 0x01])) return !isGlobalIETFIPv6(address);
   return (
     ipv6Prefix(address, 32, [0x20, 0x01, 0x0d, 0xb8]) ||
-    ipv6Prefix(address, 20, [0x3f, 0xff]) ||
-    ipv6Prefix(address, 16, [0x3f, 0xfe])
+    ipv6Prefix(address, 16, [0x20, 0x02]) ||
+    ipv6Prefix(address, 20, [0x3f, 0xff])
   );
 }
 
@@ -212,6 +220,9 @@ function parsePort(text) {
 
 /** @param {string} host */
 const stripTrailingDot = (host) => (host.length > 1 && host.endsWith('.') ? host.slice(0, -1) : host);
+
+/** The URL Standard's check: such a host is an IPv4 address or refused, never a name. @param {string} host */
+const endsInANumber = (host) => /(^|\.)([0-9]+|0x[0-9a-f]*)\.?$/i.test(host);
 
 /** A stored net scope, or null for one that does not parse. @param {string} scope @returns {NetScope | null} */
 export function parseNetScope(scope) {
@@ -268,7 +279,7 @@ export function parseNetScope(scope) {
     const address = parseIPAddress(stripTrailingDot(host));
     if (address) return withMethods({ kind: 'address', address, port });
   }
-  if (host.includes(':') || /\s/.test(host)) return null;
+  if (host.includes(':') || /\s/.test(host) || endsInANumber(host)) return null;
   return withMethods({ kind: wildcard ? 'wildcard' : 'host', host: stripTrailingDot(host), port });
 }
 
@@ -371,6 +382,7 @@ export function netVerdict(layers, host, port, resolvedAddress, method) {
   name = stripTrailingDot(name);
   if (name === '' || layers.length === 0) return 'notAllowed';
   const hostAddress = parseIPAddress(name);
+  if (!hostAddress && endsInANumber(name)) return 'notAllowed';
   let address = hostAddress;
   if (resolvedAddress !== undefined) {
     address = parseIPAddress(resolvedAddress.trim().toLowerCase());

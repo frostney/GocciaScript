@@ -40,8 +40,8 @@ type
 // WHATWG URL Standard §4.4 URL parsing
 // With AKeepNonASCIIDomain a special-scheme domain with a non-ASCII code
 // point skips UTS #46 and keeps that code point, its ASCII letters
-// lowercased: the HTTP client's parse of a domain ToASCII refuses
-// (HTTPClient), so its `net` checks and non-ASCII host refusal judge the name
+// lowercased: the parse of a request's domain ToASCII refuses
+// (Goccia.HTTP), so its `net` checks and non-ASCII host refusal judge the name
 // as written (ADR 0221).
 function ParseURL(const AInput: string;
   const AKeepNonASCIIDomain: Boolean = False): TGocciaURLRecord; overload;
@@ -65,6 +65,10 @@ function ParseURLWithStateOverride(const AInput: string;
 // `net` capability reads a host name with it (ADR 0221).
 function TryURLDomainToASCII(const ADomain: string;
   out AResult: string): Boolean;
+
+// WHATWG URL Standard §3.5 ends in a number checker: the host parser reads such
+// a host as an IPv4 address or refuses it, never as a name.
+function EndsInANumber(const AInput: string): Boolean;
 
 // WHATWG URL Standard §4.5 URL serializing
 function SerializeURL(const AURL: TGocciaURLRecord;

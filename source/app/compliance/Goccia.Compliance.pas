@@ -99,11 +99,10 @@ implementation
 
 uses
   Math,
+  Pipes,
   Process,
   StrUtils,
   SysUtils,
-
-  Pipes,
 
   Goccia.ChildProcess,
   Goccia.ConsoleStreams,

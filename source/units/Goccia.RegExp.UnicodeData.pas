@@ -39,7 +39,6 @@ uses
   SysUtils,
 
   Generated.UnicodeData,
-
   Goccia.EmbeddedResourceReader,
   Goccia.EngineFault,
   Goccia.LazyPublishedCache;

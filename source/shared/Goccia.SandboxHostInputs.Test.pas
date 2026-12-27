@@ -8,10 +8,12 @@ uses
   SysUtils,
 
   Goccia.FileUtils,
+  Goccia.ProcessEncoding,
   Goccia.SandboxHostInputs,
   Goccia.SandboxVirtualFileSystem,
   Goccia.StringIndex,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   { A sandbox clock that, once armed, moves a host directory away and puts a
@@ -1869,7 +1871,7 @@ var
   Baseline: TSandboxVirtualFileSystem;
   Plan: TSandboxWriteBackPlan;
   Report: TStringList;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Written: Boolean;
 begin
   ForceDirectories(HostPath('rw'));
@@ -1877,7 +1879,8 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    Saved := UseProcessCodePage(CP_UTF8);
+    Saved := LocaleCodePage;
+    SetLocaleCodePage(CP_UTF8);
     try
       FFs.WriteAllText('/rw/' + HIGH_SURROGATE_FIRST + '.txt', 'a');
       FFs.WriteAllText('/rw/' + HIGH_SURROGATE_SECOND + '.txt', 'bb');
@@ -1891,7 +1894,7 @@ begin
       Expect<Boolean>(Plan[1].Action = swaSkipNameUnpairedSurrogate).ToBe(True);
       Written := FInputs.ApplyWriteBack(Plan, Report);
     finally
-      RestoreProcessCodePages(Saved);
+      SetLocaleCodePage(Saved);
     end;
     Expect<Boolean>(Written).ToBe(False);
     Expect<string>(HostEntries('rw')).ToBe('');
@@ -1948,7 +1951,7 @@ var
   Baseline: TSandboxVirtualFileSystem;
   Plan: TSandboxWriteBackPlan;
   Report: TStringList;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Written: Boolean;
 begin
   ForceDirectories(HostPath('out'));
@@ -1958,7 +1961,8 @@ begin
   Baseline := FFs.Fork;
   Report := TStringList.Create;
   try
-    Saved := UseProcessCodePage(CP_UTF8);
+    Saved := LocaleCodePage;
+    SetLocaleCodePage(CP_UTF8);
     try
       FFs.WriteAllText('/out/' + HIGH_SURROGATE_FIRST + '.txt', 'a');
       FFs.WriteAllText('/other/g.txt', 'NEW');
@@ -1978,7 +1982,7 @@ begin
       ForceDirectories(HostPath('out'));
       Written := FInputs.ApplyWriteBack(Plan, Report);
     finally
-      RestoreProcessCodePages(Saved);
+      SetLocaleCodePage(Saved);
     end;
     Expect<Boolean>(Written).ToBe(False);
     Expect<string>(ReadHostText('other/g.txt')).ToBe('orig');
@@ -2037,13 +2041,14 @@ const
 procedure TSandboxHostInputsTests.WriteHostFileByUTF8Name(const ARelativePath,
   AText: string);
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
 begin
-  Saved := UseProcessCodePage(CP_UTF8);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_UTF8);
   try
     WriteHostFile(ARelativePath, AText);
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -2052,13 +2057,14 @@ end;
 function TSandboxHostInputsTests.ReadHostTextByUTF8Name(
   const ARelativePath: string): string;
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
 begin
-  Saved := UseProcessCodePage(CP_UTF8);
+  Saved := LocaleCodePage;
+  SetLocaleCodePage(CP_UTF8);
   try
     Result := ReadHostText(ARelativePath);
   finally
-    RestoreProcessCodePages(Saved);
+    SetLocaleCodePage(Saved);
   end;
 end;
 
@@ -2086,7 +2092,7 @@ const
 var
   Fs: TSandboxVirtualFileSystem;
   Inputs: TSandboxHostInputs;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   I: Integer;
   Names, Text, Nested: string;
 begin
@@ -2098,11 +2104,12 @@ begin
     Fs := TSandboxVirtualFileSystem.Create;
     Inputs := TSandboxHostInputs.Create(Fs);
     try
-      Saved := UseProcessCodePage(CODE_PAGES[I]);
+      Saved := LocaleCodePage;
+      SetLocaleCodePage(CODE_PAGES[I]);
       try
         Inputs.CopyIn(HostPath('tree'), '/tree', False);
       finally
-        RestoreProcessCodePages(Saved);
+        SetLocaleCodePage(Saved);
       end;
       Names := SandboxNames(Fs, '/tree');
       Text := Fs.ReadAllText('/tree/' + LATIN_SMALL_E_ACUTE + '.txt');
@@ -2129,7 +2136,7 @@ var
   Fs, Baseline: TSandboxVirtualFileSystem;
   Inputs: TSandboxHostInputs;
   Report: TStringList;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Listing: TSandboxFsStatArray;
   Plan: TSandboxWriteBackPlan;
   I, J: Integer;
@@ -2144,7 +2151,8 @@ begin
     Report := TStringList.Create;
     Baseline := nil;
     try
-      Saved := UseProcessCodePage(CODE_PAGES[I]);
+      Saved := LocaleCodePage;
+      SetLocaleCodePage(CODE_PAGES[I]);
       try
         Inputs.CopyIn(HostPath('tree'), '/tree', True);
         Baseline := Fs.Fork;
@@ -2156,7 +2164,7 @@ begin
         Plan := Inputs.PlanWriteBack(Baseline);
         Written := Inputs.ApplyWriteBack(Plan, Report);
       finally
-        RestoreProcessCodePages(Saved);
+        SetLocaleCodePage(Saved);
       end;
       Content := ReadHostTextByUTF8Name('tree/' + LATIN_SMALL_E_ACUTE +
         '.txt');
@@ -2190,7 +2198,7 @@ const
   NAME_NOT_UTF8: array[0..4] of Byte = ($E9, Ord('.'), Ord('t'), Ord('x'),
     Ord('t'));
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   I: Integer;
   Error: string;
 begin
@@ -2201,11 +2209,12 @@ begin
   Expect<string>(HostEntries('tree')).ToBe('\xE9.txt');
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    Saved := LocaleCodePage;
+    SetLocaleCodePage(CODE_PAGES[I]);
     try
       Error := CopyError(HostPath('tree'), '/tree');
     finally
-      RestoreProcessCodePages(Saved);
+      SetLocaleCodePage(Saved);
     end;
     Expect<string>(Error).ToBe('Copy path has a name that is not UTF-8 (not ' +
       'supported): ' + HostPath('tree') + PathDelim + '\xE9.txt');
@@ -2228,7 +2237,7 @@ var
   Fs, Baseline: TSandboxVirtualFileSystem;
   Inputs: TSandboxHostInputs;
   Report: TStringList;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Plan: TSandboxWriteBackPlan;
   Directory, FileInput: string;
   I, J: Integer;
@@ -2245,7 +2254,8 @@ begin
     Report := TStringList.Create;
     Baseline := nil;
     try
-      Saved := UseProcessCodePage(CODE_PAGES[I]);
+      Saved := LocaleCodePage;
+      SetLocaleCodePage(CODE_PAGES[I]);
       try
         Inputs.CopyIn(HostPath(Directory), '/rw', True);
         Inputs.CopyIn(HostPath(FileInput), '/x.txt', True);
@@ -2259,7 +2269,7 @@ begin
         Plan := Inputs.PlanWriteBack(Baseline);
         Written := Inputs.ApplyWriteBack(Plan, Report);
       finally
-        RestoreProcessCodePages(Saved);
+        SetLocaleCodePage(Saved);
       end;
       Expect<Integer>(Length(Plan)).ToBe(5);
       for J := 0 to High(Plan) do
@@ -2291,7 +2301,7 @@ procedure TSandboxHostInputsTests.TestConfigInputWithANonASCIIRouteWritesBack;
 var
   Baseline: TSandboxVirtualFileSystem;
   Report: TStringList;
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Pin: TSandboxHostPin;
   Problem: string;
   Pinned, Written: Boolean;
@@ -2300,7 +2310,8 @@ begin
   Report := TStringList.Create;
   Baseline := nil;
   try
-    Saved := UseProcessCodePage(CP_ASCII);
+    Saved := LocaleCodePage;
+    SetLocaleCodePage(CP_ASCII);
     try
       Pinned := TryPinBeneath(FRoot, HostPath('d' + LATIN_SMALL_E_ACUTE), Pin,
         Problem);
@@ -2310,7 +2321,7 @@ begin
       Written := FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
         Report);
     finally
-      RestoreProcessCodePages(Saved);
+      SetLocaleCodePage(Saved);
     end;
     Expect<Boolean>(Pinned).ToBe(True);
     Expect<string>(Problem).ToBe('');

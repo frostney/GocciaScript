@@ -42,7 +42,6 @@ uses
   Goccia.ChildProcess,
   Goccia.FileUtils,
   Goccia.FPCRoutineSource,
-  Goccia.FPCToolchain,
   Goccia.SHA256,
   Goccia.StringIndex;
 
@@ -332,9 +331,8 @@ begin
 end;
 
 // FPC searches its working directory for an include before the -Fi
-// directories. build.pas compiles from the repository root, and
-// .github/scripts/compile-programs.py from each program's unit directory,
-// which it passes to --apply as AObjectDirectory. --check has no unit
+// directories. lwpt compiles from the repository root or from the directory
+// it puts the units in, which is AObjectDirectory. --check has no unit
 // directory; one holds only compiler output, which no include names.
 function CreateRoutineLocator(const ARoot, AObjectDirectory: string): TFPCRoutineLocator;
 var
@@ -347,11 +345,11 @@ begin
     SetLength(CompilerDirectories, 2);
     CompilerDirectories[1] := ExpandFileName(AObjectDirectory);
   end;
-  // The -Fi directories of config.cfg and .github/scripts/compile-programs.py.
+  // The include directories lwpt.cfg gives for the shared units and the engine.
   Result := TFPCRoutineLocator.Create(CompilerDirectories, [
     ARoot + PathDelim + 'source' + PathDelim + 'units',
     ARoot + PathDelim + 'source' + PathDelim + 'shared',
-    ARoot + PathDelim + 'souffle']);
+    ARoot + PathDelim + 'source' + PathDelim + 'engine']);
 end;
 
 function Sentence(const AText: string): string;
@@ -422,7 +420,7 @@ end;
 
 procedure CollectProjectSources(const ARoot: string; const AFiles: TStrings);
 const
-  SOURCE_DIRECTORIES: array[0..1] of string = ('source', 'souffle');
+  SOURCE_DIRECTORIES: array[0..1] of string = ('source', '.lwpt/modules');
 var
   Files: TStringList;
   Directory: string;
@@ -842,17 +840,11 @@ end;
 function CompilerVersion: string;
 var
   Compiler, Output: AnsiString;
-  Arguments: TStringArray;
 begin
   Compiler := UTF8Encode(SysUtils.GetEnvironmentVariable('FPC_SAFESEH_COMPILER'));
-  if Compiler <> '' then
-    Arguments := ['-Pi386', '-Twin32', '-iW']
-  else
-  begin
-    Compiler := FPCCompiler;
-    Arguments := FPCArguments(['-Pi386', '-Twin32', '-iW']);
-  end;
-  Require(RunCommand(Compiler, Arguments, Output), 'Cannot query the i386-win32 FPC compiler version');
+  if Compiler = '' then
+    Compiler := 'fpc';
+  Require(RunCommand(Compiler, ['-Pi386', '-Twin32', '-iW'], Output), 'Cannot query the i386-win32 FPC compiler version');
   Result := Trim(UTF8Decode(Output));
 end;
 

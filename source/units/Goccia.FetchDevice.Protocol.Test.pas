@@ -5,7 +5,7 @@ program Goccia.FetchDevice.Protocol.Test;
 uses
   SysUtils,
 
-  HTTPTypes,
+  HTTPClient.Types,
   TestingPascalLibrary,
 
   Goccia.Capabilities,
