@@ -3838,10 +3838,13 @@ begin
     Emit(EncodeOp(RX_FAIL));
     Exit;
   end;
-  if (MinCount > REGEXP_MAX_QUANTIFIER_BOUND) or
+  { once a count is past the limit the program is never used, so no later
+    repetition is copied either: a copy could meet another size limit and
+    make a pattern that only has the limit an early error }
+  if FQuantifierLimitHit or (MinCount > REGEXP_MAX_QUANTIFIER_BOUND) or
      (MaxCount > REGEXP_MAX_QUANTIFIER_BOUND) then
   begin
-    { the atom stays as one copy; the program is never used }
+    { the atom stays as one copy }
     FQuantifierLimitHit := True;
     Exit;
   end;

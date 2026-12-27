@@ -26857,7 +26857,7 @@ begin
           if IsRestTargetWithDefault(TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument) then
             raise TGocciaSyntaxError.Create(SErrorRestElementDefault,
               ArrayExpr.Elements[I].Line, ArrayExpr.Elements[I].Column, FFileName, FSourceLines,
-              SSuggestDestructuringInvalidTarget);
+              SSuggestRestElementDefault);
           Elements.Add(TGocciaRestDestructuringPattern.Create(
             ConvertToPattern(TGocciaSpreadExpression(ArrayExpr.Elements[I]).Argument),
             ArrayExpr.Elements[I].Span));
@@ -26919,7 +26919,7 @@ begin
                 if IsRestTargetWithDefault(TGocciaSpreadExpression(ComputedPair.Key).Argument) then
                   raise TGocciaSyntaxError.Create(SErrorRestElementDefault,
                     ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
-                    SSuggestDestructuringInvalidTarget);
+                    SSuggestRestElementDefault);
                 Prop := TGocciaDestructuringProperty.Create('',
                   TGocciaRestDestructuringPattern.Create(
                     ConvertToPattern(
@@ -26964,7 +26964,7 @@ begin
               if IsRestTargetWithDefault(TGocciaSpreadExpression(ComputedPair.Key).Argument) then
                 raise TGocciaSyntaxError.Create(SErrorRestElementDefault,
                   ComputedPair.Key.Line, ComputedPair.Key.Column, FFileName, FSourceLines,
-                  SSuggestDestructuringInvalidTarget);
+                  SSuggestRestElementDefault);
               Prop := TGocciaDestructuringProperty.Create('',
                 TGocciaRestDestructuringPattern.Create(
                   ConvertToPattern(

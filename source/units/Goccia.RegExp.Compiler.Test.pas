@@ -196,6 +196,9 @@ begin
   Expect<string>(CompileErrorKind('a{99999999}(', '')).ToBe('syntax');
   Expect<string>(CompileErrorKind('a{99999999})', 'u')).ToBe('syntax');
   Expect<string>(CompileErrorKind('a{99999999}b{2,99999999}', '')).ToBe('limit');
+  { a repetition after the limit is not copied, so it meets no other size limit }
+  Expect<string>(CompileErrorKind('a{99999999}b{16777215}', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('(?:(?:(?:a{99999999}){1000}){1000}){1000}', '')).ToBe('limit');
   Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 

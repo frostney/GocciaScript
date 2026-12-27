@@ -13674,18 +13674,20 @@ console.log("Comma after rest element in binding patterns...");
     });
 
   // The suggestion under the error names the fix, in a binding pattern and in
-  // an assignment pattern alike. A rest element with an initializer and a rest
-  // property whose target is a pattern are other mistakes under the same
-  // message and keep the general hint.
+  // an assignment pattern alike. A rest element with an initializer has a
+  // message and a hint of its own; a rest property whose target is a pattern
+  // is another mistake and keeps the general hint.
   const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove what comes after it";
   const TARGET_HINT = "Suggestion: Destructuring targets must be variables or properties, not expressions";
+  const DEFAULT_HINT = 'Suggestion: A rest element or rest property takes what is left and has no default: remove the "= value"';
   for (const [source, hint] of [
     ["const [...r,] = [1];", REST_HINT],
     ["const [...r, a] = [1];", REST_HINT],
     ["const {...r,} = { a: 1 };", REST_HINT],
     ["let r; [...r,] = [1];", REST_HINT],
     ["let r; ({...r,} = { a: 1 });", REST_HINT],
-    ["let r; [...r = 1] = [1];", TARGET_HINT],
+    ["let r; [...r = 1] = [1];", DEFAULT_HINT],
+    ["let r; ({...r = 1} = {});", DEFAULT_HINT],
     ["let a; ({...[a]} = { a: 1 });", TARGET_HINT],
   ] as const) {
     const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();

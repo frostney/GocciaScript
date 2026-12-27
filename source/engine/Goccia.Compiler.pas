@@ -10982,7 +10982,7 @@ begin
       begin
         if I < AP.Elements.Count - 1 then RaiseEarlyError('Rest element must be last element', AP.Elements[I]);
         if TGocciaRestDestructuringPattern(AP.Elements[I]).Argument is TGocciaAssignmentDestructuringPattern then
-          RaiseEarlyError('Rest element may not have a default initializer', AP.Elements[I]);
+          RaiseEarlyError(SErrorRestElementDefault, AP.Elements[I]);
       end;
     { a declaration of plain names (no default, rest or nested pattern): when Src is an array an intrinsic
       iterator would read the same way (opJNotArrIdx), its first elements read by index, then bound; neither the

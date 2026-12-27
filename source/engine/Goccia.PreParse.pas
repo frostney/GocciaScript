@@ -1397,7 +1397,7 @@ begin
           end
           else
           begin
-            { a simple target is read once: a cover error in it, as {y = 1} in {y = 1}.x = 1, is its own }
+            (* a simple target is read once: a cover error in it, as {y = 1} in {y = 1}.x = 1, is its own *)
             if FCoverErr >= 0 then Err(FCoverMsg, FCoverErr);
             CheckSimpleTarget(Result, tgAssign, Pos);
           end;
