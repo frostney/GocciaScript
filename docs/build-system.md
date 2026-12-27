@@ -694,6 +694,7 @@ GocciaScript/
 │   │   ├── Goccia.HashMap.pas       # Purpose-built hash maps
 │   │   ├── Goccia.OrderedMap.pas    # Ordered hash maps
 │   │   ├── Goccia.OrderedStringMap.pas  # String-keyed ordered maps
+│   │   ├── Goccia.StringHash.pas    # Per-process seeded hash of text a program chooses
 │   │   ├── Goccia.StringBuffer.pas  # String buffer
 │   │   ├── Goccia.FileUtils.pas     # File utilities
 │   │   ├── Goccia.BaseMap.pas       # Base map type

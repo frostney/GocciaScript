@@ -253,6 +253,7 @@ uses
   Goccia.Keywords.Reserved,
   Goccia.NativeLimits,
   Goccia.NumericText,
+  Goccia.StringHash,
   Goccia.TextEncoding,
   Goccia.TextSemantics,
   Goccia.TimingUtils;
@@ -702,16 +703,11 @@ end;
 procedure TGocciaLexer.AddInternedIdentifier(const AStart, ALength: Integer);
 var
   H: Cardinal;
-  I, Mask, Slot: Integer;
+  Mask, Slot: Integer;
   P: PChar;
 begin
   P := @FSource[AStart];
-  H := 2166136261;
-  for I := 0 to ALength - 1 do
-    H := (H xor Ord(P[I])) * 16777619;
-  H := H xor (H shr 16);
-  H := H * $85EBCA6B;
-  H := H xor (H shr 13);
+  H := HashUTF16Units(PWideChar(P), ALength);
   if FIdentCount * 2 < Length(FIdentTexts) then
   begin
     Mask := High(FIdentTexts);
@@ -788,17 +784,14 @@ procedure TGocciaLexer.InternIdentifier(const AStart, ALength: Integer;
   out AText: string; out ATokenType: TGocciaTokenType);
 var
   H: Cardinal;
-  I, Mask, Slot: Integer;
+  Mask, Slot: Integer;
   P: PChar;
 begin
   P := @FSource[AStart];
-  H := 2166136261;
-  for I := 0 to ALength - 1 do
-    H := (H xor Ord(P[I])) * 16777619;
-  // FNV's low bits mix poorly and the table uses them: finish with a murmur3 step.
-  H := H xor (H shr 16);
-  H := H * $85EBCA6B;
-  H := H xor (H shr 13);
+  // Seeded for the process and finished so that every bit reaches the slot
+  // bits (Goccia.StringHash): a source cannot choose identifiers that share
+  // a probe run (#3661).
+  H := HashUTF16Units(PWideChar(P), ALength);
   if FIdentCount * 2 >= Length(FIdentTexts) then GrowIdentTable;
   Mask := High(FIdentTexts);
   Slot := Integer(H and Cardinal(Mask));

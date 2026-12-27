@@ -278,7 +278,7 @@ implementation
 uses
   Goccia.FileUtils, Math, Goccia.MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Thrown, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Shared, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
-  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
+  Goccia.AST.Report, Goccia.FileExtensions, Goccia.TextSemantics, Goccia.StringHash, Goccia.TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
@@ -3410,7 +3410,8 @@ begin
         raise EModuleIsCommonJS.CreateCommonJSFile(UTF8Encode(Spec), UTF8Encode(Resolved));
     end;
     { the first specifier a module is imported by names it in its load errors (specifierOf) }
-    if ImportSpecifiers = nil then ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create;
+    if ImportSpecifiers = nil then
+      ImportSpecifiers := TDictionary<UnicodeString, UnicodeString>.Create(TSeededUnicodeStringComparer.Create);
     CountModuleRecordLookup(1);
     ImportSpecifiers.TryAdd(Resolved, Spec);
     Result := 1;

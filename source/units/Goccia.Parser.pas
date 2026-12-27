@@ -6807,18 +6807,15 @@ var
   Pair: TOrderedStringMap<TGocciaDeclarationType>.TKeyValuePair;
   CurrentKind: TGocciaDeclarationType;
 
+  // One probe for each lookup, as for the other hashed binding lists: the
+  // buckets a lookup walks depend on the process's hash seed, and a profile
+  // stays the same from run to run.
   function FindBinding(const AMap: TOrderedStringMap<TGocciaDeclarationType>;
     const AName: string; out AKind: TGocciaDeclarationType): Boolean;
-  var
-    Probes: Integer;
   begin
+    Result := AMap.TryGetValue(AName, AKind);
     if Assigned(FCompileProfile) then
-    begin
-      Result := AMap.TryGetValueWithProbes(AName, AKind, Probes);
-      FCompileProfile.CountLookup(ccBindingNameLookups, ccBindingNameProbes, Probes);
-    end
-    else
-      Result := AMap.TryGetValue(AName, AKind);
+      FCompileProfile.CountLookup(ccBindingNameLookups, ccBindingNameProbes, 1);
   end;
 
   procedure AddBinding(const AName: string; const AKind: TGocciaDeclarationType;

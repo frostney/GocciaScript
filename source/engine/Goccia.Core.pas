@@ -502,7 +502,8 @@ function TryAtomize(S: PStr; out Atom: PStr): Boolean;
 function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
-{ AtomOfChars with the characters' FNV-1a hash already computed (HashChars' loop, before its 0 -> 1) }
+{ AtomOfChars with the characters' hash computed as far as HashChars' loop (Goccia.StringHash's StringHashStart and
+  StringHashStep over every character), before it is finished }
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 { the atom of an integer's decimal text (ToString of an integral Number), without an RTL string }
 function IntAtom(I: Int64): PStr;
@@ -815,7 +816,7 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
-  Goccia.EngineFault,
+  Goccia.EngineFault, Goccia.StringHash,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -2296,20 +2297,21 @@ begin
   if S^.Len > 0 then Move(StrChars(S)[0], Result[1], S^.Len * SizeOf(WideChar));
 end;
 
-const
-  FNV_OFFSET_BASIS = 2166136261;
+{ A string's hash is Goccia.StringHash's: seeded for the process and finished so that every bit reaches the low bits
+  the atom table, shapes and dictionaries index by, and a script cannot choose keys or names that share them (#3661).
+  0 stands for "not hashed yet", so a hash of 0 is taken as 1. }
 
-{ the hash H of the characters before P, taken over the Len at P }
+{ the unfinished hash H of the characters before P, taken over the Len at P }
 function HashMore(H: UInt32; P: PWideChar; Len: Integer): UInt32; inline;
 var I: Integer;
 begin
-  for I := 0 to Len - 1 do H := (H xor Ord(P[I])) * 16777619;
+  for I := 0 to Len - 1 do H := (H xor Ord(P[I])) * STRING_HASH_PRIME;
   Result := H;
 end;
 
 function HashChars(P: PWideChar; Len: Integer): UInt32;
 begin
-  Result := HashMore(FNV_OFFSET_BASIS, P, Len);
+  Result := StringHashFinish(HashMore(StringHashStart, P, Len));
   if Result = 0 then Result := 1;
 end;
 
@@ -2323,7 +2325,7 @@ end;
 function TryHashChars(P: PWideChar; Len: Integer; out H: UInt32): Boolean;
 var Done, Run: Integer;
 begin
-  H := FNV_OFFSET_BASIS;
+  H := StringHashStart;
   Done := 0;
   while Done < Len do
   begin
@@ -2333,6 +2335,7 @@ begin
     Inc(Done, Run);
     if (Done < Len) and InterruptPending then Exit(False);
   end;
+  H := StringHashFinish(H);
   if H = 0 then H := 1;
   Result := True;
 end;
@@ -2670,6 +2673,7 @@ end;
 
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
 begin
+  H := StringHashFinish(H);
   if H = 0 then H := 1;
   Result := AtomFind(P, Len, H);
   if Result = nil then Result := AtomInsert(P, Len, H);

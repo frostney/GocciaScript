@@ -435,6 +435,76 @@ export function verifyTypeArgumentProbeBound(): void {
  * each compared. Each shape is loaded at two sizes, the second twice the
  * first: linear work doubles the probes and a walk quadruples them. Each
  * also prints what it read, so the table answers the binding the walk did. */
+/** Names built to collide under a fixed hash load in time that grows with their count (#3661): each table that
+ * holds a program's or a file's names hashes them with a seed the process chooses when it starts. Two families of
+ * names, each of 2^k strings of k two-character blocks: "Ab" and "BA" share a DJB2 hash, and "AB" and
+ * "\u8041\u8042" share the low 16 bits of an unseeded FNV-1a hash, which a table of up to 65,536 slots indexes by.
+ * One runner process imports a module that exports one binding under each of n names and one under each of 2n,
+ * three copies of each, from source and from .gbc files; the fastest import of each size is compared with the other
+ * size's in that process, never with a fixed number of milliseconds. A table that keeps every name in one probe run
+ * takes four times as long for twice the names. */
+export function verifyCollidingModuleNamesStayLinear(): void {
+  const tmp = mkdtemp("goccia-colliding-names-");
+  try {
+    // [blocks, the two sizes as block counts]: an FNV-built name collides in tables of up to 65,536 slots, which
+    // twice its names fill to half
+    const families: Record<string, [[string, string], number[]]> = {
+      djb2: [["Ab", "BA"], [13, 14]],
+      fnv: [["AB", "\u8041\u8042"], [14, 15]],
+    };
+    const copies = 3;
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const specs: string[] = [];
+    for (const [family, [[zero, one], sizes]] of Object.entries(families)) {
+      for (let copy = 0; copy < copies; copy++) {
+        for (const k of sizes) {
+          const names = Array.from({ length: 1 << k }, (_, i) =>
+            "x" + Array.from({ length: k }, (_, b) => ((i >> b) & 1 ? one : zero)).join(""));
+          const file = `${family}-${k}-${copy}.mjs`;
+          writeFileSync(join(mods, file), `const v = 1;\nexport { ${names.map((n) => `v as ${n}`).join(", ")} };\n`);
+          specs.push(`./mods/${file}`);
+        }
+      }
+    }
+    writeFileSync(join(tmp, "main.mjs"), [
+      `const specs = ${JSON.stringify(specs)};`,
+      "const results = [];",
+      "for (const spec of specs) {",
+      "  const start = performance.now();",
+      "  const ns = await import(spec);",
+      "  const count = Object.keys(ns).length;",
+      "  results.push([spec, performance.now() - start, count]);",
+      "}",
+      "console.log(JSON.stringify(results));",
+    ].join("\n") + "\n");
+    const bundled = spawnSync([resolve(BUNDLER), mods], { stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+    if (bundled.exitCode !== 0)
+      throw new Error(`the colliding-name modules must compile, got exit ${bundled.exitCode}: ${bundled.stderr.toString()}${bundled.stdout.toString()}`);
+    for (const mode of ["source", "bytecode"] as const) {
+      const proc = spawnSync([resolve(RUNNER), join(tmp, "main.mjs"), `--allow-read=${tmp}`,
+        ...(mode === "bytecode" ? ["--prefer-bytecode"] : [])],
+        { stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+      const line = proc.stdout.toString().split(/\r?\n/)[0];
+      if (proc.exitCode !== 0 || !line.startsWith("["))
+        throw new Error(`importing colliding names from ${mode} must run, got exit ${proc.exitCode}: ${proc.stderr.toString()}${line}`);
+      const results: [string, number, number][] = JSON.parse(line);
+      for (const [family, [, sizes]] of Object.entries(families)) {
+        const fastest = sizes.map((k) => {
+          const runs = results.filter(([spec]) => spec.startsWith(`./mods/${family}-${k}-`));
+          for (const [spec, , count] of runs)
+            if (count !== 1 << k) throw new Error(`${spec} from ${mode} must export ${1 << k} names, got ${count}`);
+          return Math.min(...runs.map(([, ms]) => ms));
+        });
+        if (!(fastest[0] > 0) || fastest[1] > fastest[0] * 3)
+          throw new Error(`importing ${1 << sizes[1]} ${family}-colliding names from ${mode} must take about twice as long as ${1 << sizes[0]}, took ${fastest[1].toFixed(1)} ms against ${fastest[0].toFixed(1)} ms`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 export function verifyModuleNameLookupBound(): void {
   const tmp = mkdtemp("goccia-module-names-");
   try {
@@ -1353,6 +1423,8 @@ if (import.meta.main) {
   console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
   verifyModuleNameLookupBound();
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
+  verifyCollidingModuleNamesStayLinear();
+  console.log("Colliding module name checks passed (names built to collide under a fixed hash load in linear time).");
   verifyModuleRecordLookupBound();
   console.log("Module record lookup checks passed (a program's modules cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();

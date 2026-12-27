@@ -54,9 +54,15 @@ function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaA
   const SourceName: UnicodeString): PFuncTemplate;
 
 const
-  ModNamespace = '*namespace*';   { an import or indirect export of a whole module namespace }
-  ModDeferNamespace = '*defernamespace*';   { import defer * as ns: the deferred namespace (Deferring Module Evaluation) }
-  ModSource = '*source*';   { import source x: the module's source object (Source Phase Imports) }
+  { The kinds of import that are not of a name, held in an entry's ImportName where a name would be. Each starts with
+    a lone surrogate, which no import name holds: a string name in source must be well-formed Unicode (an early error
+    says so) and VerifyModuleInfo refuses a bytecode file's that is not, so a string import name "*namespace*"
+    imports the export of that name (#3660). A bytecode file holds them in another form (Goccia.Artifact's
+    FileImportName). }
+  ModNamespace = #$D800'namespace';   { an import or indirect export of a whole module namespace }
+  ModDeferNamespace = #$D800'defernamespace';   { import defer * as ns: the deferred namespace (Deferring Module
+    Evaluation) }
+  ModSource = #$D800'source';   { import source x: the module's source object (Source Phase Imports) }
 
 type
   TModEntry = record
@@ -194,7 +200,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths;
+  Goccia.DiagnosticPaths, Goccia.StringHash;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -1127,11 +1133,10 @@ type
     destructor Destroy; override;
   end;
 
+{ seeded, so that a script cannot choose names that share a slot (#3661) }
 function NameHash(const N: UnicodeString): Cardinal; inline;
-var I: Integer;
 begin
-  Result := 2166136261;
-  for I := 1 to Length(N) do Result := (Result xor Ord(N[I])) * 16777619;
+  Result := HashUnicodeString(N);
 end;
 
 function TFuncState.FindUpvalName(const N: UnicodeString): Integer;
@@ -3792,7 +3797,7 @@ begin
       ParamNames := nil;
       VarTypes := nil;
       try
-        if ProfileStrictTypes then VarTypes := TVarTypes.Create;
+        if ProfileStrictTypes then VarTypes := TVarTypes.Create(TSeededUnicodeStringComparer.Create);
         for I := 0 to Nodes.Count - 1 do CollectVarNames(Nodes[I], Names, VarTypes);
         if not T^.SimpleParams then
         begin
@@ -10965,7 +10970,7 @@ begin
     if Result < 0 then Probes := FList.Count else Probes := Result + 1;
     Exit;
   end;
-  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create;
+  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create(TSeededRawByteStringComparer.Create);
   { the strings added since the last search; the first index of a string stays its answer }
   for I := FIndexed to FList.Count - 1 do
     if not FMap.ContainsKey(FList[I]) then FMap.Add(FList[I], I);

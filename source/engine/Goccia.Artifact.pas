@@ -84,7 +84,7 @@ implementation
 
 uses
   TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
-  Goccia.ThreadState, Goccia.TextSemantics, Goccia.TimingUtils;
+  Goccia.ThreadState, Goccia.TextSemantics, Goccia.StringHash;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -339,6 +339,51 @@ begin
   I32(K);
 end;
 
+const
+  { An entry's import name as a bytecode file holds it: the kinds of import that are not of a name (ModNamespace,
+    ModDeferNamespace, ModSource) as these texts, and a name of one of these texts with ESCAPED_NAME_MARK before it.
+    The mark is a lone surrogate, which no name holds (VerifyModuleInfo refuses one), so neither form is read as the
+    other, and a file that holds a kind reads as it did before names were told apart from kinds (#3660). }
+  FILE_NAMESPACE = '*namespace*';
+  FILE_DEFER_NAMESPACE = '*defernamespace*';
+  FILE_SOURCE = '*source*';
+  ESCAPED_NAME_MARK = #$DC00;
+
+function IsFileKindText(const N: UnicodeString): Boolean;
+begin
+  Result := (Length(N) > 0) and (N[1] = '*') and ((N = FILE_NAMESPACE) or (N = FILE_DEFER_NAMESPACE) or
+    (N = FILE_SOURCE));
+end;
+
+function FileImportName(const N: UnicodeString): UnicodeString;
+begin
+  if N = ModNamespace then Result := FILE_NAMESPACE
+  else if N = ModDeferNamespace then Result := FILE_DEFER_NAMESPACE
+  else if N = ModSource then Result := FILE_SOURCE
+  else if IsFileKindText(N) then Result := ESCAPED_NAME_MARK + N
+  else Result := N;
+end;
+
+{ FileImportName undone; any other text with the mark stays as it is, for VerifyModuleInfo to refuse }
+function MemoryImportName(const N: UnicodeString): UnicodeString;
+begin
+  if Length(N) = 0 then Result := N
+  else if N[1] = '*' then
+  begin
+    if N = FILE_NAMESPACE then Result := ModNamespace
+    else if N = FILE_DEFER_NAMESPACE then Result := ModDeferNamespace
+    else if N = FILE_SOURCE then Result := ModSource
+    else Result := N;
+  end
+  else if (N[1] = ESCAPED_NAME_MARK) and IsFileKindText(Copy(N, 2, MaxInt)) then Result := Copy(N, 2, MaxInt)
+  else Result := N;
+end;
+
+function IsImportKind(const N: UnicodeString): Boolean;
+begin
+  Result := (N = ModNamespace) or (N = ModDeferNamespace) or (N = ModSource);
+end;
+
 procedure WriteModuleInfo(W: TWriter; Info: TModuleInfo);
   procedure Entries(const E: array of TModEntry);
   var I: Integer;
@@ -349,7 +394,7 @@ procedure WriteModuleInfo(W: TWriter; Info: TModuleInfo);
       W.Text(E[I].ExportName);
       W.Text(E[I].LocalName);
       W.Text(E[I].Request);
-      W.Text(E[I].ImportName);
+      W.Text(FileImportName(E[I].ImportName));
       W.I32(E[I].Slot);
       W.I32(E[I].SourceLine);
       W.I32(E[I].SourceColumn);
@@ -685,7 +730,7 @@ function ReadModuleInfo(var R: TReader): TModuleInfo;
       E[I].ExportName := R.Text;
       E[I].LocalName := R.Text;
       E[I].Request := R.Text;
-      E[I].ImportName := R.Text;
+      E[I].ImportName := MemoryImportName(R.Text);
       E[I].Slot := R.I32;
       E[I].SourceLine := R.I32;
       E[I].SourceColumn := R.I32;
@@ -823,12 +868,9 @@ end;
 
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
   each lookup and addition is a probe or two, with no allocation, growth or storage charge (#3605). The names come
-  from the file, so the hash takes a seed chosen when the process starts and mixes every bit into the slot: a file
-  cannot choose names that all fall into one run of slots. A table holds each name's text without a reference of
-  its own: every name it is given is a string of the record, which outlives the check. }
-var
-  NameHashSeed: Cardinal;
-
+  from the file, so the hash is Goccia.StringHash's, seeded when the process starts and mixing every bit into the
+  slot: a file cannot choose names that all fall into one run of slots. A table holds each name's text without a
+  reference of its own: every name it is given is a string of the record, which outlives the check. }
 type
   TNameTable = record
     Names: array of Pointer; { the text of a name of the record, not counted as a reference }
@@ -852,17 +894,8 @@ end;
 
 { the slot Name is in, or the empty slot it would take; Index its index in Names, or -1 }
 function NameTableProbe(const T: TNameTable; const Name: UnicodeString; out Index: Integer): Integer;
-var H: Cardinal; I: Integer;
 begin
-  {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
-  H := 2166136261 xor NameHashSeed;
-  for I := 1 to Length(Name) do H := (H xor Ord(Name[I])) * 16777619;
-  { MurmurHash3's finalizer: the slot's low bits depend on every bit of H }
-  H := (H xor (H shr 16)) * $85EBCA6B;
-  H := (H xor (H shr 13)) * $C2B2AE35;
-  H := H xor (H shr 16);
-  {$POP}
-  Result := Integer(H and Cardinal(T.Mask));
+  Result := Integer(HashUnicodeString(Name) and Cardinal(T.Mask));
   while T.Slots[Result] <> 0 do
   begin
     Index := T.Slots[Result] - 1;
@@ -900,8 +933,8 @@ end;
   - EvalOrder: each entry a request of Requests, no request twice in one phase;
   - Imports: entry I in cell I, under a local name no other import has, from a request of Requests, at the place of
     its declaration; a namespace or named import needs its request evaluated eagerly, a deferred namespace's
-    deferred (or eagerly: a string import name can spell the marker ModDeferNamespace, and the compiler then lists
-    the request as eager), a source phase import's neither;
+    deferred, a source phase import's neither. An import name is a kind (ModNamespace, ModDeferNamespace, ModSource)
+    or a name, which no kind can spell (#3660);
   - LocalExports: a local name no import has and no request; the cells after the imports, one for each local name in
     the order the names first come, so two exports of one binding share its cell; no place;
   - IndirectExports: no local name and no cell, a request of Requests in the phase its import name needs, as an
@@ -966,6 +999,12 @@ var
     if not IsWellFormedUTF16(AName) then Bad('module name that is not well-formed UTF-16');
   end;
 
+  { an import's or an indirect export's import name: a kind, or a name }
+  procedure ImportName_(const AName: UnicodeString);
+  begin
+    if not IsImportKind(AName) then Name(AName);
+  end;
+
   procedure AddExportName(const Name_: UnicodeString);
   begin
     Name(Name_);
@@ -1003,7 +1042,7 @@ begin
       if Slot <> I then Bad(Format('module import %d in cell %d', [I, Slot]));
       if (ExportName <> '') or (LocalName = '') then Bad('invalid module import');
       Name(LocalName);
-      Name(ImportName);
+      ImportName_(ImportName);
       if not NameTableAdd(ImportNames, LocalName, I) then Bad('module binding imported twice');
       Needs(RequestOf(Request), ImportName);
       Location(SourceLine, SourceColumn, True);
@@ -1029,7 +1068,7 @@ begin
     with Info.IndirectExports[I] do
     begin
       if (LocalName <> '') or (Slot <> -1) then Bad('invalid indirect module export');
-      Name(ImportName);
+      ImportName_(ImportName);
       AddExportName(Info.IndirectExports[I].ExportName);
       Needs(RequestOf(Request), ImportName);
       Location(SourceLine, SourceColumn, True);
@@ -1047,8 +1086,8 @@ begin
       Bad('module request missing from the eager evaluation order');
     if (Uses_[I] and U_DEFERRED <> 0) and (Uses_[I] and U_NEED_DEFERRED = 0) then
       Bad('module request deferred without a deferred namespace import');
-    if (Uses_[I] and U_NEED_DEFERRED <> 0) and (Uses_[I] and (U_DEFERRED or U_EAGER) = 0) then
-      Bad('module request missing from the evaluation order');
+    if (Uses_[I] and U_NEED_DEFERRED <> 0) and (Uses_[I] and U_DEFERRED = 0) then
+      Bad('module request missing from the deferred evaluation order');
   end;
   if not A.Top^.IsGenerator or (A.Top^.IsAsync <> Info.HasTLA) then
     Bad('module function does not match the module''s top-level await');
@@ -1263,9 +1302,5 @@ end;
 
 initialization
   {$I Goccia.Artifact.ThreadState.inc}
-  {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
-  NameHashSeed := Cardinal(GetNanoseconds) xor Cardinal(QWord(GetNanoseconds) shr 32) xor
-    Cardinal(PtrUInt(@NameHashSeed) shr 4) xor Cardinal(GetProcessID) * 2654435761;
-  {$POP}
 
 end.

@@ -191,7 +191,7 @@ One record per source function, keyed by its file and the line and column of its
 | Upvalue resolutions, list probes | `upvalueResolutions`, `upvalueListProbes` | Each function an upvalue lookup climbs, and the names it scans for an existing capture (one bucket once hashed) |
 | Local-list scans | `localListScans` | The bindings each closed scope walks |
 | Parameter-name probes | `parameterNameProbes` | Each parameter name's duplicate test and its record |
-| Binding-name lookups, probes | `bindingNameLookups`, `bindingNameProbes` | The parser's lookups in a list of unique binding names (declaration checks and the duplicate-parameter and match-pattern checks), and the names each compared: 1 once the list is hashed (16 names or more), the names scanned below that; match-pattern maps count actual bucket probes |
+| Binding-name lookups, probes | `bindingNameLookups`, `bindingNameProbes` | The parser's lookups in a list of unique binding names (declaration checks and the duplicate-parameter and match-pattern checks), and the names each compared: 1 once the list is hashed (16 names or more), the names scanned below that; a match pattern's names are always hashed, so each of their lookups counts 1 |
 | Parameter-initializer visits | `parameterInitializerVisits` | Each parameter the check that a default initializer creates no closure visits |
 | Parameter-initializer source checks | `parameterInitializerSourceChecks` | Each initializer or pattern checked for a closure |
 | Direct-eval record probes | `directEvalRecordProbes` | Each entry of a direct eval's scope description |

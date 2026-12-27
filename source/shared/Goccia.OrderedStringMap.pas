@@ -1,10 +1,10 @@
 {
   TOrderedStringMap<TValue> - String-keyed insertion-order-preserving map.
 
-  Standalone implementation (does not inherit from TOrderedMap) with
-  static inline mixed DJB2 hashing and ECMAScript UTF-16 string equality. This avoids
-  the virtual dispatch overhead of TOrderedMap<TKey, TValue>.HashKey on
-  every lookup — critical for property maps, module exports, and other
+  Standalone implementation (does not inherit from TOrderedMap) with the
+  per-process seeded hash of Goccia.StringHash and ECMAScript UTF-16 string
+  equality. This avoids the virtual dispatch overhead of
+  TOrderedMap<TKey, TValue>.HashKey on every lookup — critical for property maps, module exports, and other
   hot paths where string-keyed maps dominate.
 
   Use case: JS object string properties, class methods, module exports.
@@ -224,13 +224,10 @@ end;
 
 class function TOrderedStringMap<TValue>.HashKey(const AKey: string): Cardinal;
 begin
+  // Seeded per process and mixed so that every bit reaches the bucket bits
+  // (Goccia.StringHash): a script or a file cannot choose keys that all fall
+  // into one probe run.
   Result := UTF16StringHash(AKey);
-  // Mix high bits into the bucket bits before and after multiplication.
-  // Multiplication alone leaves decimal-suffixed names clustered when the
-  // power-of-two bucket mask discards their differing high bits.
-  Result := Result xor (Result shr 16);
-  Result := Result * Cardinal($9E3779B1);
-  Result := Result xor (Result shr 16);
 end;
 {$IFDEF FPC}
   {$POP}

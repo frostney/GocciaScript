@@ -291,7 +291,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, Goccia.TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, Goccia.SHA256,
-  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics;
+  Goccia.ThreadState, Goccia.UnicodeStringList, Goccia.BaseMap, Goccia.OrderedStringMap, Goccia.HashMap, Goccia.TextSemantics, Goccia.StringHash;
 
 
 const
@@ -1126,7 +1126,8 @@ threadvar
     the records were made (Mods): RecordTable's by RecordKey (NextByKey), PathTable's by the name each was loaded under,
     Address.Path (NextByPath). RecordCodePage is the code page RecordKey folded the keys under. RecordTable is a
     TDictionary because its keys are byte strings, as TNameIndex's are: TOrderedStringMap hashes and compares UTF-16
-    strings, and THashMap a string key's address }
+    strings, and THashMap a string key's address. It hashes with Goccia.StringHash's seed, as every table of names a
+    program or a file chooses does (#3661) }
   RecordTable: TDictionary<RawByteString, TModRec>;
   RecordCodePage: TSystemCodePage;
   PathTable: TOrderedStringMap<TModRec>;
@@ -1197,7 +1198,7 @@ end;
 procedure RebuildRecordTable;
 var M: TModRec;
 begin
-  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create
+  if RecordTable = nil then RecordTable := TDictionary<RawByteString, TModRec>.Create(TSeededRawByteStringComparer.Create)
   else RecordTable.Clear;
   RecordCodePage := DefaultSystemCodePage;
   for M in Mods do
@@ -1497,7 +1498,7 @@ begin
   { Validate before allocating cells or publishing the module record. }
   N := E^.Len div 2;
   SetLength(Entries, N);
-  Names := TDictionary<UnicodeString, Byte>.Create;
+  Names := TDictionary<UnicodeString, Byte>.Create(TSeededUnicodeStringComparer.Create);
   try
     for I := 0 to N - 1 do
     begin
