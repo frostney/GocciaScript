@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Compiles and runs the complete programs of docs/embedding.md: every ```pascal block that starts with `program`. One
-that a ```text block follows has to print exactly that. The other blocks are fragments, which this leaves alone.
+"""Compiles and runs the complete programs of docs/embedding.md and docs/late-modules.md: every
+```pascal block that starts with `program`. One that a ```text block follows has to print exactly that. The other blocks
+are fragments, which this leaves alone.
 
 Usage: embedding-examples-test.py <unit directory> [<fpc>]
 The unit directory holds the engine's compiled units (build/compiled/targets/engine)."""
@@ -11,10 +12,10 @@ import subprocess
 import sys
 import tempfile
 
-PAGE = pathlib.Path(__file__).resolve().parents[2] / "docs" / "embedding.md"
+DOCS = pathlib.Path(__file__).resolve().parents[2] / "docs"
 BLOCK = re.compile(r"^```(\w+)\n(.*?)^```$", re.M | re.S)
 # a page that lost its programs, or whose fences changed, would otherwise pass with nothing compiled
-EXPECTED = {"Hello", "Order", "Counter"}
+EXPECTED = {"embedding.md": {"Hello", "Order", "Counter"}, "late-modules.md": {"Pages"}}
 
 
 def programs(text):
@@ -39,9 +40,12 @@ def main():
         sys.exit(__doc__)
     units = sys.argv[1]
     fpc = sys.argv[2] if len(sys.argv) == 3 else "fpc"
-    found = programs(PAGE.read_text(encoding="utf-8"))
-    if set(found) != EXPECTED:
-        sys.exit(f"{PAGE.name} has the programs {sorted(found)}, not {sorted(EXPECTED)}")
+    found = {}
+    for page, expected in EXPECTED.items():
+        here = programs((DOCS / page).read_text(encoding="utf-8"))
+        if set(here) != expected:
+            sys.exit(f"{page} has the programs {sorted(here)}, not {sorted(expected)}")
+        found.update(here)
     failed = False
     with tempfile.TemporaryDirectory() as scratch:
         for name, (source, printed) in found.items():

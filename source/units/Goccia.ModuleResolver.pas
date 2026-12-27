@@ -155,6 +155,11 @@ type
     property ResolvedCandidatePath: string read FResolvedCandidatePath;
   end;
 
+  { A name that is neither a path nor known to the resolver: no alias maps it
+    and no installed package has it. A host that supplies modules by name is
+    asked for this one, and for no other that fails (ADR 0378). }
+  EModuleNameUnknown = class(EModuleNotFound);
+
   { A node_modules specifier that resolved to a file GocciaScript will not
     load. Distinct from a missing module so a host can tell "the package is not
     installed" from "the package is CommonJS", and so the failure never reaches
@@ -537,7 +542,7 @@ begin
 
   if not FindPackageDirectory(StartDirectory, Ceiling, PackageName,
     PackageDirectory) then
-    raise EModuleNotFound.CreateNotFound(AModulePath,
+    raise EModuleNameUnknown.CreateNotFound(AModulePath,
       IncludeTrailingPathDelimiter(ExpandHostFileName(StartDirectory)) +
         NODE_MODULES_DIRECTORY_NAME + PathDelim + PackageName);
 
@@ -664,7 +669,7 @@ begin
   if TryResolveBareSpecifier(AModulePath, AImportingFilePath, Result) then
     Exit;
 
-  raise EModuleNotFound.CreateFmt(BARE_SPECIFIER_MESSAGE_FORMAT,
+  raise EModuleNameUnknown.CreateFmt(BARE_SPECIFIER_MESSAGE_FORMAT,
     [AModulePath]);
 end;
 
