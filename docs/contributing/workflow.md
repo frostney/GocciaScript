@@ -239,6 +239,7 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 | Path | Written again by |
 |---|---|
 | `fixtures/ffi/libfixture.dylib`, `.so`, `.dll`, `fixtures/ffi/.link/` | `fixtures/ffi/build.sh` |
+| `.lwpt/sessions/`, `.lwpt/workers/`, `.lwpt/install.lock` | `lwpt` |
 | `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
 | `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
 | `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
@@ -246,6 +247,8 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 A change that adds an ignored path a build or a script writes adds it to that
 file. A path that can hold something a person asked for or put there stays
 out: `tmp/`, where commands write the results and probes they were asked for,
+`.lwpt/edits/`, where `lwpt patch` keeps a dependency someone is editing,
+`.lwpt/tmp/`, where an interrupted `lwpt install` leaves the copies it restores,
 and `.goccia/`, the package cache of provider imports, which no build writes.
 `website/vendor/` is listed whole although an offline build
 (`SKIP_VENDOR_FETCH=1`) uses engines placed there by hand: the clean-up removes
