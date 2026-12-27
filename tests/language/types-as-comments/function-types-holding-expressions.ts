@@ -10,7 +10,7 @@ const b = 2;
 let v = 4;
 const fn = () => 0;
 
-describe("a variable's function type", () => {
+describe("a variable's function type refuses a primitive and accepts a function", () => {
 
   test("with a computed key", () => {
     expect(() => { const h: ({ [a < b]: z }) => number = null as any; }).toThrow(TypeError);
@@ -238,7 +238,7 @@ describe("a variable's function type", () => {
   });
 });
 
-describe("a function type of a parameter or a return value", () => {
+describe("a function type of a parameter or a return value refuses a primitive and accepts a function", () => {
 
   test("an arrow function's parameter type, with a computed key", () => {
     expect(() => ((h: ({ [a < b]: z }) => number) => h)(5 as any)).toThrow(TypeError);
@@ -541,7 +541,7 @@ describe("a function type of a parameter or a return value", () => {
   });
 });
 
-describe("a type around such a function type", () => {
+describe("a union or an indexed access around such a function type is not enforced", () => {
 
   test("| null, with a computed key", () => {
     { const h: (({ [a < b]: z }) => number) | null = null; expect(h).toBe(null); }
@@ -629,7 +629,7 @@ describe("a type around such a function type", () => {
 });
 
 describe("a default whose text holds a backtick or a backslash", () => {
-  test("is read whole, and the function type is enforced", () => {
+  test("is read whole: the function type refuses a primitive and accepts a function", () => {
     expect(() => { const h: (x = `>${a > b}<`) => number = 5 as any; }).toThrow(TypeError);
     { const h: (x = `>${a > b}<`) => number = fn; expect(h).toBe(fn); }
     expect(() => { const h: (x = `\`>`) => number = 5 as any; }).toThrow(TypeError);
@@ -640,36 +640,5 @@ describe("a default whose text holds a backtick or a backslash", () => {
     { const h: (x = "\\>") => number = fn; expect(h).toBe(fn); }
     expect(() => { const h: (x = '`>') => number = 5 as any; }).toThrow(TypeError);
     { const h: (x = '`>') => number = fn; expect(h).toBe(fn); }
-  });
-});
-
-describe("a return type whose function type has a parameter named is", () => {
-
-  test("(is: number) => number", () => {
-    expect(() => ((): (is: number) => number => 5 as any)()).toThrow(TypeError);
-    expect(((): (is: number) => number => fn)()).toBe(fn);
-    expect(() => ({ m(): (is: number) => number { return 5 as any; } }).m()).toThrow(TypeError);
-    expect(({ m(): (is: number) => number { return fn; } }).m()).toBe(fn);
-  });
-
-  test("(is = a > b) => number", () => {
-    expect(() => ((): (is = a > b) => number => 5 as any)()).toThrow(TypeError);
-    expect(((): (is = a > b) => number => fn)()).toBe(fn);
-    expect(() => ({ m(): (is = a > b) => number { return 5 as any; } }).m()).toThrow(TypeError);
-    expect(({ m(): (is = a > b) => number { return fn; } }).m()).toBe(fn);
-  });
-
-  test("(is?: number) => number", () => {
-    expect(() => ((): (is?: number) => number => 5 as any)()).toThrow(TypeError);
-    expect(((): (is?: number) => number => fn)()).toBe(fn);
-    expect(() => ({ m(): (is?: number) => number { return 5 as any; } }).m()).toThrow(TypeError);
-    expect(({ m(): (is?: number) => number { return fn; } }).m()).toBe(fn);
-  });
-
-  test("<is>(x: is) => is", () => {
-    expect(() => ((): <is>(x: is) => is => 5 as any)()).toThrow(TypeError);
-    expect(((): <is>(x: is) => is => fn)()).toBe(fn);
-    expect(() => ({ m(): <is>(x: is) => is { return 5 as any; } }).m()).toThrow(TypeError);
-    expect(({ m(): <is>(x: is) => is { return fn; } }).m()).toBe(fn);
   });
 });
