@@ -2980,6 +2980,8 @@ console.log("Module specifiers and config paths with embedded NUL characters are
       JSON.stringify({ name: "badsurr", type: "module", exports: { ".": "./index.js\uD800" } }),
     );
     writeFileSync(join(badPkg, "..", "badsurr", "index.js"), 'export const b = "badsurr";\n');
+    // the file a conversion to U+FFFD would reach instead
+    writeFileSync(join(badPkg, "..", "badsurr", "index.js\uFFFD"), 'export const b = "badsurr twin";\n');
 
     // The issue's dynamic imports: each fails as a missing module would, and no file is read. Under a deny-read on the
     // file before the NUL the import is refused before any capability decision, so it is not PermissionDenied either.
@@ -3150,6 +3152,19 @@ console.log("Module specifiers and config paths with embedded NUL characters are
         files: { "g.js": 'console.log("LOAD" + "ED"); export const G = 1;\n' },
         config: { globals: ["./g.js\u0000zzz"] },
         expected: ["Module not found:", 'g.js\0zzz"'],
+      },
+      {
+        // a `..` after the NUL's segment would fold it away and name ./g.js (ADR 0372)
+        label: "globals module folded by dot-dot",
+        files: { "g.js": 'console.log("LOAD" + "ED"); export const G = 1;\n' },
+        config: { globals: ["./x\u0000/../g.js"] },
+        expected: ["Module not found:", 'x\0/../g.js"'],
+      },
+      {
+        label: "module manifest folded by dot-dot",
+        files: { "m.mjs": 'console.log("LOAD" + "ED");\nexport default { "v:mod": "export const v = 5;" };\n' },
+        config: { modules: ["./x\u0000/../m.mjs"] },
+        expected: ["Module not found:", 'x\0/../m.mjs"'],
       },
       {
         label: "globals data file",

@@ -192,13 +192,17 @@ function MappedOffset(const AOriginMap: TGocciaOriginMap;
   the language compatibility modes for this parse (the host's, or the call's
   `compat` override); jsx, module, tokens, expressions and fileName are the
   call's other options. A syntax error raises EGocciaASTSyntaxError with the
-  message parse reports. }
+  message parse reports. A report that would grow past AMaxLength code units
+  (the longest string the caller can hold) raises EGocciaASTReportTooLong
+  before it is built further. }
 type
   EGocciaASTSyntaxError = class(Exception);
+  EGocciaASTReportTooLong = class(Exception);
 
 function ASTReportJSON(const ASource: string;
   const AOptions: TGocciaSourcePipelineOptions; const AJSX, AModule, ATokens,
-  AExpressions: Boolean; const AFileName: string): string;
+  AExpressions: Boolean; const AFileName: string;
+  const AMaxLength: Integer): string;
 
 implementation
 
@@ -1459,7 +1463,18 @@ end;
 
 { JSON }
 
-function JSONString(const AText: string): string;
+{ raises EGocciaASTReportTooLong once ABuffer holds more than AMaxLength code
+  units: the caller cannot hold the report, and a buffer grown on to twice
+  that would overflow its capacity }
+procedure CheckReportLength(const ABuffer: TStringBuffer;
+  const AMaxLength: Integer);
+begin
+  if ABuffer.Length > AMaxLength then
+    raise EGocciaASTReportTooLong.Create('the AST report is longer than ' +
+      'the longest string');
+end;
+
+function JSONString(const AText: string; const AMaxLength: Integer): string;
 var
   Buffer: TStringBuffer;
   I: Integer;
@@ -1470,9 +1485,12 @@ begin
   for I := 1 to Length(AText) do
   begin
     // the source's own text is one of these strings: a look at the run's
-    // limits every COMPILE_LIMIT_STEPS characters
+    // limits and the report's length every COMPILE_LIMIT_STEPS characters
     if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+    begin
       CheckCompileLimitsNow;
+      CheckReportLength(Buffer, AMaxLength);
+    end;
     C := AText[I];
     case C of
       '"': Buffer.Append('\"');
@@ -1509,7 +1527,7 @@ end;
 
 procedure AppendNodeJSON(var ABuffer: TStringBuffer;
   const AFlattener: TASTFlattener; const ACoordinates: IGocciaSourceCoordinates;
-  const AIndex: Integer);
+  const AIndex, AMaxLength: Integer);
 var
   Node: PASTFlatNode;
   Child: Integer;
@@ -1517,6 +1535,7 @@ var
   Flag: TASTNodeFlag;
 begin
   AFlattener.CountStep;
+  CheckReportLength(ABuffer, AMaxLength);
   Node := AFlattener.NodeAt(AIndex);
   ABuffer.Append('{"children":[');
   First := True;
@@ -1526,20 +1545,20 @@ begin
     if not First then
       ABuffer.Append(',');
     First := False;
-    AppendNodeJSON(ABuffer, AFlattener, ACoordinates, Child);
+    AppendNodeJSON(ABuffer, AFlattener, ACoordinates, Child, AMaxLength);
     Node := AFlattener.NodeAt(AIndex);
     Child := AFlattener.NodeAt(Child)^.NextSibling;
   end;
   Node := AFlattener.NodeAt(AIndex);
-  ABuffer.Append('],"kind":' + JSONString(Node^.Kind));
+  ABuffer.Append('],"kind":' + JSONString(Node^.Kind, AMaxLength));
   ABuffer.Append(',"start":' + IntToStr(Node^.StartOffset));
   ABuffer.Append(',"end":' + IntToStr(Node^.EndOffset));
   ABuffer.Append(',"loc":' + LocJSON(ACoordinates, Node^.StartOffset,
     Node^.EndOffset));
   if Node^.OperatorText <> '' then
-    ABuffer.Append(',"operator":' + JSONString(Node^.OperatorText));
+    ABuffer.Append(',"operator":' + JSONString(Node^.OperatorText, AMaxLength));
   if Node^.BodyKind <> '' then
-    ABuffer.Append(',"bodyKind":' + JSONString(Node^.BodyKind));
+    ABuffer.Append(',"bodyKind":' + JSONString(Node^.BodyKind, AMaxLength));
   for Flag := Low(TASTNodeFlag) to High(TASTNodeFlag) do
     if Flag in Node^.FlagKinds then
       ABuffer.Append(',"' + FLAG_JSON_NAMES[Flag] + '":' +
@@ -1551,7 +1570,8 @@ end;
 
 function ASTReportJSON(const ASource: string;
   const AOptions: TGocciaSourcePipelineOptions; const AJSX, AModule, ATokens,
-  AExpressions: Boolean; const AFileName: string): string;
+  AExpressions: Boolean; const AFileName: string;
+  const AMaxLength: Integer): string;
 var
   SourceText: string;
   SourceLines: TStringList;
@@ -1604,7 +1624,7 @@ begin
   try
     Coordinates := TGocciaSourceCoordinates.Create(SourceText);
     Buffer.Append('{"source":');
-    Buffer.Append(JSONString(SourceText));
+    Buffer.Append(JSONString(SourceText, AMaxLength));
     Buffer.Append(',"comments":[');
     CommentSpans := OriginalComments(PipelineResult);
     First := True;
@@ -1612,6 +1632,7 @@ begin
     begin
       if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
         CheckCompileLimitsNow;
+      CheckReportLength(Buffer, AMaxLength);
       if CommentSpans[I].Kind = gckHashbang then
         Continue;
       if not First then
@@ -1632,7 +1653,7 @@ begin
     Flattener := TASTFlattener.Create(PipelineResult.OriginMap, AExpressions);
     try
       Flattener.Run(PipelineResult.ProgramNode);
-      AppendNodeJSON(Buffer, Flattener, Coordinates, 0);
+      AppendNodeJSON(Buffer, Flattener, Coordinates, 0, AMaxLength);
     finally
       Flattener.Free;
     end;
@@ -1649,6 +1670,7 @@ begin
       begin
         if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
           CheckCompileLimitsNow;
+        CheckReportLength(Buffer, AMaxLength);
         if I > 0 then
           Buffer.Append(',');
         Buffer.Append('{"type":"' + TOKEN_TYPE_NAMES[FlatTokens[I].TokenType]);

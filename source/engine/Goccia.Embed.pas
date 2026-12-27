@@ -945,7 +945,7 @@ begin
   if FDeterministic then
     Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
-  if not EvaluateModuleNamespace(ExpandFileName(FHostEnvironment), NS) then Exit;
+  if not EvaluateModuleNamespace(ExpandHostFileName(FHostEnvironment), NS) then Exit;
   PushRoot(NS);
   try
     for I := 0 to 3 do
@@ -1112,7 +1112,7 @@ begin
   { a static import's declaration while its module links, else the running script's call site; the entry's file
     reads as the host named it }
   Found := AuditSiteOverride(Src, Line, Col) or ImportSiteNow(Src, Line, Col) or CallSiteNow(Src, Line, Col);
-  if Found and (Src = ExpandFileName(FRunFile)) then Src := FRunFile;
+  if Found and (Src = ExpandHostFileName(FRunFile)) then Src := FRunFile;
   if Found then
   begin
     Event.Source.FilePath := Src;
@@ -1242,7 +1242,7 @@ end;
 function EntryKeyOf(const FileName: string): UnicodeString;
 begin
   if SandboxActive then Result := UnicodeString(FileName)
-  else Result := UnicodeString(ExpandFileName(FileName));
+  else Result := UnicodeString(ExpandHostFileName(FileName));
 end;
 
 function DiscoverProjectRoot(const EntryFileName: string): string;
@@ -1250,7 +1250,7 @@ const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
 var EntryDirectory, Directory, Parent: string; I: Integer;
 begin
-  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(EntryFileName)));
+  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
   if EntryDirectory = '' then EntryDirectory := HostCurrentDirectory;
   Directory := EntryDirectory;
   while Directory <> '' do

@@ -22981,6 +22981,16 @@ await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF
     const cfg = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: cfgDir, stdout: "pipe", stderr: "pipe" });
     if (cfg.exitCode !== 0 || !containsLine(cfg.stdout.toString(), "KEPT"))
       throw new Error(`A config's module with an unpaired surrogate should load whole: ${cfg.stdout.toString()}${cfg.stderr.toString()}`);
+    // a `..` after the segment with the surrogate is kept, so the definition
+    // shadows no file: ./real.js beside the config is still the file
+    const shadowDir = join(tmp, "config-module-shadow");
+    mkdirSync(shadowDir, { recursive: true });
+    writeFileSync(join(shadowDir, "goccia.json"), '{"module": ["./x\\ud800/../real.js=export default \\"SHADOW\\";"]}\n');
+    writeFileSync(join(shadowDir, "real.js"), 'export default "REAL";\n');
+    writeFileSync(join(shadowDir, "app.mjs"), 'import v from "./real.js";\nconsole.log("GOT " + v);\n');
+    const shadow = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: shadowDir, stdout: "pipe", stderr: "pipe" });
+    if (shadow.exitCode !== 0 || !containsLine(shadow.stdout.toString(), "GOT REAL"))
+      throw new Error(`A config module with a surrogate and .. should shadow no file: ${shadow.stdout.toString()}${shadow.stderr.toString()}`);
     // vi.mock finds such a module by its exact address, and leaves the one
     // named without the surrogate alone
     const mockDir = join(tmp, "mock-module");

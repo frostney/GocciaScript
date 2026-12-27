@@ -2453,7 +2453,7 @@ function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err
 var Text, Path: UnicodeString; V: TValue;
 begin
   Result := False;
-  Path := UnicodeString(ExpandFileName(ManifestPath));
+  Path := UnicodeString(ExpandHostFileName(ManifestPath));
   if not ReadFileUnicode(ManifestPath, Text) then
   begin
     Err := 'Cannot read the module manifest ' + ShownSpecifier(Path);
@@ -2592,7 +2592,7 @@ function InjectModuleGlobals(const Path: UnicodeString; var Err: UnicodeString):
 var NS, Keys, V: TValue; I, N: Integer; Name, What, Where: UnicodeString;
 begin
   Result := False;
-  if not EvaluateHostModule(UnicodeString(ExpandFileName(Path)), NS) then
+  if not EvaluateHostModule(UnicodeString(ExpandHostFileName(Path)), NS) then
   begin
     Err := TakePendingText;
     Exit;
@@ -2643,7 +2643,7 @@ function DefineModuleManifestVirtualModules(const Path: UnicodeString; var Err: 
 var NS, Map: TValue; Abs: UnicodeString;
 begin
   Result := False;
-  Abs := UnicodeString(ExpandFileName(Path));
+  Abs := UnicodeString(ExpandHostFileName(Path));
   if not EvaluateHostModule(Abs, NS) or not GetV(NS, AtomOf('default'), Map) then
   begin
     Err := TakePendingText;
@@ -2670,7 +2670,7 @@ begin
   Ext := LowerCase(ExtractFileExt(P));
   { spelled as the loader is asked for it (DefineModuleManifestVirtualModules expands it): a config joins a relative
     manifest with '/', which Windows spells '\' once expanded }
-  ManifestPath := UnicodeString(ExpandFileName(P));
+  ManifestPath := UnicodeString(ExpandHostFileName(P));
   ManifestWritten := Written;
   try
     if (Ext = '.js') or (Ext = '.mjs') or (Ext = '.ts') or (Ext = '.mts') or (Ext = '.jsx') or (Ext = '.tsx') then
@@ -2712,7 +2712,7 @@ begin
   begin
     P := StrToUnicode(StrOf(X));
     if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(P)), Depth + 1, Err));
+    Exit(DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err));
   end;
   if not IsObject(X) or (ObjOf(X)^.OKind <> okArray) then Exit;
   PushRoot(X);
@@ -2724,7 +2724,7 @@ begin
       if not IsString(E) then Continue;
       P := StrToUnicode(StrOf(E));
       if (P <> '') and not IsAbsoluteFilePath(P) then P := Dir + '/' + P;
-      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandFileName(P)), Depth + 1, Err) then Exit(False);
+      if not DefineConfigVirtualModulesAt(UnicodeString(ExpandHostFileName(P)), Depth + 1, Err) then Exit(False);
     end;
   finally
     PopRoots(1);
@@ -2758,7 +2758,7 @@ begin
     Exit;
   end;
   if not IsObject(Cfg) then Exit(True);
-  Dir := UnicodeString(ExtractFileDir(ExpandFileName(ConfigPath)));
+  Dir := UnicodeString(ExtractFileDir(ExpandHostFileName(ConfigPath)));
   PushRoot(Cfg);
   SavedScope := GuestScopeDir;
   try
@@ -3300,8 +3300,8 @@ begin
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
      not SandboxActive then
   begin
-    Candidate := UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
-      ExpandFileName(Referrer))) + Spec));
+    Candidate := UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
+      ExpandHostFileName(Referrer))) + Spec));
     case LookupHostModuleKey(Candidate, Resolved) of
       1:
       begin
@@ -3315,7 +3315,7 @@ begin
   if (Referrer = '') or (Referrer[1] = '<') or IsVirtualKey(Referrer) then Ref := ''
   { a sandbox's paths are its own, rooted at / (ExpandFileName would put a Windows drive in front) }
   else if SandboxActive then Ref := Referrer
-  else Ref := ExpandFileName(Referrer);
+  else Ref := ExpandHostFileName(Referrer);
   { a sandbox's files are its own, and never judged }
   Policy := ReadPolicy;
   { a virtual module's imports are judged too: a config's or a --module definition runs under the script's
@@ -3576,7 +3576,7 @@ begin
   Res := StrFromUnicode('');
 {$IFDEF MSWINDOWS}
   if IsWellFormedUTF16(ArgStr(Args, Argc, 2)) then
-    Res := StrFromUnicode(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
+    Res := StrFromUnicode(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(
       ArgStr(Args, Argc, 1)) + ArgStr(Args, Argc, 2))));
 {$ENDIF}
   Result := True;
@@ -3591,7 +3591,7 @@ begin
   Key := ArgStr(Args, Argc, 1);
   if not SandboxActive and IsAbsoluteFilePath(Key) and IsWellFormedUTF16(Key) then
   begin
-    Path := ExpandFileName(Key);
+    Path := ExpandHostFileName(Key);
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
     { a key, not a grant: a directory whose real path is unknown keeps its spelling }
     if Directory = '' then Directory := ExtractFileDir(Path);
@@ -3697,9 +3697,11 @@ begin
     Opts := ActivePipelineOptions(False);
   try
     Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, Flag(2), Flag(3), Flag(4), Flag(5),
-      ArgStr(Args, Argc, 6));
+      ArgStr(Args, Argc, 6), MAX_STRING_LENGTH);
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { a report longer than a string can be, stopped before its buffer outgrows it }
+    on EGocciaASTReportTooLong do Exit(ThrowError('RangeError', 'Invalid string length'));
     { the run's limits stopped the parse (Goccia.NativeLimits CheckCompileLimits): the stop recorded the abort, and
       its error, thrown here, is the run's uncatchable one }
     on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
@@ -3761,7 +3763,7 @@ end;
 function FileURLOf(const Path: string): string;
 var Abs: string;
 begin
-  Abs := ExpandFileName(Path);
+  Abs := ExpandHostFileName(Path);
   {$IFDEF MSWINDOWS}
   Abs := StringReplace(Abs, '\', '/', [rfReplaceAll]);
   if (Length(Abs) >= 2) and (Abs[1] = '/') and (Abs[2] = '/') then Exit(FILE_URL_SCHEME + PercentEncodePath(Abs));
@@ -3823,7 +3825,7 @@ end;
 function ModuleDirOf(const Path: string): string;
 begin
   if SandboxActive then Result := SandboxPathOf(Path + '/..', '/')
-  else Result := IncludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(Path)));
+  else Result := IncludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(Path)));
 end;
 
 threadvar
@@ -4204,15 +4206,15 @@ begin
   if IsVirtualKey(Ref) or (Ref = '') or (Ref[1] = '<') then RefPath := ''
   { a sandbox's paths are its own, as HostResolveSpec has them }
   else if SandboxActive then RefPath := Ref
-  else RefPath := ExpandFileName(Ref);
+  else RefPath := ExpandHostFileName(Ref);
   { an import-map entry, a bare or a path key, that maps it to a provider package answers with the provider address:
     resolving it would grant, download and audit a package the script only asked the name of
     (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
     specifier loads that module, so its address is the answer below }
   try
     if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
-       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(
-       ExtractFileDir(ExpandFileName(Ref))) + Spec)), Registered)) and
+       not SandboxActive and FindHostModuleKey(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(
+       ExtractFileDir(ExpandHostFileName(Ref))) + Spec)), Registered)) and
        Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
       Exit(StrFromUnicodeChecked(UnicodeString(Path), Res));
   except
@@ -4237,11 +4239,11 @@ begin
   if SandboxActive and not IsVirtualKey(Ref) then
     Path := SandboxPathOf(Spec, ModuleDirOf(Ref))
   else if (Spec <> '') and ((Spec[1] = '/') or (Spec[1] = '\') or ((Length(Spec) >= 2) and (Spec[2] = ':'))) then
-    Path := ExpandFileName(Spec)
+    Path := ExpandHostFileName(Spec)
   else if IsVirtualKey(Ref) then
-    Path := ExpandFileName(Spec)
+    Path := ExpandHostFileName(Spec)
   else
-    Path := ExpandFileName(ModuleDirOf(Ref) + Spec);
+    Path := ExpandHostFileName(ModuleDirOf(Ref) + Spec);
   Result := StrFromUnicodeChecked(ModuleFileURL(Path), Res);
 end;
 
@@ -5162,7 +5164,7 @@ begin
       Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
       R := TMockResolver.Create;
       try
-        Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+        Mocks := CollectModuleMocks(Lines, ExpandHostFileName(FileName), [ppJSX], R.Resolve);
       finally
         R.Free;
         Lines.Free;

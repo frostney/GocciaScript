@@ -65,7 +65,8 @@ paths a script or config writes, and the targets an import map, alias or package
    <value> (the path has an embedded NUL or an unpaired surrogate)` for a path, and `<config>: "<key>" holds an
    unpaired surrogate, which the option cannot keep: <value>` for text. A config's `module` definitions are read
    again from the config as UTF-16 when the modules are registered, so they keep such a value, and a virtual module
-   is registered under its path as written (ADR 0360, point 1). A single-valued option keeps the value as written,
+   is registered under its path as written (ADR 0360, point 1), a `..` after the segment that holds the surrogate
+   kept, so it shadows no file. A single-valued option keeps the value as written,
    and the first point refuses it where it is read.
 6. **A file URL writes a lone surrogate as U+FFFD's bytes.** `PercentEncodePath` encodes an unpaired surrogate as
    `%EF%BF%BD`, as the WHATWG URL serializer and Node do, so `import.meta.resolve` of such a specifier gives a URL
