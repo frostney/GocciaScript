@@ -70,6 +70,7 @@ oracle instead of inheriting a default.
 | `p-callintrinsics.test.js` | language | skip | gate |
 | `q-reflectconstruct.test.js` | language | skip | gate |
 | `r-faketimers.test.js` | timers | gate | skip |
+| `s-each.test.js` | lifecycle | gate | advisory |
 
 `o-asynccontext.test.js` covers `node:async_hooks` propagation only, and stops
 there on purpose. Bun 1.3.14 does not honour the `defaultValue` or `name`

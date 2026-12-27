@@ -68,8 +68,7 @@ type
     function ResolveKey(const ATestName, AHint: string): string;
     procedure MarkChecked(const AKey: string);
     function Reconcile(const AKey, AReceived, AExpected: string;
-      const AHasSnapshot, APropertyMatched: Boolean;
-      out AFailureMessage: string): Boolean;
+      const AHasSnapshot: Boolean; out AFailureMessage: string): Boolean;
     function SerializeSnapshotFile: string;
   public
     constructor Create(const AHost: IGocciaSnapshotHost;
@@ -77,12 +76,14 @@ type
     destructor Destroy; override;
 
     function MatchExternal(const ATestName, AHint, AReceived: string;
-      const APropertyMatched: Boolean; out AFailureMessage: string): Boolean;
+      out AFailureMessage: string): Boolean;
     function MatchInline(const ATestName, AHint, AReceived,
-      AInlineSnapshot: string; const AHasInlineSnapshot,
-      APropertyMatched: Boolean; const ASourcePath: string;
+      AInlineSnapshot: string; const AHasInlineSnapshot: Boolean;
+      const ASourcePath: string;
       const ALine, AColumn,
       ASnapshotArgumentIndex: Integer; out AFailureMessage: string): Boolean;
+    procedure CheckKey(const ATestName, AHint: string;
+      const AKeepExternal: Boolean);
     procedure PreserveTestSnapshots(const ATestName: string);
     procedure Finish(const AErrors: TStrings;
       const AProcessUnchecked: Boolean = True);
@@ -656,6 +657,20 @@ begin
   FUncheckedKeys.Remove(AKey);
 end;
 
+{ A snapshot matcher that ends before it compares (Vitest's markAsChecked, or
+  a serializer that throws in its SnapshotState.match) still counts the key
+  and marks it checked. AKeepExternal leaves an external snapshot stored under
+  the key unchecked, as an inline matcher does. }
+procedure TGocciaSnapshotState.CheckKey(const ATestName, AHint: string;
+  const AKeepExternal: Boolean);
+var
+  Key: string;
+begin
+  Key := ResolveKey(ATestName, AHint);
+  if not (AKeepExternal and FSnapshots.ContainsKey(Key)) then
+    MarkChecked(Key);
+end;
+
 procedure TGocciaSnapshotState.PreserveTestSnapshots(
   const ATestName: string);
 var
@@ -673,19 +688,13 @@ begin
 end;
 
 function TGocciaSnapshotState.Reconcile(const AKey, AReceived,
-  AExpected: string; const AHasSnapshot, APropertyMatched: Boolean;
+  AExpected: string; const AHasSnapshot: Boolean;
   out AFailureMessage: string): Boolean;
 var
   ExpectedText, ReceivedText: string;
   Matches: Boolean;
 begin
   AFailureMessage := '';
-  if not APropertyMatched then
-  begin
-    AFailureMessage := 'Snapshot properties mismatched';
-    Exit(False);
-  end;
-
   Matches := AHasSnapshot and (Trim(AExpected) = Trim(AReceived));
   if Matches then
     Exit(True);
@@ -716,8 +725,7 @@ begin
 end;
 
 function TGocciaSnapshotState.MatchExternal(const ATestName, AHint,
-  AReceived: string; const APropertyMatched: Boolean;
-  out AFailureMessage: string): Boolean;
+  AReceived: string; out AFailureMessage: string): Boolean;
 var
   Key, Expected: string;
   HasSnapshot: Boolean;
@@ -731,8 +739,8 @@ begin
   MarkChecked(Key);
   HasSnapshot := FSnapshots.TryGetValue(Key, Expected);
   Result := Reconcile(Key, AReceived, Expected, HasSnapshot,
-    APropertyMatched, AFailureMessage);
-  if not Result or not APropertyMatched then
+    AFailureMessage);
+  if not Result then
     Exit;
 
   if (not HasSnapshot) or
@@ -747,8 +755,8 @@ begin
 end;
 
 function TGocciaSnapshotState.MatchInline(const ATestName, AHint,
-  AReceived, AInlineSnapshot: string; const AHasInlineSnapshot,
-  APropertyMatched: Boolean; const ASourcePath: string;
+  AReceived, AInlineSnapshot: string; const AHasInlineSnapshot: Boolean;
+  const ASourcePath: string;
   const ALine, AColumn,
   ASnapshotArgumentIndex: Integer; out AFailureMessage: string): Boolean;
 var
@@ -761,8 +769,8 @@ begin
     MarkChecked(Key);
 
   Result := Reconcile(Key, AReceived, AInlineSnapshot,
-    AHasInlineSnapshot, APropertyMatched, AFailureMessage);
-  if not Result or not APropertyMatched then
+    AHasInlineSnapshot, AFailureMessage);
+  if not Result then
     Exit;
 
   if AHasInlineSnapshot and

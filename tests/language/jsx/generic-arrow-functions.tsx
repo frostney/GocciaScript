@@ -16,6 +16,15 @@ describe("generic arrows in .tsx", () => {
     expect(keyed).toEqual({ name: 1 });
   });
 
+  test("a type parameter named with a non-ASCII letter", () => {
+    const constrained = <É extends keyof Patch>(field: É) => field;
+    const constant = <const É extends string>(field: É) => field;
+    const defaulted = <É = string>(field: É) => field;
+    const listed = <É,>(field: É) => field;
+
+    expect([constrained("size"), constant("a"), defaulted("b"), listed("c")]).toEqual(["size", "a", "b", "c"]);
+  });
+
   test("a computed key in the body of a constrained generic arrow", () => {
     const wrap = <K extends keyof Patch>(field: K) => {
       const out = { [field]: 1 };

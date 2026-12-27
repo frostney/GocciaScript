@@ -942,15 +942,15 @@ describe("group name", () => {
 });
 ```
 
-**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `describe.for`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.for`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
+**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.todo`, `describe.each`, `describe.for`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.for`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
 
 **Vitest-style structure helpers:**
 
 - `beforeAll(fn)` / `afterAll(fn)` run once per suite around that suite's tests
 - `beforeEach(fn)` / `afterEach(fn)` are suite-scoped and inherited by nested suites
-- `test.each(table)(name, fn)` expands one test per table row and passes row values as callback arguments
-- `describe.each(table)(name, fn)` expands one suite per table row and passes row values as callback arguments
-- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` expand the table the same way but pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
+- `test.each(table)(name, fn)` expands one test per table row and spreads the row into the callback's arguments when every row is an array, and otherwise passes each row whole
+- `describe.each(table)(name, fn)` expands one suite per table row and passes its row as `test.each` does; both take `.skip`, `.only` and `.todo` (`test.skip.each(…)`)
+- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` read the table through its `forEach` alone and pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
 - `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
 

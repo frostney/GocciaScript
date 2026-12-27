@@ -9312,6 +9312,74 @@ await section("TestRunner: a snapshot whose property shape does not match runs n
   }
 });
 
+await section("TestRunner: a snapshot matcher that stops before it compares keeps its stored entry, as Vitest's does (#3613)...", async () => {
+  const tmp = makeTmp();
+  const localEnv = { ...process.env };
+  for (const name of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS"]) delete localEnv[name];
+  try {
+    const file = join(tmp, "checked.test.js");
+    const snapshot = join(tmp, "__snapshots__", "checked.test.js.snap");
+    // each test stops its matcher early: a received value that is no object, a shape comparison that throws or does
+    // not match, a serializer that throws, a hint that is no string, a soft failure before a second snapshot, and an
+    // inline matcher over an external entry of the same key
+    const source = [
+      'const throwing = () => ({ get a() { throw new Error("getter threw"); } });',
+      'test("not object", () => { expect(5).toMatchSnapshot({ a: 1 }); });',
+      'test("null", () => { expect(null).toMatchSnapshot({ a: 1 }); });',
+      'test("compare throws", () => { expect(throwing()).toMatchSnapshot({ a: 1 }); });',
+      'test("mismatch", () => { expect({ a: 2 }).toMatchSnapshot({ a: 1 }); });',
+      'test("serializer throws", () => { expect(throwing()).toMatchSnapshot(); });',
+      'test("hint", () => { expect(5).toMatchSnapshot({ a: 1 }, 5); });',
+      'test("soft", () => { expect.soft(5).toMatchSnapshot({ a: 1 }); expect(2).toMatchSnapshot(); });',
+      'test("inline not object", () => { expect(5).toMatchInlineSnapshot({ a: 1 }); });',
+      'test("inline serializer throws", () => { expect(throwing()).toMatchInlineSnapshot(); });',
+      "",
+    ].join("\n");
+    const header = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
+    const entries = (keys: string[]) =>
+      header + keys.map((k) => `exports[\`${k}\`] = \`${k === "soft 2" ? "2" : '"kept"'}\`;\n`).join("\n");
+    const kept = ["compare throws 1", "hint > 5 1", "inline not object 1", "mismatch 1", "not object 1", "null 1",
+      "serializer throws 1", "soft 1", "soft 2"];
+    const seed = entries([...kept.slice(0, 3), "inline serializer throws 1", ...kept.slice(3)]);
+    const notObject = "Error: Received value must be an object when the matcher has properties";
+    const failures = [
+      `Test "not object": ${notObject}`,
+      `Test "null": ${notObject}`,
+      'Test "compare throws": Error: getter threw',
+      'Test "mismatch": Snapshot properties mismatched',
+      'Test "serializer throws": Error: getter threw',
+      `Test "hint": ${notObject}`,
+      `Test "soft": ${notObject}`,
+      `Test "inline not object": ${notObject}`,
+      'Test "inline serializer throws": Error: getter threw',
+    ];
+    // what Vitest 4.1.10 does from the same file: every early exit marks its key checked, but a serializer that
+    // throws under an inline matcher leaves the external entry of its key unchecked, so CI reports it obsolete and
+    // -u removes it
+    for (const [label, extra, env, obsolete, after] of [
+      ["local", [], localEnv, [], seed],
+      ["CI", [], { ...localEnv, CI: "1" }, ["Obsolete snapshot: inline serializer throws 1"], seed],
+      ["update", ["-u"], localEnv, [], entries(kept)],
+    ] as const) {
+      writeFileSync(file, source);
+      mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
+      writeFileSync(snapshot, seed);
+      const proc = spawnSync([resolve(TESTRUNNER), file, "-P", "--no-progress", "--output=json", ...extra], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env,
+      });
+      const failed: string[] = JSON.parse(proc.stdout.toString()).files[0].failedTests.map((f: string) => f.split("\n")[0]);
+      const written = existsSync(snapshot) ? normalizeLineEndings(readFileSync(snapshot, "utf8")) : null;
+      if (proc.exitCode !== 1 || JSON.stringify(failed) !== JSON.stringify([...failures, ...obsolete]) ||
+          written !== after || readFileSync(file, "utf8") !== source)
+        throw new Error(`${label}: early snapshot exits (exit ${proc.exitCode}), failures ${JSON.stringify(failed)}, file ${JSON.stringify(written)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };

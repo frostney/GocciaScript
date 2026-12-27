@@ -700,35 +700,61 @@ const
     '      if (last < template.length) output += formatAttribute(StringPrototypeSlice(template, last));'#10 +
     '      return output;'#10 +
     '    }'#10 +
-    '    // the rows of a test.each or test.for table: the array itself, or a tagged template''s header row of names and then'#10 +
-    '    // its values, one object for each row'#10 +
-    '    function tableRows(eachArgs, name) {'#10 +
-    '      const table = arg(eachArgs, 0), interp = [];'#10 +
-    '      for (let i = 1; i < eachArgs.length; i++) append(interp, eachArgs[i]);'#10 +
-    '      const tagged = isArray(table) && isArray(table.raw);'#10 +
-    '      if (!tagged) requireExactly(eachArgs, 1, name);'#10 +
-    '      if (!isArray(table)) throw new TypeError(`${name} expects a table array`);'#10 +
-    '      if (!tagged) return table;'#10 +
-    '      const header = filterList(mapList(StringPrototypeSplit(ArrayPrototypeJoin(table, ''''), ''|''), (s) => StringPrototypeTrim(s)), (s) => s !== '''');'#10 +
+    '    // ---------------- test.each and test.for tables ----------------'#10 +
+    '    // Vitest 4.1.10''s formatTemplateString (@vitest/runner): the names are the first line of the template''s text,'#10 +
+    '    // trimmed and with every space taken out, split at |; each full set of values after them is a row, an object with'#10 +
+    '    // those names, and values that fill no whole row are dropped'#10 +
+    '    function templateRows(strings, values) {'#10 +
+    '      const text = replaceMatches(StringPrototypeTrim(ArrayPrototypeJoin(strings, '''')), / /g, () => '''');'#10 +
+    '      const header = StringPrototypeSplit(StringPrototypeSplit(text, ''\n'')[0], ''|'');'#10 +
     '      const rows = [];'#10 +
-    '      for (let k = 0; k < interp.length; k += header.length) {'#10 +
+    '      const count = (values.length - values.length % header.length) / header.length;'#10 +
+    '      for (let i = 0; i < count; i++) {'#10 +
     '        const row = {};'#10 +
-    '        for (let j = 0; j < header.length; j++) put(row, header[j], k + j < interp.length ? interp[k + j] : undefined);'#10 +
+    '        for (let j = 0; j < header.length; j++) put(row, header[j], values[i * header.length + j]);'#10 +
     '        append(rows, row);'#10 +
     '      }'#10 +
     '      return rows;'#10 +
     '    }'#10 +
-    '    function makeEach(name, register) {'#10 +
+    '    // the table of .each or .for, as Vitest''s takes it: an array followed by values (a tagged template''s strings and'#10 +
+    '    // expressions, or any array given more arguments) is a template, read now (templateRows); any other first argument'#10 +
+    '    // is the table itself, read when a test or suite is registered from it (tableCall)'#10 +
+    '    function eachTable(args) {'#10 +
+    '      const cases = arg(args, 0);'#10 +
+    '      if (!isArray(cases) || args.length < 2) return cases;'#10 +
+    '      const values = [];'#10 +
+    '      for (let i = 1; i < args.length; i++) append(values, args[i]);'#10 +
+    '      return templateRows(cases, values);'#10 +
+    '    }'#10 +
+    '    // cases.every(fn) or cases.forEach(fn), the table''s own method, as Vitest calls it: a hole is no row, and a table'#10 +
+    '    // that is no array is read through the every and forEach it has, or fails'#10 +
+    '    function tableCall(cases, method, name, fn) {'#10 +
+    '      const f = cases === null || cases === undefined ? undefined : cases[method];'#10 +
+    '      if (typeof f !== ''function'') throw new TypeError(`${name} expects a table array`);'#10 +
+    '      return apply(f, cases, [fn]);'#10 +
+    '    }'#10 +
+    '    // a registration of .each or .for: a title and a function, or for a .todo form a title and an optional function'#10 +
+    '    function requireTableRegistration(regArgs, name, todo) {'#10 +
+    '      if (!todo) return requireRegistration(regArgs, name);'#10 +
+    '      if (regArgs.length < 1 || regArgs.length > 2) requireExactly(regArgs, 2, name);'#10 +
+    '      if (typeof arg(regArgs, 0) !== ''string'') throw new TypeError(`${name} expects first argument to be a string`);'#10 +
+    '    }'#10 +
+    '    // test.each and describe.each, as Vitest 4.1.10''s: when every row of the table is an array each row is spread into'#10 +
+    '    // the arguments, and otherwise every row, an array included, is passed whole; either way the title is filled from'#10 +
+    '    // the row''s items (an array''s elements, any other row as the only item). todo: a .todo form, whose function is'#10 +
+    '    // optional and never called. register(title, fn) adds the test or suite'#10 +
+    '    function makeEach(name, register, todo) {'#10 +
     '      return (...eachArgs) => {'#10 +
-    '        const rows = tableRows(eachArgs, name);'#10 +
+    '        const cases = eachTable(eachArgs);'#10 +
     '        return (...regArgs) => {'#10 +
-    '          requireRegistration(regArgs, name);'#10 +
+    '          requireTableRegistration(regArgs, name, todo);'#10 +
     '          const title = arg(regArgs, 0), fn = arg(regArgs, 1);'#10 +
-    '          for (let index = 0; index < rows.length; index++) {'#10 +
-    '            const row = rows[index];'#10 +
-    '            const args = isArray(row) ? row : [row];'#10 +
-    '            register(formatTitle(title, args, index), () => apply(fn, undefined, args));'#10 +
-    '          }'#10 +
+    '          const arrayOnly = tableCall(cases, ''every'', name, isArray);'#10 +
+    '          tableCall(cases, ''forEach'', name, (row, index) => {'#10 +
+    '            const items = isArray(row) ? row : [row];'#10 +
+    '            register(formatTitle(title, items, index),'#10 +
+    '              arrayOnly ? () => apply(fn, undefined, items) : () => apply(fn, undefined, [row]));'#10 +
+    '          });'#10 +
     '        };'#10 +
     '      };'#10 +
     '    }'#10 +
@@ -739,19 +765,15 @@ const
     '    // never called. register(title, fn) adds the test or suite'#10 +
     '    function makeFor(name, register, kind) {'#10 +
     '      return (...forArgs) => {'#10 +
-    '        const rows = tableRows(forArgs, name);'#10 +
+    '        const cases = eachTable(forArgs);'#10 +
     '        return (...regArgs) => {'#10 +
-    '          if (kind === ''todo'') {'#10 +
-    '            if (regArgs.length < 1 || regArgs.length > 2) requireExactly(regArgs, 2, name);'#10 +
-    '            if (typeof arg(regArgs, 0) !== ''string'') throw new TypeError(`${name} expects first argument to be a string`);'#10 +
-    '          } else requireRegistration(regArgs, name);'#10 +
+    '          requireTableRegistration(regArgs, name, kind === ''todo'');'#10 +
     '          const title = arg(regArgs, 0), fn = arg(regArgs, 1);'#10 +
-    '          for (let index = 0; index < rows.length; index++) {'#10 +
-    '            const item = rows[index];'#10 +
+    '          tableCall(cases, ''forEach'', name, (item, index) => {'#10 +
     '            const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];'#10 +
     '            register(formatTitle(title, items, index),'#10 +
     '              kind === ''test'' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));'#10 +
-    '          }'#10 +
+    '          });'#10 +
     '        };'#10 +
     '      };'#10 +
     '    }'#10 +
@@ -773,6 +795,9 @@ const
     '      return arg(args, 0) ? describe : describe.skip;'#10 +
     '    });'#10 +
     '    put(describe, ''each'', makeEach(''describe.each'', (title, fn) => describe(title, fn)));'#10 +
+    '    put(describe.skip, ''each'', makeEach(''describe.each'', (title, fn) => describe.skip(title, fn)));'#10 +
+    '    put(describe.only, ''each'', makeEach(''describe.each'', (title, fn) => describe.only(title, fn)));'#10 +
+    '    put(describe.todo, ''each'', makeEach(''describe.each'', (title) => describe.todo(title), true));'#10 +
     '    put(describe, ''for'', makeFor(''describe.for'', (title, fn) => describe(title, fn), ''suite''));'#10 +
     '    put(describe.skip, ''for'', makeFor(''describe.for'', (title, fn) => describe.skip(title, fn), ''suite''));'#10 +
     '    put(describe.only, ''for'', makeFor(''describe.for'', (title, fn) => describe.only(title, fn), ''suite''));'#10 +
@@ -791,6 +816,7 @@ const
     '    put(test, ''each'', makeEach(''test.each'', (title, fn) => test(title, fn)));'#10 +
     '    put(test.skip, ''each'', makeEach(''test.each'', (title, fn) => test.skip(title, fn)));'#10 +
     '    put(test.only, ''each'', makeEach(''test.each'', (title, fn) => test.only(title, fn)));'#10 +
+    '    put(test.todo, ''each'', makeEach(''test.each'', (title) => test.todo(title), true));'#10 +
     '    put(test, ''for'', makeFor(''test.for'', (title, fn) => test(title, fn), ''test''));'#10 +
     '    put(test.skip, ''for'', makeFor(''test.for'', (title, fn) => test.skip(title, fn), ''test''));'#10 +
     '    put(test.only, ''for'', makeFor(''test.for'', (title, fn) => test.only(title, fn), ''test''));'#10 +
@@ -3591,6 +3617,36 @@ const
     '      if (!snapshotNatives || !snapshotNatives.available())'#10 +
     '        throw new Error(`${name} is only available when a snapshot host is installed`);'#10 +
     '    }'#10 +
+    '    // the snapshot text a toMatchSnapshot or toMatchInlineSnapshot compares, reached as Vitest 4.1.10''s'#10 +
+    '    // SnapshotClient.match and SnapshotState.match reach it. A step that ends the match early first counts the'#10 +
+    '    // snapshot''s key and marks it checked, so its stored entry is neither obsolete nor removed by -u: a received value'#10 +
+    '    // that is no object under a property shape, and a comparison of the shape that throws or does not match, call'#10 +
+    '    // check(false), as SnapshotClient.match calls markAsChecked; a serializer that throws calls check(inline), as'#10 +
+    '    // SnapshotState.match has counted the key by then and, for an inline matcher, left an external entry of that key'#10 +
+    '    // unchecked. The shape is put over the value between them, where an error counts nothing, as in Vitest. The key is'#10 +
+    '    // taken after the comparison and the serializer run. Vitest''s SnapshotState.match takes it before serializing, so'#10 +
+    '    // a snapshot taken inside a serializer gets the number before the outer one''s here, after it in Vitest; and'#10 +
+    '    // Vitest''s probeExpectedSnapshot names the key before the comparison, so when an asymmetricMatch takes a snapshot'#10 +
+    '    // and then fails, Vitest marks the key the inner snapshot used and leaves the next one unchecked, where this marks'#10 +
+    '    // the next key'#10 +
+    '    function snapshotText(actual, properties, hasProperties, hint, inline) {'#10 +
+    '      const check = (keepExternal) => snapshotNatives.check(snapshotTestName, hint, keepExternal);'#10 +
+    '      let value = actual;'#10 +
+    '      if (hasProperties) {'#10 +
+    '        if (!isPropertyShape(actual)) {'#10 +
+    '          check(false);'#10 +
+    '          throw new Error(''Received value must be an object when the matcher has properties'');'#10 +
+    '        }'#10 +
+    '        let matched;'#10 +
+    '        try { matched = partialMatch(actual, properties); } catch (e) { check(false); throw e; }'#10 +
+    '        if (!matched) {'#10 +
+    '          check(false);'#10 +
+    '          failed(''Snapshot properties mismatched'');'#10 +
+    '        }'#10 +
+    '        value = mergePropertyShape(actual, properties);'#10 +
+    '      }'#10 +
+    '      try { return addSnapshotLineBreaks(formatSnapshot(value)); } catch (e) { check(inline); throw e; }'#10 +
+    '    }'#10 +
     ''#10 +
     '    let addCustomMatcher, runPromiseMatcher, forwardPromiseMatcher;'#10 +
     '    // the promise of a Promise of the realm''s (a subclass''s included) settled by p''s own state: the handlers'' result,'#10 +
@@ -3665,14 +3721,8 @@ const
     '          else if (typeof arg(args, 0) === ''string'') hint = arg(args, 0);'#10 +
     '        }'#10 +
     '        if (args.length > 1 && typeof arg(args, 0) !== ''string'' && arg(args, 1)) hint = String(arg(args, 1));'#10 +
-    '        const actual = this.#actual;'#10 +
-    '        if (hasProperties && !isPropertyShape(actual))'#10 +
-    '          throw new Error(''Received value must be an object when the matcher has properties'');'#10 +
-    '        const matched = !hasProperties || partialMatch(actual, properties);'#10 +
-    '        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest'#10 +
-    '        const received = matched ?'#10 +
-    '          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '''';'#10 +
-    '        const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received, matched), ok = outcome[0], message = outcome[1];'#10 +
+    '        const received = snapshotText(this.#actual, properties, hasProperties, hint, false);'#10 +
+    '        const outcome = snapshotNatives.matchExternal(snapshotTestName, hint, received), ok = outcome[0], message = outcome[1];'#10 +
     '        if (!ok) failed(message);'#10 +
     '      }'#10 +
     '      toMatchInlineSnapshot(...args) {'#10 +
@@ -3692,15 +3742,8 @@ const
     '          } else if (a) throw new Error(''toMatchInlineSnapshot inline snapshot must be a string'');'#10 +
     '        }'#10 +
     '        if (args.length > 2 && arg(args, 2)) hint = String(arg(args, 2));'#10 +
-    '        const actual = this.#actual;'#10 +
-    '        if (hasProperties && !isPropertyShape(actual))'#10 +
-    '          throw new Error(''Received value must be an object when the matcher has properties'');'#10 +
-    '        const matched = !hasProperties || partialMatch(actual, properties);'#10 +
-    '        // a property shape that does not match fails before the value is formatted, so no serializer runs, as in Vitest'#10 +
-    '        const received = matched ?'#10 +
-    '          addSnapshotLineBreaks(formatSnapshot(hasProperties ? mergePropertyShape(actual, properties) : actual)) : '''';'#10 +
-    '        const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, matched,'#10 +
-    '          argumentIndex);'#10 +
+    '        const received = snapshotText(this.#actual, properties, hasProperties, hint, true);'#10 +
+    '        const outcome = snapshotNatives.matchInline(snapshotTestName, hint, received, inline, hasInline, argumentIndex);'#10 +
     '        const ok = outcome[0], message = outcome[1];'#10 +
     '        if (!ok) failed(message);'#10 +
     '      }'#10 +
