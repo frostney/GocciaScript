@@ -52,6 +52,7 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     verifyStoppedRunDiagnostics(binary, tmp);
     verifyTodoSuites(binary, tmp);
     verifyStalledTests(binary, tmp);
+    verifySoftPromiseMatchers(binary, tmp);
   } finally {
     clean(tmp);
   }
@@ -221,6 +222,34 @@ function verifyTodoSuites(binary: string, tmp: string): void {
   const report = JSON.parse(json.stdout.toString()) as { totalTests: number; passed: number; skipped: number; failed: number };
   if (`${report.totalTests}/${report.passed}/${report.skipped}/${report.failed}` !== "4/1/3/0")
     throw new Error(`Todo suite JSON mismatch: ${json.stdout.toString()}`);
+  // a test with a mode of its own keeps it in a todo suite, and so does a nested suite's, whose tests are skipped and
+  // its todo tests todo; an only inside a todo suite does not run, though it still skips the rest of the file
+  const modes = (only: boolean) => [
+    'describe.todo("T", () => {',
+    '  test.skip("s", () => {});',
+    '  test("t", () => {});',
+    '  describe.skip("k", () => { test("ks", () => {}); test.todo("kt"); });',
+    ...(only ? ['  describe.only("o", () => { test("ot", () => {}); });'] : []),
+    '});',
+    'test("after", () => {});',
+    '',
+  ].join("\n");
+  for (const [only, lines] of [
+    [false, ["    \u23F8\uFE0F s in T: SKIPPED", "    \u{1F4DD} t in T: TODO", "    \u23F8\uFE0F ks in T > k: SKIPPED",
+      "    \u{1F4DD} kt in T > k: TODO", "Test Results Run Tests: 5", "Test Results Passed: 1 (20.00%)"]],
+    [true, ["    \u23F8\uFE0F s in T: SKIPPED", "    \u{1F4DD} t in T: TODO", "    \u23F8\uFE0F ks in T > k: SKIPPED",
+      "    \u{1F4DD} kt in T > k: TODO", "    \u23F8\uFE0F ot in T > o: SKIPPED", "    \u23F8\uFE0F after: SKIPPED",
+      "Test Results Run Tests: 6", "Test Results Passed: 0 (0.00%)"]],
+  ] as [boolean, string[]][]) {
+    const modesFile = join(tmp, `todo-modes-${only}.js`);
+    writeFileSync(modesFile, modes(only));
+    const run = spawnSync([resolve(binary), "-P", "--no-progress", modesFile], { stdout: "pipe", stderr: "pipe" });
+    const text = normalizeLineEndings(run.stdout.toString());
+    for (const line of lines) {
+      if (run.exitCode !== 0 || !containsLine(text, line))
+        throw new Error(`Todo suite modes mismatch (only=${only}, exit=${run.exitCode}, want "${line}"):\n${text}${run.stderr.toString()}`);
+    }
+  }
   const throwing = join(tmp, "todo-throws.js");
   writeFileSync(throwing, 'describe.todo("T", () => { throw new Error("boom"); });\ntest("x", () => {});\n');
   const thrown = spawnSync([resolve(binary), "-P", "--no-progress", throwing], { stdout: "pipe", stderr: "pipe" });
@@ -266,6 +295,41 @@ function verifyStalledTests(binary: string, tmp: string): void {
         `${output}${proc.stderr.toString()}`);
     }
   }
+  // a beforeEach that threw before another stalled, and a timer that threw before the test stalled, are reported
+  // first; an afterAll that stalls still stops the file
+  const hooks = join(tmp, "stalled-hooks.js");
+  writeFileSync(hooks, [
+    'describe("S", () => {',
+    '  beforeEach(() => { throw new Error("FIRST"); });',
+    '  beforeEach(() => new Promise(() => {}));',
+    '  test("hooked", () => {});',
+    '});',
+    'test("timer", async () => {',
+    '  await new Promise((r) => { setTimeout(() => { throw new Error("boom"); r(); }, 1); });',
+    '});',
+    'test("after", () => {});',
+    '',
+  ].join("\n"));
+  const hooked = spawnSync([resolve(binary), "-P", "--no-progress", hooks], { stdout: "pipe", stderr: "pipe" });
+  const hookedText = normalizeLineEndings(hooked.stdout.toString());
+  const never = "Test did not finish: it waits on work that never comes";
+  // (the report lists a test's first failure, the console each)
+  for (const line of [
+    "    \u274C hooked in S: Callback threw an exception: Error: FIRST", `    \u274C hooked in S: ${never}`,
+    "    \u274C timer: Uncaught exception in a timer callback: Error: boom", `    \u274C timer: ${never}`,
+    'Test Results Failed Tests: Test "hooked" in suite "S": Callback threw an exception: Error: FIRST,' +
+      'Test "timer": uncaught exception in a timer callback: Error: boom',
+    "Test Results Passed: 1 (33.33%)",
+  ]) {
+    if (hooked.exitCode !== 1 || !containsLine(hookedText, line))
+      throw new Error(`Stalled hooks and timers mismatch (exit=${hooked.exitCode}, want "${line}"):\n${hookedText}${hooked.stderr.toString()}`);
+  }
+  const afterAllFile = join(tmp, "stalled-after-all.js");
+  writeFileSync(afterAllFile, 'afterAll(() => new Promise(() => {}));\ntest("a", () => {});\n');
+  const afterAllRun = spawnSync([resolve(binary), "-P", "--no-progress", afterAllFile], { stdout: "pipe", stderr: "pipe" });
+  const afterAllText = normalizeLineEndings(afterAllRun.stdout.toString());
+  if (afterAllRun.exitCode !== 1 || !containsLine(afterAllText, `Test Results Failed Tests: ${afterAllFile}: the test suites did not finish`))
+    throw new Error(`Stalled afterAll mismatch (exit=${afterAllRun.exitCode}):\n${afterAllText}${afterAllRun.stderr.toString()}`);
   const script = join(tmp, "stalled-module.mjs");
   writeFileSync(script, 'import * as g from "goccia:test";\n' + body("g.") +
     'const r = g.runTests({ showTestResults: false });\nconsole.log(JSON.stringify([r.passed, r.failed, r.failedTests]));\n');
@@ -275,6 +339,31 @@ function verifyStalledTests(binary: string, tmp: string): void {
   if (proc.exitCode !== 0 || !normalizeLineEndings(proc.stdout.toString()).split("\n").includes(want))
     throw new Error(`Stalled test under runTests mismatch (exit=${proc.exitCode}, want ${want}):\n` +
       `${proc.stdout.toString()}${proc.stderr.toString()}`);
+}
+
+/**
+ * A soft .resolves or .rejects that settles the other way records Vitest's message and the test goes on; the reason
+ * .resolves cuts at 40 characters is printed whole on the line after, as Vitest's reporter prints the cause (#3648).
+ */
+function verifySoftPromiseMatchers(binary: string, tmp: string): void {
+  const file = join(tmp, "soft-promise.js");
+  writeFileSync(file, [
+    'test("soft", async () => {',
+    '  await expect.soft(Promise.reject(new TypeError("Cannot read properties of undefined (reading: customerAddress)"))).resolves.toBe(1);',
+    '  await expect.soft(Promise.resolve(2)).rejects.toThrow();',
+    '});',
+    '',
+  ].join("\n"));
+  const proc = spawnSync([resolve(binary), "-P", "--no-progress", file], { stdout: "pipe", stderr: "pipe" });
+  const output = normalizeLineEndings(proc.stdout.toString());
+  const want = [
+    '    \u274C soft: promise rejected "TypeError: Cannot read properties of unde\u2026" instead of resolving',
+    "      Caused by: TypeError: Cannot read properties of undefined (reading: customerAddress)",
+    '    \u274C soft: promise resolved "2" instead of rejecting',
+  ];
+  const at = output.indexOf(want.join("\n"));
+  if (proc.exitCode !== 1 || at < 0)
+    throw new Error(`Soft promise matcher mismatch (exit=${proc.exitCode}):\n${output}${proc.stderr.toString()}`);
 }
 
 /**

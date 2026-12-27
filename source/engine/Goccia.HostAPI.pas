@@ -5099,7 +5099,7 @@ begin
     1: begin Res := V; Result := True; end;
     2: begin Pending := V; Result := False; end;
   else
-    Result := ThrowError('Error', 'runTests did not finish: a test waits on work that never comes');
+    Result := ThrowError('Error', 'runTests did not finish: a hook or callback waits on work that never comes');
   end;
 end;
 

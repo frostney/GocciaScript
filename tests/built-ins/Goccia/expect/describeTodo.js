@@ -48,6 +48,18 @@ test.todo("with a function", () => log.push("todo function ran"));
 it.todo("it with a function", () => log.push("it todo function ran"));
 test.todo.each([[1]])("todo each test %i", () => log.push("todo each test ran"));
 
+// Vitest's other shapes: a timeout after the function, options before it, a class named by its name, the factory
+// given test; and no function, which leaves an empty todo suite
+describe.todo("with a timeout", () => log.push("timeout collected"), 1000);
+describe.todo("with options", { timeout: 5 }, () => log.push("options collected"));
+class Named {}
+describe.todo(Named, (registerTest) => {
+  log.push(`class collected, given ${typeof registerTest}`);
+  registerTest("from the argument", () => log.push("from the argument ran"));
+});
+describe.todo("not a function", 5);
+describe.todo.each([1])("each not a function %i", 5);
+
 describe("describe.todo", () => {
   test("collects each todo suite and runs nothing it registers", () => {
     expect(log).toEqual([
@@ -59,6 +71,9 @@ describe("describe.todo", () => {
       "skipped suite collected",
       "todo in skipped collected",
       "returns collected",
+      "timeout collected",
+      "options collected",
+      "class collected, given function",
     ]);
   });
 });

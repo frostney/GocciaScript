@@ -169,3 +169,23 @@ test("each .resolves and .rejects counts as one assertion", async () => {
   await expect(rejected("no")).rejects.toThrow("no");
   await expect(PromiseCtor.resolve(1)).resolves.not.toBe(2);
 });
+
+test("a getter of a fulfilled Promise's that throws fails .rejects with its own error", async () => {
+  const p = PromiseCtor.resolve(1);
+  Object.defineProperty(p, "constructor", { get() { throw new Error("ctor"); } });
+  let thrown;
+  try { await expect(p).rejects.toThrow("ctor"); } catch (e) { thrown = e; }
+  expect(thrown && thrown.message).toBe("ctor");
+
+  const q = PromiseCtor.resolve(1);
+  const own = Object.getOwnPropertyDescriptor(PromiseCtor.prototype, "constructor");
+  Object.defineProperty(PromiseCtor.prototype, "constructor", {
+    configurable: true,
+    get() { if (this === q) throw new Error("odd"); return PromiseCtor; },
+  });
+  let thrownToo;
+  try { await expect(q).rejects.toThrow(); } catch (e) { thrownToo = e; } finally {
+    Object.defineProperty(PromiseCtor.prototype, "constructor", own);
+  }
+  expect(thrownToo && thrownToo.message).toBe("odd");
+});

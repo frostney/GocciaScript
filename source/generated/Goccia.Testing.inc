@@ -250,9 +250,9 @@ const
     '  return () => {'#10 +
     ''#10 +
     '    // ---------------- suites and tests ----------------'#10 +
-    '    // mode: run, skip, todo or only, as registered; m: the mode of the current run (interpretModes)'#10 +
+    '    // mode: run, skip, todo or only, as registered; runMode: the mode of the current run (interpretModes)'#10 +
     '    function newSuite(name, parent, mode) {'#10 +
-    '      return { name, parent, mode, m: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };'#10 +
+    '      return { name, parent, mode, runMode: mode, children: [], beforeAll: [], afterAll: [], beforeEach: [], afterEach: [] };'#10 +
     '    }'#10 +
     '    const root = newSuite('''', null, ''run'');'#10 +
     '    let collectionError = null;'#10 +
@@ -282,7 +282,11 @@ const
     '    }'#10 +
     '    function addSuite(args, name, mode) {'#10 +
     '      requireRegistration(args, name);'#10 +
-    '      const s = newSuite(arg(args, 0), current, mode);'#10 +
+    '      registerSuite(arg(args, 0), arg(args, 1), mode);'#10 +
+    '    }'#10 +
+    '    // the suite title names, its factory fn called now with test, as Vitest 4.1.10''s collector calls it'#10 +
+    '    function registerSuite(title, fn, mode) {'#10 +
+    '      const s = newSuite(title, current, mode);'#10 +
     '      append(current.children, { kind: ''suite'', suite: s });'#10 +
     '      if (mode === ''only'') hasOnly = true;'#10 +
     '      const saved = current;'#10 +
@@ -295,12 +299,12 @@ const
     '        // --describe-timeout: the callback (the suite''s registration) under a deadline of its own'#10 +
     '        if (describeTimeoutMs > 0) {'#10 +
     '          const outer = shared.timers ? shared.timers.running() : null;'#10 +
-    '          const r = shared.deadline.callWithin(arg(args, 1), describeTimeoutMs);'#10 +
+    '          const r = shared.deadline.callWithin(FunctionPrototypeBind(fn, undefined, test), describeTimeoutMs);'#10 +
     '          if (r[0] === ''timeout'' && shared.timers) shared.timers.interrupted(outer);'#10 +
     '          if (r[0] === ''timeout'' && collectionError === null)'#10 +
     '            collectionError = `Describe "${fullName(s)}": describe timed out after ${describeTimeoutMs}ms`;'#10 +
     '          if (r[0] === ''threw'') throw r[1];'#10 +
-    '        } else arg(args, 1)();'#10 +
+    '        } else fn(test);'#10 +
     '      } catch (e) {'#10 +
     '        if (collectionError === null) collectionError = `Describe "${fullName(s)}": ${describeThrown(e)}`;'#10 +
     '      } finally {'#10 +
@@ -314,7 +318,7 @@ const
     '    }'#10 +
     '    function addTest(args, name, mode) {'#10 +
     '      requireRegistration(args, name);'#10 +
-    '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: arg(args, 1), mode, m: mode, suite: current });'#10 +
+    '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: arg(args, 1), mode, runMode: mode, suite: current });'#10 +
     '      if (mode === ''only'') hasOnly = true;'#10 +
     '    }'#10 +
     ''#10 +
@@ -743,7 +747,7 @@ const
     '    // test.each and describe.each, as Vitest 4.1.10''s: when every row of the table is an array each row is spread into'#10 +
     '    // the arguments, and otherwise every row, an array included, is passed whole; either way the title is filled from'#10 +
     '    // the row''s items (an array''s elements, any other row as the only item). todo: a .todo form, whose function is'#10 +
-    '    // optional and never called. register(title, fn) adds the test or suite'#10 +
+    '    // optional (test.todo keeps one it never calls, describe.todo calls it). register(title, fn) adds the test or suite'#10 +
     '    function makeEach(name, register, todo) {'#10 +
     '      return (...eachArgs) => {'#10 +
     '        const cases = eachTable(eachArgs);'#10 +
@@ -753,7 +757,7 @@ const
     '          const arrayOnly = tableCall(cases, ''every'', name, isArray);'#10 +
     '          tableCall(cases, ''forEach'', name, (row, index) => {'#10 +
     '            const items = isArray(row) ? row : [row];'#10 +
-    '            register(formatTitle(title, items, index), todo && fn === undefined ? undefined'#10 +
+    '            register(formatTitle(title, items, index), todo && typeof fn !== ''function'' ? undefined'#10 +
     '              : arrayOnly ? () => apply(fn, undefined, items) : () => apply(fn, undefined, [row]));'#10 +
     '          });'#10 +
     '        };'#10 +
@@ -762,8 +766,8 @@ const
     '    // test.for and describe.for, as Vitest 4.1.10''s: each case is passed whole as the one argument, an array row'#10 +
     '    // included, and its title is filled from the case''s items as test.each''s is (an array''s elements, any other value'#10 +
     '    // as the only item, null and undefined as none). kind: ''test'', whose function gets the test''s context as its second'#10 +
-    '    // argument (testContext), ''suite'', or ''todo'' (test.todo.for and describe.todo.for), whose function is optional and'#10 +
-    '    // never called. register(title, fn) adds the test or suite'#10 +
+    '    // argument (testContext), ''suite'', or ''todo'' (test.todo.for and describe.todo.for), whose function is optional, as'#10 +
+    '    // test.each''s todo forms take it. register(title, fn) adds the test or suite'#10 +
     '    function makeFor(name, register, kind) {'#10 +
     '      return (...forArgs) => {'#10 +
     '        const cases = eachTable(forArgs);'#10 +
@@ -772,7 +776,7 @@ const
     '          const title = arg(regArgs, 0), fn = arg(regArgs, 1);'#10 +
     '          tableCall(cases, ''forEach'', name, (item, index) => {'#10 +
     '            const items = item === null || item === undefined ? [] : isArray(item) ? item : [item];'#10 +
-    '            register(formatTitle(title, items, index), kind === ''todo'' && fn === undefined ? undefined'#10 +
+    '            register(formatTitle(title, items, index), kind === ''todo'' && typeof fn !== ''function'' ? undefined'#10 +
     '              : kind === ''test'' ? () => apply(fn, undefined, [item, testContext()]) : () => apply(fn, undefined, [item]));'#10 +
     '          });'#10 +
     '        };'#10 +
@@ -785,13 +789,15 @@ const
     '    put(describe, ''skip'', (...args) => addSuite(args, ''describe.skip'', ''skip''));'#10 +
     '    put(describe, ''only'', (...args) => addSuite(args, ''describe.only'', ''only''));'#10 +
     '    // describe.todo(name, fn): fn is called while the file is collected, as any describe''s, and what it registers is'#10 +
-    '    // todo (Vitest 4.1.10''s collector); without a function the suite is an empty todo suite'#10 +
+    '    // todo (Vitest 4.1.10''s collector). It takes Vitest''s other shapes, (name, fn, timeout) and (name, options, fn), and'#10 +
+    '    // names a function by its name, as Vitest''s formatName does; without a function the suite is an empty todo suite'#10 +
     '    put(describe, ''todo'', (...args) => {'#10 +
-    '      if (args.length < 2 || arg(args, 1) === undefined) {'#10 +
-    '        append(current.children, { kind: ''suite'', suite: newSuite(String(arg(args, 0)), current, ''todo'') });'#10 +
-    '        return;'#10 +
-    '      }'#10 +
-    '      addSuite(args, ''describe.todo'', ''todo'');'#10 +
+    '      const name = arg(args, 0), second = arg(args, 1), third = arg(args, 2);'#10 +
+    '      const fn = typeof second === ''function'' ? second : typeof third === ''function'' ? third : undefined;'#10 +
+    '      const title = typeof name === ''string'' ? name'#10 +
+    '        : typeof name === ''function'' ? name.name || ''<anonymous>'' : String(name);'#10 +
+    '      if (fn === undefined) append(current.children, { kind: ''suite'', suite: newSuite(title, current, ''todo'') });'#10 +
+    '      else registerSuite(title, fn, ''todo'');'#10 +
     '    });'#10 +
     '    put(describe, ''skipIf'', (...args) => {'#10 +
     '      requireExactly(args, 1, ''describe.skipIf'');'#10 +
@@ -817,7 +823,7 @@ const
     '    put(test, ''todo'', (...args) => {'#10 +
     '      if (args.length < 1 || args.length > 2) requireExactly(args, args.length < 1 ? 1 : 2, ''test.todo'');'#10 +
     '      if (typeof arg(args, 0) !== ''string'') throw new TypeError(''test.todo expects first argument to be a string'');'#10 +
-    '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: null, mode: ''todo'', m: ''todo'', suite: current });'#10 +
+    '      append(current.children, { kind: ''test'', name: arg(args, 0), fn: null, mode: ''todo'', runMode: ''todo'', suite: current });'#10 +
     '    });'#10 +
     '    put(test, ''skipIf'', (...args) => { requireExactly(args, 1, ''test.skipIf''); return arg(args, 0) ? test.skip : test; });'#10 +
     '    put(test, ''runIf'', (...args) => { requireExactly(args, 1, ''test.runIf''); return arg(args, 0) ? test : test.skip; });'#10 +
@@ -4235,7 +4241,16 @@ const
     '          }];'#10 +
     '        // a Promise of the realm by its own state; anything else, a thenable or another realm''s Promise, adopted as'#10 +
     '        // Vitest''s Promise.resolve adopts it, through its then'#10 +
-    '        if (isPromise(actual)) { try { return settledByState(actual, handlers); } catch {} }'#10 +
+    '        if (isPromise(actual)) {'#10 +
+    '          try { return settledByState(actual, handlers); } catch (e) {'#10 +
+    '            // then refused a value that only inherits Promise.prototype, or a getter of a Promise''s (its constructor,'#10 +
+    '            // its species) threw: Promise.resolve gives a Promise of the realm back as it is, so that throw stands, as'#10 +
+    '            // Vitest''s Promise.resolve(obj).then throws it, and adopts anything else'#10 +
+    '            const adopted = PromiseResolve(actual);'#10 +
+    '            if (adopted === actual) throw e;'#10 +
+    '            return settledByState(adopted, handlers);'#10 +
+    '          }'#10 +
+    '        }'#10 +
     '        return settledByState(new PromiseIntrinsic((resolve) => resolve(actual)), handlers);'#10 +
     '      }; }'#10 +
     '    }'#10 +
@@ -4460,23 +4475,23 @@ const
     ''#10 +
     '    // ---------------- running ----------------'#10 +
     '    // which tests run, as Vitest 4.1.10''s interpretTaskModes (@vitest/runner) decides it once the file is collected,'#10 +
-    '    // decided again at each run into m: a skip or todo suite makes each run test and suite in it skipped or todo, down'#10 +
+    '    // decided again at each run into runMode (mode stays as registered): a skip or todo suite makes each run test and suite in it skipped or todo, down'#10 +
     '    // to a suite with a mode of its own, whose tests do not run; with a .only anywhere in the file, the innermost'#10 +
     '    // .only of each suite runs and the rest is skipped; a suite none of whose children runs is skipped, so its hooks'#10 +
     '    // do not run'#10 +
     '    function resetModes(suite) {'#10 +
-    '      suite.m = suite.mode;'#10 +
+    '      suite.runMode = suite.mode;'#10 +
     '      const c = suite.children;'#10 +
     '      for (let i = 0; i < c.length; i++) {'#10 +
     '        if (c[i].kind === ''suite'') resetModes(c[i].suite);'#10 +
-    '        else c[i].m = c[i].mode === ''run'' && typeof c[i].fn !== ''function'' ? ''todo'' : c[i].mode;'#10 +
+    '        else c[i].runMode = c[i].mode;'#10 +
     '      }'#10 +
     '    }'#10 +
     '    // Vitest''s someTasksAreOnly: a .only in the suite, at any depth'#10 +
     '    function someOnly(suite) {'#10 +
     '      const c = suite.children;'#10 +
     '      for (let i = 0; i < c.length; i++)'#10 +
-    '        if (c[i].kind === ''test'' ? c[i].m === ''only'' : c[i].suite.m === ''only'' || someOnly(c[i].suite)) return true;'#10 +
+    '        if (c[i].kind === ''test'' ? c[i].runMode === ''only'' : c[i].suite.runMode === ''only'' || someOnly(c[i].suite)) return true;'#10 +
     '      return false;'#10 +
     '    }'#10 +
     '    // Vitest''s skipAllTasks and todoAllTasks'#10 +
@@ -4484,35 +4499,33 @@ const
     '      const c = suite.children;'#10 +
     '      for (let i = 0; i < c.length; i++) {'#10 +
     '        const o = c[i].kind === ''test'' ? c[i] : c[i].suite;'#10 +
-    '        if (o.m !== ''run'') continue;'#10 +
-    '        o.m = to;'#10 +
+    '        if (o.runMode !== ''run'') continue;'#10 +
+    '        o.runMode = to;'#10 +
     '        if (c[i].kind === ''suite'') markAll(o, to);'#10 +
     '      }'#10 +
     '    }'#10 +
     '    function interpretModes(suite, parentIsOnly) {'#10 +
-    '      const suiteIsOnly = parentIsOnly || suite.m === ''only'';'#10 +
+    '      const suiteIsOnly = parentIsOnly || suite.runMode === ''only'';'#10 +
     '      const c = suite.children;'#10 +
-    '      let hasSomeTasksOnly = false;'#10 +
-    '      if (hasOnly) for (let i = 0; i < c.length && !hasSomeTasksOnly; i++)'#10 +
-    '        hasSomeTasksOnly = c[i].kind === ''test'' ? c[i].m === ''only'' : c[i].suite.m === ''only'' || someOnly(c[i].suite);'#10 +
+    '      const hasSomeTasksOnly = hasOnly && someOnly(suite);'#10 +
     '      let running = false;'#10 +
     '      for (let i = 0; i < c.length; i++) {'#10 +
     '        const isSuite = c[i].kind === ''suite'';'#10 +
     '        const o = isSuite ? c[i].suite : c[i];'#10 +
     '        const inner = hasOnly && isSuite && someOnly(o);'#10 +
-    '        const include = hasSomeTasksOnly ? o.m === ''only'' || inner : suiteIsOnly || o.m === ''only'';'#10 +
+    '        const include = hasSomeTasksOnly ? o.runMode === ''only'' || inner : suiteIsOnly || o.runMode === ''only'';'#10 +
     '        if (hasOnly) {'#10 +
-    '          if (isSuite && (include || inner)) { if (o.m === ''only'') o.m = ''run''; }'#10 +
-    '          else if (o.m === ''run'' && !include) o.m = ''skip'';'#10 +
-    '          else if (o.m === ''only'') o.m = ''run'';'#10 +
+    '          if (isSuite && (include || inner)) { if (o.runMode === ''only'') o.runMode = ''run''; }'#10 +
+    '          else if (o.runMode === ''run'' && !include) o.runMode = ''skip'';'#10 +
+    '          else if (o.runMode === ''only'') o.runMode = ''run'';'#10 +
     '        }'#10 +
     '        if (isSuite) {'#10 +
-    '          if (o.m === ''skip'' || o.m === ''todo'') markAll(o, o.m);'#10 +
+    '          if (o.runMode === ''skip'' || o.runMode === ''todo'') markAll(o, o.runMode);'#10 +
     '          else interpretModes(o, include);'#10 +
     '        }'#10 +
-    '        if (o.m === ''run'') running = true;'#10 +
+    '        if (o.runMode === ''run'') running = true;'#10 +
     '      }'#10 +
-    '      if (suite.m === ''run'' && c.length > 0 && !running) suite.m = ''skip'';'#10 +
+    '      if (suite.runMode === ''run'' && c.length > 0 && !running) suite.runMode = ''skip'';'#10 +
     '    }'#10 +
     '    async function runHooks(list) {'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
@@ -4709,7 +4722,7 @@ const
     '      }'#10 +
     '      async function runSuite(suite, skipped) {'#10 +
     '        // a suite whose mode is not run (interpretModes) runs no hook and no test'#10 +
-    '        let skipAll = skipped || suite.m !== ''run'';'#10 +
+    '        let skipAll = skipped || suite.runMode !== ''run'';'#10 +
     '        let runnable = false;'#10 +
     '        const items = suite.children;'#10 +
     '        // a failed beforeAll skips the suite''s tests and its descendants'' tests'#10 +
@@ -4724,12 +4737,12 @@ const
     '          result.totalRunTests++;'#10 +
     '          const suiteName = fullName(suite);'#10 +
     '          snapshotTestName = suiteName !== '''' ? suiteName + '' > '' + item.name : String(item.name);'#10 +
-    '          if (skipAll || item.m !== ''run'') {'#10 +
+    '          if (skipAll || item.runMode !== ''run'') {'#10 +
     '            result.skipped++;'#10 +
     '            // a test that does not run keeps its snapshots'#10 +
     '            if (snapshotNatives) snapshotNatives.preserve(snapshotTestName);'#10 +
     '            const where = suiteName !== '''' ? ` in ${suiteName}` : '''';'#10 +
-    '            if (item.m === ''todo'') reportLine(`    \u{1F4DD} ${item.name}${where}: TODO`);'#10 +
+    '            if (item.runMode === ''todo'') reportLine(`    \u{1F4DD} ${item.name}${where}: TODO`);'#10 +
     '            else reportLine(`    \u23F8\uFE0F ${item.name}${where}: SKIPPED`);'#10 +
     '            continue;'#10 +
     '          }'#10 +
@@ -4752,9 +4765,11 @@ const
     '          // that, from an expectation the test made (kept for afterAll or another test, or a rejection that settles'#10 +
     '          // later): until the file''s result is returned it fails the test there, as Vitest records it on the test'#10 +
     '          let ended = false, passedAtEnd = false;'#10 +
-    '          const fail = (consoleText, detailText, counted, soft) => {'#10 +
+    '          // causeText: a line of its own after the console line, as Vitest''s reporter prints an error''s cause'#10 +
+    '          const fail = (consoleText, detailText, counted, soft, causeText) => {'#10 +
     '            const detail = detailText === undefined ? `${label}: ${consoleText}` : `${label}: ${detailText}`;'#10 +
     '            reportLine(`    \u274C ${item.name}${suiteName !== '''' ? '' in '' + suiteName : ''''}: ${consoleText}`);'#10 +
+    '            if (causeText !== undefined) reportLine(`      Caused by: ${causeText}`);'#10 +
     '            endMessage();'#10 +
     '            if (ended) {'#10 +
     '              if (passedAtEnd) { result.passed--; result.failed++; passedAtEnd = false; }'#10 +
@@ -4771,25 +4786,34 @@ const
     '          const thrownFailure = (e, soft) => {'#10 +
     '            const replaced = isAssertionError(e) ? assertionReads(e) : undefined;'#10 +
     '            if (replaced !== undefined) fail(throwValueDetail(replaced.error), undefined, false, soft);'#10 +
-    '            else if (isAssertionError(e)) fail(e.message, undefined, true, soft);'#10 +
+    '            else if (isAssertionError(e)) assertionFailure(e, soft);'#10 +
     '            else fail(throwValueDetail(e), undefined, false, soft);'#10 +
+    '          };'#10 +
+    '          // an assertion''s message, and the cause it holds as its own data property (.resolves'' rejection reason), whose'#10 +
+    '          // message the assertion''s cuts at 40 characters'#10 +
+    '          const assertionFailure = (e, soft) => {'#10 +
+    '            const cause = getOwnPropertyDescriptor(e, ''cause'');'#10 +
+    '            fail(e.message, undefined, true, soft,'#10 +
+    '              cause !== undefined && ObjectPrototypeHasOwnProperty(cause, ''value'') ? describeRejection(cause.value) : undefined);'#10 +
     '          };'#10 +
     '          softFailure = (e) => {'#10 +
     '            if (reported) throw e;'#10 +
     '            thrownFailure(e, true);'#10 +
     '          };'#10 +
-    '          const drainTimers = async () => {'#10 +
-    '            const timerError = shared && shared.timers ? await shared.timers.drainTest() : null;'#10 +
+    '          const timerFailure = (timerError) => {'#10 +
     '            if (timerError === null) return;'#10 +
     '            const reason = describeRejection(timerError.error);'#10 +
     '            fail(''Uncaught exception in a timer callback: '' + reason, ''uncaught exception in a timer callback: '' + reason);'#10 +
     '          };'#10 +
+    '          const drainTimers = async () => {'#10 +
+    '            timerFailure(shared && shared.timers ? await shared.timers.drainTest() : null);'#10 +
+    '          };'#10 +
     '          const body = async () => {'#10 +
     '            // a failed beforeEach skips the body; the timers still pending run all the same'#10 +
     '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''), true);'#10 +
-    '            if (stuckTest) return;'#10 +
     '            if (hookError !== NONE) fail(''Callback threw an exception: '' + describeThrown(hookError));'#10 +
-    '            else {'#10 +
+    '            if (stuckTest) return;'#10 +
+    '            if (hookError === NONE) {'#10 +
     '              let ret;'#10 +
     '              let threw = false;'#10 +
     '              // --max-stack counts from the test function''s frame, not the runner''s'#10 +
@@ -4799,7 +4823,7 @@ const
     '                try { await untilStalled(ret); } catch (rejection) {'#10 +
     '                  const replaced = isAssertionError(rejection) ? assertionReads(rejection) : undefined;'#10 +
     '                  const e = replaced !== undefined ? replaced.error : rejection;'#10 +
-    '                  if (isAssertionError(e)) fail(e.message, undefined, true);'#10 +
+    '                  if (isAssertionError(e)) assertionFailure(e);'#10 +
     '                  else {'#10 +
     '                    const reason = describeRejection(e);'#10 +
     '                    fail(''Returned Promise rejected: '' + reason, ''Promise rejected: '' + reason);'#10 +
@@ -4847,7 +4871,8 @@ const
     '            if (stuckTest) {'#10 +
     '              // what its body waited on stays unsettled, and what it left waiting for a turn ends with it, as after a'#10 +
     '              // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test'#10 +
-    '              if (shared.timers) { shared.timers.abandon(); shared.timers.refill(); }'#10 +
+    '              // (an exception a timer of its threw first, as the drain it did not reach reports one)'#10 +
+    '              if (shared.timers) { timerFailure(shared.timers.takeError()); shared.timers.abandon(); shared.timers.refill(); }'#10 +
     '              fail(''Test did not finish: it waits on work that never comes'');'#10 +
     '            }'#10 +
     '          } catch (e) { thrownFailure(e); }'#10 +
