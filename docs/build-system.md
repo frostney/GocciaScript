@@ -713,7 +713,7 @@ GocciaScript/
 │       ├── *.pas         # All engine unit source files
 │       └── *.Test.pas    # Pascal unit test programs
 └── build/             # All output (gitignored)
-    ├── generated/     # Version include and test262 corrections
+    ├── generated/     # Version include
     ├── recorders/     # Programs that record the prelude snapshots
     ├── snapshots/     # Prelude snapshots
     ├── maps/          # Win32 link maps

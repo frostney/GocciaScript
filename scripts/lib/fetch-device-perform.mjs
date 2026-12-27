@@ -31,7 +31,11 @@ import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
-const BODY_HEADERS = new Set(['content-encoding', 'content-language', 'content-location', 'content-type']);
+// what the built-in client drops with the body (IsContentHeader in lwpt's HTTPClient, RFC 9110 section 15.4)
+const BODY_HEADERS = new Set([
+  'content-digest', 'content-disposition', 'content-encoding', 'content-language', 'content-location', 'content-md5',
+  'content-range', 'content-type', 'digest', 'last-modified', 'repr-digest',
+]);
 const FRAMING_HEADERS = new Set(['host', 'content-length', 'transfer-encoding']);
 const LOCALHOST_ADDRESSES = ['127.0.0.1', '::1'];
 // the built-in client's (lwpt's HTTPClient): a script's Host, Content-Length and Transfer-Encoding never

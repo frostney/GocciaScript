@@ -88,6 +88,9 @@ jobs:
       - name: Check formatting
         run: lwpt format --check
 
+      - name: Check build hooks
+        run: python3 scripts/test-build-hooks.py
+
       # Before any build, since a build brings the includes up to date itself
       - name: Check prelude includes and test262 corrections
         run: |
@@ -219,7 +222,9 @@ jobs:
         run: |
           export GOCCIA_LAYOUT_SEEDS="$BENCHMARK_LAYOUT_SEEDS"
           if [ ! -f build.pas ]; then
-            lwpt build --mode release benchmarkrunner benchmarkrunner-layouts
+            lwpt build --mode release benchmarkrunner
+            # linking makes the layouts, and a program from the cache is not linked
+            lwpt build --mode release --no-cache benchmarkrunner-layouts
             mv build/layouts/GocciaBenchmarkRunner-layout* build/
           else
             GOCCIA_FPC_FLAGS=-FDscripts/layout ./build.pas --prod benchmarkrunner

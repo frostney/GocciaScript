@@ -118,9 +118,10 @@ a branch switch, or from another build of the same compiler release (3.3.1+6's
 units under 3.3.1+7, miscompiles included). lwpt compiles into a directory of
 its own for each run and takes a cached unit only when the compiler, the
 options and every source it came from are the same, so neither happens there
-and nothing needs cleaning. A directory you give `fpc` yourself, as
-`scripts/engine/unit-fpc.sh` does with `build/units`, has no such check: delete
-it when a compile there fails that way.
+and nothing needs cleaning. `scripts/engine/unit-fpc.sh` empties its directory
+in `build/units` when the compiler or the flags change, but not when the
+sources do. Delete it, or any other directory you give `fpc` yourself, when a
+compile there fails that way.
 
 ### Website Checks Are Inert Without Its Dependencies
 

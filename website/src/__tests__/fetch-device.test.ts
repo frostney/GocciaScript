@@ -550,6 +550,46 @@ describe("the XMLHttpRequest device", () => {
     expect(seen).toEqual({ 301: "PUT text/plain hi", 303: "GET" });
   });
 
+  test("Node WASI host drops every header about the body when a redirect becomes GET", async () => {
+    const names = [
+      "content-digest",
+      "content-disposition",
+      "content-encoding",
+      "content-language",
+      "content-location",
+      "content-md5",
+      "content-range",
+      "content-type",
+      "digest",
+      "last-modified",
+      "repr-digest",
+    ];
+    const sent: string[][] = [];
+    const redirecting = makeNodeRedirectTransport(303);
+    const transport = {
+      request(options: Parameters<typeof redirecting.request>[0]) {
+        sent.push(Object.keys(options.headers));
+        return redirecting.request(options);
+      },
+    };
+    await performNodeFetch(
+      {
+        ...nodeRedirectBaseRequest(),
+        headers: [...names, "x-keep"].map((name) => [name, "x"]) as [
+          string,
+          string,
+        ][],
+      },
+      { transports: { http: transport, https: transport } },
+    );
+    expect(
+      sent.map(
+        (headers) => names.filter((name) => headers.includes(name)).length,
+      ),
+    ).toEqual([11, 0]);
+    expect(sent[1]).toContain("x-keep");
+  });
+
   test("Node WASI host states the length of an empty body on PUT and PATCH, and none on DELETE", async () => {
     const lengths: Record<string, string | undefined> = {};
     const answering = makeNodeRedirectTransport(200);

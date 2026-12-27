@@ -517,6 +517,18 @@ console.log([
 ].join('|'))
 " 'GET:none:yes|GET:none:yes|GET:none:yes|POST:application/json:{"a":1}|POST:application/json:{"a":1}'
 
+check "a redirect that becomes GET drops every header about the body; one that keeps the body keeps them" 0 "
+const names = ['content-digest', 'content-disposition', 'content-encoding', 'content-language', 'content-location',
+  'content-md5', 'content-range', 'content-type', 'digest', 'last-modified', 'repr-digest']
+const kept = []
+for (const status of [303, 307]) {
+  const headers = Object.fromEntries(names.map((name) => [name, 'x']))
+  const d = await (await fetch('${BASE}/redirect-' + status, { method: 'POST', headers, body: 'b' })).json()
+  kept.push(names.filter((name) => d.headers[name] === 'x').length)
+}
+console.log(kept.join(' '))
+" "0 11"
+
 check_with "POST 307 cross-origin drops credentials while preserving method and body" "--allow-net=127.0.0.1,localhost,private" 0 "
 const r = await fetch('${BASE}/redirect-307-cross', {
   method: 'POST',
