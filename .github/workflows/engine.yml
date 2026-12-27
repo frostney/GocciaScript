@@ -327,7 +327,7 @@ jobs:
             -o"$fixture/jit-limits-test" scripts/engine/jit-limits-test.pas
           timeout 900 python3 scripts/engine/jit-limits-test.py "$fixture/jit-limits-test" scripts/engine/jit-limits
 
-      - name: The sandbox host's root run compiles on its own thread and its nested runs do not
+      - name: The sandbox host's runs, nested ones too, compile when the host asks for it
         run: |
           fixture=$(mktemp -d build/sandbox-host-jit.XXXXXX)
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
@@ -927,6 +927,16 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
             -o"$fixture/sandbox-host-aborts-test" scripts/engine/sandbox-host-aborts-test.pas
           timeout 60 "$fixture/sandbox-host-aborts-test"
+
+      - name: Nested sandbox runs are on the caller's thread, and stops, limits, small stacks and host exceptions reach them
+        # compiled without source/app: the sandbox host needs no unit of the command line
+        run: |
+          fixture=$(mktemp -d build/sandbox-host-nesting.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -dPRODUCTION -Fubuild/compiled/targets/engine -Fusource/engine -Fusource/units \
+            -Fusource/shared -Fisource/shared -Fisource/units -FU"$fixture" \
+            -o"$fixture/sandbox-host-nesting-test" scripts/engine/sandbox-host-nesting-test.pas
+          timeout 120 "$fixture/sandbox-host-nesting-test"
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 180 "$fixture/sandbox-host-nesting-test"
 
       - name: Sandbox runs and their nested runs start as clones of an engine template and print what built engines print
         run: |

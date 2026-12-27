@@ -54,11 +54,11 @@ export const WORKED: Queries = [
   ],
   [
     "restrict file access",
-    /^(permissions(#(capabilities|read-and-ffi-paths|embedding))?|embedding#capabilities-and-audit|embedding#sandbox-filesystem|sandbox(#.*)?)$/,
+    /^(permissions(#(capabilities|read-and-ffi-paths|embedding))?|embedding#capabilities-and-audit|embedding#sandbox-filesystem|sandbox(-host)?(#.*)?)$/,
   ],
   [
     "untrusted code",
-    /^(sandbox(#.*)?|embedding#(engine-lifecycle--realm-isolation|sandbox-filesystem|execution-limits)|permissions#sandbox-mode|questions#how-does-the-sandbox-work)$/,
+    /^(sandbox(-host)?(#.*)?|embedding#(engine-lifecycle--realm-isolation|sandbox-filesystem|execution-limits)|permissions#sandbox-mode|questions#how-does-the-sandbox-work)$/,
   ],
   ["run scripts in parallel", /^(embedding#threading)$/],
   ["thread safety", /^(embedding#threading)$/],
@@ -182,7 +182,7 @@ export const WORKED: Queries = [
   ],
   [
     "sandbox disable file access",
-    /^(embedding#capabilities-and-audit|permissions#embedding|embedding#sandbox-filesystem)$/,
+    /^(embedding#capabilities-and-audit|permissions#embedding|embedding#sandbox-filesystem|sandbox-host#the-files)$/,
   ],
   [
     "untrusted code safe",
@@ -241,7 +241,7 @@ export const WORKED: Queries = [
 export const HELD_OUT: Queries = [
   [
     "sandbox untrusted script",
-    /^(sandbox#executive-summary|sandbox#what-to-add-yourself|embedding#sandbox-filesystem|embedding#engine-lifecycle--realm-isolation|permissions#sandbox-mode)$/,
+    /^(sandbox-host(#.*)?|sandbox#executive-summary|sandbox#what-to-add-yourself|embedding#sandbox-filesystem|embedding#engine-lifecycle--realm-isolation|permissions#sandbox-mode)$/,
   ],
   ["timeout for script execution", /^(embedding#timeout)$/],
   ["stack trace of error", /^(errors#stack-traces|embedding#error-handling)$/],
@@ -265,7 +265,7 @@ export const HELD_OUT: Queries = [
   ],
   [
     "read file from script",
-    /^(embedding#sandbox-filesystem|built-ins#sandbox-modules)$/,
+    /^(embedding#sandbox-filesystem|sandbox-host#(a-run|the-files)|built-ins#sandbox-modules)$/,
   ],
   [
     "Date timezone",

@@ -76,8 +76,8 @@ The module runs without threads, sockets or FFI:
   as a run without a limit, and 1.29 times on a loop that does nothing.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
-  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
-  run (`runScript`, the shell's `goccia`) are refused.
+  asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` is refused.
+  A nested sandbox run (`runScript`, the shell's `goccia`) works as elsewhere, on the module's one thread.
 - Intl has locale data only when the module links ICU and its host offers ICU's data ([ICU](#icu)); FFI refuses, and
   an OS error carries no code.
 - The host's call stack is all the native recursion has. A recursion through built-ins ends in a `RangeError`

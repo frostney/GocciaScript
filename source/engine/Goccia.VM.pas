@@ -358,8 +358,8 @@ function JitClaimThread: Boolean;
 procedure JitReleaseThread;
 { True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
-  decides }
-procedure JitInterpretThread(AOn: Boolean);
+  decides. Returns what was set before }
+function JitInterpretThread(AOn: Boolean): Boolean;
 { this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
 function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
@@ -378,12 +378,17 @@ type
     function Requested: Boolean;
     procedure Restore;
     procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+    { a request for this signal is one for AInner too from now on (nil: for none), one made already included: an
+      entry of another engine that runs inside this one's. Returns the one before, which the caller puts back }
+    function PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
   end;
 
 function NewRunAbortSignal: IRunAbortSignal;
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 function EndRunAbort: Boolean;
 function RunAbortRequested: Boolean;
+{ the signal of the current engine's entry, nil when nobody can request its stop }
+function RunAbortSignal: IRunAbortSignal;
 { not inline: a threadvar read across units (docs/core-patterns.md) }
 function RunAbortArmed: Boolean; noinline;
 procedure WaitForRunEvent(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
@@ -561,7 +566,7 @@ function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
-{ the run's deadline paused while the host runs something of its own on another thread (a sandbox's nested run,
+{ the run's deadline paused while the host runs something of its own (a sandbox's nested run,
   which the remaining time bounds): LimitsSuspend returns the milliseconds left (0: no deadline), LimitsResume
   starts that much again }
 function LimitsSuspend: Int64;
@@ -1225,6 +1230,8 @@ type
     FRequested: LongInt;
     FInterrupt, FFrameLimit: PLongInt;
     FWaitEvent: PRTLEvent;
+    { its lock is only ever taken inside this one's }
+    FInner: IRunAbortSignal;
     procedure Publish;
   public
     constructor Create;
@@ -1235,6 +1242,7 @@ type
     function Requested: Boolean;
     procedure Restore;
     procedure Wait(AEvent: PRTLEvent; ATimeoutMs: Cardinal);
+    function PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
   end;
 
 threadvar
@@ -1271,6 +1279,7 @@ begin
   try
     InterlockedExchange(FRequested, 1);
     Publish;
+    if FInner <> nil then FInner.Request;
   finally
     LeaveCriticalSection(FLock);
   end;
@@ -1333,6 +1342,18 @@ begin
     finally
       LeaveCriticalSection(FLock);
     end;
+  end;
+end;
+
+function TRunAbortSignal.PassTo(const AInner: IRunAbortSignal): IRunAbortSignal;
+begin
+  EnterCriticalSection(FLock);
+  try
+    Result := FInner;
+    FInner := AInner;
+    if (FRequested <> 0) and (AInner <> nil) then AInner.Request;
+  finally
+    LeaveCriticalSection(FLock);
   end;
 end;
 
@@ -1441,6 +1462,11 @@ end;
 function RunAbortRequested: Boolean;
 begin
   Result := (ActiveRunAbort <> nil) and ActiveRunAbort.Requested;
+end;
+
+function RunAbortSignal: IRunAbortSignal;
+begin
+  Result := ActiveRunAbort;
 end;
 
 procedure RestoreRunAbort; inline;
@@ -11314,8 +11340,9 @@ threadvar
   { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
   JitInterpretOnly: Boolean;   { JitInterpretThread }
 
-procedure JitInterpretThread(AOn: Boolean);
+function JitInterpretThread(AOn: Boolean): Boolean;
 begin
+  Result := JitInterpretOnly;
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
 end;

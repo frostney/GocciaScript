@@ -72,7 +72,7 @@ SEH handler until the manifest classifies it. An ordinary routine gets a
 implementation, and its section:
 
 ```text
-source-nonseh ../../source/app/Goccia.CLI.SandboxHost.pas <sha256> .text.n_goccia.cli.sandboxhost$_$tgocciasandboxrun_$__$$_handlerootclamp$hz1z1piekcdc
+source-nonseh ../../source/shared/Goccia.SandboxVirtualFileSystem.Test.pas <sha256> .text.n_p$sandboxvirtualfilesystemtest$_$ttestsandboxvirtualfilesystem_$__$$_handlerootclamp$hz1z1piekcdc
 ```
 
 The digest covers the routine from its header through the semicolon after its

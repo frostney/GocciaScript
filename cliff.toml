@@ -270,6 +270,8 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 - **Compiler:** build with Free Pascal 3.3.1+22, which `toolchain.lock` pins. `build.pas` still accepts older 3.3.1 builds, but with those the engine can keep the missed regular expression matches on x86-64, and a 32-bit Windows build can be wrong (#3639, #3678).
 - **Your own compile command** needs `source/generated` on its include path, ahead of an old `build/engine/gen`. If you make your own `Goccia.PreludeSnapshot.inc`, put its folder before both, or the empty one in `source/generated` is used (#3560).
 """ },
+  # #3517 is breaking for Pascal hosts of the sandbox; the CLI is unchanged.
+  { pattern = '(?m)^(- feat\(embedding\)!: run programs over files in memory from any host, nested runs included, on the caller.s thread \(#\d+\))$', replace = "$1 — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a nested run's callback ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)" },
 ]
 
 [git]

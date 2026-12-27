@@ -17,7 +17,7 @@ uses
   Classes, SysUtils, HTTPClient, HTTPTypes, NetworkCancellation,
   Goccia.CapabilityAudit,
   Goccia.Capabilities,
-  Goccia.CLI.SandboxHost,
+  Goccia.Sandbox.Host,
   Goccia.Core,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,

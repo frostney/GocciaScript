@@ -190,6 +190,8 @@ type
     AuditHook: TAuditHook;
   end;
 
+  TGocciaEngineAction = procedure of object;
+
   TGocciaEngine = class
   private
     FProfile: TLangProfile;
@@ -204,6 +206,7 @@ type
     FSetupAborted: TGocciaAbort;
     FSetupAbortFile: UnicodeString;
     FNextRunAbort: IRunAbortSignal;
+    FOuterStop: IRunAbortSignal;
     FMaxFrames: Integer;
     FNativeStackReserve: PtrUInt;
     FHostReady: Boolean;
@@ -441,8 +444,14 @@ type
     { the engine is the one that code using the engine's own routines and raw values (TValue) works on, until a call on
       another engine of the thread. Raises while another engine is inside a call }
     procedure MakeCurrent;
+    { calls AAction with the engine as the current one, as MakeCurrent makes it, inside another engine's call too: that
+      engine gets the thread back as AAction ends, however it ends }
+    procedure Within(const AAction: TGocciaEngineAction);
+    { whether an entry of the engine is under way, on its thread }
+    function Running: Boolean;
     { the sandbox the engine runs in (nil: none), whose files it then reads instead of the host's. Set before the host is
-      prepared; the caller frees it after the engine }
+      prepared; the caller frees it after the engine. TGocciaSandboxHost.Attach sets it for an engine whose scripts may
+      start others }
     property Sandbox: TGocciaSandboxContext read FSandbox write SetSandboxContext;
     { the host's globals and modules (console, timers, URL, goccia:*, ...), installed before the first run: the
       ShadowRealm switch and ConfigJson (the host config as a JSON object of strings, goccia.json's keys) are
@@ -453,6 +462,9 @@ type
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
       handle targets that one entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
+    { for an engine whose entries run inside another engine's: AOuter is the signal of that entry (Goccia.VM
+      RunAbortSignal, nil for none), and a request that stops it stops these too, beside their own handles' }
+    procedure FollowStop(const AOuter: IRunAbortSignal);
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     { Run for a bytecode file (a .gbc entry, Goccia.Artifact): its recorded goal unless SourceKind names one (a
       conflicting one is an error), its profile checked against the settings before anything of it runs, a
@@ -1608,6 +1620,22 @@ begin
     raise ValueError(gvsRefused, 'The engine cannot be made current inside a call of another engine');
 end;
 
+procedure TGocciaEngine.Within(const AAction: TGocciaEngineAction);
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    AAction;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+function TGocciaEngine.Running: Boolean;
+begin
+  Result := FState.Entries > 0;
+end;
+
 procedure TGocciaEngine.SetSandboxContext(Value: TGocciaSandboxContext);
 var Use: TEngineUse;
 begin
@@ -2413,6 +2441,11 @@ begin
   Result := FNextRunAbort;
 end;
 
+procedure TGocciaEngine.FollowStop(const AOuter: IRunAbortSignal);
+begin
+  FOuterStop := AOuter;
+end;
+
 { a run the host cancelled through its abort handle, reported the same whenever the request was observed }
 procedure ReportHostCancellation(var R: TGocciaRunResult);
 begin
@@ -2875,11 +2908,12 @@ begin
 end;
 
 function TGocciaEngine.RunEntered(const E: TEntry): TGocciaRunResult;
-var Signal: IRunAbortSignal; Requested, Started: Boolean; Err: UnicodeString;
+var Signal, OtherInner: IRunAbortSignal; Requested, Started: Boolean; Err: UnicodeString;
 begin
   { a run that never starts (a request before it, a host that cannot be set up) has had no audit failure either }
   FAuditDeliveryFailed := False;
   Signal := FNextRunAbort;
+  if (Signal = nil) and (FOuterStop <> nil) then Signal := NewRunAbortSignal;
   if Signal = nil then
   begin
     Result := RunEntryKind(E);
@@ -2899,6 +2933,7 @@ begin
   end;
   Started := False;
   BeginRunAbort(Signal);
+  if FOuterStop <> nil then OtherInner := FOuterStop.PassTo(Signal);
   try
     if not RunAbortRequested then
     begin
@@ -2912,6 +2947,7 @@ begin
       ReportSharedCount(Result);
     end;
   finally
+    if FOuterStop <> nil then FOuterStop.PassTo(OtherInner);
     Requested := EndRunAbort;
   end;
   if Requested and (Result.Aborted = gaNone) then
