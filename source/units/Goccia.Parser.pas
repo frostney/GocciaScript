@@ -22298,6 +22298,30 @@ var
       (PeekWithLexicalGoal(glgInputElementDiv).Lexeme = KEYWORD_THIS);
   end;
 
+  // A reserved word that starts a type (isStartOfType), plainly or with an
+  // escape, as the type grammar's IsEscapedTypeStartWord takes it: a tuple
+  // element's label, `[true: T]` or `[\u0074rue: T]`.
+  function PeekIsTypeStartWord: Boolean;
+  const
+    TYPE_START_WORDS: array[0..8] of string = (KEYWORD_VOID, KEYWORD_NULL,
+      KEYWORD_THIS, KEYWORD_TYPEOF, KEYWORD_NEW, KEYWORD_TRUE, KEYWORD_FALSE,
+      KEYWORD_IMPORT, KEYWORD_FUNCTION);
+  var
+    Token: TGocciaToken;
+    Word: string;
+  begin
+    Result := PeekType in [gttVoid, gttNull, gttThis, gttTypeof, gttNew,
+      gttTrue, gttFalse, gttImport, gttFunction];
+    if Result or (PeekType <> gttIdentifier) then
+      Exit;
+    Token := PeekWithLexicalGoal(glgInputElementDiv);
+    if not Token.ContainsEscape then
+      Exit;
+    for Word in TYPE_START_WORDS do
+      if Token.Lexeme = Word then
+        Exit(True);
+  end;
+
   // A member's name written as a word, a string or a number.
   function PeekIsPropertyName: Boolean;
   begin
@@ -22666,20 +22690,30 @@ var
       Result := True;
     end;
 
-    // A tuple member, a type or a named one, `key: T` or `key?: T`.
-    function SkipTupleMember: Boolean;
+    // A tuple member, a type or a named one, `key: T` or `key?: T`. As in
+    // the type grammar (ReadTupleType), a label after `...` is any word;
+    // without one it is a name or a reserved word that starts a type, however
+    // written, so `[debugger: T]` makes the list no list.
+    function SkipTupleMember(const AAfterSpread: Boolean): Boolean;
     var
       BeforeName: Integer;
       BeforeNameLexer: TGocciaLexerCheckpoint;
+      IsLabelWord: Boolean;
     begin
       if IsIdentifierNameToken(PeekType) then
       begin
+        IsLabelWord := AAfterSpread or PeekIsName or PeekIsTypeStartWord;
         BeforeName := FCurrent;
         if Assigned(FLexer) then
           BeforeNameLexer := FLexer.CreateCheckpoint;
         AdvanceType;
         SkipToken(gttQuestion);
-        if not SkipToken(gttColon) then
+        if SkipToken(gttColon) then
+        begin
+          if not IsLabelWord then
+            Exit(False);
+        end
+        else
         begin
           FCurrent := BeforeName;
           if Assigned(FLexer) then
@@ -22784,14 +22818,18 @@ var
     var
       BeforeKey: Integer;
       BeforeKeyLexer: TGocciaLexerCheckpoint;
+      Signed: Boolean;
     begin
       Result := False;
       AIsMappedType := False;
       BeforeKey := FCurrent;
       if Assigned(FLexer) then
         BeforeKeyLexer := FLexer.CreateCheckpoint;
+      // After a sign the key is any word, as in the type grammar
+      // (ReadMappedType), since the sign already makes this a mapped type.
+      Signed := PeekType in [gttPlus, gttMinus];
       if SkipMappedTypeModifier(True) and SkipToken(gttLeftBracket) and
-         PeekIsName then
+         (PeekIsName or (Signed and IsIdentifierNameToken(PeekType))) then
       begin
         AdvanceType;
         AIsMappedType := SkipToken(gttIn);
@@ -23000,8 +23038,7 @@ var
               AdvanceType;
               while PeekType <> gttRightBracket do
               begin
-                SkipToken(gttSpread);
-                if not SkipTupleMember then
+                if not SkipTupleMember(SkipToken(gttSpread)) then
                   Exit;
                 SkipToken(gttQuestion);
                 if not SkipToken(gttComma) and

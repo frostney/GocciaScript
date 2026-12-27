@@ -16700,6 +16700,11 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
       ["a call's function type with an escaped break", "f<(\\u0062reak: number) => void>(1);", "Keyword must not contain escaped characters", 4],
       ["a call's generic function type after '<<'", "f<<debugger>(x: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
       ["new's function type", "new Map<string, (debugger: number) => void>();", 'Unexpected reserved word "debugger"', 18],
+      // A tuple label that is no name and starts no type, as in an annotation.
+      ["a call's tuple labelled debugger", "f<[debugger: string]>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["a call's tuple labelled an escaped break", "f<[\\u0062reak: string]>(1);", "Keyword must not contain escaped characters", 4],
+      ["new's tuple labelled debugger", "new Map<string, [debugger: string]>();", 'Unexpected reserved word "debugger"', 18],
+      ["a call's tuple labelled debugger before a non-ASCII label", "f<[debugger: 1, größe: 2]>(1);", 'Unexpected reserved word "debugger"', 4],
     ] as const) {
       const path = join(tmp, "case.ts");
       writeFileSync(path, `${source}\n`);
