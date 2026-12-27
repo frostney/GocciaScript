@@ -15,7 +15,8 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.VM,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 var
   Dir: string;

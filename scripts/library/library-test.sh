@@ -24,7 +24,7 @@ if [[ -n "$suffix" && "$("${compile[@]}" -dumpmachine)" == x86_64-* ]]; then
 fi
 
 if [[ ! -f "$directory/$library" ]]; then
-  echo "library-test.sh: no $directory/$library; build it with: build/lwpt build goccia --mode release" >&2
+  echo "library-test.sh: no $directory/$library; build it with: lwpt build goccia --mode release" >&2
   exit 1
 fi
 

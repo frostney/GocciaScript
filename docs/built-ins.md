@@ -368,7 +368,7 @@ Current default shims:
 
 **`goccia:semver` module**
 
-The SemVer 2.0.0 API is provided by the CLI host as the named-export-only module `goccia:semver` (`source/engine/prelude/semver.js` over `Goccia.Semver`). It is not part of the bare host, not a property of `Goccia`, and not installed as a global. Use either named imports or a namespace import:
+The SemVer 2.0.0 API is provided by the CLI host as the named-export-only module `goccia:semver` (`source/engine/prelude/semver.js` over lwpt's `semver` package, which `Goccia.HostSemver` binds). It is not part of the bare host, not a property of `Goccia`, and not installed as a global. Use either named imports or a namespace import:
 
 ```javascript
 import { valid, SemVer } from "goccia:semver";
@@ -388,6 +388,8 @@ There is no default export. The module exposes an API modeled after the main `no
 | `functions` | `object` | Aliases for the documented function-level exports (`valid`, `clean`, `compare`, `inc`, etc.) |
 | `ranges` | `object` | Aliases for the documented range helpers (`gtr`, `ltr`, `maxSatisfying`, `valid`, etc.) |
 
+Results are those of `node-semver` 7.8.6, with these differences: a range with a number too large for `node-semver` is refused where `node-semver` may read only some of its digits, numeric prerelease identifiers compare exactly at any size, and the message for some malformed ranges is worded differently.
+
 Top-level methods follow `node-semver` naming and nullability conventions. The currently exposed main-export surface is:
 
 `valid`, `clean`, `parse`, `inc`, `prerelease`, `major`, `minor`, `patch`, `intersects`, `gt`, `gte`, `lt`, `lte`, `eq`, `neq`, `cmp`, `compare`, `rcompare`, `compareBuild`, `compareLoose`, `diff`, `sort`, `rsort`, `validRange`, `satisfies`, `maxSatisfying`, `minSatisfying`, `minVersion`, `gtr`, `ltr`, `outside`, `simplifyRange`, `subset`, `toComparators`, `coerce`.
@@ -396,8 +398,8 @@ The constructor-backed objects mirror the `node-semver` public fields and core i
 
 | Constructor | Instance fields | Instance methods |
 |-------------|-----------------|------------------|
-| `new semver.SemVer(version, options?)` | `raw`, `version`, `major`, `minor`, `patch`, `prerelease`, `build`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `compare(other)`, `compareMain(other)`, `comparePre(other)`, `compareBuild(other)`, `inc(releaseType, identifier?)` |
-| `new semver.Comparator(comparator, options?)` | `operator`, `semver`, `value`, `options`, `loose` | `toString()`, `test(version)`, `intersects(other, options?)` |
+| `new semver.SemVer(version, options?)` | `raw`, `version`, `major`, `minor`, `patch`, `prerelease`, `build`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `compare(other)`, `compareMain(other)`, `comparePre(other)`, `compareBuild(other)`, `inc(releaseType, identifier?, identifierBase?)` |
+| `new semver.Comparator(comparator, options?)`, `semver.Comparator.ANY` | `operator`, `semver`, `value`, `options`, `loose` | `toString()`, `test(version)`, `intersects(other, options?)` |
 | `new semver.Range(range, options?)` | `raw`, `range`, `set`, `options`, `loose`, `includePrerelease` | `format()`, `toString()`, `test(version)`, `intersects(other, options?)` |
 
 **Global functions:**

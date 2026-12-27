@@ -10,7 +10,8 @@ uses
   SysUtils,
 
   Goccia.ConsoleStreams,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 const
   WRITER_THREADS = 8;

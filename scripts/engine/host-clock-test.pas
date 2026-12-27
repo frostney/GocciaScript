@@ -4,7 +4,7 @@ program HostClockTest;
   what comes back after them, console.time measures on the clock scripts read, and a clock a script left mocked ends
   with its engine.
 
-  Run it: fpc -Fubuild/compiled/targets/engine -obuild/host-clock-test scripts/engine/host-clock-test.pas &&
+  Run it: scripts/engine/unit-fpc.sh engine -obuild/host-clock-test scripts/engine/host-clock-test.pas &&
     build/host-clock-test }
 
 {$mode delphiunicode}{$H+}

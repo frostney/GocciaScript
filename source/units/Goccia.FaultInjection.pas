@@ -4,11 +4,11 @@ unit Goccia.FaultInjection;
   on one (scripts/test-engine-faults.ts, docs/adr/0201-every-application-stops-on-an-engine-fault.md).
 
   Only a build with -dGOCCIA_FAULT_INJECTION has any of this: the CI's fault
-  build sets it through build.pas's variant mechanism,
+  build sets it with the entries of lwpt.toml whose names end in -faults,
 
-      GOCCIA_VARIANT=FaultInjection GOCCIA_FPC_FLAGS=-dGOCCIA_FAULT_INJECTION ./build.pas runner ...
+      lwpt build --mode release runner-faults ...
 
-  which writes build/GocciaRunnerFaultInjection and so on. No shipped target
+  which write build/GocciaRunnerFaultInjection and so on. No shipped target
   sets the define, so a shipped binary has neither the guest global nor the
   environment variable below, and the fault job checks that the plain binaries
   carry neither name.

@@ -6,8 +6,8 @@ program SandboxHostNestingTest;
   on small stacks too; every engine is freed however its run ends; an exception of a host callback ends the caller's run
   with it; an engine of the host's own works over the same files (Attach); and the host reads back what a run changed.
 
-  It is compiled without source/app: the sandbox host needs no unit of the command line. It needs -dPRODUCTION, as the
-  units it is linked with have it: code with stack checking would refuse the stack that they use.
+  It links no unit of the command line, which the engine workflow checks. Compile it with scripts/engine/unit-fpc.sh:
+  it needs -dPRODUCTION, because code with stack checking would refuse the stack that the engine uses.
   Prints "Sandbox host nesting: passed". }
 
 {$mode delphiunicode}{$H+}

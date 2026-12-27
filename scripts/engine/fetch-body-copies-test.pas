@@ -16,7 +16,7 @@ program FetchBodyCopiesTest;
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
-  SysUtils, HTTPTypes,
+  SysUtils, HTTPClient.Types,
   Goccia.Capabilities,
   Goccia.Core,
   Goccia.Embed,

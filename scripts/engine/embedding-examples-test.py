@@ -3,8 +3,9 @@
 ```pascal block that starts with `program`. One that a ```text block follows has to print exactly that. The other blocks
 are fragments, which this leaves alone.
 
-Usage: embedding-examples-test.py <unit directory> [<fpc>]
-The unit directory holds the engine's compiled units (build/compiled/targets/engine)."""
+Usage: embedding-examples-test.py <name in lwpt.toml's [build]>
+They are compiled through unit-fpc.sh with the engine's units and flags of that program (engine). The lwpt.toml of
+docs/embedding.md builds the page's Hello as a project of its own, which depends on this checkout."""
 
 import pathlib
 import re
@@ -12,7 +13,8 @@ import subprocess
 import sys
 import tempfile
 
-DOCS = pathlib.Path(__file__).resolve().parents[2] / "docs"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+DOCS = ROOT / "docs"
 BLOCK = re.compile(r"^```(\w+)\n(.*?)^```$", re.M | re.S)
 # a page that lost its programs, or whose fences changed, would otherwise pass with nothing compiled
 EXPECTED = {"embedding.md": {"Hello", "Order", "Counter"}, "late-modules.md": {"Pages"}}
@@ -35,11 +37,32 @@ def programs(text):
     return found
 
 
+def consumer(scratch, page):
+    """the page's lwpt.toml and its program Hello as a project: what fails, or None"""
+    manifests = [block.group(2) for block in BLOCK.finditer(page) if block.group(1) == "toml" and "[dependencies]" in block.group(2)]
+    if len(manifests) != 1:
+        return f"embedding.md has {len(manifests)} lwpt.toml blocks with [dependencies], not 1"
+    manifest, replaced = re.subn(r'source = "frostney/GocciaScript", version = "[^"]+"', f'source = "{ROOT.as_posix()}"', manifests[0])
+    if replaced != 1:
+        return "embedding.md's lwpt.toml does not depend on frostney/GocciaScript"
+    project = pathlib.Path(scratch) / "hello"
+    (project / "source").mkdir(parents=True)
+    (project / "lwpt.toml").write_text(manifest, encoding="utf-8")
+    (project / "source/Hello.pas").write_text(programs(page)["Hello"][0], encoding="utf-8")
+    for command in (["lwpt", "install"], ["lwpt", "build", "--mode", "release"], ["build/hello"]):
+        ran = subprocess.run(command, capture_output=True, text=True, timeout=600, cwd=project)
+        if ran.returncode != 0:
+            return f"{' '.join(command)}: exit {ran.returncode}\n{ran.stdout}{ran.stderr}"
+    if ran.stdout != "hello from GocciaScript\n":
+        return f"build/hello printed\n{ran.stdout}"
+    if not (project / "build/snapshots/hello/Goccia.PreludeSnapshot.inc").exists():
+        return "the build made no prelude snapshot"
+    return None
+
+
 def main():
-    if len(sys.argv) not in (2, 3):
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
-    units = sys.argv[1]
-    fpc = sys.argv[2] if len(sys.argv) == 3 else "fpc"
     found = {}
     for page, expected in EXPECTED.items():
         here = programs((DOCS / page).read_text(encoding="utf-8"))
@@ -52,8 +75,8 @@ def main():
             path = pathlib.Path(scratch) / f"{name}.pas"
             path.write_text(source, encoding="utf-8")
             compiled = subprocess.run(
-                [fpc, "-vw-n-h-i-l-d-u-t-p-c-x-", f"-Fu{units}", f"-FU{scratch}", f"-o{scratch}/{name}.out", str(path)],
-                capture_output=True, text=True, timeout=300)
+                [str(ROOT / "scripts/engine/unit-fpc.sh"), sys.argv[1], f"-o{scratch}/{name}.out", str(path)],
+                capture_output=True, text=True, timeout=300, cwd=ROOT)
             if compiled.returncode != 0:
                 print(f"{name}: does not compile\n{compiled.stdout}{compiled.stderr}")
                 failed = True
@@ -64,6 +87,12 @@ def main():
                 failed = True
                 continue
             print(f"{name}: compiled and ran" + (", and printed what the page says" if printed is not None else ""))
+        problem = consumer(scratch, (DOCS / "embedding.md").read_text(encoding="utf-8"))
+        if problem:
+            print(f"the project of embedding.md: {problem}")
+            failed = True
+        else:
+            print("the project of embedding.md: installed, built and ran")
     if failed:
         sys.exit(1)
     print("Embedding examples: passed")

@@ -17,7 +17,8 @@ uses
   Goccia.Embed,
   Goccia.HostAPI,
   Goccia.Profiler.Compile,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem;
 
 type
   TTestCache = class

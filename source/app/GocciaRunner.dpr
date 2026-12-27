@@ -2,7 +2,7 @@ program GocciaRunner;
 
 { GocciaRunner: the command line, configs, trust and capability policy (the
   base class), each entry file run by a TGocciaEngine (Goccia.Embed).
-  `./build.pas runner` builds it as build/GocciaRunner.
+  `lwpt build runner` builds it as build/GocciaRunner.
 
   Sandbox mode runs each program on an engine over the virtual filesystem
   (Goccia.Sandbox.Host).
@@ -20,9 +20,9 @@ uses
   Classes,
   SysUtils,
 
+  Goccia.CLI.Arguments,
   Goccia.CLI.ConfigFile,
   CLI.Options,
-  CLI.Parser,
   Goccia.ConsoleStreams,
   Goccia.FileUtils,
   Goccia.SandboxHostInputs,
@@ -37,6 +37,7 @@ uses
   Goccia.CLI.JSON.Reporter,
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
+  Goccia.CLI.OptionTraits,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.SandboxMode,

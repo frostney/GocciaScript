@@ -24917,7 +24917,7 @@ await section("Runner sandbox mode: --allow-net and --deny-net reach the sandbox
         throw new Error(`Sandbox fetch ${label} should reach the connect, got (exit ${result.exitCode}):\n${result.out}`);
     };
     const ipv4 = /err:Failed to connect to 127\.0\.0\.1:1 /;
-    const loopback = /err:Failed to connect to (127\.0\.0\.1|\[::1\]):1 /;
+    const localhost = /err:Failed to connect to localhost:1 /;
     // A refusal is a PermissionDenied carrying the guest-visible scope.
     const expectRefused = (label: string, result: { exitCode: number | null; out: string }, scope: string) => {
       if (result.exitCode !== 0 || !result.out.includes(`err:net: ${scope}`))
@@ -24945,7 +24945,7 @@ await section("Runner sandbox mode: --allow-net and --deny-net reach the sandbox
     expectConnect(
       "to a privately-resolving name with --allow-net=private",
       run("/name.js", ["--allow-net=localhost,private"]),
-      loopback,
+      localhost,
     );
 
     // The removed flags name their replacements.
@@ -25147,7 +25147,7 @@ await section("Runner sandbox mode: fetch, nested runScript, fetch completes wit
   ].join("\n");
   for (const [policyArgs, expectedError] of [
     [["--deny-net=private"], /net: localhost:1/],
-    [[], /Failed to connect to (127\.0\.0\.1|\[::1\]):1 /],
+    [[], /Failed to connect to localhost:1 /],
   ] as const) {
     const run = await runNestedFetchSandbox(
       { "/main.js": main, "/child.js": NESTED_FETCH_CHILD },
