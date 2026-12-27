@@ -130,7 +130,7 @@ type
 function DefineModuleProvider(const Specifier: UnicodeString; Provider: TModuleProvider;
   var Err: UnicodeString): Boolean;
 { the callback that supplies the modules whose names no mock, native module, provider, virtual module or resolver knows,
-  nil for none }
+  nil for none. For a relative specifier in a module that is no file it comes before the resolver }
 procedure SetModuleFallback(Fallback: TModuleFallback);
 { the answer for a module that a provider or the fallback said comes later: the imports that wait for it go on when the
   host's work runs next. False when none asked for it since, or it was answered already: the answer is dropped }
@@ -2119,23 +2119,43 @@ type
     Answer: TModuleProviderAnswer;
   end;
 
+  { a name that is the fallback's to supply }
+  TFallbackName = record
+    { the last module that asked for it }
+    Importer: UnicodeString;
+    { a module came for it, so it is that module's key from then on }
+    Supplied: Boolean;
+    { what it counts as in the engine's memory }
+    Charged: Int64;
+  end;
+
+const
+  { TFallbackName and its entries in FallbackNames and ImportSpecifiers, without the text }
+  FALLBACK_NAME_BYTES = 192;
+
 threadvar
   NativeModuleFactories: TNativeModuleFactories;
   { the modules embedders supply on first import (DefineModuleProvider): only the callback until then }
   ModuleProviders: TModuleProviders;
   ModuleFallback: TModuleFallback;
-  { the names that are the fallback's to supply, each with the last module that asked for it }
-  FallbackNames: TDictionary<UnicodeString, UnicodeString>;
+  { the names that are the fallback's to supply }
+  FallbackNames: TDictionary<UnicodeString, TFallbackName>;
+  { one of them that got no module, dropped when the next name is taken: its load's error still shows it }
+  IdleFallbackName: UnicodeString;
   { the modules that come later, while an import waits: each is asked for once }
   LateModules: TDictionary<UnicodeString, TLateModule>;
   { one of them arrived and the waiting imports have not tried again; one was served }
   LateArrived, LateServed: Boolean;
+  { each module key the resolver answered, and the first specifier that resolved to it. Looked up once for each
+    resolution, so by hash (#3016). Keys are compared exactly, as Goccia.Modules' records are: two keys that differ in
+    case are two modules }
+  ImportSpecifiers: TDictionary<UnicodeString, UnicodeString>;
   { realm and key of each native factory still running: a load that reaches the same module again before the
     factory returned is refused, because its record is published only after the factory succeeds }
   ActiveNativeFactories: TList<UnicodeString>;
 
 function IsFallbackName(const Key: UnicodeString): Boolean;
-var Names: TDictionary<UnicodeString, UnicodeString>;
+var Names: TDictionary<UnicodeString, TFallbackName>;
 begin
   Names := FallbackNames;
   Result := (Names <> nil) and Names.ContainsKey(Key);
@@ -2160,13 +2180,42 @@ begin
     not IsRuntimeName(Name) and IsWellFormedUTF16(Name);
 end;
 
-{ Name is the fallback's from now on, as the key of its module }
-procedure TakeFallbackName(const Name, Importer: UnicodeString);
+{ Name is forgotten, unless the fallback supplied its module }
+procedure DropFallbackName(const Name: UnicodeString);
+var Entry: TFallbackName;
 begin
-  if FallbackNames = nil then FallbackNames := TDictionary<UnicodeString, UnicodeString>.Create;
+  if (FallbackNames = nil) or not FallbackNames.TryGetValue(Name, Entry) or Entry.Supplied then Exit;
+  FallbackNames.Remove(Name);
+  if ImportSpecifiers <> nil then ImportSpecifiers.Remove(Name);
+  HeapNativeCharge(-Entry.Charged, False);
+end;
+
+{ Name, imported as Spec, is the key of a module of the fallback's. A script can make up any number of names, so one
+  that gets no module is dropped again (IdleFallbackName), and what is kept counts as the engine's memory }
+procedure TakeFallbackName(const Name, Spec, Importer: UnicodeString);
+var Entry: TFallbackName; Charged: Int64;
+begin
+  if FallbackNames = nil then FallbackNames := TDictionary<UnicodeString, TFallbackName>.Create;
+  if IdleFallbackName <> Name then DropFallbackName(IdleFallbackName);
+  IdleFallbackName := '';
+  if not FallbackNames.TryGetValue(Name, Entry) then Entry := Default(TFallbackName);
   { code without a file has a name in angle brackets }
-  if (Importer <> '') and (Importer[1] = '<') then FallbackNames.AddOrSetValue(Name, '')
-  else FallbackNames.AddOrSetValue(Name, Importer);
+  if (Importer <> '') and (Importer[1] = '<') then Entry.Importer := '' else Entry.Importer := Importer;
+  Charged := FALLBACK_NAME_BYTES + Int64(Length(Name) + Length(Spec) + Length(Entry.Importer)) * SizeOf(WideChar);
+  HeapNativeCharge(Charged - Entry.Charged, False);
+  Entry.Charged := Charged;
+  FallbackNames.AddOrSetValue(Name, Entry);
+end;
+
+{ a load of the fallback's module Name ended without one }
+procedure ReleaseFallbackName(const Name: UnicodeString);
+var Late: TLateModule;
+begin
+  if not IsFallbackName(Name) or FallbackNames[Name].Supplied then Exit;
+  { other imports wait for it }
+  if (LateModules <> nil) and LateModules.TryGetValue(Name, Late) and (Late.State <> lmServed) then Exit;
+  if IdleFallbackName <> Name then DropFallbackName(IdleFallbackName);
+  IdleFallbackName := Name;
 end;
 
 function SupplyModule(const Specifier: UnicodeString; const Answer: TModuleProviderAnswer): Boolean;
@@ -2204,38 +2253,60 @@ begin
   ResumeWaitingImports;
 end;
 
+{ an attempt of the waiting imports was undone: the next turn makes it, with the answers it had }
+procedure ServeLateModulesAgain;
+var Pair: TPair<UnicodeString, TLateModule>; Late: TLateModule;
+begin
+  if (LateModules = nil) or not ImportsWaiting then Exit;
+  for Pair in LateModules.ToArray do
+  begin
+    if Pair.Value.State in [lmServed, lmAskAgain] then LateArrived := True;
+    if Pair.Value.State <> lmServed then Continue;
+    Late := Pair.Value;
+    Late.State := lmArrived;
+    LateModules.AddOrSetValue(Pair.Key, Late);
+  end;
+end;
+
 procedure ResumeImports;
 begin
   ServeLateModules(True);
 end;
 
-{ the waiting imports try again when a module arrived: True when they do }
+{ the waiting imports try again when a module arrived: True when they do. Without one that waits the answers are for
+  the attempts that ResumeImports has queued }
 function ServeArrivedModules: Boolean;
 begin
   Result := LateArrived and ImportsWaiting;
-  if Result then ServeLateModules(False) else LateArrived := False;
+  if LateArrived then ServeLateModules(False);
+end;
+
+{ no import waits for Name any more, and what the host answered is forgotten }
+procedure ForgetLateModule(const Name: UnicodeString);
+begin
+  LateModules.Remove(Name);
+  DropFallbackName(Name);
 end;
 
 { once no job is left, the answers the waiting imports have had, and all when none waits: a later import asks again }
 procedure ForgetServedModules;
-var Pair: TPair<UnicodeString, TLateModule>;
+var Pair: TPair<UnicodeString, TLateModule>; Waits: Boolean;
 begin
   if (LateModules = nil) or (LateModules.Count = 0) or (PendingJobCount > 0) then Exit;
-  if not ImportsWaiting then
-  begin
-    LateModules.Clear;
-    LateArrived := False;
-  end
-  else if LateServed then
-    for Pair in LateModules.ToArray do
-      if Pair.Value.State = lmServed then LateModules.Remove(Pair.Key);
+  Waits := ImportsWaiting;
+  if Waits and not LateServed then Exit;
+  for Pair in LateModules.ToArray do
+    if not Waits or (Pair.Value.State = lmServed) then ForgetLateModule(Pair.Key);
+  if not Waits then LateArrived := False;
   LateServed := False;
 end;
 
 { the imports that wait dropped, and what the host still owes them }
 procedure DropWaitingImports;
+var Name: UnicodeString;
 begin
-  if LateModules <> nil then LateModules.Clear;
+  if LateModules <> nil then
+    for Name in LateModules.Keys.ToArray do ForgetLateModule(Name);
   LateArrived := False;
   LateServed := False;
   DiscardWaitingImports;
@@ -2259,16 +2330,10 @@ begin
   Result := LowerCase(Address);
 end;
 
-function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
-begin
-  Result := (NativeModuleRegistered(Key) or IsFallbackName(Key)) and
-    ((MockModules = nil) or not MockModules.ContainsKey(MockKey(Key)));
-end;
-
-{ the module Key as its Provider, or without one the fallback, supplies it }
-function SuppliedModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
-var Marker, Importer: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
-  Bytes: RawByteString; Late: TLateModule; Owed, Ok: Boolean;
+{ the module Key as its Provider, or without one the fallback, answers for it }
+function AnsweredModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
+var Marker: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
+  Bytes: RawByteString; Late: TLateModule; Name: TFallbackName; Owed, Ok: Boolean;
 begin
   Exp := VUndefined;
   { a load that reaches the same module in the same realm while its provider runs is refused, as a native factory's
@@ -2299,8 +2364,8 @@ begin
       else
       begin
         Fallback := ModuleFallback;
-        FallbackNames.TryGetValue(Key, Importer);
-        if Assigned(Fallback) then Ok := Fallback(Key, Importer, Answer)
+        if not FallbackNames.TryGetValue(Key, Name) then Name := Default(TFallbackName);
+        if Assigned(Fallback) then Ok := Fallback(Key, Name.Importer, Answer)
         else
         begin
           Ok := True;
@@ -2357,6 +2422,23 @@ begin
   Result := 2;
 end;
 
+{ AnsweredModule for a module of the fallback's, whose name is kept only with a module }
+function FallbackModule(const Key: UnicodeString; var Exp: TValue): Integer;
+var Name: TFallbackName;
+begin
+  Result := AnsweredModule(Key, nil, Exp);
+  case Result of
+    2, HOST_MODULE_BYTECODE:
+      if FallbackNames.TryGetValue(Key, Name) then
+      begin
+        Name.Supplied := True;
+        FallbackNames.AddOrSetValue(Key, Name);
+      end;
+    HOST_MODULE_LATER: ;
+    else ReleaseFallbackName(Key);
+  end;
+end;
+
 { Goccia.Modules's host hook: native factories and shared.loadHostModule(Key, FilePath) }
 function HostModule(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
 var A: array[0..1] of TValue; I: Integer; Factory: TNativeModuleFactory; Factories: TNativeModuleFactories;
@@ -2399,7 +2481,7 @@ begin
   begin
     { a typed or source lookup does not ask the provider (NativeModuleWithoutSource) }
     if SourceOnly then Exit(0);
-    Exit(SuppliedModule(Key, Provider, Exp));
+    Exit(AnsweredModule(Key, Provider, Exp));
   end;
   Exp := VUndefined;
   if IsObject(LoadHostModuleV) then
@@ -2412,8 +2494,12 @@ begin
   end;
   if IsString(Exp) then Result := 2
   else if Exp <> VUndefined then Result := 1
-  else if (FilePath = '') and not SourceOnly and IsFallbackName(Key) then Result := SuppliedModule(Key, nil, Exp)
-  else Result := 0;
+  else if (FilePath = '') and IsFallbackName(Key) and not SourceOnly then Result := FallbackModule(Key, Exp)
+  else
+  begin
+    Result := 0;
+    ReleaseFallbackName(Key);
+  end;
 end;
 
 { Goccia.Modules's resolution hook: the host's own modules by their keys, a mock by its address, anything else by the
@@ -2423,10 +2509,6 @@ threadvar
   { a host's resolver, in place of HostResolver }
   ProvidedResolver: TModuleResolver;
   ResolveCandidate: UnicodeString;
-  { each module key the resolver answered, and the first specifier that resolved to it. Looked up once for each
-    resolution, so by hash (#3016). Keys are compared exactly, as Goccia.Modules' records are: two keys that differ in
-    case are two modules }
-  ImportSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 
 procedure SetHostResolver(R: TModuleResolver);
 begin
@@ -2468,6 +2550,7 @@ begin
   FreeAndNil(ModuleProviders);
   ModuleFallback := nil;
   FreeAndNil(FallbackNames);
+  IdleFallbackName := '';
   FreeAndNil(LateModules);
   LateArrived := False;
   LateServed := False;
@@ -3118,6 +3201,22 @@ begin
   Result := IsFallbackName(Key) or FindHostModuleKey(Key, Registered);
 end;
 
+{ a module of the host's with no source phase: a native or provided one, and the fallback's unless its name is a virtual
+  module's by now }
+function NativeModuleWithoutSource(const Key: UnicodeString): Boolean;
+var Registered: UnicodeString;
+begin
+  Result := ((MockModules = nil) or not MockModules.ContainsKey(MockKey(Key))) and
+    (NativeModuleRegistered(Key) or (IsFallbackName(Key) and not FindHostModuleKey(Key, Registered)));
+  if Result then ReleaseFallbackName(Key);
+end;
+
+{ this thread's host modules are asked for their keys and their code }
+procedure InstallHostModuleHook;
+begin
+  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+end;
+
 { whether an embedder may register Specifier (a native module or a provided one, What in the messages): a virtual
   address outside the runtime's goccia: namespace that no module uses yet }
 function CanRegisterHostModule(const Specifier, What: UnicodeString; var Err: UnicodeString): Boolean;
@@ -3160,7 +3259,7 @@ begin
   if not CanRegisterHostModule(Specifier, 'Native module', Err) then Exit;
   if NativeModuleFactories = nil then NativeModuleFactories := TNativeModuleFactories.Create;
   NativeModuleFactories.Add(Specifier, Factory);
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  InstallHostModuleHook;
   Err := '';
   Result := True;
 end;
@@ -3177,7 +3276,7 @@ begin
   if not CanRegisterHostModule(Specifier, 'Provided module', Err) then Exit;
   if ModuleProviders = nil then ModuleProviders := TModuleProviders.Create;
   ModuleProviders.Add(Specifier, Provider);
-  SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  InstallHostModuleHook;
   Err := '';
   Result := True;
 end;
@@ -3185,8 +3284,7 @@ end;
 procedure SetModuleFallback(Fallback: TModuleFallback);
 begin
   ModuleFallback := Fallback;
-  if Assigned(Fallback) then
-    SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+  if Assigned(Fallback) then InstallHostModuleHook;
 end;
 
 function ResolverUnder(Rules: TLoadRules): TModuleResolver;
@@ -3498,7 +3596,7 @@ end;
 { Name, which Importer imports as Spec, is a module of the fallback's: HostResolveSpec's result with a virtual key }
 function ResolvedByFallback(const Name, Spec, Importer: UnicodeString; out Resolved: UnicodeString): Integer;
 begin
-  TakeFallbackName(Name, Importer);
+  TakeFallbackName(Name, Spec, Importer);
   Resolved := Name;
   NoteImportSpecifier(Name, Spec);
   Result := 1;
@@ -3545,6 +3643,11 @@ begin
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
     if FallbackMaySupply(Candidate) then Exit(ResolvedByFallback(Candidate, Spec, Referrer, Resolved));
+    if IsFallbackName(Referrer) then
+    begin
+      Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+      Exit(-1);
+    end;
   end;
   { a specifier with an unpaired surrogate names no host file, and the conversions below would drop the surrogate and
     reach the file named by the rest: a missing module, named as written (ADR 0360). Only a registered key with the
@@ -3614,8 +3717,11 @@ begin
       Resolved := Candidate;
       VirtualKey := True;
     end
-    else VirtualKey := IsVirtualModuleURI(Resolved);
-    if VirtualKey and FallbackMaySupply(Resolved) then TakeFallbackName(Resolved, Referrer);
+    else
+    begin
+      VirtualKey := IsVirtualModuleURI(Resolved);
+      if VirtualKey and FallbackMaySupply(Resolved) then TakeFallbackName(Resolved, Spec, Referrer);
+    end;
     { Pass the path judged by the final read check through to the loader, including on cache hits. }
     if not VirtualKey then RealPath := HostRealFilePath(Resolved);
     if Guard and not VirtualKey then
@@ -4856,7 +4962,7 @@ begin
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
     begin
-      SetHostModuleHook(@HostModule, @IsHostModuleKey, @NativeModuleWithoutSource, IsObject(LoadHostModuleV));
+      InstallHostModuleHook;
       ImportMetaInitHook := @HostInitImportMeta;
       JSONExportsHook := @HostJSONExports;
       ModuleSpecifierHook := @HostModuleSpecifier;
@@ -5482,6 +5588,7 @@ begin
     DiscardJobsAfter(Queued);
     { an import the pump resumed lost its job: it waits as before, for the timeout to take only the test's own }
     PutBackWaitingImports(Waiting);
+    ServeLateModulesAgain;
   end;
   if Stops then Result := AbortInterrupted;
 end;

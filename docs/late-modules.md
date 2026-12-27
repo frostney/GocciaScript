@@ -8,7 +8,7 @@
 - **Every import can wait** — The static imports of an entry wait as an `import()` does, and the entry runs once they have come
 - **Answer when you have it** — `Engine.SupplyModule` hands over a module, or the error its imports then get, at any time on the engine's thread
 - **One callback for every name** — `Engine.ModuleFallback` is asked for each module name nothing else knows, with the module that imports it
-- **Part of the pending work** — A waiting import counts in `HasPending` and `Waiting`, and `WakeHandle` ends a wait for it
+- **Part of the pending work** — A waiting import counts in `HasPending`, an entry that waits in `Waiting` too, and `WakeHandle` ends a wait for them
 
 A host supplies a module under a name of its own: with [`DefineModuleProvider`](embedding.md#provided-modules) for one name, or with [`ModuleFallback`](#a-callback-for-every-name) for all the names it does not list. Either callback may answer `mpaLater` when the module is not there yet.
 
@@ -76,6 +76,7 @@ begin
   for I := Requests.Count - 1 downto 0 do
     if Requests[I].Ended then
     begin
+      Requests[I].WaitFor;
       Answer := Default(TGocciaModuleProviderAnswer);
       Answer.Kind := mpaSource;
       Answer.Source := Requests[I].Text;
@@ -140,11 +141,11 @@ hello, Ada
 
 One module may be what several entries and `import()`s wait for. They go on in the order they began to wait, each in a job of its own, and one that still lacks another module goes on waiting. A module runs once, whoever imports it, and the modules of a graph run in the order they would have without a wait, cycles and top-level `await` included. `import defer` waits for the module's source like any import, and still runs it only when it is first used.
 
-When a module fails, only the imports whose graph it is in fail, without waiting for the rest of that graph. The others stay. An entry fails with the module's message at the line of its import declaration, and `RunPending` returns that error when the entry had been left waiting. Its `ErrorName` is `RuntimeError`, as for every static import that does not load, unless the host's was `RangeError`.
+When a module fails, only the imports whose graph it is in fail, without waiting for the rest of that graph. The others stay. When the module could not be had, the entry fails with that message, located at the import declaration that names the module, which may stand in another module of the graph. `ErrorName` is then `RuntimeError`, as for every static import that does not load, unless the host's was `RangeError`. A module whose source does not compile fails the entry with a `SyntaxError` located in that source. `RunPending` returns the error when the entry had been left waiting.
 
 ### A Run
 
-`Run` and `RunArtifact` wait too, as long as something is left that could bring the module: a timer, a `fetch`, or the host's own [work source](raw-values.md#asynchronous-host-work), which reports its requests in `HasPending` and calls `SupplyModule` or `ResumeImports` from `Pump`. When nothing is left, nobody can answer any more, and the run fails at the import declaration with `The module 'app:/greeting.js' never came, and nothing is left that could supply it`. A host that supplies modules from its own loop uses [`Start` and `RunPending`](running-in-steps.md) instead, which never fail for that reason.
+`Run` and `RunArtifact` wait too, as long as something is left that could bring the module: a timeout, a `fetch`, or the host's own [work source](raw-values.md#asynchronous-host-work), which reports its requests in `HasPending` and calls `SupplyModule` or `ResumeImports` from `Pump`. When nothing is left, nobody can answer any more, and the run fails at the import declaration with `The module 'app:/greeting.js' never came, and nothing is left that could supply it`. A host that supplies modules from its own loop uses [`Start` and `RunPending`](running-in-steps.md) instead, which never fail for that reason.
 
 An entry that an earlier `Start` left waiting goes on in a `Run` when its module comes. When it does not, it goes on waiting afterwards and does not fail that run.
 
@@ -154,7 +155,7 @@ The time a host takes to answer counts against no limit while `RunPending` waits
 
 ### Where Nothing Can Wait
 
-A globals module, a manifest and any other module the host loads to set the engine up run to their end at once, as does a load that starts inside a host callback, such as a provider that itself runs an import. There a module that comes later is an error: `The module 'app:/greeting.js' comes later, and nothing can wait for it here`. The callback may still answer with the module at once.
+A globals module, a [host environment](host-environment.md) module, a manifest and any other module the host loads to set the engine up run to their end at once, as does a load that starts inside a host callback, such as a provider that itself runs an import. There a module that comes later is an error: `The module 'app:/greeting.js' comes later, and nothing can wait for it here`. The callback may still answer with the module at once.
 
 ## A Callback for Every Name
 
@@ -167,9 +168,9 @@ The engine looks at a specifier in this order, and the first that knows it suppl
 3. **The `Resolver`**: its aliases and its import map, which may also map a path; then the file, for a path; then `node_modules`, for a name, where it grants the walk. Without a `Resolver` only paths are known. What is found is read under [the read rules](embedding.md#capabilities-and-audit), and a file that is missing or may not be read is an error, also when an alias named it.
 4. **The callback**, for a name that none of these knows. It is never asked for a path or a `file:` URL.
 
-Aliases and import maps name files. A resolver class of the host's own can also answer with an address that is no file, such as `app:/lib/b.js`: that is the module registered there, or the callback's.
+Aliases and import maps name files. A resolver class of the host's own can also answer with an address that is no file, such as `app:/lib/b.js`: that is the module registered there, or the callback's. When it does not know a name it raises `EModuleNameUnknown` (unit `Goccia.ModuleResolver`), as the engine's own does; after any other exception, `EModuleNotFound` included, the import fails and the callback is not asked.
 
-The callback adds names. A file that a script may not read stays out of reach, and every name another step knows still means the same module. One thing changes: while a callback is set, a relative specifier in a virtual module never means a file of the working directory. Names in the `goccia:` namespace are the engine's, and an unknown one is an error. The callback works in a [`Bare`](embedding.md#runtime-extensions) engine as well. Its modules have no source phase, so `import source` and typed imports of them fail. The modules a host loads to set the engine up do not reach it. `import.meta.resolve` returns such a name as it is, without asking.
+The callback adds names. A file that a script may not read stays out of reach, and every name another step knows still means the same module. One thing changes: while a callback is set, a relative specifier in a virtual module with an address such as `app:/a.js` is the callback's to answer, where it could mean a file of the working directory before. In a module the callback supplied it never means a file. Names in the `goccia:` namespace are the engine's, and an unknown one is an error. The callback works in a [`Bare`](embedding.md#runtime-extensions) engine as well. Its modules have no source phase, so `import source` and typed imports of them fail. A globals module and a manifest do not reach it. `import.meta.resolve` returns such a name as it is, without asking.
 
 The callback is an import setting: it is [in force from when it is set](embedding.md#module-resolution) until it is changed or set to `nil`. Like a provider it runs on the engine's thread, must not let a Pascal exception escape, and may return `False` with a pending error instead of answering. A module it supplied is not asked for again in the same realm, and stays there when the callback is changed or cleared. Registering its name afterwards is refused.
 

@@ -567,8 +567,8 @@ type
       The resolver (an import map, aliases, node_modules) is not owned; nil for relative and absolute paths only }
     property Resolver: TModuleResolver read FResolver write SetResolver;
     { asked for each module whose name nothing else knows: no mock, native, provided or virtual module has it, and the
-      resolver neither maps nor finds it (docs/late-modules.md, A Callback for Every Name). It answers as a provider does, and
-      is told which module imports it; never asked for a file's path or URL or a goccia: name; nil for none }
+      resolver neither maps nor finds it (docs/late-modules.md, A Callback for Every Name). For a relative specifier in a
+      module that is no file it comes before the resolver. It answers as a provider does, and is told which module imports it; never asked for a file's path or URL or a goccia: name; nil for none }
     property ModuleFallback: TModuleFallback read FModuleFallback write SetFallback;
     { each module file's bytes before they load (the resolver's provider packages checked against their pins);
       nil for none }

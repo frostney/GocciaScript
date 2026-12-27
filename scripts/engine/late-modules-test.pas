@@ -20,7 +20,8 @@ uses
   Goccia.HostAPI,
   Goccia.Modules.Resolver,
   Goccia.Promise,
-  Goccia.VM;
+  Goccia.VM,
+  TestingPascalLibrary;
 
 type
   TWakes = class(TThread)
@@ -42,6 +43,8 @@ type
   public
     Host: THost;
     Arrivals: TStringList;
+    { its next Pump resumes the waiting imports and then fails }
+    Fails: Boolean;
     constructor Create(AHost: THost);
     destructor Destroy; override;
     function Mark: QWord; override;
@@ -62,6 +65,8 @@ type
     Ready, Early: TStringList;
     { the callbacks collect garbage }
     Collects: Boolean;
+    { the callbacks know no module that is not in Ready, and keep no account of it }
+    Refuses: Boolean;
     { a JavaScript manifest that the next callback loads }
     Manifest: UnicodeString;
     constructor Create(ABare: Boolean = False);
@@ -141,6 +146,7 @@ end;
 function TMappingResolver.Resolve(const AModulePath, AImportingFilePath: string): string;
 begin
   if AModulePath = 'mapped-away' then Exit('app:mapped/away.js');
+  if AModulePath = 'mapped-virtual' then Exit('app:virtual');
   Result := inherited Resolve(AModulePath, AImportingFilePath);
 end;
 
@@ -170,12 +176,18 @@ end;
 
 function TArrivals.HasPending: Boolean;
 begin
-  Result := Arrivals.Count > 0;
+  Result := Fails or (Arrivals.Count > 0);
 end;
 
 function TArrivals.Pump(ATimeoutMs: Cardinal): Boolean;
 var Name, Source: string;
 begin
+  if Fails then
+  begin
+    Fails := False;
+    Host.Engine.ResumeImports;
+    Exit(ThrowTypeError('the pump fails'));
+  end;
   Result := True;
   if (ATimeoutMs = 0) or (Arrivals.Count = 0) then Exit;
   Name := Arrivals.Names[0];
@@ -230,8 +242,13 @@ begin
 end;
 
 function THost.Fallback(const ASpecifier, AImporter: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
-var Path, Err: UnicodeString;
+var Path, Err: UnicodeString; Defined: Boolean;
 begin
+  if Refuses and (Ready.IndexOfName(string(ASpecifier)) < 0) then
+  begin
+    AAnswer.Kind := mpaUnknown;
+    Exit(True);
+  end;
   if Asked <> '' then Asked := Asked + ' ';
   Asked := Asked + string(ASpecifier);
   if AImporter <> '' then Asked := Asked + '<' + string(AImporter);
@@ -247,7 +264,8 @@ begin
   begin
     Path := Manifest;
     Manifest := '';
-    Check(Engine.DefineModuleManifestVirtualModules(Path, Err), 'a manifest in a callback: ' + string(Err));
+    Defined := Engine.DefineModuleManifestVirtualModules(Path, Err);
+    Check(Defined, 'a manifest in a callback: ' + string(Err));
   end;
   if Early.IndexOfName(string(ASpecifier)) >= 0 then
     Check(Supply(ASpecifier, UnicodeString(Early.Values[string(ASpecifier)])), 'a module supplied while it is asked for');
@@ -523,7 +541,7 @@ end;
 
 { SupplyModule and ResumeImports beside each other }
 procedure CheckBoth(Host: THost);
-var Engine: TGocciaEngine; R: TGocciaRunResult;
+var Engine: TGocciaEngine; R: TGocciaRunResult; Work: TArrivals;
 begin
   Engine := Host.Engine;
   { an answer that ResumeImports hands on is spent: a module that failed is asked for again }
@@ -534,8 +552,15 @@ begin
   Engine.ResumeImports;
   CheckWaits(Host.Step, 'the slow module still waits');
   Expect(Host.Printed + '|' + Host.TakeAsked, 'not now|app:slow</slow.mjs', 'the failure is handed on, the other asked for');
-  CheckWaits(Engine.Start('/retries.mjs', 'import("app:fails").then(() => console.log("now"));'), 'retries');
+  CheckWaits(Engine.Start('/retries.mjs', 'import("app:fails").catch((e) => console.log(e.message));'), 'retries');
   Expect(Host.TakeAsked, 'app:fails</retries.mjs', 'a module that failed is asked for again');
+  { and so is a failure that came between ResumeImports and the step }
+  Engine.ResumeImports;
+  Check(Host.Fail('app:fails', '', 'not yet'), 'a failure after ResumeImports');
+  CheckWaits(Host.Step, 'the slow module waits on');
+  Expect(Host.Printed + '|' + Host.TakeAsked, 'not yet|app:slow</slow.mjs', 'a failure after ResumeImports');
+  CheckWaits(Engine.Start('/retries-too.mjs', 'import("app:fails").then(() => console.log("now"));'), 'retries');
+  Expect(Host.TakeAsked, 'app:fails</retries-too.mjs', 'it is asked for again as well');
   { an answer between ResumeImports and the step that asks is taken, and nobody is asked }
   Engine.ResumeImports;
   Check(Host.Supply('app:fails', '') and Host.Supply('app:slow', ''), 'an answer after ResumeImports');
@@ -544,6 +569,101 @@ begin
   if R.HasPending then R := Host.Step;
   Expect(Host.Printed, 'now', 'an answer after ResumeImports');
   Host.TakeAsked;
+
+  { host work that resumes the imports and then fails undoes that attempt: the next step makes it, with the answer that
+    came before, and asks for what has none }
+  Work := TArrivals.Create(Host);
+  try
+    CheckWaits(Engine.Start('/pumped.mjs', 'import { v } from "app:pumped"; import "app:asked"; console.log(v);'), 'pumped');
+    Host.TakeAsked;
+    Check(Host.Supply('app:pumped', 'export const v = "pumped";'), 'app:pumped is waited for');
+    Work.Fails := True;
+    R := Host.Step;
+    CheckFailed(R, 'the pump fails', 'a pump');
+    Check(R.Waiting and (R.NextDueMs = 0), 'the entry goes on in the next step: ' + Describe(R));
+    Expect(Host.TakeAsked, '', 'the attempt was undone');
+    Host.Ready.Values['app:asked'] := 'console.log("asked");';
+    CheckDone(Host.Step, 'the step after the pump that failed');
+    Expect(Host.Printed + '|' + Host.TakeAsked, 'asked pumped|app:asked</pumped.mjs', 'the step after the pump that failed');
+  finally
+    Work.Free;
+  end;
+end;
+
+{ a script can make up any number of names: one that gets no module leaves nothing behind that it would not leave in an
+  engine without a callback }
+procedure CheckMemory(Host: THost);
+var Engine: TGocciaEngine; Before, Kept, Usual: Int64;
+
+  { what COUNT imports of new names keep, in the engine and beside it }
+  function Keeps(const APrefix, AOptions: string): Int64;
+  const
+    COUNT = 200;
+  var Start: Int64;
+  begin
+    CheckDone(Engine.Start(UnicodeString('/first-' + APrefix + '.mjs'), UnicodeString(Format('tries(5, "first-%s", %s);',
+      [APrefix, AOptions]))), APrefix);
+    CollectMinor;
+    CollectMajor;
+    Start := Int64(GetFPCHeapStatus.CurrHeapUsed) + HeapNativeBytes;
+    CheckDone(Engine.Start(UnicodeString('/tries-' + APrefix + '.mjs'), UnicodeString(Format('tries(%d, "%s", %s);',
+      [COUNT, APrefix, AOptions]))), APrefix);
+    Expect(Host.Printed, '5 ' + IntToStr(COUNT), APrefix);
+    CollectMinor;
+    CollectMajor;
+    Result := Int64(GetFPCHeapStatus.CurrHeapUsed) + HeapNativeBytes - Start;
+  end;
+
+begin
+  Engine := Host.Engine;
+  CheckDone(Engine.Start('/tries.mjs', 'const big = "x".repeat(50000); globalThis.tries = async (n, prefix, options) => {' +
+    ' let refused = 0; let i = 0; while (i < n) {' +
+    ' try { await import(prefix + i + big, options); } catch (e) { if (!(e instanceof RangeError)) refused += 1; } i += 1; }' +
+    ' console.log(refused); };'), 'tries');
+  Engine.ModuleFallback := nil;
+  Usual := Keeps('without', 'undefined');
+  Engine.ModuleFallback := Host.Fallback;
+  Host.Refuses := True;
+  Kept := Keeps('app:plain', 'undefined');
+  Check(Kept < Usual + 2 * 1024 * 1024, Format('names without a module keep %d bytes, %d without a callback', [Kept, Usual]));
+  Kept := Keeps('app:typed', '{ with: { type: "json" } }');
+  Check(Kept < Usual + 2 * 1024 * 1024, Format('names of typed imports keep %d bytes, %d without a callback', [Kept, Usual]));
+  { while imports wait for them the names count as the engine's memory }
+  Host.Refuses := False;
+  Before := HeapNativeBytes - HeapPermanentBytes;
+  Check(Engine.Start('/waiting.mjs', 'let i = 0; while (i < 20) { tries(1, "app:waiting" + i); i += 1; }').Ok, 'names that wait');
+  Kept := HeapNativeBytes - HeapPermanentBytes - Before;
+  Check(Kept > 20 * 100000, Format('names that wait count %d bytes', [Kept]));
+  Engine.MaxInstructions := 100000;
+  Engine.Start('/spins.mjs', 'while (true);');
+  Engine.MaxInstructions := 0;
+  Kept := HeapNativeBytes - HeapPermanentBytes - Before;
+  Check(Kept < 1000000, Format('names whose wait was dropped count %d bytes', [Kept]));
+  Host.TakeAsked;
+end;
+
+{ a module that sets the engine up may be the callback's, which has to have it at once }
+procedure CheckEnvironment(Host: THost);
+const
+  SOURCE = 'export const epochNanoseconds = () => 5000000n; export const monotonicNanoseconds = () => 0n;' +
+    'export const timeZoneIdentifier = () => "UTC"; export const random = () => 0.5;';
+var R: TGocciaRunResult; Dir: string; F: TStringList;
+begin
+  Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-late-environment-'));
+  F := TStringList.Create;
+  try
+    F.Text := 'export * from "app:environment";';
+    F.SaveToFile(Dir + 'environment.mjs');
+    Host.Engine.HostEnvironment := UnicodeString(Dir + 'environment.mjs');
+    R := Host.Engine.Start('/main.mjs', 'console.log(Date.now());');
+    CheckFailed(R, '''app:environment'' comes later, and nothing can wait for it here', 'a host environment');
+    Host.Ready.Values['app:environment'] := SOURCE;
+    CheckDone(Host.Engine.Start('/main2.mjs', 'console.log(Date.now());'), 'a host environment the callback has');
+    Expect(Host.Printed, '5', 'a host environment the callback has');
+  finally
+    F.Free;
+    RemoveTempTree(Dir);
+  end;
 end;
 
 { one arrival and everything that waits for it }
@@ -812,6 +932,12 @@ begin
     Expect(StringReplace(Host.TakeAsked, Dir, '', [rfReplaceAll]), 'app:beside-virtual.js<app:virtual ' +
       'app:dir/main.js<beside-all.mjs app:up.js<app:dir/main.js bare<beside-all.mjs pkg/main<beside-all.mjs ' +
       'pkg/part.js<pkg/main', 'supplied modules');
+    { however the relative specifier is written }
+    Host.Ready.Values['app:dir/slashes.js'] := 'export { from } from ".//file.mjs";';
+    Host.Ready.Values['bare-slashes'] := 'export { from } from ".//file.mjs";';
+    Host.Ready.Values['app:dir//file.mjs'] := 'export const from = "supplied";';
+    Names(SAYS + 'await say("app:dir/slashes.js"); await say("bare-slashes");', 'app:dir/slashes.js<entry ' +
+      'app:dir//file.mjs<app:dir/slashes.js bare-slashes<entry', 'supplied no');
     { an address the resolver gives, and what is beside it }
     Host.Ready.Values['app:mapped/away.js'] := 'export { from } from "./beside.js";';
     Host.Ready.Values['app:mapped/beside.js'] := 'export const from = "mapped";';
@@ -824,7 +950,7 @@ begin
     Expect(Host.Printed, '5', 'a cycle through the entry');
     Host.TakeAsked;
     { a provider that loads a manifest before it says that its module comes later }
-    Write('manifest.mjs', 'export default { "app:from-manifest": "export const m = 1;" };');
+    Write('manifest.mjs', 'export default { "app:from-manifest": { content: "export const m = 1;" } };');
     Host.Manifest := UnicodeString(Dir + 'manifest.mjs');
     CheckWaits(Engine.Start(Dir + 'nests.mjs', 'import { v } from "app:nests"; import { m } from "app:from-manifest";' +
       'console.log(v + m);'), 'a callback that loads a manifest');
@@ -841,6 +967,17 @@ begin
     Names('try { await import("app:typed", { with: { type: "json" } }); } catch (e) { console.log(e.name); }' +
       'console.log(import.meta.resolve("bare"), import.meta.resolve("app:x/y.js"), import.meta.resolve("mapped") ===' +
       'import.meta.resolve("./aliased.mjs"));', '', 'TypeError bare app:x/y.js true');
+
+    { a virtual module keeps its source phase, also under a name that was refused before }
+    Host.Refuses := True;
+    Names(SAYS + 'await say("app:virtual-later");', '', 'no');
+    Host.Refuses := False;
+    Check(Engine.DefineInlineVirtualModule('app:virtual-later=export const from = 1;', '', Err), string(Err));
+    Engine.JSModuleSources := True;
+    Names('for (const n of ["app:virtual", "mapped-virtual", "app:virtual-later", "bare"])' +
+      'await import.source(n).then((s) => console.log(typeof s), (e) => console.log(e.name));', '',
+      'object object object SyntaxError');
+    Engine.JSModuleSources := False;
 
     { a globals module sets the engine up: it asks nobody }
     Write('globals.mjs', 'import "app:for-globals"; export const g = 1;');
@@ -863,14 +1000,7 @@ begin
   finally
     Engine.Resolver := nil;
     Resolver.Free;
-    DeleteFile(Dir + 'file.mjs');
-    DeleteFile(Dir + 'beside.mjs');
-    DeleteFile(Dir + 'aliased.mjs');
-    DeleteFile(Dir + 'globals.mjs');
-    DeleteFile(Dir + 'late-globals.mjs');
-    DeleteFile(Dir + 'ring.mjs');
-    DeleteFile(Dir + 'manifest.mjs');
-    RemoveDir(Dir);
+    RemoveTempTree(Dir);
   end;
 end;
 
@@ -924,6 +1054,8 @@ begin
   Part('one arrival for all', @CheckShared);
   Part('both ways to answer', @CheckBoth);
   Part('limits and exceptions', @CheckStops);
+  Part('names without a module', @CheckMemory);
+  Part('a host environment', @CheckEnvironment);
   Part('a script''s loader', @CheckScriptLoader);
   Part('names', @CheckNames);
   Part('a program in memory', @CheckBare, True);

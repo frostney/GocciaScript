@@ -3344,7 +3344,7 @@ end;
 
 { Evaluate(): the promise of the module's evaluation (its cycle root's), P when the caller has one for an evaluation that
   has not begun }
-function EvaluateModule(M: TModRec; P: TValue): TValue; overload;
+function EvaluateModule(M: TModRec; P: TValue = VUndefined): TValue;
 var Stack: TList<TModRec>; Index, I: Integer;
 begin
   if (M.Status in [msEvaluatingAsync, msEvaluated]) and (M.CycleRoot <> nil) then M := M.CycleRoot;
@@ -3371,11 +3371,6 @@ begin
     Stack.Free;
   end;
   Result := GetRoot(M, rCap);
-end;
-
-function EvaluateModule(M: TModRec): TValue; overload;
-begin
-  Result := EvaluateModule(M, VUndefined);
 end;
 
 { NSDeferHook: EnsureDeferredNamespaceEvaluation, EvaluateModuleSync }

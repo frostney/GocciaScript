@@ -27,8 +27,8 @@ promise of its evaluation. Every attempt loads what has come and asks for the re
 entry is linked and evaluated. A Script's imports do the same, and the Script runs after them. The three entries then
 need nothing of their own: `Start` and `StartArtifact` return with the entry waiting, as at a top-level `await`.
 
-**`Run` waits while something is left that could bring the module, and then fails.** A timer, a `fetch` or the host's work
-source may lead to an answer. When none is left, no code of the host runs before `Run` returns, so nothing can answer.
+**`Run` waits while something is left that could bring the module, and then fails.** A timeout, a `fetch` or the host's
+work source may lead to an answer. When none is left, no code of the host runs before `Run` returns, so nothing can answer.
 The entry makes one last attempt, in which a missing module is an error, so the failure names the module and stands at
 its import declaration. An entry of an earlier step does not fail a run that is not its own, as ADR 0359 has it.
 
@@ -51,9 +51,10 @@ module may be there by then.
    address that a host's own resolver gives and that is no file goes to the callback;
 4. the callback, never for a path or a `file:` URL.
 
-So it takes no name from anything else that knows it. It does not stand in for a file that is missing or that a script
+So it takes no name from anything else that knows it. Beside a module that is no file it comes before the resolver,
+because a relative specifier there names no file. It does not stand in for a file that is missing or that a script
 may not read, and it is not told about such attempts. A name of the `goccia:` namespace is the engine's own, known or
-not. The loads that set the engine up do not reach it, as they reach none of a run's settings. A resolver says with an
+not. A globals module and a manifest do not reach it, as they reach none of a run's settings. A resolver says with an
 error type of its own (`EModuleNameUnknown`) that it does not know a name; any other failure of its stays an error, so a
 package that is broken is not replaced by the callback's module.
 
@@ -76,8 +77,10 @@ its messages, but two modules that import the same name get the same module.
 - A host that answers `mpaLater` for a module an entry imports statically now gets a waiting entry where it got an error.
 - A provider is asked once for a module while imports wait for it, not at each attempt, until the host answers or calls
   `ResumeImports`.
-- A relative specifier in a virtual or supplied module is never a file of the working directory while a host has a
-  callback set.
+- While a host has a callback set, a relative specifier in a virtual module with an address is the callback's, where it
+  could be a file of the working directory before. In a module the callback supplied it is never a file.
+- A script can make up any number of names, so one that got no module leaves no more behind than it does without a
+  callback, and those the engine keeps count as its memory.
 - A name the callback supplied can no longer be registered as a native or provided module.
 - `libgoccia` ([#864](https://github.com/frostney/GocciaScript/issues/864)) can wrap the callback and `SupplyModule` as
   they are.
