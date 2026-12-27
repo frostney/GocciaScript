@@ -1,0 +1,84 @@
+#!/bin/bash
+# scripts/engine/watchdog-test.sh [GOCCIA]: the engine binary's development watchdog (GOCCIA_WATCHDOG=N) ends a run
+# that goes on for more than N seconds with exit status 9, after printing the frames of the run it ends, innermost
+# first, each as its function's name and line (#3701): while a nested call loops, while a native call blocks, and
+# while a loop the JIT compiled runs. A value that is not a whole number of seconds from 1 up is refused as an
+# invalid option value is, with the same exit status. Prints one line per failing case and exits 1 when any fails.
+set -u
+ENGINE=${1:-build/engine/goccia}
+D=$(mktemp -d)
+trap 'rm -rf "$D"' EXIT
+fails=0
+
+fail() {
+  echo "FAIL $1"
+  fails=$((fails + 1))
+}
+
+# watch NAME SOURCE EXPECTED-LINE...: runs SOURCE under GOCCIA_WATCHDOG=1 and expects exit status 9 and stderr
+# holding each expected line, in that order, after the "watchdog: N frames" line (extra environment: $WATCH_ENV)
+watch() {
+  local name=$1 src=$2 got rc want rest
+  shift 2
+  printf '%s\n' "$src" > "$D/$name.js"
+  got=$(env GOCCIA_WATCHDOG=1 ${WATCH_ENV:-} timeout 30 "$ENGINE" "$D/$name.js" 2>&1 >/dev/null); rc=$?
+  if [ $rc -ne 9 ]; then
+    fail "$name: exit $rc, want 9; output: $got"
+    return
+  fi
+  case $got in
+    "watchdog: "*" frames"*) ;;
+    *) fail "$name: no frame count; output: $got"; return ;;
+  esac
+  rest=$got
+  for want in "$@"; do
+    case $rest in
+      *"$want"*) rest=${rest#*"$want"} ;;
+      *) fail "$name: no line '$want' in order; output: $got"; return ;;
+    esac
+  done
+}
+
+# a loop two calls deep: the looping function, its caller at the call, the script at its call
+watch nested 'function spin() {
+  while (true) {}
+}
+function outer() {
+  spin();
+}
+outer();' "watchdog: 3 frames" $'\n  spin line ' $'\n  outer line 5' $'\n  <script> line 7'
+
+# a native call that blocks: the frames of the code that called it
+watch native 'function wait() {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000);
+}
+wait();' "watchdog: 2 frames" $'\n  wait line 2' $'\n  <script> line 4'
+
+# a loop the JIT compiled (where it compiles: Linux on x86-64)
+if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+  WATCH_ENV='GOCCIA_JIT=1 GOCCIA_JIT_HOT=1' watch jit 'function count() {
+  let n = 0;
+  for (;;) { n = (n + 1) | 0; }
+}
+count();' "watchdog: 2 frames" $'\n  count line ' $'\n  <script> line 5'
+fi
+
+# values that are not a whole number of seconds from 1 up: refused as an invalid option value is, with its status
+printf '%s\n' 'console.log("ran");' > "$D/ok.js"
+timeout 30 "$ENGINE" --timeout=abc "$D/ok.js" > /dev/null 2>&1; usage_rc=$?
+case $usage_rc in 0|9) fail "--timeout=abc: exit $usage_rc" ;; esac
+for value in abc 1.5 0 -1 2147484 ' 3' '$10' 0x10; do
+  got=$(GOCCIA_WATCHDOG=$value timeout 30 "$ENGINE" "$D/ok.js" 2>&1); rc=$?
+  want="Invalid value for GOCCIA_WATCHDOG: $value (a whole number of seconds from 1 to 2147483)"
+  if [ $rc -ne $usage_rc ] || [ "$got" != "$want" ]; then
+    fail "GOCCIA_WATCHDOG='$value': exit $rc, output: $got (want exit $usage_rc, as --timeout=abc: $want)"
+  fi
+done
+
+# the largest value is taken, and a run that ends first is not stopped
+got=$(GOCCIA_WATCHDOG=2147483 timeout 30 "$ENGINE" "$D/ok.js" 2>&1); rc=$?
+if [ $rc -ne 0 ] || [ "$got" != ran ]; then
+  fail "GOCCIA_WATCHDOG=2147483: exit $rc, output: $got (want exit 0: ran)"
+fi
+
+[ $fails -eq 0 ] || exit 1

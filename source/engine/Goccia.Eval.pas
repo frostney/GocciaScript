@@ -677,12 +677,13 @@ end;
 { a module with lazy functions: as LazyParseAndCompile, goal 3 }
 function LazyParseAndCompileModule(const Source, FileName: UnicodeString; Id: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; var Err, ErrName: UnicodeString; out Ok: Boolean): Boolean;
-var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram;
+var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; SrcMark: Integer;
 begin
   Result := False;
   Ok := False;
   LS := nil;
   PP := nil;
+  SrcMark := LazySourceMark;
   try
     try
       { the scanner skips a hashbang as it is created, looking at the limits as it goes }
@@ -743,6 +744,8 @@ begin
     Prog.Free;
     P.Free;
     L.Free;
+    { a failed compile's templates are gone (CompileProgram), and with them every stub that read this source }
+    if not Ok then FreeLazySourcesFrom(SrcMark);
   end;
 end;
 
@@ -752,11 +755,13 @@ end;
 function LazyParseAndCompile(const Source, FileName: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString;
   out Ok: Boolean): Boolean;
 var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; ErrName: UnicodeString;
+  SrcMark: Integer;
 begin
   Result := False;
   Ok := False;
   LS := nil;
   PP := nil;
+  SrcMark := LazySourceMark;
   try
     try
       { the scanner skips a hashbang as it is created, looking at the limits as it goes }
@@ -820,6 +825,8 @@ begin
     Prog.Free;
     P.Free;
     L.Free;
+    { a failed compile's templates are gone (CompileProgram), and with them every stub that read this source }
+    if not Ok then FreeLazySourcesFrom(SrcMark);
   end;
 end;
 
@@ -898,9 +905,12 @@ var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: T
   NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveUpNames: array of PStr; SaveName: PStr; SaveRange: TGocciaLazySourceText;
   Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
+  Failed, Stopped: Boolean;
 begin
-  TS0 := GetNanoseconds;
   St := PLazyStub(T^.Lazy);
+  { a compile that failed on the source fails the same way again: its error, without a parse or a compile (#3005) }
+  if St^.Failed then Exit(ThrowError(St^.FailName, St^.FailMsg));
+  TS0 := GetNanoseconds;
   if St^.Src = nil then Exit(MaterializeSnapshotTemplate(T));
   LS := St^.Src;
   R := @LS.Recs[St^.Id];
@@ -912,6 +922,7 @@ begin
   L := nil; P := nil; Finder := nil;
   Msg := '';
   ErrorName := 'SyntaxError';
+  Failed := False;
   IsMethod := R^.CStart >= 0;
   Arena := TGocciaASTArena.Create;
   try
@@ -998,6 +1009,7 @@ begin
       on Ex: Exception do
       begin
         if IsEngineFault(Ex) then raise;
+        Failed := True;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
         { a first call deep in a recursion, which left the function too little native stack: any call's error there. Near
@@ -1009,10 +1021,20 @@ begin
         end;
         { the run's limits stopped the compile, or it failed after they were spent: the error is the abort's
           (RecordCompileFailure) }
-        if (Ex is ECompileStopped) or CompileStopDue(True) then
+        Stopped := (Ex is ECompileStopped) or CompileStopDue(True);
+        if Stopped then
         begin
           Msg := AbortErrorMessage;
           ErrorName := AbortErrorName;
+        end;
+        { the source's own error, which every later compile meets again: the parser's or the compiler's, not one the
+          run's limits, a memory refusal or the native stack left (a later call, a later run, may compile) }
+        if ((Ex is ECompileError) or (Ex is TGocciaError)) and not Stopped and
+           (Ex.Message <> SErrorNestingStackExhausted) then
+        begin
+          St^.Failed := True;
+          St^.FailName := ErrorName;
+          St^.FailMsg := Msg;
         end;
       end;
     end;
@@ -1030,7 +1052,7 @@ begin
   TS1 := GetNanoseconds;
   Inc(LazyCompileCount);
   Inc(LazyCompileNs, TS1 - TS0);
-  if Msg <> '' then Exit(ThrowError(ErrorName, Msg));
+  if Failed then Exit(ThrowError(ErrorName, Msg));
   Result := True;
 end;
 

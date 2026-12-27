@@ -319,6 +319,9 @@ jobs:
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
+      - name: The development watchdog prints the frames of the run it ends
+        run: bash scripts/engine/watchdog-test.sh build/engine/goccia
+
       - name: Compiled code keeps a run's instruction count, deadline, abort handle and frame limit, on built and cloned engines
         # it links against the runner's units, as an embedder's sandbox does
         run: |
@@ -783,6 +786,18 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
           timeout 120 build/charge-cut-nursery-test
+
+      - name: Heap verification reports a pointer to a moved nursery cell where it is stored, rooted or scanned
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/gc-verify-stale-test scripts/engine/gc-verify-stale-test.pas
+          bash scripts/engine/gc-verify-stale-test.sh build/gc-verify-stale-test
+
+      - name: A failed compile gives back its templates and is not repeated
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/failed-compile-templates-test scripts/engine/failed-compile-templates-test.pas
+          timeout 300 build/failed-compile-templates-test
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |

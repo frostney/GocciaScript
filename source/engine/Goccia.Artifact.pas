@@ -59,7 +59,8 @@ type
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
 { reads and verifies Size bytes at Data (borrowed for the call only): False with Err set when they are not a
   valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
-  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address).
+  long as it), and given back when the file fails after some of them were read; their ModuleId is ModuleId and
+  their SourceName RuntimeName (the module's logical address).
   A suspension's live register count is the compiler's proof, which a file cannot be trusted to carry: the verifier
   sets it to every register, unless KeepSuspensionLiveness says the bytes are this engine's own (Goccia.Modules'
   compiled module cache, which only passes bytes it knows this process wrote). }
@@ -1219,11 +1220,12 @@ end;
 
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
   out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean): Boolean;
-var R: TReader; St: TLoadState; I: Integer;
+var R: TReader; St: TLoadState; I, Mark: Integer;
 begin
   Result := False;
   A := Default(TGocciaArtifact);
   KeepLiveness := KeepSuspensionLiveness;
+  Mark := TemplateMark;
   try
     ReadHead(R, Data, Size, A.SourcePath);
     ReadProfile(R, A.Profile, A.Unrestricted);
@@ -1256,6 +1258,8 @@ begin
       Err := UnicodeString(E.Message);
       FreeAndNil(A.Info);
       A.Top := nil;
+      { the templates read before the file failed: nothing refers to them (#3005) }
+      FreeTemplatesFrom(Mark);
     end;
   end;
   KeepLiveness := False;

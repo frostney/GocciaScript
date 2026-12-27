@@ -194,7 +194,7 @@ implementation
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
   Goccia.NativeLimits, Goccia.ThreadState, Goccia.ProcessEncoding, Goccia.Error.Messages, Goccia.NativeStackBounds,
-  Goccia.DiagnosticPaths;
+  Goccia.DiagnosticPaths, Goccia.EngineFault;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -3284,6 +3284,7 @@ begin
   { a named function expression calls itself by its name, bound around it (CompileFuncExpr) }
   if (ffExpression in R^.Flags) and (R^.Name <> '') then ResolveUpval(FS, R^.Name);
   New(Stub);
+  Stub^.Failed := False;
   Stub^.Src := Src;
   Stub^.Id := Id;
   Stub^.CompileName := Name;
@@ -11841,7 +11842,7 @@ begin
   end;
 end;
 
-function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+function CompileLazyFunctionIn(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
   const SourceName: UnicodeString): PFuncTemplate;
 var C: TCompiler; Outer: TFuncState; OT: PFuncTemplate; St: PLazyStub; I: Integer;
 begin
@@ -11953,7 +11954,7 @@ begin
     TranslateTemplatePositions(T^.Children[I], Map);
 end;
 
-function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
+function CompileProgramIn(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
   const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
 var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocciaASTNode>; Strict: Boolean;
@@ -12141,6 +12142,43 @@ begin
     C.ModPublish.Free;
     Nodes.Free;
     C.Free;
+  end;
+end;
+
+{ A compile that fails gives back every template it registered (#3005): no function, closure or frame refers to
+  them, and without this they stayed until the engine ended, a lazy function's at each call. An engine fault ends
+  the engine, which frees them then. }
+function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
+  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
+  const ProfileSourceName: UnicodeString; SourceMap: TGocciaSourceMap): PFuncTemplate;
+var Mark: Integer;
+begin
+  Mark := TemplateMark;
+  try
+    Result := CompileProgramIn(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, ProfileSourceName,
+      SourceMap);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
+  end;
+end;
+
+function CompileLazyFunction(const Params: TGocciaParameterArray; Body: TGocciaASTNode; Stub: Pointer;
+  const SourceName: UnicodeString): PFuncTemplate;
+var Mark: Integer;
+begin
+  Mark := TemplateMark;
+  try
+    Result := CompileLazyFunctionIn(Params, Body, Stub, SourceName);
+  except
+    on E: Exception do
+    begin
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
+    end;
   end;
 end;
 

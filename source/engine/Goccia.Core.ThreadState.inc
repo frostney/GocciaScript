@@ -69,6 +69,8 @@ ThreadStateAdd(EphKeyTop, SizeOf(EphKeyTop), 'Goccia.Core.EphKeyTop');
 ThreadStateAdd(RememberedList, SizeOf(RememberedList), 'Goccia.Core.RememberedList');
 ThreadStateAdd(RememberedTop, SizeOf(RememberedTop), 'Goccia.Core.RememberedTop');
 ThreadStateAdd(InMinor, SizeOf(InMinor), 'Goccia.Core.InMinor');
+ThreadStateAdd(NurseryStarts, SizeOf(NurseryStarts), 'Goccia.Core.NurseryStarts');
+ThreadStateAdd(NurseryStartsMapped, SizeOf(NurseryStartsMapped), 'Goccia.Core.NurseryStartsMapped');
 ThreadStateAdd(StructBytes, SizeOf(StructBytes), 'Goccia.Core.StructBytes');
 ThreadStateAdd(PermBytes, SizeOf(PermBytes), 'Goccia.Core.PermBytes');
 ThreadStateAdd(ChargeCheckAt, SizeOf(ChargeCheckAt), 'Goccia.Core.ChargeCheckAt');

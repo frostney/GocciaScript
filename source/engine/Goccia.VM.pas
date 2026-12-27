@@ -3400,7 +3400,7 @@ begin
 end;
 
 procedure ScanRoots;
-var I: Integer;
+var I, J: Integer;
 begin
   ClearDeadPastStackTop;
   if GCVerify then
@@ -3411,6 +3411,17 @@ begin
     for I := 0 to ExtraRootCount - 1 do CheckRoot(ExtraRoots[I]^, 'extra', I);
     for I := 0 to TempTop - 1 do CheckRoot(TempRoots[I], 'temp', I);
     CheckRoot(GlobalObj, 'global', 0);
+    for I := 0 to GLexCount - 1 do CheckRoot(GLexCells[I], 'global lexical', I);
+    for I := 0 to High(RealmValSlots) do CheckRoot(RealmValSlots[I]^, 'realm slot', I);
+    for J := 0 to High(Realms) do
+      if J <> CurRealm then
+      begin
+        for I := 0 to High(Realms[J].Vals) do CheckRoot(Realms[J].Vals[I], 'realm value', I);
+        for I := 0 to Realms[J].GLexCount - 1 do CheckRoot(Realms[J].GLexCells[I], 'realm global lexical', I);
+      end;
+    CheckRoot(Pending, 'pending', 0);
+    CheckRoot(CurNewTarget, 'new.target', 0);
+    CheckRoot(ConstructNT, 'construct new.target', 0);
   end;
   for I := 0 to StackTop - 1 do GCVisit(VStack[I]);
   for I := 0 to FrameTop - 1 do
