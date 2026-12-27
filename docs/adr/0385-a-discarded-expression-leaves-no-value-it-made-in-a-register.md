@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-27
 **Area:** `compiler`, `gc`, `bytecode`
-**Related:** [Garbage Collector](../garbage-collector.md#collections), [ADR 0209](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md), [#3687](https://github.com/frostney/GocciaScript/issues/3687), [#3692](https://github.com/frostney/GocciaScript/issues/3692)
+**Related:** [Garbage Collector](../garbage-collector.md#collections), [ADR 0209](0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md), [#3687](https://github.com/frostney/GocciaScript/issues/3687), [#3692](https://github.com/frostney/GocciaScript/issues/3692), [#3695](https://github.com/frostney/GocciaScript/issues/3695)
 
 ## Context
 
@@ -14,9 +14,10 @@ register. In a loop that is the next turn's write, so under `--max-memory` a loo
 `big.repeat(9) + x` held two results at once and every other allocation was refused (1000 of 2000).
 
 What writes a register last depends on the expression's shape: `new X()` builds the object at a base past the result
-register and moves it back; an array or object literal builds in a temporary and moves it; a call statement
-already reuses the result register as its base, so the callee load overwrites it first, but the result then stays.
-Clearing only the result register left an array literal's elements alive in theirs.
+register, where the VM also writes it to the constructor's `this` one register up, and moves it back; an array or
+object literal builds in a temporary and moves it; a call statement already reuses the result register as its base,
+so the callee load overwrites it first, but the result then stays. Clearing only the result register left an array
+literal's elements alive in theirs.
 
 The array and call registers are on every hot path, so the clear has to cost as little as possible in each tier: the
 interpreter, FastLoop, the baseline JIT and the optimizing tier. The opcode set and the bytecode format stay as they
@@ -24,60 +25,76 @@ are.
 
 Other places were weighed:
 
-- **A discard flag on the call.** The callee's return would skip writing its result. That is a new operand meaning,
-  so a new bytecode format; every return path in every tier would test it; and literals, `new`, binary expressions
-  and `await` would still need a clear of their own.
+- **A discard flag on the call.** The callee's return would write its result to a scratch slot instead. That is a
+  new operand meaning, so a new bytecode format, and every tier's call would carry it; literals, `new`'s `this`,
+  binary expressions and `await` would still need a clear of their own.
 - **`opClose` over the range.** It clears a range in one instruction, but the baseline JIT runs it through a helper
   call and FastLoop does not run it at all, so each loop turn would leave FastLoop or pay a call.
 - **Clear at the start of the next statement.** A loop's own machinery (the iterator's `next`, the condition) runs
   between the end of one turn and the start of the next, with the value still alive.
 - **Clear only inside loops.** Straight-line code that allocates twice would still hold the first result.
-- **Let the collector skip dead registers by liveness.** It needs the current instruction of every frame, which
-  FastLoop and the JIT do not keep up to date at an allocation; a mistake frees a live value.
+- **Let the collector skip dead registers by liveness.** It needs the current instruction of every frame at a
+  collection. The baseline JIT stores it before each helper call, but FastLoop does not keep it, and a liveness table
+  per instruction is new data in the bytecode format; a mistake frees a live value.
 
 ## Decision
 
 - **`ExprDiscard` clears after the expression.** The compiler compiles an expression statement, a `for` head's init
   and update, and a comma's left operands through `ExprDiscard`. After the expression it emits `opLoadUndef` into each
   register at or above the expression's first free register that the expression wrote with a value of its own
-  making. The clear comes right after the expression, so it is on every path that follows it.
-- **Loads are not cleared.** While a discarded expression compiles, `Emit` records for each register the strongest
-  write: a load of a constant, a binding, an upvalue or a global (or a move of one) counts as a load; every other
-  instruction makes a value. A register that only received loads holds nothing the program does not already hold,
-  so a call statement costs one clear (its result), not two.
+  making. The clear comes right after the expression, so it is on every path that follows it, and a clear inside a
+  nested discarded expression, which may sit on a branch not taken, does not stand in for it.
+- **What the VM writes past an instruction's register counts too.** `Emit` records the register in each
+  instruction's `A` operand and, for the instructions the VM has write beside it, those registers: the object `opNew`
+  constructs at `A + 1`, the receiver `opGetMethod` copies, what `opGetIter`, `opForIn` and `opGetAsyncIter` keep, the
+  `this` `opSuperCallUp` binds, and an argument a call through `Function.prototype.call` moves down a place.
+- **Loads of a binding or a constant are not cleared.** A load of a constant, a variable or an upvalue, or a move of
+  one, holds what the binding or the function's constants hold, so a call statement costs one clear (its result), not
+  one per argument. A global's value counts as made, as a getter can make it.
 - **What needs no value writes none.** An assignment or update evaluated for its effects compiles as before, without
-  copying its value; so does a literal.
-- **`new` builds in place.** As `CompileCall` does, `CompileNew` uses a destination that is the newest temporary as
-  its base, so the object lands in the result register without a move.
+  copying its value. A literal compiles as before: its load holds a constant.
 - **`opLoadUndef` is the clear.** It is one store in the interpreter and FastLoop, two machine instructions in the
   baseline JIT, and a tag store in the optimizing tier, which keeps it for the frame's own registers.
 
-Instruction counts (callgrind, production `GocciaRunner`, millions, for 1,000,000 loop turns; `await` 200,000) on
-`main` and with this change. "JIT" is the default (the optimizing tier made no difference to these loops);
-"no JIT" is `GOCCIA_JIT=0`, the interpreter and FastLoop:
+Instruction counts (callgrind, production `GocciaRunner`, millions, for 1,000,000 loop turns at the top level unless
+noted; `await` 200,000), `main` → this change, in the default tiers, with the baseline JIT alone (`GOCCIA_OPT=0`) and
+with the interpreter and FastLoop alone (`GOCCIA_JIT=0`):
 
-| Loop body | JIT, main | JIT, change | No JIT, main | No JIT, change |
-| --- | ---: | ---: | ---: | ---: |
-| `f(i); s++;` | 194.60 | 196.63 (+1.0%) | 394.43 | 404.48 (+2.5%) |
-| `o.m(i);` | 230.70 | 232.74 (+0.9%) | 464.48 | 474.53 (+2.2%) |
-| `g(i); i++; s += i;` (`while`) | 210.81 | 212.84 (+1.0%) | 426.39 | 436.43 (+2.4%) |
-| `f(x); s += x;` (`for…of`) | 225.40 | 227.44 (+0.9%) | 419.75 | 429.79 (+2.4%) |
-| `[i, i]; s++;` | 111.27 | 115.29 (+3.6%) | 567.18 | 587.22 (+3.5%) |
-| `s += use(new P(i));` | 499.78 | 497.81 (−0.4%) | 988.36 | 981.37 (−0.7%) |
-| `i++, j += 2` (update) | 101.96 | 95.99 (−5.9%) | 237.91 | 217.94 (−8.4%) |
-| `x = f(x);` | 207.70 | 207.73 (0%) | 394.42 | 394.46 (0%) |
-| `await null; s++;` | 385.83 | 387.86 (+0.5%) | 383.42 | 385.45 (+0.5%) |
+| Loop body | Default | `GOCCIA_OPT=0` | `GOCCIA_JIT=0` |
+| --- | ---: | ---: | ---: |
+| `f(i); s++;` | 194.60 → 196.64 (+1.0%) | 194.60 → 196.64 (+1.0%) | 394.43 → 404.48 (+2.5%) |
+| `f(i); s++;` in a function | 58.06 → 60.10 (+3.5%) | 206.68 → 208.72 (+1.0%) | 412.53 → 422.58 (+2.4%) |
+| `o.m(i);` | 230.70 → 232.74 (+0.9%) | 230.70 → 232.74 (+0.9%) | 464.49 → 474.54 (+2.2%) |
+| `a.push(i); …` | 262.00 → 264.04 (+0.8%) | 262.00 → 264.04 (+0.8%) | 646.68 → 656.71 (+1.6%) |
+| `g(i); i++; s += i;` (`while`) | 210.82 → 212.85 (+1.0%) | 210.82 → 212.86 (+1.0%) | 426.39 → 436.45 (+2.4%) |
+| `f(x); s += x;` (`for…of`) | 225.39 → 227.43 (+0.9%) | 225.39 → 227.43 (+0.9%) | 419.74 → 429.79 (+2.4%) |
+| `[i, i]; s++;` | 111.26 → 115.30 (+3.6%) | 111.26 → 115.30 (+3.6%) | 567.17 → 587.24 (+3.5%) |
+| `new P(i); s++;` | 333.40 → 339.44 (+1.8%) | 333.40 → 339.44 (+1.8%) | 674.22 → 704.29 (+4.5%) |
+| `new P(i); s++;` in a function | 99.74 → 64.43 (−35.4%) | 345.47 → 351.52 (+1.8%) | 692.33 → 722.38 (+4.3%) |
+| `s += use(new P(i));` | 499.77 → 499.81 (0%) | 499.77 → 499.82 (0%) | 988.36 → 988.39 (0%) |
+| `const p = new P(i); s += p.x;` | 374.67 → 374.70 (0%) | 374.67 → 374.71 (0%) | 764.26 → 764.26 (0%) |
+| `i++, j += 2` (`for` update) | 101.97 → 96.00 (−5.9%) | 101.96 → 96.01 (−5.8%) | 237.91 → 217.94 (−8.4%) |
+| `x = f(x);` | 207.70 → 207.73 (0%) | 194.60 → 194.64 (0%) | 394.44 → 394.47 (0%) |
+| `await null; s++;` | 385.83 → 387.88 (+0.5%) | 385.84 → 387.88 (+0.5%) | 383.42 → 385.45 (+0.5%) |
 
-A call statement pays two instructions a turn in the JIT and ten in the interpreter: one store and its dispatch.
-`new` in an argument gets cheaper, because the object no longer moves; a comma in a `for` update gets cheaper,
-because its assignments no longer copy their value.
+A clear costs two instructions a turn in either JIT and ten in the interpreter, with its dispatch. A call statement
+clears one register, an array literal two, and `new` three: its result, its base and the constructor's `this`. The
+comma in a `for` update gets cheaper because `i++` evaluated for its effects no longer converts and keeps its old
+value. `new` in a function under the optimizing tier drops by a third; that was measured and not traced (one
+explanation, untested, is that an object no register keeps no longer escapes).
 
 ## Consequences
 
-- An expression evaluated for its effects keeps nothing alive once it is done, in every tier.
+- An expression evaluated for its effects keeps nothing it made alive in its frame's registers once it is done, in
+  every tier.
 - A call statement, and any other discarded expression that makes a value, costs one more store per register it
   made a value in.
-- An assignment's temporaries are not cleared: they hold what the assigned binding holds, until the binding changes
-  and they become the only reference. [#3692](https://github.com/frostney/GocciaScript/issues/3692) tracks that.
+- Three kinds of value can still outlive their use in a register:
+  - A register that copied a binding keeps the value once the binding changes, and an assignment's temporaries keep
+    what they held, its intermediate values included
+    ([#3692](https://github.com/frostney/GocciaScript/issues/3692)).
+  - A returned function's own registers lie inside its caller's frame, so its locals stay until the caller writes
+    those registers ([#3695](https://github.com/frostney/GocciaScript/issues/3695)).
+  - The script's completion value, kept for eval code, is not discarded.
 - `tests/built-ins/Goccia/gc/discarded-result/` runs each shape in a loop in one frame under a 64 MiB limit; on
   `main` all but the kept-result case are refused.
