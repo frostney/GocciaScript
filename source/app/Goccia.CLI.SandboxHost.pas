@@ -5,10 +5,10 @@ unit Goccia.CLI.SandboxHost;
   of its own with a fresh engine, nests the children, classifies how a run
   ended, and renders the filesystem diff.
 
-  An engine's state is its thread's, so a nested run cannot share its
-  caller's thread: the caller's thread waits in the runScript native while
-  the child runs on a new one, and the child's completion value comes back
-  as text (Goccia.Sandbox EncodeSandboxValue) that the caller decodes.
+  A nested run gets a thread as every run does: the caller's thread waits
+  in the runScript native while the child runs on a new one. Values belong
+  to their engine, so the child's completion value comes back as text
+  (Goccia.Sandbox EncodeSandboxValue) that the caller decodes.
 
   What an engine may do is not decided here. The application configures each
   engine through OnConfigureEngine and formats a failed run's error through

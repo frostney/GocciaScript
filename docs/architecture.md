@@ -199,7 +199,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 
 **Why drain after the script, not during it?** In the ECMAScript specification a job runs only when the execution context stack is empty ([ES2026 §9.5](https://tc39.es/ecma262/#sec-jobs)): all synchronous code runs to completion first, then the reactions in FIFO order. A promise resolved with a thenable takes one job to adopt it and another for the reaction.
 
-**Nested runs:** each engine has its own thread and queue, so a nested run (a sandbox `runScript`) drains only its own jobs; its caller's are still queued when it returns. A ShadowRealm is a second realm of the same engine and shares its queue.
+**Nested runs:** each engine has its own queue, so a nested run (a sandbox `runScript`) drains only its own jobs; its caller's are still queued when it returns. A ShadowRealm is a second realm of the same engine and shares its queue.
 
 **Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows (`TakeUnhandledRejection`); with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason, and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
 
@@ -229,7 +229,7 @@ ECMAScript abstract operations that natives and the VM both need are routines of
 A realm (ES2026 §9.3) is the running realm's intrinsics and global environment, held in threadvars while it runs. Each intrinsic's Init procedure registers the threadvars that hold its realm's state (`RealmVals`, `RealmPtrs`, `RealmInts`). `CreateRealm` (ES2026 §9.3.1 InitializeHostDefinedRealm, for a ShadowRealm or test262's `$262.createRealm`) runs the Init procedures again for the new realm, and `SwitchRealm` saves the running realm's registered values, its global lexical table and its `var` names, and loads another's. A function object carries its realm's index, so a call to another realm's function switches to that realm and the caller's comes back when the callee returns. See [Core patterns § Realm Ownership & Slot Registration](core-patterns.md#realm-ownership--slot-registration) for the registration recipe.
 
 ```text
-engine thread (one TGocciaEngine)
+a TGocciaEngine, current on its thread
   ├── heap, atoms, shapes, VM stacks, job queue      (threadvars: one per engine)
   ├── realm 0 (running)  -> its intrinsics and global environment in the registered threadvars
   └── Realms[1..]        -> each other realm's saved values, loaded by SwitchRealm

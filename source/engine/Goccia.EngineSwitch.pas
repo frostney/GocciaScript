@@ -43,13 +43,17 @@ type
     down, freed on any thread }
   TEngineState = class
   private
-    { the uses under way but for those that Entries counts }
+    { the uses under way but for those that Entries counts, and those of other engines that give the thread back to
+      this one }
     FUses: Integer;
     { its threadvars while it is not current; nil while it has been its thread's only engine }
     FSaved: PByte;
     procedure Save;
     procedure Load;
     procedure Take(out AUse: TEngineUse);
+    { this engine gets the thread back from AUse, and cannot be freed until then: raw values or a native frame of its
+      own can be all that says it is in use }
+    procedure WaitFor(var AUse: TEngineUse);
     procedure GiveBack(const AUse: TEngineUse);
     function InUse: Boolean;
   public
@@ -85,6 +89,7 @@ uses
   SysUtils,
 
   Goccia.Core,
+  Goccia.StringIndex,
   Goccia.ThreadCleanupRegistry;
 
 type
@@ -133,7 +138,7 @@ var
   end;
   function UnitOf(const AVar: TThreadStateVar): string;
   begin
-    Result := Copy(AVar.Name, 1, LastDelimiter('.', AVar.Name));
+    Result := Copy(AVar.Name, 1, LastCharIndex('.', AVar.Name));
   end;
   function GoesOn(const ABefore, AVar: TThreadStateVar): Boolean;
   var From: PtrInt; W: TThreadStateVar;
@@ -253,7 +258,7 @@ begin
   begin
     if Current.InUse then
     begin
-      AUse.FBack := Current;
+      Current.WaitFor(AUse);
       AUse.FFloor := SetNestingFloor(CountNesting.Entries);
     end;
     Current.Save;
@@ -307,7 +312,7 @@ begin
   begin
     if Current.InUse then
     begin
-      AUse.FBack := Current;
+      Current.WaitFor(AUse);
       Outer := CountNesting;
     end;
     Current.Save;
@@ -323,8 +328,15 @@ begin
   AUse.FFloor := SetNestingFloor(Nested.Entries);
 end;
 
+procedure TEngineState.WaitFor(var AUse: TEngineUse);
+begin
+  AUse.FBack := Self;
+  Inc(FUses);
+end;
+
 procedure TEngineState.GiveBack(const AUse: TEngineUse);
 begin
+  Dec(AUse.FBack.FUses);
   SetNesting(AUse.FNesting);
   SetNestingFloor(AUse.FFloor);
   Save;
@@ -370,6 +382,7 @@ begin
     if AUse.FBack <> nil then
     begin
       SetNestingFloor(AUse.FFloor);
+      Dec(AUse.FBack.FUses);
       AUse.FBack.Load;
     end;
   end;

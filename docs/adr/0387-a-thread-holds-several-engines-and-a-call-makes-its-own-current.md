@@ -4,7 +4,8 @@
 **Area:** `engine`, `embedding`
 **Refines:** [ADR 0274](0274-engine-clone-from-a-verified-image.md), whose `thread-owned` threadvars are now sorted into
 the thread's and those a host sets before its engine exists; [ADR 0362](0362-a-host-holds-an-engine-s-values-through-counted-handles.md),
-whose handles now find their engine on a thread of several. Their other decisions stand.
+whose handles now find their engine on a thread of several; [ADR 0193](0193-fetch-requests-past-the-worker-cap-wait-their-turn.md),
+whose cap of 16 running requests is now an engine's instead of its thread's. Their other decisions stand.
 **Related:** [Several engines on one thread](../several-engines.md),
 [Thread state](../core-patterns.md#thread-state),
 [ADR 0198](0198-an-abort-handle-belongs-to-the-next-run.md),
@@ -87,6 +88,8 @@ one.
   function or script, avoids it.
 - Each further engine on a thread keeps about 14 KB for its threadvars beside its heap. Limits, collections and what is
   given back at the end are each engine's own.
+- Each engine runs at most 16 fetch requests at once. With one cap for the thread, an engine could wait without end
+  for requests of another that its host does not run.
 - An engine that is not freed before its thread ends is leaked: nothing else knows the saved copy.
 - `scripts/engine/several-engines-test.pas` walks at random through making, calling, collecting and freeing engines at
   every depth and compares each with a model. `scripts/engine/thread-state-test.py` compares the registrations with the

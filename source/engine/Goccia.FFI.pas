@@ -33,7 +33,7 @@ uses
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
-  Goccia.EngineSwitch, Goccia.ThreadState;
+  Goccia.EngineSwitch, Goccia.ThreadState, Goccia.Thrown;
 
 const
   {$IFDEF DARWIN}
@@ -1024,16 +1024,67 @@ begin
   end;
 end;
 
+type
+  { why a callback failed, for a caller in another engine: Raised is an exception of the host's own }
+  TCbFailure = record
+    Failed: Boolean;
+    Text: UnicodeString;
+    Raised: TObject;
+    RaisedAt: CodePointer;
+  end;
+
+{ a callback that another engine's call is waiting for, as a native call of its own: its failure is not one of the call
+  that this engine may have under way further up the stack }
+procedure RunCallbackForAnother(Id: Integer; var State: TGocciaFFICallbackMachineState; out Failure: TCbFailure);
+begin
+  Failure := Default(TCbFailure);
+  if CallDepth >= Length(CallFailed) then SetLength(CallFailed, CallDepth + 8);
+  CallFailed[CallDepth] := False;
+  Inc(CallDepth);
+  RunCallbackGuarded(Id, State);
+  Dec(CallDepth);
+  Failure.Failed := CallFailed[CallDepth];
+  if not Failure.Failed then Exit;
+  Failure.Raised := TakeHostException(Failure.RaisedAt);
+  { (the entry further up the stack has a limit's end or a stop to report itself) }
+  if AbortKind <> 0 then Failure.Text := AbortErrorName + ': ' + AbortErrorMessage
+  else if Failure.Raised = nil then
+  begin
+    GetElemV(CallPending, MkInt(CallDepth), Pending);
+    PushRoot(Pending);
+    Pending := VUndefined;
+    Failure.Text := ThrownText(RootAt(TempTop - 1));
+    PopRoots(1);
+  end;
+  DefineElemRaw(CallPending, CallDepth, VUndefined);
+end;
+
 { the slots' dispatch hook }
 procedure CallbackDispatch(const AContext: Pointer; var AState: TGocciaFFICallbackMachineState);
-var Engine: TEngineState; Id: Integer; Use: TEngineUse;
+var Engine: TEngineState; Id: Integer; Use: TEngineUse; Failure: TCbFailure;
 begin
   { read first: the callback can close itself }
   Engine := PCbTarget(AContext)^.Engine;
   Id := PCbTarget(AContext)^.Id;
-  if Engine <> nil then Engine.Enter(Use);
-  RunCallbackGuarded(Id, AState);
-  if Engine <> nil then Engine.Leave(Use);
+  if Engine = nil then
+  begin
+    RunCallbackGuarded(Id, AState);
+    Exit;
+  end;
+  Engine.BeginUse(Use);
+  if not Use.Nested then
+  begin
+    RunCallbackGuarded(Id, AState);
+    Engine.EndUse(Use);
+    Exit;
+  end;
+  RunCallbackForAnother(Id, AState, Failure);
+  Engine.EndUse(Use);
+  { the failure is the caller's now: a host's exception goes on, and a script's error is one of its own }
+  if not Failure.Failed then Exit;
+  if Failure.Raised <> nil then HoldHostException(Failure.Raised, Failure.RaisedAt)
+  else ThrowError('Error', Failure.Text);
+  CallbackFailed;
 end;
 
 { a callback of descriptor D calling Fn: its signature compiled and a native slot taken; False with a RangeError
@@ -1105,6 +1156,16 @@ begin
   Cb.Slot := -1;
   Dispose(Cb.Target);
   Cb.Target := nil;
+end;
+
+{ whether another thread called one of this engine's callbacks since the last look }
+function CalledFromForeignThread: Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if not FFICallbackThreadViolationPending then Exit;
+  for I := 0 to High(Cbs) do
+    if (Cbs[I].Slot >= 0) and ConsumeFFICallbackThreadViolation(Cbs[I].Slot) then Result := True;
 end;
 
 procedure CloseCallback(Id: Integer);
@@ -1392,7 +1453,7 @@ begin
       DefineElemRaw(CallPending, CallDepth, VUndefined);
       Exit(False);
     end;
-    if ConsumeFFICallbackThreadViolationsForCurrentThread then Exit(ThrowTypeError(SErrorFFICallbackForeignThread));
+    if CalledFromForeignThread then Exit(ThrowTypeError(SErrorFFICallbackForeignThread));
     T := Sig.ReturnPlanPointer^.TypeDescriptor;
     if T.IsAggregate then
     begin

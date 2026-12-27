@@ -1,6 +1,6 @@
 program SeveralEnginesTest;
 
-{ Several engines on one thread (Goccia.EngineSwitch, docs/embedding.md, Several Engines on One Thread).
+{ Several engines on one thread (Goccia.EngineSwitch, docs/several-engines.md).
 
   The cases. Engines freed in every order leave the others as they were. Engines that call one another through host
   functions keep apart, with script errors and the host's own exceptions crossing between them. What cannot work is
@@ -10,11 +10,13 @@ program SeveralEnginesTest;
   memory of the engine that was left.
 
   The model. A random walk makes, runs, collects, suspends and frees engines, built ones and clones, at every depth of
-  calls between them, and compares each engine with what the host knows of it after every step.
+  calls between them, and compares every engine with what the host knows of it after each step that no engine's call is
+  around.
 
-  Prints "Several engines: passed". Arguments: a number is the walk's seed; "walk" (with a seed and the engines at once) leaves out what measures time and
-  memory, for a small nursery (GOCCIA_NURSERY_KB), GCSTRESS=1 or a verified heap (GOCCIA_GC_VERIFY=1); "state" lists the
-  registered threadvars for scripts/engine/thread-state-test.py; "cost" times a change of engine. }
+  Prints "Several engines: passed". Arguments: a number is the walk's seed; "walk" (with a seed and the engines at once)
+  leaves out what measures time and memory, for a small nursery (GOCCIA_NURSERY_KB), GCSTRESS=1 or a verified heap
+  (GOCCIA_GC_VERIFY=1); "state" lists the registered threadvars for scripts/engine/thread-state-test.py; "cost" times a
+  change of engine. }
 
 {$mode delphiunicode}{$H+}
 {$POINTERMATH ON}
@@ -30,6 +32,7 @@ uses
   Goccia.Handles,
   Goccia.Engine,
   Goccia.HostAPI,
+  Goccia.NativeStackBounds,
   Goccia.Sandbox,
   Goccia.Sandbox.Context,
   Goccia.ThreadCleanupRegistry,
@@ -427,6 +430,23 @@ begin
   RunThreadvarCleanups;
 end;
 
+{ frees AEngine, which is in use }
+function FreeInUse(AEngine: TGocciaEngine): string;
+begin
+  Refused('Free of an engine in use', 'cannot be freed', DoFree, AEngine);
+  Result := 'refused';
+end;
+
+function FreeOther(AVisit: TVisit; const AText: string): string;
+begin
+  Result := FreeInUse(AVisit.Other);
+end;
+
+function FreeOwn(AVisit: TVisit; const AText: string): string;
+begin
+  Result := FreeInUse(AVisit.Engine);
+end;
+
 procedure CheckRefusals;
 var
   A, B: TGocciaEngine;
@@ -468,6 +488,33 @@ begin
     InA.Free;
     InB.Free;
   end;
+  { the thread's engines are all saved: neither would be seen by the one that is used next }
+  InB := nil;
+  A := NewEngine;
+  B := NewEngine;
+  try
+    FreeAndNil(B);
+    Check((CurrentEngine = nil) and (EnginesOnThread = 1), 'no engine is current');
+    Refused('EngineInit beside a saved engine', 'This thread has an engine', DoRawEngine, nil);
+    Refused('SetSandbox beside a saved engine', 'TGocciaEngine.Sandbox', DoSandbox, nil);
+    Expect(A, 'typeof fs', 'undefined', 'the saved engine');
+    { an engine whose own code has the thread, by its raw values alone }
+    B := NewEngine;
+    InB := TVisit.Create(B, A);
+    InB.Act := FreeOther;
+    A.MakeCurrent;
+    PushRoot(VUndefined);
+    try
+      Expect(B, 'host("")', 'refused', 'an engine whose raw values are in use, freed from another');
+    finally
+      PopRoots(1);
+    end;
+    Expect(A, '1 + 1', '2', 'the engine whose raw values were in use');
+  finally
+    A.Free;
+    B.Free;
+    InB.Free;
+  end;
   { EngineInit's engine keeps the thread for itself }
   EngineInit;
   try
@@ -507,6 +554,31 @@ end;
 
 var
   Stopper: TStopper;
+
+{ the visit's script is there: the stop may be asked for }
+function SayThere(AVisit: TVisit; const AText: string): string;
+begin
+  InterlockedExchange(Stopper.There, 1);
+end;
+
+{ a deadline that passes while its engine is being saved: the copy has the interrupt and the frame limit from before }
+function StopHalfCopied(AVisit: TVisit; const AText: string): string;
+var
+  Interrupt, FrameLimit: PLongInt;
+  Copied, CopiedLimit, Limit: LongInt;
+begin
+  StopWords(Interrupt, FrameLimit);
+  Limit := FrameLimit^;
+  Check((Interrupt^ = 0) and (Limit > 0), 'the run has no stop yet');
+  Interrupt^ := 1;
+  Copied := 1;
+  CopiedLimit := Limit;
+  StopsLeaveThread(@Copied, @CopiedLimit);
+  Result := Format('%d,%d', [Copied, CopiedLimit]);
+  Interrupt^ := 0;
+  Copied := 0;
+  StopsTakeThread(@Copied);
+end;
 
 { the inner engine works until the outer one's deadline is past, or its stop was asked for on another thread }
 function Outlast(AVisit: TVisit; const AText: string): string;
@@ -552,10 +624,16 @@ begin
   InA := TVisit.Create(A, B);
   InB := TVisit.Create(B, A);
   try
+    if ATemplate <> nil then
+      Check((A.Cloned = ATemplate.Available) and (B.Cloned = ATemplate.Available), 'the template''s engines are its clones');
     Furnish(A, 1);
     Furnish(B, 2);
+    A.TimeoutMs := FAR_MS;
+    InA.Act := StopHalfCopied;
+    Expect(A, 'host("")', '1,0', 'a deadline during a change');
     { the outer one's deadline passes inside the inner one }
     InA.Act := Outlast;
+    InA.Calls := 0;
     A.TimeoutMs := SHORT_MS;
     R := A.Run('/outer.js', 'globalThis.told = host(""); while (true) {}');
     Check(R.Aborted = gaTimeout, 'the outer engine''s deadline: ' + string(R.ErrorMessage));
@@ -601,10 +679,10 @@ begin
     { for the inner one }
     Stopper := TStopper.Create(True);
     Stopper.Handle := B.CaptureAbortHandle;
-    Stopper.There := 1;
     Stopper.Start;
     InA.Act := SpendOwn;
-    Expect(A, 'host("while (true) {}") + [].owner', 'stoppede1', 'the inner engine''s stop from another thread');
+    InB.Act := SayThere;
+    Expect(A, 'host("host(``); while (true) {}") + [].owner', 'stoppede1', 'the inner engine''s stop from another thread');
     Stopper.WaitFor;
     FreeAndNil(Stopper);
     { a stop that comes while neither runs }
@@ -748,17 +826,34 @@ begin
   Result := IntToStr(NativeCallback(StrToInt(AText)));
 end;
 
+type
+  { a thread without an engine calls an engine's callback, which only answers with zero }
+  TNativeCaller = class(TThread)
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TNativeCaller.Execute;
+begin
+  NativeCallback(1);
+end;
+
 procedure CheckNativeCallbacks;
 var
-  A, B: TGocciaEngine;
+  A, B, C: TGocciaEngine;
+  {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
+  Caller: TNativeCaller;
+  {$ENDIF}
   InA, InB: TVisit;
   Error: UnicodeString;
 begin
   A := NewEngine;
   B := NewEngine;
+  C := NewEngine;
   InA := nil;
   InB := nil;
   try
+    C.Capabilities := TGocciaCapabilities.None.Allow(gcFFI);
     A.Capabilities := TGocciaCapabilities.None.Allow(gcFFI);
     Check(A.PrepareHost(Error), 'the host with FFI: ' + string(Error));
     InA := TVisit.Create(A, B);
@@ -774,10 +869,45 @@ begin
     Check(NativeCallback(2) = 6, 'a callback of the engine that is not');
     Expect(B, 'back("4")', '12:4', 'a callback from inside the other engine''s call');
     Expect(A, 'host("5") + ":" + sum', '15:5:12', 'a callback from inside its own engine''s call');
+    { the callback's engine cannot be freed while it runs, though no entry of its own is under way }
+    InA.Act := FreeOwn;
+    Eval(A, 'globalThis.told = "";');
+    NativeCallback := TNativeCallback(Pointer(PtrUInt(StrToInt64(Eval(A,
+      'globalThis.freeing = FFI.callback({ args: ["i32"], returns: "i32" }).create((n) => { told = host(""); return n + 1; }); String(freeing.address)')))));
+    Expect(B, 'back("6")', '7:6', 'a callback that frees its engine');
+    Expect(A, 'told', 'refused', 'the callback''s engine after it');
+    { an exception of the host's in the callback goes on through the engine that called it }
+    InA.Act := RaiseOwn;
+    Error := '';
+    try
+      Eval(B, 'let r = 0; try { r = back("7"); } catch { r = 1; } r;');
+    except
+      on E: EHostsOwn do Error := UnicodeString(E.Message);
+    end;
+    Check(Error = 'the host''s: ', 'the host''s exception from a callback: ' + string(Error));
+    Expect(A, 'typeof told', 'string', 'the callback''s engine after the host''s exception');
+    Expect(B, 'typeof back', 'function', 'the calling engine after the host''s exception');
+    {$IF DEFINED(LINUX) AND DEFINED(CPU64)}
+    { a script's error in the callback is an error of the native call that the other engine made }
+    Eval(A, 'globalThis.order = FFI.callback({ args: ["pointer", "pointer"], returns: "i32" }).create(() => { throw new RangeError("from " + tagged); }); ' +
+      'globalThis.tagged = "the first";');
+    Expect(C, 'const sort = FFI.open("libc.so.6").bind("qsort", { args: ["pointer", "u64", "u64", "u64"], returns: "void" }); ' +
+      'const list = new Int32Array([2, 1]); let met = "none"; try { sort(list, 2, 4, ' + UnicodeString(Eval(A, 'String(order.address)')) +
+      '); } catch (e) { met = [e instanceof Error, e.name, e.message].join(); } globalThis.sorts = () => sort(list, 1, 4, 0); met', 'true,Error,RangeError: from the first',
+      'a script''s error from a callback');
+    { a callback that another thread called fails the next native call of its own engine, and no other's }
+    Caller := TNativeCaller.Create(False);
+    Caller.WaitFor;
+    Caller.Free;
+    Expect(C, 'sorts(); "sorted"', 'sorted', 'a native call after another engine''s callback was called wrongly');
+    Expect(A, 'const abs = FFI.open("libc.so.6").bind("abs", { args: ["i32"], returns: "i32" }); let why = ""; ' +
+      'try { abs(-1); } catch (e) { why = e.name; } why + abs(-2)', 'TypeError2', 'the callback''s engine told of it');
+    {$ENDIF}
     Expect(A, 'cb.close(); sum', '12', 'the callback''s engine');
   finally
     A.Free;
     B.Free;
+    C.Free;
     InA.Free;
     InB.Free;
   end;
@@ -829,6 +959,37 @@ begin
     Boxes[0].Free;
     Boxes[1].Free;
   end;
+end;
+
+{ ---- the native stack ---- }
+
+{ each engine keeps its own reserve of the thread's stack, for the parser and compiled code as for its calls }
+procedure CheckReserves;
+var
+  A, B: TGocciaEngine;
+  Plain, Kept: NativeUInt;
+begin
+  A := NewEngine;
+  B := nil;
+  try
+    Plain := Goccia.NativeStackBounds.NativeStackLimit;
+    A.NativeStackReserve := 1024 * 1024;
+    Kept := Goccia.NativeStackBounds.NativeStackLimit;
+    if Kept = Plain then Exit;   { a host that does not know its stack, or a stack too small for a reserve }
+    B := NewEngine;
+    Check(Goccia.NativeStackBounds.NativeStackLimit = Plain, 'a new engine has the reserve of the one before');
+    A.MakeCurrent;
+    Check(Goccia.NativeStackBounds.NativeStackLimit = Kept, 'another engine took the reserve');
+    B.MakeCurrent;
+    Check(Goccia.NativeStackBounds.NativeStackLimit = Plain, 'the reserve came along');
+    FreeAndNil(B);
+    A.MakeCurrent;
+    Check(Goccia.NativeStackBounds.NativeStackLimit = Kept, 'the end of another engine took the reserve');
+  finally
+    A.Free;
+    B.Free;
+  end;
+  Check(Goccia.NativeStackBounds.NativeStackLimit = Plain, 'the reserve outlived its engine');
 end;
 
 { ---- the program's globals ---- }
@@ -962,7 +1123,6 @@ var
   Hits: Integer;
   First: string;
 begin
-  if not ATemplate.Available then Exit;
   Before := CopyGlobals;
   A := NewEngine(ATemplate);
   B := NewEngine(ATemplate);
@@ -1393,8 +1553,9 @@ begin
         if (Walk.Depth <> 0) then raise Exception.Create('the walk''s depth');
         for I := 0 to Walk.Walkers.Count - 1 do Check(TWalker(Walk.Walkers[I]).Busy = 0, 'an engine still counts a call');
         Check(EnginesOnThread = Walk.Walkers.Count, 'the thread''s engines in the walk');
+        { from another one each time, so that each is current in turn when the next step begins }
+        for I := 1 to Walk.Walkers.Count do Walk.Verify(TWalker(Walk.Walkers[(Walk.Step + I) mod Walk.Walkers.Count]));
       end;
-      for I := 0 to Walk.Walkers.Count - 1 do Walk.Verify(TWalker(Walk.Walkers[I]));
     except
       on E: Exception do
       begin
@@ -1550,6 +1711,10 @@ begin
     Settings.Profile := TestProfile;
     Template := TGocciaEngineTemplate.Create(Settings);
     try
+      {$IF (DEFINED(LINUX) OR DEFINED(DARWIN)) AND DEFINED(CPU64)}
+      Check(Template.Available, 'no image for the template: ' + string(Template.Reason));
+      {$ENDIF}
+      CheckReserves;
       CheckLimits(nil);
       CheckLimits(Template);
       CheckGlobals(Template);

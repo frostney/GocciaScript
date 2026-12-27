@@ -54,7 +54,7 @@ uses
   SysUtils, Math, Goccia.SandboxVirtualFileSystem, Goccia.SandboxGlob, Goccia.SandboxFuzzy, Goccia.SandboxShell, Goccia.Base64,
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel, Goccia.TypedArrays,
-  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, Goccia.TextEncoding,
+  Goccia.Modules, Goccia.EngineFault, Goccia.EngineSwitch, Goccia.CapabilityAudit, Goccia.TextEncoding,
   Goccia.ThreadState;
 
 const
@@ -122,7 +122,7 @@ end;
 
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 begin
-  if (Ctx <> nil) and ThreadHasEngine then
+  if (Ctx <> nil) and (ThreadHasEngine or (EnginesOnThread > 0)) then
     raise Exception.Create('This thread has an engine: give an engine its sandbox with TGocciaEngine.Sandbox');
   InstallSandbox(Ctx);
 end;

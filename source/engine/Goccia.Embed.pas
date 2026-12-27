@@ -411,7 +411,7 @@ type
   public
     { an engine on this thread, which can have several. Each call below makes its engine current and gives the thread
       back to the engine whose call it is inside of, so a host changes engines by calling them, a function that one
-      engine calls included. What differs on a thread with several is in docs/embedding.md }
+      engine calls included. What differs on a thread with several is in docs/several-engines.md }
     constructor Create;
     { the same from a template (TGocciaEngineTemplate.NewEngine): its settings, a clone of its image when
       the image is available and an arena free, else built as Create builds it }

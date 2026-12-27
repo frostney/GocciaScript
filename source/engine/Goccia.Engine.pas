@@ -66,6 +66,7 @@ uses
   Goccia.Date,
   Goccia.Disposal,
   Goccia.EngineFault,
+  Goccia.EngineSwitch,
   Goccia.Eval,
   Goccia.HostEnvironment,
   Goccia.Intl,
@@ -88,7 +89,8 @@ uses
 
 procedure EngineInit(ANurseryBytes: SizeInt);
 begin
-  if ThreadHasEngine then
+  { (one that TGocciaEngine is making is current already, and one that is saved would come back over this one) }
+  if ThreadHasEngine or ((EnginesOnThread > 0) and (CurrentEngine = nil)) then
     raise Exception.Create('This thread has an engine: end it, or make both with TGocciaEngine');
   { a clone that follows this engine on the thread clears what its teardown leaves (Goccia.Clone) }
   MarkThreadHadEngine;

@@ -375,15 +375,15 @@ begin
 end;
 
 threadvar
-  { thread-owned: the thread's own stack }
+  { pre-engine: an engine's, which can keep a reserve of the stack (SetNativeStackLimit), and the thread's without one }
   GNativeStackLimit: NativeUInt;
-  { thread-owned: the thread's own stack }
+  { pre-engine: an engine's, which can keep a reserve of the stack (SetNativeStackLimit), and the thread's without one }
   GNativeStackIsSmall: Boolean;
   { thread-owned: the thread's own stack }
   GNativeStackLow: NativeUInt;
   { thread-owned: the thread's own stack }
   GNativeStackSize: NativeUInt;
-  { thread-owned: the thread's own stack }
+  { pre-engine: an engine's, which can keep a reserve of the stack (SetNativeStackLimit), and the thread's without one }
   GNativeStackLimitFound: Boolean;
 
 function FindNativeStackLimit: NativeUInt;

@@ -499,6 +499,10 @@ function HostExceptionHeld: Boolean;
 procedure EndHostExceptionAbort;
 { raises the exception when there is one, once HostExceptionLeaves has seen it }
 procedure RaiseHostException;
+{ the same without raising it, nil when there is none: for one that goes on in another engine, which HoldHostException
+  gives it to as CarryHostException would }
+function TakeHostException(out AAddr: CodePointer): TObject;
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
 { frees it, for an engine that ends }
 procedure DropHostException;
 { Goccia.Modules': what the exception cut short, while it is still held }
@@ -2387,9 +2391,18 @@ threadvar
 procedure CarryHostException;
 begin
   { the first one stays the cause }
-  if HostException <> nil then Exit;
-  HostExceptionAddr := ExceptAddr;
-  HostException := TObject(AcquireExceptionObject);
+  if HostException = nil then HoldHostException(TObject(AcquireExceptionObject), ExceptAddr);
+end;
+
+procedure HoldHostException(AException: TObject; AAddr: CodePointer);
+begin
+  if HostException <> nil then
+  begin
+    AException.Free;
+    Exit;
+  end;
+  HostExceptionAddr := AAddr;
+  HostException := AException;
   HostExceptionAborts := AbortKind = 0;
   HostAbort('A host callback raised an exception');
 end;
@@ -2418,16 +2431,23 @@ begin
   JitBlocked := MemRefusePending or JitBlockedNow;
 end;
 
-procedure RaiseHostException;
-var E: TObject;
+function TakeHostException(out AAddr: CodePointer): TObject;
 begin
-  if HostException = nil then Exit;
+  AAddr := nil;
+  if HostException = nil then Exit(nil);
   if Assigned(HostExceptionLeaves) then HostExceptionLeaves;
   EndHostExceptionAbort;
   Pending := VUndefined;
-  E := HostException;
+  Result := HostException;
   HostException := nil;
-  raise E at HostExceptionAddr;
+  AAddr := HostExceptionAddr;
+end;
+
+procedure RaiseHostException;
+var E: TObject; Addr: CodePointer;
+begin
+  E := TakeHostException(Addr);
+  if E <> nil then raise E at Addr;
 end;
 
 procedure DropHostException;
@@ -14189,7 +14209,9 @@ begin
     LockLimitTimer(T);
     T.PInterrupt := AInterrupt;
     T.PFrameLimit := AFrameLimit;
-    if (AOldInterrupt^ <> 0) and (AInterrupt^ = 0) then
+    { both words, also when the copy of the interrupt has it: a stop that came during the copy can have missed the
+      frame limit's }
+    if AOldInterrupt^ <> 0 then
     begin
       AInterrupt^ := 1;
       AFrameLimit^ := 0;
