@@ -67,12 +67,12 @@ begin
 end;
 
 { called with a variable: inlined with a constant, the compiler computes Trunc itself and refuses 1e300 }
-function WholePartOf(const AValue: Double): Double; noinline;
+function WholePartOf(const AValue: Double): Double;
 begin
   Result := WholePart(AValue);
 end;
 
-function IsWholeNumber(const AValue: Double): Boolean; noinline;
+function IsWholeNumber(const AValue: Double): Boolean;
 begin
   Result := IsWhole(AValue);
 end;

@@ -34,7 +34,7 @@ type
 
 { the tick count a wait of TimeoutMs milliseconds ends at, shared by Atomics.wait and Atomics.waitAsync: High(QWord)
   for an infinite timeout alone, and the tick before it for one past 1e15 ms (some 31,000 years), which no run
-  outlives and which would make Ceil64 and the sum overflow }
+  outlives and which would make DCeil and the sum overflow }
 function WaitDeadline(TimeoutMs: Double): QWord;
 function NewSharedBlock(Len, MaxLen: Int64): PSharedBlock;   { nil when the memory cannot be had }
 procedure RetainBlock(B: PSharedBlock);

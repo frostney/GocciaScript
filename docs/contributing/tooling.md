@@ -235,7 +235,7 @@ This works because `DoubleToBits` copies the whole `Double` into a `UInt64`, so 
 
 ### `Int` and `Frac` on x86-64
 
-Use `WholePart` and `IsWhole` from `Goccia.NumberBits` instead of the RTL's `Int(D)` and `Frac(D) = 0`. On x86-64 Linux and macOS both RTL functions go through the x87 unit and change its rounding mode twice, which takes up to 0.1 µs a call on some AMD processors. `Math`'s `Floor` and `Ceil` call `Frac`: use `DFloor` and `DCeil` from `Goccia.Core`. On targets other than x86-64, `WholePart` is `Int` with the sign of a zero kept, which `Int` drops on i386.
+Use `WholePart` and `IsWhole` from `Goccia.NumberBits` instead of the RTL's `Int(D)` and `Frac(D) = 0`. On x86-64 Linux and macOS both RTL functions go through the x87 unit and change its rounding mode twice, which takes up to 0.1 µs a call on some AMD processors. `Math`'s `Floor` and `Ceil` call `Frac`: in `source/engine`, use `DFloor` and `DCeil` from `Goccia.Core`. On targets other than x86-64, `WholePart` is `Int` with the sign of a zero kept, which `Int` drops on i386.
 
 ### `Int64` Loop Counters and Lengths on 32-bit Targets
 
