@@ -1063,8 +1063,11 @@ begin
     raise ECallbackFailure.Create(Status, Error);
   { the call's own scope holds it from here on }
   Value := Default(TGocciaHandle);
-  if (Error <> nil) and Error^.Value.IsSet then
+  if (Error <> nil) and Error^.Value.IsSet and (Error^.Value.EngineNumber = Target.Engine.Number) then
     Value := Error^.Value
+  else if (Error <> nil) and (Error^.Texts[etMessage].Length > 0) then
+    { another engine's value means nothing here }
+    Value := AValues.NewError('Error', TakeText(Error^.Texts[etMessage].Text, Error^.Texts[etMessage].Length, 'error'))
   else
     Value := AValues.NewError('Error', 'A function of the host''s failed without saying why');
   try

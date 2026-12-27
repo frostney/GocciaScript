@@ -725,9 +725,28 @@ static void define(goccia_engine engine, const char *name, goccia_function funct
   lib.goccia_unref(set);
 }
 
+static goccia_error *elsewhere;
+
+/* fails with another engine's error */
+static goccia_status pass_on(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                             size_t count, goccia_value *result, goccia_error **error) {
+  (void)engine, (void)data, (void)self, (void)arguments, (void)count, (void)result;
+  *error = elsewhere;
+  return lib.goccia_error_status(elsewhere);
+}
+
 static void callbacks(void) {
   goccia_engine engine = create();
   struct counter counter = {0}, meddler = {0};
+  /* another engine's error is thrown on with its message */
+  if (lib.goccia_run(engine, SIZED("x"), SIZED("throw new TypeError('from elsewhere \u2713')"), GOCCIA_SOURCE_SCRIPT, NULL,
+                     &elsewhere) != GOCCIA_THROWN)
+    fail("a throw did not throw");
+  destroy(engine);
+  engine = create();
+  define(engine, "passOn", pass_on, NULL);
+  expect(engine, GOCCIA_OK, "try { passOn() } catch (e) { `${e instanceof Error} ${e.name} ${e.message}` }",
+         "true Error from elsewhere \xe2\x9c\x93");
   define(engine, "add", add, &counter);
   define(engine, "callFirst", call_first, NULL);
   define(engine, "refuse", refuse, NULL);

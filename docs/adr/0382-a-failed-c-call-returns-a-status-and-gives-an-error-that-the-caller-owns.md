@@ -26,7 +26,8 @@ is made. Otherwise the caller gets an error that is its own: it stays as it is w
 the engine, can be read on another thread, and holds the thrown value until it is freed.
 
 **A host's function fails in the same way.** It returns a status, and gives its error through the same parameter. So it
-can pass on what a call of its own failed with, unchanged. `GOCCIA_THROWN` throws the value on in the script. Any other
+can pass on what a call of its own failed with, unchanged. `GOCCIA_THROWN` throws the value on in the script, or, when it
+is another engine's, an `Error` with its message. Any other
 status ends the script past every `catch`, as an exception of a Pascal host does, and comes back from the call that ran
 the script, with the host's error.
 

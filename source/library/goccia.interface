@@ -33,10 +33,11 @@ about
 | goccia_unref, goccia_wake and goccia_stop. The functions that take neither can be called on any thread; one config or
 | error is for one thread at a time. Free an engine on its thread before that thread ends.
 |
-| Your callbacks run on the engine's thread, inside the call that led to them. There goccia_run, goccia_run_bytecode,
-| goccia_run_pending, goccia_pending_state and goccia_engine_free are GOCCIA_REFUSED, and goccia_call works. Text and
-| values that a callback is passed, and values that it takes, are good until it returns: goccia_ref a value to keep it.
-| When a function that takes `data` or another pointer with a `clean_up` fails, the pointer stays yours.
+| Your callbacks run on the engine's thread, inside the call that led to them. For an engine that is inside a call,
+| goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_pending_state and goccia_engine_free are GOCCIA_REFUSED,
+| and goccia_call works. The thread's other engines can be used as ever. Text and values that a callback is passed, and
+| values that it takes from its engine, are good until it returns: goccia_ref a value to keep it. When a function that
+| takes `data` or another pointer with a `clean_up` fails, the pointer stays yours.
 |
 | A goccia_value names a value of the script and keeps it alive. Each one you are given is held once, by the innermost
 | open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second
@@ -183,7 +184,8 @@ name    : text
 enabled : bool
 
 function goccia_config_set_time_limit
-| The most milliseconds that each call into the engine may run script, or 0 for no limit, which is the default.
+| The most milliseconds that each call into the engine may run script, or 0 for no limit, which is the default. The
+| time that your callbacks take counts too, whatever they do.
 config       : config
 milliseconds : int64
 
@@ -255,8 +257,8 @@ function goccia_engine_free
 engine : engine
 
 function goccia_uses_jit
-| Whether code that runs often is compiled to machine code. So far only the library for Linux on x64 does that, and only
-| in a program that is linked with it: after dlopen, and on every other system, an interpreter runs everything.
+| Whether code that runs often is compiled to machine code. So far only the library for Linux on x64 does that, and
+| only in a program that is linked with it: after dlopen, and on every other system, an interpreter runs everything.
 engine : engine
 result : out bool
 
@@ -642,9 +644,10 @@ callback function
 | it takes: goccia_ref one to keep it. `*result` starts as no value, which the script gets as undefined.
 |
 | Return GOCCIA_OK, or throw with `return goccia_throw(...)`. When a call of yours fails, return its status and give it
-| this `error`: what the script threw is then thrown on. Any status but GOCCIA_OK and GOCCIA_THROWN ends the script
-| past every catch, and the call that ran the script returns it with your error: use GOCCIA_CALLBACK_FAILED with
-| goccia_fail. Never leave by an exception or a longjmp.
+| this `error`: what the script threw is then thrown on, and what another engine's script threw as an Error with the
+| same message. Any status but GOCCIA_OK and GOCCIA_THROWN ends the script past every catch, and the call that ran the
+| script returns it with your error: use GOCCIA_CALLBACK_FAILED with goccia_fail. Never leave by an exception or a
+| longjmp.
 engine    : engine
 data      : pointer
 self      : value-pointer
