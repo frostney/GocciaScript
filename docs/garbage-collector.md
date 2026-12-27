@@ -86,10 +86,11 @@ Below the top, every register of a live frame is a root, also a temporary the fr
 compiler empties what an expression evaluated only for its effects leaves: an expression statement, a `for` head's
 init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and what the
 VM writes beside an instruction's register included, is set to `undefined` when it ends; one only a load of a binding
-or a constant wrote is left, as the binding holds the same value. A loop that discards what it allocates then keeps
-nothing it made from one turn while the next allocates (`ExprDiscard` in `Goccia.Compiler`,
+declared outside the expression or of a constant wrote is left, as the binding holds the same value. A loop that
+discards what it allocates then keeps nothing it made from one turn while the next allocates (`ExprDiscard` in
+`Goccia.Compiler`,
 [ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). Not emptied: a temporary that
-copied a binding which has changed since, an assignment's temporaries
+copied a binding which has changed since, the temporaries of an assignment that is the whole expression
 ([#3692](https://github.com/frostney/GocciaScript/issues/3692)), the registers a returned call's frame used inside
 its caller's ([#3695](https://github.com/frostney/GocciaScript/issues/3695)), the temporaries of an expression whose
 value is used ([#3697](https://github.com/frostney/GocciaScript/issues/3697)), the argument of a script function

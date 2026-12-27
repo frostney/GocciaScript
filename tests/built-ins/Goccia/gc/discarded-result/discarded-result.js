@@ -5,7 +5,7 @@ description: >
   allocates so much on every turn and drops it, in the same function, that a
   turn fits only when the turn before it left nothing behind. A program that
   keeps what it allocates is still refused.
-features: [generators, Goccia.gc]
+features: [generators, pattern-matching, Goccia.gc]
 ---*/
 
 const SIZE = Math.floor(Goccia.gc.maxBytes * 0.55);
@@ -111,20 +111,24 @@ describe("a discarded result", () => {
     expect(refused).toBe(0);
   });
 
-  test("of yield, as a statement", () => {
+  test("of yield, as a statement, for the value next sends in", () => {
     let refused = 0;
     const source = {
       *produce() {
         for (;;) {
           try {
-            yield [new ArrayBuffer(SIZE)];
-            [new ArrayBuffer(SIZE)];
+            yield 0;
+            [yield 1, new ArrayBuffer(SIZE)];
           } catch (error) { refused++; }
         }
       },
     };
     const iterator = source.produce();
-    for (const _ of Array.from({ length: RUNS })) iterator.next();
+    iterator.next();
+    for (const _ of Array.from({ length: RUNS })) {
+      iterator.next([new ArrayBuffer(SIZE)]);
+      iterator.next();
+    }
     expect(refused).toBe(0);
   });
 
@@ -144,6 +148,16 @@ describe("a discarded result", () => {
     };
     const iterator = source.produce();
     for (const _ of Array.from({ length: RUNS })) iterator.next();
+    expect(refused).toBe(0);
+  });
+
+  test("of a match expression, passed on by the binding its clause declares", () => {
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try {
+        match (new ArrayBuffer(SIZE)) { let buffer: Boolean(buffer); default: 1; };
+      } catch (error) { refused++; }
+    }
     expect(refused).toBe(0);
   });
 

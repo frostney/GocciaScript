@@ -49,13 +49,17 @@ Other places were weighed:
   constructs at `A + 1`, the receiver `opGetMethod` copies, what `opGetIter` and `opGetAsyncIter` keep, what `yield*`
   last received, and an argument a call through `Function.prototype.call`, bound or not, moves down a place. An
   instruction that only reads its `A` register (a store, a check, a jump) records nothing.
-- **Loads of a binding or a constant are not cleared.** A load of a constant, a variable or an upvalue, or a move of
-  one, holds what the binding or the function's constants hold, so a call statement costs one clear (its result), not
-  one per argument. A global's value counts as made, as a getter can make it.
-- **Assignments are left as they are.** An assignment or update evaluated for its effects compiles as before: a simple
-  one without copying its value, a compound property, private or destructuring one as when its value is used. Its
-  temporaries are not cleared ([#3692](https://github.com/frostney/GocciaScript/issues/3692)). A literal compiles as
-  before: its load holds a constant.
+- **Loads of a binding or a constant are not cleared.** A load of a constant, or of a variable or an upvalue declared
+  outside the expression, or a move of one, holds what the binding or the function's constants hold, so a call
+  statement costs one clear (its result), not one per argument. A global's value counts as made, as a getter can make
+  it, and so does a copy of a binding the expression declares itself (a `match` clause's or an `is` pattern's), as
+  that binding ends with the expression.
+- **An assignment that is the whole expression is left as it is.** An assignment or update that is a whole
+  statement, `for` init or `for` update compiles as before: a simple one without copying its value, a compound
+  property, private or destructuring one as when its value is used. Its temporaries are not cleared
+  ([#3692](https://github.com/frostney/GocciaScript/issues/3692)). A simple assignment or update as a comma's left
+  operand no longer copies its value, and one inside another discarded expression, such as `c && (o.n += 1);`, has
+  its temporaries cleared with the rest, a store each. A literal compiles as before: its load holds a constant.
 - **`opLoadUndef` is the clear.** It is one store in the interpreter and FastLoop, two machine instructions in the
   baseline JIT, and a tag store in the optimizing tier, which keeps it for the frame's own registers.
 
@@ -85,20 +89,21 @@ with the interpreter and FastLoop alone (`GOCCIA_JIT=0`):
 A clear costs two instructions a turn in either JIT and ten in the interpreter, with its dispatch; an `await`
 statement's turn runs in the interpreter, so it pays about ten in every column. A call statement
 clears one register, an array literal two, and `new` three: its result, its base and the constructor's `this`. An
-assignment, compound and destructuring ones included, compiles as before and costs nothing more. The
+assignment that is the whole statement, compound and destructuring ones included, compiles as before and costs
+nothing more. The
 comma in a `for` update gets cheaper because `i++` evaluated for its effects no longer converts and keeps its old
 value. `new` in a function under the optimizing tier drops by a third; that was measured and not traced (one
 explanation, untested, is that an object no register keeps no longer escapes).
 
 ## Consequences
 
-- A discarded expression other than an assignment keeps nothing it made alive in its frame's own registers once it is
-  done, in every tier.
+- A discarded expression that is not itself an assignment keeps nothing it made alive in its frame's own registers
+  once it is done, in every tier, apart from the cases below.
 - A call statement, and any other discarded expression that makes a value, costs one more store per register it
   made a value in.
 - These values can still outlive their use in a register:
-  - A register that copied a binding keeps the value once the binding changes, and an assignment's temporaries keep
-    what they held, its intermediate values included
+  - A register that copied a binding keeps the value once the binding changes, and the temporaries of an assignment
+    that is the whole expression keep what they held, its intermediate values included
     ([#3692](https://github.com/frostney/GocciaScript/issues/3692)).
   - A returned function's own registers lie inside its caller's frame, so its locals, and the arguments a spread call
     unpacks into them, stay until the caller writes those registers
