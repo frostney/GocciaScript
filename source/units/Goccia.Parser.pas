@@ -148,23 +148,34 @@ type
   end;
   // The same by the source offset of the head's `class`, `function` or '<'.
   TGocciaHeadFailures = THashMap<Integer, TGocciaHeadFailure>;
+  // How many parentheses, brackets and braces a head search has open, in
+  // that order, by the kind of each bracket alone.
+  TGocciaBracketCounts = array[0..2] of Integer;
   // A group of brackets that a head search passed whole
-  // (TGocciaParser.BeginHeadSearch): the source offset of its closing bracket,
-  // the type of the token before that bracket, and the kind of group the scan
-  // took its opening bracket to open (the Ord of a TScanBracketKind). A group
-  // the search read to the end of the source without its closing bracket is
-  // kept too: ReachesEnd is set, and CloseOffset is the offset of the end. A
-  // template literal with substitutions is kept the same way: Kind is
-  // HEAD_SEARCH_TEMPLATE and CloseOffset is the source offset of its
-  // TemplateTail. NestingDepth is the depth of nesting the search was at, and
-  // Slashes the `/`, `/=` and regular expression tokens in it that were lexed
-  // before the search began.
+  // (TGocciaParser.BeginHeadSearch): the source offset and the type of the
+  // closing bracket that ends it, the bracket that closes the last one open,
+  // which may be of another kind; the type of the token before that bracket;
+  // and the kind of group the scan took its opening bracket to open (the Ord
+  // of a TScanBracketKind). Change is what the tokens between the two
+  // brackets add to each of the search's counts (TGocciaBracketCounts), and
+  // Low the least each count reaches there, against its value after the
+  // opening bracket: both are 0 for a group whose brackets pair up. A group
+  // the search read to the end of the source, or to a token that does not
+  // scan, without its closing bracket is kept too: CloseType is gttEOF and
+  // CloseOffset the offset of the end of the source. A template literal with
+  // substitutions is kept the same way: Kind is HEAD_SEARCH_TEMPLATE and
+  // CloseOffset is the source offset of its TemplateTail, or of the end.
+  // NestingDepth is the depth of nesting the search was at, and Slashes the
+  // `/`, `/=` and regular expression tokens in it that were lexed before the
+  // search began.
   TGocciaHeadSearchGroup = record
     CloseOffset: Integer;
+    CloseType: TGocciaTokenType;
     LastInnerType: TGocciaTokenType;
     Kind: Integer;
     NestingDepth: Integer;
-    ReachesEnd: Boolean;
+    Change: TGocciaBracketCounts;
+    Low: TGocciaBracketCounts;
     Slashes: TGocciaSlashRun;
   end;
   // The same by the source offset of its opening bracket or TemplateHead.
@@ -359,15 +370,20 @@ type
         RecordsGroups: Boolean;
       end;
       // An opening bracket a head search (BeginHeadSearch) has passed and
-      // not closed: its index and the kind of group the scan took it to open.
+      // not closed: its index, the kind of group the scan took it to open,
+      // the search's counts right after it, and the least each count has
+      // been since.
       THeadSearchOpen = record
         Index: Integer;
         Kind: TScanBracketKind;
+        Counts: TGocciaBracketCounts;
+        Low: TGocciaBracketCounts;
       end;
       // The head search fields of an enclosing search, put back when the
       // search inside it ends (EndHeadSearch).
       THeadSearchSaved = record
-        StartCount, GapClose, OpenBase, OpenCount, PairedFrom: Integer;
+        StartCount, GapClose, OpenBase, OpenCount, NestingDepth: Integer;
+        Counts: TGocciaBracketCounts;
         GapLastType: TGocciaTokenType;
         Gapped: Boolean;
       end;
@@ -435,13 +451,15 @@ type
     FHeadSearchGapLastType: TGocciaTokenType;
     FHeadSearchGapped: Boolean;
     // The opening brackets the search has passed and not closed, from
-    // FHeadSearchOpenBase up to FHeadSearchOpenCount. Those below
-    // FHeadSearchPairedFrom hold a closing bracket of another kind than the
-    // one it closed, and are not kept when they close.
+    // FHeadSearchOpenBase up to FHeadSearchOpenCount; how many of each kind
+    // of bracket it has open, which a closing bracket of another kind than
+    // its group's makes differ from those; and the depth of nesting it began
+    // at.
     FHeadSearchOpen: array of THeadSearchOpen;
     FHeadSearchOpenBase: Integer;
     FHeadSearchOpenCount: Integer;
-    FHeadSearchPairedFrom: Integer;
+    FHeadSearchCounts: TGocciaBracketCounts;
+    FHeadSearchNestingDepth: Integer;
     // Whether the probe for a return-typed arrow in a conditional's
     // consequent met type parameters the parse refuses: its answer cannot
     // make the source valid, so its scans read no more heads
@@ -1074,15 +1092,20 @@ type
     procedure SkipTemplateLiteral(const AInHeadSearch: Boolean = False);
     function SkipToSearchedTemplateEnd: Boolean;
     procedure RememberSearchedTemplate(const AHeadIndex: Integer);
+    procedure RememberSearchedTemplateToEnd(const AHeadIndex,
+      AEndOffset, ANestingDepth: Integer);
     procedure BeginHeadSearch(out ASaved: THeadSearchSaved);
     procedure EndHeadSearch(const ASaved: THeadSearchSaved);
     procedure StepHeadSearchBracket(const AIndex: Integer;
-      const AType: TGocciaTokenType);
+      const AType: TGocciaTokenType; const AStopsByKind: Boolean);
+    function HeadSearchMayStep(const ALow: TGocciaBracketCounts;
+      const AStopsByKind: Boolean): Boolean;
     function HeadSearchTypeBeforePrevious: TGocciaTokenType;
-    procedure RememberSearchedGroup(const AOpenIndex: Integer;
-      const AKind: TScanBracketKind; const ACloseIndex: Integer);
-    procedure SkipToSearchedGroupClose(const AOpenIndex: Integer);
-    procedure RememberGroupsToEnd;
+    procedure RememberSearchedGroup(const AOpen: THeadSearchOpen;
+      const ACloseType: TGocciaTokenType; const ACloseIndex: Integer);
+    procedure SkipToSearchedGroupClose(const AOpenIndex: Integer;
+      const AStopsByKind: Boolean);
+    procedure RememberGroupsToEnd(const AEndOffset: Integer);
     procedure KeepSearchedGroup(const AOpenIndex: Integer;
       const AGroup: TGocciaHeadSearchGroup; const AInnerEnd: Integer);
     function SearchedGroupReadsAlike(const AGroup: TGocciaHeadSearchGroup;
@@ -9486,6 +9509,8 @@ var
   CurrentType: TGocciaTokenType;
   SavedStackTop: Integer;
   HeadIndex: Integer;
+  // The depth of nesting the template is read at.
+  LevelDepth: Integer;
 
   function SubstitutionGoal: TGocciaLexicalGoal;
   begin
@@ -9506,59 +9531,85 @@ begin
   if AInHeadSearch and SkipToSearchedTemplateEnd then
     Exit;
   HeadIndex := FCurrent;
+  LevelDepth := FNestingDepth;
   Advance; // gttTemplateHead: `...${
   SavedStackTop := FScanBracketTop;
   // The groups a scan has open around a substitution are not recorded (see
   // PopScanBracket).
   FScanRecordableFrom := FScanBracketTop;
   try
-    repeat
-      // Skip the substitution expression up to the '}' that closes it, treating
-      // nested templates as units and balancing any inner object/block braces.
-      Depth := 0;
-      InitScanLexicalState(ScanState);
-      while True do
-      begin
-        // Peek under the operand-aware goal *before* testing for EOF: a plain
-        // IsAtEnd/Peek would lex the next token under the default goal and a '/'
-        // would become a runaway regex literal that swallows the closing '}'.
-        CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
-        if CurrentType = gttEOF then
-          Exit; // unterminated substitution; leave the cursor at EOF
-        case CurrentType of
-          gttTemplateHead, gttTemplate:
-            begin
-              EnterNesting;
-              SkipTemplateLiteral(AInHeadSearch);
-              LeaveNesting;
-              FinishScanTemplate(ScanState);
-            end;
-          gttLeftBrace:
-            begin
-              Inc(Depth);
-              AdvanceScanLexicalState(ScanState, CurrentType);
-              Advance;
-            end;
-          gttRightBrace:
-            begin
-              if Depth = 0 then
-                Break;
-              Dec(Depth);
-              AdvanceScanLexicalState(ScanState, CurrentType);
-              Advance;
-            end;
-        else
-          AdvanceScanLexicalState(ScanState, CurrentType);
-          Advance;
+    try
+      repeat
+        // Skip the substitution expression up to the '}' that closes it,
+        // treating nested templates as units and balancing any inner
+        // object/block braces.
+        Depth := 0;
+        InitScanLexicalState(ScanState);
+        while True do
+        begin
+          // Peek under the operand-aware goal *before* testing for EOF: a
+          // plain IsAtEnd/Peek would lex the next token under the default
+          // goal and a '/' would become a runaway regex literal that swallows
+          // the closing '}'.
+          CurrentType := PeekWithLexicalGoal(SubstitutionGoal).TokenType;
+          if CurrentType = gttEOF then
+          begin
+            // unterminated substitution; leave the cursor at EOF
+            if AInHeadSearch then
+              RememberSearchedTemplateToEnd(HeadIndex,
+                FTokens[FCurrent].StartOffset, LevelDepth);
+            Exit;
+          end;
+          case CurrentType of
+            gttTemplateHead, gttTemplate:
+              begin
+                EnterNesting;
+                SkipTemplateLiteral(AInHeadSearch);
+                LeaveNesting;
+                FinishScanTemplate(ScanState);
+              end;
+            gttLeftBrace:
+              begin
+                Inc(Depth);
+                AdvanceScanLexicalState(ScanState, CurrentType);
+                Advance;
+              end;
+            gttRightBrace:
+              begin
+                if Depth = 0 then
+                  Break;
+                Dec(Depth);
+                AdvanceScanLexicalState(ScanState, CurrentType);
+                Advance;
+              end;
+          else
+            AdvanceScanLexicalState(ScanState, CurrentType);
+            Advance;
+          end;
         end;
+        EndScanLexicalState(ScanState);
+        Advance; // gttRightBrace closing the substitution
+        // Re-lex the following span with the template-tail goal so it becomes a
+        // TemplateMiddle/TemplateTail token instead of a stray template start.
+      until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+      if AInHeadSearch then
+        RememberSearchedTemplate(HeadIndex);
+    except
+      // A head search ends at a token that does not scan as at the end of the
+      // source, with the template it is in still open: it is kept as one that
+      // reaches the end, at the depth of nesting it is read at, which the
+      // levels the error left unclosed no longer count toward.
+      on TGocciaLexerError do
+      begin
+        if AInHeadSearch and Assigned(FLexer) then
+        begin
+          FNestingDepth := LevelDepth;
+          RememberSearchedTemplateToEnd(HeadIndex, FLexer.EndOffset,
+            LevelDepth);
+        end;
+        raise;
       end;
-      EndScanLexicalState(ScanState);
-      Advance; // gttRightBrace closing the substitution
-      // Re-lex the following span with the template-tail goal so it becomes a
-      // TemplateMiddle/TemplateTail token instead of a stray template start.
-    until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
-    if AInHeadSearch then
-      RememberSearchedTemplate(HeadIndex);
+    end;
   finally
     FScanBracketTop := SavedStackTop;
     if FScanRecordableFrom > FScanBracketTop then
@@ -9579,18 +9630,40 @@ begin
   if (TailIndex <= AHeadIndex) or
      (FTokens[TailIndex].TokenType <> gttTemplateTail) then
     Exit;
+  Group := Default(TGocciaHeadSearchGroup);
   Group.CloseOffset := FTokens[TailIndex].StartOffset;
+  Group.CloseType := gttTemplateTail;
   Group.LastInnerType := FTokens[TailIndex - 1].TokenType;
   Group.Kind := HEAD_SEARCH_TEMPLATE;
-  Group.ReachesEnd := False;
+  Group.NestingDepth := FNestingDepth;
   KeepSearchedGroup(AHeadIndex, Group, TailIndex);
+end;
+
+// A head search has read the template literal whose TemplateHead is at
+// AHeadIndex, at the depth of nesting ANestingDepth, to the end of the source
+// at AEndOffset, or to a token that does not scan: it is kept as one that
+// reaches the end, which ends any search that reads it alike.
+procedure TGocciaParser.RememberSearchedTemplateToEnd(const AHeadIndex,
+  AEndOffset, ANestingDepth: Integer);
+var
+  Group: TGocciaHeadSearchGroup;
+begin
+  Group := Default(TGocciaHeadSearchGroup);
+  Group.CloseOffset := AEndOffset;
+  Group.CloseType := gttEOF;
+  Group.LastInnerType := gttEOF;
+  Group.Kind := HEAD_SEARCH_TEMPLATE;
+  Group.NestingDepth := ANestingDepth;
+  KeepSearchedGroup(AHeadIndex, Group, FTokens.Count);
 end;
 
 // With the cursor on a TemplateHead, in a head search: when an earlier search
 // passed this template whole (RememberSearchedTemplate) and this search reads
-// it alike (SearchedGroupReadsAlike), the cursor goes past its TemplateTail, which the lexer reads first when it is
-// not lexed. False, with the cursor and the lexer where they were, when the
-// template is to be skipped token by token.
+// it alike (SearchedGroupReadsAlike), the cursor goes past its TemplateTail,
+// which the lexer reads first when it is not lexed, or to the end of the
+// source for one read to the end (RememberSearchedTemplateToEnd). False, with
+// the cursor and the lexer where they were, when the template is to be
+// skipped token by token.
 function TGocciaParser.SkipToSearchedTemplateEnd: Boolean;
 var
   Group: TGocciaHeadSearchGroup;
@@ -9609,10 +9682,13 @@ begin
     // The tail is lexed: the cursor goes past it.
     TailIndex := HeadSearchLexedIndex(HeadIndex, Group.CloseOffset);
     if (TailIndex < 0) or
-       (FTokens[TailIndex].TokenType <> gttTemplateTail) or
+       (FTokens[TailIndex].TokenType <> Group.CloseType) or
        not SearchedGroupReadsAlike(Group, HeadIndex, TailIndex) then
       Exit;
-    FCurrent := TailIndex + 1;
+    if Group.CloseType = gttEOF then
+      FCurrent := TailIndex
+    else
+      FCurrent := TailIndex + 1;
     FScanRecordableFrom := FScanBracketTop;
     Exit(True);
   end;
@@ -9621,6 +9697,18 @@ begin
   BeforeJump := FLexer.CreateCheckpoint;
   FLexer.SkipTo(Group.CloseOffset, FTokens.Count);
   FHeadSearchGapped := True;
+  if Group.CloseType = gttEOF then
+  begin
+    EnsureToken(FTokens.Count, glgInputElementDiv);
+    if FTokens[FTokens.Count - 1].TokenType = gttEOF then
+    begin
+      FCurrent := FTokens.Count - 1;
+      FScanRecordableFrom := FScanBracketTop;
+      Exit(True);
+    end;
+    FLexer.RestoreCheckpoint(BeforeJump);
+    Exit;
+  end;
   EnsureToken(FTokens.Count, glgInputElementTemplateTail);
   if (FTokens[FTokens.Count - 1].StartOffset = Group.CloseOffset) and
      (FTokens[FTokens.Count - 1].TokenType = gttTemplateTail) then
@@ -11559,16 +11647,29 @@ end;
 // From the state a scan is in after an opening bracket, which is the same
 // after each, and the kind of group it took the bracket to open, it reads the
 // group's tokens the same way each time, each `/` under the same goal, and
-// pairs its brackets the same way. A token it finds already lexed is read as
+// pairs its brackets the same way, kind of bracket aside: each closing
+// bracket ends the last group open, whatever its kind. A token it finds
+// already lexed is read as
 // it was lexed; only a `/`, a `/=` or a regular expression can read otherwise
 // under another goal (TGocciaTokenList.SlashRun). So the group reads alike
 // for two searches that find the same such tokens lexed in it, and lex the
 // rest themselves (SearchedGroupReadsAlike). A template literal is read the
 // same way from any state, since the skip begins each substitution afresh.
 // So a later search can take an earlier one's word for where such a group or
-// template ends, and when its end is not lexed, go on lexing from there
-// without lexing the tokens between. The token list then has a gap, so the
-// lexer is put back where it was when the search ends.
+// template ends, the end of the source for one that reached it or a token
+// that does not scan, and for how its brackets change the search's counts;
+// and when its end is not lexed, go on lexing from there without lexing the
+// tokens between. The token list then has a gap, so the lexer is put back
+// where it was when the search ends.
+//
+// A search records each group as it reads it: one whose closing bracket is of
+// another kind than its opening one, or one holding such a pair, is kept with
+// what it does to the counts, and one still open where the search ends is
+// kept as reaching the end. The groups open where a search stops at a
+// closing bracket with none of its kind open are not kept, since a search
+// with more open reads on there; the next search reads them and keeps them.
+// So whatever follows the error, each part of the nest is read a bounded
+// number of times.
 //
 // The searches of the heads around a failing one each find the same tokens
 // lexed in a group: those the parse lexed before it failed, which no search
@@ -11581,13 +11682,15 @@ begin
   ASaved.Gapped := FHeadSearchGapped;
   ASaved.OpenBase := FHeadSearchOpenBase;
   ASaved.OpenCount := FHeadSearchOpenCount;
-  ASaved.PairedFrom := FHeadSearchPairedFrom;
+  ASaved.Counts := FHeadSearchCounts;
+  ASaved.NestingDepth := FHeadSearchNestingDepth;
   FHeadSearchStartCount := FTokens.Count;
   FHeadSearchGapClose := -1;
   FHeadSearchGapLastType := gttEOF;
   FHeadSearchGapped := False;
   FHeadSearchOpenBase := FHeadSearchOpenCount;
-  FHeadSearchPairedFrom := FHeadSearchOpenCount;
+  FHeadSearchCounts := Default(TGocciaBracketCounts);
+  FHeadSearchNestingDepth := FNestingDepth;
 end;
 
 procedure TGocciaParser.EndHeadSearch(const ASaved: THeadSearchSaved);
@@ -11598,7 +11701,8 @@ begin
   FHeadSearchGapped := ASaved.Gapped;
   FHeadSearchOpenBase := ASaved.OpenBase;
   FHeadSearchOpenCount := ASaved.OpenCount;
-  FHeadSearchPairedFrom := ASaved.PairedFrom;
+  FHeadSearchCounts := ASaved.Counts;
+  FHeadSearchNestingDepth := ASaved.NestingDepth;
 end;
 
 // The type of the token before the one before the cursor, in the source.
@@ -11609,89 +11713,161 @@ begin
   Result := FTokens[FCurrent - 2].TokenType;
 end;
 
-// In a head search, once its scan state has taken the bracket at AIndex, of
-// type AType, and the cursor is past it: past an opening bracket, the search
-// steps to the closing bracket of a group recorded in the token list or
-// passed whole by an earlier search; past a closing bracket, the group it
-// closes is kept for a later search, when its brackets pair up. A closing
-// bracket of another kind than its group's leaves every group still open
-// unpaired, as the scan's own record does (PopScanBracket).
-procedure TGocciaParser.StepHeadSearchBracket(const AIndex: Integer;
-  const AType: TGocciaTokenType);
-var
-  Open: THeadSearchOpen;
+// Which of a head search's counts (TGocciaBracketCounts) a bracket of type
+// AType is counted in, or -1 for a token that is no bracket.
+function HeadSearchCountIndex(const AType: TGocciaTokenType): Integer;
 begin
   case AType of
-    gttLeftParen, gttLeftBracket, gttLeftBrace:
-      begin
-        if FHeadSearchOpenCount = Length(FHeadSearchOpen) then
-          SetLength(FHeadSearchOpen,
-            FHeadSearchOpenCount * 2 + HEAD_SEARCH_OPEN_GROWTH);
-        FHeadSearchOpen[FHeadSearchOpenCount].Index := AIndex;
-        FHeadSearchOpen[FHeadSearchOpenCount].Kind :=
-          FScanBracketStack[FScanBracketTop - 1].Kind;
-        Inc(FHeadSearchOpenCount);
-        if FTokens.GroupClose(AIndex) >= 0 then
-          SkipToRecordedGroupClose
-        else
-          SkipToSearchedGroupClose(AIndex);
-      end;
-    gttRightParen, gttRightBracket, gttRightBrace:
-      if FHeadSearchOpenCount > FHeadSearchOpenBase then
-      begin
-        Dec(FHeadSearchOpenCount);
-        Open := FHeadSearchOpen[FHeadSearchOpenCount];
-        if ScanBracketCloseType(Open.Kind) <> AType then
-          FHeadSearchPairedFrom := FHeadSearchOpenCount
-        else if FHeadSearchOpenCount >= FHeadSearchPairedFrom then
-          RememberSearchedGroup(Open.Index, Open.Kind, AIndex);
-        if FHeadSearchPairedFrom > FHeadSearchOpenCount then
-          FHeadSearchPairedFrom := FHeadSearchOpenCount;
-      end;
+    gttLeftParen, gttRightParen:
+      Result := 0;
+    gttLeftBracket, gttRightBracket:
+      Result := 1;
+    gttLeftBrace, gttRightBrace:
+      Result := 2;
+  else
+    Result := -1;
   end;
 end;
 
-// After the closing bracket at ACloseIndex, which pairs with the opening one
-// at AOpenIndex: the group is kept by its source offsets.
-procedure TGocciaParser.RememberSearchedGroup(const AOpenIndex: Integer;
-  const AKind: TScanBracketKind; const ACloseIndex: Integer);
+// In a head search, once its scan state has taken the bracket at AIndex, of
+// type AType, and the cursor is past it: the search counts it. Past an
+// opening bracket, the search steps to the closing bracket of a group
+// recorded in the token list or passed whole by an earlier search, where no
+// test that ends it can hold in between (HeadSearchMayStep). Past a closing
+// bracket, the group it ends, the last one open, is kept for a later search,
+// whatever kind of bracket ends it. AStopsByKind is for the search for a
+// head's own `;`, which ends at a closing bracket with none of its own kind
+// open; the B.3.5 search ends only outside every bracket.
+procedure TGocciaParser.StepHeadSearchBracket(const AIndex: Integer;
+  const AType: TGocciaTokenType; const AStopsByKind: Boolean);
+var
+  Open: THeadSearchOpen;
+  Count, K: Integer;
+begin
+  Count := HeadSearchCountIndex(AType);
+  if Count < 0 then
+    Exit;
+  if AType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
+  begin
+    Inc(FHeadSearchCounts[Count]);
+    if FHeadSearchOpenCount = Length(FHeadSearchOpen) then
+      SetLength(FHeadSearchOpen,
+        FHeadSearchOpenCount * 2 + HEAD_SEARCH_OPEN_GROWTH);
+    Open.Index := AIndex;
+    Open.Kind := FScanBracketStack[FScanBracketTop - 1].Kind;
+    Open.Counts := FHeadSearchCounts;
+    Open.Low := FHeadSearchCounts;
+    FHeadSearchOpen[FHeadSearchOpenCount] := Open;
+    Inc(FHeadSearchOpenCount);
+    if FTokens.GroupClose(AIndex) >= 0 then
+    begin
+      // Its brackets pair up, so it changes no count (PopScanBracket).
+      if HeadSearchMayStep(Default(TGocciaBracketCounts), AStopsByKind) then
+        SkipToRecordedGroupClose;
+    end
+    else
+      SkipToSearchedGroupClose(AIndex, AStopsByKind);
+    Exit;
+  end;
+  Dec(FHeadSearchCounts[Count]);
+  if FHeadSearchOpenCount <= FHeadSearchOpenBase then
+    Exit;
+  Dec(FHeadSearchOpenCount);
+  Open := FHeadSearchOpen[FHeadSearchOpenCount];
+  RememberSearchedGroup(Open, AType, AIndex);
+  // The counts inside the group and after its closing bracket are counts
+  // inside the group around it.
+  if FHeadSearchOpenCount > FHeadSearchOpenBase then
+    for K := 0 to 2 do
+      FHeadSearchOpen[FHeadSearchOpenCount - 1].Low[K] :=
+        Min(FHeadSearchOpen[FHeadSearchOpenCount - 1].Low[K],
+          Min(Open.Low[K], FHeadSearchCounts[K]));
+end;
+
+// Whether no test that ends a head search can hold inside a group whose
+// counts reach ALow against their values after its opening bracket
+// (TGocciaHeadSearchGroup), with the cursor just past that bracket. Inside a
+// group at least one bracket is open, so a search that stops by kind (see
+// StepHeadSearchBracket) can stop there only at a closing bracket with none
+// of its kind open, which no count that stays at 0 or above meets; the B.3.5
+// search stops only where the brackets open add up to none, and those inside
+// a group add up to at least the group's own.
+function TGocciaParser.HeadSearchMayStep(const ALow: TGocciaBracketCounts;
+  const AStopsByKind: Boolean): Boolean;
+var
+  K: Integer;
+begin
+  if not AStopsByKind then
+    Exit(FHeadSearchCounts[0] + FHeadSearchCounts[1] +
+      FHeadSearchCounts[2] >= 1);
+  for K := 0 to 2 do
+    if FHeadSearchCounts[K] + ALow[K] < 0 then
+      Exit(False);
+  Result := True;
+end;
+
+// After the closing bracket at ACloseIndex, of type ACloseType, which ends the
+// group AOpen opens: the group is kept by its source offsets, with what the
+// tokens between change in the counts and the least the counts reach there.
+procedure TGocciaParser.RememberSearchedGroup(const AOpen: THeadSearchOpen;
+  const ACloseType: TGocciaTokenType; const ACloseIndex: Integer);
 var
   Group: TGocciaHeadSearchGroup;
+  K: Integer;
 begin
+  Group := Default(TGocciaHeadSearchGroup);
   Group.CloseOffset := FTokens[ACloseIndex].StartOffset;
+  Group.CloseType := ACloseType;
   if ACloseIndex = FHeadSearchGapClose then
     Group.LastInnerType := FHeadSearchGapLastType
   else
     Group.LastInnerType := FTokens[ACloseIndex - 1].TokenType;
-  Group.Kind := Ord(AKind);
-  Group.ReachesEnd := False;
-  KeepSearchedGroup(AOpenIndex, Group, ACloseIndex);
+  Group.Kind := Ord(AOpen.Kind);
+  Group.NestingDepth := FHeadSearchNestingDepth;
+  for K := 0 to 2 do
+  begin
+    Group.Change[K] := FHeadSearchCounts[K] - AOpen.Counts[K];
+    Group.Low[K] := AOpen.Low[K] - AOpen.Counts[K];
+  end;
+  // The closing bracket itself is not between the two.
+  Inc(Group.Change[HeadSearchCountIndex(ACloseType)]);
+  KeepSearchedGroup(AOpen.Index, Group, ACloseIndex);
 end;
 
-// At the end of the source, in a head search: each group still open there,
-// which the search read to the end without its closing bracket, is kept, so
-// that a later search goes from its opening bracket to the end.
-procedure TGocciaParser.RememberGroupsToEnd;
+// Where a head search ends at the end of the source, at AEndOffset, or at a
+// token that does not scan: each group still open there, which the search
+// read to that point without its closing bracket, is kept as one that
+// reaches the end, so that a later search goes from its opening bracket to
+// the end, where it ends with the same answer.
+procedure TGocciaParser.RememberGroupsToEnd(const AEndOffset: Integer);
 var
   Group: TGocciaHeadSearchGroup;
-  EndIndex, I: Integer;
+  Inner: TGocciaBracketCounts;
+  I, K: Integer;
 begin
-  EndIndex := FCurrent;
-  Group.CloseOffset := FTokens[EndIndex].StartOffset;
+  Group := Default(TGocciaHeadSearchGroup);
+  Group.CloseOffset := AEndOffset;
+  Group.CloseType := gttEOF;
   Group.LastInnerType := gttEOF;
-  Group.ReachesEnd := True;
-  for I := FHeadSearchOpenCount - 1 downto FHeadSearchPairedFrom do
+  Group.NestingDepth := FHeadSearchNestingDepth;
+  Inner := FHeadSearchCounts;
+  for I := FHeadSearchOpenCount - 1 downto FHeadSearchOpenBase do
   begin
+    for K := 0 to 2 do
+    begin
+      Inner[K] := Min(Inner[K], FHeadSearchOpen[I].Low[K]);
+      Group.Low[K] := Inner[K] - FHeadSearchOpen[I].Counts[K];
+    end;
     Group.Kind := Ord(FHeadSearchOpen[I].Kind);
-    KeepSearchedGroup(FHeadSearchOpen[I].Index, Group, EndIndex);
+    KeepSearchedGroup(FHeadSearchOpen[I].Index, Group, FTokens.Count);
   end;
 end;
 
 // Keeps AGroup, which opens at AOpenIndex and whose inner tokens end before
-// AInnerEnd, with the depth of nesting of the search and the tokens in it
-// that read otherwise under another goal and were lexed before the search
-// began: the search lexed each other token in it under the goal its state
-// gave the token, which is the goal a later search gives it.
+// AInnerEnd, with the tokens in it that read otherwise under another goal and
+// were lexed before the search began: the search lexed each other token in
+// it under the goal its state gave the token, which is the goal a later
+// search gives it.
 procedure TGocciaParser.KeepSearchedGroup(const AOpenIndex: Integer;
   const AGroup: TGocciaHeadSearchGroup; const AInnerEnd: Integer);
 var
@@ -11703,7 +11879,6 @@ begin
   if AInnerEnd < LexedBefore then
     LexedBefore := AInnerEnd;
   Group.Slashes := FTokens.SlashRun(AOpenIndex, LexedBefore);
-  Group.NestingDepth := FNestingDepth;
   if not Assigned(FHeadSearchGroups) then
     FHeadSearchGroups := TGocciaHeadSearchGroups.Create;
   FHeadSearchGroups.AddOrSetValue(FTokens[AOpenIndex].StartOffset, Group);
@@ -11730,32 +11905,46 @@ end;
 
 // Right after the opening bracket at AOpenIndex, which the token list has no
 // record of: a group an earlier search passed whole from the same bracket,
-// taken to open the same kind of group, is stepped over, and the cursor goes
-// to its closing bracket, or to the end of the source for a group read to the
-// end, when the search reads the group as that one did
-// (SearchedGroupReadsAlike). When that bracket is not lexed, the lexer goes
-// on from it. The groups open around a group stepped over are not recorded
-// in the token list (PopScanBracket): the token list's record says what a
-// scan read token by token.
-procedure TGocciaParser.SkipToSearchedGroupClose(const AOpenIndex: Integer);
+// taken to open the same kind of group, is stepped over, when the search
+// reads the group as that one did (SearchedGroupReadsAlike) and no test that
+// ends it can hold inside (HeadSearchMayStep). The cursor goes to the bracket
+// that ended the group, which the search then passes as usual, and the
+// counts take the change the tokens between make; or to the end of the
+// source for a group read to the end. When that bracket is not lexed, the
+// lexer goes on from it. The groups open around a group stepped over are not
+// recorded in the token list (PopScanBracket): the token list's record says
+// what a scan read token by token.
+procedure TGocciaParser.SkipToSearchedGroupClose(const AOpenIndex: Integer;
+  const AStopsByKind: Boolean);
 var
   Group: TGocciaHeadSearchGroup;
   Kind: TScanBracketKind;
-  CloseType: TGocciaTokenType;
   BeforeJump: TGocciaLexerCheckpoint;
   CloseIndex: Integer;
+
+  procedure StepOver;
+  var
+    K: Integer;
+  begin
+    for K := 0 to 2 do
+    begin
+      FHeadSearchOpen[FHeadSearchOpenCount - 1].Low[K] :=
+        Min(FHeadSearchOpen[FHeadSearchOpenCount - 1].Low[K],
+          FHeadSearchCounts[K] + Group.Low[K]);
+      Inc(FHeadSearchCounts[K], Group.Change[K]);
+    end;
+    FScanRecordableFrom := FScanBracketTop;
+  end;
+
 begin
   if not Assigned(FLexer) or not Assigned(FHeadSearchGroups) or
      not FHeadSearchGroups.TryGetValue(FTokens[AOpenIndex].StartOffset,
        Group) then
     Exit;
   Kind := FScanBracketStack[FScanBracketTop - 1].Kind;
-  if Group.Kind <> Ord(Kind) then
+  if (Group.Kind <> Ord(Kind)) or
+     not HeadSearchMayStep(Group.Low, AStopsByKind) then
     Exit;
-  if Group.ReachesEnd then
-    CloseType := gttEOF
-  else
-    CloseType := ScanBracketCloseType(Kind);
   if FTokens[FTokens.Count - 1].StartOffset < Group.CloseOffset then
   begin
     if not SearchedGroupReadsAlike(Group, AOpenIndex, FTokens.Count) then
@@ -11765,12 +11954,12 @@ begin
     FHeadSearchGapped := True;
     EnsureToken(FTokens.Count, glgInputElementDiv);
     if (FTokens[FTokens.Count - 1].StartOffset = Group.CloseOffset) and
-       (FTokens[FTokens.Count - 1].TokenType = CloseType) then
+       (FTokens[FTokens.Count - 1].TokenType = Group.CloseType) then
     begin
       FCurrent := FTokens.Count - 1;
       FHeadSearchGapClose := FCurrent;
       FHeadSearchGapLastType := Group.LastInnerType;
-      FScanRecordableFrom := FScanBracketTop;
+      StepOver;
     end
     else
       FLexer.RestoreCheckpoint(BeforeJump);
@@ -11778,11 +11967,11 @@ begin
   end;
   // The closing bracket, or the end, is lexed: the cursor goes to it.
   CloseIndex := HeadSearchLexedIndex(AOpenIndex, Group.CloseOffset);
-  if (CloseIndex >= 0) and (FTokens[CloseIndex].TokenType = CloseType) and
+  if (CloseIndex >= 0) and (FTokens[CloseIndex].TokenType = Group.CloseType) and
      SearchedGroupReadsAlike(Group, AOpenIndex, CloseIndex) then
   begin
     FCurrent := CloseIndex;
-    FScanRecordableFrom := FScanBracketTop;
+    StepOver;
   end;
 end;
 
@@ -11846,7 +12035,6 @@ function TGocciaParser.ForHeadHasOwnSemicolon(const AFrom: Integer;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
-  ParenCount, BracketCount, BraceCount: Integer;
   CurrentType: TGocciaTokenType;
   ScanState: TScanLexicalState;
   CanBeForOfTarget: Boolean;
@@ -11939,9 +12127,6 @@ begin
   try
     try
       FCurrent := AFrom;
-      ParenCount := 0;
-      BracketCount := 0;
-      BraceCount := 0;
       CanBeForOfTarget := True;
       AfterTargetAssertion := False;
       AfterOperatorWord := False;
@@ -11949,28 +12134,30 @@ begin
       while True do
       begin
         CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
-        AtHeadDepth := (ParenCount = 0) and (BracketCount = 0) and
-          (BraceCount = 0);
+        // The search counts the brackets it has open by their kinds
+        // (StepHeadSearchBracket).
+        AtHeadDepth := (FHeadSearchCounts[0] = 0) and
+          (FHeadSearchCounts[1] = 0) and (FHeadSearchCounts[2] = 0);
         // The head's own `;` settles it. So does its end, the `)` that closes
         // it or the end of the source, at the head's own depth, and a closing
-        // bracket with none to close.
+        // bracket with none of its kind to close.
         case CurrentType of
           gttSemicolon:
             if AtHeadDepth then
               Exit(True);
           gttEOF:
             begin
-              RememberGroupsToEnd;
+              RememberGroupsToEnd(FTokens[FCurrent].StartOffset);
               Exit(False);
             end;
           gttRightParen:
-            if AtHeadDepth or (ParenCount = 0) then
+            if AtHeadDepth or (FHeadSearchCounts[0] = 0) then
               Exit(False);
           gttRightBracket:
-            if BracketCount = 0 then
+            if FHeadSearchCounts[1] = 0 then
               Exit(False);
           gttRightBrace:
-            if BraceCount = 0 then
+            if FHeadSearchCounts[2] = 0 then
               Exit(False);
         end;
 
@@ -12037,33 +12224,20 @@ begin
           Continue;
         end;
 
-        case CurrentType of
-          gttLeftParen:
-            Inc(ParenCount);
-          gttRightParen:
-            Dec(ParenCount);
-          gttLeftBracket:
-            Inc(BracketCount);
-          gttRightBracket:
-            Dec(BracketCount);
-          gttLeftBrace:
-            Inc(BraceCount);
-          gttRightBrace:
-            Dec(BraceCount);
-        end;
         TokenIndex := FCurrent;
         AdvanceScanLexicalState(ScanState, CurrentType);
         Advance;
         AfterOperatorWord := AtOperatorWord;
         // Every test that ends the search or changes what it has found is
-        // made at the head's own depth, or at a closing bracket with none
-        // open of its kind, and a group whose brackets pair up inside it
-        // holds neither.
-        StepHeadSearchBracket(TokenIndex, CurrentType);
+        // made at the head's own depth, which is never inside a group, or at
+        // a closing bracket with none open of its kind.
+        StepHeadSearchBracket(TokenIndex, CurrentType, True);
       end;
     except
       on TGocciaLexerError do
       begin
+        if Assigned(FLexer) then
+          RememberGroupsToEnd(FLexer.EndOffset);
         LexError := True;
         Result := False;
       end;
@@ -12147,7 +12321,7 @@ begin
           CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
         if CurrentType = gttEOF then
         begin
-          RememberGroupsToEnd;
+          RememberGroupsToEnd(FTokens[FCurrent].StartOffset);
           Exit;
         end;
         if Depth = 0 then
@@ -12185,12 +12359,14 @@ begin
         AdvanceScanLexicalState(ScanState, CurrentType);
         Advance;
         // Every test that ends the scan is made at its own depth, and a group
-        // whose brackets pair up inside it holds none.
-        StepHeadSearchBracket(TokenIndex, CurrentType);
+        // holds none, when no closing bracket at depth 0 came before it.
+        StepHeadSearchBracket(TokenIndex, CurrentType, False);
       end;
     except
       on E: TGocciaLexerError do
       begin
+        if Assigned(FLexer) then
+          RememberGroupsToEnd(FLexer.EndOffset);
         LexError := True;
         Result := False;
       end;
@@ -27364,12 +27540,6 @@ begin
   end;
 end;
 
-// Pops the group that the closing bracket of ACloseType at FCurrent ends. A
-// scan that records groups (RecordsGroups) records it in the token list when
-// it closes with its own kind of bracket and every bracket inside it paired
-// up with no template literal among them that SkipTemplateLiteral passed: any
-// scan that passes those tokens again pairs them the same way, so it can step
-// from the opening bracket to the closing one (SkipToRecordedGroupClose).
 // The closing bracket of a group of kind AKind.
 class function TGocciaParser.ScanBracketCloseType(
   const AKind: TScanBracketKind): TGocciaTokenType;
@@ -27384,6 +27554,13 @@ begin
   end;
 end;
 
+// Pops the group that the closing bracket of ACloseType at FCurrent ends. A
+// scan that records groups (RecordsGroups) records it in the token list when
+// it closes with its own kind of bracket and every bracket inside it paired
+// up with no template literal among them that SkipTemplateLiteral passed: any
+// scan that passes those tokens again pairs them the same way, so it can step
+// from the opening bracket to the closing one (SkipToRecordedGroupClose).
+//
 // SkipTemplateLiteral counts only the braces in a substitution and enters a
 // level of nesting for a template inside it, so a group holding one is not
 // recorded, also where a head search stepped over the template by its source

@@ -23,11 +23,18 @@ inner search passed whole gives an outer search the same result.
 
 ## Decision
 
-- **A search remembers the groups it passed whole.** Each bracket group whose brackets pair up, by its opener's place,
-  keeps where its closer is, the type of its last inner token and its kind; each template literal with substitutions
-  keeps where its tail is. A group the search read to the end of the source without its closer keeps that end. A later
-  search that meets the same opener with the same kind steps to the closer or the end: by the token record when it is
-  lexed, or by moving the lexer to its offset when it is not.
+- **A search remembers the groups it passed whole.** A search pairs each closing bracket with the last opening one
+  still open, whatever their kinds, and counts the parentheses, brackets and braces it has open by kind. Each bracket
+  group, by its opener's place, keeps where the bracket that ends it is and that bracket's type, the type of its last
+  inner token, its kind, what the tokens between add to each count and the least each count reaches there; for a
+  group whose brackets pair up both are nothing. Each template literal with substitutions keeps where its tail is. A
+  group or template the search read to the end of the source, or to a token that does not scan, keeps that end. A
+  later search that meets the same opener with the same kind steps to the bracket that ends the group, or to the end,
+  when no test that ends that search can hold in between: the search for a head's own `;` stops inside a group only
+  at a closing bracket with none of its kind open, which the least counts rule out, and the B.3.5 search stops only
+  outside every bracket. It steps by the token record when that bracket is lexed, or by moving the lexer to its offset
+  when it is not, and takes the group's change to its counts. Only the groups open where a search stops at a closing
+  bracket with none of its kind open are kept by no search; the next search reads them.
 - **Only what reads the same is stepped over.** Of the tokens a search finds lexed, only a `/`, a `/=` or a regular
   expression can read otherwise under another goal. A group keeps which of these were lexed in it before its search
   began, each by a serial the token list gives it when it is added and never gives again. A later search steps over the
@@ -38,15 +45,20 @@ inner search passed whole gives an outer search the same result.
   met where it was.
 - **The error is the one it was.** A search still only picks which of two errors a head that is a `SyntaxError` gets.
   The message, line and column of each error, and whether warning recovery skips a loop, stay what they were.
-- **ADR 0365's rule on a declaration named `let` covers `let` and `const`, and `var` in strict code.** In non-strict
-  code `for (var let = 0; ; )` is a valid head: it runs with the loop's option, is skipped under warning recovery and is
-  that loop's `SyntaxError` at `for` otherwise. `for (using let = null; ; )` is no declaration: `using` is the target.
+- **ADR 0365's rule on a declaration named `let` covers the first binding of a `let` or `const` declaration, and of
+  a `var` one in strict code.** In non-strict code `for (var let = 0; ; )` is a valid head: it runs with the loop's
+  option, is skipped under warning recovery and is that loop's `SyntaxError` at `for` otherwise. A later binding named
+  `let`, as in `for (let a = 1, let = 0; ; )`, is `Expected variable name in for-init` with the loop's option or
+  warning recovery, and the loop's `SyntaxError` at `for` otherwise. `for (using let = null; ; )` is no declaration:
+  `using` is the target.
 
 ## Consequences
 
 - An error deep in a nest of heads is reported in time that grows with the source, with the loop options and under
-  warning recovery, also where its groups hold a `/` on both sides of the error and where the nest is never closed. So
-  is a `for...in` loop that is off deep in a nest of `var x = init in obj` heads, with no loop option.
+  warning recovery, also where its groups hold a `/` on both sides of the error, where the nest or a template in each
+  of its levels is never closed, and where the error is followed by a closing bracket with none of its kind open, a
+  pair of brackets of two kinds, a token that does not scan or a string that is never closed. So is a `for...in` loop
+  that is off deep in a nest of `var x = init in obj` heads, with no loop option.
   `scripts/test-cli-parser.ts` compares one parse of 200 levels with eight of 25 for each shape, and checks the error
   and its place.
 - The lexer is moved past a remembered group only inside a search, and is put back when the search ends, as it was for
