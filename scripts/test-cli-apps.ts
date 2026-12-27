@@ -15132,6 +15132,40 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
   }
 });
 
+await section("Runner: a script that catches every refused fetch still ends at --max-memory (ADR 0210)...", async () => {
+  // Each call is let through by net, its URL checked, then charged as it waits; past the limit every call is refused
+  // and the script catches the rejection and goes on. The refusals must count as a row and end the run while the loop
+  // is still calling: when fetch() built a URL object to check the URL, that copy was refused first, what each
+  // refusal's collection left varied with how far the parse got, and the loop ran on until --timeout
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const tmp = makeNativeTmp();
+  try {
+    const url = `http://127.0.0.1:${silent.port}/`;
+    const { out, exitCode } = await runFetchScript(
+      tmp,
+      "caught.js",
+      [
+        `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
+        "let refused = 0;",
+        "for (const _ of Array.from({ length: 400 })) {",
+        "  fetch(url).catch(() => { refused++; });",
+        "  await null;",
+        "}",
+        'console.log("loop-done", refused);',
+      ],
+      ["--max-memory=32MiB", "--timeout=20s"],
+    );
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+      throw new Error(`the caught refusals should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+    // a line of its own: an error's source excerpt can show the line that prints the word
+    if (/^loop-done \d+$/m.test(out))
+      throw new Error(`the eighth refusal should end the run before all 400 calls are made:\n${out}`);
+  } finally {
+    silent.stop(true);
+    clean(tmp);
+  }
+});
+
 /** Runs `script` with --output=json and returns the bytes the whole run allocated (-1 when the JSON has none);
  *  throws with `what` when the run does not exit 0. */
 function allocatedDuringRun(script: string, what: string): number {
@@ -22380,6 +22414,97 @@ await section("Loader: fetch re-checks the net capability on every redirect hop.
     if (!events.some((event) =>
       event.kind === "net.fetch" && event.decision === "deny" && event.subject === "localhost"))
       throw new Error(`The refused redirect hop should be audited: ${JSON.stringify(events)}`);
+  } finally {
+    server?.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Loader: a fetch whose arguments fail to convert sends nothing and writes no net.fetch event...", async () => {
+  // fetch converts its input and every RequestInit member, and runs the Request constructor's checks, before it asks the
+  // net capability (#3628): a call that fails there rejects with its own error, reaches no server and is not audited.
+  // The last call converts, so the server sees one request and the log holds the same events as a run of that call alone.
+  const tmp = makeTmp();
+  const seen: string[] = [];
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        seen.push(new URL(request.url).pathname);
+        return new Response("ok");
+      },
+    });
+    const base = `http://127.0.0.1:${server.port}`;
+    const failing = [
+      `await attempt("${base}/getter", { get method() { throw new RangeError("method"); } });`,
+      `await attempt("${base}/enum", { cache: "bogus" });`,
+      `await attempt("${base}/body", { method: "GET", body: "x" });`,
+      `await attempt("${base}/verb", { method: "OPTIONS" });`,
+      `await attempt("${base}/header", { headers: [["bad name", "v"]] });`,
+      `await attempt({ toString() { throw new EvalError("input"); } });`,
+    ];
+    const runCalls = (calls: string[], audit: string) => runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name); });",
+        ...calls,
+        `await attempt("${base}/sent");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
+      { timeout: 10_000 },
+    );
+    // what the log holds for the one call that converts, without its source position (its line differs between runs)
+    const logOf = (audit: string) =>
+      JSON.stringify(readCapabilityEvents(audit).events.map(({ source, ...event }) => event));
+    const alone = await runCalls([], join(tmp, "alone.jsonl"));
+    if (alone.exitCode !== 0 || alone.json.files?.[0]?.result !== "sent 200")
+      throw new Error(`The call that converts should be sent, got ${alone.exitCode} ${alone.json.files?.[0]?.result}: ${alone.stderr}`);
+    seen.length = 0;
+    const { exitCode, json, stderr } = await runCalls(failing, join(tmp, "conversion.jsonl"));
+    if (exitCode !== 0) throw new Error(`Conversion run should exit 0, got ${exitCode}: ${stderr}`);
+    const outcome = json.files?.[0]?.result;
+    if (outcome !== "RangeError,TypeError,TypeError,TypeError,TypeError,EvalError,sent 200")
+      throw new Error(`Each failed conversion should reject with its own error, got ${outcome}`);
+    if (seen.join(",") !== "/sent")
+      throw new Error(`Only the call that converted should reach the server, got ${JSON.stringify(seen)}`);
+    const log = logOf(join(tmp, "conversion.jsonl"));
+    if (log !== logOf(join(tmp, "alone.jsonl")))
+      throw new Error(`Only the call that converted should be audited: ${log}`);
+    // The URL parses before the Request constructor's checks (#3646). A URL the net layer cannot read is refused with
+    // one audit line, also when a check would fail; a member that fails to convert comes first and writes none; a URL
+    // only the URL Standard refuses (a space in its host) writes none and is not sent
+    seen.length = 0;
+    const urlAudit = join(tmp, "url.jsonl");
+    const urls = await runLoaderJsonAsync(
+      [
+        "const outcomes = [];",
+        "const attempt = (url, init) => fetch(url, init).then(",
+        "  (r) => { outcomes.push(\"sent \" + r.status); },",
+        "  (e) => { outcomes.push(e.name + (e.message.startsWith(\"Invalid fetch URL\") ? \" URL\" : \"\")); });",
+        "await attempt(\"http://[bad\", { method: \"GET\", body: \"x\" });",
+        "await attempt(\"http://[bad\", { cache: \"bogus\" });",
+        `await attempt("http://127.0.0.1 :${server.port}/space");`,
+        "outcomes.join(\",\");",
+        "",
+      ].join("\n"),
+      ["--compat-asi", "--allow-net=127.0.0.1", `--audit-log=${urlAudit}`],
+      { timeout: 10_000 },
+    );
+    if (urls.exitCode !== 0) throw new Error(`URL run should exit 0, got ${urls.exitCode}: ${urls.stderr}`);
+    if (urls.json.files?.[0]?.result !== "TypeError URL,TypeError,TypeError URL")
+      throw new Error(`Each bad URL should reject with the URL's error unless a conversion fails first, got ${urls.json.files?.[0]?.result}`);
+    if (seen.length !== 0) throw new Error(`No bad URL should reach the server, got ${JSON.stringify(seen)}`);
+    const fetchEvents = readCapabilityEvents(urlAudit).events
+      .filter((event) => event.kind === "net.fetch")
+      .map(({ decision, subject, reason }) => `${decision} ${subject} ${reason}`);
+    if (fetchEvents.join(",") !== "deny <invalid URL> fetch URL is invalid")
+      throw new Error(`Only the URL the net layer cannot read should be audited, once: ${JSON.stringify(fetchEvents)}`);
   } finally {
     server?.stop(true);
     clean(tmp);

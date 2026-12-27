@@ -721,6 +721,9 @@ type
     HomeUsed, NewTargetUsed, ArgsUsed, CtorUsed: Boolean;
     CtorReg: Integer;   { a derived constructor's register for itself (super() in arrows), -1 otherwise }
     ArgsReg: Integer;
+    { the opArgCount instructions CompileMember emitted for arguments.length, and the length cache each takes as an
+      opGetLength of the arguments object when the function makes one after all (ArgsUsed) }
+    ArgLenSites, ArgLenICs: array of Integer;
     PendingLabels: TStringList;
     CurLine: Integer;
     CurCol: Integer;
@@ -4008,7 +4011,13 @@ begin
       T^.Code[HomeNop] := Ins(opLoadHome, F.HomeReg, 0, 0);
       T^.HomeReg := F.HomeReg;
     end;
-    if F.ArgsUsed then T^.ArgsReg := F.ArgsReg;
+    if F.ArgsUsed then
+    begin
+      T^.ArgsReg := F.ArgsReg;
+      { the function makes its arguments object after all: arguments.length reads it (CompileMember) }
+      for I := 0 to High(F.ArgLenSites) do
+        T^.Code[F.ArgLenSites[I]] := Ins(opGetLength, InsA(T^.Code[F.ArgLenSites[I]]), F.ArgsReg, F.ArgLenICs[I]);
+    end;
     T^.MappedArgs := F.ArgsUsed and not T^.IsStrict and T^.SimpleParams and (F.NParamRegs > 0) and
       (F.ParamWritten or F.ArgsEscaped or SloppyEval);
     if T^.MappedArgs and (MapTypesNop >= 0) then FinishMappedArgTypes(MapTypesNop);
@@ -9513,7 +9522,7 @@ begin
 end;
 
 procedure TCompiler.CompileMember(E: TGocciaMemberExpression; Dest: Integer);
-var Save, O, K: Integer; IsLink: Boolean; SavedJ: TJumpList;
+var Save, O, K, Mark: Integer; IsLink, ArgLen, WasEscaped: Boolean; SavedJ: TJumpList;
 begin
   if E.ObjectExpr is TGocciaSuperExpression then
   begin
@@ -9529,8 +9538,36 @@ begin
   { arguments.x and arguments[k] read the object only: no escape for its mapping (10.4.4) }
   SafeArgsUse := (E.ObjectExpr is TGocciaIdentifierExpression) and
     (TGocciaIdentifierExpression(E.ObjectExpr).Name = 'arguments');
+  { arguments.length in a strict function nothing else has made use its arguments object yet: the count the call
+    passed, which the object's length holds until a script changes it, and only a use of the object can. A non-strict
+    function's arguments are also read from outside it, through f.arguments (Goccia.ObjModel LegacyCallerRead), which
+    needs the object, so it keeps it. A generator's or an async function's frame resumes without its count, so theirs
+    read the object }
+  ArgLen := SafeArgsUse and not E.Computed and not E.Optional and (E.PropertyName = 'length') and not FS.IsArrow and
+    FS.Tpl^.IsStrict and (FS.ArgsReg >= 0) and not FS.ArgsUsed and not FS.Tpl^.IsGenerator and not FS.Tpl^.IsAsync;
+  Mark := FS.Tpl^.CodeLen;
+  WasEscaped := FS.ArgsEscaped;
   O := ExprAny(E.ObjectExpr);
   SafeArgsUse := False;
+  { the read was the function's own object's, one move from its register (LoadIdentStatic), not a with object's
+    property, an upvalue or a binding named arguments: the move goes, and opArgCount answers. A later use of the
+    object makes the function create it, and the end of the function then turns this back into its length's read }
+  if ArgLen and (FS.Tpl^.CodeLen = Mark + 1) and (FS.Tpl^.Code[Mark] = Ins(opMov, O, FS.ArgsReg, 0)) then
+  begin
+    FS.Tpl^.CodeLen := Mark;
+    FS.ArgsUsed := False;
+    FS.ArgsEscaped := WasEscaped;
+    ChainLink := False;
+    NoteMemberPosition(E);
+    K := NewIC('length');
+    SetLength(FS.ArgLenSites, Length(FS.ArgLenSites) + 1);
+    SetLength(FS.ArgLenICs, Length(FS.ArgLenICs) + 1);
+    FS.ArgLenSites[High(FS.ArgLenSites)] := Emit(Ins(opArgCount, Dest, 0, 0));
+    FS.ArgLenICs[High(FS.ArgLenICs)] := K;
+    ChainEnd(IsLink, SavedJ, Dest);
+    FreeTo(Save);
+    Exit;
+  end;
   ChainLink := False;
   if E.Optional then ChainAdd(EmitJ(opJNullish, O, 0));
   if E.Computed then

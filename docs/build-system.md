@@ -1,6 +1,6 @@
 # Build System
 
-<!-- doc-length-limit: 960 -->
+<!-- doc-length-limit: 985 -->
 <!-- This is the authoritative command reference (build targets, CLI options,
      config-file behaviour) and grows with each runtime feature, so it carries
      a higher line budget than a human-narrative doc. Keep it dense and
@@ -26,7 +26,7 @@ See [Build from source](../README.md#build-from-source) in the README for FPC in
 
 - **instantfpc** — Comes bundled with FreePascal. Used to run `build.pas`, `format.pas` and `safeseh.pas` as scripts. instantfpc caches a compiled script under its file name, and its per-user default cache (`~/.cache/instantfpc`) would give every checkout's `build.pas` the same entry, so two runs from different worktrees would collide or run each other's script. Each shebang therefore passes `--set-cache` with the checkout's own `build/instantfpc cache` directory. The path is relative, like `-Fu./source/shared`, so run the scripts from the repository root. The space in the name makes instantfpc quote the path in the compiler command line, which keeps a checkout path containing an apostrophe working (one containing a double quote still fails to compile). The shebang is a single `env -S` word with `\_` for each separating space, because macOS splits a shebang line at its spaces before `env` reads it. PowerShell on Windows does not read the shebang, so the [steps there](../README.md#build-from-source) give the unit path in `INSTANTFPCOPTIONS`. `instantfpc` then uses its per-user cache, which notices a change to `build.pas` but not to `source/shared`: after one, delete `%LOCALAPPDATA%\.cache\instantfpc`.
 
-- **FreePascal 3.3.1** from [fpc-toolchain](https://github.com/frostney/fpc-toolchain), the build [`toolchain.lock`](../toolchain.lock) pins: the engine needs its native-TLS threadvars and code generator fixes. Install it with fpc-toolchain's `install.sh --lock toolchain.lock` ([Build from source](../README.md#build-from-source)). On Linux and macOS, `build.pas` compiles with that build whenever it is installed in `$FPC_TOOLCHAIN_ROOT` (by default `~/.local/share/fpc-toolchains`), whatever `fpc` is first on `PATH`, so no shell has to select it: it runs `toolchains/<identity>/bin/fpc` with `-n` and that build's own `etc/fpc.cfg`, as fpc-toolchain's `fpc-<version>` front-end does, so a `~/.fpc.cfg` does not change it either. Without it, and on Windows, `build.pas` runs the `fpc` on `PATH`; on Linux and macOS it also says how to install the pinned build. The engine targets stop on a compiler older than 3.3.1. Every build prints the compiler it runs (`Compiler: FPC 3.3.1+21 ...`), and each unit directory records that command in `compiler-command.txt`, which `scripts/engine/unit-fpc.sh` uses where `run-with-fetch-server.sh` and `script-artifact-imports-test.sh` compile a program against those units. Moving to another build follows the CI paragraph under [How `build.pas` Works](#how-buildpas-works). `build.pas` itself is compiled by the `instantfpc` on `PATH`, whichever FPC that is: it and `source/shared` build on FPC 3.2.2 and later. The applications also build for WebAssembly ([WebAssembly](webassembly.md)).
+- **FreePascal 3.3.1** from [fpc-toolchain](https://github.com/frostney/fpc-toolchain), the build [`toolchain.lock`](../toolchain.lock) pins: the engine needs its native-TLS threadvars and code generator fixes. Install it with fpc-toolchain's `install.sh --lock toolchain.lock` ([Build from source](../README.md#build-from-source)). On Linux and macOS, `build.pas` compiles with that build whenever it is installed in `$FPC_TOOLCHAIN_ROOT` (by default `~/.local/share/fpc-toolchains`), whatever `fpc` is first on `PATH`, so no shell has to select it: it runs `toolchains/<identity>/bin/fpc` with `-n` and that build's own `etc/fpc.cfg`, as fpc-toolchain's `fpc-<version>` front-end does, so a `~/.fpc.cfg` does not change it either. Without it, and on Windows, `build.pas` runs the `fpc` on `PATH`; on Linux and macOS it also says how to install the pinned build. The engine targets stop on a compiler older than 3.3.1. Every build prints the compiler it runs (`Compiler: FPC 3.3.1+22 ...`), and each unit directory records that command in `compiler-command.txt`, which `scripts/engine/unit-fpc.sh` uses where `run-with-fetch-server.sh` and `script-artifact-imports-test.sh` compile a program against those units. Moving to another build follows the CI paragraph under [How `build.pas` Works](#how-buildpas-works). `build.pas` itself is compiled by the `instantfpc` on `PATH`, whichever FPC that is: it and `source/shared` build on FPC 3.2.2 and later. The applications also build for WebAssembly ([WebAssembly](webassembly.md)).
 
 The applications run on the engine, which builds with FreePascal only; Delphi support is planned for a later release ([ADR 0188](adr/0188-the-delphi-projects-and-the-wasm-test-runner-leave-with-the-old-engine.md)).
 
@@ -573,6 +573,27 @@ The `sandbox` config section, the removed `GocciaSandboxRunner` flags, and the
 rules for copy targets, entries, and write-back are in
 [Permissions — Sandbox mode](permissions.md#sandbox-mode).
 
+## Shared Library
+
+`build/lwpt` builds the engine as a shared library for programs in other languages. It is a test bed for
+[#823](https://github.com/frostney/GocciaScript/issues/823), not a product: its five exports are temporary,
+[#865](https://github.com/frostney/GocciaScript/issues/865) replaces them, and no release or nightly contains the
+library. To embed the engine today, use its [Pascal API](embedding.md).
+
+```bash
+scripts/library/install-lwpt.sh            # build/lwpt, once
+build/lwpt build goccia --mode release     # build/library/libgoccia.so, libgoccia.dylib or goccia.dll
+scripts/library/library-test.sh            # use it from C; needs cc, or the compiler CC names
+```
+
+- **lwpt.** [lwpt](https://github.com/frostney/lwpt) reads [`lwpt.toml`](../lwpt.toml). No release of it builds libraries yet, so `install-lwpt.sh` compiles the exact commit in `.github/actions/setup-lwpt/lwpt-commit.txt`. The script and `lwpt build` run the `fpc` on `PATH`, and the script stops when that is not the build `toolchain.lock` pins ([Prerequisites](#prerequisites)). After a change to `[package]` in `lwpt.toml`, run `build/lwpt install` and commit `lwpt.cfg` and `lwpt.lock`.
+- **Compared with the programs.** Use `--mode release`: with the entry's flags it optimizes as `build.pas --prod` does for the engine's programs, with the same defines and floating-point rules. Three things differ: the code is position-independent, as a library's has to be; lwpt also passes `-CX -XX`, which leave out unused code when linking; and the library compiles the preludes each time it makes an engine, because only `build.pas` embeds their snapshot so far. On Linux x64 the build also checks the library's threadvar addresses, as [`build.pas` does](engine/README.md#build).
+- **Other targets.** `FPC_TARGET_CPU` and `FPC_TARGET_OS` select one, as for `build.pas`.
+- **Exports.** [`GocciaLibrary.dpr`](../source/library/GocciaLibrary.dpr) documents them and what the interface that follows has to keep: the host gets its floating-point settings back from every call, no exception leaves the library, and freeing an engine frees everything the library keeps for that thread. Only the place of the library's thread variables, 82 KiB on Linux x64, stays until the thread ends.
+- **The C test.** `library-test.sh` compiles [`library-test.c`](../scripts/library/library-test.c) twice, once linked with the library and once loading it with `dlopen` or `LoadLibrary`, and runs both. Each prints whether the JIT is on. The first failed check ends the run with status 1 and says what was expected. Given an engine program (`library-test.sh build/engine/goccia`), it also checks that the program computes the same numbers.
+- **To add a case,** write a function in `library-test.c` and add a line to its `CASES` table.
+- **In CI,** `engine.yml` builds the library and runs the test on every target: Linux x64 in the `engine` job, and the others in `platform-build` and `platform-test`.
+
 ## Build Output
 
 All compiled binaries go to the `build/` directory:
@@ -676,6 +697,7 @@ Every workflow that compiles installs FPC 3.3.1 with the [`frostney/fpc-toolchai
 GocciaScript/
 ├── build.pas          # Build script (entry point)
 ├── config.cfg         # Shared FPC configuration
+├── lwpt.toml          # Package manifest for lwpt, which builds the shared library
 ├── source/
 │   ├── app/              # CLI applications
 │   │   ├── GocciaREPL.dpr              # REPL program source
@@ -687,6 +709,7 @@ GocciaScript/
 │   │   ├── GocciaBundler.dpr     # Bundler
 │   │   ├── Goccia.CLI.Application.pas  # CLI application base class
 │   │   ├── Goccia.CLI.Help.pas         # CLI help generation
+│   ├── library/          # The shared library and its exports
 │   ├── shared/           # Shared infrastructure
 │   │   ├── Goccia.inc    # Compiler settings and defines
 │   │   ├── TestingPascalLibrary.pas  # Pascal test framework (TTestSuite)
@@ -802,7 +825,7 @@ Job graph: `plan -> build (+ build-main, benchmark-layouts, fault-build) -> test
 
 Runs on **ubuntu-latest x64 only**, except that `npm-package` also uses the package on Windows; workload suites may fan out through matrices on that platform. `wasm` builds `wasm32-wasip1` modules there, and `win32-link` cross-compiles for `i386-win32`.
 
-**`win32-link`** — Installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Goccia.Win32Exceptions.Test` stay on `main`. It runs beside `build`, and nothing waits on it.
+**`win32-link`** — Installs the `i386-win32` units and runs `ci.yml`'s `.github/scripts/compile-programs.py` for that target: the `source/app/*.dpr` applications, every `*.Test.pas` Pascal test and the compliance runners, each with SafeSEH applied and checked ([Win32 exception metadata](contributing/win32-safeseh.md)). A program that links a toolchain object the manifest has not reviewed fails it, as it would fail `ci.yml`'s `build` on `main`; of these programs, the Engine workflow builds only the test runner and the engine for that target. `ci.yml`'s fault-injection build and its debug build of `Goccia.Win32Exceptions.Test` stay on `main`. It runs beside `build`, and nothing waits on it.
 
 **`build`** — Installs FPC, compiles all binaries with `--prod`, runs the YAML compliance suite with the `GocciaYAMLComplianceRunner` it built (`.github/scripts/run-yaml-compliance.sh`, as `ci.yml`'s `test` job does), stages the `source/app/*.dpr` binaries plus Pascal test executables, and uploads that staged set as `build-pr`.
 

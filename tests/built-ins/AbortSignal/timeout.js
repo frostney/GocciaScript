@@ -101,6 +101,21 @@ describe("AbortSignal.timeout", () => {
     expect(() => AbortSignal.timeout(Infinity)).toThrow(TypeError);
     expect(() => AbortSignal.timeout(1e20)).toThrow(TypeError);
   });
+
+  test("converts its argument as Web IDL's [EnforceRange] unsigned long long", () => {
+    // ToNumber: a BigInt and a Symbol are a TypeError, never a number
+    expect(() => AbortSignal.timeout(1n)).toThrow(TypeError);
+    expect(() => AbortSignal.timeout(Symbol())).toThrow(TypeError);
+    // the value is truncated before the range check, so -0.5 is 0 and 1.9 is 1
+    expect(AbortSignal.timeout(-0.5).aborted).toBe(false);
+    expect(AbortSignal.timeout(1.9).aborted).toBe(false);
+    expect(() => AbortSignal.timeout(-1)).toThrow(TypeError);
+    expect(() => AbortSignal.timeout(2 ** 53)).toThrow(TypeError);
+    // converted once
+    let reads = 0;
+    AbortSignal.timeout({ valueOf() { reads++; return 5; } });
+    expect(reads).toBe(1);
+  });
 });
 
 // AbortSignal.timeout is not one of the timers fake timers replace, as in
@@ -148,5 +163,32 @@ describe("AbortSignal.timeout under fake timers", () => {
     setTimeout(() => log.push("fake"), 5);
     advanceTimersByTime(5);
     expect(log).toEqual(["fake"]);
+  });
+});
+
+// The host's timer for AbortSignal.timeout keeps the whole unsigned long long range, capped at the virtual clock's
+// range so that the clock keeps its millisecond steps after it runs
+describe("AbortSignal.timeout past the timers' 32-bit range", () => {
+  test("a timeout of 2^31 milliseconds or more is not cut short", async () => {
+    const signal = AbortSignal.timeout(2 ** 31);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(signal.aborted).toBe(false);
+  });
+
+  // setup for the next test, which needs it to run first: this test ends with the timer pending, and the runner
+  // fires a test's pending timers when it ends, so the virtual clock moves to the largest timeout
+  test("the largest timeout starts unaborted, and its timer runs when this test ends", () => {
+    expect(AbortSignal.timeout(Number.MAX_SAFE_INTEGER).aborted).toBe(false);
+  });
+
+  test("timers started after the largest timeout ran still come due a millisecond at a time", async () => {
+    let fired = false;
+    setTimeout(() => { fired = true; }, 20);
+    const poll = async (polls) => {
+      if (fired) return polls;
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return poll(polls + 1);
+    };
+    expect(await poll(0)).toBe(20);
   });
 });

@@ -585,6 +585,23 @@ begin
   if R.IsValid then Result := RecordValue(R, Res) else Res := VNull;
 end;
 
+{ urlRequestParses(input): whether input parses as a URL and has no username or password, as new Request(input)
+  requires of fetch()'s URL (ADR 0374). It builds no record on the script's heap: a request that is sent would
+  otherwise allocate its URL's components twice, and a refusal of that transient copy would leave the memory limit's
+  count of refusals nothing steady to count (ADR 0210) }
+function Host_URLRequestParses(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var R: TGocciaURLRecord;
+begin
+  Result := True;
+  { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
+  try
+    R := ParseURL(ArgStr(Args, Argc, 1));
+  except
+    on ENativeWorkStopped do Exit(False);
+  end;
+  Res := MkBool(R.IsValid and (R.Username = '') and (R.Password = ''));
+end;
+
 { the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
 function RecordFromValue(const V: TValue; out R: TGocciaURLRecord): Boolean;
 var A: PObj; Path: UnicodeString; I, Start, N: Integer;
@@ -4370,6 +4387,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'gcMaxBytes', Host_GCMaxBytes, 0);
   DefineNative(RootAt(TempTop - 1), 'gcSuggestedMaxBytes', Host_GCSuggestedMaxBytes, 0);
   DefineNative(RootAt(TempTop - 1), 'urlParse', Host_URLParse, 2);
+  DefineNative(RootAt(TempTop - 1), 'urlRequestParses', Host_URLRequestParses, 1);
   DefineNative(RootAt(TempTop - 1), 'urlOrigin', Host_URLOrigin, 4);
   DefineNative(RootAt(TempTop - 1), 'urlSet', Host_URLSet, 3);
   DefineNative(RootAt(TempTop - 1), 'urlEncodeUserinfo', Host_URLEncodeUserinfo, 1);

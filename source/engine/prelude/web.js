@@ -603,12 +603,11 @@
       }
       encodeInto(source, destination) {
         TextEncoder.#check(this, 'encodeInto');
-        // Web IDL's check that both arguments are given is left out: reading arguments here makes every call build an
-        // arguments object, about a fifth of the call's time for a short string (#3629). A missing destination
-        // fails the destination check below instead.
-        //
-        // Web IDL converts the arguments in order: the source (a USVString, as encode's input) before the destination is
-        // checked
+        // Web IDL: both arguments are required, so fewer is a TypeError before either converts (arguments.length alone
+        // makes no arguments object: the compiler reads the call's count). Then the arguments convert in order: the
+        // source (a USVString, as encode's input) before the destination is checked
+        if (arguments.length < 2)
+          throw new TypeError(`Failed to execute 'encodeInto' on 'TextEncoder': 2 arguments required, but only ${arguments.length} present.`);
         const s = typeof source === 'string' ? source : toDOMString(source);
         if (!isView(destination) || taTagOf(destination) !== 'Uint8Array') throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': parameter 2 is not of type 'Uint8Array'.");
         if (resizableBuffer(taBufferOf(destination))) throw new TypeError("Failed to execute 'encodeInto' on 'TextEncoder': The provided Uint8Array value must not be resizable.");
@@ -676,6 +675,10 @@
             : new Uint8Array(buffer, viewOffset(input), viewLength(input));
         }
         else throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+        // TextDecodeOptions, a dictionary: undefined and null are none, any other value but an object a TypeError, after
+        // the input's conversion above
+        if (options !== undefined && options !== null && typeof options !== 'object' && typeof options !== 'function')
+          throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The provided value is not of type 'TextDecodeOptions'.");
         const stream = options !== undefined && options !== null && !!options.stream;
         // a legacy multi-byte decoder strips no byte order mark (TextDecoder strips one only for UTF-8 and UTF-16); its
         // state (its leading bytes, and ISO-2022-JP's mode) is kept between the calls of a stream, and a new decoder
