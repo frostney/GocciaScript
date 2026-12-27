@@ -2252,6 +2252,124 @@ console.log("JSX preprocessor termination...");
       line,
     });
 
+  // An expression container holds one expression, so its text cannot end the
+  // argument or property of the factory's call it is copied into. The error
+  // stands at the first token that does not belong, also after an element in
+  // the container that spans lines.
+  for (const { desc, source, message, line, column } of [
+    {
+      desc: "JSX child container whose text ends its argument",
+      source: "const e = <p>{1), (f()), (2}</p>;\n",
+      message: 'JSX: Expected "}" to end the expression container, found ")"',
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "JSX attribute value whose text adds a property",
+      source: "const e = <p a={1, b: 2} />;\n",
+      message: 'JSX: Expected "}" to end the value of attribute a, found ":"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX spread child whose text ends its argument",
+      source: "const e = <p>{...[1]), (f()), ([2]}</p>;\n",
+      message: 'JSX: Expected "}" to end the spread child, found ")"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX attribute value with no expression",
+      source: "const e = <p a={} />;\n",
+      message: "JSX: Expected an expression in the value of attribute a",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "JSX container whose text ends its argument after an element that spans lines",
+      source: "const e = <p>{<b>\n</b>), (f}</p>;\n",
+      message: 'JSX: Expected "}" to end the expression container, found ")"',
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "JSX container with a / after await, which divides or starts a regular expression",
+      source: "const e = <p>{await /a/.test(s)}</p>;\n",
+      message:
+        'JSX: The text in the expression container reads as other tokens where "await" or "yield" is a name than where it is an operator; put parentheses around what each applies to',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "JSX container with an HTML-like comment",
+      source: "const e = <p>{a\n-->b}</p>;\n",
+      message:
+        'JSX: Expected no "<!--" and no "-->" at the start of a line in the expression container, which --compat-annex-b reads as a comment to the end of its line',
+      line: 2,
+      column: 1,
+    },
+  ])
+    assertSyntaxError(source, desc, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message,
+      line,
+      column,
+    });
+
+  // A tag name is read as the JSX grammar spells it, with no `-` in a member
+  // name and no member of a namespaced name, and holds no escape sequence.
+  for (const { desc, source, message, line = 1, column } of [
+    {
+      desc: "JSX tag name with an escape sequence",
+      source: "const e = <\\u0061 />;\n",
+      message: "JSX: A tag name cannot hold an escape sequence",
+      column: 12,
+    },
+    {
+      desc: "JSX member tag name with an escape sequence after its dot",
+      source: "const e = <ui.\\u0062 />;\n",
+      message: "JSX: A tag name cannot hold an escape sequence",
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with a dash in its last part",
+      source: "const e = <a.b-c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a.b->',
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with a dash in its first part",
+      source: "const e = <a-b.c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a-b.>',
+      column: 15,
+    },
+    {
+      desc: "JSX namespaced tag name with a member",
+      source: "const e = <a:b.c />;\n",
+      message: "JSX: The namespaced tag name <a:b> cannot have a member",
+      column: 15,
+    },
+    {
+      desc: "JSX member tag name with nothing after its dot",
+      source: "const e = <p><a. /></p>;\n",
+      message: 'JSX: Expected a name after "." in the tag <a.>',
+      column: 18,
+    },
+    {
+      desc: "JSX member tag name with a dash after a line break in it",
+      source: "const e = <a.\n  b-c />;\n",
+      message: 'JSX: A member tag name cannot hold "-": <a.b->',
+      line: 2,
+      column: 4,
+    },
+  ])
+    assertSyntaxError(source, desc, [], {
+      timeout: JSX_SCAN_TIMEOUT_MS,
+      message,
+      line,
+      column,
+    });
+
   // Line breaks the transformer skips inside a tag, after `<`, around `=`,
   // in a spread or inside a closing tag, are kept, so an error on a later line reports that line.
   // U+2028 and U+2029 end a line as a line feed does.
@@ -2327,9 +2445,18 @@ console.log("JSX preprocessor termination...");
   }
 
   // The attribute-list stall is extension-sensitive, so it is pinned to real
-  // files instead of extensionless stdin. `: <T>` looks like a JSX opening tag,
-  // so the children scan runs on the rest of the file and reaches `<T,`, where
-  // no attribute branch consumes the ','.
+  // files instead of extensionless stdin. Among an element's children `<T,`
+  // opens a child, and no attribute branch consumes the ','.
+  const stallSource = [
+    "const e = <a>",
+    "<T,>(v: T): T => v;",
+    "</a>;",
+    "console.log(e);",
+    "",
+  ].join("\n");
+
+  // A type annotation holds no element, so `: <T>` is type syntax in every
+  // extension and the generic arrow after it runs.
   const angleBracketSource = [
     "const g: <T>(x: T) => T = (x) => x;",
     "const w = <T,>(v: T): T => v;",
@@ -2343,7 +2470,7 @@ console.log("JSX preprocessor termination...");
     // zero-progress guard must still turn the stall into a clean error rather
     // than spinning.
     const jsxFile = join(tmp, "stall.jsx");
-    writeFileSync(jsxFile, angleBracketSource);
+    writeFileSync(jsxFile, stallSource);
 
     {
       const label = "attribute list stall in .jsx";
@@ -2356,6 +2483,22 @@ console.log("JSX preprocessor termination...");
         throw new Error(`${label}: expected SyntaxError, got ${JSON.stringify(res.json.error)}`);
       if (!String(res.json.error?.message ?? "").includes("attribute list"))
         throw new Error(`${label}: expected an attribute-list stall, got ${res.json.error?.message}`);
+    }
+
+    // In a '.jsx' file the transformer reads `: <T>` as an annotation's type,
+    // and `<T,>` where an expression starts as no element.
+    const annotationsJsxFile = join(tmp, "annotations.jsx");
+    writeFileSync(annotationsJsxFile, angleBracketSource);
+
+    {
+      const label = "angle-bracket type syntax in .jsx";
+      const res = runLoaderJson("", [annotationsJsxFile], {
+        timeout: JSX_SCAN_TIMEOUT_MS,
+      });
+      if (res.exitCode !== 0)
+        throw new Error(`${label}: should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== "ab\n")
+        throw new Error(`${label}: expected "ab", got ${JSON.stringify(res.json.output)}`);
     }
 
     // The same source in a '.ts' file is never handed to the transformer, so
@@ -2397,6 +2540,37 @@ console.log("JSX preprocessor termination...");
       ...parseWork({ before: "", open: "new a < (<i>it's</i>);\n", inner: "", close: "", after: "" }, { jsx: true, fileName: "t.tsx" }),
       unit: "comparisons",
     }, 1000, { bound: 2.5, timeout: 180_000 });
+
+    // A `<` or `:` before where a scan of the transformer stopped is not
+    // scanned again, so the pass stays linear on these: comparisons in
+    // square brackets in an object literal, which a member's computed name
+    // could start, and, left open, a type alias's type parameter list and a
+    // `case` whose `:` follows a `)`. On x86_64 Linux one read of the larger
+    // size took 1.0 to 1.1 times as long as eight of the smaller; with the
+    // scans repeated, the alias and `case` inputs took 8.2 and 7.9 times.
+    // Neither was measured on the macOS Intel runner.
+    expectGrowsLinearly("comparisons in square brackets in an object literal", tmp, {
+      ...parseWork({ before: "const o = { k: [", open: "a < b, ", inner: "0", close: "", after: "] };\n" }, { jsx: true, fileName: "t.tsx" }),
+      unit: "comparisons",
+    }, 1000, { bound: 2.5, timeout: 180_000 });
+    for (const { label, before, open, size } of [
+      { label: "type aliases with an open type parameter list", before: "", open: "type A<", size: 1000 },
+      { label: "case clauses whose blocks stay open", before: "switch (x) {", open: "case (a):{", size: 1000 },
+    ])
+      // Each source is refused, so the work catches the error.
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => ${JSON.stringify(before)} + ${JSON.stringify(open)}.repeat(size);
+const work = (text) => {
+  try {
+    parse(text, { jsx: true, fileName: "t.tsx" });
+  } catch {}
+};`,
+        unit: "repeats",
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
@@ -2522,6 +2696,12 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in a call's arguments in a default", source: "let a: (x = Math.max(1; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
       { desc: "a ';' in an object literal in a default", source: "let a: (x = { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 19 },
       { desc: "a ';' in parentheses in a computed key", source: "let a: { [(1; n++)]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 13 },
+      { desc: "a ';' in an object literal compared in a computed key", source: "let a: { [n < { x: 1; n++ }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 21 },
+      { desc: "a ';' in an object literal compared in a default", source: "let a: (x = n < { x: 1; n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in parentheses in an asserted object type in a computed key", source: "let a: { [n as { x: (1; n++) }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in parentheses in an object type after satisfies in a computed key", source: "let a: { [n satisfies { x: (1; n++) }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
+      { desc: "a ';' in a tuple in an asserted object type in a computed key", source: "let a: { [n as { x: [A; B] }]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
+      { desc: "a ';' in parentheses in an object type among a computed key's type arguments", source: "let a: { [n<{ x: (1; n++) }>(1)]: string } = null as any;", message: 'Unexpected ";" in an expression inside a type', column: 20 },
     ];
     for (const { desc, source, message, column } of refused) {
       const path = join(tmp, "refused.ts");
@@ -2538,6 +2718,7 @@ console.log("Code inside or beside a type...");
       { desc: "a class body in a default", source: "let f: (x = class { a = 1; b = 2; }) => void; let v = 'ok';" },
       { desc: "a for statement in a function body in a default", source: "let f: (cb = () => { for (;;) { break; } }) => void; let v = 'ok';" },
       { desc: "a ';' in a method's body in an object literal in a default", source: "let f: (x = { m() { return 1; } }) => void; let v = 'ok';" },
+      { desc: "a ';' between the members of an object type asserted or passed as a type argument in a computed key", source: "const f: any = () => 'k', a: any = {}; let g: { [(a as { k: { l: string; m: number }; n: number }).k]: string; [f<{ k: string; n: number }[]>(a)]: string }; let v = 'ok';" },
       { desc: "a ';' in the body of a function with an object return type in a default", source: "let f: (x = function (): { k: number } { return { k: 1 }; }) => void; let v = 'ok';" },
       { desc: "a ';' in the body of a function with a literal return type in a default", source: "let f: (x = function (): 'a' { return 'a'; }) => void; let v = 'ok';" },
     ];
@@ -2568,6 +2749,295 @@ console.log("Code inside or beside a type...");
         { fileName: "t.ts" }),
       unit: "parameters",
     }, 6250, { bound: 2.8, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Code inside or after a skipped declaration ------------------------------------
+
+console.log("Code inside or after a skipped declaration...");
+{
+  // A declaration that is erased whole, a type alias, an interface, a
+  // `declare` declaration, a type parameter list, a class's `extends` type
+  // arguments or a type-only import, is read by the type grammar (ADR 0356),
+  // so code inside it or after it on its line stops being erased with it
+  // (#2693, #2828, #3070, #3519). Each row is a declaration with the token
+  // the SyntaxError stands at marked as <|...|>. It is refused on one line
+  // without ASI, in a .tsx file too when its source holds a '<', and with
+  // --compat-asi when a line break follows every opening bracket before the
+  // marked token and the marked token itself when a bracket is open there:
+  // places where a line break ends nothing.
+  const rows: { decl: string; message: string; flags?: string[] }[] = [
+    // A type alias, its type parameters and its type (#2693, #2828, #3519).
+    { decl: "type T = number <|f|>()", message: 'Unexpected "f" after the type "number"' },
+    { decl: "type T = { a: number } <|f|>()", message: 'Unexpected "f" after a type' },
+    { decl: "type T = Foo< n <|=|> 5 >", message: 'Unexpected "=" after the type "n"' },
+    { decl: "type T = Foo <|+|> (n = 5)", message: 'Unexpected "+" after the type "Foo"' },
+    { decl: "type T<U = n<|++|>> = U", message: 'Unexpected "++" after the type "n"' },
+    { decl: "type T<U <|(|>)> = U", message: 'Unexpected "(" after the type "U"' },
+    { decl: "type T<U = {a: 1} <|;|> f()> = U", message: 'Unexpected ";" in type syntax' },
+    { decl: "type T = { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
+    { decl: "type T = Array<number<|>=|>", message: 'Unexpected ">=" after a type' },
+    { decl: "type T = { x: number }<|>=|>", message: 'Unexpected ">=" after a type' },
+    { decl: "type T = type <|Y|>", message: 'Unexpected "Y" after the type "type"' },
+    { decl: "type T = Array<<T<|>>|>", message: 'Unexpected ">>" after the type "T"' },
+    // An interface: its type parameters, its extends list and its body.
+    { decl: "interface I { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
+    { decl: "interface I { m(): void <|{|> n++ } }", message: 'Unexpected "{" after the type "void"' },
+    { decl: "interface I<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "interface I extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "interface I { [f() <|k|>]: number }", message: 'Unexpected "k" in expression' },
+    { decl: "interface I { m(a = 1 <|2|>): void }", message: 'Unexpected "2" in expression' },
+    { decl: "interface I extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
+    { decl: "class K<X = A <|<<|> B> { }", message: '"<<" is not valid type syntax' },
+    { decl: "class K { m<X = A <|<<|> B>() { } }", message: '"<<" is not valid type syntax' },
+    { decl: "function h<X extends A <|<<|> B>() { }", message: '"<<" is not valid type syntax', flags: ["--compat-function"] },
+    { decl: "type T = Array<Array<number<|>>=|>", message: 'Unexpected ">>=" after a type' },
+    { decl: "type T = Array<Array<Array<number<|>>>=|>", message: 'Unexpected ">>>=" after a type' },
+    // An empty type parameter list on a class, a function, a method or a
+    // signature, and an empty type argument list, which TypeScript's checker
+    // reports (TS1098, TS1099); an interface's and an alias's are taken.
+    { decl: "class C<<|>|> { }", message: "A type parameter list cannot be empty" },
+    { decl: "function h<<|>|>() { }", message: "A type parameter list cannot be empty", flags: ["--compat-function"] },
+    { decl: "class K { m<<|>|>() { } }", message: "A type parameter list cannot be empty" },
+    { decl: "interface I { m<<|>|>(): void }", message: "A type parameter list cannot be empty" },
+    { decl: "declare function g<<|>|>(): void", message: "A type parameter list cannot be empty" },
+    { decl: "class C extends Foo<<|>|> { }", message: 'Expected a type before ">"' },
+    // A declare declaration: variables, a function, a class, an enum.
+    { decl: "declare const c: number <|f|>()", message: 'Unexpected "f" after the type "number"' },
+    { decl: "declare const c = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
+    { decl: "declare const c = 1 <|f|>()", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare let c = <|;|>", message: 'Expected a value after "=", found ";"' },
+    { decl: "declare const c = <|x|> as number", message: 'Unexpected "x" in an ambient initializer' },
+    { decl: "declare let c: number, d = <|n|>++", message: 'Unexpected "n" in an ambient initializer' },
+    { decl: "declare let c: Foo< n <|=|> 5 >", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare function h(): void <|{|> n++ }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare function h<U = n<|++|>>(): void", message: 'Unexpected "++" after the type "n"' },
+    { decl: "declare function h(): Foo<n <|=|> 5>", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare function h(a <|=|> n++): void", message: "A parameter of an ambient declaration takes no default" },
+    { decl: "declare class D { m(): void <|{|> n++ } }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare class D { get p(): number <|{|> return n } }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare class D { a = <|n|>++ }", message: 'Unexpected "n" in an ambient initializer' },
+    { decl: "declare class D { static a: number = <|f|>() }", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare class D { <|@|>dec a: number }", message: 'Unexpected "@" in an ambient class' },
+    { decl: "declare class D { static { <|n|>++ } }", message: 'Unexpected "n" in an ambient class' },
+    { decl: "declare class D { <|{|> } }", message: 'Unexpected "{" in an ambient class' },
+    { decl: "declare const { a = <|f|>() }: any", message: 'Unexpected "f" in an ambient initializer' },
+    { decl: "declare class D { a: number <|f|>() }", message: 'Unexpected "f" after the type "number"' },
+    { decl: "declare class D { [ f<|(|>) ]: number }", message: 'Unexpected "(" in a computed property name' },
+    // A reserved word names no variable, as in TypeScript's parser.
+    { decl: "declare class D { [<|enum|>]: number }", message: 'Unexpected "enum" in a computed property name' },
+    { decl: "declare const c = <|enum|>.A", message: 'Unexpected "enum" in an ambient initializer' },
+    // After a '*' only a method follows, as TypeScript's parser reads it.
+    { decl: "declare class D { *m<|:|> number }", message: `Expected "(" after a generator method's name, found ":"` },
+    { decl: "declare class D { *m<|;|> }", message: `Expected "(" after a generator method's name, found ";"` },
+    { decl: "declare class D { *m<|!|>(): any }", message: `Expected "(" after a generator method's name, found "!"` },
+    { decl: "declare class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "declare class D extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "declare class D extends class { m() <|{|> return n } } { }", message: 'An ambient declaration has no body, found "{"' },
+    { decl: "declare enum E { A = <|f|>() }", message: "An ambient enum member's value must be a constant" },
+    { decl: "declare enum E { A = 1 + n<|++|> }", message: "An ambient enum member's value must be a constant" },
+    { decl: "declare enum E { <|[|>x] = 1 }", message: "Expected enum member name" },
+    // The type parameters of a function, an arrow, a class and a method,
+    // and a class's extends type arguments (#2828, #3519).
+    { decl: "function h<U = n<|++|>>() { }", message: 'Unexpected "++" after the type "n"', flags: ["--compat-function"] },
+    { decl: "const h = function <U = n<|++|>>() { }", message: 'Unexpected "++" after the type "n"', flags: ["--compat-function"] },
+    { decl: "const h = <U = n<|++|>,>() => 1", message: 'Unexpected "++" after the type "n"' },
+    { decl: "class D<U = n<|++|>> { }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "class D { m<U = n<|++|>>() { } }", message: 'Unexpected "++" after the type "n"' },
+    { decl: "class D extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    { decl: "class D extends Foo<f<|(|>)> { }", message: 'Unexpected "(" after the type "f"' },
+    { decl: "const D = class extends Foo< n <|=|> 5 > { }", message: 'Unexpected "=" after the type "n"' },
+    // A type-only import (#3070), read as a value import is.
+    { decl: 'import type { A } from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type A from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type * as N from "./m.js" <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type A = require("m") <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: "import type A = N.B <|f|>()", message: 'Expected ";" after import declaration' },
+    { decl: "import type A<|<|>T> = N.B", message: 'Expected "from" after import binding' },
+    { decl: 'import type { A } from "./m.js" with { type: "json" } <|f|>()', message: 'Expected ";" after import declaration' },
+    { decl: 'import type <|"./m.js"|>', message: 'Expected a binding, "{" or "*" after "import type"' },
+  ];
+  const acrossLines = (decl: string) => {
+    const at = decl.indexOf("<|");
+    const end = decl.indexOf("|>", at + 2) + 2;
+    const head = decl.slice(0, at);
+    const open = (head.match(/[([{<]/g) ?? []).length > (head.match(/[)\]}>]/g) ?? []).length;
+    // A break after every opening bracket but the first '<' of a '<<'.
+    return head.replace(/([([{<])(?![<=]) ?/g, "$1\n  ") + decl.slice(at, end) + (open ? "\n" : "") + decl.slice(end);
+  };
+  const prelude = "let n = 0; let x: any = 0; class Foo {} class Bar {}\n";
+  const tmp = mkdtemp("goccia-skipped-declarations-");
+  try {
+    // An across-lines layout that breaks no line is the one-line source
+    // again, so that source is run with --compat-asi instead.
+    for (const { decl, message, flags: extra = [] } of rows)
+      for (const layout of acrossLines(decl) === decl ? ["one line", "one line, ASI"] : ["one line", "across lines"]) {
+        const marked = prelude + (layout === "across lines" ? acrossLines(decl) : decl) + "\nconsole.log(n);\n";
+        const offset = marked.indexOf("<|");
+        const source = marked.slice(0, offset) + marked.slice(offset + 2).replace("|>", "");
+        const before = source.slice(0, offset);
+        const line = before.split("\n").length;
+        const column = offset - before.lastIndexOf("\n");
+        const flags = layout === "one line" ? [] : ["--compat-asi"];
+        for (const extension of layout === "one line" && source.includes("<") ? ["ts", "tsx"] : ["ts"]) {
+          const path = join(tmp, `case.${extension}`);
+          writeFileSync(path, source);
+          assertSyntaxError("", `${JSON.stringify(decl)}, ${layout} (case.${extension}, ${mode(flags)})`,
+            [...extra, ...flags, path], { message, line, column });
+        }
+      }
+
+    // Code on the line after a declaration that ends without a ';': without
+    // ASI it is refused where it starts, as after an annotation, and with
+    // --compat-asi the declaration ends at the line break and the code runs,
+    // as TypeScript reads it (#2693, #3070).
+    const nextLine: { decl: string; message: string }[] = [
+      { decl: "type T = number", message: 'Unexpected "n" after the type "number"' },
+      { decl: "type T<U> = U[]", message: 'Unexpected "n" after a type' },
+      { decl: "declare const c: number", message: 'Unexpected "n" after the type "number"' },
+      { decl: "declare let c = 1", message: 'Expected ";" after variable declaration' },
+      { decl: "declare function h(): void", message: 'Unexpected "n" after the type "void"' },
+      { decl: 'import type { A } from "./m.js"', message: 'Expected ";" after import declaration' },
+      { decl: 'import type A = require("m")', message: 'Expected ";" after import declaration' },
+      { decl: "import type A = N.B", message: 'Expected ";" after import declaration' },
+    ];
+    for (const { decl, message } of nextLine) {
+      const path = join(tmp, "next-line.ts");
+      writeFileSync(path, `let n = 0;\n${decl}\nn++\nconsole.log(n)\n`);
+      assertSyntaxError("", `the line after ${JSON.stringify(decl)} without ASI`, [path], { message, line: 3, column: 1 });
+      const res = runLoaderJson("", ["--compat-asi", path]);
+      if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["1"]))
+        throw new Error(`the line after ${JSON.stringify(decl)} should run under ASI, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // A '{' on the line after an ambient function's signature is its body,
+    // as TypeScript reads it, so it is refused with and without ASI, and a
+    // block after the signature's ';' is a block that runs.
+    for (const decl of ["declare function h(): void", "declare function h<U>(a: U): U", "export declare function h()"]) {
+      const path = join(tmp, "body-next-line.ts");
+      writeFileSync(path, `let n = 0;\n${decl}\n{ n++ }\nconsole.log(n)\n`);
+      for (const flags of [[], ["--compat-asi"]])
+        assertSyntaxError("", `a body on the line after ${JSON.stringify(decl)} (${mode(flags)})`, [...flags, path],
+          { message: 'An ambient declaration has no body, found "{"', line: 3, column: 1 });
+    }
+
+    // A '<' on the line after a class field's type starts no member and is
+    // refused, as TypeScript refuses it (TS1068); after a field's name or its
+    // '?' it opens a method's type parameters (the rows in kept).
+    for (const field of ["p: number", "p?: number"]) {
+      const path = join(tmp, "field-next-line.ts");
+      writeFileSync(path, `class D { ${field}\n<U>(x: U) { return x } }\nconsole.log(1)\n`);
+      assertSyntaxError("", `a '<' on the line after ${JSON.stringify(field)} without ASI`, [path],
+        { message: 'Unexpected "<" after the type "number"', line: 2, column: 1 });
+      assertSyntaxError("", `a '<' on the line after ${JSON.stringify(field)} under ASI`, ["--compat-asi", path],
+        { message: "Expected method or property name", line: 2, column: 1 });
+    }
+
+    // A '[' that starts a line inside a type parameter list continues no
+    // type, as TypeScript reads it, so it is refused where it stands and the
+    // line is not taken into the list (#3519).
+    for (const { head, tail, flags: extra = [] } of [
+      { head: "class C<A = {}", tail: "[f(), 2] > {}" },
+      { head: "interface I<A = {}", tail: "[f(), 2] > {}" },
+      { head: "function h<A = {}", tail: "[f(), 2] >() {}", flags: ["--compat-function"] },
+    ]) {
+      const path = join(tmp, "bracket-next-line.ts");
+      writeFileSync(path, `${head}\n${tail}\nconsole.log(1)\n`);
+      for (const flags of [[], ["--compat-asi"]])
+        assertSyntaxError("", `a '[' on the line after ${JSON.stringify(head)} (${mode(flags)})`, [...extra, ...flags, path],
+          { message: 'Unexpected "[" after a type', line: 2, column: 1 });
+    }
+
+    // What a skipped declaration still holds and erases (ADR 0356): in a
+    // type, a computed name's and a default's expression, read as in an
+    // annotation (ADR 0344); in an ambient declaration a computed name that
+    // is a literal or a name and its members, an initializer and an enum
+    // member's value that are constants; an import's `assert` attributes; a
+    // '>=' whose '=' starts a type parameter's default; and the forms
+    // TypeScript continues across a line break under ASI.
+    const kept: { desc: string; source: string; flags?: string[] }[] = [
+      { desc: "expressions in a type's computed names and defaults", source: "type T = { [K.a + 1]: 1 }; interface I { [K.a < 2]: number; m(p = K.a > 2): void } class D<U = { [K.a << 2]: 1 }> { }" },
+      { desc: "a '>=' whose '=' starts a type parameter's default", source: "type M = <T extends Array<number>= number[]>() => T; interface J { f<T extends Array<Array<number>>= number[][]>(): T }" },
+      { desc: "computed names that are a literal or a name and its members", source: 'interface I { [Symbol.iterator](): 1; [K.a["b"]]: 2; ["s"]: 3; [1]: 4; [k: string]: any }' },
+      { desc: "a computed name in an ambient class", source: "declare class D { [Symbol.iterator](): Iterator<number> }" },
+      { desc: "ambient initializers that are constants", source: 'declare const a = 1, b = -2n, c = "s", d = `t`, e = true, f = K.a, g = K["a"];' },
+      { desc: "ambient enum values that are constants", source: 'declare enum E { A = 1, B = A << 2, C = "x", D = `t${1}`, F = -A, G = E.A, H = E["A"], I = (1 + 2) * 3 }' },
+      { desc: "an import type's assert attributes", source: 'import type { A } from "./m.js" assert { type: "json" };' },
+      { desc: "a ',' that starts the line after an ambient binding", source: "declare let a: number\n  , b: string", flags: ["--compat-asi"] },
+      { desc: "an ambient initializer whose number is on the next line", source: "declare const a = -\n  1", flags: ["--compat-asi"] },
+      { desc: "an ambient function's parameters on the line after its name", source: "declare function h\n  (a: number): void", flags: ["--compat-asi"] },
+      { desc: "a block after an ambient function's ';'", source: "declare function h(): void;\n{ K.a++ }" },
+      { desc: "a block after an ambient function's ';', under ASI", source: "declare function h(): void;\n{ K.a++ }", flags: ["--compat-asi"] },
+      { desc: "a method's type parameters on the line after its name", source: "class M { m\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "a generic function type's head on the line after a '<<'", source: "type F = Array<<\n  T>(x: T) => T>\ndeclare let g: Array<<\n  T>(x: T) => T>", flags: ["--compat-asi"] },
+      { desc: "a method's type parameters on the line after its '?'", source: "class M { m?\n  <U>() { return 1 } }", flags: ["--compat-asi"] },
+      { desc: "an interface's and a type alias's empty type parameter list", source: "interface I<> { } type T<> = 1;" },
+      { desc: "an empty static block in an ambient class", source: "declare class D { static {} }" },
+      { desc: "a negative number as an ambient computed name", source: "declare class D { [-1]: number }" },
+      { desc: "a string in brackets naming an ambient enum member", source: 'declare enum E { ["x"] = 1 }' },
+      { desc: "a member with no value after a string in an ambient enum", source: 'declare enum E { A = "x", B, C = `t`, D }' },
+      { desc: "private names after modifiers in an ambient class", source: "declare class D { #p; static #q; readonly #r: number; static #m(): void; static accessor #a: number }" },
+      { desc: "constant defaults in an ambient binding pattern", source: "declare const { a = 1, b: [c = -2] = K.a }: any;" },
+      { desc: "generator method signatures in an ambient class", source: "declare class D { *m(): any; *n<T>(): any; *o?(): any; *[Symbol.iterator](): Iterator<number>; static *p(): any }" },
+      // The contextual words that lex as tokens of their own name a variable
+      // as any identifier does.
+      ...["from", "as", "let", "static"].flatMap((word) => [
+        { desc: `"${word}" as an ambient computed name`, source: `declare class D { [${word}]: string; [${word}.a](): void; static readonly [${word}]: string; [${word}["b"]]: 1 }` },
+        { desc: `"${word}" naming an enum in an ambient initializer`, source: `declare const a = ${word}.A, b = ${word}["A"]; declare class E { static c = ${word}.B }` },
+        { desc: `a class body after "${word}" in a type's computed name`, source: `interface I { [(class extends ${word} { a = 1; b = 2 }, "k")]: string }` },
+      ]),
+      { desc: "an object type after \"as\" in a type's computed name", source: "interface I { [K as { b: 1; c: 2 }]: string }" },
+    ];
+    for (const { desc, source, flags = [] } of kept) {
+      const path = join(tmp, "kept.ts");
+      writeFileSync(path, `const K: any = { a: 1 };\n${source}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", [...flags, path]);
+      if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
+        throw new Error(`${desc} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // Each run is read once, so an interface's and an ambient class's
+    // members read in time linear in their number (docs/testing.md). On
+    // x86_64 Linux one read of 50,000 took 1.09 times as long as eight of
+    // 6,250 for an interface and 0.96 for an ambient class; a reader that
+    // went back over the run for each member would take about eight times
+    // as long. The bound is ADR 0344's, 2.8.
+    expectGrowsLinearly("an interface's members, read by the type grammar", tmp, {
+      ...parseWork({ before: "interface I { ", open: "a: Array<{ b: number }>; ", inner: "", close: "", after: "}\n" },
+        { fileName: "t.ts" }),
+      unit: "members",
+    }, 6250, { bound: 2.8, timeout: 180_000 });
+    expectGrowsLinearly("an ambient class's members, read by the type grammar", tmp, {
+      ...parseWork({ before: "declare class D { ", open: "a: Array<{ b: number }>; m(x: number): void; ", inner: "", close: "", after: "}\n" },
+        { fileName: "t.ts" }),
+      unit: "members",
+    }, 6250, { bound: 2.8, timeout: 180_000 });
+
+    // A type nested 20,000 levels deep still parses in each place: past the
+    // reader's depth limit the run is left to the token-level check, as
+    // ADR 0344 has it for an annotation, so code after a type that deep is
+    // still erased (ADR 0356's consequences).
+    const deep = 20_000;
+    const nestedArray = "Array<".repeat(deep) + "number" + ">".repeat(deep);
+    const nestedObject = "{ a: ".repeat(deep) + "number" + " }".repeat(deep);
+    const deepSources = [
+      `type T = ${nestedArray};`,
+      `interface I { a: ${nestedObject} }`,
+      `class C<U = ${nestedArray}> {}`,
+      `class C extends Foo<${nestedObject}> {}`,
+      `declare const c: ${nestedObject};`,
+      `declare class D { a: ${nestedObject} }`,
+      `declare function h(): ${nestedArray};`,
+    ];
+    for (const source of deepSources) {
+      const path = join(tmp, "deep.ts");
+      writeFileSync(path, `class Foo {}\n${source}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", [path], { timeout: 60_000 });
+      if (res.exitCode !== 0 || JSON.stringify(res.json.output) !== JSON.stringify(["ok"]))
+        throw new Error(`${source.slice(0, 30)}... nested ${deep} levels deep should parse, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -3500,6 +3970,14 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["a `!` after a generic method's name", "class C { m!<T>() {} }\n", [], MEMBER, 1, 12],
     ["a `!` after an optional field's `?`", "class C { x?!: number; }\n", [], MEMBER, 1, 13],
     ["a `!` after a getter's name", "class C { get x!() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    // No accessor takes a `?` (#3567): TypeScript refuses each at the `?`
+    // (TS1005); a field or method named get or set keeps its `?`.
+    ["a `?` after a getter's name", "class C { get x?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `?` after a setter's name", "class C { set x?(v) {} }\n", [], 'Expected "(" after setter name', 1, 16],
+    ["a `?` after a static private getter's name", "class C { static get #x?() { return 3; } }\n", [], 'Expected "(" after getter name', 1, 24],
+    ["a `?` after a computed getter's name", "class C { get [1]?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 18],
+    ["a `?` after a static computed setter's name", "class C { static set [1]?(v) {} }\n", [], 'Expected "(" after setter name', 1, 25],
+    ["a `?` after a getter's name under ASI", "class C { get x?() { return 1; } }\n", ASI, 'Expected "(" after getter name', 1, 16],
     ["a `!` on the line after a field's name", "class C {\nx\n!: number;\n}\n", [], MEMBER, 3, 1],
     ["a `!` on the line after a field's name under ASI", "class C {\nx\n!: number;\n}\n", ASI,
       "Expected method or property name", 3, 1],
@@ -3633,6 +4111,12 @@ console.log("Class member modifiers, declare fields and a field's definite assig
     ["accessor before static on its own line under ASI", "class C { accessor static\nx = 1 }\n", ASI, STATIC_FIRST, 1, 20],
     ["accessor before get", "class C { accessor get x() { return 1; } }\n", [], FIELD_ONLY, 1, 20],
     ["accessor before set on its own line under ASI", "class C { accessor set\nx(v) {} }\n", ASI, FIELD_ONLY, 1, 20],
+    // An accessor's `?` (#3567), in a TypeScript file too, and on an
+    // abstract accessor's signature.
+    ["a `?` after a getter's name (.ts)", "class C { get x?() { return 1; } }\n", [], 'Expected "(" after getter name', 1, 16],
+    ["a `?` after a setter's name under ASI (.ts)", "class C { set x?(v) {} }\n", ASI, 'Expected "(" after setter name', 1, 16],
+    ["a `?` after a static private getter's name (.ts)", "class C { static get #x?() { return 3; } }\n", [], 'Expected "(" after getter name', 1, 24],
+    ["a `?` after an abstract getter's name (.ts)", "abstract class C { abstract get x?(): number }\n", [], 'Expected "(" after getter name', 1, 34],
     // The class body's `}` ends a field's type in a TypeScript file, so a
     // conditional type without its `?` or `:` is refused there (#2732).
     ["a conditional type without its ? at a class field's end", "class C { x: number extends {} }\n", [],
@@ -3777,11 +4261,6 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       desc: "an = on the line after an exported specifier list",
       source: "type A = number;\nexport type { A }\n= 5\n",
       line: 3,
-    },
-    {
-      desc: "an = on the line after a name that follows type inside the alias",
-      source: "type X = type Y\n= 5\n",
-      line: 2,
     },
   ];
   // A head the '=' does not continue: what the head lacks is reported on its
@@ -4157,16 +4636,20 @@ console.log("A type alias's type parameter list across line breaks...");
         assertSyntaxError("", `${desc} (${mode.name})`, [...mode.args, path], { message, line, column });
       }
 
-    // Under ASI only an '=' right after the name of an `import type` continues
-    // it on the next line; after type parameters, which an `import type` does
-    // not take, the statement ends before the '='.
-    writeFileSync(path, 'import type X<T>\n= require("x")\nconsole.log("after")\n');
-    assertSyntaxError("", "an import type with type parameters before an = on the next line (ASI)", [...asiModule, path],
-      { message: "Expected expression", line: 2, column: 1 });
+    // Under ASI an '=' right after the name of an `import type` continues it
+    // on the next line. An `import type` takes no type parameters: it is read
+    // as a value import is (#3070), so a '<' after its name is where it goes
+    // wrong, as in TypeScript, on one line or two.
     expectAfter("an import type before an = on the next line (ASI)",
       'import type X\n= require("x")\nconsole.log("after")\n', asiModule, "after\n");
-    expectAfter("an import type with type parameters and its = on one line (ASI)",
-      'import type X<T> = require("x");\nconsole.log("after");\n', asiModule, "after\n");
+    for (const [desc, source] of [
+      ["an import type with type parameters before an = on the next line", 'import type X<T>\n= require("x")\nconsole.log("after")\n'],
+      ["an import type with type parameters and its = on one line", 'import type X<T> = require("x");\nconsole.log("after");\n'],
+    ]) {
+      writeFileSync(path, source);
+      assertSyntaxError("", `${desc} (ASI)`, [...asiModule, path],
+        { message: 'Expected "from" after import binding', line: 1, column: 14 });
+    }
   } finally {
     clean(tmp);
   }
@@ -5537,8 +6020,9 @@ console.log("A slash after a declaration head's name or a function's type parame
     { desc: "slash after bigint member name", source: `class C { 1n / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
     { desc: "slash after computed member name", source: `const k = "m";\nclass C { [k] / 2 () {} }\n${after}`, message: memberTail, line: 2, column: 15 },
     { desc: "slash after optional member marker", source: `class C { m? / 2 () {} }\n${after}`, message: memberTail, line: 1, column: 14 },
-    { desc: "slash after optional getter marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 18 },
-    { desc: "slash after optional setter marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 18 },
+    // An accessor takes no `?` (#3567): the error stands at the `?`.
+    { desc: "slash after a getter's refused optional marker", source: `class C { get m? / 2 () {} }\n${after}`, message: getterParen, line: 1, column: 16 },
+    { desc: "slash after a setter's refused optional marker", source: `class C { set m? / 2 (v) {} }\n${after}`, message: setterParen, line: 1, column: 16 },
     { desc: "slash after object-literal async method name", source: `const o = { async m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 21 },
     { desc: "slash after object-literal generator method name", source: `const o = { *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 16 },
     { desc: "slash after object-literal async generator method name", source: `const o = { async *m / 2 () {} };\n${after}`, message: methodParen, line: 1, column: 22 },
@@ -8206,6 +8690,41 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
     if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
       throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+
+    // A function expression's return type ends where a complete type does:
+    // `void` there is the type, not the operator waiting for its operand, and
+    // `keyof` waits for its own (#3542), but after `typeof` or written with an
+    // escape it is a name. The forms run with --compat-function
+    // (tests/language/types-as-comments/function-keyword/).
+    const completeReturnTypes = [
+      "let f: (x = function (): void {}) => void;",
+      "let f: (x = function (): void { String(1); }) => void;",
+      "let f: { [function (): void {}.name]: number } = {} as any;",
+      "let f: new (x = function (): void {}) => void;",
+      "let f: (x = function (): void {} ? 1 : 2) => void;",
+      "let f: (x = function (): keyof { k: 1 } {}) => void;",
+      "let f: (x = function (): typeof readonly {}) => void;",
+      "let f: (x = function (): typeof unique {}) => void;",
+      "let f: (x = function (): typeof keyof {}) => void;",
+      "let f: (x = function (): r\\u0065adonly {}) => void;",
+      "let f: { [function (): typeof keyof {}.name]: number } = {} as any;",
+      "let f: (x = void 0) => void;",
+    ];
+    for (const line of completeReturnTypes) {
+      const path = join(tmp, "complete-return-type.ts");
+      writeFileSync(path, `${line}\nconsole.log("ok");\n`);
+      const res = runLoaderJson("", ["--compat-function", path]);
+      if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "ok\n")
+        throw new Error(`${line} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+    // As in TypeScript, `keyof {}` is an object type with no body after it.
+    const keyofPath = join(tmp, "keyof-without-body.ts");
+    writeFileSync(keyofPath, "let f: (x = function (): keyof {}) => void;\n");
+    assertSyntaxError("", "a return type keyof {} with no function body after it", ["--compat-function", keyofPath], {
+      message: 'Expected "{" before function body',
+      line: 1,
+      column: 34,
+    });
   } finally {
     clean(tmp);
   }
@@ -8235,9 +8754,11 @@ console.log("A generic function type as the first type argument...");
   // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
   // look reads those as the head of that '<<' and the arrow's list stays open.
   // It reports `Expected expression` at its '<' (the rows below). A type that
-  // is erased whole is not checked: `type F = Array<<T>>;` and
-  // `declare let d: A << B;` run. The same holds for the type parameters of a
-  // class and an interface. A type alias's are checked (#3109).
+  // is erased whole, a type alias's, a `declare` declaration's and the type
+  // parameters of a class and an interface, is read by the type grammar
+  // (ADR 0356), so `type F = Array<<T>>;` and `class K<X = A << B> {}` are
+  // SyntaxErrors too (the rows in the section on skipped declarations and
+  // tests/built-ins/Goccia/ast/parse-types.js).
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   // '<<' nested through the defaults of type parameters, none of them with a
@@ -11469,6 +11990,30 @@ console.log("Nesting limit...");
   for (const [desc, open, inner, close, column, message] of arrowShapes)
     assertSyntaxError(`const f = ${open.repeat(deep)}${inner}${close.repeat(deep)};\n`,
       `${desc} nested ${deep} deep`, [], { messageIncludes: message, line: 1, column, timeout: 60_000 });
+
+  // A return-typed arrow in a conditional's consequent is probed for where its
+  // body ends, and the probe reads a function or class head by calls into its
+  // own scan: each head is a level of nesting there too (ADR 0361). Without
+  // that level these crash the process at 100,000 levels; with it the parse
+  // refuses them where it refuses the same body in an arrow with no return
+  // type, which is not probed.
+  const headShapes: Array<[string, string, string, string]> = [
+    ["function parameter defaults", "function (a = ", "1", ") {}"],
+    ["superclass groups", "class extends (", "Object", ") {}"],
+    ["function heads in superclasses", "class extends (function (a = ", "1", ") {}) {}"],
+    ["superclasses in function parameter defaults", "function (p = class extends (", "Object", ") {}) {}"],
+  ];
+  const returnType = ": number";
+  for (const [desc, open, inner, close] of headShapes) {
+    const nest = `${open.repeat(100_000)}${inner}${close.repeat(100_000)}`;
+    const untyped = runLoaderJson(`const c = true;\nconst r = c ? (p) => ${nest} : 0;\n`, ["--compat-function"],
+      { timeout: 60_000 });
+    if (untyped.json?.error?.type !== "SyntaxError" || !String(untyped.json.error.message).includes(NESTING))
+      throw new Error(`${desc} nested 100,000 deep in an untyped arrow's body should be refused for its nesting`);
+    assertSyntaxError(`const c = true;\nconst r = c ? (p)${returnType} => ${nest} : 0;\n`,
+      `${desc} nested 100,000 deep in a return-typed arrow's body`, ["--compat-function"],
+      { messageIncludes: NESTING, line: 2, column: untyped.json.error.column + returnType.length, timeout: 60_000 });
+  }
 
   // A malformed group deep inside nested defaults: the probe's verdict at each
   // enclosing "(" and the parser's error position stay what they were.
@@ -15736,7 +16281,15 @@ console.log("Type argument lists with a form that is not read...");
     const cases: [string, string, string, string, number][] = [
       ["ts", "a parameter with a default in a call's list", "f<(q = 1) => void>(1);", "Expected expression", 18],
       ["js", "a parameter with a default in a new expression's list", "new F<(q = 1) => void>(1);", "Expected expression", 22],
-      ["ts", "a destructured key computed by an operator", "f<({ [a + b]: [c] }: T) => void>(1);", "Expected expression", 32],
+      ["ts", "a destructured key of two expressions", "f<({ [a b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 9],
+      ["ts", "a destructured key that ends a statement", "f<({ [a; b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 8],
+      ["ts", "a destructured key with an annotation", "f<({ [a: b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 8],
+      ["ts", "an empty destructured key", "f<({ []: [c] }: T) => void>(1);", "Expected expression", 7],
+      ["ts", "a destructured key of two expressions inside another key", "f<({ [f<({ [a b]: c }: T) => void>(1)]: d }: T) => void>(1);", 'Expected "]" after computed property key', 15],
+      ["ts", "a destructured key with an unclosed '(' in a template's substitution", "f<({ [`x${ a ( }y`]: c }: T) => void>(1);", "Expected expression", 16],
+      ["ts", "a destructured key with a ')' for a '[' in a template's substitution", "f<({ [`x${ [a) }y`]: c }: T) => void>(1);", 'Expected "]" after array elements', 14],
+      ["ts", "a destructured key with a ';' in parentheses in an object type after satisfies", "f<({ [a satisfies { x: (1; b) }]: c }: T) => void>(1);", 'Unexpected ";" in type syntax', 26],
+      ["js", "a destructured key of two expressions in a new expression's list", "new F<({ [a b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 13],
       ["ts", "a generic function type right after the '<'", "f<<T>(x: T) => T>(1);", "An arrow function or yield expression must be parenthesized to be an operand", 6],
     ];
     for (const [extension, desc, source, message, column] of cases) {
@@ -15972,6 +16525,121 @@ console.log("A value's type arguments without a call: refusals...");
     const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
     if (res.exitCode !== 0 || !containsLine(out, "true"))
       throw new Error(`a list at the end of a line should end the statement under --compat-asi, got ${res.exitCode}: ${out}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("Only a name written bare before => is an arrow's one parameter (#3543)...");
+{
+  // A name in parentheses, or with an assertion, is no parameter: the group
+  // covers no ArrowFormalParameters (ES2026 15.3.1) and TypeScript refuses
+  // each (TS1005), so the `=>` is refused where it stands, as after any
+  // other expression. `([a]) => 1` and `(x) => 1` keep running
+  // (tests/language/expressions/arrow-function/).
+  const DECL = 'Expected ";" after variable declaration';
+  const every: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["a name in two parentheses", "const g = ((x)) => 1;\n", DECL, 17],
+    ["a name in three parentheses", "const g = (((x))) => 1;\n", DECL, 19],
+    ["a parenthesized name as the first parameter", "const g = ((x), y) => 1;\n", DECL, 20],
+    ["a parenthesized name as the second parameter", "const g = (x, (y)) => 1;\n", DECL, 20],
+    ["an async arrow with a name in two parentheses", "const g = async ((x)) => 1;\n", DECL, 23],
+    ["a pattern in two parentheses", "const g = (([a])) => 1;\n", DECL, 19],
+    ["a default in two parentheses", "const g = ((x = 1)) => 1;\n", DECL, 21],
+    ["a name in two parentheses as an argument", "f(((x)) => 1);\n", 'Expected ")" after arguments', 9],
+    ["a name with a non-null assertion in parentheses", "const g = (x!) => 1;\n", DECL, 16],
+    ["a name with a non-null assertion", "const g = x! => 1;\n", DECL, 14],
+  ];
+  const typeScriptOnly: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["a name with type arguments in parentheses", "const g = (f<T>) => 1;\n", DECL, 18],
+    ["a name asserted with as", "const g = (x as any) => 1;\n", DECL, 22],
+    ["an async arrow's name asserted with as", "const g = async (x as any) => 1;\n", DECL, 28],
+    ["a name asserted with satisfies", "const g = (x satisfies any) => 1;\n", DECL, 29],
+  ];
+  const tmp = mkdtemp("goccia-arrow-parameter-");
+  try {
+    for (const extension of ["js", "jsx", "ts", "tsx"]) {
+      const rows = extension.startsWith("ts") ? [...every, ...typeScriptOnly] : every;
+      for (const flags of [[], ["--compat-asi"]]) {
+        for (const [desc, source, message, column] of rows) {
+          const path = join(tmp, `case.${extension}`);
+          writeFileSync(path, source);
+          assertSyntaxError("", `${desc} (.${extension} ${flags.join(" ")})`, [...flags, path], {
+            message,
+            line: 1,
+            column,
+          });
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Function and class heads in a return-typed arrow's body in a consequent ---
+{
+  console.log("A return-typed arrow in a consequent finds the end of a function or class head in its body...");
+  // An async function expression's '{' on a line of its own after its return
+  // type opens its body, a class's superclass in parentheses is read as any
+  // expression is, an asserted value divided in it too, and a function or
+  // class expression as a superclass is one operand, its body included, and
+  // a template's substitution is read as any expression is. Each runs with
+  // automatic semicolon insertion off and on, as outside a conditional.
+  const cases: ReadonlyArray<readonly [string, string, string, string[]]> = [
+    ["an async function expression with its body on the next line", "ts",
+      "const f = true ? (p): T => async function(): void\n{} : 1;\nconsole.log(typeof f);\n", ["--compat-function"]],
+    ["a generic class dividing an asserted value in its superclass", "ts",
+      "const c = true, x = 2;\nconst f = c ? (p): T =>\n  class<A, B> extends (x as Array<number> / 2) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class dividing a value in its superclass", "js",
+      "const c = true, x = 2;\nconst f = c ? (p) =>\n  class extends (x / 2) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass holds such a conditional", "ts",
+      "const c = true;\nconst f = c ? (p): T => class extends (c ? (q): T => class {} : 1) {} : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass is a function expression, its body on the next line", "ts",
+      "const f = true ? (p): T => class extends function(): void {}\n{} : 1;\nconsole.log(typeof f(0));\n", ["--compat-function"]],
+    ["an asserted value divided in a template's substitution", "ts",
+      "const c = true, x = 4;\nconst f = c ? (p): T => `${x as Array<number> / 2}` : 1;\nconsole.log(typeof f);\n", []],
+    ["a class whose superclass is a class expression, its body on the next line", "ts",
+      "const f = true ? (p): T => class extends class { m() { return 1; } }\n{} : 1;\nconsole.log(typeof f(0));\n", []],
+  ];
+  const tmp = mkdtemp("goccia-consequent-heads-");
+  try {
+    for (const [desc, extension, source, flags] of cases) {
+      for (const asi of [[], ["--compat-asi"]]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, source);
+        const res = runLoaderJson("", [...flags, ...asi, path]);
+        if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "function\n")
+          throw new Error(`${desc} (${asi.join(" ")}) should print function, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Mismatched brackets in erased code that holds type syntax -----------------
+{
+  console.log("A bracket that does not match is refused in an expression among types, whatever type syntax is around it...");
+  // The scan that reads type syntax inside brackets (#3643) counts them without
+  // their kinds, and nothing parses the superclass of an ambient class after it.
+  const cases: ReadonlyArray<readonly [string, string, string, number]> = [
+    ["an asserted type ended by a parenthesis in a bracket", "declare class A extends f((x as Q[)) {}", ")", 35],
+    ["an asserted type ended in a brace, then a division", "declare class A extends f((x as Q[{) / k) {}", ")", 36],
+    ["a parenthesis closed by a bracket after a division", "declare class A extends f((new Box<number> / 2]) {}", "]", 47],
+    ["a bracket closed by a parenthesis after a template", "declare class A extends f([`${new Box<number> / 2}`)) {}", ")", 52],
+    ["a function's parameters that close each other's brackets", "declare class A extends f((function ([a), (b]) { return 1; })) {}", ")", 40],
+    ["a return type that closes the wrong bracket", "declare class A extends f((function (): (a] [b) 1)) {}", "]", 43],
+    ["a computed key in an annotation", "let v: { [(new Box<number> / 2]]: T };", "]", 31],
+    ["a parameter's default in a function type", "let v: (p: number = [new Box<number> / 2)) => void;", ")", 41],
+  ];
+  const tmp = mkdtemp("goccia-erased-brackets-");
+  try {
+    const path = join(tmp, "case.ts");
+    for (const [desc, source, token, column] of cases) {
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", desc, [path], { message: `Unexpected "${token}" in type syntax`, line: 1, column });
+    }
   } finally {
     clean(tmp);
   }

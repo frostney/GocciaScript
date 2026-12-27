@@ -197,6 +197,30 @@ describe("TypeScript class and object member syntax with async, star, get, and s
     expect(instance.set).toBeUndefined();
   });
 
+  // No accessor takes a `?` (#3567); a field or method named get or set,
+  // and an optional method, keep theirs.
+  test("optional methods named get and set, and an optional method", () => {
+    class C {
+      get?(): number {
+        return 1;
+      }
+      set?(v: number) {
+        return v;
+      }
+      m?() {
+        return 3;
+      }
+      static get?(): number {
+        return 4;
+      }
+    }
+    const instance = new C();
+    expect(instance.get()).toBe(1);
+    expect(instance.set(2)).toBe(2);
+    expect(instance.m()).toBe(3);
+    expect(C.get()).toBe(4);
+  });
+
   test("abstract getter named async", () => {
     abstract class Base {
       abstract get async(): number;

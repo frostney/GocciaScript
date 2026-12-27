@@ -22,4 +22,8 @@ describe("a member named like a keyword before an element", () => {
       return / <b>x</b>).toBe(8);
     expect(o./* c */return / <b>x</b>).toBe(8);
   });
+
+  test("a number's member named return is divided", () => {
+    expect(1..return / <b>x</b>).toBeNaN();
+  });
 });

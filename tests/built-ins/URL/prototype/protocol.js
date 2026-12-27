@@ -93,3 +93,10 @@ describe("URL.prototype.protocol", () => {
     expect(url.href).toBe("http://h/p");
   });
 });
+
+test("the protocol setter's value converts as a USVString: a Symbol is a TypeError and the URL stays", () => {
+  const u = new URL("https://user:pw@example.com:8080/a?q#h");
+  expect(() => { u.protocol = Symbol("v"); }).toThrow(TypeError);
+  expect(() => { u.protocol = Object(Symbol("v")); }).toThrow(TypeError);
+  expect(u.href).toBe("https://user:pw@example.com:8080/a?q#h");
+});

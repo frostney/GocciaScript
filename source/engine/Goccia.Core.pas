@@ -41,7 +41,8 @@ const
   VHole      = TAG_SPECIAL or 4;
 
   { the longest string the engine makes (V8's String::kMaxLength): a builder or a concatenation that would make a longer
-    one throws RangeError 'Invalid string length' }
+    one throws RangeError 'Invalid string length'. Goccia.TextEncoding's MAX_TEXT_LENGTH, the longest source, is the
+    same }
   MAX_STRING_LENGTH = 536870888;
 
   { cell kinds }

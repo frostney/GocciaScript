@@ -2,20 +2,28 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
+import { movedTo } from "@/lib/docs-moved";
 
-/** `/docs` was the README once. A link to one of its headings, which the server
- *  cannot see, goes on to the page that holds them now. */
-export function DocsMovedAnchors() {
+/** A link to a heading that this page no longer has, which the server cannot
+ *  see, goes on to the page that holds it now (`moved`, by the heading's
+ *  anchor). `/docs` was the README once, so a link to any of its headings goes
+ *  to that page. */
+export function DocsMovedAnchors({
+  moved,
+}: {
+  moved?: Record<string, string>;
+}) {
   const router = useRouter();
   useEffect(() => {
     const follow = () => {
-      const { hash } = window.location;
-      if (hash.length > 1 && !document.getElementById(hash.slice(1)))
-        router.replace(`/docs/overview${hash}`);
+      const anchor = window.location.hash.slice(1);
+      if (!anchor || document.getElementById(anchor)) return;
+      const page = movedTo(anchor, moved);
+      if (page) router.replace(`/docs/${page}#${anchor}`);
     };
     follow();
     window.addEventListener("hashchange", follow);
     return () => window.removeEventListener("hashchange", follow);
-  }, [router]);
+  }, [router, moved]);
   return null;
 }

@@ -309,10 +309,10 @@ function HostPathRefusal(const APath, AResolvedPath: string): string;
 { Why APath, a path as written, and AResolvedPath, the path it resolved to,
   cannot be written safely through the file-system code page:
   HostPathIsWellFormed of both and HostPathSurvivesCodePage of the second.
-  Keeps confined config outputs and sandbox.diff-file aligned with ADR 0265's
-  write-back rule and guards any RTL path helper or fallback that converts
-  through DefaultFileSystemCodePage (ADR 0265, ADR 0292). That code page is
-  UTF-8 in every locale (ADR 0340), so only a malformed path is refused. }
+  Guards confined config outputs, sandbox.diff-file and any RTL path helper
+  or fallback that converts through DefaultFileSystemCodePage (ADR 0265,
+  ADR 0292). That code page is UTF-8 in every locale (ADR 0340), so only a
+  malformed path is refused. }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 
 { The error a read of a path with an embedded NUL raises: the class and the
@@ -2202,6 +2202,7 @@ var
   ErrorOffset: Integer;
 begin
   Bytes := ReadFileBytes(APath);
+  CheckTextLength(Length(Bytes) div UTF8_BYTES_PER_CODE_UNIT);
   if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
     raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d in file "%s"',
       [ErrorOffset, APath]);

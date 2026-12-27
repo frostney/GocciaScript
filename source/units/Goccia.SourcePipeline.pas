@@ -315,16 +315,17 @@ begin
   AJSXComments := nil;
 
   // '.ts' sources never contain JSX, so '<' stays type syntax there: running
-  // the transformer would rewrite generic annotations such as
-  // `const g: <T>(x: T) => T` into a bogus JSX element before the parser sees
-  // them. Every other extension keeps its current behaviour, including JSX in
-  // '.js' (transformed, with the non-JSX-extension warning).
+  // the transformer would rewrite a generic arrow function such as
+  // `<T>(x: T) => x` into a bogus JSX element before the parser sees it.
+  // Every other extension keeps its current behaviour, including JSX in '.js'
+  // (transformed, with the non-JSX-extension warning).
   if (ppJSX in AOptions.Preprocessors) and
      not IsJSXExcludedExtension(ExtractFileExt(AFileName)) then
   begin
     JSXResult := TGocciaJSXTransformer.Transform(Result, AFileName,
       DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME,
-      AOptions.CollectTokens, AOptions.CollectComments);
+      AOptions.CollectTokens, AOptions.CollectComments,
+      cfASI in AOptions.Compatibility);
     Result := JSXResult.Source;
     ASourceMap := JSXResult.SourceMap;
     AOriginMap := JSXResult.OriginMap;

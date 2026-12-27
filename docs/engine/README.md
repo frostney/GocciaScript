@@ -1,3 +1,4 @@
+<!-- doc-length-limit: 812 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -28,15 +29,15 @@ the Web Tooling Benchmark.
 
 ## Build
 
-The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 (release `3.3.1-b5`) or
-later; CI uses the build [`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS
-once it is installed ([Build System — Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop the `@tpoff`
-relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar the peephole optimizer folds
-into an instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile after a used unit was
-recompiled, which `build.pas` retries from a clean unit directory (patches 0124 to 0128 in 3.3.1+6); 3.3.1+6 at
--O4 hoists a load of an array or record field out of a loop into a copy it then indexes (patch 0129 in 3.3.1+7);
-up to 3.3.1+16, code at -O2 and above on aarch64-darwin can reuse the register that holds a threadvar's or global's
-address while a loop can still read through it (patches 0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)):
+The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
+[`toolchain.lock`](../../toolchain.lock) pins, and so does `build.pas` on Linux and macOS once installed ([Build System
+— Prerequisites](../build-system.md#prerequisites)). Builds before 3.3.1+4 hang in the DFA pass on some units and drop
+the `@tpoff` relocation of a threadvar field at -O1; 3.3.1+4 drops the `%fs` prefix of a threadvar folded into an
+instruction at -O1 (patch 0123 in 3.3.1+5); 3.3.1+5 can fail an incremental compile, which `build.pas` retries clean
+(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists a load of an array or record field out of a loop into a copy it then
+indexes (0129 in 3.3.1+7); up to 3.3.1+16, code from -O2 on aarch64-darwin can reuse the register of a threadvar's or
+global's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to
+3.3.1+20, code from -O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21):
 
 ```sh
 ./build.pas --prod engine             # build/engine/goccia
@@ -107,6 +108,17 @@ instructions per block as the interpreter would, so the count is the same with t
 interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
+
+With `--test` the four limits come from the command line (a `goccia.json` gives only `max-memory`, and no timeout is set
+by default) and bound the file as GocciaTestRunner's do: the host gives them to its engine, whose `Run` arms them and
+whose `RunTests` keeps them to the end of the suites' report. The timeout and the memory limit also cover the file's
+mock hoisting, parse and compile, which the instruction budget does not count; all four cover the code that runs: the
+top level, `describe` bodies, hooks and tests, a `vi.mock` factory, an async test and the jobs and timers it waits for,
+and the report. The engine's and the testing library's set-up run before the other three, under the memory limit (exit 1
+if it does not fit). A spent timeout, instruction budget or memory limit ends the file wherever it is spent, no `catch`
+or `finally` runs, and the host prints `__GOCCIATEST__ {"suiteError":"file timed out after Nms"}` (or `Execution
+exceeded instruction limit of N`, or the memory limit's message) and exits 0, in GocciaTestRunner's words. `--max-stack`
+counts from each test function's own frame (`CallRebased`), so a test may catch its `RangeError`.
 
 The frame bound stays 0 while the interrupt is set, also where the engine's own thread raises it. It does so in
 four places, each after a look at the interrupt: where a run sets its bound (`SetMaxFrames`), before and after the
@@ -237,8 +249,8 @@ for 160 million code units, and copies the JSON text it builds once more at the 
 file before that.
 
 Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
-template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`;
-a concatenation tests it before anything is reserved or allocated.
+template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`,
+before anything is made. A longer source does not compile (`Source is too long`): the passes over it count in 32 bits.
 
 The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
 (`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
@@ -312,7 +324,8 @@ The `goccia` host runs the whole language (an unrestricted profile), but reads H
 ([Annex B](../language.md#annex-b-web-browser-legacy-features)) only under `--compat-annex-b`, which sets the profile's
 `AnnexB` switch (`ProfileHTMLComments` in `Goccia.Core`). The pre-parse lexes as the parse does, and `BuildLazySource`
 keeps its setting for the lazy compiles, which run under a default profile. The test262 host (`InitTest262Engine`)
-turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration.
+turns `AnnexB` on for every case, and `goccia --test` reads `compat-annex-b` from the test file's configuration, or
+takes `--compat-annex-b` as GocciaTestRunner does.
 `scripts/engine/html-like-comments-test.sh` checks the host with and without the flag
 ([ADR 0222](../adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
 An embedder's unrestricted profile reads HTML-like comments only under `AnnexB` too, on every entry path
@@ -326,8 +339,8 @@ An explicit `--source-type=script` entry keeps GocciaScript's acceptance of impo
 (`RefuseModuleDeclarations` in `Goccia.Eval`, [ADR 0212](../adr/0212-a-cjs-entry-is-always-a-script.md)). The engine takes the entry's import declarations and re-exports out of the
 Script and runs them, each at its own line and column, as a module of their own keyed by the entry's path plus
 `#script-imports`, so its requests resolve as the entry's would, from the entry file's real directory when a symlink
-names it. That module's graph links as one, so a missing
-export fails before any module evaluates. It then evaluates, through the event loop when a top-level await
+names it. That module's graph links as one, so a missing export fails before any module evaluates, and a missing
+module or export is located at the name the entry was run under ([Errors](../errors.md), a `.gbc` entry as its frames are). It then evaluates, through the event loop when a top-level await
 waits on more. Each imported name then becomes a const global lexical binding that shares the cell of the binding
 it imports: it reads live, throws in that binding's temporal dead zone, and refuses assignment. An export
 declaration declares its binding as it would without `export`. The entry's own file, imported by a module, loads
@@ -596,7 +609,7 @@ reader bounds every length and count (64 MiB, 256 nested functions). The verifie
 checks every operand of every instruction, the jump targets, a terminator at the end, the exception handler
 depth at each instruction, the prologue and direct eval descriptions. It refuses instructions the compiler never
 emits and an inline cache two instructions share, but for the compiler's two pairs, and makes every suspension keep
-all its registers. What the code cannot show, a register holding the
+all its registers. It refuses a module record whose parts disagree ([Validation](../bytecode-loading.md#validation)). What the code cannot show, a register holding the
 array, object, closure, private name or module cell table an instruction trusts it to hold, is checked at run
 time in code read from a file (`TFuncTemplate.Loaded`), an import's read also that its entry is a cell or holds
 none yet. A module's cell table is an object of its own kind (`okModCells`), so a file whose code copies it into a
@@ -615,7 +628,7 @@ the cached shape in the register changes no member's attributes. The compiler's 
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
 TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
-function, points instructions at others' inline caches, which the verifier must refuse, and runs the compiler's pairs.
+function, points instructions at others' inline caches and module record entries at requests the record lacks, both of which the verifier must refuse, and runs the compiler's pairs.
 
 Code for a file names no global lexical binding by its index in the compiling engine's table: another engine
 numbers them differently, so such a binding is found by name at run time. `Goccia.Modules` loads a `.gbc` file as

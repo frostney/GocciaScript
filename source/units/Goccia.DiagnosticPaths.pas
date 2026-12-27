@@ -11,6 +11,14 @@ unit Goccia.DiagnosticPaths;
 
 interface
 
+const
+  { the name a host gives source it read from standard input, and the
+    marks around a --multifile section's number (Goccia.ScriptLoader.Input
+    names its sections with them: <stdin>[part2]) }
+  STDIN_SOURCE_NAME = '<stdin>';
+  SECTION_PART_OPEN = '[part';
+  SECTION_PART_CLOSE = ']';
+
 { ADirectory as a diagnostic root: expanded against the working directory,
   without a trailing separator. '' stays '' (paths are shown as they are). }
 function DiagnosticPathRootOf(const ADirectory: string): string;
@@ -50,6 +58,12 @@ function MessageNamingFileAs(const AText, APath, AShown: string): string;
   a stack made from its frames maps each file as it writes it. }
 function StackTextForDisplay(const AText: UnicodeString;
   const AFirstFrameLine: Integer): UnicodeString;
+
+{ whether AName is the name a host gives source it read from standard input:
+  <stdin>, or <stdin>[partN] for a --multifile section. Such source is the
+  user's code, though its name is in angle brackets as a prelude's is, so it
+  keeps its frames, call sites, coverage and relative imports }
+function IsStdinSourceName(const AName: UnicodeString): Boolean;
 
 implementation
 
@@ -350,6 +364,40 @@ begin
   CurrentStackPathRoot := '';
   CurrentStackRealRoot := '';
   ClearShownNames;
+end;
+
+{ The name's characters are compared where they are, with no copy or other
+  string made: a stack trace asks this for each frame of a prelude, whose
+  source is named <...> too, and a managed temporary would give every call an
+  exception frame. }
+function IsStdinSourceName(const AName: UnicodeString): Boolean;
+const
+  PART_PREFIX = STDIN_SOURCE_NAME + SECTION_PART_OPEN;
+var
+  I, NameLength, PrefixLength: Integer;
+begin
+  Result := False;
+  NameLength := Length(AName);
+  { the length and the last character first, which turn away a prelude's
+    name: <stdin> alone, or a section's, whose number has a digit at least,
+    between the prefix and the closing mark }
+  if NameLength = Length(STDIN_SOURCE_NAME) then
+    PrefixLength := NameLength
+  else if (NameLength < Length(PART_PREFIX) + 1 +
+           Length(SECTION_PART_CLOSE)) or
+          (Ord(AName[NameLength]) <> Ord(SECTION_PART_CLOSE)) then
+    Exit
+  else
+    PrefixLength := Length(PART_PREFIX);
+  { PART_PREFIX begins with <stdin> }
+  for I := 1 to PrefixLength do
+    if Ord(AName[I]) <> Ord(PART_PREFIX[I]) then
+      Exit;
+  { no digit to read for <stdin> alone }
+  for I := Length(PART_PREFIX) + 1 to NameLength - Length(SECTION_PART_CLOSE) do
+    if (AName[I] < '0') or (AName[I] > '9') then
+      Exit;
+  Result := True;
 end;
 
 initialization

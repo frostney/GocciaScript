@@ -23,7 +23,7 @@ Core language built-ins (Math, Object, Array, Number, JSON, Symbol, Set, Map, We
 
 Runtime globals (Console, Performance, TextEncoder/TextDecoder, Blob, File, URL, fetch, Headers, Response, AbortController/AbortSignal, EventTarget/Event/CustomEvent) are installed by the CLI host: `TGocciaEngine.InstallHost` calls `InstallHostGlobals` in `Goccia.HostAPI`, which runs the host preludes in `source/engine/prelude` (`console.js`, `url.js`, `web.js`, `events.js`, `fetch.js`, ...) on the realm. The same host installs the named-export-only Goccia modules for non-standard data-format APIs and SemVer: `goccia:csv`, `goccia:json5`, `goccia:jsonl`, `goccia:toml`, `goccia:tsv`, `goccia:yaml`, and `goccia:semver`. `GocciaRunner`, `GocciaREPL`, `GocciaTestRunner` and `GocciaBenchmarkRunner` all install it. `GocciaTestRunner` additionally calls `InstallTestingAPI`, which defines the global `describe`/`test`/`expect` and the `goccia:test` module, so it is the only binary with either; `GocciaBenchmarkRunner` calls `InstallBenchmarkAPI`, which registers `goccia:microbench`. See [Test Framework API](testing-api.md#availability-per-binary) for the per-binary table. `GocciaScriptLoaderBare` runs the bare host (`TGocciaEngine.Bare`): `print(...args)` and `Goccia`, without the console, web APIs, timers or `goccia:` modules. The dedicated `GocciaTest262Runner` installs its own conformance host instead (`Goccia.Test262`).
 
-The timers (`source/engine/prelude/timers.js`) register the `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` globals plus the `goccia:timers` control module over a deterministic virtual timer queue — no timer ever waits on wall time. `TGocciaEngine.ExposeTimers` decides whether a script sees them; it is on by default. `GocciaRunner` (and its sandbox mode's nested runs), `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, so of the CLI tools `GocciaTestRunner` and `GocciaREPL` have the timer globals: the timers carry no ambient authority, but a scheduling surface is one a sandboxed script does not otherwise get. Without them the queue still serves the host's own users, such as `AbortSignal.timeout`. See [Fake timers](testing-api.md#fake-timers) and [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md).
+The timers (`source/engine/prelude/timers.js`) register the `setTimeout`, `clearTimeout`, `setInterval` and `clearInterval` globals plus the `goccia:timers` control module over a deterministic virtual timer queue: no timer waits on wall time, except in a host that [runs the engine in steps](running-in-steps.md), whose timers fire in real time. `TGocciaEngine.ExposeTimers` decides whether a script sees them; it is on by default. `GocciaRunner` (and its sandbox mode's nested runs), `GocciaBenchmarkRunner` and `GocciaScriptLoaderBare` turn it off, so of the CLI tools `GocciaTestRunner` and `GocciaREPL` have the timer globals: the timers carry no ambient authority, but a scheduling surface is one a sandboxed script does not otherwise get. Without them the queue still serves the host's own users, such as `AbortSignal.timeout`. See [Fake timers](testing-api.md#fake-timers) and [ADR 0113](adr/0113-deterministic-virtual-timer-queue.md).
 
 In sandbox mode, the host also runs `source/engine/prelude/sandbox.js` over the natives in `Goccia.Sandbox`. It registers sandbox capabilities as import-only runtime modules named `"fs"`, `"goccia"` and `"goccia:search"`; it does not create global `fs`, `$`, or `runScript` bindings.
 
@@ -32,6 +32,12 @@ FFI is not part of the default runtime. It needs the engine's `ffi` capability: 
 `ShadowRealm` is a core language built-in but, like the Function constructor's dynamic-code capability, is exposed only on demand. Every realm builds `ShadowRealm` (`Goccia.ShadowRealm`), and the CLI host removes `globalThis.ShadowRealm` unless `--unsafe-shadowrealm` is passed or `"unsafe-shadowrealm": true` is set in config, because `ShadowRealm.prototype.evaluate` performs dynamic source evaluation and `ShadowRealm.prototype.importValue` imports modules into the child realm; `importValue` counts as a computed import, so it needs a `read` grant even for files inside the project ([Permissions](permissions.md#the-module-graph-exemption)). See [ADR 0073](adr/0073-opt-in-shadowrealm.md) and the [TC39 proposal table](language-tables.md#tc39-proposals).
 
 The CLI host removes the global `eval` in every case (`prelude/host.js`, and `CLIRealmInit` in `Goccia.HostAPI` for later realms); only the conformance runner's own host leaves it in place. It removes the Annex B globals `escape` and `unescape` the same way unless `--compat-annex-b` is passed or `"compat-annex-b": true` is set in config ([Annex B](language.md#annex-b-web-browser-legacy-features)).
+
+### Web API string arguments
+
+A web API's string argument converts as Web IDL converts a `DOMString` or `USVString`: through ECMAScript's `ToString`, so `null` is `"null"`, a number or BigInt its digits and an object what its `toString` or `Symbol.toPrimitive` gives, while a Symbol, and an object that gives one (`Object(Symbol())`), is a `TypeError`, and the call adds, deletes, encodes or prints nothing. A `USVString` then has each lone surrogate replaced by U+FFFD. This holds for `URL`, its setters, `URL.parse` and `URL.canParse`, `URLSearchParams`, `atob`, `btoa`, `TextEncoder`, `TextDecoder`'s label, `Blob`, `File`, `Headers`, `Response`, `fetch`, `Event`, `EventTarget`'s listener methods, `DOMException` and the console's labels. The host preludes share one conversion (`shared.toDOMString` and `toUSVString`, from `modules.js`), captured before any script runs, so a script that replaces `String`, `String.prototype.toWellFormed` or `Symbol.prototype.toString` does not change it. A `ByteString` (a header's name and value, `Response`'s `statusText` and `fetch`'s method) converts through `fetch.js`'s own `byteString`, which then refuses a code unit above U+00FF.
+
+A call's arguments convert in order, once each, so the first that fails to convert gives the error. `Response` and `fetch` do not yet follow it ([#3628](https://github.com/frostney/GocciaScript/issues/3628)): `new Response` reads `status` and `statusText` twice and converts its init before its body, `Response.redirect` parses its URL before it converts its status, and `fetch` checks its URL against the `net` capability before it reads its init, whose members it reads in another order.
 
 ### Where the built-ins live
 
@@ -934,14 +940,15 @@ describe("group name", () => {
 });
 ```
 
-**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.each`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
+**Functions:** `describe`, `describe.skip`, `describe.skipIf`, `describe.runIf`, `describe.only`, `describe.todo`, `describe.each`, `describe.for`, `test`, `it` (alias for `test`), `test.skip`, `test.skipIf`, `test.runIf`, `test.only`, `it.only`, `test.each`, `test.for`, `test.todo`, `beforeAll`, `beforeEach`, `afterEach`, `afterAll`, `onTestFinished`
 
 **Vitest-style structure helpers:**
 
 - `beforeAll(fn)` / `afterAll(fn)` run once per suite around that suite's tests
 - `beforeEach(fn)` / `afterEach(fn)` are suite-scoped and inherited by nested suites
-- `test.each(table)(name, fn)` expands one test per table row and passes row values as callback arguments
-- `describe.each(table)(name, fn)` expands one suite per table row and passes row values as callback arguments
+- `test.each(table)(name, fn)` expands one test per table row and spreads the row into the callback's arguments when every row is an array, and otherwise passes each row whole
+- `describe.each(table)(name, fn)` expands one suite per table row and passes its row as `test.each` does; both take `.skip`, `.only` and `.todo` (`test.skip.each(…)`)
+- `test.for(table)(name, fn)` and `describe.for(table)(name, fn)` read the table through its `forEach` alone and pass each row whole as the one argument (a `null` or `undefined` row fills no title placeholder); a `test.for` test gets the test's context second ([Test Framework API](testing-api.md#focus-placeholders-and-parameterized-tests))
 - `test.only(...)`, `it.only(...)`, and `describe.only(...)` focus execution to the selected tests/suites
 - `test.todo(name)` registers a placeholder test that is reported as skipped but never executed
 
@@ -965,12 +972,13 @@ describe("group name", () => {
 | `.toMatch(stringOrRegExp)` | String substring or regular expression match |
 | `.toMatchObject(obj)` | Partial recursive object/subset match |
 | `.toBeInstanceOf(class)` | instanceof check |
+| `.toBeTypeOf(type)` | `typeof` check |
 | `.toHaveLength(n)` | Length check |
 | `.toHaveProperty(name)` | Property exists on an object. Non-object values always fail; negated (`not.toHaveProperty`) on non-objects passes. |
 | `.toThrow(ErrorType?)` | Throws an error (optionally checks error constructor) |
 | `.toBeCloseTo(n, digits?)` | Approximate equality |
 
-All matchers support `.not` negation: `expect(value).not.toBe(wrong)`.
+All matchers support `.not` negation: `expect(value).not.toBe(wrong)`. `expect.soft(value)` has the same matchers, and one that fails lets the test go on ([Soft assertions](testing-api.md#soft-assertions)).
 
 `.toMatch()` accepts either a string substring or a `RegExp` object. Regex matches ignore the regex's current `lastIndex`, matching Jest/Vitest-style assertion ergonomics.
 
@@ -1021,9 +1029,9 @@ Implements the [ECMAScript Reflect](https://developer.mozilla.org/en-US/docs/Web
 
 Implements the [Encoding Standard TextEncoder](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder). See [MDN TextEncoder reference](https://developer.mozilla.org/en-US/docs/Web/API/TextEncoder) for the full API.
 
-**GocciaScript differences:** None -- full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
+**GocciaScript differences:** `encodeInto` does not check that it was given two arguments (below); otherwise full standard compliance (UTF-8 only, with `encode` and `encodeInto`).
 
-`encodeInto`'s destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
+`encodeInto` converts its source before it checks its destination. It does not check its argument count first, as Web IDL does, so a missing destination fails the destination check after the source converts ([#3629](https://github.com/frostney/GocciaScript/issues/3629)). The destination converts as Web IDL's `[AllowShared] Uint8Array`: a `Uint8Array` over a fixed-length `ArrayBuffer` or `SharedArrayBuffer`. A view of a resizable `ArrayBuffer` or a growable `SharedArrayBuffer` is a `TypeError`, because the signature has no `[AllowResizable]`.
 
 ### TextDecoder
 
@@ -1053,6 +1061,8 @@ Implements the [WHATWG URL Standard](https://developer.mozilla.org/en-US/docs/We
 
 A special-scheme host is parsed as the standard's host parser does: percent-decoded, refused when it holds a forbidden domain code point (a C0 control, space, `#`, `%`, `/`, `:`, `<`, `>`, `?`, `@`, `[`, `\`, `]`, `^`, `|` or DEL), and read as an IPv4 address when its last label is a number, so `http://0x7f.1/` is `http://127.0.0.1/`. An IPv6 address, in any scheme, is serialized in its compressed form (`http://[0:0::1]/` is `http://[::1]/`). A domain with a non-ASCII code point goes through UTS #46 ToASCII with the options the standard names, so `http://café/` is `http://xn--caf-dma/` and a domain IDNA refuses is a `TypeError`; the IDNA tables are Unicode 17.0.0's.
 
+`URL.parse` and `URL.canParse` convert both arguments before they parse, so an argument whose `toString` throws throws from them too; only text that does not parse gives `null` or `false`.
+
 The `protocol`, `host`, `hostname`, `port`, `pathname`, `search` and `hash` setters run the standard's parser on the value with the URL given and the setter's state override, as its API section says: tabs and newlines are removed, leading and trailing spaces are kept, and the parse stops where that state ends. So `url.port = "8080stuff"` sets port 8080, `url.pathname = "/a?b"` gives the path `/a%3Fb`, and `url.hostname = "h:1"` leaves the URL as it was. What the parse changed before it failed stays, as in the standard: `url.host = "h:99999"` sets the host and keeps the port.
 
 web-platform-tests' URL parsing, origin, setter and IDNA data run as generated suites in `tests/built-ins/URL/wpt-*.js`, at the WPT revision in `tests/compliance/wpt-url.pin`; [Testing](testing.md) lists what each one checks.
@@ -1062,6 +1072,8 @@ web-platform-tests' URL parsing, origin, setter and IDNA data run as generated s
 Implements the [WHATWG URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams). See [MDN URLSearchParams reference](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams) for the full API.
 
 **GocciaScript differences:** None -- full standard compliance.
+
+The constructor's `init` converts as Web IDL's `(sequence<sequence<USVString>> or record<USVString, USVString> or USVString)`. An object with a `Symbol.iterator` method, read once, is a sequence: every pair is converted before any pair's length is checked, so a `toString` that throws in a later pair wins over an earlier pair of three items, and a `URLSearchParams` is read through its iterator like any other sequence. Any other object is a record of its own enumerable keys, in property order, where a Symbol key is a `TypeError`. Anything else converts as a string, without one leading `?`.
 
 ### Fetch runtime APIs
 

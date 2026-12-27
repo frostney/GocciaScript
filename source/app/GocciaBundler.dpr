@@ -34,6 +34,7 @@ uses
   Goccia.FileExtensions,
   Goccia.JSX.Transformer,
   Goccia.ScriptLoader.Input,
+  Goccia.SourcePipeline,
   Goccia.Terminal.Colors,
   Goccia.TextFiles,
   Goccia.Embed,
@@ -66,7 +67,8 @@ type
     FPlan: array of TBundlerOutput;
 
     { AHidePaths: --hide-paths as the input's config resolves it }
-    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths: Boolean);
+    procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths,
+      AAutomaticSemicolonInsertion: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
     function OutputPathIsDirectory: Boolean;
     function DerivedSourceMapPath(const AOutputPath: string): string;
@@ -208,7 +210,7 @@ end;
 { --source-map: the JSX transform's map of the file (GocciaBundler's map is its source pipeline's, the same
   transform), at the planned path; nothing for a file the transform leaves alone }
 procedure TBundlerApp.WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput;
-  const AHidePaths: Boolean);
+  const AHidePaths, AAutomaticSemicolonInsertion: Boolean);
 var
   SourceName, Text: string;
   Transformed: TGocciaJSXTransformResult;
@@ -221,7 +223,9 @@ begin
   if (SourceName = STDIN_FILE_NAME) and FOutputPath.Present then
     SourceName := AOutput.OutputPath;
   Text := StringListToSourceText(ASource);
-  Transformed := TGocciaJSXTransformer.Transform(Text, AOutput.InputFile);
+  { read as the compile reads it: semicolons decide what a container's text holds }
+  Transformed := TGocciaJSXTransformer.Transform(Text, AOutput.InputFile, DEFAULT_JSX_FACTORY_NAME,
+    DEFAULT_JSX_FRAGMENT_NAME, False, False, AAutomaticSemicolonInsertion);
   try
     if Assigned(Transformed.SourceMap) then
       Transformed.SourceMap.SetSourceContent(0, Text);
@@ -247,6 +251,7 @@ var
   Stream: TStream;
   SnapshotErr: UnicodeString;
   Hide: Boolean;
+  Settings: TGocciaFileSettings;
 begin
   StartTime := GetNanoseconds;
   { CLI flag > per-file config > root config > default }
@@ -269,7 +274,8 @@ begin
       are compiled too, so the snapshot holds what the other apps' have }
     if GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT') <> '' then
       Engine.PrepareHost(SnapshotErr);
-    ApplySettings(Engine, ResolveFileSettings(EngineOptions, FileConfig, AOutput.InputFile, NoUnsafe));
+    Settings := ResolveFileSettings(EngineOptions, FileConfig, AOutput.InputFile, NoUnsafe);
+    ApplySettings(Engine, Settings);
     R := Default(TGocciaRunResult);
     if not Engine.CompileArtifact(AOutput.InputFile, UnicodeString(StringListToSourceText(ASource)), Bytes, R) then
     begin
@@ -300,7 +306,7 @@ begin
   finally
     Stream.Free;
   end;
-  WriteSourceMapIfEnabled(ASource, AOutput, Hide);
+  WriteSourceMapIfEnabled(ASource, AOutput, Hide, cfASI in Settings.Compatibility);
   EndTime := GetNanoseconds;
   if not AQuiet then
     WriteLn(SysUtils.Format('  Compiled to %s (%s)',

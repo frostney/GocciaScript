@@ -292,10 +292,9 @@ optimizer drops the masked test and branches on the add's flags, so `Poll`
 runs only when `N` wraps to 0
 ([frostney/fpc-toolchain#23](https://github.com/frostney/fpc-toolchain/issues/23)).
 It happens for byte and word masks, for `<> 0` as well as `= 0`, after an add
-or a subtract of any amount, for a local at `-O1` (the `i386-win32` build) and
-for a field or a global at `-O2` and above (every other x86 build). FPC 3.2.4
-and 3.3.1+10 compile it correctly. Count down instead, so no build depends on
-it:
+or a subtract of any amount, for a local at `-O1` and for a field or a global at
+`-O2` and above (the engine's x86 builds use `-O4`). FPC 3.2.4 and 3.3.1+10
+compile it correctly. Count down instead, so no build depends on it:
 
 ```pascal
 Dec(PollLeft);
@@ -311,10 +310,11 @@ with assembler listings and fails when `scripts/engine/flagscan.py` finds an
 add or subtract on memory followed directly by a conditional jump whose
 condition, read from the source, has an `and`: however the mask is spelled or
 broken over lines. A logical `and` in such a condition is reported too; test
-the counter in a statement of its own. The Engine workflow runs it for each target; with
-`FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32` it checks the `-O1` build locally
-without a Windows toolchain, since it neither assembles nor links. The same
-listings go through the check of the next section.
+the counter in a statement of its own. A loop that counts down on the stack
+passes when it is a `for` or its condition has no `and`. The Engine workflow
+runs it for each target; with `FPC_TARGET_CPU=i386 FPC_TARGET_OS=win32` it
+checks that build without a Windows toolchain, as it neither assembles nor
+links. The same listings go through the check of the next section.
 
 ### FPC Returns a Moved Result From Its Old Register After an Early Exit
 
@@ -379,8 +379,8 @@ set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or -15
 for those codesets, and UTF-8 otherwise. The command line and the environment
 are in that code page too, which `ParamStr` and `GetEnvironmentVariable` miss:
 read text with `CLI.Parser`, `LocaleParamStr` and `LocaleEnvironmentVariable`,
-and a path from its own bytes as UTF-8 with `CLI.Parser` (`NamesHostPath` and
-positional paths), `Goccia.FileUtils.ParamHostPath`, `EnvironmentHostPath` or
+and a path from its own bytes as UTF-8 with `CLI.Parser` (`NamesHostPath`,
+`ModuleNameBeforeEquals`, positionals), `ParamHostPath`, `EnvironmentHostPath` or
 `HostTempDirectory`. `TChildProcess` gives a child its program, directory,
 parameters and `AddEnvironmentPath` paths as UTF-8, other environment text in
 the locale's bytes, and inherited entries as they came (`InheritEnvironment`).
