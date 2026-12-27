@@ -37,7 +37,9 @@ search past a `/` for heads that start with no declaration, so it read those hea
   declaration, or with the rest of the expression whose first operand is the target already read, as ECMA-262's cover
   grammars do. The `;` after it settles that it is that loop. A head whose first token begins no target (a prefix
   operator, `#x in`, an `await` operator, a generator's `yield`) is read as a `for(;;)` head's expression straight away.
-  Nothing is read twice, and no `/` is read by a guess.
+  No `/` is read by a guess, and in a valid head only the start of a `using` or `await using` declaration is read twice:
+  when neither `of` nor `in` follows the name, the two or three tokens up to it are read again as a `for(;;)` head's
+  declaration or, in `for (using as T of xs)`, as the target.
 - **A loop whose kind is off is known as soon as its kind is**: at `of` or `in`, or at the `;` that ends a `for(;;)`
   head's init. Without warning recovery it is that kind's `SyntaxError` at `for` there, as before; with it, the loop is
   skipped once its head is read whole, as ADR 0358 decides, now with nothing left out. Without either, a head whose
