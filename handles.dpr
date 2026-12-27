@@ -1,5 +1,6 @@
 library handles;
 {$mode delphiunicode}{$H+}
+uses {$IFDEF UNIX}cthreads,{$ENDIF} SysUtils;
 { A 16-byte handle by value, by pointer and returned, in every position the interface could put one. Each function
   folds what it received into one number, so a caller sees any argument that arrived wrong. }
 type
