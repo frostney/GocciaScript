@@ -103,9 +103,9 @@ class CompileProgramsTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory(prefix="ci build ")
         self.addCleanup(self.temp.cleanup)
         # compile-programs.py names every file from its working directory, which the system gives
-        # with each symbolic link resolved, so the paths expected here are resolved too. The fixture
-        # is reached through a link of its own, so a case that compares against an unresolved path
-        # fails on every host, not only where TMPDIR holds a link (macOS's /var).
+        # with each symbolic link resolved, so the paths expected here start from a resolved root.
+        # The root is taken through a link of its own, so dropping this resolve() fails on every
+        # host, not only where TMPDIR holds a link (macOS's /var).
         fixture = Path(self.temp.name, "fixture")
         fixture.mkdir()
         link = Path(self.temp.name, "link")
