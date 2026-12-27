@@ -128,6 +128,25 @@ describe("a discarded result", () => {
     expect(refused).toBe(0);
   });
 
+  test("of yield*, as a statement", () => {
+    let refused = 0;
+    const source = {
+      *inner() { return [new ArrayBuffer(SIZE)]; },
+      *produce() {
+        for (;;) {
+          try {
+            yield* source.inner();
+            [new ArrayBuffer(SIZE)];
+          } catch (error) { refused++; }
+          yield 0;
+        }
+      },
+    };
+    const iterator = source.produce();
+    for (const _ of Array.from({ length: RUNS })) iterator.next();
+    expect(refused).toBe(0);
+  });
+
   test("of a method's receiver", () => {
     let refused = 0;
     for (const _ of Array.from({ length: RUNS })) {
