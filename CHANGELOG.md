@@ -18,7 +18,8 @@ All notable changes to GocciaScript are documented in this file.
 
 #### Fixed
 
-- `goccia:semver` gives node-semver's answers for ranges it got wrong. `> 1.2.3` matched only `1.2.3`, `^1.2.3-beta.2` missed `1.2.3-beta.3`, and `-2.3.4` meant any version (#3671).
+- `goccia:semver` gives node-semver's answers for ranges it got wrong. `> 1.2.3` matched only `1.2.3`, `^1.2.3-beta.2` missed `1.2.3-beta.3`, and `-2.3.4` meant any version. `inc` makes a prerelease without an identifier, where it returned `null`, and follows its last argument, `identifierBase`. `subset` and `ltr` no longer give wrong answers, such as `subset("*", ">=1")` being `true` (#3671).
+- `--` ends the options of `GocciaRunner`, `GocciaTestRunner`, `GocciaBenchmarkRunner` and `GocciaBundler`, so `GocciaRunner -- --app.js` runs the file `--app.js` (#3671).
 - In TypeScript files, more types are read: members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
 - An import or export name written as the string `"*namespace*"`, `"*defernamespace*"` or `"*source*"` is an ordinary name. Modules and `Map`s whose names are chosen to collide no longer take quadratic time (#3705).
 
@@ -28,36 +29,44 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 
 **`fetch` and network permissions** (#3671)
 
-- **Public addresses:** a `net` grant for every host no longer reaches addresses for documentation, benchmarking or 6to4, such as `192.0.2.1`. Allow `private`, or name the address or its range.
-- **Scopes:** a host that ends in a number has to be a full IP address without leading zeros, so `--allow-net=010.0.0.1` and `--allow-net=8.8.8` are errors. An IPv6 address with a zone, such as `fe80::1%eth0`, is one too.
+- **Public addresses:** a `net` grant for every host, or for a host name, no longer reaches addresses for documentation, benchmarking or 6to4, such as `192.0.2.1`. Name the address or its range as well, or allow `private`, which also opens loopback and the local network.
+- **Scopes:** a host that ends in a number has to be a full IP address without leading zeros, so `--allow-net=010.0.0.1` and `--deny-net=8.8.8` are errors. An IPv6 address with a zone, such as `fe80::1%eth0`, is also an error.
 - **Redirects** that turn a request into a `GET` also drop `Content-Digest`, `Content-Disposition`, `Content-MD5`, `Content-Range`, `Digest`, `Last-Modified` and `Repr-Digest`.
-- **Messages** of failed connections and of bodies that are cut off or malformed have new wording. They are still `TypeError`s.
-- **HTTPS on Linux:** a new connection takes about 10 ms longer, because each one reads the system's certificates. Later requests to the same server share a connection and take no longer. A replaced certificate file now takes effect without a restart.
+- **Messages** of some failed connections, and of bodies that are cut off or malformed, have new wording. They are still `TypeError`s.
+- **HTTPS on Linux:** a new connection takes about 10 ms longer, because each one reads the system's certificates. A request that reuses an open connection takes no longer. A replaced certificate file now takes effect without a restart.
+
+**JavaScript syntax** (#3710)
+
+- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`.
+- An arrow function used as a condition needs parentheses: `(() => {}) ? a : b`.
 
 **`goccia:semver`** (#3671)
 
-- `valid` and `validRange` return `null` for malformed text they used to accept, such as `V1.2.3`, `=1.2.3` and `1.2-beta`. `{ loose: true }` accepts more, such as `01.2.3`.
+- `valid` and `validRange` return `null` for malformed text they used to accept: both for `V1.2.3`, `valid` for `=1.2.3` (still a range), and `validRange` for `1.2-beta`, `==1.2.3` and `1.x.3`. `{ loose: true }` accepts more, such as `01.2.3`.
+- `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`.
 - With `{ includePrerelease: true }`, `^1.2.3` no longer matches `1.2.3-alpha`. The range `>*` matches nothing, where it matched everything.
 
 **TypeScript**
 
 - `let v: (x = n > { a: 1; b: 2 }) => void` is a `SyntaxError`, as in TypeScript (#3698).
+- `n++! / 2` is also a `SyntaxError`; write `(n++)! / 2`. So is `import type yield = require("./m.js")`, because `yield` is a reserved word in modules (#3710).
 
 **Pascal hosts and builds from source**
 
-- **Building:** install lwpt 1.0 and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
+- **Building:** install lwpt 1.0 or later and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
 - **Your own compile command** needs `-dCLI_UNICODE_STRINGS` and `-dHTTPCLIENT_UNICODE_STRINGS`, and the source folders of lwpt's `semver`, `cli` and `httpclient` packages on its unit path (#3671).
-- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. `THTTPExchangeEvent` is now in `HTTPClient.Types` (#3671).
-- **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. A hook such as `SetFileReadHook`, set before `Create`, reaches the thread's first engine only (#3706).
+- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. The types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation` (#3671).
+- **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. Where a thread has several engines, a hook such as `SetFileReadHook`, set before `Create`, reaches only the first; set it after each `Create` (#3706).
 
 
 ### 🐛 Fixed
 
+- fix(parser): report an error deep in nested loop heads in linear time, and refuse an arrow before `?`, a chain after `x++` and `let` in an erased import (#3642) (#3710)
 - fix(ci): let the clean-up after a merge remove a worktree that was built with lwpt (#3734)
 - fix(ci): start each PR benchmark run's stack at another place (#3727)
 - fix(parser): a `;` ends a member of an object type anywhere in an expression inside a type, not only right after `as`, `satisfies`, `<` or `=>` (#3698)
 - fix(engine): read a string module name as a name whatever its text, and load names built to collide in linear time (#3660, #3661) (#3705)
-- fix(engine): pre-parse nested cover grammars once, exit 1 for a script that does not parse, and start test scripts off a 50 ms limit (#2857, #2858, #3683) (#3703) — in the `goccia` engine binary, which is built from source and in no release archive
+- fix(engine): pre-parse nested cover grammars once, exit 1 for a script that does not parse, and start test scripts off a 50 ms limit (#2857, #2858, #3683) (#3703) — the exit status is that of the `goccia` engine binary, which is in no release archive; the faster pre-parse also reaches `GocciaTest262Runner` and Pascal hosts with an unrestricted profile
 - fix(parser): a `/` after `new C<X>` or an asserted type divides in type aliases, interfaces and `declare` declarations (#3685)
 
 ### 🚀 Added
