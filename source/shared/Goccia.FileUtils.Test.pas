@@ -2560,6 +2560,14 @@ begin
     Base + 'x' + #0 + FOLDED);
   Expect<Boolean>(HostPathIsMalformed(ExpandHostFileName(
     'x' + HIGH_SURROGATE + FOLDED))).ToBe(True);
+  { what comes before the segment is expanded as any path is: a `..` there
+    folds, and a root-relative path takes the drive on Windows }
+  Expect<string>(ExpandHostFileName('d/../e/x' + HIGH_SURROGATE + FOLDED)).ToBe(
+    IncludeTrailingPathDelimiter(ExpandFileName('d/../e/')) + 'x' +
+    HIGH_SURROGATE + FOLDED);
+  Expect<string>(ExpandHostFileName('/x' + HIGH_SURROGATE + '.js')).ToBe(
+    IncludeTrailingPathDelimiter(ExpandFileName('/')) + 'x' + HIGH_SURROGATE +
+    '.js');
   { a well-formed path is folded as before }
   Expect<string>(ExpandHostFileName('x' + FOLDED)).ToBe(
     ExpandFileName('x' + FOLDED));

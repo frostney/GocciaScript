@@ -851,21 +851,28 @@ begin
 end;
 {$ENDIF}
 
+function FirstMalformedHostPathIndex(const APath: string): Integer; forward;
+
 function ExpandHostFileName(const APath: string): string;
+var
+  SegmentStart: Integer;
 begin
   { `..` would fold away the segment holding an embedded NUL or an unpaired
-    surrogate, and the result would name a file the text does not: such a
-    path is made absolute but kept as written, so each check after this one
-    still refuses it (ADR 0296, ADR 0372). }
-  if HostPathIsMalformed(APath) then
-  begin
-    if IsAbsoluteHostPath(APath) then
-      Result := APath
-    else
-      Result := IncludeTrailingPathDelimiter(HostCurrentDirectory) + APath;
-  end
+    surrogate, and the result would name a file the text does not. What comes
+    before that segment is expanded as any path is (a Windows drive and
+    separators included); the segment and the rest are kept as written, so
+    each check after this one still refuses the path (ADR 0296, ADR 0372). }
+  SegmentStart := FirstMalformedHostPathIndex(APath);
+  if SegmentStart = 0 then
+    Exit(ExpandFileName(APath));
+  while (SegmentStart > 1) and
+        not CharInSet(APath[SegmentStart - 1], AllowDirectorySeparators) do
+    Dec(SegmentStart);
+  if SegmentStart = 1 then
+    Result := IncludeTrailingPathDelimiter(HostCurrentDirectory) + APath
   else
-    Result := ExpandFileName(APath);
+    Result := IncludeTrailingPathDelimiter(ExpandFileName(Copy(APath, 1,
+      SegmentStart - 1))) + Copy(APath, SegmentStart, MaxInt);
 end;
 
 function IsHostRootPath(const APath: string): Boolean;
@@ -892,7 +899,8 @@ end;
 
 { One pass for both: TextSemantics' IsWellFormedUTF16 answers the surrogate
   half, but this unit does not depend on that one. }
-function HostPathIsMalformed(const APath: string): Boolean;
+{ the index of APath's first embedded NUL or unpaired surrogate, or 0 }
+function FirstMalformedHostPathIndex(const APath: string): Integer;
 const
   HIGH_SURROGATE_FIRST = $D800;
   HIGH_SURROGATE_LAST = $DBFF;
@@ -908,20 +916,25 @@ begin
   begin
     CodeUnit := Ord(APath[Index]);
     if CodeUnit = 0 then
-      Exit(True);
+      Exit(Index);
     if (CodeUnit >= HIGH_SURROGATE_FIRST) and (CodeUnit <= LOW_SURROGATE_LAST) then
     begin
       { a high surrogate followed by a low one is a pair }
       if (CodeUnit > HIGH_SURROGATE_LAST) or (Index = Count) then
-        Exit(True);
+        Exit(Index);
       Next := Ord(APath[Index + 1]);
       if (Next < LOW_SURROGATE_FIRST) or (Next > LOW_SURROGATE_LAST) then
-        Exit(True);
+        Exit(Index);
       Inc(Index);
     end;
     Inc(Index);
   end;
-  Result := False;
+  Result := 0;
+end;
+
+function HostPathIsMalformed(const APath: string): Boolean;
+begin
+  Result := FirstMalformedHostPathIndex(APath) > 0;
 end;
 
 function HostPathMalformedOpenError(const AShown: string): EFOpenError;
