@@ -18,6 +18,7 @@ ThreadStateAdd(AsyncCtxRootedGen, SizeOf(AsyncCtxRootedGen), 'Goccia.Promise.Asy
 ThreadStateAdd(JobHead, SizeOf(JobHead), 'Goccia.Promise.JobHead');
 ThreadStateAdd(JobTailN, SizeOf(JobTailN), 'Goccia.Promise.JobTailN');
 ThreadStateAdd(JobCount, SizeOf(JobCount), 'Goccia.Promise.JobCount');
+ThreadStateAdd(JobNext, SizeOf(JobNext), 'Goccia.Promise.JobNext');
 ThreadStateAdd(AtomThen, SizeOf(AtomThen), 'Goccia.Promise.AtomThen');
 ThreadStateAdd(AtomResolve, SizeOf(AtomResolve), 'Goccia.Promise.AtomResolve');
 ThreadStateAdd(Rejected, SizeOf(Rejected), 'Goccia.Promise.Rejected');

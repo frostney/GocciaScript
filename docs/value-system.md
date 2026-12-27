@@ -214,7 +214,7 @@ The conversions that may run JavaScript are in `Goccia.VM`; those that cannot ar
 | `NumberToStr` | Number::toString | through the shared `Goccia.NumericText` unit |
 | `ToObjectV` | ES2026 §7.1.18 ToObject | makes a wrapper; throws for `undefined` and `null` |
 | `ToPropKey` | ES2026 §7.1.19 ToPropertyKey | returns the atom, or the symbol's key atom |
-| `ToReadKey` | ES2026 §7.1.19, for a read | `ToPropKey` that makes no atom: `nil` when the text has none and no object the read asks sees a key by its text ([ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md)) |
+| `ToReadKey` | ES2026 §7.1.19, for a read | `ToPropKey` that makes no atom: `nil` when the text has none, is no array index, and no object the read asks sees a key by its text ([ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md)) |
 | `ToBigIntV` | ToBigInt | |
 
 `ToPrimitiveHint` probes `@@toPrimitive` with GetMethod: a callable one is called with the hint string and must return a primitive, a present non-callable one throws `TypeError`, and an absent one falls through to `OrdinaryToPrimitive`. Binary `+` and `==` pass `phDefault`.
@@ -299,7 +299,7 @@ A delete leaves a hole, and once the holes outnumber the live entries in a list 
 
 ### Promises
 
-A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2` its reactions (none, one, or an array), `Pad` the state, and an `OFlags` bit for `[[PromiseIsHandled]]`. Jobs are queued in one ring buffer, so queueing a job allocates nothing. An `await` reaction holds the suspended async function and resumes it directly.
+A promise is an `okPromise` object (`Goccia.Promise`): `Aux1` the result, `Aux2` its reactions (none, one, or an array), `Pad` the state, and an `OFlags` bit for `[[PromiseIsHandled]]`. Its reactions run as jobs on the [microtask queue](architecture.md#synchronous-microtask-queue). An `await` reaction holds the suspended async function and resumes it directly.
 
 ## Binary Data
 

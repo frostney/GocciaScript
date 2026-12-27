@@ -781,7 +781,9 @@ var Len: Int64; I: Integer;
 begin
   if FastArr(Args[0]) and ((ObjOf(Args[0])^.OFlags and 8) = 0) then
   begin
-    { each growth reserved before it is made (#3655) }
+    { the growth reserved before it is made (#3655): for several values all of it at once, so a refusal leaves the
+      array as it was }
+    if (Argc > 1) and not EnsureElementsCapChecked(ObjOf(Args[0]), ArrayLen(ObjOf(Args[0])) + Argc) then Exit(False);
     for I := 1 to Argc do
       if not ArrayPushChecked(ObjOf(Args[0]), Args[I]) then Exit(False);
     Res := MkInt(ObjOf(Args[0])^.Elements^.Len);

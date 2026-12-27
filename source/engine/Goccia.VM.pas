@@ -6329,13 +6329,30 @@ begin
   Result := True;
 end;
 
+{ KeyHeldNowhere's test of the objects a read asks, for a key that is no array index }
+function NoKeyByText(Obj: TValue; Own: Boolean): Boolean; inline;
+var P: TValue; O: PObj;
+begin
+  if IsObject(Obj) then P := Obj
+  else if IsNullish(Obj) then Exit(False)
+  else P := ProtoForPrimitive(Obj);
+  while IsObject(P) do
+  begin
+    O := ObjOf(P);
+    if (O^.OKind = okProxy) or (O^.OKind = okModuleNS) then Exit(False);
+    if Own then Break;
+    P := O^.Shape^.Proto;
+  end;
+  Result := True;
+end;
+
 { whether a read of Obj under S, a text with no atom, finds nothing: S is no array index (an element of an array, a
   string, an arguments object or a typed array is held without its key's atom), and no object the read asks, Obj and
   without Own its prototypes, sees a key by its text (a proxy's traps, a module namespace, whose deferred kind
   evaluates on a read of any name). A typed array's other canonical numeric keys are missing there too. Not for
   undefined or null, whose read throws as before }
 function KeyHeldNowhere(Obj: TValue; S: PStr; Own: Boolean): Boolean;
-var P: TValue; O: PObj; I, Len, C: Integer; N: Int64; T: PWideChar;
+var I, Len, C: Integer; N: Int64; T: PWideChar;
 begin
   Len := S^.Len;
   if (Len > 0) and (Len <= 10) then
@@ -6355,23 +6372,20 @@ begin
       if (I = Len) and ((T[0] <> '0') or (Len = 1)) and (N < 4294967295) then Exit(False);
     end;
   end;
-  if IsObject(Obj) then P := Obj
-  else if IsNullish(Obj) then Exit(False)
-  else P := ProtoForPrimitive(Obj);
-  while IsObject(P) do
-  begin
-    O := ObjOf(P);
-    if (O^.OKind = okProxy) or (O^.OKind = okModuleNS) then Exit(False);
-    if Own then Break;
-    P := O^.Shape^.Proto;
-  end;
-  Result := True;
+  Result := NoKeyByText(Obj, Own);
 end;
 
 function ToReadKey(Obj, V: TValue; Own: Boolean; var Key: PStr): Boolean;
 var S: TValue;
 begin
   if IsString(V) then S := V
+  else if IsInt(V) and (IntOf(V) < 0) then
+  begin
+    { a negative integer's text is no array index: its atom if it has one (no other key is it) }
+    Key := IntAtomIfExists(IntOf(V));
+    if (Key = nil) and not NoKeyByText(Obj, Own) then Key := IntAtom(IntOf(V));
+    Exit(True);
+  end
   else if (IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol)) or IsInt(V) then Exit(ToPropKey(V, Key))
   else
   begin
@@ -13017,7 +13031,9 @@ LReload:
           if Tpl^.Loaded and not OpdPushArray(R[A]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           { an element after a spread grows an array as long as the script's data: reserved first (#3655) }
           if TOp(I and $FF) = opArrPush then V := R[(I shr 24) and $FFFF] else V := VHole;
-          if not ArrayPushChecked(ObjOf(R[A]), V) then begin Fr^.PC := PC; goto LThrow; end;
+          { the refusal's error is made in the push: the frame's position first, as opArrSpread's }
+          Fr^.PC := PC;
+          if not ArrayPushChecked(ObjOf(R[A]), V) then goto LThrow;
         end;
       opArrSpread:
         begin

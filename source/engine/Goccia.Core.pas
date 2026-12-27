@@ -4586,8 +4586,9 @@ end;
 
 { a value array's next capacity past Cap that holds Need: twice Cap, or, when that would not fit under HeapCeiling,
   Need and a sixteenth more, so the last growth before the limit does not allocate twice what is used. Never less:
-  growth stays geometric, and a growth that does not fit is refused after it is made, as any old-space cell is (one
-  that grew by a single slot would copy the whole array, and collect, at every add) }
+  growth stays geometric (one that grew by a single slot would copy the whole array, and collect, at every add). The
+  growth of an array a script grows is reserved before it is made (Goccia.VM's EnsureElementsCapChecked and
+  ArrayPushChecked); other growth that does not fit is refused after it is made, as any old-space cell is }
 function GrowValueCap(Cap, Need, Least: Integer): Integer;
 var Snug: Int64;
 begin

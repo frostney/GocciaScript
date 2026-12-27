@@ -11,7 +11,10 @@ unit Goccia.Promise;
   holds the suspended async function instead of handlers and resumes it.
   Jobs are quads [kind, a, b, c] in a chain of segments of JOB_SEG_JOBS jobs each, so queueing a job allocates
   nothing until a segment fills, and then only one small segment: the queue never copies what it holds, and its
-  growth is a cell as small as the nursery's, which the memory limit's collections test as any other (#3669). }
+  growth is a cell as small as the nursery's, which the memory limit's collections test as any other (#3669). A
+  promise settled with several reactions queues one quad for all of them, [jkReactions, its reaction array, value,
+  state], whose reactions run one job each, in order, before the quad leaves the queue: settling allocates nothing
+  however many reactions wait, and JobCount counts each reaction. }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -124,7 +127,7 @@ const
     PromiseCutShort }
   pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4; pfCutShort = 16;
   rkThen = 0; rkAwait = 1;
-  jkReaction = 1; jkThenable = 2; jkCallback = 3;
+  jkReaction = 1; jkThenable = 2; jkCallback = 3; jkReactions = 4;
   { a job segment: slot 0 the next segment (undefined for none), then JOB_SEG_JOBS quads, 4,088 bytes in all, so
     that it starts in a nursery of 64 KiB (a sixteenth of it, AllocCell) }
   JOB_SEG_JOBS = 127;
@@ -140,9 +143,10 @@ threadvar
   { KeepAsyncContext's }
   EntryAsyncCtx: TValue;
   AsyncCtxRootedGen: Integer;
-  { JobHead the first job's index in Jobs (JOB_SEG_JOBS once Jobs is drained), JobTailN the jobs in JobTail,
-    JobCount the jobs in all }
-  JobHead, JobTailN, JobCount: Integer;
+  { JobHead the first quad's index in Jobs (JOB_SEG_JOBS once Jobs is drained), JobTailN the quads in JobTail,
+    JobCount the jobs in all (a jkReactions quad's reactions left each count), JobNext the next reaction of the first
+    quad when it is a jkReactions one }
+  JobHead, JobTailN, JobCount, JobNext: Integer;
   AtomThen, AtomResolve: PStr;
 
 function Arg(Args: TArgs; Argc, I: Integer): TValue; inline;
@@ -225,14 +229,14 @@ end;
 
 { an empty job segment }
 function NewJobSegment: PValueArray;
-var I: Integer;
 begin
+  { its slots undefined, as NewValueArray makes them }
   Result := NewValueArray(JOB_SEG_SLOTS);
   Result^.Len := JOB_SEG_SLOTS;
-  for I := 0 to JOB_SEG_SLOTS - 1 do Result^.Data[I] := VUndefined;
 end;
 
-procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
+{ a quad that holds Count jobs (1 but for jkReactions) }
+procedure EnqueueJobs(Kind: Integer; A, B, C: TValue; Count: Integer);
 var Q, N: PValueArray; J: Integer;
 begin
   if JobTailN = JOB_SEG_JOBS then
@@ -261,7 +265,12 @@ begin
   ValueArrayStore(Q, J + 2, B);
   ValueArrayStore(Q, J + 3, C);
   Inc(JobTailN);
-  Inc(JobCount);
+  Inc(JobCount, Count);
+end;
+
+procedure EnqueueJob(Kind: Integer; A, B, C: TValue);
+begin
+  EnqueueJobs(Kind, A, B, C, 1);
 end;
 
 { the queue empty, in one segment (the newest), its slots cleared from the first job's on }
@@ -275,6 +284,7 @@ begin
   JobHead := 0;
   JobTailN := 0;
   JobCount := 0;
+  JobNext := 0;
 end;
 
 { ---------------- promise core ---------------- }
@@ -617,19 +627,36 @@ begin
 end;
 
 procedure DiscardJobsAfter(Keep: Integer);
-var S: TValue; Q: PValueArray; L, I: Integer;
+var S: TValue; Q: PValueArray; L, I, N, C, First: Integer;
 begin
   if Keep < 0 then Keep := 0;
   if JobCount <= Keep then Exit;
   if Keep = 0 then begin ResetJobs; Exit; end;
-  { the segment and index past the oldest Keep jobs become the queue's end: the jobs from there on, and the segments
-    after it, are dropped }
+  { the quads from the oldest, each with the jobs it holds (a jkReactions quad its reactions left), up to the one the
+    Keepth job is in, which becomes the queue's end: a jkReactions quad cut there keeps its first reactions (the
+    array is the quad's own), and the quads after it, and the segments after those, are dropped }
   S := Jobs;
-  L := JobHead + Keep;
-  while L > JOB_SEG_JOBS do
+  L := JobHead;
+  First := JobNext;
+  N := Keep;
+  while True do
   begin
-    S := VA(S)^.Data[0];
-    Dec(L, JOB_SEG_JOBS);
+    if L = JOB_SEG_JOBS then
+    begin
+      S := VA(S)^.Data[0];
+      L := 0;
+    end;
+    Q := VA(S);
+    if IntOf(Q^.Data[1 + L * 4]) = jkReactions then C := ArrayLen(ObjOf(Q^.Data[2 + L * 4])) - First else C := 1;
+    First := 0;
+    Inc(L);
+    if N <= C then
+    begin
+      if N < C then
+        ArraySetLength(ObjOf(Q^.Data[2 + (L - 1) * 4]), ArrayLen(ObjOf(Q^.Data[2 + (L - 1) * 4])) - (C - N));
+      Break;
+    end;
+    Dec(N, C);
   end;
   Q := VA(S);
   Q^.Data[0] := VUndefined;
@@ -640,7 +667,7 @@ begin
 end;
 
 procedure Settle(P: TValue; State: Integer; V: TValue);
-var O: PObj; R: TValue; I, N: Integer;
+var O: PObj; R: TValue; N: Integer;
 begin
   O := ObjOf(P);
   if O^.Pad <> psPending then Exit;
@@ -660,16 +687,14 @@ begin
   R := O^.Aux2;
   O^.Aux2 := VUndefined;
   if R = VUndefined then Exit;
-  PushRoot(R); PushRoot(V);
-  if IsObject(R) then
+  { 27.2.1.8 TriggerPromiseReactions: a job for each reaction, in order; several in one quad that holds the array
+    (no other holds it now), so that settling allocates nothing in proportion to them }
+  if not IsObject(R) then EnqueueJob(jkReaction, R, V, MkInt(State))
+  else
   begin
     N := ArrayLen(ObjOf(R));
-    for I := 0 to N - 1 do
-      EnqueueJob(jkReaction, ObjOf(RootAt(TempTop - 2))^.Elements^.Data[I], RootAt(TempTop - 1), MkInt(State));
-  end
-  else
-    EnqueueJob(jkReaction, R, V, MkInt(State));
-  PopRoots(2);
+    if N > 0 then EnqueueJobs(jkReactions, R, V, MkInt(State), N);
+  end;
 end;
 
 procedure RejectPromise(P, Reason: TValue);
@@ -1482,7 +1507,7 @@ begin
 end;
 
 function RunMicrotasks: Boolean;
-var Q: PValueArray; J, Kind: Integer; A, B, C, R: TValue;
+var Q: PValueArray; J, Kind: Integer; A, B, C, R: TValue; Last: Boolean;
 begin
   Result := True;
   while JobCount > 0 do
@@ -1501,9 +1526,26 @@ begin
     Kind := IntOf(Q^.Data[J]);
     { 9.10 ClearKeptObjects: the previous job's synchronous run is over }
     ClearKeptObjects;
-    A := Q^.Data[J + 1]; B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
-    Q^.Data[J + 1] := VUndefined; Q^.Data[J + 2] := VUndefined; Q^.Data[J + 3] := VUndefined;
-    Inc(JobHead);
+    B := Q^.Data[J + 2]; C := Q^.Data[J + 3];
+    if Kind = jkReactions then
+    begin
+      { a settled promise's next reaction: the quad stays the oldest until its last one is taken }
+      A := ObjOf(Q^.Data[J + 1])^.Elements^.Data[JobNext];
+      Inc(JobNext);
+      Last := JobNext >= ArrayLen(ObjOf(Q^.Data[J + 1]));
+      Kind := jkReaction;
+    end
+    else
+    begin
+      A := Q^.Data[J + 1];
+      Last := True;
+    end;
+    if Last then
+    begin
+      Q^.Data[J + 1] := VUndefined; Q^.Data[J + 2] := VUndefined; Q^.Data[J + 3] := VUndefined;
+      Inc(JobHead);
+      JobNext := 0;
+    end;
     Dec(JobCount);
     { the queue empty: the jobs this one queues start its segment again (it is the newest) }
     if JobCount = 0 then begin JobHead := 0; JobTailN := 0; end;
@@ -2001,7 +2043,7 @@ begin
     Jobs := MkPtr(Q);
     JobTail := Jobs;
     JobSpare := VUndefined;
-    JobHead := 0; JobTailN := 0; JobCount := 0;
+    JobHead := 0; JobTailN := 0; JobCount := 0; JobNext := 0;
     { a test runner's attribution is its engine's: an engine made after a test host on this thread reports a
       throwing callback as uncaught }
     JobErrorsToHost := False;

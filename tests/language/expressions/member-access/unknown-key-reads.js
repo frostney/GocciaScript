@@ -100,15 +100,22 @@ describe("a read of a key no object holds", () => {
   });
 
   test("an index made at run time reaches an array, a string and a typed array", () => {
-    const one = String(1);
-    expect([10, 20, 30][one]).toBe(20);
-    expect(one in [10, 20]).toBe(true);
-    expect("abc"[one]).toBe("b");
-    expect(Object.hasOwn("abc", one)).toBe(true);
-    expect(new String("abc")[one]).toBe("b");
+    // past the small integers whose texts are atoms already: elements are held without their key's atom
+    const index = ["4", "3", "2", "1"].join("");
+    const a = Array.from({ length: 5000 }, (_, i) => i * 2);
+    expect(a[index]).toBe(8642);
+    expect(index in a).toBe(true);
+    expect(Object.hasOwn(a, index)).toBe(true);
+    const text = "x".repeat(4321) + "y" + "x".repeat(10);
+    expect(text[index]).toBe("y");
+    expect(Object.hasOwn(text, index)).toBe(true);
+    expect(new String(text)[index]).toBe("y");
+    const big = new Uint8Array(5000);
+    big[4321] = 42;
+    expect(big[index]).toBe(42);
+    expect(index in big).toBe(true);
+    expect(Reflect.getOwnPropertyDescriptor(big, index).value).toBe(42);
     const ta = new Uint8Array([7, 8, 9]);
-    expect(ta[one]).toBe(8);
-    expect(one in ta).toBe(true);
     expect([10, 20][fresh("array")]).toBe(undefined);
     expect("abc"[fresh("string")]).toBe(undefined);
     expect(ta[fresh("typed")]).toBe(undefined);
@@ -116,14 +123,25 @@ describe("a read of a key no object holds", () => {
 
   test("a typed array's canonical numeric keys made at run time are missing, and not inherited", () => {
     const ta = new Uint8Array([7, 8, 9]);
-    Object.getPrototypeOf(Uint8Array.prototype)[same("1.5")] = "inherited";
+    const proto = Object.getPrototypeOf(Uint8Array.prototype);
+    // a fraction and a negative integer whose texts no source names, and an index past the end
+    const fraction = String(1 + (made + 1) / 1024);
+    const negative = String(-4321 - made);
+    const past = ["9", "8", "7", "6"].join("");
+    proto[same(fraction)] = "inherited";
+    proto[same(negative)] = "inherited";
+    proto[same(past)] = "inherited";
     try {
-      expect(ta[same("1.5")]).toBe(undefined);
-      expect(same("1.5") in ta).toBe(false);
-      expect(ta[same("-0")]).toBe(undefined);
-      expect(Reflect.has(ta, same("-0"))).toBe(false);
+      for (const k of [fraction, negative, past, same("-0")]) {
+        expect(ta[k]).toBe(undefined);
+        expect(k in ta).toBe(false);
+        expect(Reflect.has(ta, k)).toBe(false);
+      }
+      expect(ta[Number(negative)]).toBe(undefined);
     } finally {
-      delete Object.getPrototypeOf(Uint8Array.prototype)[same("1.5")];
+      delete proto[same(fraction)];
+      delete proto[same(negative)];
+      delete proto[same(past)];
     }
   });
 
@@ -144,6 +162,25 @@ describe("a read of a key no object holds", () => {
     expect(o[n]).toBe(undefined);
     o[String(n)] = "number";
     expect(o[n]).toBe("number");
+    // a negative integer is no index: missing until a key of its text is defined
+    const m = -98765 - made;
+    expect(o[m]).toBe(undefined);
+    expect(m in o).toBe(false);
+    expect(Object.hasOwn(o, m)).toBe(false);
+    o[String(m)] = "negative";
+    expect(o[m]).toBe("negative");
+    expect(m in o).toBe(true);
+  });
+
+  test("destructuring with a rest element leaves out a key no object holds, and one it holds", () => {
+    const k = fresh("rest");
+    const { [k]: v, ...rest } = { a: 1, b: 2 };
+    expect(v).toBe(undefined);
+    expect(rest).toEqual({ a: 1, b: 2 });
+    const held = fresh("rest-held");
+    const { [same(held)]: w, ...others } = { [held]: 3, c: 4 };
+    expect(w).toBe(3);
+    expect(others).toEqual({ c: 4 });
   });
 
   test("undefined and null still throw before anything is read", () => {

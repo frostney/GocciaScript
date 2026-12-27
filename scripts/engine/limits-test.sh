@@ -300,7 +300,8 @@ done
 # array's growth, it names the request, ADR 0210). Compiled loops poll for it at their back edges.
 R='Uncaught RangeError: Allocation failed: GC heap size exceeds the configured memory limit'
 F='Fatal error: Live heap of [0-9]* bytes exceeds the memory limit of 33554432 bytes'
-FA='Fatal error: An allocation of [0-9]* bytes does not fit under the memory limit of 33554432 bytes'
+# either ending: which of a loop's refusals comes last depends on where its array's growth falls against the limit
+FE='Fatal error: \(Live heap of [0-9]* bytes exceeds\|An allocation of [0-9]* bytes does not fit under\) the memory limit of 33554432 bytes'
 checkm() {
   local name=$1 want=$2 wantrc=$3 src=$4 got rc
   printf '%s\n' "$src" > "$D/$name.js"
@@ -316,7 +317,7 @@ checkm mem-catch 'finally' 0 "try { $GROW } catch (e) { console.log('caught'); }
 checkm mem-promise 'caught' 0 "Promise.resolve().then(() => { $GROW }).catch(() => console.log('caught'));"
 checkm mem-native "$R" 1 'const a = []; let i = 0; while (true) { a.push(i); i++; }'
 checkm mem-strings "$R" 1 'const a = []; for (let i = 0; ; i++) a.push("s" + i);'
-checkm mem-swallow "$FA" 1 'const a = []; while (true) { try { while (true) a.push({ x: 1 }); } catch (e) {} }'
+checkm mem-swallow "$FE" 1 'const a = []; while (true) { try { while (true) a.push({ x: 1 }); } catch (e) {} }'
 checkm mem-swallow-live "$F" 1 'let l = null; while (true) { try { while (true) l = { n: l }; } catch (e) {} }'
 checkm mem-recover 'recovered' 0 "let a = []; try { $GROW } catch (e) { a = null; } const b = []; for (let i = 0; i < 1000; i++) b.push({ i }); console.log('recovered');"
 check mem-garbage --max-memory=32MiB '1999999000000' \

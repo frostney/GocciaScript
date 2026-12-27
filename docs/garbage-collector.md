@@ -249,7 +249,8 @@ elements and an object's overflow slots grow to what they need and a sixteenth m
 and the new ones are live together while they are copied, so the growth of an array a script grows is reserved before
 it is made (below); other growth is stopped by the [refusal above](#refusal-at-the-next-safe-point). The job queue
 grows by a segment of 127 jobs, 4,088 bytes, linked after the last and never copied (`Goccia.Promise`), so a `then`,
-an `await` or a `queueMicrotask` adds a cell the nursery's bound holds, however many jobs are queued
+an `await` or a `queueMicrotask` adds a cell the nursery's bound holds, however many jobs are queued, and a promise
+settled with many reactions queues one entry that holds them all
 ([#3669](https://github.com/frostney/GocciaScript/issues/3669)). A concatenation's string buffer is reserved first
 (below), and when twice the result does not fit, before any collection or after the one that reserving the result
 runs, it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the

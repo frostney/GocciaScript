@@ -1082,8 +1082,14 @@ begin
     Skip := False;
     for J := 0 to ArrayLen(ObjOf(RootAt(TempTop - 4))) - 1 do
     begin
-      { an excluded key is a property key already (a string, a symbol, or an index as a number) }
-      if not ToPropKey(ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J], X) then begin PopRoots(4); Exit(False); end;
+      { an excluded key is a property key already (a string, a symbol, or an index as a number); one with no atom
+        is none of Src's own keys, which are atoms, and gets none (ToReadKey, ADR 0389) }
+      if not ToReadKey(RootAt(TempTop - 2), ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J], True, X) then
+      begin
+        PopRoots(4);
+        Exit(False);
+      end;
+      if X = nil then Continue;
       K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
       if (X = K) or (((X^.Hdr.Extra and kfSymbol) = 0) and ((K^.Hdr.Extra and kfSymbol) = 0) and
          (StrCompare(X, K) = 0)) then
