@@ -2,6 +2,69 @@
 
 All notable changes to GocciaScript are documented in this file.
 
+## [0.23.0] - 2026-12-28
+
+### Highlights
+
+#### GocciaScript as a dependency
+
+- A Free Pascal project can now depend on the engine's source by version, with [lwpt](https://github.com/frostney/lwpt) 1.0 or later. Its `lwpt.toml` names `gocciascript`, and `lwpt install` and `lwpt build` do the rest. The [embedding guide](https://www.gocciascript.dev/docs/embedding) has a complete `lwpt.toml` to copy (#3671).
+- lwpt also builds, tests and formats GocciaScript itself, in place of `build.pas` and `format.pas`. Its packages replace GocciaScript's own copies of the version, command-line, testing and HTTP client code (#3671).
+- The programs are smaller, because unused code is left out: `GocciaRunner` for macOS arm64 is 16.2 MB, where it was 23.9 MB (#3671).
+
+#### Several engines on one thread
+
+- A Pascal host can make any number of engines on one thread, each apart from the others, and a host function of one may call another ([guide](https://www.gocciascript.dev/docs/several-engines)). A second engine used to overwrite the first without an error (#3706).
+
+#### Fixed
+
+- `goccia:semver` gives node-semver's answers for ranges it got wrong. `> 1.2.3` matched only `1.2.3`, `^1.2.3-beta.2` missed `1.2.3-beta.3`, and `-2.3.4` meant any version (#3671).
+- In TypeScript files, more types are read: members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
+- An import or export name written as the string `"*namespace*"`, `"*defernamespace*"` or `"*source*"` is an ordinary name. Modules and `Map`s whose names are chosen to collide no longer take quadratic time (#3705).
+
+#### Upgrade notes
+
+Code that worked in 0.22.0 can behave differently. Bytecode files keep their format: the few that import the name `"*defernamespace*"` as a string must be compiled again (#3705).
+
+**`fetch` and network permissions** (#3671)
+
+- **Public addresses:** a `net` grant for every host no longer reaches addresses for documentation, benchmarking or 6to4, such as `192.0.2.1`. Allow `private`, or name the address or its range.
+- **Scopes:** a host that ends in a number has to be a full IP address without leading zeros, so `--allow-net=010.0.0.1` and `--allow-net=8.8.8` are errors. An IPv6 address with a zone, such as `fe80::1%eth0`, is one too.
+- **Redirects** that turn a request into a `GET` also drop `Content-Digest`, `Content-Disposition`, `Content-MD5`, `Content-Range`, `Digest`, `Last-Modified` and `Repr-Digest`.
+- **Messages** of failed connections and of bodies that are cut off or malformed have new wording. They are still `TypeError`s.
+- **HTTPS on Linux:** a new connection takes about 10 ms longer, because each one reads the system's certificates. Later requests to the same server share a connection and take no longer. A replaced certificate file now takes effect without a restart.
+
+**`goccia:semver`** (#3671)
+
+- `valid` and `validRange` return `null` for malformed text they used to accept, such as `V1.2.3`, `=1.2.3` and `1.2-beta`. `{ loose: true }` accepts more, such as `01.2.3`.
+- With `{ includePrerelease: true }`, `^1.2.3` no longer matches `1.2.3-alpha`. The range `>*` matches nothing, where it matched everything.
+
+**TypeScript**
+
+- `let v: (x = n > { a: 1; b: 2 }) => void` is a `SyntaxError`, as in TypeScript (#3698).
+
+**Pascal hosts and builds from source**
+
+- **Building:** install lwpt 1.0 and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
+- **Your own compile command** needs `-dCLI_UNICODE_STRINGS` and `-dHTTPCLIENT_UNICODE_STRINGS`, and the source folders of lwpt's `semver`, `cli` and `httpclient` packages on its unit path (#3671).
+- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. `THTTPExchangeEvent` is now in `HTTPClient.Types` (#3671).
+- **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. A hook such as `SetFileReadHook`, set before `Create`, reaches the thread's first engine only (#3706).
+
+
+### 🐛 Fixed
+
+- fix(ci): let the clean-up after a merge remove a worktree that was built with lwpt (#3734)
+- fix(ci): start each PR benchmark run's stack at another place (#3727)
+- fix(parser): a `;` ends a member of an object type anywhere in an expression inside a type, not only right after `as`, `satisfies`, `<` or `=>` (#3698)
+- fix(engine): read a string module name as a name whatever its text, and load names built to collide in linear time (#3660, #3661) (#3705)
+- fix(engine): pre-parse nested cover grammars once, exit 1 for a script that does not parse, and start test scripts off a 50 ms limit (#2857, #2858, #3683) (#3703) — in the `goccia` engine binary, which is built from source and in no release archive
+- fix(parser): a `/` after `new C<X>` or an asserted type divides in type aliases, interfaces and `declare` declarations (#3685)
+
+### 🚀 Added
+
+- feat: build, test and format with lwpt instead of build.pas and format.pas, and fetch through its HTTP client (#3671)
+- feat(engine): let one thread hold several engines, each apart from the others (#3706)
+
 ## [0.22.0] - 2026-12-27
 
 ### Highlights
