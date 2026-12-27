@@ -684,6 +684,11 @@ type
     Scopes: array of TScope;
     ScopeCount: Integer;
     FreeReg: Integer;
+    { while a discarded expression compiles (ExprDiscard, Discards deep): for each register, 2 once an instruction wrote
+      it a value of its own making, 1 when only loads of a binding or a constant did, 0 when nothing did; TempHigh, the
+      highest FreeReg since the outermost one began }
+    TempWrites: array of Byte;
+    Discards, TempHigh: Integer;
     UpvalNames: array of UnicodeString;
     { open-addressing index over UpvalNames (slot = name index + 1), built once there are more than 8: a large
       function's upvalue lookups used to compare every name (5% of compiling a 6.8 MB bundle) }
@@ -1061,6 +1066,8 @@ type
     procedure CompileConditional(C: TGocciaConditionalExpression; Dest: Integer);
     procedure RaiseUnsupported(const AWhat: UnicodeString; N: TObject);
     function ExprAny(E: TGocciaExpression): Integer;
+    procedure ExprDiscard(E: TGocciaExpression);
+    procedure NoteTempWrite(I: QWord);
     function IsDiscardable(E: TGocciaExpression): Boolean;
     function IsPreludeDefine(E: TGocciaExpression): Boolean;
     procedure CompilePreludeDefine(E: TGocciaCallExpression; Dest: Integer);
@@ -1284,6 +1291,7 @@ begin
         I := I or (QWord(Live) shl 40);
       end;
   end;
+  if FS.Discards > 0 then NoteTempWrite(I);
   if T^.CodeLen >= Length(T^.Code) then
   begin
     SetLength(T^.Code, T^.CodeLen * 2 + 64);
@@ -2127,6 +2135,7 @@ function TCompiler.AllocReg: Integer;
 begin
   Result := FS.FreeReg;
   Inc(FS.FreeReg);
+  if FS.FreeReg > FS.TempHigh then FS.TempHigh := FS.FreeReg;
   if FS.FreeReg > FS.Tpl^.MaxRegs then FS.Tpl^.MaxRegs := FS.FreeReg;
   if FS.FreeReg >= NO_REG then raise ECompileError.Create('function needs too many registers');
 end;
@@ -6783,13 +6792,7 @@ begin
     if (K in [5..10, 13, 15]) or (S is TGocciaWithStatement) then Emit(Ins(opLoadUndef, FS.CplP1 - 1, 0, 0));
   end;
   case K of
-    0: begin
-         R := FS.FreeReg;
-         TopDiscard := IsDiscardable(TGocciaExpressionStatement(S).Expression);
-         ExprAny(TGocciaExpressionStatement(S).Expression);
-         TopDiscard := False;
-         FreeTo(R);
-       end;
+    0: ExprDiscard(TGocciaExpressionStatement(S).Expression);
     1: CompileVarDecl(TGocciaVariableDeclaration(S));
     2: begin
          R := FS.FreeReg;
@@ -7061,7 +7064,7 @@ begin
 end;
 
 procedure TCompiler.CompileFor(S: TGocciaForStatement);
-var Top, ContTarget, BreakTarget, R0, InitClose, UpdClose: Integer; FalseL: TJumpList; HeadDepth: Integer; HasCond: Boolean;
+var Top, ContTarget, BreakTarget, InitClose, UpdClose: Integer; FalseL: TJumpList; HeadDepth: Integer; HasCond: Boolean;
   HL: TList<TGocciaASTNode>; UsingFor, Async: Boolean; Cap, ExcReg, OuterTry, SavedCap: Integer;
 begin
   CheckStatementBody(S.Body, False, FS.Tpl^.IsStrict);
@@ -7093,14 +7096,7 @@ begin
     end;
   end;
   { an init expression is not an expression statement: it has no completion value }
-  if S.Init is TGocciaExpressionStatement then
-  begin
-    R0 := FS.FreeReg;
-    TopDiscard := IsDiscardable(TGocciaExpressionStatement(S.Init).Expression);
-    ExprAny(TGocciaExpressionStatement(S.Init).Expression);
-    TopDiscard := False;
-    FreeTo(R0);
-  end
+  if S.Init is TGocciaExpressionStatement then ExprDiscard(TGocciaExpressionStatement(S.Init).Expression)
   else if Assigned(S.Init) then Stmt(S.Init);
   { 14.7.4.2 step 3 CreatePerIterationEnvironment before the first test: closures the head made keep its
     bindings, the first iteration gets copies (an opClose once the scope turns out captured) }
@@ -7119,9 +7115,7 @@ begin
     Emit(Ins(opClose, FS.Scopes[HeadDepth - 1].BaseReg, 0, 0));
   if Assigned(S.Update) then
   begin
-    TopDiscard := IsDiscardable(S.Update);
-    ExprAny(S.Update);
-    TopDiscard := False;
+    ExprDiscard(S.Update);
     FreeTo(FS.Scopes[FS.ScopeCount - 1].BaseReg + FS.Scopes[FS.ScopeCount - 1].Count);
   end;
   if FS.Scopes[HeadDepth - 1].Captured then
@@ -7997,6 +7991,71 @@ begin
   R := AllocReg;
   ExprTo(E, R);
   Result := R;
+end;
+
+{ E evaluated for its effects alone (an expression statement, a for head's init or update, a comma's left
+  operand). An assignment or update copies no value (TopDiscard). Otherwise every temporary the expression wrote with a
+  value it made, its result included, is set to undefined once it ends: the collector reaches every register of a live
+  frame, so such a value would stay alive until the register's next write, which in the next statement or turn of a
+  loop can come after that one has allocated its own. A temporary only a load of a binding or a constant wrote holds
+  what that binding holds anyway, and is left as it is; what an expression leaves is dead once it ends, since a
+  register past FreeReg is written before it is read again }
+procedure TCompiler.ExprDiscard(E: TGocciaExpression);
+var Save, Top, OuterHigh, J: Integer; Discard: Boolean;
+begin
+  Save := FS.FreeReg;
+  Discard := IsDiscardable(E);
+  if Discard or (E is TGocciaLiteralExpression) then
+  begin
+    TopDiscard := Discard;
+    ExprAny(E);
+    TopDiscard := False;
+    FreeTo(Save);
+    Exit;
+  end;
+  OuterHigh := FS.TempHigh;
+  FS.TempHigh := Save;
+  if FS.Discards = 0 then
+    for J := 0 to Length(FS.TempWrites) - 1 do FS.TempWrites[J] := 0;
+  Inc(FS.Discards);
+  try
+    ExprAny(E);
+    Top := Min(FS.TempHigh, Length(FS.TempWrites));
+    for J := Save to Top - 1 do
+      if FS.TempWrites[J] = 2 then
+      begin
+        Emit(Ins(opLoadUndef, J, 0, 0));
+        FS.TempWrites[J] := 1;   { (an enclosing discarded expression need not clear it again) }
+      end;
+  finally
+    Dec(FS.Discards);
+    FS.TempHigh := Max(OuterHigh, FS.TempHigh);
+  end;
+  FreeTo(Save);
+end;
+
+{ an instruction a discarded expression compiled to: what it wrote into the register in its A operand (an instruction
+  whose A names no register written only adds a clear of a register that is dead at the end anyway) }
+procedure TCompiler.NoteTempWrite(I: QWord);
+var A, B, N, J: Integer; K: Byte;
+begin
+  A := (I shr 8) and $FFFF;
+  if A >= Length(FS.TempWrites) then
+  begin
+    N := Length(FS.TempWrites);
+    SetLength(FS.TempWrites, Max(A + 1, 2 * N));
+    for J := N to Length(FS.TempWrites) - 1 do FS.TempWrites[J] := 0;
+  end;
+  case TOp(I and $FF) of
+    opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv, opGetGlobal: K := 1;
+    opMov:
+      begin
+        B := (I shr 24) and $FFFF;
+        if (B = 0) or IsVarReg(B) or ((B < Length(FS.TempWrites)) and (FS.TempWrites[B] = 1)) then K := 1 else K := 2;
+      end;
+  else K := 2;
+  end;
+  if K > FS.TempWrites[A] then FS.TempWrites[A] := K;
 end;
 
 { whether evaluating E may change the variable in register Reg (read in place before E): an assignment or a call
@@ -9238,7 +9297,7 @@ begin
 end;
 
 procedure TCompiler.CompileNew(E: TGocciaNewExpression; Dest: Integer);
-var Base, Argc: Integer; Spread: Boolean; B: TGocciaExpression;
+var Base, Argc: Integer; Spread, Reuse: Boolean; B: TGocciaExpression;
 begin
   { 13.3.10: an ImportCall is not a MemberExpression: new import(...) and new import(...).x are SyntaxErrors
     (a parenthesized one is a primary expression) }
@@ -9250,15 +9309,26 @@ begin
     else if B is TGocciaCallExpression then B := TGocciaCallExpression(B).Callee
     else Break;
   end;
-  Base := FS.FreeReg;
-  AllocRegs(2);
+  { as in CompileCall: a destination that is the newest temporary is the base, so the object lands in place and the
+    constructor is the first value written there }
+  Reuse := (Dest >= 1) and (Dest = FS.FreeReg - 1) and not IsVarReg(Dest);
+  if Reuse then
+  begin
+    Base := Dest;
+    AllocRegs(1);
+  end
+  else
+  begin
+    Base := FS.FreeReg;
+    AllocRegs(2);
+  end;
   ExprTo(E.Callee, Base);
   Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
   NotePosition(E, False);   { a construction is located at its new }
   RecordCallSite(E.Callee);
   if Spread then Emit(Ins(opNewV, Base, 0, 0)) else Emit(Ins(opNew, Base, Argc, 0));
   if Dest <> Base then Emit(Ins(opMov, Dest, Base, 0));
-  FreeTo(Base);
+  if Reuse then FreeTo(Base + 1) else FreeTo(Base);
 end;
 
 procedure TCompiler.CompileSuperMember(const Key: UnicodeString; KeyExpr: TGocciaExpression; Dest: Integer;
@@ -10340,8 +10410,7 @@ begin
   if E is TGocciaSequenceExpression then
   begin
     SE := TGocciaSequenceExpression(E);
-    Save := FS.FreeReg;
-    for I := 0 to SE.Expressions.Count - 2 do begin ExprAny(SE.Expressions[I]); FreeTo(Save); end;
+    for I := 0 to SE.Expressions.Count - 2 do ExprDiscard(SE.Expressions[I]);
     ExprTo(SE.Expressions[SE.Expressions.Count - 1], Dest);
   end
   else if E is TGocciaCallAssignmentTargetExpression then

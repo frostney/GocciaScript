@@ -82,6 +82,15 @@ values this collection would otherwise leave pointing at moved or freed cells (`
 every frame's end, such as a compiled field initializer's frame placed past its constructor's registers, writes the
 slots it exposes instead ([ADR 0209](adr/0209-a-collection-clears-the-dead-pointers-past-the-stack-top.md)).
 
+Below the top, every register of a live frame is a root, also a temporary the frame will not read again. So the
+compiler empties what an expression evaluated only for its effects leaves: an expression statement, a `for` head's
+init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result included, is
+set to `undefined` when it ends; one only a load of a binding or a constant wrote is left, as the binding holds the
+same value. A loop that discards what it allocates then keeps nothing from one turn while the next allocates
+(`ExprDiscard` in `Goccia.Compiler`, [ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)).
+An assignment's temporaries are not emptied: they hold what the assigned binding holds until it changes
+([#3692](https://github.com/frostney/GocciaScript/issues/3692)).
+
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
 
