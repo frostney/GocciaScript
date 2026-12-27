@@ -74,6 +74,10 @@ const USE: DocsGroup[] = [
         text: "Keep an engine in a host with a loop of its own: calls, timers in real time, waits you can end.",
       },
       {
+        path: "docs/late-modules.md",
+        text: "Supply modules when they arrive, such as from a network, and answer for names you did not list.",
+      },
+      {
         path: "docs/webassembly.md",
         text: "The engine as a WebAssembly module: how it gets files, network and locale data.",
       },

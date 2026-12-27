@@ -5,10 +5,10 @@ program SeveralEnginesTest;
   The cases. Engines freed in every order leave the others as they were. Engines that call one another through host
   functions keep apart, with script errors and the host's own exceptions crossing between them. What cannot work is
   refused by name. A deadline, a stop request, an instruction and a memory limit reach the engine they are for and no
-  other. A waiter of Atomics.waitAsync, a suspended generator, a handle that another thread releases and native code
-  that calls back all find their engine, whichever is current. An engine that cannot be made leaves the others alone, and
-  one engine's fetch requests hold up no other's. No global of the program is left pointing into the
-  memory of the engine that was left.
+  other. A waiter of Atomics.waitAsync, a suspended generator, a handle that another thread releases, native code that
+  calls back and a module that the host supplies later all find their engine, whichever is current. An engine that
+  cannot be made leaves the others alone, and one engine's fetch requests hold up no other's. No global of the program
+  is left pointing into the memory of the engine that was left.
 
   The model. A random walk makes, runs, collects, suspends and frees engines, built ones and clones, at every depth of
   calls between them, and compares every engine with what the host knows of it after each step that no engine's call is
@@ -831,6 +831,94 @@ begin
     B.Free;
     A.Free;
     Releaser.Free;
+  end;
+end;
+
+type
+  { what an engine asks its host for: a module that comes later. Meanwhile the other engine runs a script, or gets the
+    module that it waits for }
+  TLater = class
+  public
+    Other: TGocciaEngine;
+    Supplies: Boolean;
+    Asked, Answered: Integer;
+    function Ask(const ASpecifier, AImporter: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+  end;
+
+const
+  LATE_MODULE: UnicodeString = 'app:/late.js';
+
+function Supply(AEngine: TGocciaEngine; const AText: UnicodeString): Boolean;
+var
+  Answer: TGocciaModuleProviderAnswer;
+begin
+  Answer := Default(TGocciaModuleProviderAnswer);
+  Answer.Kind := mpaSource;
+  Answer.Source := 'export const late = "' + AText + '";';
+  Result := AEngine.SupplyModule(LATE_MODULE, Answer);
+end;
+
+function TLater.Ask(const ASpecifier, AImporter: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Error: string;
+begin
+  Inc(Asked);
+  if Other <> nil then
+    if Supplies then Inc(Answered, Ord(Supply(Other, 'first')))
+    else Inc(Answered, Ord(TryEval(Other, '6 * 7', Error) = '42'));
+  AAnswer.Kind := mpaLater;
+  Result := True;
+end;
+
+{ entries of several engines wait for modules of one name, and each gets its own }
+procedure CheckLateModules;
+const
+  ENTRY: UnicodeString = 'import { late } from "app:/late.js"; globalThis.got = late;';
+var
+  A, B, C: TGocciaEngine;
+  InA, InB, InC: TLater;
+begin
+  A := NewEngine;
+  B := NewEngine;
+  C := NewEngine;
+  InA := TLater.Create;
+  InB := TLater.Create;
+  InC := TLater.Create;
+  try
+    InA.Other := B;
+    InB.Other := A;
+    InB.Supplies := True;
+    { none of the first two is current }
+    A.ModuleFallback := InA.Ask;
+    B.ModuleFallback := InB.Ask;
+    C.ModuleFallback := InC.Ask;
+    Start(A, ENTRY);
+    Check((InA.Asked = 1) and (InA.Answered = 1), 'a script of another engine while a module is asked for');
+    Check(A.ImportsWaiting and not B.ImportsWaiting and not Supply(B, 'none'), 'only the first engine waits');
+    Start(C, ENTRY);
+    { the first engine's module is supplied while the second asks for its own }
+    Start(B, ENTRY);
+    Check((InB.Asked = 1) and (InB.Answered = 1), 'a module supplied from another engine''s callback');
+    Check(not Supply(A, 'again'), 'a module supplied twice');
+    { an engine that waits goes; the others' imports stay }
+    FreeAndNil(C);
+    Finish(A);
+    Expect(A, 'got', 'first', 'the first engine''s module');
+    Check(B.ImportsWaiting and not A.ImportsWaiting, 'only the second engine waits');
+    Check(Supply(B, 'second'), 'the second engine''s module was refused');
+    A.MakeCurrent;
+    A.ResumeImports;
+    Finish(B);
+    Expect(B, 'got', 'second', 'the second engine''s module');
+    Expect(A, 'got', 'first', 'the first engine''s module after it');
+    Check((InA.Asked = 1) and (InB.Asked = 1) and (InC.Asked = 1), 'each engine asks its own host once');
+  finally
+    C.Free;
+    B.Free;
+    A.Free;
+    InC.Free;
+    InB.Free;
+    InA.Free;
   end;
 end;
 
@@ -1914,6 +2002,7 @@ begin
     CheckCalls;
     CheckRefusals;
     CheckWaiting;
+    CheckLateModules;
     CheckNativeCallbacks;
     CheckSandboxes;
     {$IF DEFINED(LINUX) AND DEFINED(CPU64)}

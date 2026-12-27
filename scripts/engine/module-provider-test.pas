@@ -1008,12 +1008,13 @@ begin
       'globalThis.store = new AsyncLocalStorage(); (await store.run("mine", () => import("host:context"))).seen;');
     Check(R.Ok and (R.ResultText = 'mine'), 'a later module''s async context: ' + R.ResultText + R.ErrorMessage);
 
-    // an entry's own imports cannot wait: the run fails with an error that names the module
+    // nothing brings the module an entry imports: the run fails with an error that names it (late-modules-test has the
+    // rest)
     Work.Define('host:never-there', 'export const n = 1;');
     Work.Bring([]);
     R := Engine.Run('/static.mjs', 'import { n } from "host:never-there"; n;');
     Check(not R.Ok and
-      (Pos('The module ''host:never-there'' is not loaded yet: only an import() can wait for it', R.ErrorText) > 0),
+      (Pos('The module ''host:never-there'' never came, and nothing is left that could supply it', R.ErrorText) > 0),
       'a static import of a later module: ' + R.ErrorName + ': ' + R.ErrorText);
     Check(R.ErrorName = 'RuntimeError', 'a static import of a later module is a ' + R.ErrorName);
 
@@ -1021,8 +1022,8 @@ begin
     Work.Define('host:nests', '@host:never-there');
     Work.Arrived.Add('host:nests');
     R := Engine.Run('/nests.mjs', 'await import("host:nests").catch((e) => e.name + ": " + e.message);');
-    Check(R.Ok and (R.ResultText = 'TypeError: The module ''host:never-there'' is not loaded yet: only an import() ' +
-      'can wait for it') and not Engine.ImportsWaiting,
+    Check(R.Ok and (R.ResultText = 'TypeError: The module ''host:never-there'' comes later, and nothing ' +
+      'can wait for it here') and not Engine.ImportsWaiting,
       'a load inside a provider: ' + R.ResultText + R.ErrorMessage);
 
     // nobody brings the module: the run ends as one that waits for nothing, and its import is dropped

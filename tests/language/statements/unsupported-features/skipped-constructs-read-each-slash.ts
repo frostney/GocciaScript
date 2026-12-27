@@ -1,8 +1,8 @@
 /*---
 description: >
-  A construct that warning mode skips is stepped over with the goal each token
-  needs in a TypeScript file too, with annotations and assertions before a
-  slash.
+  A construct that warning mode skips is read with the goal each token needs,
+  as the parser reads it with the construct's option on, in a TypeScript file
+  too, with annotations and assertions before a slash.
 features: [parser-warnings, unsupported-features, types-as-comments]
 ---*/
 
