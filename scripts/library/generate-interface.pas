@@ -263,8 +263,9 @@ var
 begin
   Member.Name := SplitAt(AText, '=', Rest);
   Member.Value := SplitAt(Rest, '|', Member.Note);
-  if not TryStrToInt(Member.Value, Value) then
-    Fail(ALine, 'a member needs a number');
+  { C and Pascal write another base than ten in ways of their own }
+  if not TryStrToInt(Member.Value, Value) or (IntToStr(Value) <> Member.Value) then
+    Fail(ALine, 'a member needs a decimal number');
   if (AItem.Members <> nil) and (Value <= StrToInt(AItem.Members[High(AItem.Members)].Value)) then
     Fail(ALine, 'the members'' numbers have to go up');
   SetLength(AItem.Members, Length(AItem.Members) + 1);
@@ -318,7 +319,9 @@ begin
             ReadModifiers(AItem, Rest, ANumber);
           end;
           ikConstant: AItem.Returns := SplitAt(Rest, '=', AItem.Value);
-          ikHandle: AItem.Returns := Rest;
+          ikHandle:
+            if Rest <> 'uint64' then
+              Fail(ANumber, 'a handle is a uint64');
         end;
         Items.Add(AItem);
         Exit;

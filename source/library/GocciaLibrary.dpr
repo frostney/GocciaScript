@@ -306,20 +306,20 @@ begin
   end;
 end;
 
-{ the status of an exception, and its error when the caller wants one }
-function Failed(const AException: Exception; const AError: PGocciaLibraryError): TGocciaLibraryStatus;
+{ the status of an exception, set before anything can fail for want of memory, and its error when the caller wants one }
+procedure Failed(const AException: Exception; const AError: PGocciaLibraryError; var AStatus: TGocciaLibraryStatus);
 var
   Failure: ELibraryFailure;
   Script: EGocciaValueError;
 begin
   if AException is ECallbackFailure then
   begin
-    Result := ECallbackFailure(AException).Status;
+    AStatus := ECallbackFailure(AException).Status;
     if AError <> nil then
     begin
       { the callback can return another status than its error has }
       if ECallbackFailure(AException).Error <> nil then
-        ECallbackFailure(AException).Error^.Status := Result;
+        ECallbackFailure(AException).Error^.Status := AStatus;
       AError^ := ECallbackFailure(AException).Error;
       ECallbackFailure(AException).Error := nil;
     end;
@@ -328,29 +328,29 @@ begin
   if AException is EGocciaValueError then
   begin
     Script := EGocciaValueError(AException);
-    Result := Ord(Script.Status);
+    AStatus := Ord(Script.Status);
     if AError <> nil then
-      AError^ := NewError(Result, [Script.ErrorName, Script.ErrorText, Script.Stack, Script.FileName], Script.Line,
+      AError^ := NewError(AStatus, [Script.ErrorName, Script.ErrorText, Script.Stack, Script.FileName], Script.Line,
         Script.Column, Script.TakeThrown);
     Exit;
   end;
   if AException is ELibraryFailure then
   begin
     Failure := ELibraryFailure(AException);
-    Result := Failure.Status;
+    AStatus := Failure.Status;
     if AError <> nil then
     begin
-      AError^ := NewError(Result, Failure.Texts, Failure.Line, Failure.Column, Failure.Thrown);
+      AError^ := NewError(AStatus, Failure.Texts, Failure.Line, Failure.Column, Failure.Thrown);
       Failure.Thrown := Default(TGocciaHandle);
     end;
     Exit;
   end;
   if AException is EOutOfMemory then
-    Result := GOCCIA_OUT_OF_MEMORY
+    AStatus := GOCCIA_OUT_OF_MEMORY
   else
-    Result := GOCCIA_REFUSED;
+    AStatus := GOCCIA_REFUSED;
   if AError <> nil then
-    AError^ := NewError(Result, ['', UnicodeString(AException.ClassName + ': ' + AException.Message), '', ''], 0, 0,
+    AError^ := NewError(AStatus, ['', UnicodeString(AException.ClassName + ': ' + AException.Message), '', ''], 0, 0,
       Default(TGocciaHandle));
 end;
 
@@ -391,7 +391,14 @@ begin
     begin
       if IsEngineFault(E) then
         AbortOnEngineFault(FAULT_SITE, E);
-      Result := Failed(E, AError);
+      try
+        Failed(E, AError, Result);
+      except
+        { no memory to say more: the status is there, and *error stays NULL }
+        on Another: Exception do
+          if IsEngineFault(Another) then
+            AbortOnEngineFault(FAULT_SITE, Another);
+      end;
     end;
   end;
   HostSettings := Outer;
@@ -1073,7 +1080,7 @@ begin
     { the call's own scope holds it from here on }
     if (Error <> nil) and Error^.Value.IsSet and (Error^.Value.EngineNumber = Target.Engine.Number) then
       Value := Error^.Value
-    else if (Error <> nil) and (Error^.Texts[etMessage].Length > 0) then
+    else if Error <> nil then
       { another engine's value means nothing here }
       Value := AValues.NewError('Error', TakeText(Error^.Texts[etMessage].Text, Error^.Texts[etMessage].Length,
         'error'))
@@ -1137,12 +1144,23 @@ end;
 
 { ---- loading and unloading ---- }
 
-procedure ForgetLocks;
+{ The library is unloaded or the process ends. A thread of the host's can still let go of a value then, or wake or stop an
+  engine, because exit() on Unix ends no thread before it runs this. So it finds no engine, and on Unix its lock, which
+  holds no resource of the system's, stays. Windows has ended the other threads by then. }
+procedure ForgetEngines;
 var
-  I: Integer;
+  Group: Integer;
 begin
-  for I := 0 to High(EngineLocks) do
-    DoneCriticalSection(EngineLocks[I]);
+  for Group := 0 to High(EngineLocks) do
+  begin
+    {$IFDEF UNIX}
+    EnterCriticalSection(EngineLocks[Group]);
+    Engines[Group] := nil;
+    LeaveCriticalSection(EngineLocks[Group]);
+    {$ELSE}
+    DoneCriticalSection(EngineLocks[Group]);
+    {$ENDIF}
+  end;
 end;
 
 procedure MakeLocks;
@@ -1151,7 +1169,7 @@ var
 begin
   for I := 0 to High(EngineLocks) do
     InitCriticalSection(EngineLocks[I]);
-  AddExitProc(ForgetLocks);
+  AddExitProc(ForgetEngines);
 end;
 
 begin

@@ -135,7 +135,7 @@ __attribute__((noreturn)) static void fail_call(const char *function, goccia_sta
        lib.goccia_error_name(error, NULL), lib.goccia_error_message(error, NULL));
 }
 
-/* the whole language, or none of the switches */
+/* an engine that takes every script below: `config` with the switches for older syntax */
 static goccia_engine create_with(goccia_config *config) {
   static const char *const SWITCHES[] = {"compat-asi", "compat-var", "compat-function", "compat-traditional-for-loop",
                                          "compat-while-loops", "compat-loose-equality", "compat-label",
@@ -426,6 +426,48 @@ static void language_and_data(void) {
          "Temporal.Instant.from('2026-07-01T12:00Z').toZonedDateTimeISO('Europe/Berlin').hour", "14");
   expect(engine, GOCCIA_OK, "Intl.getCanonicalLocales('EN-us')[0]", "en-US");
   destroy(engine);
+}
+
+/* each switch by itself changes what one script comes to */
+static void language_switches(void) {
+  static const struct {
+    const char *name, *source, *result;
+  } SWITCHES[] = {
+      {"compat-asi", "let a = 1\nlet b = 2\na + b", "3"},
+      {"compat-var", "var v = 1; v;", "1"},
+      {"compat-function", "function f() { return 1; } f();", "1"},
+      {"compat-traditional-for-loop", "let n = 0; for (let i = 0; i < 3; i++) { n += i; } n;", "3"},
+      {"compat-while-loops", "let n = 0; while (n < 3) { n++; } n;", "3"},
+      {"compat-loose-equality", "const one = '1'; 1 == one;", "true"},
+      {"compat-non-strict-mode", "undeclared = 5; undeclared;", "5"},
+      {"compat-arguments-object", "({ f() { return arguments.length; } }).f(1, 2);", "2"},
+      {"compat-label", "outer: for (const x of [1]) { break outer; } 1;", "1"},
+      {"compat-for-in-loop", "let k = ''; for (const n in { a: 1 }) { k += n; } k;", "a"},
+      {"compat-annex-b", "typeof escape;", "function"},
+      {"strict-types", "let x: number = 1, y = 0; try { x = 'a'; } catch { y = 1; } y;", "1"},
+      {"unsafe-function-constructor", "new Function('return 7')();", "7"},
+      {"unsafe-shadowrealm", "typeof ShadowRealm;", "function"},
+  };
+  size_t i;
+  for (i = 0; i < sizeof SWITCHES / sizeof SWITCHES[0]; i++) {
+    const char *name = SWITCHES[i].name, *source = SWITCHES[i].source;
+    int on;
+    for (on = 0; on <= 1; on++) {
+      goccia_config *config;
+      goccia_engine engine;
+      struct outcome got;
+      int same;
+      WORKS(goccia_config_new, &config);
+      WORKS(goccia_config_set_language, config, name, GOCCIA_NUL_TERMINATED, on);
+      WORKS(goccia_engine_new, config, &engine);
+      lib.goccia_config_free(config);
+      got = run(engine, source, strlen(source));
+      same = got.status == GOCCIA_OK && strcmp(got.text, SWITCHES[i].result) == 0;
+      if (same != on) fail("%s %s: %s\n  got status %d: %s", name, on ? "on" : "off", source, got.status, got.text);
+      free(got.text);
+      destroy(engine);
+    }
+  }
 }
 
 static void deep_recursion(void) {
@@ -817,7 +859,7 @@ static void pending_work(void) {
   if (left != GOCCIA_PENDING_WORK || due < 0 || due > 1500) fail("the timers are state %d and due in %lld ms", left, (long long)due);
   FAILS_ONCE(GOCCIA_THROWN, goccia_run_pending, engine, 10000);
   WORKS(goccia_run_pending, engine, 0);
-  lib.goccia_unref(evaluate(engine, "if (log.join() !== 'job') throw log"));
+  if (now_ms() - begun < 1500) lib.goccia_unref(evaluate(engine, "if (log.join() !== 'job') throw log"));
   WORKS(goccia_run_pending, engine, -1);
   expect(engine, GOCCIA_OK, "log.join()", "job,timer");
   if (now_ms() - begun < 1495) fail("a timer of 1500 ms fired after %lld ms", now_ms() - begun);
@@ -1111,6 +1153,7 @@ static void engine_in_a_callback(void) {
          "try { ask('null.missing') } catch (e) { `${e instanceof Error} ${e.name} ${e.message}` }",
          "true Error Cannot read properties of null (reading 'missing')");
   expect(outer, GOCCIA_THROWN, "ask('throw new RangeError(`too far`)')", "Error: too far");
+  expect(outer, GOCCIA_OK, "try { ask('throw new Error()') } catch (e) { e.message }", "");
   expect(outer, GOCCIA_OK, "ask('where') + where", "innerouter");
   /* the inner engine is in no call, so it can be freed from inside the outer one's */
   expect(outer, GOCCIA_OK, "freeInner(); where", "outer");
@@ -1129,6 +1172,16 @@ static goccia_status ask_for_a_loop(goccia_engine engine, void *data, const gocc
                                         GOCCIA_SOURCE_SCRIPT, NULL, NULL);
   (void)self, (void)arguments, (void)count;
   return lib.goccia_new_number(engine, status, result, error);
+}
+
+static pthread_t stopping;
+
+static goccia_status stop_the_outer_soon(goccia_engine engine, void *data, const goccia_value *self,
+                                         const goccia_value *arguments, size_t count, goccia_value *result,
+                                         goccia_error **error) {
+  (void)engine, (void)data, (void)self, (void)arguments, (void)count, (void)result, (void)error;
+  start(&stopping, stop_soon, NULL);
+  return GOCCIA_OK;
 }
 
 static void limits_of_two_engines(void) {
@@ -1164,11 +1217,13 @@ static void limits_of_two_engines(void) {
   inner = create();
   shared.engine = outer;
   define_for(outer, "ask", ask, &inner);
+  define(outer, "stopSoon", stop_the_outer_soon, NULL);
   WORKS(goccia_make_stoppable, outer, &shared.ticket);
-  start(&thread, stop_soon, NULL);
-  status = lib.goccia_run(outer, SIZED("x"), SIZED("ask('const end = Date.now() + 300; while (Date.now() < end) {} globalThis.done = 1'); for (;;) {}"),
+  status = lib.goccia_run(outer, SIZED("x"),
+                          SIZED("stopSoon(); ask('const end = Date.now() + 300; while (Date.now() < end) {} "
+                                "globalThis.done = 1'); for (;;) {}"),
                           GOCCIA_SOURCE_SCRIPT, NULL, &error);
-  THREADS(pthread_join(thread, NULL));
+  THREADS(pthread_join(stopping, NULL));
   if (status != GOCCIA_STOPPED) fail("a stop of the outer engine's gave %d", status);
   lib.goccia_error_free(error);
   expect(inner, GOCCIA_OK, "done", "1");
@@ -1498,6 +1553,7 @@ static const struct {
 } CASES[] = {
     {"results and errors", results_and_errors},
     {"language features and embedded data", language_and_data},
+    {"language switches", language_switches},
     {"deep recursion", deep_recursion},
     {"version and statuses", version_and_statuses},
     {"text in and out", text_in_and_out},
@@ -1524,6 +1580,15 @@ static const struct {
 static void *watch(void *seconds) {
   sleep((unsigned)(intptr_t)seconds);
   fail("still running after %d seconds", (int)(intptr_t)seconds);
+}
+
+static void *let_go_for_ever(void *unused) {
+  for (;;) {
+    lib.goccia_unref(shared.value);
+    lib.goccia_wake(shared.engine);
+    lib.goccia_stop(shared.engine, 1);
+  }
+  return unused;
 }
 
 static void report_jit(void) {
@@ -1570,5 +1635,11 @@ int main(int argc, char **argv) {
     expect_settings("the case", host);
   }
   printf("all %d cases passed\n", (int)(sizeof CASES / sizeof CASES[0]));
+  /* a finalizer's thread goes on while the program ends, and the library's own end with it */
+  shared.engine = create();
+  shared.value = evaluate(shared.engine, "'late'");
+  destroy(shared.engine);
+  start(&watcher, let_go_for_ever, NULL);
+  nap(20);
   return 0;
 }
