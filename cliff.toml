@@ -153,6 +153,7 @@ Code, tests or output that worked in 0.20.0 can behave differently:
 - A time limit now also ends regular expression searches, long spans in JSON, YAML and TOML, and whole-string built-ins such as `normalize` (#3384, #3386, #3484, #3502). On macOS a run now usually stops within a few milliseconds of its limit, where it could be up to 250 ms late (#3332).
 - `--max-memory` counts large arrays, concatenations and strings that built-ins copy before they are made, so a script gets a `RangeError` it can catch (#3562, #3583, #3676).
 - Deep recursion and deeply nested data that ended the process now throw an error a script can catch, or simply work (#3393, #3455, #3469, #3473).
+- The limits also cover what a run loads before its entry, and the error names the file. A `--modules` file with an endless loop used to run on past `--timeout` and `--max-instructions` (#3658).
 
 #### Web platform
 
@@ -175,7 +176,7 @@ Code, tests or output that worked in 0.20.0 can behave differently:
 
 #### Tests, console and sandbox
 
-- The test library reaches Vitest 4.1.10's verdict in many more cases, and adds `expect.soft`, `toBeTypeOf`, `test.for` and `describe.for` (#3406, #3465, #3622). A matcher from `expect.extend` also works inside `toEqual`, and an async one can be awaited (#3286, #3338).
+- The test library reaches Vitest 4.1.10's verdict in many more cases, and adds `expect.soft`, `toBeTypeOf`, `test.for` and `describe.for` (#3406, #3465, #3622). A test that waits for something that never comes fails alone, and the tests after it still run (#3699). A matcher from `expect.extend` also works inside `toEqual`, and an async one can be awaited (#3286, #3338).
 - `console.log` prints dates, class instances, holes, cycles and more in Node 24's forms, applies format specifiers such as `%s`, and runs none of the value's code (#3478, #3533).
 - A sandbox host can keep the files of a failed run with `--diff=json-contents`, and set the working directory with `--cwd` (#3343).
 - WebAssembly runs under a limit take about 1.07 times as long as runs without one, where they took 2.34 times as long (14 AWFY workloads, Node.js 24, Apple silicon) (#3297).
@@ -195,7 +196,7 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 - **Endless timers fail the run:** a run whose timers keep starting timers stopped silently after 10,000 callbacks and counted as a success. It now fails with `Timer limit reached`. In `GocciaTestRunner` only a test or file that waits for such timers fails, as before, now with this message (#3552).
 - **Results of `Math`, `**` and `%`:** the last bit can differ from 0.21.0 on native builds. Update snapshots and exact comparisons that hold such values (#3410).
 - **`ShadowRealm.prototype.importValue()`** of a project file needs a `read` grant, as a computed `import()` does (#3541).
-- **Limits:** a script close to `--max-memory` or `--max-instructions` can now reach it, because more work is counted: concatenations and large arrays before they are made, matches of `replace` and `split`, and the loops of native built-ins (#3384, #3386, #3562, #3583, #3676). A string longer than 536,870,888 code units is a `RangeError` (#3676).
+- **Limits:** a script close to `--max-memory` or `--max-instructions` can now reach it, because more work is counted: concatenations and large arrays before they are made, matches of `replace` and `split`, and the loops of native built-ins (#3384, #3386, #3562, #3583, #3676). Files loaded before the entry, such as those of `--modules` and `--globals`, count against every limit too (#3658). A string longer than 536,870,888 code units is a `RangeError` (#3676).
 
 **TypeScript**
 
@@ -240,6 +241,7 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 - **Deep equality** compares what it ignored: `new Date(0)` no longer equals `new Date(1)`, nor `/a/` `/b/`, nor a `match` result a plain array. The same holds for `URL`s, symbol keys, subclasses and iterables (#3149, #3406, #3465). Under `toEqual`, an element or key holding `undefined` no longer equals an expected matcher that accepts `undefined` (#3278).
 - **`toMatchObject`** accepts more, so `expect(0).not.toMatchObject({})` now fails, but it compares a `Date` in full (#3149, #3232).
 - **`expect.assertions(n)`** counts calls of `expect`, not matchers (#3622).
+- **`describe.todo`** calls its function, to list the tests in it as todo, so other code in the function runs too. A `test.only` inside `describe.only` runs alone, without the suite's other tests (#3699).
 - **Custom matchers:** await an async one, or its failure is an unhandled rejection (#3338). `this.equals` does not look into a `Set` or `Map` unless you pass `[this.utils.iterableEquality]` (#3286). An object with an `asymmetricMatch` function is a matcher (#3622).
 - **`test.each`:** titles are filled as in Vitest, so `%s` of an array gives `1,2`. A snapshot stored under an old title is reported missing on CI; run once with `--update-snapshots` (#3340, #3457, #3566). A table's rows are spread only when every row is an array (#3654).
 - **Snapshots:** an instance of a typed array, `ArrayBuffer` or `DataView` subclass prints under its own class, a spy under its method's name, and an unpaired surrogate is kept. Update them once (#3157, #3401, #3417).
