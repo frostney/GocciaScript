@@ -15,6 +15,9 @@ const
   // Node's wording.
   SErrorUndefinedVariable = '%s is not defined';
 
+  // Syntax errors of destructuring assignment.
+  SErrorRestElementDefault = 'Rest element may not have a default initializer';
+
   // Type errors — function calls.
   // One form for every non-callable callee: what goes in the slot is the
   // callee as the author wrote it when that is known, and the runtime type

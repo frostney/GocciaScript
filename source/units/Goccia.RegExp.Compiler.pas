@@ -5,6 +5,8 @@ unit Goccia.RegExp.Compiler;
 interface
 
 uses
+  SysUtils,
+
   Goccia.RegExp.&Program;
 
 type
@@ -69,6 +71,13 @@ var
   RegExpIdentityK: Boolean = False;
 
 type
+  { A repetition count beyond what the compiler copies: an implementation
+    limit, not a SyntaxError of the pattern, so a literal that has one is no
+    early error (it throws when it is evaluated). Its own class, so that a
+    caller tells it apart by its kind, never by the message, which quotes
+    the pattern. }
+  ERegExpQuantifierLimit = class(EConvertError);
+
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
   { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
     compile reads or instructions it writes; it stops the compile by raising. }
@@ -99,7 +108,6 @@ implementation
 
 uses
   Math,
-  SysUtils,
 
   Goccia.Identifier,
   Goccia.NestingLimit,
@@ -3828,7 +3836,7 @@ begin
   end;
   if (MinCount > REGEXP_MAX_QUANTIFIER_BOUND) or
      (MaxCount > REGEXP_MAX_QUANTIFIER_BOUND) then
-    raise EConvertError.Create(
+    raise ERegExpQuantifierLimit.Create(
       'Invalid regular expression: quantifier bound too large');
   try
     CheckTableResize(0, BodyLen, SizeOf(UInt32));

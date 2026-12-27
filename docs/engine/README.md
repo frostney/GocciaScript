@@ -793,9 +793,9 @@ its Pascal unit tests:
   - `Goccia.ClassMask` replaces chains of `is` tests with one cached bit mask per class.
 - `Goccia.Lexer`: `#` must be followed directly by an identifier name (`# x` is a SyntaxError).
 
-Goccia's RegExp compiler rejects a repetition count too large to copy; the engine treats that as a limit of the
-implementation rather than an early error, so such a literal throws when it is evaluated instead of when the
-script is parsed.
+Goccia's RegExp compiler rejects a repetition count too large to copy as `ERegExpQuantifierLimit`, an implementation
+limit told apart by that class, not an early error: such a literal throws when it is evaluated, not when the script is
+parsed. `scripts/engine/lazy-early-errors-test.sh` checks early errors in functions that are never called.
 
 ## Working rules
 

@@ -1,0 +1,139 @@
+#!/bin/bash
+# scripts/engine/lazy-early-errors-test.sh [GOCCIA]: early errors inside functions that are never called. Lazily, the
+# engine host compiles a function at its first call, so only the pre-parse (Goccia.PreParse) sees such a body before the
+# script runs; each case below is refused before anything runs, lazily and with GOCCIA_LAZY=0, and each valid
+# neighbour runs. The cases:
+# - a cover-initialized name ({y = 1}) in the object of a member or call that is assigned to (#3700): ES2026 13.2.5.1
+#   makes CoverInitializedName an early error outside a pattern, and an object literal followed by .x or [k] is no
+#   longer one;
+# - a rest element or rest property with an initializer (#2710): ES2026 13.15.5 gives neither an Initializer;
+# - a regular expression literal whose pattern is invalid, whatever words it holds (#3122); a repetition count beyond
+#   the RegExp compiler's limit is no early error and throws when the literal is evaluated.
+# Prints one line per failing case and exits 1 when any fails.
+set -u
+ENGINE=${1:-build/engine/goccia}
+D=$(mktemp -d)
+trap 'rm -rf "$D"' EXIT
+fails=0
+
+SHORTHAND='compile error: Invalid shorthand property initializer'
+COVER='parse error: Cover initialized names are only valid in destructuring patterns'
+TARGET='parse error: Invalid destructuring target'
+REST='parse error: Rest element may not have a default initializer'
+QUANT='compile error: Invalid regular expression: /(quantifier bound too large/: Unterminated capturing group'
+
+# refused NAME BODY EXPECTED: BODY, inside each kind of function that is never called, is the error EXPECTED
+refused() {
+  local name=$1 body=$2 want=$3 wrap i got lazy
+  local wraps=(
+    'function f() { %s }'
+    'const f = () => { %s };'
+    'class C { m() { %s } }'
+    'class C { static m() { %s } }'
+    'class C { x = () => { %s }; }'
+    'function* g() { %s }'
+    'async function h() { %s }'
+    'const f = async () => { %s };'
+    'function f(a = () => { %s }) {}'
+    'function f() { function g() { %s } }'
+    'const p = { get m() { %s } };'
+  )
+  i=0
+  for wrap in "${wraps[@]}"; do
+    printf "var o = {}, k = 0;\n$wrap\nconsole.log(\"ran\");\n" "$body" > "$D/$name-$i.js"
+    for lazy in 1 0; do
+      got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/$name-$i.js" 2>&1); rc=$?
+      if [ "$got" != "$want" ] || [ $rc -ne 1 ]; then
+        echo "FAIL $name in '$wrap' GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 1: $want)"
+        fails=$((fails + 1))
+      fi
+    done
+    i=$((i + 1))
+  done
+}
+
+# runs NAME SOURCE EXPECTED: SOURCE runs and prints EXPECTED, lazily and eagerly
+runs() {
+  local name=$1 src=$2 want=$3 got lazy
+  printf '%s\n' "$src" > "$D/$name.js"
+  for lazy in 1 0; do
+    got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
+    if [ "$got" != "$want" ] || [ $rc -ne 0 ]; then
+      echo "FAIL $name GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 0: $want)"
+      fails=$((fails + 1))
+    fi
+  done
+}
+
+# #3700: the object literal is the object of the target, so it is never read again as a pattern
+refused cover-array '[{y = 1}.x = 1];' "$SHORTHAND"
+refused cover-paren '({y = 1}).x = 1;' "$SHORTHAND"
+refused cover-compound '[{y = 1}.x += 1];' "$SHORTHAND"
+refused cover-computed '[{a, y = 1}[k] = 1];' "$SHORTHAND"
+refused cover-chain '[{y = 1}.x.y = 1];' "$SHORTHAND"
+refused cover-nested '[[{y = 1}.x = 1]];' "$SHORTHAND"
+refused cover-inner '[{a: {y = 1}}.x = 1];' "$SHORTHAND"
+refused cover-default '(a = [{y = 1}.x = 1]) => a;' "$SHORTHAND"
+refused cover-comma '0, {y = 1}.x = 1;' "$SHORTHAND"
+refused cover-pattern-member '[{y = 1}.x] = [];' "$COVER"
+refused cover-object-pattern-member '({a: {y = 1}.x} = {});' "$COVER"
+refused cover-for-of 'for ({y = 1}.x of []);' "$COVER"
+refused cover-for-of-pattern 'for ([{y = 1}.x] of []);' "$COVER"
+refused cover-call-target '[{y = 1}.x()] = [];' "$TARGET"
+
+# #2710: an initializer on a rest element or rest property, whatever its target
+refused rest-member '[...o.x = 1] = [];' "$REST"
+refused rest-computed '[...o["x"] = 1] = [];' "$REST"
+refused rest-name 'let r; [...r = 1] = [];' "$REST"
+refused rest-pattern '[...[r] = []] = [];' "$REST"
+refused rest-for-of 'for ([...o.x = 1] of [[]]);' "$REST"
+refused rest-object-member '({...o.x = 1} = {});' "$REST"
+refused rest-object-name 'let r; ({...r = 1} = {});' "$REST"
+printf 'class C {\n  #x;\n  m() { [...this.#x = 1] = []; }\n  n() { ({ ...this.#x = 1 } = {}); }\n}\nconsole.log("ran");\n' > "$D/rest-private.js"
+for lazy in 1 0; do
+  got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/rest-private.js" 2>&1); rc=$?
+  if [ "$got" != "$REST" ] || [ $rc -ne 1 ]; then
+    echo "FAIL rest-private GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 1: $REST)"
+    fails=$((fails + 1))
+  fi
+done
+
+# #3122: the pattern's own words do not decide whether its error is early
+refused regexp-words '/(quantifier bound too large/;' "$QUANT"
+refused regexp-words-dead 'if (false) { /(quantifier bound too large/; }' "$QUANT"
+refused regexp-words-try 'try { /(quantifier bound too large/; } catch (e) {}' "$QUANT"
+printf 'if (false) { /(quantifier bound too large/; }\nconsole.log("ran");\n' > "$D/regexp-top.js"
+for lazy in 1 0; do
+  got=$(GOCCIA_LAZY=$lazy timeout 20 "$ENGINE" "$D/regexp-top.js" 2>&1); rc=$?
+  if [ "$got" != "$QUANT" ] || [ $rc -ne 1 ]; then
+    echo "FAIL regexp-top GOCCIA_LAZY=$lazy: exit $rc, output: $got (want exit 1: $QUANT)"
+    fails=$((fails + 1))
+  fi
+done
+
+# the valid neighbours
+runs cover-pattern 'const f = () => { let y; [{y = 1}] = [{}]; return y; };
+console.log(f());' '1'
+runs cover-object-pattern 'const f = () => { let y; ({a: {y = 2}} = {a: {}}); return y; };
+console.log(f());' '2'
+runs cover-arrow-param 'const f = () => (({y = 3}) => y)({});
+console.log(f());' '3'
+runs cover-for-of-head 'const f = () => { let y; for ({y = 4} of [{}]); return y; };
+console.log(f());' '4'
+runs cover-member-read 'const f = () => [{y: 5}.y];
+console.log(f()[0]);' '5'
+runs rest-member-target 'const f = () => { const o = {}; [...o.x] = [1, 2]; return o.x.length; };
+console.log(f());' '2'
+runs rest-object-target 'const f = () => { let r; ({...r} = {a: 6}); return r.a; };
+console.log(f());' '6'
+runs rest-pattern-target 'const f = () => { let a; [...[a]] = [7]; return a; };
+console.log(f());' '7'
+# the repetition-count limit: no early error, thrown when the literal is evaluated
+runs regexp-limit 'function f() { return /a{99999999}/; }
+if (false) { /a{99999999}/; }
+let r;
+try { f(); r = "made"; } catch (e) { r = e.name; }
+console.log(r);' 'SyntaxError'
+
+if [ $fails -ne 0 ]; then exit 1; fi
+echo "lazy-early-errors-test: all cases passed"

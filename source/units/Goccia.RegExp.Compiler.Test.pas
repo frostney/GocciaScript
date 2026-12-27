@@ -20,6 +20,7 @@ type
     procedure TestWorkspaceLimitCountsNamedGroupStorage;
     procedure TestWorkspaceLimitCountsNestedClassStorage;
     procedure TestWorkspaceLimitCountsBackwardTerms;
+    procedure TestQuantifierLimitIsItsOwnKind;
   public
     procedure SetupTests; override;
   end;
@@ -65,6 +66,8 @@ begin
     TestWorkspaceLimitCountsNestedClassStorage);
   Test('the workspace limit includes copied lookbehind terms',
     TestWorkspaceLimitCountsBackwardTerms);
+  Test('a repetition count past the limit is its own kind, whatever the pattern says',
+    TestQuantifierLimitIsItsOwnKind);
 end;
 
 procedure TRegExpCompilerTests.TestWorkspaceLimitCountsBackwardTerms;
@@ -165,6 +168,31 @@ begin
   // Without it, past the number of groups it is an Annex B escape
   // (B.1.2), not a back reference, so nothing wraps either.
   Expect<Boolean>(CompileRaisesConvertError('(a)\4294967297', '')).ToBe(False);
+end;
+
+{ 'limit' for ERegExpQuantifierLimit, 'syntax' for another EConvertError,
+  'none' when the pattern compiles }
+function CompileErrorKind(const APattern, AFlags: string): string;
+begin
+  Result := 'none';
+  try
+    CompileRegExp(APattern, AFlags);
+  except
+    on ERegExpQuantifierLimit do
+      Result := 'limit';
+    on EConvertError do
+      Result := 'syntax';
+  end;
+end;
+
+procedure TRegExpCompilerTests.TestQuantifierLimitIsItsOwnKind;
+begin
+  Expect<string>(CompileErrorKind('a{99999999}', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('(?:ab){2,99999999}', 'u')).ToBe('limit');
+  // #3122: a pattern that holds the limit's words is an ordinary SyntaxError
+  Expect<string>(CompileErrorKind('(quantifier bound too large', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('quantifier bound too large{2,1}', 'u')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 
 begin
