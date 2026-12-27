@@ -9,6 +9,21 @@ uses
 
   Goccia.StringBuffer;
 
+type
+  { A source longer than any string can be. }
+  ETextTooLong = class(Exception);
+
+const
+  { The most UTF-16 code units a string has in the engine (V8's
+    String::kMaxLength), and so the most a source has. }
+  MAX_TEXT_LENGTH = 536870888;
+  { The most UTF-8 bytes one code unit takes. }
+  UTF8_BYTES_PER_CODE_UNIT = 3;
+
+{ Raises ETextTooLong for a text of ALength code units past MAX_TEXT_LENGTH:
+  the passes over a source count in 32 bits. }
+procedure CheckTextLength(const ALength: Int64);
+
 function TryDecodeUTF8(const ABytes: TBytes; out AText: string;
   out AErrorOffset: Integer): Boolean;
 function DecodeUTF8WithReplacement(const ABytes: TBytes): string; overload;
@@ -79,6 +94,14 @@ const
   UTF8_SIX_BIT_SHIFT = 6;
   UTF8_TWELVE_BIT_SHIFT = 12;
   UTF8_EIGHTEEN_BIT_SHIFT = 18;
+
+procedure CheckTextLength(const ALength: Int64);
+begin
+  if ALength > MAX_TEXT_LENGTH then
+    raise ETextTooLong.CreateFmt(
+      'Source is too long: it can have at most %d characters',
+      [MAX_TEXT_LENGTH]);
+end;
 
 procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
   const AByte: Byte);
@@ -283,6 +306,10 @@ var
   Decoded: string;
   ErrorOffset, I: Integer;
 begin
+  { too long a text for the strict decoder's 32-bit positions is too long a
+    source as well, whatever it holds }
+  if Length(AText) div UTF8_BYTES_PER_CODE_UNIT > MAX_TEXT_LENGTH then
+    Exit(UTF8Decode(AText));
   { EF BF BE and EF BF BF are U+FFFE and U+FFFF }
   for I := 1 to Length(AText) - 2 do
     if (AText[I] = #$EF) and (AText[I + 1] = #$BF) and

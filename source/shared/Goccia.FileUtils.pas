@@ -2202,6 +2202,7 @@ var
   ErrorOffset: Integer;
 begin
   Bytes := ReadFileBytes(APath);
+  CheckTextLength(Length(Bytes) div UTF8_BYTES_PER_CODE_UNIT);
   if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
     raise EConvertError.CreateFmt('Invalid UTF-8 at byte %d in file "%s"',
       [ErrorOffset, APath]);
