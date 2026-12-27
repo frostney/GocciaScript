@@ -226,18 +226,19 @@ var
 function ImportSiteNow(out Path: UnicodeString; out Line, Column: Integer): Boolean;
 function EntryCompletion: TValue;
 type
-  { a host's file system for this thread's engine: the bytes of the file at Path, False when there is none (a
-    sandbox's virtual file system) }
+  { a host's file system for an engine: the bytes of the file at Path, False when there is none (a sandbox's virtual
+    file system) }
   TFileReadHook = function(const Path: UnicodeString; var B: RawByteString): Boolean;
-{ this thread's file reader (nil: the host's files) }
+{ the file reader (nil: the host's files) of the thread's current engine, or, on a thread without an engine, of the one it
+  makes first. An engine that is made beside others starts with none: set it once it is there }
 procedure SetFileReadHook(Hook: TFileReadHook);
 type
-  { a host's file system for this thread's engine: when the file at Path was last modified, False when it cannot
-    say (a sandbox's virtual file system) }
+  { a host's file system for an engine: when the file at Path was last modified, False when it cannot say (a sandbox's
+    virtual file system) }
   TFileTimeHook = function(const Path: UnicodeString; out Modified: TDateTime): Boolean;
-{ this thread's file clock (nil: the host's files); set with the file reader }
+{ its file clock (nil: the host's files), set with the file reader }
 procedure SetFileTimeHook(Hook: TFileTimeHook);
-{ the bytes of the file at Path through this thread's file reader; False when there is none }
+{ the bytes of the file at Path through the engine's file reader; False when there is none }
 function ReadFileBytes(const Path: UnicodeString; var B: RawByteString): Boolean;
 { reads the resolved file for a data module, with the same content check as other imports }
 function ReadModuleBytes(const Path, FilePath: UnicodeString; var B: RawByteString): Boolean;
@@ -491,9 +492,9 @@ threadvar
   HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
-  { thread-owned: the thread's file source (SetFileReadHook: a sandbox, an embedder), set before its engine exists }
+  { pre-engine: the file source (SetFileReadHook: a sandbox, an embedder), which a host may set before its engine exists }
   FileRead: TFileReadHook;
-  { thread-owned: set with FileRead }
+  { pre-engine: set with FileRead }
   FileTime: TFileTimeHook;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output

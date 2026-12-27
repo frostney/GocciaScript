@@ -5,10 +5,10 @@ unit Goccia.CLI.SandboxHost;
   of its own with a fresh engine, nests the children, classifies how a run
   ended, and renders the filesystem diff.
 
-  An engine's state is its thread's, so a nested run cannot share its
-  caller's thread: the caller's thread waits in the runScript native while
-  the child runs on a new one, and the child's completion value comes back
-  as text (Goccia.Sandbox EncodeSandboxValue) that the caller decodes.
+  A nested run gets a thread as every run does: the caller's thread waits
+  in the runScript native while the child runs on a new one. Values belong
+  to their engine, so the child's completion value comes back as text
+  (Goccia.Sandbox EncodeSandboxValue) that the caller decodes.
 
   What an engine may do is not decided here. The application configures each
   engine through OnConfigureEngine and formats a failed run's error through
@@ -182,6 +182,7 @@ uses
 
   Goccia.CapabilityAudit,
   Goccia.EngineFault,
+  {$IFDEF GOCCIA_NO_THREADS}Goccia.Core, Goccia.EngineSwitch,{$ENDIF}
   Goccia.Error.Suggestions,
   Goccia.HostAPI,
   Goccia.HostEnvironment,
@@ -189,6 +190,7 @@ uses
   Goccia.Sandbox.Modules,
   Goccia.TextSemantics,
   Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState,
   Goccia.VM;
 
 const
@@ -204,7 +206,7 @@ const
 
 threadvar
   { the run this thread is carrying out: a nested run's parent }
-  { thread-owned: set before the run's engine exists }
+  { pre-engine: set before the run's engine exists }
   CurrentRun: TGocciaSandboxRun;
 
 type
@@ -743,12 +745,14 @@ begin
         Run.TimeoutMilliseconds := Remaining;
     end;
     {$IFDEF GOCCIA_NO_THREADS}
-    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, and a nested run's engine there
-      would share the caller's thread and so its engine state (one engine per thread): a ceiling of the host's, as
-      the nesting depth is }
+    { a host without threads (HostPlatform.inc) runs a run's thread on the caller's, inside the call that waits for it,
+      and this host does not nest runs on one thread: a ceiling of the host's, as the nesting depth is }
     if AParent <> nil then
       raise EGocciaSandboxNestingLimitExceeded.Create(
         'sandbox runScript nesting limit exceeded: this host has no threads for a nested run');
+    { the run's end tears down what its thread has }
+    if ThreadHasEngine or (EnginesOnThread > 0) then
+      raise Exception.Create('A sandbox run needs a thread without an engine, and this host has only the one');
     {$ENDIF}
     try
       Thread := TGocciaSandboxRunThread.Create(True, RUN_THREAD_STACK);
@@ -872,5 +876,8 @@ begin
     ChildContext.Free;
   end;
 end;
+
+initialization
+  {$I Goccia.CLI.SandboxHost.ThreadState.inc}
 
 end.

@@ -158,6 +158,7 @@ implementation
 uses
   SysUtils,
 
+  Goccia.ThreadState,
   Goccia.TimingUtils;
 
 { TGocciaProfiler }
@@ -489,5 +490,8 @@ begin
     Result.TotalTimeNanoseconds := 0;
   end;
 end;
+
+initialization
+  {$I Goccia.Profiler.ThreadState.inc}
 
 end.

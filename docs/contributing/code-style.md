@@ -427,4 +427,4 @@ When a method only needs to expose elements for iteration, an indexed getter wit
 
 4. **Minimal public API** — Units expose only what's needed. Implementation details stay in the `implementation` section.
 
-5. **No global mutable state** — In `source/units`, `source/shared` and `source/app`, state flows through parameters and objects rather than global variables; per-thread state (a profiler, a coverage tracker) is a threadvar instance. The engine is the exception by design: every piece of its state is a threadvar, one engine per thread (`Goccia.Engine`).
+5. **No global mutable state** — In `source/units`, `source/shared` and `source/app`, state flows through parameters and objects rather than global variables; per-thread state (a profiler, a coverage tracker) is a threadvar instance. The engine is the exception by design: every piece of its state is a threadvar, which moves with it when the thread changes engine (`Goccia.EngineSwitch`).

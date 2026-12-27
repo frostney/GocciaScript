@@ -2130,6 +2130,7 @@ end;
   may repeat in non-strict compatibility code (B.3.2). Membership is hashed;
   the lists retain duplicates within a binding pattern until checked here. }
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   DeclMaskCache: TClassMaskCache;
 const
   DeclMaskClasses: array[0..1] of TClass = (
@@ -2391,6 +2392,7 @@ end;
 // here. The check runs before the validator's managed locals, which would
 // cost an exception frame per call.
 threadvar   { per thread: each one fills its own, so none reads a half-written entry }
+  { thread-owned: what holds of a Pascal class, whichever engine asks }
   ScopedMaskCache: TClassMaskCache;
 const
   ScopedMaskClasses: array[0..3] of TClass = (

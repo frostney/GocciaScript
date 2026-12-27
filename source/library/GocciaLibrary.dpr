@@ -17,9 +17,10 @@ library goccia;
     of the runtime runs under the host's settings and nothing the runtime sets stays.
   - No exception leaves the library: each comes back as a status or a nil and a message. An engine fault, after which
     the engine's memory cannot be trusted, ends the process with its diagnostic as in every application (ADR 0201).
-  - An engine belongs to the thread that created it, which has one at a time (#3513). Freeing it gives back all that
-    the engine and Free Pascal's runtime keep for that thread, because a host's thread can live on without calling
-    the library again, and the library can only give its memory back when it is unloaded if no thread holds any. }
+  - An engine belongs to the thread that created it, which can have several (ADR 0387). Freeing its last one gives back
+    all that the engines and Free Pascal's runtime keep for that thread, because a host's thread can live on without
+    calling the library again, and the library can only give its memory back when it is unloaded if no thread holds
+    any. }
 
 {$I Goccia.inc}
 
@@ -30,6 +31,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.EngineFault,
+  Goccia.EngineSwitch,
   Goccia.FloatingPoint,
   Goccia.TextEncoding,
   Goccia.ThreadCleanupRegistry,
@@ -64,8 +66,6 @@ var
   Profile: TLangProfile;
 begin
   inherited Create;
-  if ThreadHasEngine then
-    raise Exception.Create('this thread already has an engine');
   FThread := GetCurrentThreadId;
   FEngine := TGocciaEngine.Create;
   { the whole language }
@@ -144,6 +144,9 @@ begin
   if Engine.FThread <> GetCurrentThreadId then
     Exit;
   try
+    { an engine that cannot be freed now stays usable }
+    Engine.FEngine.Free;
+    Engine.FEngine := nil;
     Engine.Free;
     Result := RUN_COMPLETED;
   except
@@ -181,7 +184,7 @@ var
 begin
   EnterGocciaFloatingPointScope(Host);
   Result := CreateEngine(AMessage, ASize);
-  if not ThreadHasEngine then
+  if EnginesOnThread = 0 then
     ReleaseThread;
   LeaveGocciaFloatingPointScope(Host);
 end;
@@ -214,18 +217,27 @@ end;
   all of it. }
 function EngineJit(const AEngine: Pointer): LongInt; cdecl;
 begin
-  Result := Ord(JitRunsHere);
+  Result := 0;
+  try
+    TGocciaLibraryEngine(AEngine).FEngine.MakeCurrent;
+    Result := Ord(JitRunsHere);
+  except
+    on E: Exception do
+      if IsEngineFault(E) then
+        AbortOnEngineFault(FAULT_SITE, E);
+  end;
 end;
 
-{ Frees the engine on its own thread, with everything the library keeps for
-  that thread: 0, or 2 when another thread asked or freeing it failed. }
+{ Frees the engine on its own thread, and with the thread's last one everything
+  the library keeps for that thread: 0, or 2 when another thread asked or freeing it failed. }
 function EngineFree(const AEngine: Pointer): LongInt; cdecl;
 var
   Host: TGocciaFloatingPointState;
 begin
   EnterGocciaFloatingPointScope(Host);
   Result := FreeEngine(AEngine);
-  if (Result = RUN_COMPLETED) and not ReleaseThread then
+  if (Result = RUN_COMPLETED) and (EnginesOnThread = 0) and
+    not ReleaseThread then
     Result := RUN_REFUSED;
   LeaveGocciaFloatingPointScope(Host);
 end;
