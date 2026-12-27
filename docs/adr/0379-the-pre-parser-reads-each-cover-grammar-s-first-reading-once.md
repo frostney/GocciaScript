@@ -74,11 +74,13 @@ The output stays the same: the same files are refused at the same offset, and th
 are recorded. This was checked by comparing the whole output of the pre-parser before and after on the repository's
 tests, benchmarks, examples and website and on the test262 suite, each in its own goal, and on generated programs, each
 as a script, a strict script and a module: covers nested in each other in every context, chains up to 13 levels deep,
-and chains placed so that the nesting limit falls in and around them. One message was found to change: where a skipped
-first reading would have found a second error at the offset of the first, the pre-parser now names the first (`Invalid
-shorthand property initializer` for `[{y = ([{__proto__: a, __proto__: b}] = y)}.x = 1] = z;`, where it named the
-duplicate `__proto__`), which is the error the parser reports; the engine prints the parser's message, which does not
-change.
+and chains placed so that the nesting limit falls in and around them. One kind of difference was found, in the message
+only: a cover keeps the offset of a pending error across a first reading inside it but not its message, so where that
+first reading held an error of its own, the old pre-parser gave that error's message at the offset of the error around
+it. It now gives the message that belongs to the offset, which is the one the engine prints: `[{y = ([{__proto__: a,
+__proto__: b}] = y)}.x = 1] = z;` gives `Invalid shorthand property initializer` where it gave the duplicate
+`__proto__`, and `[{__proto__: a, __proto__: b}[([{q = 1}] = b)] = 1] = z;` the duplicate `__proto__` where it gave
+`Invalid shorthand property initializer`.
 
 ## Consequences
 
