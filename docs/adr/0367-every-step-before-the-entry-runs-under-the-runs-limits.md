@@ -6,7 +6,7 @@
 
 ## Context
 
-Before a file's entry runs, a host may have the engine read and evaluate other inputs: a `--modules` manifest (a
+Before a file's entry runs, a host may have the engine parse and evaluate other inputs: a `--modules` manifest (a
 JavaScript or TypeScript module's default export, or a data file's map), the `modules` a config names, a `--globals`
 module or data file, a `--global` value, a `--module` definition and the host environment module. [ADR
 0277](0277-a-runs-deadline-covers-its-compile.md) gave the host environment module and `InjectModuleGlobals` a
@@ -41,7 +41,11 @@ deadline of their own, of the same length as the entry's, armed when they start.
   ([ADR 0197](0197-engines-share-an-instruction-budget-through-reserves.md)) charges every step to it, as it charges
   the entry, so a job's set-up spends the job's one budget. One shared window was weighed and not taken: the entry's
   limit would then depend on how much its host's set-up spent, and the rule the two existing steps followed would
-  change for every embedder.
+  change for every embedder. The host's own work in a step is counted too: installing a data file's or a globals
+  module's names charges one instruction for each name and looks at the deadline there, as other native loops do,
+  and the step's end looks at the deadline once more, as an entry run in steps does, so a step that outlasts its
+  window ends as a timeout rather than counting as done. The install takes time linear in the number of names: a
+  name the host injected before is found in a hashed set, not by a walk through every earlier name.
 - **Memory: one budget for the whole engine.** The ceiling is `MaxMemory` (`--max-memory`) from the first step on, and
   what a step keeps alive (a global's value, a virtual module's source) stays counted while the entry runs. A step
   meets the limit as an entry does: a catchable `RangeError` first, a spent limit when the refusals go on. A refusal

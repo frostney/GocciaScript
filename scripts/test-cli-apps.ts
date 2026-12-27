@@ -28177,6 +28177,51 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     if (bigString.exitCode !== 1 || !refused || Number(refused[1]) <= 16777216 ||
         !bigString.stdout.includes(`  --> ${join(dataDir, "bigstr.json")}\n`))
       throw new Error(`Runner --globals with one string over --max-memory: expected the refused allocation's size at bigstr.json, got exit ${bigString.exitCode}:\n${bigString.stdout}${bigString.stderr}`);
+    // a data file of many names: installing them charges one instruction for each and looks at the deadline, so the
+    // step ends at either limit and names the file, however long its parse took
+    const namesFile = (count: number, nested: boolean) => {
+      const body = Array.from({ length: count }, (_, i) => `"name${i}":${i}`).join(",");
+      return nested ? `{"all":{${body}}}` : `{${body}}`;
+    };
+    const fewNames = 20000;
+    writeFileSync(join(dataDir, "names.json"), namesFile(fewNames, false));
+    // the same names one level down: its parse costs what the first file's does, and it lists and installs one name
+    writeFileSync(join(dataDir, "nested.json"), namesFile(fewNames, true));
+    const fits = (file: string, max: number) => {
+      const { exitCode, stdout } = run([RUNNER, `--max-instructions=${max}`, `--globals=${file}`, "main.js"], dataDir);
+      return exitCode === 0 && stdout.includes("ENTRY RAN");
+    };
+    // the fewest instructions the nested file's step fits in, as this build counts its parse
+    let tooFew = 0, enough = 64 * fewNames;
+    if (!fits("nested.json", enough))
+      throw new Error(`Runner --globals with ${fewNames} names one level down does not fit in ${enough} instructions`);
+    while (enough - tooFew > 1) {
+      const middle = Math.floor((tooFew + enough) / 2);
+      if (fits("nested.json", middle)) enough = middle; else tooFew = middle;
+    }
+    // the flat file costs about two instructions more for each name: one to list it, one to install it
+    const shortOfNames = enough + 1.5 * fewNames;
+    const charged = run([RUNNER, `--max-instructions=${shortOfNames}`, "--globals=names.json", "main.js"], dataDir);
+    if (charged.exitCode !== 1 || charged.stdout.includes("ENTRY RAN") ||
+        !charged.stdout.includes(`Fatal error: Execution exceeded instruction limit of ${shortOfNames}\n  --> ${join(dataDir, "names.json")}\n`))
+      throw new Error(`Runner --globals with ${fewNames} names under --max-instructions=${shortOfNames}, one and a half more for each name than the same names one level down fit in: expected the spent limit at names.json, got exit ${charged.exitCode}:\n${charged.stdout}${charged.stderr}`);
+    if (!fits("names.json", enough + 3 * fewNames))
+      throw new Error(`Runner --globals with ${fewNames} names: expected them to fit in ${enough + 3 * fewNames} instructions, three more for each name than one level down`);
+    // the time: a quarter of what the step and the entry take unlimited, at their fastest of two runs on this machine
+    const manyNames = 400000;
+    writeFileSync(join(dataDir, "many.json"), namesFile(manyNames, false));
+    const unlimited = () => {
+      const started = performance.now();
+      const { exitCode, stdout, stderr } = run([RUNNER, "--globals=many.json", "main.js"], dataDir);
+      if (exitCode !== 0 || !stdout.includes("ENTRY RAN"))
+        throw new Error(`Runner --globals with ${manyNames} names: expected the entry to run, got exit ${exitCode}:\n${stdout}${stderr}`);
+      return performance.now() - started;
+    };
+    const quarter = Math.max(1, Math.floor(Math.min(unlimited(), unlimited()) / 4));
+    const timed = run([RUNNER, `--timeout=${quarter}`, "--globals=many.json", "main.js"], dataDir);
+    if (timed.exitCode !== 1 || timed.stdout.includes("ENTRY RAN") ||
+        !timed.stdout.includes(`Fatal error: file timed out after ${quarter}ms\n  --> ${join(dataDir, "many.json")}\n`))
+      throw new Error(`Runner --globals with ${manyNames} names under --timeout=${quarter}, a quarter of their time unlimited: expected the timeout at many.json, got exit ${timed.exitCode}:\n${timed.stdout}${timed.stderr}`);
     // a config's data manifest is named, not the config
     const configDataDir = join(dataDir, "config");
     mkdirSync(configDataDir);

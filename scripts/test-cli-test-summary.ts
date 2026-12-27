@@ -152,8 +152,12 @@ function verifyLimitReasons(binary: string, tmp: string): void {
       runs.push({ name: "limit-passes.js", extra: ["--modules=limit-manifest.js"], spent: "limit-manifest.js" });
     for (const { name, extra, spent } of runs) {
       const args = [resolve(binary), "-P", "--no-progress", flag, ...extra, name];
-      const textRun = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp });
-      const jsonRun = spawnSync([...args, "--output=compact-json"], { stdout: "pipe", stderr: "pipe", cwd: tmp });
+      // the loop never ends: a limit that fails to stop it fails the check at the run's own timeout, not hangs it
+      const textRun = spawnSync(args, { stdout: "pipe", stderr: "pipe", cwd: tmp, timeout: 60_000 });
+      const jsonRun = spawnSync([...args, "--output=compact-json"], { stdout: "pipe", stderr: "pipe", cwd: tmp,
+        timeout: 60_000 });
+      if (textRun.exitCode === null || jsonRun.exitCode === null)
+        throw new Error(`${flag} ${extra.join(" ")} ${name} did not end at its limit within 60 s`);
       const output = normalizeLineEndings(textRun.stdout.toString());
       const entry = (JSON.parse(jsonRun.stdout.toString()) as Report).files[0];
       const reason = `${name}: ${text}`;

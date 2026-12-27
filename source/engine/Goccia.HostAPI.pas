@@ -2421,6 +2421,12 @@ begin
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
       begin
+        { each name is charged to the step's limits as an instruction, which also looks at its deadline }
+        if not PollInterrupt then
+        begin
+          Err := TakePendingText;
+          Exit;
+        end;
         Name := StrToUnicode(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         if not GetV(RootAt(TempTop - 2), AtomOf(Name), V) or not InjectGlobalBinding(Name, V) then
         begin
@@ -2646,6 +2652,12 @@ begin
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
       begin
+        { each export is charged to the step's limits as an instruction, which also looks at its deadline }
+        if not PollInterrupt then
+        begin
+          Err := TakePendingText;
+          Exit;
+        end;
         Name := StrToUnicode(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         if Name = 'default' then Continue;
         { code does not cross from a config's globals module: it exports data only }

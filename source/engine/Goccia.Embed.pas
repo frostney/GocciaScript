@@ -1883,6 +1883,9 @@ begin
       is done: no script can catch either any more, and disarming would drop the second, so the step ends as the spent
       limit does }
     if TakeDataRefused or MemoryRefusalOutstanding then EndOnMemoryRefusal;
+    { the last look, as a step's entry has (CloseValues): a step whose native work ran past the deadline with nothing
+      after it to look is stopped by it, not done, unless the host's exception ends it }
+    if not Drop then ObserveStop(True);
     FSetupAborted := AbortOf(LimitAbortKind);
     Aborted := FSetupAborted <> gaNone;
     if Aborted then

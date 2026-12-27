@@ -123,7 +123,7 @@ are configuration errors.
 
 ## Limits
 
-What a file's engine reads or evaluates before its entry runs under the run's
+What a file's engine parses or evaluates before its entry runs under the run's
 limits, in every runner that takes it: a `--modules` manifest and a config's
 `modules`, `--globals` modules and data files, `--global` values, `--module`
 definitions and the `host-environment` module
@@ -134,6 +134,10 @@ definitions and the `host-environment` module
   own starts when it is handed to the engine. An embedder's shared instruction
   budget is charged for every step, as for the entry
   ([Embedding § Sharing an instruction budget](embedding.md#sharing-an-instruction-budget)).
+  Installing the names of a data file or a globals module counts one
+  instruction for each name and looks at the deadline, so a file of many
+  names ends at either limit too. A step that finishes after its deadline
+  has passed ends as a timeout.
 - **`--max-memory`** is one budget for the file's engine. A step's allocations
   count against it, and what a step keeps alive, such as a global's value or a
   virtual module's source, stays counted while the entry runs. A step meets the

@@ -179,7 +179,7 @@ on an idle machine with sources that each repeat one construct, a run ended with
 passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
 thread ([ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md)). Running
 code stops when that thread fires, except at a compile it starts (the `Function` constructor, a dynamic
-`import()`), which stops by the clock too. What the host has the engine read or evaluate before the entry (a manifest, globals, the host environment module) runs under the same limits, each step with a window of its own ([Virtual Modules § Limits](../virtual-modules.md#limits)).
+`import()`), which stops by the clock too. What the host has the engine parse or evaluate before the entry (a manifest, globals, the host environment module) runs under the same limits, each step with a window of its own ([Virtual Modules § Limits](../virtual-modules.md#limits)).
 `scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
