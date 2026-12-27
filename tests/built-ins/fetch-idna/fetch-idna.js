@@ -62,10 +62,11 @@ describe("fetch of a non-ASCII host", () => {
   });
 
   test("a host ToASCII refuses stays refused", async () => {
-    // a label that starts with a combining mark: new URL() refuses it, and the client refuses its non-ASCII name
+    // a label that starts with a combining mark: new URL() refuses it, so fetch rejects the URL before the net
+    // capability or the client sees it, though the net allow covers the name
     expect(() => new URL("http://̀x.blocked.invalid/")).toThrow(TypeError);
     expect(await outcome("http://̀x.blocked.invalid/")).toBe(
-      "TypeError: HTTP host contains a non-ASCII code unit at offset 0",
+      "TypeError: Invalid fetch URL: 'http://̀x.blocked.invalid/' is not a valid URL without credentials",
     );
   });
 });

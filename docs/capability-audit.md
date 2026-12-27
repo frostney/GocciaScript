@@ -63,6 +63,10 @@ config still contributes its `deny-*` permissions.
 
 `net.fetch` subjects contain only the checked host. URL user information,
 paths, and query parameters are not included in host-authorization events.
+A `fetch` URL that the `net` layer cannot use is refused with the reason
+`fetch URL is invalid` and, as its subject, the URL's host when one can be read,
+as from a URL with credentials, or else `<invalid URL>`
+([fetch](built-ins-fetch.md#fetch)).
 Static imports inside the project are exempt from `read`
 ([the module graph](permissions.md#the-module-graph-exemption)) and emit
 nothing.
