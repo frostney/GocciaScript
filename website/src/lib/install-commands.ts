@@ -21,9 +21,8 @@ const LWPT_SCRIPTS =
 export const SOURCE_BUILD_COMMANDS = `git clone ${GITHUB_REPO_URL}
 cd GocciaScript
 curl -fsSL ${FPC_TOOLCHAIN_SCRIPTS}/install.sh | sh -s -- --lock toolchain.lock --default
-export PATH="$HOME/.local/share/fpc-toolchains/bin:$PATH"
 curl -fsSL ${LWPT_SCRIPTS}/install.sh | INSTALL_DIR="$HOME/.local/bin" sh
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.local/share/fpc-toolchains/bin:$PATH"
 lwpt build --mode release runner testrunner repl
 ./build/GocciaRunner --help`;
 
