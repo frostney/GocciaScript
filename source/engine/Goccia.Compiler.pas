@@ -8008,12 +8008,12 @@ end;
 
 { E evaluated for its effects alone (an expression statement, a for head's init or update, a comma's left
   operand). An assignment or update that is the whole of E compiles as when its value is used, or without copying it
-  (TopDiscard), and its temporaries are left as they are (#3692). Otherwise every temporary the expression wrote with a
-  value it made, its result included, is set to undefined once it ends: the collector reaches every register of a live
-  frame, so such a value would stay alive until the register's next write, which in the next statement or turn of a
-  loop can come after that one has allocated its own. A temporary only a load of a binding declared outside E or of a
-  constant wrote holds what that binding or the function's constants hold, and is left as it is (until the binding
-  changes: #3692); a copy of a binding E declares itself (a match clause's) is cleared, as that binding ends with E;
+  (TopDiscard), and its temporaries are left as they are: a collection clears a register no instruction reads again
+  (Goccia.GCLive.inc, ADR 0394). Otherwise every temporary the expression wrote with a value it made, its result
+  included, is set to undefined once it ends: the optimizing tier's escape analysis reads these clears as the end of
+  the value (ADR 0385), so a value made here can stay in a register of its own. A temporary only a load of a binding
+  declared outside E or of a constant wrote holds what that binding or the function's constants hold, and is left as
+  it is; a copy of a binding E declares itself (a match clause's) is cleared, as that binding ends with E;
   what an expression leaves is dead once it ends, since a register past FreeReg is written before it is read again. A
   clear made inside a nested discarded expression leaves the register noted: it may stand on a path not taken }
 procedure TCompiler.ExprDiscard(E: TGocciaExpression);

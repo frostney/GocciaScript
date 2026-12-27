@@ -15,6 +15,10 @@ const
   GCK_ALL = 2;    { not described here: every register is read }
   { the most row words a template's liveness may take (16 MiB); a larger template keeps every register }
   GCLIVE_MAX_QWORDS = 1 shl 21;
+  { the most handlers times instructions it walks (each handler's cover is a pass over the code, and the fixpoint
+    asks every handler at every instruction): past it, as a script of thousands of for-of loops, the template
+    keeps every register rather than make a collection's first meeting with it take seconds }
+  GCLIVE_MAX_COVER = 1 shl 21;
   GCLIVE_NONE = Pointer(1);
 
 type
@@ -27,6 +31,8 @@ type
     { a write that may not happen on the way on (a done iterator, a jump): nothing it writes is known dead before it }
     Cond: Boolean;
     Stop: Integer;   { GCK_CALL: the first register of the call }
+    FK: Integer;     { a register it surely writes when it goes on to the next instruction (not when it jumps or
+                       throws): an iterator step's value; -1 none }
   end;
 
 { the liveness block: W words a row, then CodeLen + 1 stops (Int32, rounded up to whole words), then the rows }
@@ -53,7 +59,7 @@ var A, B, C, CS: Integer; Op: TOp;
     G.WLo[G.NW] := Lo; G.WHi[G.NW] := Hi; Inc(G.NW);
   end;
 begin
-  G.Kind := GCK_NORMAL; G.NR := 0; G.NW := 0; G.Cond := False; G.Stop := MaxRegs;
+  G.Kind := GCK_NORMAL; G.NR := 0; G.NW := 0; G.Cond := False; G.Stop := MaxRegs; G.FK := -1;
   Op := TOp(I and $FF);
   A := (I shr 8) and $FFFF;
   B := (I shr 24) and $FFFF;
@@ -100,8 +106,8 @@ begin
     opIntrinsic: begin R(A, A + B - 1); W(A, A); end;
     opGetIter, opGetAsyncIter: begin R(B, B); W(A, A + 1); end;
     opForIn: begin R(B, B); W(A, A + 1); W(C, C); end;
-    opIterNext, opIterCallNext: begin R(B, B + 1); W(A, A); W(B, B); G.Cond := True; end;
-    opIterUnpack: begin R(A, A); W(A, A); W(B, B); G.Cond := True; end;
+    opIterNext, opIterCallNext: begin R(B, B + 1); W(A, A); W(B, B); G.Cond := True; G.FK := A; end;
+    opIterUnpack: begin R(A, A); W(A, A); W(B, B); G.Cond := True; G.FK := A; end;
     opAsyncIterReturn: begin R(B, B); W(A, A); G.Cond := True; end;
     opIterClose: begin R(A, A); W(A, A); G.Cond := True; end;
     opIterCloseThrow: begin R(A, A); R(B, B); W(A, A); G.Cond := True; end;
@@ -133,10 +139,10 @@ begin
       end;
     opCallV, opNewV, opSuperCallV, opSuperCallUp:
       begin
-        { the arguments array in A + 2, unpacked into the registers from there (opSuperCallUp: B arguments from A + 2
-          or that array) }
-        R(A, MaxRegs - 1);
-        W(A, MaxRegs - 1);
+        { the callee, this and the arguments array in A + 2, unpacked into the registers from there; opSuperCallUp:
+          its B arguments from A + 2, or that array when C has SUPER_UP_SPREAD, and its result in A + 2 and A }
+        if (Op = opSuperCallUp) and ((C and SUPER_UP_SPREAD) = 0) then R(A, A + 1 + B) else R(A, A + 2);
+        W(A, A + 2);
         G.Kind := GCK_CALL; G.Stop := A; G.Cond := True;
       end;
   else
@@ -161,7 +167,8 @@ end;
   in code order): what its opTry reaches before its own opEndTry, an inner try's opTry and opEndTry passed in
   pairs, and with InnerHandlers what an inner try's handler reaches, as it runs inside this one. A PC reached at two
   depths (code this does not follow): that handler covers every PC. The optimizing tier's liveness (Goccia.Opt.inc)
-  takes it without InnerHandlers, as it did before the collector shared it }
+  takes it without InnerHandlers, as its own copy did before the collector shared it, which leaves an inner handler's
+  code outside the outer try there (#3737) }
 function GCTryCover(T: PFuncTemplate; const TryPC: array of Integer; InnerHandlers: Boolean): TGCBoolArr;
 var N, H, P, D, NW, Tg: Integer; I: QWord; Op: TOp; Depth, WPC, WD: array of Integer; Bad: Boolean;
   procedure Push(At, Dp: Integer);
@@ -217,7 +224,8 @@ end;
 { template T's liveness block (GCLIVE_NONE: every register kept) }
 function GCLiveCompute(T: PFuncTemplate): Pointer;
 var N, MR, Wd, PC, K, J, R, Tg: Integer; I: QWord; Op: TOp; G: TGCIns; Changed: Boolean;
-  Gen, Kill, Wr, LiveIn, Always, Cur, HCur, Rows: array of QWord; All, Fall: array of Boolean; Jmp: array of Integer;
+  Gen, Kill, Wr, LiveIn, Always, Cur, HCur, Rows: array of QWord; All, Fall: array of Boolean;
+  Jmp, FK: array of Integer;
   HT, HA, TryPC: array of Integer; Cov: TGCBoolArr; L: Pointer; Stops: PInteger; RowP: PQWord;
   procedure SetB(var Bits: array of QWord; Row, Lo, Hi: Integer);
   var X: Integer;
@@ -298,6 +306,7 @@ begin
   SetLength(All, N + 1);
   SetLength(Fall, N + 1);
   SetLength(Jmp, N + 1);
+  SetLength(FK, N + 1);
   HT := nil; HA := nil; TryPC := nil;
   for PC := 0 to N - 1 do
   begin
@@ -308,6 +317,7 @@ begin
     Fall[PC] := GCFallsThrough(Op);
     if GCJumps(Op) then Jmp[PC] := PC + 1 + Integer(SarInt64(Int64(I), 40)) else Jmp[PC] := Low(Integer);
     if Op in [opYieldStar, opYieldStarAsync] then Jmp[PC] := PC;
+    if (G.FK >= 0) and (G.FK < MR) then FK[PC] := G.FK else FK[PC] := -1;
     for K := 0 to G.NR - 1 do SetB(Gen, PC, G.RLo[K], G.RHi[K]);
     for K := 0 to G.NW - 1 do
     begin
@@ -323,6 +333,7 @@ begin
   end;
   { past the end: nothing more is read but what is always read }
   for K := 0 to Wd - 1 do LiveIn[N * Wd + K] := Always[K];
+  if Int64(Length(TryPC)) * (N + 1) > GCLIVE_MAX_COVER then Exit;
   if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, True) else Cov := nil;
   SetLength(Cur, Wd);
   SetLength(HCur, Wd);
@@ -331,7 +342,12 @@ begin
     for PC := N - 1 downto 0 do
     begin
       for K := 0 to Wd - 1 do begin Cur[K] := 0; HCur[K] := 0; end;
-      if Fall[PC] then OrRow(Cur, LiveIn, PC + 1);
+      if Fall[PC] then
+      begin
+        OrRow(Cur, LiveIn, PC + 1);
+        { what it surely writes on the way on is not live before it on that way }
+        if FK[PC] >= 0 then Cur[FK[PC] shr 6] := Cur[FK[PC] shr 6] and not (QWord(1) shl (FK[PC] and 63));
+      end;
       Tg := Jmp[PC];
       if Tg <> Low(Integer) then OrRow(Cur, LiveIn, Tg);
       { a throw reaches a handler before the instruction's writes }
@@ -383,18 +399,25 @@ var
   GCLiveOn: Integer = -1;   { GOCCIA_GC_LIVENESS=0 turns the clearing off (a measurement aid) }
 
 { before a collection scans the stack: each frame's registers its PC's row does not name, undefined. A frame of the
-  optimizing tier's inlined callee (Inl), or with no row for its PC, keeps them all }
+  optimizing tier's inlined callee (Inl), or with no row for its PC, keeps them all. Below its PC's Stop (A, while
+  an instruction calls: the registers from there are the call's), and also past the register the frame above it
+  reaches (a small callee in a caller whose registers go on above it: compiled code calls it with the stack top at
+  the caller's end), short of any frame further up and of the return slot below it }
 procedure GCClearDead;
-var F, Hi, Lo, R, Stop, Wd, P: Integer; Fr: PFrame; T: PFuncTemplate; L: Pointer; Row: PQWord;
+var F, Hi, Lo, R, Stop, Wd, P, E, Above: Integer; Fr, NF: PFrame; T: PFuncTemplate; L: Pointer; Row: PQWord;
 begin
   if GCLiveOn < 0 then
   begin
     if GetEnvironmentVariable('GOCCIA_GC_LIVENESS') = '0' then GCLiveOn := 0 else GCLiveOn := 1;
   end;
   if GCLiveOn = 0 then Exit;
-  for F := 0 to FrameTop - 1 do
+  { Above: the lowest slot a frame above the next one starts at, its return slot included }
+  Above := High(Integer);
+  for F := FrameTop - 1 downto 0 do
   begin
     Fr := FrameAt(F);
+    if F < FrameTop - 2 then
+      if FrameAt(F + 2)^.Base - 1 < Above then Above := FrameAt(F + 2)^.Base - 1;
     T := Fr^.Tpl;
     if (T = nil) or (Fr^.Inl <> nil) or (T^.Lazy <> nil) then Continue;
     P := Fr^.PC;
@@ -419,5 +442,19 @@ begin
     for R := 0 to Hi - Lo - 1 do
       if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
         if IsPtr(VStack[Lo + R]) then VStack[Lo + R] := VUndefined;
+    { past the frame above, to the end of this one's registers }
+    if F < FrameTop - 1 then
+    begin
+      NF := FrameAt(F + 1);
+      if NF^.Tpl = nil then Continue;
+      E := NF^.Base + Max(NF^.Tpl^.MaxRegs, NF^.Tpl^.CoverRegs);
+      if E < Lo + Stop then E := Lo + Stop;
+      Hi := Lo + T^.MaxRegs;
+      if StackTop < Hi then Hi := StackTop;
+      if Above < Hi then Hi := Above;
+      for R := E - Lo to Hi - Lo - 1 do
+        if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
+          if IsPtr(VStack[Lo + R]) then VStack[Lo + R] := VUndefined;
+    end;
   end;
 end;

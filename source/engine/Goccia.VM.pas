@@ -10119,6 +10119,9 @@ end;
 procedure SaveSuspension(Fr: PFrame; Tpl: PFuncTemplate; R: PValue; ResumeCode, ResumePC, Live: Integer);
 var NP, NU, J, Off, N: Integer; O: PObj; E: PValueArray;
 begin
+  { (growing the state array can collect before the registers are copied: the frame's PC is the resumption's, so a
+    collection keeps what the generator reads when it resumes, whichever tier suspends it) }
+  Fr^.PC := ResumePC;
   if (Live <= 0) or (Live > Tpl^.MaxRegs) then Live := Tpl^.MaxRegs;
   NP := 0;
   while (HandlerTop - 1 - NP >= 0) and (Handlers[HandlerTop - 1 - NP].Frame = FrameTop - 1) do
@@ -10711,6 +10714,14 @@ begin
   Result := 1;
 end;
 
+{ super() in frame Fr, its register A, has constructed this: the registers past A are done with (a call's register
+  is the top one in use, and the ones past it are the call's), and the field initializers, which run before the
+  instruction ends, can collect }
+procedure SuperCallDone(Fr: PFrame; A: Integer);
+begin
+  if Fr^.Tpl^.MaxRegs > A + 1 then FillUndef(@VStack[Fr^.Base + A + 1], Fr^.Tpl^.MaxRegs - A - 1);
+end;
+
 { a Kind 5 frame (XSuperPush's) returned V, the parent's constructed object; FrameTop is past it, Fr its record:
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
   result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
@@ -10728,6 +10739,8 @@ begin
   end;
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
+  { (the parent's frame lay in those registers past the call's: its this, arguments and own registers) }
+  SuperCallDone(CF, Fr^.RetIdx - CF^.Base);
   if not XPushFieldInit then Exit(nil);
   Result := FrameAt(FrameTop - 1);
 end;
@@ -12890,6 +12903,7 @@ LReload:
           end;
           R[0] := V;
           R[A] := V;
+          SuperCallDone(Fr, A);
           if not RunFieldInit(Fr^.Closure, V) then goto LThrow;
         end;
 
@@ -13551,6 +13565,9 @@ LReload:
             U^.Value := V;
             WriteBarrier(@U^.Hdr, V);
           end;
+          { (the result stays in A + 2 while the field initializers run: R[A] is read after them) }
+          SuperCallDone(Fr, A + 2);
+          R[A + 1] := VUndefined;
           R[A + 2] := V;
           if not RunFieldInit(R[A], V) then goto LThrow;
           R[A] := R[A + 2];

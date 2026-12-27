@@ -89,15 +89,20 @@ bytecode the first time a collection meets one of its frames, and kept with the 
 instruction before it reads and writes while it runs, and what is read from the PC on, the `try` handlers that cover
 it included. A frame's `this`, its parameters, the registers of its `arguments` object, rest parameter, home object,
 `new.target` and async promise, those a closure captures and those a global lexical or module binding lives in always
-count as read. While an instruction calls, the registers from its A register on belong to the call. So every tier
-stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop and the baseline JIT
-before each helper that allocates. The frame of a function into which the optimizing tier inlined a callee keeps every
-register while that callee runs. `GOCCIA_GC_LIVENESS=0` turns the clearing off
+count as read. While an instruction calls, the registers from its A register up to the callee's last register belong
+to the call; the caller's registers past those are its own again. A template whose liveness would be too large to
+compute in a collection (past 16 MiB of rows, or `try` blocks times code length past `GCLIVE_MAX_COVER`) keeps every
+register. Every tier stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop
+and the baseline JIT before each helper that allocates, a generator's suspension before it saves the frame. The frame
+of a function into which the optimizing tier inlined a callee keeps every register while that callee runs.
+`GOCCIA_GC_LIVENESS=0` turns the clearing off
 ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)).
 
 `new` of a native or bound constructor runs as a native call does: its `this` slot is set to `undefined` and the top is
-lowered to its last argument while it runs. When a Script's frame returns or throws, the top goes back to the bottom of
-the stack, so its registers are not roots while the host runs its jobs or the next Script.
+lowered to its last argument while it runs. Once `super()`'s parent has constructed `this`, the registers past the
+call's are set to `undefined` before the field initializers run, as they still belong to the running instruction. When
+a Script's frame returns or throws, the top goes back to the bottom of the stack, so its registers are not roots while
+the host runs its jobs or the next Script.
 
 The compiler still empties what an expression evaluated only for its effects leaves: an expression statement, a `for`
 head's init or update, a comma's left operand. Each temporary it wrote a value of its own making to, its result and
@@ -107,9 +112,10 @@ binding declared outside the expression or of a constant wrote is left, as the b
 [ADR 0385](adr/0385-a-discarded-expression-leaves-no-value-it-made-in-a-register.md)). The liveness keeps a register's
 old value while the instruction that overwrites it runs, so without these clears a loop that discards what it allocates
 would keep one turn's value while the next allocates; and the optimizing tier removes the allocation of an object no
-register keeps. Still kept: a register's old value while the instruction writing it runs, the parameters and the other
-registers that always count as read, a suspended generator's or async function's registers, and the script's
-completion value where eval code or the host keeps it.
+register keeps. Still kept: a register's old value while the instruction writing it runs
+([#3733](https://github.com/frostney/GocciaScript/issues/3733)), the parameters and the other registers that always
+count as read, a suspended generator's or async function's registers, the registers of a callee the optimizing tier
+inlined and its caller's while it runs, and the script's completion value where eval code or the host keeps it.
 
 `GCMinorCount` and `GCMajorCount` count collections; `GCEpochNow` changes at every collection of either kind, so a
 native that reads the same epoch before and after a call knows that nothing moved or was freed meanwhile.
@@ -407,6 +413,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `--gc-stress` | Every nursery allocation runs a minor collection, and every eighth minor collection a major one too (`GCStress`) |
 | `GCStressAt` (`Goccia.Core`, set with `GCStress`) | N > 0: a single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off; no major collection is forced meanwhile. `--gc-stress` collects at every allocation and so tenures each object at the allocation after its own: an object a normal run still has young when code copies it into a local, with an allocation between its making and that copy, is already old under `--gc-stress`, and the collection inside the window does not move it. A sweep over N puts the one collection at each point of a run while everything made before it is still young (`scripts/engine/new-field-init-collection-test.pas`). For one engine thread at a time; N counts only the nursery allocations through `AllocCell` that did not collect anyway, so code the JIT or the optimizing tier compiled before `GCStress` was set, which allocates inline, is not counted |
 | `--gc-verify` | Checks every root for a valid pointer as each collection scans it, that every old cell pointing into the nursery is remembered before each minor collection, and after each collection that no live cell points into the nursery or at a freed cell; after a minor collection it also fills the emptied nursery with `$DB`, so a pointer that was not updated meets a header no cell has (`GCVerify`). A failure prints the cell and field to stderr, then the `Engine fault:` diagnostic, and exits with status 70 |
+| `GOCCIA_GC_LIVENESS=0` | A collection no longer clears the registers a frame does not read again, so every register of a live frame is a root again (`GCLiveOn`, read once per process at the first collection). A measurement aid: it shows what the clearing costs and which values only it frees ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)) |
 | `GOCCIA_NURSERY_KB=<n>` | A nursery of n KiB, so minor collections come every few kilobytes; `GOCCIA_NURSERY_MB` sets it in MiB. `Goccia.Engine` reads it once at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` and `goccia --test`, GocciaRunner, GocciaTestRunner and the other applications, and the test262 host (`Goccia.Test262`). It wins over `GOCCIA_NURSERY_MB`. A value that is not a positive whole number, or is more than the build's `SizeInt` holds, leaves the default without a warning, so a stress run with a mistyped value runs unstressed: its JSON report's `memory.gc.collections` shows it |
 | `GOCCIA_GC_VERIFY=<any value>` | `--gc-verify` for every host. `Goccia.Engine` reads it once at start-up into `GCVerify`, so GocciaTestRunner and the other applications, which take no `--gc-verify`, verify the heap as `goccia --gc-verify` does, and so does the test262 host. The empty string leaves verification off |
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |

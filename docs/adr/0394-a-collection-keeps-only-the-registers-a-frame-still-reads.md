@@ -60,24 +60,39 @@ liveness 0385 rejected and keeps 0385's clears.
   instruction goes on and from each handler of the `try` blocks that cover it (an inner `try`'s handler
   runs inside the outer one, so the outer handler covers it too). A frame's `this`, its parameters and
   the registers of its `arguments` object, rest parameter, home object, `new.target` and async promise, the
-  registers a closure captures and those a global lexical or module binding lives in are always read. An
-  instruction the table does not describe counts as reading every register; a template whose liveness would take
-  more than 16 MiB keeps every register.
+  registers a closure captures and those a global lexical or module binding lives in are always read. An iterator
+  step (`opIterNext`, `opIterCallNext`, `opIterUnpack`) writes its item register on the edge into the loop's body
+  only, so the write ends the previous item there and nowhere else. An instruction the table does not describe counts
+  as reading every register. The liveness is computed inside a collection, so its size is bounded: a template whose
+  rows would take more than 16 MiB, or whose `try` blocks times its code length pass 2 Mi (`GCLIVE_MAX_COVER`; 4,000
+  one-line `for…of` loops in one function took 3.1 s per first collection without it), keeps every register.
 - **While an instruction calls, the call's registers are the callee's.** For a call, `new`, `super()` and their
-  spread forms the frame's clearing stops at the instruction's A register. It also stops at the next frame's base
-  and at the stack top.
+  spread forms the frame's clearing stops at the instruction's A register, at the next frame's base and at the stack
+  top. It goes on past the last register the next frame reaches (its own or what the optimizing tier covers), to the
+  frame's last register short of any frame further up: compiled code calls a small callee with the stack top at the
+  caller's end, so the caller's registers past the callee were scanned and never cleared. A spread call reads its
+  callee, `this` and the arguments array, not every register from A on.
+- **`super()` leaves nothing past its register for the field initializers.** The field initializers run inside the
+  `super()` instruction, after the parent has constructed `this`. The registers past the call's are the call's own
+  temporaries and the parent's frame, which nothing reads again (a call's register is the top one in use), so they are
+  set to `undefined` before the initializers run, in each tier's path (`SuperCallDone`).
 - **Every tier stores the PC before anything that can collect.** A frame's `PC` is the instruction after the one
   running. The interpreter stores it at each dispatch. FastLoop keeps every value in the stack's registers and no
   heap pointer in a local across an instruction. It already stored the PC before its calls, and now also before
   its six other helpers that allocate: a closure, a property definition, an object literal, a generator's yield, a
   for-of generator's completion and `super()`'s return. The baseline JIT already stored it before each helper that
-  can collect; a derived constructor's return, whose helper throws a new error, now does too. The optimizing tier's
+  can collect; a derived constructor's return, whose helper throws a new error, and a compiled generator's yield
+  now do too. `SaveSuspension` stores the resumption PC itself before it grows the generator's state, which can
+  collect. The optimizing tier's
   frame carries its virtual PC, which is the template's PC for the frame's own code. The frame of a function it
   inlined a callee into is skipped while the callee's code runs (`Fr^.Inl`), and the callee's registers, past the
   frame's own, are never cleared.
 - **A native or bound constructor runs as a native call does.** `ConstructInPlace` sets the `this` slot below the
   arguments to `undefined`, lowers the stack top to the last argument for the construction, and clears what lies
-  past it after a collection, in the interpreter, FastLoop and the baseline JIT.
+  past it after a collection, in the interpreter, FastLoop and the baseline JIT, the JIT's shortcut for a derived
+  class's implicit constructor included. The JIT's `new` runs a class's field initializers before it pushes the
+  constructor's frame, so it first sets the registers that frame will take past its arguments to `undefined`, as the
+  interpreter's frame entry does before the fields run, and puts the stack top back where it found it afterwards.
 - **A script's registers are dead once it ends.** `RunScript` and `RunScriptRes` lower the stack top to the
   bottom when the script frame has returned or thrown.
 - **0385's clears stay.** Without them the optimizing tier no longer removes the allocation of `new P(i);` in a
@@ -128,9 +143,10 @@ the cases above. So the collector's liveness was chosen, and 0385's clears were 
   shapes that depend on this under `--gc-stress`.
 - These values still outlive their use:
   - A register keeps its old value while the instruction that writes it runs, as the row of an instruction
-    includes its writes.
+    includes its writes ([#3733](https://github.com/frostney/GocciaScript/issues/3733)).
   - A parameter, `this`, and the registers listed as always read.
   - A suspended generator or async function's registers, which live in its object rather than on the stack, and
     which a bytecode file's suspension keeps in full (`RECLAIM` in `scripts/engine/artifact-roundtrip-tests.py`).
   - The registers of a callee the optimizing tier inlined, and its caller's while the callee runs.
   - The script's completion value where eval code or the host keeps it.
+  - Every register of a template past the size bounds above.

@@ -3,10 +3,12 @@ description: >
   A value the script can no longer reach is not kept alive by a register: not
   by a temporary of the expression that made it once its binding drops it or
   its value has been used, and not by the registers a returned call shared with
-  its caller or a native constructor's unused receiver slot. Each loop below
-  allocates so much on every turn and drops it, in the same function, that a
-  turn fits only when the turn before it left nothing behind. A program that
-  keeps what it allocates is still refused.
+  its caller or a native constructor's unused receiver slot, and not by what a
+  finished part of a statement made: a loop's last item, super()'s arguments,
+  a field initializer's call. Each loop below allocates so much on every turn
+  and drops it, in the same function, that a turn fits only when the turn
+  before it left nothing behind. A program that keeps what it allocates is
+  still refused.
 features: [Goccia.gc]
 ---*/
 
@@ -139,6 +141,85 @@ describe("a temporary of an expression whose value was used", () => {
     for (const _ of Array.from({ length: RUNS })) {
       try { for (; [new ArrayBuffer(SIZE)].length === 0;) { } new ArrayBuffer(SIZE); } catch (error) { refused++; }
     }
+    expect(refused).toBe(0);
+  });
+});
+
+describe("a value a finished part of a statement made", () => {
+  test("a for-of loop's last item, once the loop ends", () => {
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try {
+        for (const chunk of [new ArrayBuffer(SIZE)]) {}
+        new ArrayBuffer(SIZE);
+      } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("a local of a function that ends in a spread call", () => {
+    const add = (a, b) => a + b;
+    const pair = [1, 2];
+    const spread = () => { const buffer = new ArrayBuffer(SIZE); buffer.byteLength; return add(...pair); };
+    let sum = 0;
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { sum += spread(); new ArrayBuffer(SIZE); } catch (error) { refused++; }
+    }
+    expect(sum).toBe(3 * RUNS);
+    expect(refused).toBe(0);
+  });
+
+  test("a call's value, while a native class's subclass constructs", () => {
+    class Buffer extends ArrayBuffer {}
+    const make = () => { const buffer = new ArrayBuffer(SIZE); return buffer.byteLength; };
+    const build = () => { make(); const buffer = new Buffer(SIZE); return buffer.byteLength; };
+    let length = 0;
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { length = build(); new ArrayBuffer(SIZE); } catch (error) { refused++; }
+    }
+    expect(length).toBe(SIZE);
+    expect(refused).toBe(0);
+  });
+
+  test("a field initializer's call, once the instance is made", () => {
+    const make = () => { const buffer = new ArrayBuffer(SIZE); return buffer.byteLength; };
+    class Box { size = make(); }
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { new Box(); make(); new ArrayBuffer(SIZE); } catch (error) { refused++; }
+    }
+    expect(refused).toBe(0);
+  });
+
+  test("super()'s argument, while the fields initialize", () => {
+    const make = () => new ArrayBuffer(SIZE).byteLength;
+    class Parent { constructor(buffer) { this.length = buffer.byteLength; } }
+    class Child extends Parent {
+      size = make();
+      constructor() { super(new ArrayBuffer(SIZE)); }
+    }
+    let length = 0;
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try { length = new Child().length; } catch (error) { refused++; }
+    }
+    expect(length).toBe(SIZE);
+    expect(refused).toBe(0);
+  });
+
+  test("a static field's call, while the next static field initializes", () => {
+    const make = () => new ArrayBuffer(SIZE).byteLength;
+    let size = 0;
+    let refused = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try {
+        class Sizes { static first = make(); static second = new ArrayBuffer(SIZE).byteLength; }
+        size = Sizes.second;
+      } catch (error) { refused++; }
+    }
+    expect(size).toBe(SIZE);
     expect(refused).toBe(0);
   });
 });

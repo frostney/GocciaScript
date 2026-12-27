@@ -4,7 +4,8 @@
 // back edge, a resumption, an iterator's close, an inner try's handler, a call's receiver while its arguments
 // allocate), and every allocation collects (--gc-stress), so a register taken for dead turns into undefined and a
 // check below fails.
-// Each function runs past the JIT's threshold, in every tier. Prints ok.
+// Each function runs 1,100 times, past the optimizing tier's threshold (OPT_HOT, 1,000 calls) as well as the JIT's,
+// so each tier it reaches runs it under collection. Prints ok.
 const fresh = (n) => ({ n, list: [n, n + 1] });
 const thrower = () => { fresh(0); throw new Error("x"); };
 let failures = 0;
@@ -132,9 +133,23 @@ function viaConstruct(i) {
   const d = new Derived(i);
   return d.v + d.w;
 }
+// a compiled generator suspends with its frame's PC at the yield: saving the frame allocates
+function* genCaptured(o) {
+  let v = 1;
+  const f = () => v;
+  const k = o.inner;
+  yield k.n;
+  yield k.n + f();
+}
+function viaCapturedGenerator(i) {
+  let sum = 0;
+  for (const x of genCaptured({ inner: fresh(i) })) sum += x;
+  return sum;
+}
 
 let asyncSum = 0;
-for (let i = 0; i < 40; i++) {
+const TURNS = 1100;
+for (let i = 0; i < TURNS; i++) {
   check(viaCatch(i), i + 1, "catch");
   check(viaFinally(i), 2 + i + 1, "finally");
   check(viaFinallyReturn(i), 3, "finally return");
@@ -150,10 +165,11 @@ for (let i = 0; i < 40; i++) {
   check(viaSwitch(i), i + 1, "switch");
   check(viaClosure(i), i, "closure");
   check(viaArguments(fresh(i)), i, "arguments");
-  check(viaDeopt(i, i < 35 ? 1 : 1.5), 406 + (i < 35 ? 1 : 1.5) + 29 + i, "deopt");
+  check(viaDeopt(i, i < TURNS - 5 ? 1 : 1.5), 406 + (i < TURNS - 5 ? 1 : 1.5) + 29 + i, "deopt");
   check(viaConstruct(i), 2 * i, "construct");
+  check(viaCapturedGenerator(i), 2 * i + 1, "generator with a captured local");
 }
 Promise.resolve().then(() => Promise.resolve()).then(() => {
-  check(asyncSum, 780, "await");
+  check(asyncSum, (TURNS * (TURNS - 1)) / 2, "await");
   if (failures === 0) console.log("ok");
 });
