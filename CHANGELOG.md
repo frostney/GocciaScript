@@ -25,7 +25,7 @@ All notable changes to GocciaScript are documented in this file.
 
 #### Upgrade notes
 
-Code that worked in 0.22.0 can behave differently. Bytecode files keep their format: the few that import the name `"*defernamespace*"` as a string must be compiled again (#3705).
+Code that worked in 0.22.0 can behave differently. Bytecode files keep their format: the few that import the name `"*defernamespace*"` as a string must be compiled again. One that imports `"*namespace*"` still loads, but gets its fix only when it is compiled again (#3705).
 
 **`fetch` and network permissions** (#3671)
 
@@ -37,14 +37,18 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 
 **JavaScript syntax** (#3710)
 
-- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`.
+- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`. After a declaration such as `const z = x++`, it is a `SyntaxError` unless `--compat-asi` is on. A `.` or `?.` on the next line always is.
 - An arrow function used as a condition needs parentheses: `(() => {}) ? a : b`.
 
 **`goccia:semver`** (#3671)
 
-- `valid` and `validRange` return `null` for malformed text they used to accept: both for `V1.2.3`, `valid` for `=1.2.3` (still a range), and `validRange` for `1.2-beta`, `==1.2.3` and `1.x.3`. `{ loose: true }` accepts more, such as `01.2.3`.
-- `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`.
-- With `{ includePrerelease: true }`, `^1.2.3` no longer matches `1.2.3-alpha`. The range `>*` matches nothing, where it matched everything.
+- **Versions:** `=1.2.3` and `V1.2.3` are no longer versions. `valid` returns `null` for them and `satisfies` returns `false`, while `major`, `sort` and comparisons such as `gt` throw a `TypeError`. `clean` still turns `=1.2.3` into `1.2.3`.
+- **Ranges:** `V1.2.3`, `==1.2.3`, `1.x.3` and `1.2-beta` are no longer ranges, so `validRange` returns `null`.
+- **`{ loose: true }`** still accepts `=1.2.3` and `==1.2.3`, and now also `01.2.3`, but none of the others.
+- **`sort` and `rsort`** sort the array they are given, where they returned a new one. Pass a copy to keep the order.
+- **Wrong types:** `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`. The `intersects` method of a `Range` takes a `Range`, no longer a string.
+- **Prereleases:** with `{ includePrerelease: true }`, `^1.2.3` and `~1.2.3` no longer match `1.2.3-alpha`, and `coerce` keeps the prerelease.
+- **Others:** the range `>*` matches nothing, where it matched everything. `coerce` with `{ rtl: true }` reads `1.2.3.4` as `2.3.4`, where it gave `4.0.0`.
 
 **TypeScript**
 
@@ -54,8 +58,8 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 **Pascal hosts and builds from source**
 
 - **Building:** install lwpt 1.0 or later and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
-- **Your own compile command** needs `-dCLI_UNICODE_STRINGS` and `-dHTTPCLIENT_UNICODE_STRINGS`, and the source folders of lwpt's `semver`, `cli` and `httpclient` packages on its unit path (#3671).
-- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. The types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation` (#3671).
+- **Your own compile command** needs `-dCLI_UNICODE_STRINGS` and `-dHTTPCLIENT_UNICODE_STRINGS`, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS`, and the source folders of lwpt's `semver`, `cli` and `httpclient` packages on its unit path (#3671).
+- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. Most types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation`. `THTTPRequestOptions` replaces `THTTPRequestPolicy` (#3671).
 - **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. Where a thread has several engines, a hook such as `SetFileReadHook`, set before `Create`, reaches only the first; set it after each `Create` (#3706).
 
 

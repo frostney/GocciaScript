@@ -57,7 +57,7 @@ prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/goccias
 
 The engine is not written for the range, overflow and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
-A program compiled without lwpt needs the same defines and flags, and these paths:
+A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
 - units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
 - includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
