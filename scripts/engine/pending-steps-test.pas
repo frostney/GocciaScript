@@ -675,7 +675,7 @@ const
     'globalThis.endlessThen = () => { Promise.resolve().then(endless); };' +
     'globalThis.endlessTimer = () => { setTimeout(endless, 0); setTimeout(() => console.log("dropped"), 1); };';
 var Host: THost; R: TGocciaRunResult; Thread: TLater; Value: TValue; Began: Double; Stop: IGocciaAbortHandle;
-  Work: TWork; Err: UnicodeString; Raised: Boolean;
+  Work: TWork; Err: UnicodeString; Raised: Boolean; CallBegan: QWord; Elapsed: Int64;
 
   procedure CheckUsable(const AWhat: string);
   begin
@@ -695,10 +695,14 @@ begin
     { a time limit }
     Host.Engine.TimeoutMs := 100;
     CheckOk(Host.Call('later', VUndefined, Value), 'a call that starts a timer');
-    Began := Milliseconds;
+    { by the limit's own clock, GetTickCount64: on Windows it moves 10 to 16 ms at a time, so by a finer one a
+      limit that was kept can look some ms short }
+    CallBegan := GetTickCount64;
     R := Host.Call('endless', VUndefined, Value);
+    Elapsed := GetTickCount64 - CallBegan;
     CheckAborted(R, gaTimeout, 'a call without an end');
-    Check((Milliseconds - Began >= 99) and (Value = VUndefined), 'a call ends at its time limit');
+    Check((Elapsed >= 100) and (Value = VUndefined), Format('a call with a time limit of 100 ms ended after %d ms',
+      [Elapsed]));
     CheckUsable('a call its time limit ended');
     CheckAborted(Host.Call('endlessThen', VUndefined, Value), gaTimeout, 'a call whose promise callback has no end');
     CheckUsable('a promise callback its time limit ended');
