@@ -4554,12 +4554,17 @@ const
     '      return text;'#10 +
     '    }'#10 +
     '    // a test''s beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and'#10 +
-    '    // jobs), and the first failure is the result (NONE when all passed)'#10 +
-    '    async function runEachHooks(list) {'#10 +
+    '    // jobs), and the first failure is the result (NONE when all passed); a beforeEach hook nothing can settle ends them'#10 +
+    '    async function runEachHooks(list, before) {'#10 +
     '      let first = NONE;'#10 +
     '      for (let i = 0; i < list.length; i++) {'#10 +
     '        const fn = list[i];'#10 +
-    '        try { await fn(); } catch (e) {'#10 +
+    '        try {'#10 +
+    '          if (before) {'#10 +
+    '            await untilStalled(fn());'#10 +
+    '            if (stuckTest) return first;'#10 +
+    '          } else await fn();'#10 +
+    '        } catch (e) {'#10 +
     '          discardPendingWork();'#10 +
     '          if (first === NONE) first = e;'#10 +
     '        }'#10 +
@@ -4585,20 +4590,31 @@ const
     '    // script made of Promise.prototype.constructor or Promise[Symbol.species]'#10 +
     '    const fulfilled = testTimeoutMs > 0'#10 +
     '      ? ObjectDefineProperty(PromiseResolve(), ''constructor'', { __proto__: null, value: undefined }) : undefined;'#10 +
-    '    // Waits on p as await does, and calls onStalled when the event loop has nothing left to run while p waits (the'#10 +
-    '    // host''s work.stalled): nothing can settle p then, so the test that waits on it fails alone and the run goes on,'#10 +
-    '    // where Vitest''s ends it at its timeout. p is read only by an await, which asks p''s constructor and nothing else'#10 +
-    '    // of a native promise; the promise returned is settled with no value, so no then is asked of p''s result, and has'#10 +
-    '    // its own constructor, so the caller''s await reads nothing a script made of Promise.prototype.constructor. A'#10 +
-    '    // primitive is returned as it is, and a host without the native has p alone'#10 +
+    '    // What a test or its beforeEach hook returned, waited on as await waits on it; when the event loop has nothing'#10 +
+    '    // left to run while it waits (the host''s work.stalled calls stallFired), nothing can settle it, so stuckTest is'#10 +
+    '    // set and the wait ends: the test fails alone and the run goes on, where Vitest''s ends it at its timeout. Only a'#10 +
+    '    // returned object is waited on this way, so a synchronous test or hook costs nothing more. The current wait is'#10 +
+    '    // waiter, which each test clears as it starts, so a wait left by a test that timed out ends no later test''s. The'#10 +
+    '    // native holds stallFired until it calls it, so it is armed again only after that. The value is read only by an'#10 +
+    '    // await, which asks a native promise for its constructor and nothing else; the promise returned is settled with'#10 +
+    '    // no value, so no then is asked of the result, and has its own constructor, so the caller''s await reads nothing a'#10 +
+    '    // script made of Promise.prototype.constructor. A host without the native has the value alone'#10 +
     '    const stalled = work && typeof work.stalled === ''function'' ? work.stalled : undefined;'#10 +
-    '    function untilStalled(p, onStalled) {'#10 +
+    '    let stuckTest = false, waiter = null, stallArmed = false;'#10 +
+    '    function stallFired() {'#10 +
+    '      stallArmed = false;'#10 +
+    '      const resolve = waiter;'#10 +
+    '      waiter = null;'#10 +
+    '      if (resolve !== null) { stuckTest = true; resolve(); }'#10 +
+    '    }'#10 +
+    '    function untilStalled(p) {'#10 +
     '      if (stalled === undefined || p === null || (typeof p !== ''object'' && typeof p !== ''function'')) return p;'#10 +
     '      const waiting = new PromiseIntrinsic((resolve, reject) => {'#10 +
-    '        stalled(() => { onStalled(); resolve(); });'#10 +
+    '        waiter = resolve;'#10 +
+    '        if (!stallArmed) { stallArmed = true; stalled(stallFired); }'#10 +
     '        (async () => {'#10 +
-    '          try { await p; } catch (e) { stalled(undefined); reject(e); return; }'#10 +
-    '          stalled(undefined);'#10 +
+    '          try { await p; } catch (e) { if (waiter === resolve) waiter = null; reject(e); return; }'#10 +
+    '          if (waiter === resolve) waiter = null;'#10 +
     '          resolve();'#10 +
     '        })();'#10 +
     '      });'#10 +
@@ -4770,7 +4786,8 @@ const
     '          };'#10 +
     '          const body = async () => {'#10 +
     '            // a failed beforeEach skips the body; the timers still pending run all the same'#10 +
-    '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''));'#10 +
+    '            const hookError = await runEachHooks(chainHooks(suite, ''beforeEach''), true);'#10 +
+    '            if (stuckTest) return;'#10 +
     '            if (hookError !== NONE) fail(''Callback threw an exception: '' + describeThrown(hookError));'#10 +
     '            else {'#10 +
     '              let ret;'#10 +
@@ -4779,7 +4796,7 @@ const
     '              const callTest = shared && shared.deadline && shared.deadline.callTest;'#10 +
     '              try { ret = callTest ? callTest(item.fn) : item.fn(); } catch (e) { threw = true; thrownFailure(e); }'#10 +
     '              if (!threw && isPromise(ret)) {'#10 +
-    '                try { await ret; } catch (rejection) {'#10 +
+    '                try { await untilStalled(ret); } catch (rejection) {'#10 +
     '                  const replaced = isAssertionError(rejection) ? assertionReads(rejection) : undefined;'#10 +
     '                  const e = replaced !== undefined ? replaced.error : rejection;'#10 +
     '                  if (isAssertionError(e)) fail(e.message, undefined, true);'#10 +
@@ -4788,6 +4805,7 @@ const
     '                    fail(''Returned Promise rejected: '' + reason, ''Promise rejected: '' + reason);'#10 +
     '                  }'#10 +
     '                }'#10 +
+    '                if (stuckTest) return;'#10 +
     '              }'#10 +
     '            }'#10 +
     '            // the timers the test scheduled run before it ends; one a callback threw fails it'#10 +
@@ -4797,7 +4815,9 @@ const
     '              fail(`Expected ${expectedAssertions} assertions, got ${assertionCount}`);'#10 +
     '            if (!hard && needAssertions && assertionCount === 0) fail(''Expected at least one assertion'');'#10 +
     '          };'#10 +
-    '          let timedOut = false, stuck = false;'#10 +
+    '          let timedOut = false;'#10 +
+    '          stuckTest = false;'#10 +
+    '          waiter = null;'#10 +
     '          try {'#10 +
     '            // --test-timeout: the body and the work it waits for run under the test''s own deadline'#10 +
     '            if (testTimeoutMs > 0) {'#10 +
@@ -4808,6 +4828,8 @@ const
     '                // the timeout is the test''s first failure: the body the deadline ended reports its own later'#10 +
     '                if (r[0] === ''timeout'') {'#10 +
     '                  timedOut = true;'#10 +
+    '                  // what its body still waits on is no longer this test''s to fail'#10 +
+    '                  waiter = null;'#10 +
     '                  // its timers end with it, as the drain after a body that returned leaves none'#10 +
     '                  if (shared.timers) {'#10 +
     '                    shared.timers.interrupted(outer);'#10 +
@@ -4818,11 +4840,11 @@ const
     '                } else if (r[0] === ''threw'') thrownFailure(r[1]);'#10 +
     '              });'#10 +
     '              // (the deadline''s own loop ends once nothing is left, so a body still pending then waits for no time)'#10 +
-    '              if (r[0] === ''ok'') await untilStalled(r[1], () => { stuck = true; });'#10 +
+    '              if (r[0] === ''ok'') await r[1];'#10 +
     '              // the jobs it had queued ran meanwhile, and the timers they started are its own too'#10 +
     '              else if (timedOut && shared.timers) shared.timers.abandon();'#10 +
-    '            } else await untilStalled(body(), () => { stuck = true; });'#10 +
-    '            if (stuck) {'#10 +
+    '            } else await body();'#10 +
+    '            if (stuckTest) {'#10 +
     '              // what its body waited on stays unsettled, and what it left waiting for a turn ends with it, as after a'#10 +
     '              // timeout; its afterEach hooks and onTestFinished callbacks run, and the next test'#10 +
     '              if (shared.timers) { shared.timers.abandon(); shared.timers.refill(); }'#10 +

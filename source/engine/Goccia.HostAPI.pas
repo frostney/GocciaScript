@@ -5495,8 +5495,10 @@ begin
       CollectMajor;
       if WeakCleanupPending then Continue;
     end;
-    { a test that waits on what nothing left can settle is told so (work.stalled), and the run goes on }
-    if StallCalled(StallFailed) then
+    { a test that waits on what nothing left can settle is told so (work.stalled), and the run goes on; only in a
+      loop that runs intervals (the suites' own, Test_Settle's), as one that does not (Test_CallWithin's, under
+      --test-timeout) ends with an interval still waiting }
+    if Intervals and StallCalled(StallFailed) then
     begin
       if StallFailed then Exit(False);
       Continue;
