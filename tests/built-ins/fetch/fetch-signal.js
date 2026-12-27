@@ -101,6 +101,6 @@ describe("fetch signal option", () => {
     const request = fetch("http://0.0.0.0:1/", { signal: null });
     request.catch(() => {});
     expect(typeof request.then).toBe("function");
-    await rejectsWith(fetch("http://0.0.0.0:1/", { signal: {} }), TypeError, /signal must be an AbortSignal/);
+    await rejectsWith(fetch("http://0.0.0.0:1/", { signal: {} }), TypeError, /member signal is not of type 'AbortSignal'/);
   });
 });

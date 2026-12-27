@@ -29,7 +29,7 @@ describe("fetch", () => {
   });
 
   test("rejects with TypeError when called with no arguments", async () => {
-    await rejectsWith(fetch(), TypeError, /requires a URL argument/);
+    await rejectsWith(fetch(), TypeError, /1 argument required, but only 0 present/);
   });
 
   test("accepts POST method case-insensitively and with all supported body forms", async () => {

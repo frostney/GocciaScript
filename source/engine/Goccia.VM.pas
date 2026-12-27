@@ -12,7 +12,8 @@ unit Goccia.VM;
 interface
 
 uses
-  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed;
+  {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.InstructionBudget, Goccia.BigIntV, Goccia.Typed,
+  Goccia.TextEncoding;
 
 const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
@@ -359,6 +360,8 @@ procedure JitReleaseThread;
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
   decides }
 procedure JitInterpretThread(AOn: Boolean);
+{ this build has the JIT, it is on, and nothing keeps the calling thread's code out of it now }
+function JitRunsHere: Boolean;
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
   default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
   GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
@@ -657,7 +660,7 @@ function InstrCountedNow: Boolean; noinline;
 function AbortInstructions: Boolean;
 const
   { the longest string a native builder makes (V8's String::kMaxLength): longer is RangeError 'Invalid string length' }
-  MAX_STRING_LENGTH = 536870888;
+  MAX_STRING_LENGTH = MAX_TEXT_LENGTH;
   { the most bits a BigInt has (V8's BigInt::kMaxLengthBits): more is RangeError 'Maximum BigInt size exceeded' }
   MAX_BIGINT_BITS = 1 shl 30;
 function BindGlobalImport(Key: PStr; Cell: TValue): Boolean;
@@ -4458,12 +4461,20 @@ begin
   if Nm = '' then Nm := '<anonymous>';
 end;
 
+const
+  { the characters a stack trace's text holds on the stack before it moves to the heap }
+  TRACE_INLINE = 512;
+
 type
   { a stack trace's text as it is built: one buffer that doubles, so a trace of n lines is written in O(n), not
-    copied again with each line (a dynamic array: a write is not a string's copy-on-write check) }
+    copied again with each line. It starts on the stack (F), so a short trace, as most errors under a few frames
+    have, asks the heap for no buffer; a longer one moves to a dynamic array (C), where a write is not a string's
+    copy-on-write check. P is where the text is, Cap how many characters it holds. }
   TTraceText = record
+    P: PWideChar;
+    N, Cap: Integer;
     C: array of WideChar;
-    N: Integer;
+    F: array[0..TRACE_INLINE - 1] of WideChar;
   end;
 
 const
@@ -4477,10 +4488,20 @@ const
   TRACE_MORE_OPEN: UnicodeString = #10'    ... ';
   TRACE_MORE_CLOSE: UnicodeString = ' more frames';
 
+procedure TraceGrow(var B: TTraceText; L: Integer); noinline;
+var NewCap: Integer;
+begin
+  if 2 * B.Cap > B.N + L + 256 then NewCap := 2 * B.Cap else NewCap := B.N + L + 256;
+  SetLength(B.C, NewCap);
+  { the text so far moves off the stack the first time }
+  if B.P = @B.F[0] then Move(B.F[0], B.C[0], B.N * SizeOf(WideChar));
+  B.P := @B.C[0];
+  B.Cap := NewCap;
+end;
+
 procedure TraceRoom(var B: TTraceText; L: Integer); inline;
 begin
-  if B.N + L > Length(B.C) then
-    if 2 * Length(B.C) > B.N + L + 256 then SetLength(B.C, 2 * Length(B.C)) else SetLength(B.C, B.N + L + 256);
+  if B.N + L > B.Cap then TraceGrow(B, L);
 end;
 
 procedure TracePut(var B: TTraceText; const T: UnicodeString);
@@ -4489,7 +4510,7 @@ begin
   L := Length(T);
   if L = 0 then Exit;
   TraceRoom(B, L);
-  Move(PWideChar(T)^, B.C[B.N], L * SizeOf(WideChar));
+  Move(PWideChar(T)^, B.P[B.N], L * SizeOf(WideChar));
   Inc(B.N, L);
 end;
 
@@ -4508,7 +4529,7 @@ begin
   TraceRoom(B, K);
   for I := K - 1 downto 0 do
   begin
-    B.C[B.N] := D[I];
+    B.P[B.N] := D[I];
     Inc(B.N);
   end;
 end;
@@ -4522,8 +4543,9 @@ function StackFramesText(AShown: Boolean = False): UnicodeString;
 var I, N, Skipped, PC, L, C: Integer; T: PFuncTemplate; Nm: UnicodeString; Raising, UserSrc: Boolean;
   B: TTraceText;
 begin
-  B.C := nil;
+  B.P := @B.F[0];
   B.N := 0;
+  B.Cap := TRACE_INLINE;
   N := 0;
   Skipped := 0;
   Raising := NativeRaising;
@@ -4584,7 +4606,7 @@ begin
     TracePut(B, TRACE_MORE_CLOSE);
   end;
   SetLength(Result, B.N);
-  if B.N > 0 then Move(B.C[0], PWideChar(Result)^, B.N * SizeOf(WideChar));
+  if B.N > 0 then Move(B.P^, PWideChar(Result)^, B.N * SizeOf(WideChar));
 end;
 
 function StackFramesNow: UnicodeString;
@@ -10687,12 +10709,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..87] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..88] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef);
+    opDefFieldC, opDefEnumMember, opSetGlobal, opHasGlobalRef, opSetGlobalRef, opArgCount);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -11178,6 +11200,11 @@ procedure JitInterpretThread(AOn: Boolean);
 begin
   JitInterpretOnly := AOn;
   JitBlocked := JitBlockedNow;
+end;
+
+function JitRunsHere: Boolean;
+begin
+  Result := {$IFDEF GOCCIA_JIT}(JitEnabled = 1) and not JitBlockedNow{$ELSE}False{$ENDIF};
 end;
 
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -13381,6 +13408,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
+      opArgCount: R[A] := MkInt(Fr^.Argc);
       opSuperCallUp:
         begin
           Fr^.PC := PC;
