@@ -988,9 +988,12 @@ begin
     Done := Engine.InjectModuleGlobals(UnicodeString(Dir + 'late-globals.mjs'), Err);
     Check(not Done and (Pos('''app:comes-later'' comes later, and nothing can wait for it here', string(Err)) > 0),
       'a set-up load cannot wait: ' + string(Err));
+    CheckWaits(Engine.Start(Dir + 'owed.mjs', 'import "app:comes-later"; console.log("owed");'), 'an entry beside it');
     Host.Ready.Values['app:comes-later'] := 'export { };';
     Done := Engine.InjectModuleGlobals(UnicodeString(Dir + 'late-globals.mjs'), Err);
     Check(Done, 'the provider is asked again: ' + string(Err));
+    CheckDone(Host.Step, 'an entry that waited for what a set-up load was given');
+    Expect(Host.Printed, 'owed', 'an entry that waited for what a set-up load was given');
     Host.TakeAsked;
 
     { no callback any more: the names are unknown again, and a module it supplied stays }

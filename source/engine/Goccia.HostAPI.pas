@@ -2392,7 +2392,9 @@ begin
       begin
         if LoadMayWait then LateModules.AddOrSetValue(Key, Late);
         Exit(HOST_MODULE_LATER);
-      end;
+      end
+    { this load could not wait and has the module: so do the imports that wait for it }
+    else if Owed and (Answer.Kind in [mpaSource, mpaBytecode]) then SupplyModule(Key, Answer);
   end;
   case Answer.Kind of
     mpaFailed:
@@ -2434,7 +2436,6 @@ begin
         Name.Supplied := True;
         FallbackNames.AddOrSetValue(Key, Name);
       end;
-    HOST_MODULE_LATER: ;
     else ReleaseFallbackName(Key);
   end;
 end;
