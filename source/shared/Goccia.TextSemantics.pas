@@ -528,7 +528,7 @@ end;
 
 function UTF16StringHash(const AText: string): Cardinal;
 begin
-  Result := HashUnicodeString(AText);
+  Result := HashUTF16Units(PWideChar(AText), Length(AText));
 end;
 
 function UTF16CodeUnitLength(const AText: string): Integer;

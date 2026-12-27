@@ -501,7 +501,7 @@ begin
   SurrogatePair := HIGH_SURROGATE + LOW_SURROGATE;
   Expect<Boolean>(UTF16StringsEqual(GRINNING_FACE, SurrogatePair))
     .ToBe(True);
-  Expect<Integer>(UTF16StringHash(GRINNING_FACE)).ToBe(
+  Expect<Cardinal>(UTF16StringHash(GRINNING_FACE)).ToBe(
     UTF16StringHash(SurrogatePair));
   Expect<Boolean>(UTF16StringsEqual('a', 'b')).ToBe(False);
   Expect<Boolean>(UTF16StringsEqual(#$00E9, #$00E8)).ToBe(False);

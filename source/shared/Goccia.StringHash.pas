@@ -14,6 +14,7 @@ unit Goccia.StringHash;
   (insertion order for the ordered maps), never in hash order, so that output stays the same from run to run. }
 
 {$I Goccia.inc}
+{$POINTERMATH ON}
 
 interface
 
@@ -32,8 +33,8 @@ function StringHashFinish(H: Cardinal): Cardinal; {$IFDEF FPC}inline;{$ENDIF}
 
 function HashUTF16Units(P: PWideChar; ALength: Integer): Cardinal;
 function HashBytes(P: PByte; ALength: Integer): Cardinal;
-function HashUnicodeString(const AText: UnicodeString): Cardinal;
-function HashRawByteString(const AText: RawByteString): Cardinal;
+function HashUnicodeString(const AText: UnicodeString): Cardinal; {$IFDEF FPC}inline;{$ENDIF}
+function HashRawByteString(const AText: RawByteString): Cardinal; {$IFDEF FPC}inline;{$ENDIF}
 
 type
   { for a TDictionary keyed by text a script or a file supplies; such a dictionary is searched, never walked, since
@@ -88,23 +89,31 @@ end;
 
 function HashUTF16Units(P: PWideChar; ALength: Integer): Cardinal;
 var
-  I: Integer;
   H: Cardinal;
+  Stop: PWideChar;
 begin
   H := StringHashStart;
-  for I := 0 to ALength - 1 do
-    H := (H xor Ord(P[I])) * STRING_HASH_PRIME;
+  Stop := P + ALength;
+  while P < Stop do
+  begin
+    H := (H xor Ord(P^)) * STRING_HASH_PRIME;
+    Inc(P);
+  end;
   Result := StringHashFinish(H);
 end;
 
 function HashBytes(P: PByte; ALength: Integer): Cardinal;
 var
-  I: Integer;
   H: Cardinal;
+  Stop: PByte;
 begin
   H := StringHashStart;
-  for I := 0 to ALength - 1 do
-    H := (H xor P[I]) * STRING_HASH_PRIME;
+  Stop := P + ALength;
+  while P < Stop do
+  begin
+    H := (H xor P^) * STRING_HASH_PRIME;
+    Inc(P);
+  end;
   Result := StringHashFinish(H);
 end;
 
