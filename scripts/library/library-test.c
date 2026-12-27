@@ -512,7 +512,8 @@ static void end_pool(void) {
 static void nothing_stays_behind(void) {
   expect_steady("engines one after another on a thread", engine_on_this_thread, 4, 16, 4096);
   expect_steady("engines on threads that end, 4 at a time", engines_on_new_threads, 2, 6, 8192);
-  /* such a thread keeps the part of its stack that it used, which the limit allows for */
+  /* such a thread keeps the part of its stack that it used and the place of the library's thread variables, 56 and
+     82 KiB on Linux x64, which the limit allows for */
   expect_steady("engines on threads that live on", engine_on_a_pool_thread, 4, POOL - 4, 8192);
   end_pool();
 }
