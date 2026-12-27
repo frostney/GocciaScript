@@ -1,0 +1,94 @@
+# Every thread compiles its own code, which names the thread's variables by their distance
+
+**Date:** 2026-12-27
+**Area:** `jit`, `engine`, `embedding`
+**Supersedes in part:** [ADR 0276](0276-compiled-code-keeps-a-runs-limits.md): that one thread compiles at a time, and
+`JitClaimThread` and `JitReleaseThread`, which handed the JIT from thread to thread. Its other decisions stand, and
+`JitInterpretThread` still keeps a thread in the interpreter.
+**Related:** [The JIT](../bytecode-vm.md), [Shared Library](../build-system.md#shared-library),
+[ADR 0186](0186-g2-serializes-every-core-before-new-jit-code-runs.md),
+[ADR 0194](0194-jit-code-mappings-are-sealed-read-execute.md),
+[ADR 0274](0274-engine-clone-from-a-verified-image.md),
+[ADR 0387](0387-a-thread-holds-several-engines-and-a-call-makes-its-own-current.md),
+[#3514](https://github.com/frostney/GocciaScript/issues/3514), [#823](https://github.com/frostney/GocciaScript/issues/823)
+
+## Context
+
+The engine's state is its thread's threadvars. Compiled code named them by their distance from `%fs`, the register that
+points at a thread's own data on Linux x86-64. In a program that distance is the same constant in every thread. In a
+library that the host opens with `dlopen` it is not: the system gives each thread its variables on first use, in a
+block somewhere on the heap, so the JIT turned itself off there.
+
+One thread of a process compiled, and the others ran the interpreter: the compiler's buffers were the process's, and so
+were the stubs that all compiled code calls. A host with an engine for each request, or a test runner with a worker for
+each core, had compiled code on one of them.
+
+## Decision
+
+**Compiled code belongs to the thread that compiled it, and reaches the thread's variables at a fixed distance from the
+instruction itself** (RIP-relative addressing).
+
+- **Code lies near the variables.** `JitMapNear` maps it within 2,000 MiB of the thread's block, so that the signed
+  32-bit displacement reaches. `JitPublish` writes each displacement once the place is known. No register is given up,
+  and nothing changes at an entry, a return, a call into Pascal or an exception. A program and a library run the same
+  code. A host that uses `gs` finds it untouched, also in a signal handler that interrupts compiled code.
+- **The compiler's variables are threadvars, and the shared stubs are the thread's.** Threads compile at the same time
+  without a lock. No code is seen by another thread, so an engine that ends takes nothing away from one. Several engines
+  of a thread (ADR 0387) share the stubs, which read the thread's variables, whichever engine they are at that moment;
+  a function's code goes with its engine. The last engine of a thread that compiled frees the stubs and the buffers.
+- **Without a place, the engine interprets.** When the address space near the block is taken, or a limit refuses the
+  mapping, the engine stops compiling, keeps the code it has, and the library's `goccia_engine_jit` gives 0 if it has
+  none.
+- **Threads of the engine's own that end after one short task interpret**, such as those that capture an image for
+  cloned engines (ADR 0274).
+
+## Alternatives
+
+Each was built into the engine and run on the 438 benchmarks, in a program and in a library opened with `dlopen`, on six
+runners with five models of processor, five runs at another place of the stack each. The figures are the geometric means
+of the medians against the program as it was:
+
+| How compiled code reaches the variables | In a program | In a library |
+| --- | ---: | ---: |
+| `%fs` and a constant, as before | 1.000 | does not work |
+| `%gs`, set to the block on every way in and back on every way out | 1.000 | 0.862 |
+| A base register of the engine's own (`r15`) | 0.997 | 0.861 |
+| RIP-relative, the choice | 1.000 | 0.865 |
+
+- **`%gs`** costs on each way in and out: 11 to 29 ns with the instructions that read and write it directly, and 0.4 to
+  1.3 µs with the system call that older kernels and processors need. A signal handler of the host's that arrives while
+  a script runs sees the engine's `gs`.
+- **A base register** takes one from the optimizing tier, and every stub and callback has to keep it.
+- **The distance from `%fs`, read when the library is loaded,** works only for variables in the block that the system
+  reserves at the start of the process. It keeps at most a few hundred bytes free there for libraries that come later,
+  and the engine has 84 KiB of variables. The distance to a block of its own differs from thread to thread.
+- **A lock around one shared compiler** would keep one copy of the code, but the code of every thread would then need the
+  variables' address handed to it, which is the base register again.
+
+## Consequences
+
+- A program's compiled code runs as fast as before.
+- A library runs scripts compiled, at 0.84 to 0.88 of the program's speed on the 438 benchmarks, depending on the
+  processor. Compiled code is not what differs. The engine's own Pascal code asks the system for the address of its
+  variables once in each routine that uses one (`__tls_get_addr`), and small routines, such as those that allocate or
+  read a property, do little else. Building a program as position-independent code, without that call, costs it about 1%.
+- Each thread that compiles has the code, the stubs and the compiler's buffers for itself.
+  A host whose threads each make an engine and run one script, medians of seven runs on four cores of an AMD EPYC
+  9V45. Before, the main thread held the JIT, as in any host that did not hand it on, so no script was compiled:
+
+  | | Time before | Time now | Memory before | Memory now |
+  | --- | ---: | ---: | ---: | ---: |
+  | 32 threads, 40 million loop steps each | 11.5 s | 2.8 s | 128.0 MiB | 132.5 MiB |
+  | 32 threads, 280,000 loop steps each | 149 ms | 102 ms | 128.0 MiB | 132.4 MiB |
+
+  The JavaScript suite in `GocciaTestRunner`, whose files are short and where one of the workers compiled before, takes
+  82 to 84 s in place of 81 to 82 s, 6% more processor time and up to 3% more memory: compiling does not pay for itself
+  there.
+- `JitClaimThread`, `JitReleaseThread` and `JitTakeThread` are gone: a host has no thread to choose. Runs whose engines
+  have a thread each compile without them, and a thread that should interpret says `JitInterpretThread(True)`.
+- An engine that is not freed before its thread ends leaves its code behind, as it leaves its heap (ADR 0387).
+- `scripts/engine/jit-thread-test.pas` compiles, runs and frees engines on several threads at once, and
+  `scripts/library/library-test.c` does so from C, compares the host's registers after every call and callback while
+  signals arrive, fills the address space near the variables, and checks that no mapping of code is left after the last
+  engine, after `goccia_shutdown` and after `dlclose`. The JavaScript suite and the JIT's own tests also run with the
+  engine built as a library (`scripts/library/program-as-library.sh`).
