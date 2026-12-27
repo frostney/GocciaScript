@@ -10,6 +10,7 @@ uses
 
   Goccia.FileUtils,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
   Goccia.TextEncoding;
 
 type
@@ -1703,7 +1704,7 @@ begin
     locale gives a process another since ADR 0340 }
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseFileSystemCodePage(CODE_PAGES[I]);
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
     try
       Listed := ListHostDirectory(FTempDir, Entries);
     finally
@@ -2129,17 +2130,12 @@ begin
   DirectoryPath := FTempDir + PathDelim + Char($20AC);
   { nothing has this name }
   MissingPath := FTempDir + PathDelim + Char($00E8) + '.txt';
-  Saved := UseProcessCodePage(CP_UTF8);
-  try
-    Expect<Boolean>(ForceDirectories(DirectoryPath)).ToBe(True);
-  finally
-    RestoreProcessCodePages(Saved);
-  end;
+  Expect<Boolean>(ForceDirectories(DirectoryPath)).ToBe(True);
   { these calls send UTF-8 whatever the file-system code page is, though no
     locale gives a process another since ADR 0340 }
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseFileSystemCodePage(CODE_PAGES[I]);
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
     try
       Read := ReadRegularHostFileBytes(FilePath, Bytes, Error);
       FileFound := UTF8HostFileExists(FilePath);

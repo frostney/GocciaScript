@@ -12,6 +12,7 @@ Endpoints:
   GET  /redirect-chain/<n> — 307 → /redirect-chain/<n-1>; /redirect-chain/0 → /json
   GET  /bytes/<n>     — 200 with a body of <n> "a" bytes (application/octet-stream)
   GET  /coded/<coding>[/bad] — 200 "decoded text" with that Content-Encoding (gzip or deflate); /bad: cut short
+  GET  /broken/<case> — a response whose framing is wrong: short, chunk-cut, chunk-size, chunk-end, length, lengths
   GET  /status/<code> — responds with <code> and empty body
   GET  /wave/<tag>    — 200 "ok" once the 16-request wave it arrived in is complete
                         (request i waits until 16 * (i // 16 + 1) have arrived, at most 10 s)
@@ -213,6 +214,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path.startswith("/broken/"):
+            chunked = b"Transfer-Encoding: chunked\r\n\r\n"
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n" + {
+                "short": b"Content-Length: 10\r\n\r\nabc",
+                "chunk-cut": chunked + b"2\r\nab\r\n",
+                "chunk-size": chunked + b"zz\r\nab\r\n0\r\n\r\n",
+                "chunk-end": chunked + b"2\r\nabXX0\r\n\r\n",
+                "length": b"Content-Length: 1x\r\n\r\na",
+                "lengths": b"Content-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+            }[self.path.split("/")[2]])
+            self.close_connection = True
         elif self.path.startswith("/status/"):
             raw_code = self.path.rsplit("/", 1)[-1]
             try:

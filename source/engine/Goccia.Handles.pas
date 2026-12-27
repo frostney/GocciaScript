@@ -22,7 +22,7 @@ unit Goccia.Handles;
 interface
 
 uses
-  SysUtils, Goccia.Core, Goccia.VM;
+  SysUtils, Goccia.Core, Goccia.EngineSwitch, Goccia.VM;
 
 const
   { the slots of a table's first block (a power of two); each block after it has as many as all before it }
@@ -199,7 +199,7 @@ type
     { AValue as a global constant of every script and module compiled from now on; a TypeError for a name that a
       built-in or a script has }
     procedure DefineGlobal(const AName: UnicodeString; const AValue: TGocciaHandle);
-    { ---- raw values, for code that also uses the engine's own routines ---- }
+    { ---- raw values, for code that also uses the engine's own routines: refused while another engine is current ---- }
     function FromRaw(AValue: TValue): TGocciaHandle;
     { right until the next allocation: root it as any TValue }
     function ToRaw(const AHandle: TGocciaHandle): TValue;
@@ -217,6 +217,9 @@ type
 
   { one use of the table from the host: what it opened and has to undo }
   TValuesUse = record
+    { Switched: the use made its engine current }
+    Switched: Boolean;
+    Engine: TEngineUse;
     Base: Integer;
     { Nested: script run inside an entry. Kept is what ran before it, for an exception of the host's that a caller
       further out catches: the entry goes on without the calls it left }
@@ -256,6 +259,8 @@ type
     FNumber: Int64;
     FThread: TThreadID;
     FEnded: LongInt;
+    { the engine's, gone with it: not looked at once FEnded }
+    FState: TEngineState;
     FOpen: TValuesOpen;
     FClose: TValuesClose;
     FBlocks: array[0..HANDLE_BLOCKS - 1] of PHandleSlot;
@@ -291,6 +296,7 @@ type
     function TryLower(ASlot: PHandleSlot; ATurn: UInt32; out ALast: Boolean): Boolean;
     procedure CheckUsable; inline;
     procedure RefuseUse;
+    procedure NeedCurrent;
     procedure RefuseHandle(const AHandle: TGocciaHandle);
     function HeldSlot(const AHandle: TGocciaHandle): PHandleSlot;
     function ValueOf(const AHandle: TGocciaHandle): TValue; inline;
@@ -300,6 +306,9 @@ type
     procedure CloseTo(AIndex: Integer);
     procedure BeginUse(out AUse: TValuesUse; ARunsScript: Boolean);
     procedure EndUse(var AUse: TValuesUse);
+    procedure BeginOther(out AUse: TValuesUse; ARunsScript: Boolean);
+    procedure StartUse(out AUse: TValuesUse; ARunsScript: Boolean);
+    procedure FinishUse(var AUse: TValuesUse);
     function Give(var AUse: TValuesUse; AOk: Boolean; AValue: TValue): TGocciaHandle;
     procedure Need(var AUse: TValuesUse; AOk: Boolean);
     function PushKey(const AName: UnicodeString): Boolean;
@@ -320,7 +329,7 @@ type
     function CallFunction(ARow: Integer; AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
     procedure Visit;
   public
-    constructor Create(AOpen: TValuesOpen; AClose: TValuesClose);
+    constructor Create(AState: TEngineState; AOpen: TValuesOpen; AClose: TValuesClose);
     destructor Destroy; override;
     { the engine ends: every handle and scope is gone, and each function's clean-up that has not run runs now. On the
       engine's thread, before its heap goes }
@@ -470,11 +479,12 @@ end;
 
 { ---- the table ---- }
 
-constructor TGocciaValues.Create(AOpen: TValuesOpen; AClose: TValuesClose);
+constructor TGocciaValues.Create(AState: TEngineState; AOpen: TValuesOpen; AClose: TValuesClose);
 begin
   inherited Create;
   FNumber := InterLockedExchangeAdd64(EngineNumbers, 1) + 1;
   FThread := GetCurrentThreadId;
+  FState := AState;
   FOpen := AOpen;
   FClose := AClose;
   EngineValues := Self;
@@ -612,19 +622,26 @@ begin
   if FScopeCount > 0 then AddToScope(Result);
 end;
 
+{ enough for what touches the table alone, which is right while another engine is current }
 procedure TGocciaValues.CheckUsable; inline;
 begin
   if (ValuesNow <> Self) or FCleaning then RefuseUse;
 end;
 
+{ why the engine cannot be used here; nothing when it only is not the current one }
 procedure TGocciaValues.RefuseUse;
 begin
   if FEnded <> 0 then raise ValueError(gvsEngineEnded, 'The engine of these values was freed');
-  if (FThread = GetCurrentThreadId) and FCleaning then
-    raise ValueError(gvsRefused, 'A clean-up of the host''s may only release handles');
-  if FThread = GetCurrentThreadId then
-    raise ValueError(gvsRefused, 'Another engine took this thread since: the engine of these values cannot run');
-  raise ValueError(gvsWrongThread, 'These values belong to an engine on another thread, which may only release them');
+  if FThread <> GetCurrentThreadId then
+    raise ValueError(gvsWrongThread, 'These values belong to an engine on another thread, which may only release them');
+  if FCleaning then raise ValueError(gvsRefused, 'A clean-up of the host''s may only release handles');
+end;
+
+procedure TGocciaValues.NeedCurrent;
+begin
+  CheckUsable;
+  if ValuesNow <> Self then
+    raise ValueError(gvsRefused, 'Another engine is current on this thread: raw values need TGocciaEngine.MakeCurrent');
 end;
 
 procedure TGocciaValues.RefuseHandle(const AHandle: TGocciaHandle);
@@ -794,8 +811,28 @@ end;
 
 procedure TGocciaValues.BeginUse(out AUse: TValuesUse; ARunsScript: Boolean);
 begin
+  if (ValuesNow <> Self) or FCleaning then BeginOther(AUse, ARunsScript) else StartUse(AUse, ARunsScript);
+end;
+
+{ a use that makes its engine current }
+procedure TGocciaValues.BeginOther(out AUse: TValuesUse; ARunsScript: Boolean);
+var Use: TEngineUse;
+begin
+  RefuseUse;
+  FState.BeginUse(Use);
+  try
+    StartUse(AUse, ARunsScript);
+  except
+    FState.EndUse(Use);
+    raise;
+  end;
+  AUse.Engine := Use;
+  AUse.Switched := True;
+end;
+
+procedure TGocciaValues.StartUse(out AUse: TValuesUse; ARunsScript: Boolean);
+begin
   AUse := Default(TValuesUse);
-  CheckUsable;
   RunDueCleanUps;
   AUse.RunsScript := ARunsScript;
   AUse.Opened := FOpen(ARunsScript);
@@ -809,6 +846,20 @@ begin
 end;
 
 procedure TGocciaValues.EndUse(var AUse: TValuesUse);
+begin
+  if not AUse.Switched then
+  begin
+    FinishUse(AUse);
+    Exit;
+  end;
+  try
+    FinishUse(AUse);
+  finally
+    FState.EndUse(AUse.Engine);
+  end;
+end;
+
+procedure TGocciaValues.FinishUse(var AUse: TValuesUse);
 var E: EGocciaValueError;
 begin
   if TempTop > AUse.Base then PopRoots(TempTop - AUse.Base);
@@ -910,9 +961,16 @@ begin
 end;
 
 function TGocciaValues.GlobalObject: TGocciaHandle;
+var U: TEngineUse;
 begin
   CheckUsable;
-  Result := Take(GlobalObj);
+  if ValuesNow = Self then Exit(Take(GlobalObj));
+  FState.BeginUse(U);
+  try
+    Result := Take(GlobalObj);
+  finally
+    FState.EndUse(U);
+  end;
 end;
 
 function TGocciaValues.NewBoolean(AValue: Boolean): TGocciaHandle;
@@ -1400,10 +1458,17 @@ begin
 end;
 
 procedure TGocciaValues.Throw(const AValue: TGocciaHandle);
+var U: TEngineUse; Error: EGocciaValueError;
 begin
   CheckUsable;
-  Pending := ValueOf(AValue);
-  raise ScriptError;
+  FState.BeginUse(U);
+  try
+    Pending := ValueOf(AValue);
+    Error := ScriptError;
+  finally
+    FState.EndUse(U);
+  end;
+  raise Error;
 end;
 
 procedure TGocciaValues.ThrowError(const AName, AMessage: UnicodeString);
@@ -1435,13 +1500,13 @@ end;
 
 function TGocciaValues.FromRaw(AValue: TValue): TGocciaHandle;
 begin
-  CheckUsable;
+  NeedCurrent;
   Result := Take(AValue);
 end;
 
 function TGocciaValues.ToRaw(const AHandle: TGocciaHandle): TValue;
 begin
-  CheckUsable;
+  NeedCurrent;
   Result := ValueOf(AHandle);
 end;
 
@@ -1609,10 +1674,12 @@ begin
 end;
 
 procedure TGocciaValues.RunCleanUps;
-var Row: Integer; CleanUp: TGocciaCleanUp; Data: Pointer;
+var Row: Integer; CleanUp: TGocciaCleanUp; Data: Pointer; U: TEngineUse;
 begin
   if FCleaning then Exit;
   FCleaning := True;
+  { a clean-up may use another engine }
+  FState.BeginUse(U);
   try
     while FDueFunction <> 0 do
     begin
@@ -1625,6 +1692,7 @@ begin
       if Assigned(CleanUp) then CleanUp(Data);
     end;
   finally
+    FState.EndUse(U);
     FCleaning := False;
   end;
 end;

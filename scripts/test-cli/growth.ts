@@ -34,9 +34,9 @@ import { normalizeLineEndings, runLoaderJson } from "./assertions";
  * larger against FACTOR runs of the smaller comes to about 1 for linear
  * work, less when a cost that does not grow with the size weighs in, and
  * about FACTOR for quadratic work, less such a cost there too. */
-const GROWTH_FACTOR = 8;
+export const GROWTH_FACTOR = 8;
 /** Rounds of one stretch of each size, alternating which goes first. */
-const GROWTH_ROUNDS = 9;
+export const GROWTH_ROUNDS = 9;
 
 /** The work a growth check times, as the text of a module. */
 export interface GrowthWork {
@@ -53,6 +53,9 @@ export interface GrowthWork {
   runs: string;
   /** Loader arguments the module needs, such as "--experimental-ast". */
   args?: string[];
+  /** `work` returns a promise, which the timing awaits, as an `import()` of
+   * a module does. */
+  async?: boolean;
 }
 
 /**
@@ -64,6 +67,26 @@ export interface GrowthWork {
  */
 export function growthProgram(work: GrowthWork, smallSize: number, rounds = GROWTH_ROUNDS): string {
   const sizes = [smallSize, smallSize * GROWTH_FACTOR];
+  if (work.async) return `${work.source}
+const inputs = ${JSON.stringify(sizes)}.map((size) => prepare(size));
+const read = async (index, times) => {
+  const start = performance.now();
+  for (const _ of Array.from({ length: times })) await work(inputs[index]);
+  return performance.now() - start;
+};
+await read(0, 1);
+const rounds = [];
+for (const round of Array.from({ length: ${rounds} }, (_, i) => i)) {
+  if (round % 2 === 0) {
+    const small = await read(0, ${GROWTH_FACTOR});
+    rounds.push([small, await read(1, 1)]);
+  } else {
+    const large = await read(1, 1);
+    rounds.push([await read(0, ${GROWTH_FACTOR}), large]);
+  }
+}
+console.log(JSON.stringify(rounds));
+`;
   return `${work.source}
 const inputs = ${JSON.stringify(sizes)}.map((size) => prepare(size));
 const read = (index, times) => {

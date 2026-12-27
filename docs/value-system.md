@@ -8,7 +8,7 @@
 - **Heap cells, not classes** — Strings, symbols, BigInts, accessors, value arrays, upvalues and objects are cells with an 8-byte header (`TCellHeader`). There is no class hierarchy: an object is one record, `TObj`, and its `OKind` byte says which exotic or built-in behaviour applies.
 - **Shapes** — An object's property keys, attributes and prototype live in its shape (`TShape`), shared through a transition tree; values live in the object's slots. Inline caches key on the shape.
 - **Spec operations as routines** — Property access (`GetV`, `SetV`, `GetFromObject`), conversions (`ToPrimitiveHint`, `ToNumberV`, `ToStringV`, `ToPropKey`) and the descriptor-level internal methods (`Goccia.ObjModel`) are plain functions that return `False` with the exception in `Pending`.
-- **Per-realm intrinsics** — Built-in prototypes are threadvars of the running realm (`ObjectProto`, `ArrayProto`, ...), swapped by `SwitchRealm`; one engine per thread owns them.
+- **Per-realm intrinsics** — Built-in prototypes are threadvars of the running realm (`ObjectProto`, `ArrayProto`, ...), swapped by `SwitchRealm`; they belong to the thread's current engine.
 
 The value system is the foundation of GocciaScript's runtime. [Engine design](engine/design.md) gives the short version; this page is the contributor's reference for how values, objects and conversions work in `source/engine`.
 

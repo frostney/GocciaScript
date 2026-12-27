@@ -47,7 +47,8 @@ implementation
 uses
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   {$IF DEFINED(LINUX) AND NOT DEFINED(LAKON)}BaseUnix, Syscall, UnixType,{$IFEND}
-  SysUtils;
+  SysUtils,
+  Goccia.ThreadState;
 
 {$IFDEF FPC}{$OPTIMIZATION NOAUTOINLINE}{$ENDIF}
 function NativeStackPosition: NativeUInt;
@@ -374,15 +375,15 @@ begin
 end;
 
 threadvar
-  { thread-owned: the thread's own stack }
+  { pre-engine: an engine's, which can keep a reserve of the stack (SetNativeStackLimit), and the thread's without one }
   GNativeStackLimit: NativeUInt;
-  { thread-owned: the thread's own stack }
+  { pre-engine: an engine's, which can keep a reserve of the stack (SetNativeStackLimit), and the thread's without one }
   GNativeStackIsSmall: Boolean;
   { thread-owned: the thread's own stack }
   GNativeStackLow: NativeUInt;
   { thread-owned: the thread's own stack }
   GNativeStackSize: NativeUInt;
-  { thread-owned: the thread's own stack }
+  { pre-engine: an engine's, which can keep a reserve of the stack (SetNativeStackLimit), and the thread's without one }
   GNativeStackLimitFound: Boolean;
 
 function FindNativeStackLimit: NativeUInt;
@@ -457,5 +458,8 @@ begin
     (NativeStackPosition - GNativeStackLow <
       GNativeStackSize - GNativeStackSize div 4);
 end;
+
+initialization
+  {$I Goccia.NativeStackBounds.ThreadState.inc}
 
 end.

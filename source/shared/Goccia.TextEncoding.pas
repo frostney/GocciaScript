@@ -64,8 +64,6 @@ function TryEncodeUTF8(const AText: string; out ABytes: TBytes;
   since the host would read it only up to there. }
 function TryEncodeUTF8NullTerminated(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
-function TryEncodeASCIINullTerminated(const AText: string; out ABytes: TBytes;
-  out AErrorOffset: Integer): Boolean;
 function EncodeUTF8WithReplacement(const AText: string): TBytes;
 function CodePointToUTF16(const ACodePoint: Cardinal): string;
 { Appends AByte to ABuffer percent-encoded: '%' and its two hexadecimal
@@ -582,27 +580,6 @@ begin
   ByteLength := Length(ABytes);
   SetLength(ABytes, ByteLength + 1);
   ABytes[ByteLength] := 0;
-end;
-
-function TryEncodeASCIINullTerminated(const AText: string;
-  out ABytes: TBytes; out AErrorOffset: Integer): Boolean;
-var
-  I: Integer;
-begin
-  AErrorOffset := -1;
-  SetLength(ABytes, Length(AText) + 1);
-  for I := 1 to Length(AText) do
-  begin
-    if Ord(AText[I]) > $7F then
-    begin
-      AErrorOffset := I - 1;
-      SetLength(ABytes, 0);
-      Exit(False);
-    end;
-    ABytes[I - 1] := Byte(Ord(AText[I]));
-  end;
-  ABytes[Length(AText)] := 0;
-  Result := True;
 end;
 
 function EncodeUTF8WithReplacement(const AText: string): TBytes;

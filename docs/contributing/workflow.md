@@ -7,12 +7,12 @@
 - **Local setup** — Install Lefthook for pre-commit formatting, then `lefthook install`
 - **Change workflow** — Git and pull request mechanics follow known-good-route `git-workflow`; a GocciaScript change adds spec verification, tests, and docs or ADR updates
 - **Pull request titles** — Conventional Commits, because `cliff.toml` builds the changelog from the squash-merge subject
-- **Verification** — Run the JavaScript suite before every push: `./build.pas testrunner` and `./build/GocciaTestRunner -P tests` ([Testing requirements](../../CONTRIBUTING.md#3-testing-requirements) explains `-P`)
+- **Verification** — Run the JavaScript suite before every push: `lwpt build testrunner` and `./build/GocciaTestRunner -P tests`, after `bash fixtures/ffi/build.sh` in a new checkout ([Testing requirements](../../CONTRIBUTING.md#3-testing-requirements) explains `-P`)
 - **After a merge** — `main` is delivered without a further step: CI runs on it, docs changes go live on the website, and a later nightly prerelease, built from a passing `main` commit that contains the merge, carries the programs ([After a merge](#after-a-merge)); `git-workflow`'s clean-up removes a merged worktree that holds only generated files ([Merged worktrees](#merged-worktrees))
 
 ## Local setup
 
-After cloning, install [Lefthook](https://github.com/evilmartians/lefthook) so `./format.pas` runs on pre-commit:
+After cloning, install [Lefthook](https://github.com/evilmartians/lefthook) so `lwpt format` runs on pre-commit:
 
 ```bash
 # macOS
@@ -94,7 +94,8 @@ stacked branch also needs a [full CI](#full-ci) run before it is marked ready.
 ## Verify changes
 
 ```bash
-./build.pas testrunner
+lwpt build testrunner
+bash fixtures/ffi/build.sh  # once in a new checkout: the library the FFI tests load
 ./build/GocciaTestRunner -P tests
 ```
 
@@ -108,7 +109,8 @@ When you change a unit that a `*.Test.pas` program tests, also run the Pascal un
 The PR workflow builds and tests on ubuntu-latest x64, where its `wasm` job
 also tests the WebAssembly build. Its `win32-link` job cross-compiles the
 production programs for `i386-win32` to check their
-[SafeSEH inputs](win32-safeseh.md), with `pr.yml`'s own compiler settings,
+[SafeSEH inputs](win32-safeseh.md) and its `win32-tests` job runs that target's
+Pascal tests, with `pr.yml`'s own compiler settings,
 and runs none of them. The Engine workflow runs the JavaScript suite on the
 other platforms. Full CI (`ci.yml`,
 six targets including Windows, macOS and AArch64) runs only on `main`, tags,
@@ -236,8 +238,8 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 
 | Path | Written again by |
 |---|---|
-| `source/units/Goccia.Version.Generated.inc` | `build.pas` |
 | `fixtures/ffi/libfixture.dylib`, `.so`, `.dll`, `fixtures/ffi/.link/` | `fixtures/ffi/build.sh` |
+| `.lwpt/sessions/`, `.lwpt/workers/`, `.lwpt/install.lock` | `lwpt` |
 | `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
 | `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)), and `build-docs-search.ts` in its `dev` and `build` ([The docs search](../../website/README.md#the-docs-search)) |
 | `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
@@ -245,6 +247,10 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 A change that adds an ignored path a build or a script writes adds it to that
 file. A path that can hold something a person asked for or put there stays
 out: `tmp/`, where commands write the results and probes they were asked for,
+`.lwpt/edits/`, where `lwpt patch` keeps a dependency someone is editing,
+`.lwpt/tmp/`, where an interrupted `lwpt install` leaves the copies it restores,
+`.lwpt/session-roots`, which names session directories outside the worktree that
+only `lwpt repair` run here cleans up,
 and `.goccia/`, the package cache of provider imports, which no build writes.
 `website/vendor/` is listed whole although an offline build
 (`SKIP_VENDOR_FETCH=1`) uses engines placed there by hand: the clean-up removes

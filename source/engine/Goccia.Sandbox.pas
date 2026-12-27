@@ -20,6 +20,9 @@ uses
   Goccia.Sandbox.Context, Goccia.Core;
 
 { this thread's sandbox (nil: host mode); set before the thread's engine prepares its host }
+{ (TGocciaEngine.Sandbox uses InstallSandbox: the thread's engine is the one that gets the context. SetSandbox is for
+  the engine that the thread makes next, and refuses while the thread has an engine, which would be the one changed) }
+procedure InstallSandbox(Ctx: TGocciaSandboxContext);
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
 function CurrentSandbox: TGocciaSandboxContext;
 function SandboxActive: Boolean;
@@ -51,7 +54,8 @@ uses
   SysUtils, Math, Goccia.SandboxVirtualFileSystem, Goccia.SandboxGlob, Goccia.SandboxFuzzy, Goccia.SandboxShell, Goccia.Base64,
   Goccia.NativeLimits, Goccia.RegExp.VM, Goccia.Sandbox.FileSystemErrors, Goccia.Sandbox.Search, Goccia.VM, Goccia.Typed,
   Goccia.ObjModel, Goccia.TypedArrays,
-  Goccia.Modules, Goccia.EngineFault, Goccia.CapabilityAudit, Goccia.TextEncoding;
+  Goccia.Modules, Goccia.EngineFault, Goccia.EngineSwitch, Goccia.CapabilityAudit, Goccia.TextEncoding,
+  Goccia.ThreadState;
 
 const
   { the largest integer a Number holds exactly }
@@ -60,12 +64,12 @@ const
   MAX_ENCODE_DEPTH = 10000;
 
 threadvar
-  { thread-owned: SetSandbox installs the run's context before its engine exists }
+  { pre-engine: SetSandbox may install the run's context before its engine exists }
   Box: TGocciaSandboxContext;
-  { thread-owned: reset by SetSandbox with the context }
+  { pre-engine: reset by SetSandbox with the context }
   CeilingHit: Boolean;
   { a nested run's audit delivery failure ended this run (NestedFailure) }
-  { thread-owned: reset by SetSandbox with the context }
+  { pre-engine: reset by SetSandbox with the context }
   AuditFailureHit: Boolean;
 
 { ---- the virtual file system as the thread's files ---- }
@@ -117,6 +121,13 @@ begin
 end;
 
 procedure SetSandbox(Ctx: TGocciaSandboxContext);
+begin
+  if ThreadHasEngine or (EnginesOnThread > 0) then
+    raise Exception.Create('This thread has an engine: give an engine its sandbox with TGocciaEngine.Sandbox');
+  InstallSandbox(Ctx);
+end;
+
+procedure InstallSandbox(Ctx: TGocciaSandboxContext);
 begin
   Box := Ctx;
   CeilingHit := False;
@@ -1114,6 +1125,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Sandbox.ThreadState.inc}
   Progress := TProgress.Create;
 
 finalization

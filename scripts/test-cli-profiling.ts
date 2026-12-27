@@ -5,6 +5,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BENCHRUNNER, BUNDLER, RUNNER } from "./test-cli/binaries";
+import { expectGrowsLinearly, GROWTH_FACTOR, GROWTH_ROUNDS } from "./test-cli/growth";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
@@ -420,6 +421,78 @@ export function verifyTypeArgumentProbeBound(): void {
       });
       if (!(short > 0) || long > short * growth)
         throw new Error(`${what} (.ts) must cost at most ${growth} times the probe tokens at twice the depth: ${short} at 40 levels, ${long} at 80`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+/** The bound verifyCollidingModuleNamesStayLinear holds an import of eight times the names to, against eight
+ * imports of the smaller size. On Linux x86-64 this engine gave 1.34 and 1.42 for the DJB2-built names from source
+ * and from .gbc and 1.72 for the FNV-built ones from .gbc; the unseeded hashes before #3661 gave 6.81, 7.54 and
+ * 5.47. */
+const COLLIDING_NAMES_BOUND = 3;
+
+/** Names built to collide under a fixed hash load in time that grows with their count (#3661): each table that
+ * holds a program's or a file's names hashes them with a seed the process chooses when it starts. Two families of
+ * names, each of 2^k strings of k two-character blocks: "Ab" and "BA" share a DJB2 hash, and "AB" and
+ * "\u8041\u8042" share the low 16 bits of an unseeded FNV-1a hash, which a table of up to 65,536 slots indexes by.
+ * The work growth.ts times is an import of a module that exports one binding under each of n names, and a count of
+ * its namespace's keys; each run imports a copy of its own, all written before the clock starts. The bytecode pass
+ * imports the .gbc files by name, so it reads bytecode, not source. A table that keeps every name in one probe run
+ * takes about eight times as long, against the eight smaller imports, for eight times the names. The FNV-built
+ * names are imported from .gbc only: a 16-bit collision keeps them to 32,768, and at that size reading their source
+ * text costs most of an import, so the unseeded hash gave only 2.78 from source against 1.37 here, too close for a
+ * bound. The .gbc import reaches the same atom table. */
+export function verifyCollidingModuleNamesStayLinear(bins: { runner?: string; bundler?: string } = {}): void {
+  const tmp = mkdtemp("goccia-colliding-names-");
+  try {
+    // [blocks of the smaller size, the files imported]: an FNV-built name collides in tables of up to 65,536 slots,
+    // so its larger size, eight times the smaller, stays under that
+    const families: Record<string, [[string, string], number, string[]]> = {
+      djb2: [["Ab", "BA"], 10, [".mjs", ".gbc"]],
+      fnv: [["AB", "\u8041\u8042"], 12, [".gbc"]],
+    };
+    const mods = join(tmp, "mods");
+    mkdirSync(mods);
+    const specs: Record<string, Record<number, string[]>> = {};
+    for (const [family, [[zero, one], k]] of Object.entries(families)) {
+      specs[family] = {};
+      // the warm-up and GROWTH_FACTOR imports a round of the smaller size, one a round of the larger
+      for (const [blocks, copies] of [[k, 1 + GROWTH_ROUNDS * GROWTH_FACTOR], [k + 3, GROWTH_ROUNDS]]) {
+        const names = Array.from({ length: 1 << blocks }, (_, i) =>
+          "x" + Array.from({ length: blocks }, (_, b) => ((i >> b) & 1 ? one : zero)).join(""));
+        const text = `const v = 1;\nexport { ${names.map((n) => `v as ${n}`).join(", ")} };\n`;
+        specs[family][1 << blocks] = Array.from({ length: copies }, (_, copy) => {
+          const file = `${family}-${blocks}-${copy}`;
+          writeFileSync(join(mods, `${file}.mjs`), text);
+          return file;
+        });
+      }
+    }
+    const bundled = spawnSync([resolve(bins.bundler ?? BUNDLER), mods], { stdout: "pipe", stderr: "pipe", timeout: 300_000 });
+    if (bundled.exitCode !== 0)
+      throw new Error(`the colliding-name modules must compile, got exit ${bundled.exitCode}: ` +
+        `${bundled.stderr.toString()}${bundled.stdout.toString()}`);
+    for (const [family, [, k, exts]] of Object.entries(families)) {
+      for (const ext of exts) {
+        const files = Object.fromEntries(Object.entries(specs[family]).map(([size, names]) =>
+          [size, names.map((name) => `./mods/${name}${ext}`)]));
+        expectGrowsLinearly(`importing names built to collide under ${family} from ${ext}`, tmp, {
+          source: `const files = ${JSON.stringify(files)};
+const prepare = (size) => ({ size, files: files[size], next: 0 });
+const work = async (input) => {
+  const ns = await import(input.files[input.next]);
+  input.next = input.next + 1;
+  if (Object.keys(ns).length !== input.size) throw new Error("expected " + input.size + " names");
+};`,
+          unit: "names",
+          run: "import",
+          runs: "imports",
+          args: [`--allow-read=${tmp}`],
+          async: true,
+        }, 1 << k, { bound: COLLIDING_NAMES_BOUND, timeout: 300_000, bin: bins.runner === undefined ? undefined : resolve(bins.runner) });
+      }
     }
   } finally {
     clean(tmp);
@@ -1353,6 +1426,8 @@ if (import.meta.main) {
   console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
   verifyModuleNameLookupBound();
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
+  verifyCollidingModuleNamesStayLinear();
+  console.log("Colliding module name checks passed (names built to collide under a fixed hash load in linear time).");
   verifyModuleRecordLookupBound();
   console.log("Module record lookup checks passed (a program's modules cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();

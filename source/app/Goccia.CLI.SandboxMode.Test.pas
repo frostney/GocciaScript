@@ -7,15 +7,17 @@ uses
   SysUtils,
 
   CLI.Options,
-  CLI.Parser,
   TestingPascalLibrary,
+  TestingPascalLibrary.FileSystem,
 
   Goccia.CLI.Application,
+  Goccia.CLI.Arguments,
   Goccia.CLI.ConfigFile,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.SandboxMode,
-  Goccia.FileUtils;
+  Goccia.FileUtils,
+  Goccia.ProcessEncoding;
 
 type
   TSandboxModeTests = class(TTestSuite)
@@ -596,7 +598,7 @@ const
   end;
 
 var
-  Saved: TProcessCodePages;
+  Saved: TSystemCodePage;
   Config: TGocciaSandboxRequest;
   Directory: string;
   I: Integer;
@@ -604,13 +606,14 @@ begin
   Directory := FRoot + PathDelim + 'c' + Char($E9);
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    Saved := LocaleCodePage;
+    SetLocaleCodePage(CODE_PAGES[I]);
     try
       Config := RequestAt('non-ascii/both.json', '{"sandbox": {"copy": ' +
         '["tree"], "copy-rw": ["out"], "diff-file": "d.json", ' +
         '"entry": "/tree/e.js"}}', Directory + PathDelim + 'goccia.json');
     finally
-      RestoreProcessCodePages(Saved);
+      SetLocaleCodePage(Saved);
     end;
     Expect<Integer>(Length(Config.Inputs)).ToBe(2);
     Expect<string>(Config.Inputs[0].HostPath).ToBe(Directory + PathDelim +
