@@ -250,21 +250,6 @@ begin
   Result := True;
 end;
 
-{ 7.2.2 IsArray }
-function IsArrayV(V: TValue; var R: Boolean): Boolean;
-begin
-  R := False;
-  while IsObject(V) do
-  begin
-    if ObjOf(V)^.OKind = okArray then begin R := True; Break; end;
-    if ObjOf(V)^.OKind <> okProxy then Break;
-    if not IsObject(ObjOf(V)^.Aux2) then
-      Exit(ThrowTypeError('Cannot perform ''IsArray'' on a proxy that has been revoked'));
-    V := ObjOf(V)^.Aux1;
-  end;
-  Result := True;
-end;
-
 { 10.4.2.2 ArrayCreate }
 function ArrayCreate(Len: Int64; var A: TValue): Boolean;
 begin
