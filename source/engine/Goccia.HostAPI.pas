@@ -118,7 +118,8 @@ type
     Kind: TModuleProviderAnswerKind;
     Source: UnicodeString;
     Bytecode: TBytes;
-    { mpaFailed: the error the imports get, an Error unless ErrorName is another of the language's error types }
+    { mpaFailed: the error the imports get, an Error unless ErrorName is TypeError, RangeError, SyntaxError,
+      ReferenceError, URIError or EvalError }
     ErrorName, ErrorMessage: UnicodeString;
   end;
   { Specifier's module, asked for when it is first imported. False with a pending error. }
@@ -2110,10 +2111,11 @@ type
   TNativeModuleFactories = TDictionary<UnicodeString, TNativeModuleFactory>;
   TModuleProviders = TDictionary<UnicodeString, TModuleProvider>;
 
-  { a module a waiting import asked for: its answer once Arrived, kept until every import that waits has tried again
-    (Served) }
+  { a module a waiting import asked for: the host owes it, is to be asked for it again (ResumeImports), or gave its Answer,
+    which is kept until every import that waits has tried again (lmServed) }
+  TLateModuleState = (lmAsked, lmAskAgain, lmArrived, lmServed);
   TLateModule = record
-    Arrived, Served: Boolean;
+    State: TLateModuleState;
     Answer: TModuleProviderAnswer;
   end;
 
@@ -2139,18 +2141,23 @@ begin
   Result := (Names <> nil) and Names.ContainsKey(Key);
 end;
 
+{ the goccia: namespace is the runtime's, including modules a test or bench host installs later }
+function IsRuntimeName(const Name: UnicodeString): Boolean;
+begin
+  Result := LowerCase(Copy(Name, 1, 7)) = 'goccia:';
+end;
+
 { whether a name that nothing else knows is the fallback's to supply: never a file's path or URL, nor a name of the
   runtime's goccia: namespace, and not for a load that sets the engine up. A name the fallback supplied stays that
   module's once there is no fallback any more }
 function FallbackMaySupply(const Name: UnicodeString): Boolean;
-var Fallback: TModuleFallback; Lower: UnicodeString;
+var Fallback: TModuleFallback;
 begin
   Fallback := ModuleFallback;
-  if not (Assigned(Fallback) or IsFallbackName(Name)) or not ReachesHostSettings(CurrentLoadRules) or (Name = '') or
-     CharInSet(Name[1], ['/', '\', '<']) or ((Length(Name) > 1) and (Name[2] = ':')) or IsAbsoluteFilePath(Name) or
-     (Name = '.') or (Name = '..') or IsRelativeSpecifier(Name) or not IsWellFormedUTF16(Name) then Exit(False);
-  Lower := LowerCase(Copy(Name, 1, 7));
-  Result := (Lower <> 'goccia:') and (Copy(Lower, 1, 5) <> 'file:');
+  Result := (Assigned(Fallback) or IsFallbackName(Name)) and ReachesHostSettings(CurrentLoadRules) and (Name <> '') and
+    not CharInSet(Name[1], ['/', '\', '<']) and not ((Length(Name) > 1) and (Name[2] = ':')) and
+    (Name <> '.') and (Name <> '..') and not IsRelativeSpecifier(Name) and not IsFileURL(Name) and
+    not IsRuntimeName(Name) and IsWellFormedUTF16(Name);
 end;
 
 { Name is the fallback's from now on, as the key of its module }
@@ -2165,10 +2172,10 @@ end;
 function SupplyModule(const Specifier: UnicodeString; const Answer: TModuleProviderAnswer): Boolean;
 var Late: TLateModule;
 begin
-  if (LateModules = nil) or not LateModules.TryGetValue(Specifier, Late) or Late.Arrived then Exit(False);
+  if (LateModules = nil) or not LateModules.TryGetValue(Specifier, Late) or (Late.State >= lmArrived) then Exit(False);
   if Answer.Kind <> mpaLater then
   begin
-    Late.Arrived := True;
+    Late.State := lmArrived;
     Late.Answer := Answer;
     { the caller's array stays the caller's }
     Late.Answer.Bytecode := Copy(Answer.Bytecode);
@@ -2178,31 +2185,35 @@ begin
   Result := True;
 end;
 
-procedure ResumeImports;
-var Pair: TPair<UnicodeString, TLateModule>;
+{ the waiting imports try again, with the answers that came }
+procedure ServeLateModules(AskAgain: Boolean);
+var Pair: TPair<UnicodeString, TLateModule>; Late: TLateModule;
 begin
   if LateModules <> nil then
     for Pair in LateModules.ToArray do
-      if not Pair.Value.Arrived then LateModules.Remove(Pair.Key);
+    begin
+      Late := Pair.Value;
+      case Late.State of
+        lmAsked: if AskAgain then Late.State := lmAskAgain;
+        lmArrived: Late.State := lmServed;
+      end;
+      LateModules.AddOrSetValue(Pair.Key, Late);
+    end;
+  LateArrived := False;
+  LateServed := True;
   ResumeWaitingImports;
+end;
+
+procedure ResumeImports;
+begin
+  ServeLateModules(True);
 end;
 
 { the waiting imports try again when a module arrived: True when they do }
 function ServeArrivedModules: Boolean;
-var Pair: TPair<UnicodeString, TLateModule>; Late: TLateModule;
 begin
   Result := LateArrived and ImportsWaiting;
-  LateArrived := False;
-  if not Result then Exit;
-  LateServed := True;
-  for Pair in LateModules.ToArray do
-    if Pair.Value.Arrived and not Pair.Value.Served then
-    begin
-      Late := Pair.Value;
-      Late.Served := True;
-      LateModules.AddOrSetValue(Pair.Key, Late);
-    end;
-  ResumeWaitingImports;
+  if Result then ServeLateModules(False) else LateArrived := False;
 end;
 
 { once no job is left, the answers the waiting imports have had, and all when none waits: a later import asks again }
@@ -2217,7 +2228,7 @@ begin
   end
   else if LateServed then
     for Pair in LateModules.ToArray do
-      if Pair.Value.Served then LateModules.Remove(Pair.Key);
+      if Pair.Value.State = lmServed then LateModules.Remove(Pair.Key);
   LateServed := False;
 end;
 
@@ -2257,7 +2268,7 @@ end;
 { the module Key as its Provider, or without one the fallback, supplies it }
 function SuppliedModule(const Key: UnicodeString; const Provider: TModuleProvider; var Exp: TValue): Integer;
 var Marker, Importer: UnicodeString; I: Integer; Fallback: TModuleFallback; Answer: TModuleProviderAnswer;
-  Bytes: RawByteString; Late: TLateModule; Known, Ok: Boolean;
+  Bytes: RawByteString; Late: TLateModule; Owed, Ok: Boolean;
 begin
   Exp := VUndefined;
   { a load that reaches the same module in the same realm while its provider runs is refused, as a native factory's
@@ -2271,13 +2282,15 @@ begin
   end;
   if LateModules = nil then LateModules := TDictionary<UnicodeString, TLateModule>.Create;
   Late := Default(TLateModule);
-  Known := LateModules.TryGetValue(Key, Late);
-  if Late.Arrived then Answer := Late.Answer
-  else if Known and LoadMayWait then Exit(HOST_MODULE_LATER)
+  { another import waits for the answer that the host owes }
+  Owed := LateModules.TryGetValue(Key, Late) and (Late.State = lmAsked);
+  if Late.State >= lmArrived then Answer := Late.Answer
+  else if Owed and LoadMayWait then Exit(HOST_MODULE_LATER)
   else
   begin
     { asked for before the callback runs, which may have the module supplied before it answers that it comes later }
-    if not Known then LateModules.Add(Key, Late);
+    Late.State := lmAsked;
+    LateModules.AddOrSetValue(Key, Late);
     Ok := False;
     Answer := Default(TModuleProviderAnswer);
     ActiveNativeFactories.Add(Marker);
@@ -2300,7 +2313,7 @@ begin
       { what the callback did may have dropped every wait }
       Late := Default(TLateModule);
       LateModules.TryGetValue(Key, Late);
-      if not Known and not (Ok and (Answer.Kind = mpaLater) and LoadMayWait) then LateModules.Remove(Key);
+      if not Owed and not (Ok and (Answer.Kind = mpaLater) and LoadMayWait) then LateModules.Remove(Key);
     end;
     if not Ok then
     begin
@@ -2309,7 +2322,7 @@ begin
       Exit(-1);
     end;
     if Answer.Kind = mpaLater then
-      if Late.Arrived then Answer := Late.Answer
+      if Late.State >= lmArrived then Answer := Late.Answer
       else
       begin
         if LoadMayWait then LateModules.AddOrSetValue(Key, Late);
@@ -3116,8 +3129,7 @@ begin
     Err := What + ' specifier must be a virtual address';
     Exit;
   end;
-  { the goccia: namespace is the runtime's, including modules a test or bench host installs later }
-  if Copy(Specifier, 1, 7) = 'goccia:' then
+  if IsRuntimeName(Specifier) then
   begin
     Err := What + ' specifier must not use the runtime''s goccia: namespace';
     Exit;
@@ -3125,6 +3137,12 @@ begin
   if FindHostModuleKey(Specifier, Registered, True) then
   begin
     Err := 'Module is already registered: ' + Registered;
+    Exit;
+  end;
+  { one the fallback supplied: the imports of this realm would go on getting it }
+  if ModuleRecordExists(Specifier) then
+  begin
+    Err := 'Module is already loaded: ' + Specifier;
     Exit;
   end;
   Result := True;

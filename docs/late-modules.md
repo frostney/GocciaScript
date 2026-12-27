@@ -129,12 +129,12 @@ hello, Ada
 | `Answer.Kind` | Meaning |
 |---------------|---------|
 | `mpaSource` | `Source` is the module's JavaScript source text |
-| `mpaBytecode` | `Bytecode` is a bytecode file `CompileArtifact` wrote ([Provided modules](embedding.md#provided-modules)) |
+| `mpaBytecode` | `Bytecode` is a bytecode file `CompileArtifact` wrote ([what the engine checks of it](embedding.md#provided-modules)) |
 | `mpaLater` | The module comes later |
-| `mpaFailed` | It cannot be had. The imports get an error with the message `ErrorMessage`, of the type `ErrorName` names (`TypeError`, `RangeError` and so on; an `Error` when it is empty or no such name) |
+| `mpaFailed` | It cannot be had. The imports get an error with the message `ErrorMessage`, of the type `ErrorName` names (`TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `URIError` or `EvalError`; an `Error` for any other text and for none) |
 | `mpaUnknown` | There is no such module. The imports get the usual `Cannot find module '<name>'` |
 
-**While an import waits, each module is asked for once.** Whatever imports it meanwhile, it waits for the same answer. A host that would rather be asked again calls `Engine.ResumeImports`: every waiting import tries again and asks the callbacks anew, which answer with what has come and with `mpaLater` for the rest. That suits a [work source](raw-values.md#asynchronous-host-work), which calls it from its `Pump`.
+**While an import waits, each module is asked for once.** Whatever imports it meanwhile, it waits for the same answer. A host that would rather be asked again calls `Engine.ResumeImports`: every waiting import tries again and asks the callbacks anew, which answer with what has come and with `mpaLater` for the rest. That suits a [work source](raw-values.md#asynchronous-host-work), which calls it from its `Pump`. An answer that `SupplyModule` got before is used all the same.
 
 ### What Runs, and in Which Order
 
@@ -158,19 +158,20 @@ A globals module, a manifest and any other module the host loads to set the engi
 
 ## A Callback for Every Name
 
-`Engine.ModuleFallback` is asked for each module whose name nothing else knows. It gets the specifier and the importing module: its name when the host supplied it, its absolute path when it is a file or an entry, and an empty text for code without a file name and for `PreloadModule`. The answer it gives holds for the name, whichever module imports it, so a name that must mean different modules in different places needs a `Resolver` that maps it.
+`Engine.ModuleFallback` is asked for each module whose name nothing else knows. It gets the specifier and the importing module: its name when the host supplied it, its absolute path when it is a file or an entry, and an empty text for code without a file name and for `PreloadModule`. The answer it gives holds for the name, whichever module imports it, so a name that must mean different modules in different places needs a resolver that tells them apart.
 
 The engine looks at a specifier in this order, and the first that knows it supplies the module:
 
 1. **A module registered under exactly that name**: a [native module](embedding.md#native-modules), a [provided module](embedding.md#provided-modules), a [virtual module](virtual-modules.md) or one of the engine's own, such as `goccia:csv`.
-2. **A relative specifier in a module that is not a file.** `./b.js` in `app:/lib/a.js` is `app:/lib/b.js`: the module of that name, or the callback's.
-3. **A path or a `file:` URL** is a file, under [the read rules](embedding.md#capabilities-and-audit). The callback is never asked for one, also when the file does not exist or may not be read.
-4. **The `Resolver`**: its aliases, its import map, and `node_modules` where it grants the walk. A name it maps to an address that is no file, such as `app:/lib/b.js`, goes to the callback under that address. A mapped file that is missing is an error.
-5. **The callback**, for a name that none of these knows.
+2. **A relative specifier in a module that is not a file.** `./b.js` in `app:/lib/a.js` is `app:/lib/b.js`: the module registered there, or the callback's.
+3. **The `Resolver`**: its aliases and its import map, which may also map a path; then the file, for a path; then `node_modules`, for a name, where it grants the walk. Without a `Resolver` only paths are known. What is found is read under [the read rules](embedding.md#capabilities-and-audit), and a file that is missing or may not be read is an error, also when an alias named it.
+4. **The callback**, for a name that none of these knows. It is never asked for a path or a `file:` URL.
 
-The callback adds names and changes none: what a script could import before still means the same module, and a file that a script may not read stays out of reach. Names in the `goccia:` namespace are the engine's, and an unknown one is an error. The callback works in a [`Bare`](embedding.md#runtime-extensions) engine as well. Its modules have no source phase, so `import source` and typed imports of them fail. The modules a host loads to set the engine up do not reach it. `import.meta.resolve` returns such a name as it is, without asking.
+Aliases and import maps name files. A resolver class of the host's own can also answer with an address that is no file, such as `app:/lib/b.js`: that is the module registered there, or the callback's.
 
-The callback is an import setting: it is [in force from when it is set](embedding.md#module-resolution) until it is changed or set to `nil`. Like a provider it runs on the engine's thread, must not let a Pascal exception escape, and may return `False` with a pending error instead of answering. A module it supplied is not asked for again in the same realm, and stays there when the callback is changed or cleared.
+The callback adds names. A file that a script may not read stays out of reach, and every name another step knows still means the same module. One thing changes: while a callback is set, a relative specifier in a virtual module never means a file of the working directory. Names in the `goccia:` namespace are the engine's, and an unknown one is an error. The callback works in a [`Bare`](embedding.md#runtime-extensions) engine as well. Its modules have no source phase, so `import source` and typed imports of them fail. The modules a host loads to set the engine up do not reach it. `import.meta.resolve` returns such a name as it is, without asking.
+
+The callback is an import setting: it is [in force from when it is set](embedding.md#module-resolution) until it is changed or set to `nil`. Like a provider it runs on the engine's thread, must not let a Pascal exception escape, and may return `False` with a pending error instead of answering. A module it supplied is not asked for again in the same realm, and stays there when the callback is changed or cleared. Registering its name afterwards is refused.
 
 ## A Program That Is Not in Files
 

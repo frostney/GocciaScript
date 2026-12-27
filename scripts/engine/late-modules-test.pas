@@ -16,6 +16,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.FileExtensions,
+  Goccia.FileUtils,
   Goccia.HostAPI,
   Goccia.Modules.Resolver,
   Goccia.Promise,
@@ -26,6 +27,12 @@ type
   public
     WakeUp: IGocciaWakeHandle;
     procedure Execute; override;
+  end;
+
+  { a host's own resolver, which gives a name the address of a module that is no file }
+  TMappingResolver = class(TGocciaModuleResolver)
+  public
+    function Resolve(const AModulePath, AImportingFilePath: string): string; override;
   end;
 
   THost = class;
@@ -55,6 +62,8 @@ type
     Ready, Early: TStringList;
     { the callbacks collect garbage }
     Collects: Boolean;
+    { a JavaScript manifest that the next callback loads }
+    Manifest: UnicodeString;
     constructor Create(ABare: Boolean = False);
     destructor Destroy; override;
     procedure Console(const AMethod, ALine: UnicodeString);
@@ -127,6 +136,12 @@ begin
   Sleep(50);
   WakeUp.Wake;
   WakeUp := nil;
+end;
+
+function TMappingResolver.Resolve(const AModulePath, AImportingFilePath: string): string;
+begin
+  if AModulePath = 'mapped-away' then Exit('app:mapped/away.js');
+  Result := inherited Resolve(AModulePath, AImportingFilePath);
 end;
 
 constructor TArrivals.Create(AHost: THost);
@@ -215,6 +230,7 @@ begin
 end;
 
 function THost.Fallback(const ASpecifier, AImporter: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var Path, Err: UnicodeString;
 begin
   if Asked <> '' then Asked := Asked + ' ';
   Asked := Asked + string(ASpecifier);
@@ -227,6 +243,12 @@ begin
   if Ready.IndexOfName(string(ASpecifier)) >= 0 then
     AAnswer := SourceAnswer(UnicodeString(Ready.Values[string(ASpecifier)]))
   else AAnswer.Kind := mpaLater;
+  if Manifest <> '' then
+  begin
+    Path := Manifest;
+    Manifest := '';
+    Check(Engine.DefineModuleManifestVirtualModules(Path, Err), 'a manifest in a callback: ' + string(Err));
+  end;
   if Early.IndexOfName(string(ASpecifier)) >= 0 then
     Check(Supply(ASpecifier, UnicodeString(Early.Values[string(ASpecifier)])), 'a module supplied while it is asked for');
   Result := True;
@@ -411,9 +433,11 @@ begin
     Engine.SourceKind := gskModule;
     CheckFailed(R, '''app:alone'' never came', 'a Script on its own');
     CheckAt(R, '/alone.js', 3, 'a Script on its own');
-    { timers go on meanwhile, and one may be what asks for the module's arrival }
-    R := Engine.Run('/timer.mjs', 'import "app:alone";');
-    CheckFailed(R, 'never came', 'again under another name');
+    { an async wait of an earlier step is left, and what follows it supplies the module }
+    Check(Engine.Start('/waits.mjs', 'Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20).value' +
+      '.then(() => console.log("supply app:waited=export const v = 9;"));').Ok, 'an async wait');
+    R := Engine.Run('/after-wait.mjs', 'import { v } from "app:waited"; v;');
+    Expect(string(R.ResultText), '9', 'a run whose async wait supplies it: ' + Describe(R));
 
     { the entry of an earlier step waits on through a run, which does not wait for it }
     Host.TakeAsked;
@@ -497,6 +521,31 @@ begin
   Expect(Host.Printed, '', 'nothing of a graph that failed runs');
 end;
 
+{ SupplyModule and ResumeImports beside each other }
+procedure CheckBoth(Host: THost);
+var Engine: TGocciaEngine; R: TGocciaRunResult;
+begin
+  Engine := Host.Engine;
+  { an answer that ResumeImports hands on is spent: a module that failed is asked for again }
+  CheckWaits(Engine.Start('/slow.mjs', 'import "app:slow"; import("app:fails").catch((e) => console.log(e.message));'), 'slow');
+  CheckWaits(Engine.Start('/tries.mjs', 'import("app:fails").catch((e) => console.log(e.message));'), 'tries');
+  Host.TakeAsked;
+  Check(Host.Fail('app:fails', '', 'not now'), 'app:fails is waited for');
+  Engine.ResumeImports;
+  CheckWaits(Host.Step, 'the slow module still waits');
+  Expect(Host.Printed + '|' + Host.TakeAsked, 'not now|app:slow</slow.mjs', 'the failure is handed on, the other asked for');
+  CheckWaits(Engine.Start('/retries.mjs', 'import("app:fails").then(() => console.log("now"));'), 'retries');
+  Expect(Host.TakeAsked, 'app:fails</retries.mjs', 'a module that failed is asked for again');
+  { an answer between ResumeImports and the step that asks is taken, and nobody is asked }
+  Engine.ResumeImports;
+  Check(Host.Supply('app:fails', '') and Host.Supply('app:slow', ''), 'an answer after ResumeImports');
+  R := Host.Step;
+  Check(R.Ok and (Host.TakeAsked = ''), 'an answer after ResumeImports: ' + Describe(R));
+  if R.HasPending then R := Host.Step;
+  Expect(Host.Printed, 'now', 'an answer after ResumeImports');
+  Host.TakeAsked;
+end;
+
 { one arrival and everything that waits for it }
 procedure CheckShared(Host: THost);
 var R: TGocciaRunResult; Engine: TGocciaEngine; I: Integer;
@@ -522,13 +571,6 @@ begin
   Host.Supply('app:lazy', 'console.log("lazy"); export const v = "used";');
   CheckDone(Host.Step, 'import defer');
   Expect(Host.Printed, 'before lazy used', 'a deferred module evaluates when it is used');
-
-  { the entry is in the cycle }
-  CheckWaits(Engine.Start('/ring.mjs', 'import { get } from "app:ring"; export const v = 5; console.log(get());'), 'ring');
-  Host.Supply('app:ring', 'import { v } from "/ring.mjs"; export const get = () => v;');
-  R := Host.Step;
-  Check(R.Ok or (Pos('PermissionDenied', string(R.ErrorMessage)) > 0), 'a cycle through the entry: ' + Describe(R));
-  Host.Printed;
 
   { a realm of its own has a module of its own from the same arrival }
   CheckWaits(Engine.Start('/realms.mjs', 'import { v } from "app:realms"; console.log(v);' +
@@ -731,9 +773,8 @@ const
 begin
   Engine := Host.Engine;
   Count := 0;
-  Dir := ExtractFilePath(ExpandFileName(ParamStr(0))) + 'late-modules-test-files' + PathDelim;
-  ForceDirectories(Dir + 'node_modules' + PathDelim + 'there');
-  Resolver := TGocciaModuleResolver.Create(Dir);
+  Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-late-modules-'));
+  Resolver := TMappingResolver.Create(Dir);
   try
     Write('file.mjs', 'export { from } from "./beside.mjs";');
     Write('beside.mjs', 'export const from = "file";');
@@ -771,6 +812,29 @@ begin
     Expect(StringReplace(Host.TakeAsked, Dir, '', [rfReplaceAll]), 'app:beside-virtual.js<app:virtual ' +
       'app:dir/main.js<beside-all.mjs app:up.js<app:dir/main.js bare<beside-all.mjs pkg/main<beside-all.mjs ' +
       'pkg/part.js<pkg/main', 'supplied modules');
+    { an address the resolver gives, and what is beside it }
+    Host.Ready.Values['app:mapped/away.js'] := 'export { from } from "./beside.js";';
+    Host.Ready.Values['app:mapped/beside.js'] := 'export const from = "mapped";';
+    Names(SAYS + 'await say("mapped-away");', 'app:mapped/away.js<entry app:mapped/beside.js<app:mapped/away.js', 'mapped');
+    { a cycle through the entry that waits }
+    Write('ring.mjs', 'import { get } from "app:ring"; export const v = 5; console.log(get());');
+    CheckWaits(Engine.Start(Dir + 'ring.mjs', 'import { get } from "app:ring"; export const v = 5; console.log(get());'), 'ring');
+    Host.Supply('app:ring', UnicodeString('import { v } from "' + Dir + 'ring.mjs"; export const get = () => v;'));
+    CheckDone(Host.Step, 'a cycle through the entry');
+    Expect(Host.Printed, '5', 'a cycle through the entry');
+    Host.TakeAsked;
+    { a provider that loads a manifest before it says that its module comes later }
+    Write('manifest.mjs', 'export default { "app:from-manifest": "export const m = 1;" };');
+    Host.Manifest := UnicodeString(Dir + 'manifest.mjs');
+    CheckWaits(Engine.Start(Dir + 'nests.mjs', 'import { v } from "app:nests"; import { m } from "app:from-manifest";' +
+      'console.log(v + m);'), 'a callback that loads a manifest');
+    Check(Host.Supply('app:nests', 'export const v = 6;'), 'app:nests is waited for');
+    CheckDone(Host.Step, 'a callback that loads a manifest');
+    Expect(Host.Printed, '7', 'a callback that loads a manifest');
+    Host.TakeAsked;
+    { a name the callback supplied is taken }
+    Check(not Engine.DefineModuleProvider('app:up.js', Host.Provide, Err) and (Pos('already loaded', string(Err)) > 0),
+      'a loaded module was registered: ' + string(Err));
     { a path in a module from the network is a file's, and read by the rules of one }
     Names(SAYS + 'await say("https://example.test/lib.js");', 'https://example.test/lib.js<entry', 'no');
     { no source phase, no typed import; import.meta names the module, whether or not it is there }
@@ -804,8 +868,8 @@ begin
     DeleteFile(Dir + 'aliased.mjs');
     DeleteFile(Dir + 'globals.mjs');
     DeleteFile(Dir + 'late-globals.mjs');
-    RemoveDir(Dir + 'node_modules' + PathDelim + 'there');
-    RemoveDir(Dir + 'node_modules');
+    DeleteFile(Dir + 'ring.mjs');
+    DeleteFile(Dir + 'manifest.mjs');
     RemoveDir(Dir);
   end;
 end;
@@ -858,6 +922,7 @@ begin
   Part('Run', @CheckRun);
   Part('failures', @CheckFailures);
   Part('one arrival for all', @CheckShared);
+  Part('both ways to answer', @CheckBoth);
   Part('limits and exceptions', @CheckStops);
   Part('a script''s loader', @CheckScriptLoader);
   Part('names', @CheckNames);

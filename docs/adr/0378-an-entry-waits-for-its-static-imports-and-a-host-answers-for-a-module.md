@@ -38,23 +38,24 @@ The call keeps the answer and runs nothing; the next turn of the event loop serv
 host needs no object, no callback that raises and no second question to answer.
 
 **While an import waits, the engine asks for each module once.** It keeps the names it asked for and the answers that
-came, only until nothing waits any more or a limit drops the work. `ResumeImports` keeps its meaning, that the host wants
-to be asked again. A load that cannot wait asks every time, because the module may be there by then.
+came, only until nothing waits any more or a limit drops the work. `ResumeImports` keeps its meaning, that the host
+wants to be asked again; an answer that came is used all the same. A load that cannot wait asks every time, because the
+module may be there by then.
 
 **One callback, `ModuleFallback`, is asked for every name nothing else knows.** It comes last:
 
 1. a module registered under the exact name: a mock, a native, provided or virtual module, one of the engine's own;
 2. a relative specifier in a module that is not a file, which is the address beside that module: the module registered
    there, or the callback's;
-3. a path or a `file:` URL, which is a file and never the callback's;
-4. the resolver's aliases, import map and packages; an address it maps to that is no file goes to the callback;
-5. the callback.
+3. the resolver: aliases and import maps, which may map a path too, then files for a path and packages for a name. An
+   address that a host's own resolver gives and that is no file goes to the callback;
+4. the callback, never for a path or a `file:` URL.
 
-So it adds modules and changes none. It cannot be reached with a path, so it does not stand in for a file that is
-missing or that a script may not read, and it is not told about such attempts. A name of the `goccia:` namespace is the
-engine's own, known or not. The loads that set the engine up do not reach it, as they reach none of a run's settings.
-A resolver says with an error type of its own (`EModuleNameUnknown`) that it does not know a name; any other failure of
-its stays an error, so a package that is broken is not replaced by the callback's module.
+So it takes no name from anything else that knows it. It does not stand in for a file that is missing or that a script
+may not read, and it is not told about such attempts. A name of the `goccia:` namespace is the engine's own, known or
+not. The loads that set the engine up do not reach it, as they reach none of a run's settings. A resolver says with an
+error type of its own (`EModuleNameUnknown`) that it does not know a name; any other failure of its stays an error, so a
+package that is broken is not replaced by the callback's module.
 
 The callback's answer belongs to the name alone. It is told which module asked, to find out what the name means and for
 its messages, but two modules that import the same name get the same module.
@@ -75,7 +76,8 @@ its messages, but two modules that import the same name get the same module.
 - A host that answers `mpaLater` for a module an entry imports statically now gets a waiting entry where it got an error.
 - A provider is asked once for a module while imports wait for it, not at each attempt, until the host answers or calls
   `ResumeImports`.
-- A relative specifier in a virtual or supplied module is never a file of the working directory once a host has set the
-  callback.
+- A relative specifier in a virtual or supplied module is never a file of the working directory while a host has a
+  callback set.
+- A name the callback supplied can no longer be registered as a native or provided module.
 - `libgoccia` ([#864](https://github.com/frostney/GocciaScript/issues/864)) can wrap the callback and `SupplyModule` as
   they are.

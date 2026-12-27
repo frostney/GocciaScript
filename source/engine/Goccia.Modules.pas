@@ -499,14 +499,16 @@ threadvar
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
 function CallHostModules(const Key, FilePath: UnicodeString; SourceOnly: Boolean; var Exp: TValue): Integer;
-var H: THostModuleHook; Pass: Int64;
+var H: THostModuleHook; Pass: Int64; MayWait: Boolean;
 begin
   H := HostModules;
-  { a load the host starts in here cannot wait }
+  { a load the host starts in here cannot wait, and comes back here with an answer of its own to that }
   Pass := LoadPass;
+  MayWait := HookMayWait;
   HookMayWait := (Pass <> 0) or LastAttempt;
   LoadPass := 0;
   Result := H(Key, FilePath, SourceOnly, Exp);
+  HookMayWait := MayWait;
   LoadPass := Pass;
 end;
 

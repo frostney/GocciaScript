@@ -431,7 +431,8 @@ type
     { Run and RunArtifact for a host that runs the engine in steps: the entry and the promise callbacks that are ready,
       no timer and no wait. What is left (HasPending, NextDueMs, Waiting) runs in RunPending, or in the next Run. An
       entry that throws leaves the other work in place; a limit or a stop request drops it all. ResultText is there
-      when the entry ended here, which a Module or a Script's imports that wait at a top-level await do not }
+      when the entry ended here, which a Module or a Script's imports that wait, at a top-level await or for a module
+      that comes later, do not }
     function Start(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     function StartArtifact(const FileName: string; const Bytes: RawByteString): TGocciaRunResult;
     { F called with This and Args under the engine's limits, settings and abort handle, then the promise callbacks that
@@ -566,7 +567,7 @@ type
       The resolver (an import map, aliases, node_modules) is not owned; nil for relative and absolute paths only }
     property Resolver: TModuleResolver read FResolver write SetResolver;
     { asked for each module whose name nothing else knows: no mock, native, provided or virtual module has it, and the
-      resolver neither maps nor finds it (docs/embedding.md, Modules for every name). It answers as a provider does, and
+      resolver neither maps nor finds it (docs/late-modules.md, A Callback for Every Name). It answers as a provider does, and
       is told which module imports it; never asked for a file's path or URL or a goccia: name; nil for none }
     property ModuleFallback: TModuleFallback read FModuleFallback write SetFallback;
     { each module file's bytes before they load (the resolver's provider packages checked against their pins);
