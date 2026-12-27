@@ -223,8 +223,8 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_new(const goccia_config *conf
 /* Ends the engine with all of its values, and runs the clean-ups that are left. It is GOCCIA_REFUSED inside a callback. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_engine_free(goccia_engine engine, goccia_error **error);
 
-/* Whether code that runs often is compiled to machine code. It is not where the library has no JIT, as on 32-bit
-   Windows, or where the system does not let the program have one, as on macOS without the entitlement for it. */
+/* Whether code that runs often is compiled to machine code. So far only the library for Linux on x64 does that, and only
+   in a program that is linked with it: after dlopen, and on every other system, an interpreter runs everything. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_uses_jit(goccia_engine engine, int32_t *result,
     goccia_error **error);
 

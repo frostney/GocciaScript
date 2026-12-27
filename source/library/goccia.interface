@@ -255,8 +255,8 @@ function goccia_engine_free
 engine : engine
 
 function goccia_uses_jit
-| Whether code that runs often is compiled to machine code. It is not where the library has no JIT, as on 32-bit
-| Windows, or where the system does not let the program have one, as on macOS without the entitlement for it.
+| Whether code that runs often is compiled to machine code. So far only the library for Linux on x64 does that, and only
+| in a program that is linked with it: after dlopen, and on every other system, an interpreter runs everything.
 engine : engine
 result : out bool
 
