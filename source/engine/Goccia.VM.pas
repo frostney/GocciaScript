@@ -1269,15 +1269,14 @@ begin
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
 
+{ without try, though nothing here raises: it writes a thread variable, and a host's thread that only stops engines must
+  have none of the runtime's (goccia_stop) }
 procedure TRunAbortSignal.Request;
 begin
   EnterCriticalSection(FLock);
-  try
-    InterlockedExchange(FRequested, 1);
-    Publish;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  InterlockedExchange(FRequested, 1);
+  Publish;
+  LeaveCriticalSection(FLock);
 end;
 
 procedure TRunAbortSignal.Bind(AInterrupt, AFrameLimit: PLongInt);

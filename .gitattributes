@@ -5,6 +5,8 @@
 *.pas text eol=lf
 *.dpr text eol=lf
 *.inc text eol=lf
+*.h text eol=lf
+*.interface text eol=lf
 *.js text eol=lf
 *.json text eol=lf
 *.md text eol=lf

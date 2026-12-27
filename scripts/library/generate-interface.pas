@@ -58,10 +58,12 @@ type
     Kind: TItemKind;
     Name, Returns, Prefix, Value: string;
     AnyThread: Boolean;
+    { a ticket of goccia_make_stoppable is for one such call }
+    Stoppable: Boolean;
     Notes: TStringList;
     Parameters: array of TParameter;
     Members: array of TMember;
-    constructor Create(AKind: TItemKind; const AName: string);
+    constructor Create(const AKind: TItemKind; const AName: string);
     destructor Destroy; override;
   end;
 
@@ -106,7 +108,7 @@ var
   { the functions the library has so far, or nil when it has them all }
   Built: TStringList;
 
-constructor TItem.Create(AKind: TItemKind; const AName: string);
+constructor TItem.Create(const AKind: TItemKind; const AName: string);
 begin
   inherited Create;
   Kind := AKind;
@@ -120,7 +122,7 @@ begin
   inherited Destroy;
 end;
 
-function ItemAt(AIndex: Integer): TItem;
+function ItemAt(const AIndex: Integer): TItem;
 begin
   Result := TItem(Items[AIndex]);
 end;
@@ -143,12 +145,12 @@ end;
 
 { ---- reading ---- }
 
-procedure Fail(ALine: Integer; const AMessage: string);
+procedure Fail(const ALine: Integer; const AMessage: string);
 begin
   raise EDefinition.CreateFmt('%s(%d) Error: %s', [DEFINITION, ALine, AMessage]);
 end;
 
-function FindItem(const AName: string; AKinds: array of TItemKind): TItem;
+function FindItem(const AName: string; const AKinds: array of TItemKind): TItem;
 var
   I: Integer;
   Kind: TItemKind;
@@ -200,8 +202,8 @@ begin
   ARest := Trim(Copy(AText, At + Length(ASeparator), MaxInt));
 end;
 
-{ the words after an item's name: `returns T`, `any-thread`, `prefix P` }
-procedure ReadModifiers(AItem: TItem; const AText: string; ALine: Integer);
+{ the words after an item's name: `returns T`, `any-thread`, `stoppable`, `prefix P` }
+procedure ReadModifiers(const AItem: TItem; const AText: string; const ALine: Integer);
 var
   Words: TStringArray;
   I: Integer;
@@ -212,6 +214,8 @@ begin
   begin
     if Words[I] = 'any-thread' then
       AItem.AnyThread := True
+    else if Words[I] = 'stoppable' then
+      AItem.Stoppable := True
     else if (Words[I] = 'returns') and (I < High(Words)) then
     begin
       Inc(I);
@@ -228,7 +232,7 @@ begin
   end;
 end;
 
-procedure ReadParameter(AItem: TItem; const AText: string; ALine: Integer);
+procedure ReadParameter(const AItem: TItem; const AText: string; const ALine: Integer);
 var
   Parameter: TParameter;
   Row: TTypeRow;
@@ -251,19 +255,24 @@ begin
   AItem.Parameters[High(AItem.Parameters)] := Parameter;
 end;
 
-procedure ReadMember(AItem: TItem; const AText: string);
+procedure ReadMember(const AItem: TItem; const AText: string; const ALine: Integer);
 var
   Member: TMember;
   Rest: string;
+  Value: Integer;
 begin
   Member.Name := SplitAt(AText, '=', Rest);
   Member.Value := SplitAt(Rest, '|', Member.Note);
+  if not TryStrToInt(Member.Value, Value) then
+    Fail(ALine, 'a member needs a number');
+  if (AItem.Members <> nil) and (Value <= StrToInt(AItem.Members[High(AItem.Members)].Value)) then
+    Fail(ALine, 'the members'' numbers have to go up');
   SetLength(AItem.Members, Length(AItem.Members) + 1);
   AItem.Members[High(AItem.Members)] := Member;
 end;
 
 { a line that begins an item or sets something for all of it; False when it belongs to the item before it }
-function ReadHead(const ALine: string; ANumber: Integer; var AItem: TItem; var ANotes: TStringList): Boolean;
+function ReadHead(const ALine: string; const ANumber: Integer; var AItem: TItem; var ANotes: TStringList): Boolean;
 const
   KINDS: array[TItemKind] of string = ('section', 'constant', 'enum', 'handle', 'struct', 'opaque', 'callback',
     'function');
@@ -271,6 +280,9 @@ var
   Head, Rest, Name: string;
   Kind: TItemKind;
 begin
+  { a parameter can have one of these names too }
+  if Pos(' : ', ALine) > 0 then
+    Exit(False);
   Result := True;
   Head := SplitAt(ALine, ' ', Rest);
   if Head = 'interface' then
@@ -287,9 +299,6 @@ begin
   end
   else
   begin
-    { a parameter can have one of these names too }
-    if Pos(' : ', ALine) > 0 then
-      Exit(False);
     for Kind := Low(TItemKind) to High(TItemKind) do
       if KINDS[Kind] = Head then
       begin
@@ -346,7 +355,7 @@ begin
         if Item = nil then
           Fail(I + 1, 'expected an item');
         case Item.Kind of
-          ikEnum: ReadMember(Item, Line);
+          ikEnum: ReadMember(Item, Line, I + 1);
           ikFunction, ikCallback: ReadParameter(Item, Line, I + 1);
         else
           Fail(I + 1, 'what is this line?');
@@ -396,12 +405,12 @@ end;
 
 { ---- what a function's parameters are, the error that ends them included ---- }
 
-function TakesError(AItem: TItem): Boolean;
+function TakesError(const AItem: TItem): Boolean;
 begin
   Result := (AItem.Returns = 'status') and not AItem.AnyThread and (AItem.Name <> 'goccia_error_status');
 end;
 
-function ParameterList(AItem: TItem; AForPascal: Boolean): TStringList;
+function ParameterList(const AItem: TItem; const AForPascal: Boolean): TStringList;
 var
   Parameter: TParameter;
   Row: TTypeRow;
@@ -447,8 +456,8 @@ begin
 end;
 
 { AHead(first, second, ...)ATail over as many lines as it takes }
-procedure AddCall(AOutput: TStringList; const AHead, ASeparator, ATail: string; AParameters: TStringList;
-  AIndent: Integer);
+procedure AddCall(const AOutput: TStringList; const AHead, ASeparator, ATail: string; const AParameters: TStringList;
+  const AIndent: Integer);
 var
   Line, Next: string;
   I: Integer;
@@ -472,7 +481,7 @@ end;
 
 { ---- goccia.h ---- }
 
-procedure AddComment(AOutput, ANotes: TStringList);
+procedure AddComment(const AOutput, ANotes: TStringList);
 var
   I: Integer;
 begin
@@ -480,7 +489,7 @@ begin
     AOutput.Add(TrimRight(IfThen(I = 0, '/* ', '   ') + ANotes[I]) + IfThen(I = ANotes.Count - 1, ' */', ''));
 end;
 
-procedure AddEnum(AOutput: TStringList; AItem: TItem);
+procedure AddEnum(const AOutput: TStringList; const AItem: TItem);
 var
   Member: TMember;
   Line: string;
@@ -495,7 +504,7 @@ begin
   end;
 end;
 
-procedure AddFunction(AOutput: TStringList; AItem: TItem);
+procedure AddFunction(const AOutput: TStringList; const AItem: TItem);
 var
   Parameters: TStringList;
   Row: TTypeRow;
@@ -512,7 +521,7 @@ begin
   end;
 end;
 
-function IsBuilt(AItem: TItem): Boolean;
+function IsBuilt(const AItem: TItem): Boolean;
 begin
   Result := (Built = nil) or (Built.IndexOf(AItem.Name) >= 0);
 end;
@@ -531,6 +540,12 @@ begin
     Output.Add('');
     AddComment(Output, About);
     Output.Add('');
+    if Built <> nil then
+    begin
+      Output.Add('/* This library is not finished. It has the functions that GOCCIA_FUNCTIONS lists at the end of this file, and a');
+      Output.Add('   program that calls another one does not link. Its file has no number in its name yet. */');
+      Output.Add('');
+    end;
     Output.Add('#ifndef GOCCIA_H');
     Output.Add('#define GOCCIA_H');
     Output.Add('');
@@ -686,7 +701,8 @@ begin
 end;
 
 { ARoutine(parameters): what it returns; and what follows it }
-procedure AddRoutine(AOutput: TStringList; const AName, AReturns, AFollows: string; AParameters: TStringList);
+procedure AddRoutine(const AOutput: TStringList; const AName, AReturns, AFollows: string;
+  const AParameters: TStringList);
 var
   Head: string;
 begin
@@ -698,18 +714,18 @@ begin
 end;
 
 { the engine or the thread's own rules come first: a call on another thread changes nothing but its results }
-function TakesEngine(AItem: TItem): Boolean;
+function TakesEngine(const AItem: TItem): Boolean;
 begin
   Result := (Length(AItem.Parameters) > 0) and (AItem.Parameters[0].TypeName = 'engine') and
     not AItem.Parameters[0].IsOut;
 end;
 
-function DoName(AItem: TItem): string;
+function DoName(const AItem: TItem): string;
 begin
   Result := 'Do' + PascalWord(Copy(AItem.Name, Length('goccia_') + 1, MaxInt));
 end;
 
-function BodyParameters(AItem: TItem): TStringList;
+function BodyParameters(const AItem: TItem): TStringList;
 var
   Parameter: TParameter;
   Row: TTypeRow;
@@ -721,20 +737,20 @@ begin
     TypeRow(Parameter.TypeName, Row);
     BodyType := IfThen(Row.Body = '', Row.Pascal, Row.Body);
     if (Parameter.TypeName = 'engine') and not Parameter.IsOut then
-      Result.Add('AEngine: TLibraryEngine')
+      Result.Add('const AEngine: TGocciaEngineObject')
     else
       Result.Add(IfThen(Parameter.IsOut, 'out ', 'const ') + 'A' + PascalWord(Parameter.Name) + ': ' + BodyType);
   end;
 end;
 
 { one exported function: a nested Run does the work, and Guarded what is the same for all of them }
-procedure AddGuarded(AOutput: TStringList; AItem: TItem);
+procedure AddGuarded(const AOutput: TStringList; const AItem: TItem);
 var
   Parameters, Arguments, Cleared, Given: TStringList;
   Parameter: TParameter;
   Row: TTypeRow;
   Enum: TItem;
-  Name, Argument: string;
+  Name, Argument, Indent: string;
 begin
   Parameters := ParameterList(AItem, True);
   Arguments := TStringList.Create;
@@ -745,7 +761,9 @@ begin
     AOutput.Add('');
     AOutput.Add('  procedure Run;');
     if TakesEngine(AItem) then
-      Given.Add('Engine: TLibraryEngine;');
+      Given.Add('Engine: TGocciaEngineObject;');
+    if AItem.Stoppable then
+      Given.Add('Stop: IGocciaAbortHandle;');
     for Parameter in AItem.Parameters do
       if Parameter.IsOut then
       begin
@@ -802,6 +820,13 @@ begin
     AOutput.Add('  begin');
     if TakesEngine(AItem) then
       AOutput.Add('    Engine := EngineOf(AEngine);');
+    Indent := '    ';
+    if AItem.Stoppable then
+    begin
+      AOutput.Add('    Stop := Engine.Stop;');
+      AOutput.Add('    try');
+      Indent := '      ';
+    end;
     for Parameter in AItem.Parameters do
     begin
       TypeRow(Parameter.TypeName, Row);
@@ -810,17 +835,23 @@ begin
         Continue;
       if Parameter.IsOut or StartsStr('callback ', Parameter.TypeName) or (Parameter.TypeName = 'config') or
         (Parameter.TypeName = 'error-object') then
-        AOutput.Add('    NeedPointer(' + IfThen(StartsStr('callback ', Parameter.TypeName), '@', '') + Name +
+        AOutput.Add(Indent + 'NeedPointer(' + IfThen(StartsStr('callback ', Parameter.TypeName), '@', '') + Name +
           ', ''' + Parameter.Name + ''');');
       if Parameter.IsOut and (Row.Extent <> '') then
-        AOutput.Add('    NeedPointer(' + Name + 'Length, ''' + Parameter.Name + Row.Extent + ''');');
+        AOutput.Add(Indent + 'NeedPointer(' + Name + 'Length, ''' + Parameter.Name + Row.Extent + ''');');
     end;
     if Arguments.Count = 0 then
-      AOutput.Add('    ' + DoName(AItem) + ';')
+      AOutput.Add(Indent + DoName(AItem) + ';')
     else
-      AddCall(AOutput, '    ' + DoName(AItem), ',', ';', Arguments, 6);
+      AddCall(AOutput, Indent + DoName(AItem), ',', ';', Arguments, Length(Indent) + 2);
     for Name in Given do
-      AOutput.Add('    ' + Name);
+      AOutput.Add(Indent + Name);
+    if AItem.Stoppable then
+    begin
+      AOutput.Add('    finally');
+      AOutput.Add('      EndStoppable(Engine, Stop);');
+      AOutput.Add('    end;');
+    end;
     AOutput.Add('  end;');
     AOutput.Add('');
     AOutput.Add('begin');
@@ -844,7 +875,7 @@ begin
   end;
 end;
 
-procedure AddExports(AOutput: TStringList; const APrefix: string);
+procedure AddExports(const AOutput: TStringList; const APrefix: string);
 var
   Names: TStringList;
   I: Integer;
@@ -912,7 +943,7 @@ end;
 { ---- writing ---- }
 
 { LF on every platform, as the committed file has on every checkout }
-function Written(const AFileName, AText: string; ACheckOnly: Boolean): Boolean;
+function Written(const AFileName, AText: string; const ACheckOnly: Boolean): Boolean;
 var
   Old: RawByteString;
   Stream: TFileStream;

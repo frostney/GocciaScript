@@ -168,6 +168,8 @@ struct outcome {
 static struct outcome failed(goccia_status status, goccia_error *error) {
   struct outcome o = {status, NULL, 0};
   size_t name_length, message_length;
+  if (error && lib.goccia_error_status(error) != status)
+    fail("a call returned %d and its error says %d", status, lib.goccia_error_status(error));
   const char *name = lib.goccia_error_name(error, &name_length);
   const char *message = lib.goccia_error_message(error, &message_length);
   o.text = malloc(name_length + message_length + 3);
@@ -290,8 +292,8 @@ static long memory(void) {
 }
 
 /* runs `round` often enough that memory it keeps shows, and fails when the process grew by more than `allowed` KiB
-   after the first rounds, which fill what is made once */
-static void expect_steady(const char *what, void (*round)(void), int first, int rounds, long allowed) {
+   after the first rounds, which fill what is made once. Returns that growth */
+static long expect_steady(const char *what, void (*round)(void), int first, int rounds, long allowed) {
   long before, after;
   int i;
   for (i = 0; i < first; i++) round();
@@ -302,6 +304,7 @@ static void expect_steady(const char *what, void (*round)(void), int first, int 
   printf("  %s: %ld KiB, and %ld KiB after %d more\n", what, before, after, rounds);
   if (after - before > allowed)
     fail("%s left %ld KiB behind in %d rounds, more than %ld", what, after - before, rounds, allowed);
+  return after - before;
 }
 
 /* ---- the host's floating-point settings ---- */
@@ -390,6 +393,8 @@ static void results_and_errors(void) {
   expect(engine, GOCCIA_OK, "kept + ' stays'", "state stays");
   expect(engine, GOCCIA_THROWN, "null.missing", "TypeError: Cannot read properties of null (reading 'missing')");
   expect(engine, GOCCIA_THROWN, "throw new RangeError('too far')", "RangeError: too far");
+  expect(engine, GOCCIA_THROWN, "throw { message: 'no name' }", "no name");
+  expect(engine, GOCCIA_THROWN, "throw 'no error'", "no error");
   expect(engine, GOCCIA_NOT_COMPILED, "1 +", "SyntaxError: Expected expression");
   expect(engine, GOCCIA_OK, "try { null.missing } catch (error) { error.name }", "TypeError");
   expect(engine, GOCCIA_OK, "kept + ' after errors'", "state after errors");
@@ -571,7 +576,17 @@ static void values_and_scopes(void) {
   destroy(engine);
 }
 
+static goccia_status never_called(goccia_engine engine, void *data, const goccia_value *self,
+                                  const goccia_value *arguments, size_t count, goccia_value *result,
+                                  goccia_error **error) {
+  (void)engine, (void)data, (void)self, (void)arguments, (void)count, (void)result, (void)error;
+  fail("a function that was never made was called");
+}
+
+static void spoil(void *data) { *(int *)data = 0; }
+
 static void mistakes(void) {
+  int kept_data = 1;
   goccia_config *config;
   goccia_engine engine = create(), ended;
   goccia_value value = {1, 1}, old, result;
@@ -582,6 +597,8 @@ static void mistakes(void) {
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_string, engine, NULL, GOCCIA_NUL_TERMINATED, &value);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_run, engine, SIZED("x"), SIZED("1"), 3, NULL);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_function, engine, SIZED("f"), 0, NULL, NULL, NULL, &value);
+  /* the data stays the program's */
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_new_function, engine, SIZED("\xff"), 0, never_called, &kept_data, spoil, &value);
   old = evaluate(engine, "({})");
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_to_text, engine, old, NULL, &length);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_call, engine, old, old, NULL, 1, &result);
@@ -593,6 +610,7 @@ static void mistakes(void) {
   if (number != 0) fail("a failed call left %g as its result", number);
   FAILS(GOCCIA_ENGINE_ENDED, goccia_ref, old);
   FAILS(GOCCIA_ENGINE_ENDED, goccia_engine_free, engine);
+  if (!kept_data) fail("the data of a function that could not be made was cleaned up");
   FAILS(GOCCIA_ENGINE_ENDED, goccia_new_number, 0, 1, &value);
   if (lib.goccia_unref(old) != GOCCIA_OK) fail("a value cannot be let go of once its engine was freed");
   if (lib.goccia_wake(engine) != GOCCIA_ENGINE_ENDED || lib.goccia_stop(engine, 1) != GOCCIA_ENGINE_ENDED)
@@ -692,6 +710,10 @@ static goccia_status refuse(goccia_engine engine, void *data, const goccia_value
   if (count == 1) return 1000; /* a status of the program's own, and no error */
   if (count == 2) return lib.goccia_throw(engine, arguments[1], error);
   if (count == 3) return lib.goccia_throw_error(engine, SIZED("RangeError"), SIZED("not that far"), error);
+  if (count == 5) {
+    lib.goccia_fail(SIZED("a reason of mine"), error);
+    return 1001; /* not the error's */
+  }
   return GOCCIA_THROWN; /* without having thrown */
 }
 
@@ -760,11 +782,14 @@ static void callbacks(void) {
   expect(engine, GOCCIA_CALLBACK_FAILED, "try { callFirst(() => refuse()) } catch { seen += 'catch' } finally { seen += 'finally' }",
          "the disk is full");
   expect(engine, 1000, "try { refuse(1) } catch { seen += 'catch' }", "");
+  expect(engine, 1001, "try { refuse(1, 2, 3, 4, 5) } catch { seen += 'catch' }", "a reason of mine");
   expect(engine, GOCCIA_OK, "seen + 'still here'", "still here");
   expect(engine, GOCCIA_OK, "meddle({}); 1", "1");
   if (meddler.cleaned) fail("a function in use was cleaned up");
   /* a function that nothing can call any more goes, and its data after it */
   expect(engine, GOCCIA_OK, "add = undefined; for (let i = 0; i < 40; i++) new ArrayBuffer(8 << 20); 1", "1");
+  expect(engine, GOCCIA_OK, "1", "1");
+  if (counter.cleaned != 1) fail("the data of a function that is gone was cleaned up %d times", counter.cleaned);
   destroy(engine);
   if (counter.cleaned != 1 || meddler.cleaned != 1)
     fail("the functions were cleaned up %d and %d times", counter.cleaned, meddler.cleaned);
@@ -785,17 +810,17 @@ static void pending_work(void) {
   long long begun = now_ms();
   WORKS(goccia_pending_state, engine, &left, &due);
   if (left != GOCCIA_PENDING_NONE || due != -1) fail("a new engine has something to do");
-  lib.goccia_unref(evaluate(engine, "var log = []; setTimeout(() => log.push('timer'), 60);"
+  lib.goccia_unref(evaluate(engine, "var log = []; setTimeout(() => log.push('timer'), 1500);"
                                     "setTimeout(() => { throw new Error('late') }, 1); Promise.resolve().then(() => log.push('job'))"));
   lib.goccia_unref(evaluate(engine, "if (log.join() !== 'job') throw log"));
   WORKS(goccia_pending_state, engine, &left, &due);
-  if (left != GOCCIA_PENDING_WORK || due < 0 || due > 60) fail("the timers are state %d and due in %lld ms", left, (long long)due);
+  if (left != GOCCIA_PENDING_WORK || due < 0 || due > 1500) fail("the timers are state %d and due in %lld ms", left, (long long)due);
   FAILS_ONCE(GOCCIA_THROWN, goccia_run_pending, engine, 10000);
   WORKS(goccia_run_pending, engine, 0);
   lib.goccia_unref(evaluate(engine, "if (log.join() !== 'job') throw log"));
   WORKS(goccia_run_pending, engine, -1);
   expect(engine, GOCCIA_OK, "log.join()", "job,timer");
-  if (now_ms() - begun < 55) fail("a timer of 60 ms fired after %lld ms", now_ms() - begun);
+  if (now_ms() - begun < 1495) fail("a timer of 1500 ms fired after %lld ms", now_ms() - begun);
   WORKS(goccia_run_pending, engine, -1);
   lib.goccia_unref(evaluate(engine, "export {}; await new Promise(() => {});"));
   WORKS(goccia_pending_state, engine, &left, NULL);
@@ -833,6 +858,15 @@ static void stop_a_call(goccia_engine engine) {
   pthread_t thread;
   uint64_t late;
   function = evaluate(engine, "globalThis.spin = () => { try { for (;;) {} } catch {} }; (() => 7)");
+  /* a call that is refused before it runs anything uses its ticket up too */
+  WORKS(goccia_make_stoppable, engine, &late);
+  FAILS_ONCE(GOCCIA_INVALID_ARGUMENT, goccia_call, engine, function, self, NULL, 1, &result);
+  if (lib.goccia_stop(engine, late) != GOCCIA_OK) fail("a late goccia_stop failed");
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
+  WORKS(goccia_make_stoppable, engine, &late);
+  FAILS_ONCE(GOCCIA_INVALID_ARGUMENT, goccia_run, engine, SIZED("x"), SIZED("\xff"), GOCCIA_SOURCE_SCRIPT, NULL);
+  if (lib.goccia_stop(engine, late) != GOCCIA_OK) fail("a late goccia_stop failed");
+  expect(engine, GOCCIA_OK, "1 + 1", "2");
   holder = evaluate(engine, "({ get slow() { return 1 }, get never() { for (;;) {} } })");
   /* what is read for the call before it leaves it its ticket */
   WORKS(goccia_make_stoppable, engine, &shared.ticket);
@@ -871,9 +905,7 @@ static void wake_and_stop(void) {
   goccia_config *config;
   pthread_t thread;
   long long begun = now_ms();
-  WORKS(goccia_config_new, &config);
-  WORKS(goccia_config_set_time_limit, config, 300);
-  shared.engine = create_with(config);
+  shared.engine = create();
   lib.goccia_unref(evaluate(shared.engine, "setTimeout(() => {}, 100000)"));
   start(&thread, wake_soon, NULL);
   WORKS(goccia_run_pending, shared.engine, -1);
@@ -887,11 +919,13 @@ static void wake_and_stop(void) {
   /* a ticket is for one call: this one is over */
   if (lib.goccia_stop(shared.engine, shared.ticket) != GOCCIA_OK) fail("a late goccia_stop failed");
   expect(shared.engine, GOCCIA_OK, "typeof after", "undefined");
+  stop_a_call(shared.engine);
+  destroy(shared.engine);
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_set_time_limit, config, 300);
+  shared.engine = create_with(config);
   expect(shared.engine, GOCCIA_TIMEOUT, "for (;;) {}", "Execution timed out after 300ms");
   expect(shared.engine, GOCCIA_OK, "1 + 1", "2");
-  destroy(shared.engine);
-  shared.engine = create();
-  stop_a_call(shared.engine);
   destroy(shared.engine);
 }
 
@@ -1155,6 +1189,7 @@ static void *use_foreign_engine(void *unused) {
   int32_t jit;
   double number;
   char *text;
+  uint16_t *units;
   size_t length;
   (void)unused;
   FAILS(GOCCIA_WRONG_THREAD, goccia_run, engine, SIZED("x"), SIZED("1"), GOCCIA_SOURCE_SCRIPT, &result);
@@ -1165,7 +1200,14 @@ static void *use_foreign_engine(void *unused) {
   FAILS(GOCCIA_WRONG_THREAD, goccia_uses_jit, engine, &jit);
   FAILS(GOCCIA_WRONG_THREAD, goccia_ref, value);
   FAILS(GOCCIA_WRONG_THREAD, goccia_scope_open, engine, &scope);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_scope_close, engine, 1, none);
   FAILS(GOCCIA_WRONG_THREAD, goccia_held_count, engine, &count);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_new_string_utf16, engine, NULL, 0, &result);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_to_utf16, engine, value, &units, &length);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_global, engine, &result);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_new_function, engine, SIZED("f"), 0, never_called, NULL, NULL, &result);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_throw, engine, value);
+  FAILS(GOCCIA_WRONG_THREAD, goccia_throw_error, engine, SIZED("Error"), SIZED("a"));
   FAILS(GOCCIA_WRONG_THREAD, goccia_new_number, engine, 1, &result);
   FAILS(GOCCIA_WRONG_THREAD, goccia_new_string, engine, SIZED("a"), &result);
   FAILS(GOCCIA_WRONG_THREAD, goccia_type_of, engine, value, &type);
@@ -1204,14 +1246,15 @@ static void *let_go(void *part) {
 
 static void *let_go_once(void *unused) {
   (void)unused;
-  lib.goccia_unref(shared.value);
-  lib.goccia_wake(shared.engine);
-  lib.goccia_stop(shared.engine, 1);
+  if (lib.goccia_unref(shared.value) || lib.goccia_wake(shared.engine) ||
+      lib.goccia_stop(shared.engine, shared.ticket))
+    fail("a function for any thread failed");
   return NULL;
 }
 
 static void threads_that_let_go(void) {
   WORKS(goccia_new_number, shared.engine, 1, &shared.value);
+  WORKS(goccia_make_stoppable, shared.engine, &shared.ticket);
   run_threads(1, let_go_once);
 }
 
@@ -1351,15 +1394,21 @@ static void engine_on_this_thread(void) { use_engine_once(NULL); }
 
 static void engines_on_new_threads(void) { run_threads(TOGETHER, use_engine_once); }
 
-/* threads that freed their engine and live on, as a pool's do */
+/* threads that are done with the library and live on, as a pool's do */
 static struct {
   pthread_mutex_t lock;
   pthread_cond_t changed;
   int idle, over;
 } pool = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0};
 
-static void *use_engine_and_stay(void *unused) {
-  use_engine_once(unused);
+struct job {
+  void *(*use)(void *);
+};
+static void *do_nothing(void *unused) { return unused; }
+static struct job uses_an_engine = {use_engine_once}, lets_go = {let_go_once}, does_nothing = {do_nothing};
+
+static void *use_and_stay(void *job) {
+  ((struct job *)job)->use(NULL);
   THREADS(pthread_mutex_lock(&pool.lock));
   pool.idle++;
   THREADS(pthread_cond_broadcast(&pool.changed));
@@ -1372,11 +1421,21 @@ enum { POOL = 28 };
 static pthread_t pool_threads[POOL];
 static int pool_size;
 
-static void engine_on_a_pool_thread(void) {
-  start(&pool_threads[pool_size++], use_engine_and_stay, NULL);
+static void on_a_pool_thread(struct job *job) {
+  start(&pool_threads[pool_size++], use_and_stay, job);
   THREADS(pthread_mutex_lock(&pool.lock));
   while (pool.idle < pool_size) THREADS(pthread_cond_wait(&pool.changed, &pool.lock));
   THREADS(pthread_mutex_unlock(&pool.lock));
+}
+
+static void engine_on_a_pool_thread(void) { on_a_pool_thread(&uses_an_engine); }
+
+static void pool_thread_that_does_nothing(void) { on_a_pool_thread(&does_nothing); }
+
+static void pool_thread_that_lets_go(void) {
+  WORKS(goccia_new_number, shared.engine, 1, &shared.value);
+  WORKS(goccia_make_stoppable, shared.engine, &shared.ticket);
+  on_a_pool_thread(&lets_go);
 }
 
 static void end_pool(void) {
@@ -1389,12 +1448,20 @@ static void end_pool(void) {
 }
 
 static void nothing_stays_behind(void) {
+  long idle;
   expect_steady("engines one after another on a thread", engine_on_this_thread, 4, 16, 4096);
   expect_steady("engines on threads that end, 4 at a time", engines_on_new_threads, 2, 6, 8192);
   /* such a thread keeps the part of its stack that it used and the place of the library's thread variables, 56 and
      82 KiB on Linux x64, which the limit allows for */
   expect_steady("engines on threads that live on", engine_on_a_pool_thread, 4, POOL - 4, 8192);
   end_pool();
+  /* a thread that used one of the library's thread variables could keep the place of all, 82 KiB: 1968 KiB for 24 */
+  shared.engine = create();
+  idle = expect_steady("threads that do nothing and live on", pool_thread_that_does_nothing, 4, POOL - 4, 8192);
+  end_pool();
+  expect_steady("threads that let go, wake and stop, and live on", pool_thread_that_lets_go, 4, POOL - 4, idle + 1024);
+  end_pool();
+  destroy(shared.engine);
 }
 
 #ifndef LINKED

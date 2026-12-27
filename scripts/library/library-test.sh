@@ -28,6 +28,10 @@ if [[ ! -f "$directory/$library" ]]; then
   exit 1
 fi
 
+# goccia.h has to serve every program: strict C, and C++, whose words no parameter may have
+"${CC:-cc}" -x c -std=c99 -pedantic -Wall -Wextra -Werror -fsyntax-only source/library/goccia.h
+"${CC:-cc}" -x c++ -std=c++11 -pedantic -Wall -Wextra -Werror -fsyntax-only source/library/goccia.h
+
 "${compile[@]}" -o "$directory/library-test-loaded$suffix" scripts/library/library-test.c "${system[@]}"
 "${compile[@]}" -DLINKED -o "$directory/library-test-linked$suffix" scripts/library/library-test.c "${link[@]}" "${system[@]}"
 

@@ -5,8 +5,8 @@
 
    Every function that can fail returns a goccia_status, GOCCIA_OK or the reason. Most take a `goccia_error **error` as
    their last parameter. Pass NULL when the status is enough. Otherwise *error is NULL after a call that went well, and
-   after one that failed it is an error with the details, which you free with goccia_error_free (NULL when there was no
-   memory for one). The call overwrites *error and does not free what was there. What a failed call would have given is
+   after one that failed it is an error with the details, which you free with goccia_error_free. It is NULL when there
+   was no memory for one, or when a callback of yours failed without giving one. The call overwrites *error and does not free what was there. What a failed call would have given is
    0, NULL or no value. Treat a status you do not know as a failure: later versions add some.
 
    An engine belongs to the thread that made it, and a thread can have several. On another thread, a function that takes
@@ -27,6 +27,9 @@
    Text is UTF-8 with its length in bytes, so it can contain U+0000. Text that you pass is copied, and may say
    GOCCIA_NUL_TERMINATED for its length. Text and bytes that you are given are yours: free them with goccia_free. Text
    is followed by a NUL that its length does not count. */
+
+/* This library is not finished. It has the functions that GOCCIA_FUNCTIONS lists at the end of this file, and a
+   program that calls another one does not link. Its file has no number in its name yet. */
 
 #ifndef GOCCIA_H
 #define GOCCIA_H
@@ -72,8 +75,9 @@ GOCCIA_API const char *GOCCIA_CALL goccia_version(void);
 
 /* What a call returns. 1 to 15 say that it was refused, and are mistakes in how the library is used; script may have
    run before one was found. 16 to 999 say what ended the script. The library never makes a status of 1000 or more:
-   those are for your callbacks. After 17 to 20 the engine goes on, but the work it had left is gone: promise callbacks,
-   timers, fetches and modules that wait. After any other status that work stays. */
+   those are for your callbacks. After any status the engine goes on. A limit or a stop of its own, 17 to 20, drops the
+   work it had left once the script had begun: promise callbacks, timers, fetches and modules that wait. After any other
+   status that work stays. */
 typedef int32_t goccia_status;
 #define GOCCIA_OK 0 /* it did what you asked */
 #define GOCCIA_WRONG_THREAD 1 /* the engine belongs to another thread */
@@ -242,7 +246,7 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_shutdown(void);
 typedef int32_t goccia_source;
 #define GOCCIA_SOURCE_AUTOMATIC 0 /* as a module when it has an import or export declaration, or its name ends in .mjs, and else as a script */
 #define GOCCIA_SOURCE_SCRIPT 1 /* as a script */
-#define GOCCIA_SOURCE_MODULE 2 /* as a module */
+#define GOCCIA_SOURCE_MODULE 2 /* as a module, but for a name that ends in .cjs */
 
 /* Runs source and the promise callbacks that are ready then. `result` is the value of its last expression statement, or
    NULL when you do not want it. A module that waits at a top-level await has none, and goes on in goccia_run_pending.

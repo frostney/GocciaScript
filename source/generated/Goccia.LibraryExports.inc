@@ -20,48 +20,48 @@ procedure DoConfigSetLanguage(const AConfig: TGocciaLibraryConfig; const AName: 
   const AEnabled: Boolean); forward;
 procedure DoConfigSetTimeLimit(const AConfig: TGocciaLibraryConfig; const AMilliseconds: Int64); forward;
 procedure DoEngineNew(const AConfig: TGocciaLibraryConfig; out AEngine: TGocciaLibraryEngine); forward;
-procedure DoEngineFree(AEngine: TLibraryEngine); forward;
-procedure DoUsesJit(AEngine: TLibraryEngine; out AResult: Boolean); forward;
+procedure DoEngineFree(const AEngine: TGocciaEngineObject); forward;
+procedure DoUsesJit(const AEngine: TGocciaEngineObject; out AResult: Boolean); forward;
 function GocciaShutdown: TGocciaLibraryStatus; cdecl; forward;
-procedure DoRun(AEngine: TLibraryEngine; const AName: UnicodeString; const ASource: UnicodeString;
+procedure DoRun(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ASource: UnicodeString;
   const AKind: TGocciaLibrarySource; out AResult: TGocciaLibraryValue); forward;
-procedure DoPendingState(AEngine: TLibraryEngine; out AState: TGocciaLibraryPending;
+procedure DoPendingState(const AEngine: TGocciaEngineObject; out AState: TGocciaLibraryPending;
   out ADueMs: Int64); forward;
-procedure DoRunPending(AEngine: TLibraryEngine; const ATimeoutMs: Int64); forward;
+procedure DoRunPending(const AEngine: TGocciaEngineObject; const ATimeoutMs: Int64); forward;
 function GocciaWake(AEngine: TGocciaLibraryEngine): TGocciaLibraryStatus; cdecl; forward;
-procedure DoMakeStoppable(AEngine: TLibraryEngine; out ATicket: UInt64); forward;
+procedure DoMakeStoppable(const AEngine: TGocciaEngineObject; out ATicket: UInt64); forward;
 function GocciaStop(AEngine: TGocciaLibraryEngine; ATicket: UInt64): TGocciaLibraryStatus; cdecl; forward;
 procedure DoRef(const AValue: TGocciaLibraryValue); forward;
 function GocciaUnref(AValue: TGocciaLibraryValue): TGocciaLibraryStatus; cdecl; forward;
-procedure DoScopeOpen(AEngine: TLibraryEngine; out AScope: TGocciaLibraryScope); forward;
-procedure DoScopeClose(AEngine: TLibraryEngine; const AScope: TGocciaLibraryScope;
+procedure DoScopeOpen(const AEngine: TGocciaEngineObject; out AScope: TGocciaLibraryScope); forward;
+procedure DoScopeClose(const AEngine: TGocciaEngineObject; const AScope: TGocciaLibraryScope;
   const AKeep: TGocciaLibraryValue); forward;
-procedure DoHeldCount(AEngine: TLibraryEngine; out ACount: Int64); forward;
-procedure DoNewNumber(AEngine: TLibraryEngine; const ANumber: Double;
+procedure DoHeldCount(const AEngine: TGocciaEngineObject; out ACount: Int64); forward;
+procedure DoNewNumber(const AEngine: TGocciaEngineObject; const ANumber: Double;
   out AResult: TGocciaLibraryValue); forward;
-procedure DoNewString(AEngine: TLibraryEngine; const AText: UnicodeString;
+procedure DoNewString(const AEngine: TGocciaEngineObject; const AText: UnicodeString;
   out AResult: TGocciaLibraryValue); forward;
-procedure DoNewStringUtf16(AEngine: TLibraryEngine; const AText: UnicodeString;
+procedure DoNewStringUtf16(const AEngine: TGocciaEngineObject; const AText: UnicodeString;
   out AResult: TGocciaLibraryValue); forward;
-procedure DoTypeOf(AEngine: TLibraryEngine; const AValue: TGocciaLibraryValue;
+procedure DoTypeOf(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
   out AType: TGocciaLibraryType); forward;
-procedure DoToNumber(AEngine: TLibraryEngine; const AValue: TGocciaLibraryValue;
+procedure DoToNumber(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
   out AResult: Double); forward;
-procedure DoToText(AEngine: TLibraryEngine; const AValue: TGocciaLibraryValue;
+procedure DoToText(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
   out AText: UnicodeString); forward;
-procedure DoToUtf16(AEngine: TLibraryEngine; const AValue: TGocciaLibraryValue;
+procedure DoToUtf16(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue;
   out AText: UnicodeString); forward;
-procedure DoGlobal(AEngine: TLibraryEngine; out AResult: TGocciaLibraryValue); forward;
-procedure DoGet(AEngine: TLibraryEngine; const AObject: TGocciaLibraryValue; const AName: UnicodeString;
-  out AResult: TGocciaLibraryValue); forward;
-procedure DoCall(AEngine: TLibraryEngine; const AFunction: TGocciaLibraryValue;
+procedure DoGlobal(const AEngine: TGocciaEngineObject; out AResult: TGocciaLibraryValue); forward;
+procedure DoGet(const AEngine: TGocciaEngineObject; const AObject: TGocciaLibraryValue;
+  const AName: UnicodeString; out AResult: TGocciaLibraryValue); forward;
+procedure DoCall(const AEngine: TGocciaEngineObject; const AFunction: TGocciaLibraryValue;
   const ASelf: TGocciaLibraryValue; const AArguments: array of TGocciaLibraryValue;
   out AResult: TGocciaLibraryValue); forward;
-procedure DoNewFunction(AEngine: TLibraryEngine; const AName: UnicodeString; const ALength: Int32;
+procedure DoNewFunction(const AEngine: TGocciaEngineObject; const AName: UnicodeString; const ALength: Int32;
   const ACallback: TGocciaLibraryFunction; const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp;
   out AResult: TGocciaLibraryValue); forward;
-procedure DoThrow(AEngine: TLibraryEngine; const AValue: TGocciaLibraryValue); forward;
-procedure DoThrowError(AEngine: TLibraryEngine; const AName: UnicodeString;
+procedure DoThrow(const AEngine: TGocciaEngineObject; const AValue: TGocciaLibraryValue); forward;
+procedure DoThrowError(const AEngine: TGocciaEngineObject; const AName: UnicodeString;
   const AMessage: UnicodeString); forward;
 procedure DoFail(const AMessage: UnicodeString); forward;
 
@@ -136,7 +136,7 @@ function GocciaEngineFree(AEngine: TGocciaLibraryEngine;
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
   begin
     Engine := EngineOf(AEngine);
     DoEngineFree(Engine);
@@ -151,7 +151,7 @@ function GocciaUsesJit(AEngine: TGocciaLibraryEngine; AResult: PInt32;
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: Boolean;
   begin
     Engine := EngineOf(AEngine);
@@ -174,13 +174,19 @@ function GocciaRun(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANameLength:
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
+    Stop: IGocciaAbortHandle;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
-    DoRun(Engine, TakeText(AName, ANameLength, 'name'), TakeText(ASource, ASourceLength, 'source'),
-      TakeNumber(AKind, 0, 2, 'kind'), GivenResult);
-    GiveWanted(AResult, GivenResult);
+    Stop := Engine.Stop;
+    try
+      DoRun(Engine, TakeText(AName, ANameLength, 'name'), TakeText(ASource, ASourceLength, 'source'),
+        TakeNumber(AKind, 0, 2, 'kind'), GivenResult);
+      GiveWanted(AResult, GivenResult);
+    finally
+      EndStoppable(Engine, Stop);
+    end;
   end;
 
 begin
@@ -196,7 +202,7 @@ function GocciaPendingState(AEngine: TGocciaLibraryEngine; AState: PGocciaLibrar
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenState: TGocciaLibraryPending;
     GivenDueMs: Int64;
   begin
@@ -221,10 +227,16 @@ function GocciaRunPending(AEngine: TGocciaLibraryEngine; ATimeoutMs: Int64;
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
+    Stop: IGocciaAbortHandle;
   begin
     Engine := EngineOf(AEngine);
-    DoRunPending(Engine, ATimeoutMs);
+    Stop := Engine.Stop;
+    try
+      DoRunPending(Engine, ATimeoutMs);
+    finally
+      EndStoppable(Engine, Stop);
+    end;
   end;
 
 begin
@@ -236,7 +248,7 @@ function GocciaMakeStoppable(AEngine: TGocciaLibraryEngine; ATicket: PUInt64;
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenTicket: UInt64;
   begin
     Engine := EngineOf(AEngine);
@@ -269,7 +281,7 @@ function GocciaScopeOpen(AEngine: TGocciaLibraryEngine; AScope: PGocciaLibrarySc
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenScope: TGocciaLibraryScope;
   begin
     Engine := EngineOf(AEngine);
@@ -291,7 +303,7 @@ function GocciaScopeClose(AEngine: TGocciaLibraryEngine; AScope: TGocciaLibraryS
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
   begin
     Engine := EngineOf(AEngine);
     DoScopeClose(Engine, AScope, AKeep);
@@ -306,7 +318,7 @@ function GocciaHeldCount(AEngine: TGocciaLibraryEngine; ACount: PInt64;
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenCount: Int64;
   begin
     Engine := EngineOf(AEngine);
@@ -328,7 +340,7 @@ function GocciaNewNumber(AEngine: TGocciaLibraryEngine; ANumber: Double; AResult
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
@@ -350,7 +362,7 @@ function GocciaNewString(AEngine: TGocciaLibraryEngine; AText: PAnsiChar; ATextL
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
@@ -372,7 +384,7 @@ function GocciaNewStringUtf16(AEngine: TGocciaLibraryEngine; AText: PWord; AText
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
@@ -394,7 +406,7 @@ function GocciaTypeOf(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenType: TGocciaLibraryType;
   begin
     Engine := EngineOf(AEngine);
@@ -416,7 +428,7 @@ function GocciaToNumber(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryVal
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: Double;
   begin
     Engine := EngineOf(AEngine);
@@ -438,7 +450,7 @@ function GocciaToText(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenText: UnicodeString;
   begin
     Engine := EngineOf(AEngine);
@@ -462,7 +474,7 @@ function GocciaToUtf16(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValu
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenText: UnicodeString;
   begin
     Engine := EngineOf(AEngine);
@@ -486,7 +498,7 @@ function GocciaGlobal(AEngine: TGocciaLibraryEngine; AResult: PGocciaLibraryValu
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
@@ -509,7 +521,7 @@ function GocciaGet(AEngine: TGocciaLibraryEngine; AObject: TGocciaLibraryValue; 
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
@@ -532,13 +544,19 @@ function GocciaCall(AEngine: TGocciaLibraryEngine; AFunction: TGocciaLibraryValu
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
+    Stop: IGocciaAbortHandle;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
-    DoCall(Engine, AFunction, ASelf,
-      Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), GivenResult);
-    GiveWanted(AResult, GivenResult);
+    Stop := Engine.Stop;
+    try
+      DoCall(Engine, AFunction, ASelf,
+        Slice(TakeValues(AArguments, AArgumentsCount, 'arguments')^, AArgumentsCount), GivenResult);
+      GiveWanted(AResult, GivenResult);
+    finally
+      EndStoppable(Engine, Stop);
+    end;
   end;
 
 begin
@@ -555,7 +573,7 @@ function GocciaNewFunction(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; ANam
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
     GivenResult: TGocciaLibraryValue;
   begin
     Engine := EngineOf(AEngine);
@@ -579,7 +597,7 @@ function GocciaThrow(AEngine: TGocciaLibraryEngine; AValue: TGocciaLibraryValue;
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
   begin
     Engine := EngineOf(AEngine);
     DoThrow(Engine, AValue);
@@ -594,7 +612,7 @@ function GocciaThrowError(AEngine: TGocciaLibraryEngine; AName: PAnsiChar; AName
 
   procedure Run;
   var
-    Engine: TLibraryEngine;
+    Engine: TGocciaEngineObject;
   begin
     Engine := EngineOf(AEngine);
     DoThrowError(Engine, TakeText(AName, ANameLength, 'name'), TakeText(AMessage, AMessageLength, 'message'));

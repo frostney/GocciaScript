@@ -2435,7 +2435,7 @@ end;
 procedure TGocciaEngine.DropAbortHandle(const AHandle: IGocciaAbortHandle);
 begin
   NeedThread;
-  if (FState.Entries = 0) and (AHandle = IGocciaAbortHandle(FNextRunAbort)) then FNextRunAbort := nil;
+  if not Busy and (AHandle = IGocciaAbortHandle(FNextRunAbort)) then FNextRunAbort := nil;
 end;
 
 { a run the host cancelled through its abort handle, reported the same whenever the request was observed }
