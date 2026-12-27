@@ -34,7 +34,7 @@ printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => {
 printf 'import { bench, group } from "goccia:microbench"; group("stdin", () => { bench("sum", () => 1 + 1); });\n' | ./build/GocciaBenchmarkRunner - --source-type=module
 
 # Run 2 files at once (default: one at a time; files side by side share the
-# processors and only one holds the JIT, so their timings move between runs)
+# processors, so their timings move between runs)
 ./build/GocciaBenchmarkRunner benchmarks --jobs=2
 
 # Run bytecode benchmarks with VM profiler data

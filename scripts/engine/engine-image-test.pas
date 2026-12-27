@@ -654,8 +654,8 @@ begin
 end;
 
 { on the calling thread: a hot function over a new global AName, run on an engine from ATemplate (or built with its
-  settings); its result and the function's JIT state. The main thread holds the JIT (it loaded Goccia.VM), so where
-  the JIT is built a clone must compile as a built engine does. }
+  settings); its result and the function's JIT state. Where the JIT is
+  built a clone must compile as a built engine does. }
 function RunHot(ATemplate: TGocciaEngineTemplate; const ASettings: TGocciaHostSettings; const AName: UnicodeString;
   out ACloned: Boolean): UnicodeString;
 var E: TGocciaEngine; R: TGocciaRunResult; Closure: TValue; T: PFuncTemplate; PrepErr: UnicodeString;
@@ -973,7 +973,7 @@ begin
     HoldThread.Free;
     Template.Free;
   end;
-  { the main thread, which holds the JIT: clones and built engines in turn, then under GCStress (a collection at
+  { the main thread: clones and built engines in turn, then under GCStress (a collection at
     every allocation moves what a clone copied in) }
   Settings := DefaultHostSettings;
   Settings.Profile.ForLoop := True;
