@@ -389,17 +389,66 @@ end;
 // not including, ATo, is one expression: a ';' in it, which the token-level
 // check steps over, would end a statement and start another,
 // `(x = 1; n++) => void` or `(x = (1; n++)) => void`, that erasing the type
-// would never run. Only a function's or a class's body holds statements: a
-// '{' after `=>`, `class`, a closing bracket, a name or the end of a return
-// type (a literal, `this`, or `void` after its ':') opens one, as no object
-// literal follows those, and a ';' anywhere inside it is its own. A '{' after
-// `as` or `satisfies`, or after a '<' that its '}' shows to open type
-// arguments, opens an object type, where a ';' ends a member. Any other '{' is
-// taken for an object literal.
+// would never run. Two kinds of '{' hold a ';' of their own:
+//
+// - A function's or a class's body. A '{' after `=>`, `class`, a closing
+//   bracket, a name or the end of a return type (a literal, `this`, or `void`
+//   after its ':') opens one, as no object literal follows those, and a ';'
+//   anywhere inside it is its own.
+// - An object type, wherever it stands in a type (#3679), where a ';' right
+//   inside it ends a member. A type starts after `as` or `satisfies`, after
+//   the ':' of a parameter or a return type, and after a '<' that a '>' closes.
+//
+// Any other '{' is taken for an object literal.
 function FindStatementEnd(const ATokens: TGocciaTokenList;
   const AFrom, ATo: Integer; out ADepth: Integer): Integer;
+const
+  // Operators that end the type before them.
+  EXPRESSION_OPERATORS = [gttAnd, gttOr, gttNullishCoalescing, gttPlus,
+    gttStar, gttSlash, gttPercent, gttPower, gttEqual, gttNotEqual,
+    gttLooseEqual, gttLooseNotEqual];
+type
+  // What was read of the tokens right inside one open bracket, or of those
+  // outside every bracket.
+  TLevel = record
+    Opener: TGocciaTokenType;
+    // The bracket stands in a type, and so does all that is inside it.
+    InType: Boolean;
+    // A type was started here and has not ended. Its own `extends`, whose '?'
+    // and ':' belong to it, and how many of its '<' are open.
+    TypeOpen, HasExtends: Boolean;
+    TypeAngles: Integer;
+    // Of the expression here: each '<' that no '>' followed yet, and each '?'
+    // that waits for its ':'.
+    Angles, Questions: Integer;
+  end;
 var
+  Levels: array of TLevel;
   BodyDepth, I, TypeEnd: Integer;
+
+  function AngleCount(const AType: TGocciaTokenType): Integer;
+  begin
+    case AType of
+      gttGreater:
+        Result := 1;
+      gttRightShift:
+        Result := 2;
+      gttUnsignedRightShift:
+        Result := 3;
+    else
+      Result := 0;
+    end;
+  end;
+
+  function HasSemicolon: Boolean;
+  var
+    Index: Integer;
+  begin
+    for Index := AFrom to ATo - 1 do
+      if ATokens.At(Index).TokenType = gttSemicolon then
+        Exit(True);
+    Result := False;
+  end;
 
   // Whether the token at AIndex is an `as` or `satisfies` that asserts a type
   // and is no name, `class as {}`.
@@ -413,71 +462,198 @@ var
         gttColon, gttDot, gttBitwiseOr, gttBitwiseAnd]);
   end;
 
-  // Where the '}' of the object type at AOpen is, or -1 when AOpen opens none:
-  // a ';' in it stands in brackets that hold no members, or what follows it
-  // goes on after no type argument.
-  function ObjectTypeClose(const AOpen: Integer): Integer;
-  var
-    Brackets: array of TGocciaTokenType;
-    Depth: Integer;
+  function OpensBody(const AIndex: Integer): Boolean;
   begin
-    Result := AOpen;
-    Depth := 0;
-    Brackets := nil;
-    repeat
-      case ATokens.At(Result).TokenType of
+    Result := (AIndex > AFrom) and
+      (((ATokens.At(AIndex - 1).TokenType in BINDING_TOKENS +
+        [gttArrow, gttRightParen, gttClass, gttRightBracket, gttRightBrace,
+        gttGreater, gttRightShift, gttUnsignedRightShift, gttString, gttNumber,
+        gttBigInt, gttTrue, gttFalse, gttNull, gttThis, gttTemplate,
+        gttTemplateTail]) and not Asserts(AIndex - 1)) or
+       ((ATokens.At(AIndex - 1).TokenType = gttVoid) and
+        (AIndex - 1 > AFrom) and
+        (ATokens.At(AIndex - 2).TokenType = gttColon)));
+  end;
+
+  procedure OpenLevel(const AIndex: Integer);
+  var
+    InType: Boolean;
+  begin
+    InType := (ADepth >= 0) and
+      (Levels[ADepth].InType or Levels[ADepth].TypeOpen);
+    Inc(ADepth);
+    // More brackets closed than were opened: another check reports them.
+    if ADepth <= 0 then
+      Exit;
+    if ADepth = Length(Levels) then
+      SetLength(Levels, ADepth * 2);
+    Levels[ADepth] := Default(TLevel);
+    Levels[ADepth].Opener := ATokens.At(AIndex).TokenType;
+    Levels[ADepth].InType := InType;
+  end;
+
+  // Reads what the token at AIndex, no bracket, says of where a type starts
+  // and ends at the level it stands at.
+  procedure ReadAtLevel(const AIndex: Integer; var ALevel: TLevel);
+  var
+    CurrentType: TGocciaTokenType;
+
+    procedure StartType;
+    begin
+      ALevel.TypeOpen := True;
+      ALevel.HasExtends := False;
+      ALevel.TypeAngles := 0;
+    end;
+
+  begin
+    CurrentType := ATokens.At(AIndex).TokenType;
+    if ALevel.TypeOpen then
+    begin
+      case CurrentType of
+        gttLess:
+          Inc(ALevel.TypeAngles);
+        gttGreater, gttRightShift, gttUnsignedRightShift:
+          begin
+            Dec(ALevel.TypeAngles, AngleCount(CurrentType));
+            ALevel.TypeOpen := ALevel.TypeAngles >= 0;
+          end;
+        gttExtends:
+          ALevel.HasExtends := True;
+        gttComma, gttAssign:
+          ALevel.TypeOpen := ALevel.TypeAngles > 0;
+        gttQuestion, gttColon:
+          ALevel.TypeOpen := ALevel.HasExtends or (ALevel.TypeAngles > 0);
+        // Past a function type's parameters the type goes on; any other '=>'
+        // starts the body of the arrow function whose return type it was.
+        gttArrow:
+          ALevel.TypeOpen := (ALevel.TypeAngles > 0) or
+            (ATokens.At(AIndex - 1).TokenType = gttRightParen);
+      else
+        if CurrentType in EXPRESSION_OPERATORS then
+          ALevel.TypeOpen := False;
+      end;
+      if ALevel.TypeOpen then
+        Exit;
+    end;
+    case CurrentType of
+      gttLess:
+        Inc(ALevel.Angles);
+      gttGreater, gttRightShift, gttUnsignedRightShift:
+        begin
+          Dec(ALevel.Angles, AngleCount(CurrentType));
+          if ALevel.Angles < 0 then
+            ALevel.Angles := 0;
+        end;
+      // Not the '?' of an optional parameter, `(a?: T, b?) => a`.
+      gttQuestion:
+        if (AIndex + 1 < ATo) and not (ATokens.At(AIndex + 1).TokenType in
+           [gttColon, gttComma, gttRightParen]) then
+          Inc(ALevel.Questions);
+      gttColon:
+        if ALevel.Questions > 0 then
+          Dec(ALevel.Questions)
+        // A property's value follows its ':' in an object literal.
+        else if (ALevel.Opener <> gttLeftBrace) or ((AIndex > AFrom) and
+           (ATokens.At(AIndex - 1).TokenType = gttRightParen)) then
+          StartType;
+    else
+      if Asserts(AIndex) then
+        StartType;
+    end;
+  end;
+
+  // Whether what follows the ';' at AIndex shows that the '{' around it stands
+  // in a type: a '>' closes a '<' that was open where one of the brackets
+  // around it opened, or a '=>' follows one of them that no parameters end
+  // with, as in `c ? (a): { b: T; c: T } => a : d`. TypeEnd is then where the
+  // type ends at the earliest.
+  function TypeEndsAfter(const AIndex: Integer): Boolean;
+  var
+    Angles, Depth, Index, Outer: Integer;
+    CurrentType: TGocciaTokenType;
+    MayClose: Boolean;
+  begin
+    Depth := ADepth;
+    Outer := ADepth;
+    Angles := 0;
+    // The brackets inside the '{' itself say nothing about it.
+    MayClose := False;
+    for Index := AIndex to ATo - 1 do
+    begin
+      CurrentType := ATokens.At(Index).TokenType;
+      case CurrentType of
         gttLeftBrace, gttLeftParen, gttLeftBracket, gttTemplateHead,
         gttTemplateMiddle:
-          begin
-            if Depth = Length(Brackets) then
-              SetLength(Brackets, Depth * 2 + 8);
-            Brackets[Depth] := ATokens.At(Result).TokenType;
-            Inc(Depth);
-          end;
+          Inc(Depth);
         gttRightBrace, gttRightParen, gttRightBracket:
-          Dec(Depth);
-        gttSemicolon:
-          if Brackets[Depth - 1] <> gttLeftBrace then
-            Exit(-1);
+          begin
+            Dec(Depth);
+            if Depth < 0 then
+              Exit(False);
+            if Depth < Outer then
+            begin
+              if (CurrentType <> gttRightParen) and (Index + 1 < ATo) and
+                 (ATokens.At(Index + 1).TokenType = gttArrow) then
+              begin
+                TypeEnd := Index;
+                Exit(True);
+              end;
+              Outer := Depth;
+              Angles := Levels[Depth].Angles;
+              MayClose := Angles > 0;
+            end;
+          end;
+      else
+        if (Depth = Outer) and MayClose then
+        begin
+          if CurrentType = gttLess then
+            Inc(Angles)
+          else if CurrentType in EXPRESSION_OPERATORS + [gttSemicolon] then
+            MayClose := False
+          else if AngleCount(CurrentType) > 0 then
+          begin
+            Dec(Angles, AngleCount(CurrentType));
+            if Angles < Levels[Depth].Angles then
+            begin
+              TypeEnd := Index;
+              Exit(True);
+            end;
+          end;
+        end;
       end;
-      Inc(Result);
-    until (Depth = 0) or (Result >= ATo);
-    if (Depth > 0) or ((ATokens.At(AOpen - 1).TokenType = gttLess) and
-       ((Result >= ATo) or not (ATokens.At(Result).TokenType in [gttGreater,
-         gttRightShift, gttUnsignedRightShift, gttComma, gttBitwiseOr,
-         gttBitwiseAnd, gttLeftBracket, gttExtends]))) then
-      Exit(-1);
-    Dec(Result);
+    end;
+    Result := False;
   end;
 
 begin
   Result := -1;
   ADepth := 0;
+  if not HasSemicolon then
+    Exit;
   TypeEnd := -1;
   // The depth inside the outermost body, or -1 outside every body.
   BodyDepth := -1;
+  Levels := nil;
+  SetLength(Levels, 8);
+  Levels[0] := Default(TLevel);
+  Levels[0].Opener := gttEOF;
   for I := AFrom to ATo - 1 do
     case ATokens.At(I).TokenType of
       gttLeftBrace:
         begin
-          if (BodyDepth < 0) and (I > AFrom) and
-             (((ATokens.At(I - 1).TokenType in BINDING_TOKENS +
-               [gttArrow, gttRightParen, gttClass, gttRightBracket,
-               gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
-               gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull,
-               gttThis, gttTemplate, gttTemplateTail]) and not Asserts(I - 1)) or
-              ((ATokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
-               (ATokens.At(I - 2).TokenType = gttColon))) then
-            BodyDepth := ADepth
-          else if (BodyDepth < 0) and (I > AFrom) and (I > TypeEnd) and
-             ((ATokens.At(I - 1).TokenType = gttLess) or Asserts(I - 1)) then
-            TypeEnd := ObjectTypeClose(I);
-          Inc(ADepth);
+          if (BodyDepth < 0) and OpensBody(I) then
+          begin
+            BodyDepth := ADepth;
+            // The type before it was the function's return type.
+            if ADepth >= 0 then
+              Levels[ADepth].TypeOpen := False;
+          end;
+          OpenLevel(I);
         end;
       // A '}' that closes a template substitution is a gttRightBrace; the
       // span after it is the gttTemplateMiddle or gttTemplateTail.
       gttLeftParen, gttLeftBracket, gttTemplateHead, gttTemplateMiddle:
-        Inc(ADepth);
+        OpenLevel(I);
       gttRightParen, gttRightBracket, gttRightBrace:
         begin
           Dec(ADepth);
@@ -485,10 +661,15 @@ begin
             BodyDepth := -1;
         end;
       gttSemicolon:
-        if (BodyDepth < 0) and (I > TypeEnd) then
+        if (BodyDepth < 0) and ((ADepth <= 0) or
+           (Levels[ADepth].Opener <> gttLeftBrace) or
+           not (Levels[ADepth].InType or (I < TypeEnd) or
+           TypeEndsAfter(I))) then
           Exit(I);
     else
-      ;
+      if (BodyDepth < 0) and (ADepth >= 0) and
+         not Levels[ADepth].InType then
+        ReadAtLevel(I, Levels[ADepth]);
     end;
 end;
 
