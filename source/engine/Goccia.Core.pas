@@ -313,6 +313,8 @@ threadvar
   { the objects NewObject made on this thread while CountObjects is set (the profiler's allocations) }
   ObjectsMade: Int64;
 
+{ the calling thread has an engine }
+function ThreadHasEngine: Boolean; noinline;
 function CurrentInterruptWord: PLongInt; noinline;
 procedure HeapInit(NurseryBytes: SizeInt);
 { an engine cloned into this thread (Goccia.Clone, ADR 0274): what HeapInit makes for the thread rather than for the
@@ -1338,6 +1340,11 @@ threadvar
 function CurrentInterruptWord: PLongInt;
 begin
   Result := @Interrupt;
+end;
+
+function ThreadHasEngine: Boolean; noinline;
+begin
+  Result := NurseryStart <> nil;
 end;
 
 function FirstInEngine(var Gen: Integer): Boolean;
