@@ -78,6 +78,7 @@ uses
   SysUtils,
 
   Goccia.StandardInput,
+  Goccia.TextEncoding,
   Goccia.TextSemantics;
 
 const
@@ -135,10 +136,11 @@ begin
     PreviousLineEnd := 1;
     while LineStart <= Length(Text) do
     begin
-      { a line ends at CR, LF or CR LF, as CreateTextLines splits it }
+      { a line ends where CreateFileTextLines ends it, so a separator is
+        found here on the lines ContainsMultifileSeparator reads (#2949) }
       LineEnd := LineStart;
-      while (LineEnd <= Length(Text)) and (Text[LineEnd] <> #13) and
-        (Text[LineEnd] <> #10) do
+      while (LineEnd <= Length(Text)) and
+        not IsSourceLineTerminator(Text[LineEnd]) do
         Inc(LineEnd);
       NextLineStart := LineEnd + 1;
       if (LineEnd < Length(Text)) and (Text[LineEnd] = #13) and

@@ -56,8 +56,11 @@ function PatternBindingNameOffset(const APattern: TGocciaDestructuringPattern;
 function LexicalBindingNameOffset(const ANode: TGocciaASTNode;
   const AName: string; const AOccurrence: Integer = 0): Integer;
 function VarBindingNameOffset(const ANode: TGocciaASTNode;
-  const AName: string;
-  const AMode: TGocciaVarBindingNameCollectionMode = vbnStandard): Integer;
+  const AName: string): Integer;
+{ how many of the first ACount names of ANames are AName: which occurrence a
+  name repeated at ACount is, for the offset finders above }
+function CountNameBefore(const ANames: TUnicodeStringList; const AName: string;
+  const ACount: Integer): Integer;
 { The offset of the first parameter binding, in source order, whose name an
   earlier one binds, as ParameterListHasDuplicateBindingNames finds it; 0
   when there is none or its place is not recorded. }
@@ -384,7 +387,6 @@ begin
     end;
 end;
 
-{ how many of the first ACount names of ANames are AName }
 function CountNameBefore(const ANames: TUnicodeStringList; const AName: string;
   const ACount: Integer): Integer;
 var
@@ -425,6 +427,9 @@ begin
       begin
         if Names.HasString(AParameters[I].Name) then
         begin
+          // a rest parameter starts at its `...`, not at its name
+          if AParameters[I].IsRest then
+            Exit(AParameters[I].RestNameOffset);
           if AParameters[I].EndOffset > AParameters[I].StartOffset then
             Exit(AParameters[I].StartOffset);
           Exit(0);
@@ -1097,12 +1102,11 @@ begin
       TGocciaExportEnumDeclaration(ANode).Declaration.Name, False);
 end;
 
-{ CollectVarBindingNamesFromNodeInternal's walk, for the first binding of
-  AName (the list it fills holds each name once); a function declaration is
-  reported at its start, as V8 reports it }
+{ CollectVarBindingNamesFromNodeInternal's walk in its standard mode, for the
+  first binding of AName (the list it fills holds each name once); a function
+  declaration is reported at its start, as V8 reports it }
 function FindVarBindingNameOffset(const ANode: TGocciaASTNode;
-  const AName: string; const AMode: TGocciaVarBindingNameCollectionMode;
-  const AAtVarScopedLevel: Boolean): Integer;
+  const AName: string; const AAtVarScopedLevel: Boolean): Integer;
 var
   Remaining, I, J: Integer;
   Fn: TGocciaFunctionDeclaration;
@@ -1113,7 +1117,7 @@ var
   function Child(const ANode: TGocciaASTNode;
     const AAtLevel: Boolean = False): Integer;
   begin
-    Result := FindVarBindingNameOffset(ANode, AName, AMode, AAtLevel);
+    Result := FindVarBindingNameOffset(ANode, AName, AAtLevel);
   end;
 
 begin
@@ -1140,11 +1144,8 @@ begin
   end
   else if Assigned(Fn) then
   begin
-    if (Fn.Name = AName) and Assigned(Fn.FunctionExpression) and
-       (AAtVarScopedLevel or
-        ((AMode = vbnNonStrictScriptCompatibility) and
-         not Fn.FunctionExpression.IsAsync and
-         not Fn.FunctionExpression.IsGenerator)) then
+    if AAtVarScopedLevel and (Fn.Name = AName) and
+       Assigned(Fn.FunctionExpression) then
       Result := Fn.Span.StartOffset;
   end
   else if ANode is TGocciaDestructuringDeclaration then
@@ -1228,10 +1229,9 @@ begin
 end;
 
 function VarBindingNameOffset(const ANode: TGocciaASTNode;
-  const AName: string;
-  const AMode: TGocciaVarBindingNameCollectionMode): Integer;
+  const AName: string): Integer;
 begin
-  Result := FindVarBindingNameOffset(ANode, AName, AMode, True);
+  Result := FindVarBindingNameOffset(ANode, AName, True);
 end;
 
 { CollectLexicallyDeclaredNames's walk }

@@ -366,14 +366,10 @@ type
     declarations instead of quadratic. }
   TModuleDeclaredNames = TOrderedStringMap<Boolean>;
 
-  { Where an import declaration binds a name, for the early error that
-    reports a later conflict at that declaration. }
-  TModuleImportBindingSite = record
-    Line: Integer;
-    Column: Integer;
-  end;
-
-  TModuleImportBindingSites = TOrderedStringMap<TModuleImportBindingSite>;
+  { The import declaration that binds each imported name, for the early error
+    that reports a later conflict at the name; its position is found only
+    when that error is raised (#2769). }
+  TModuleImportBindingSites = TOrderedStringMap<TGocciaImportDeclaration>;
 
 procedure AddNameOnce(const ANames: TModuleDeclaredNames;
   const AName: string);
@@ -474,41 +470,28 @@ var
   VarNames: TModuleDeclaredNames;
   Steps: Integer;
 
-  { where ImportDecl binds AName the AOccurrence-th time (from 1): at the
-    name (#2769), or at the declaration when its place is not recorded }
-  function SiteOf(const AName: string;
-    const AOccurrence: Integer = 1): TModuleImportBindingSite;
+  { raises AName's redeclaration at the AOccurrence-th (from 1) place where
+    ADecl binds it (#2769), or at ADecl when that place is not recorded }
+  procedure RaiseImportRedeclaration(const ADecl: TGocciaImportDeclaration;
+    const AName: string; const AOccurrence: Integer = 1);
   var
-    Offset: Integer;
+    Line, Column, Offset: Integer;
   begin
-    Result.Line := ImportDecl.Line;
-    Result.Column := ImportDecl.Column;
-    Offset := ImportDecl.SpecifierOffset(AName, AOccurrence);
-    if (Offset > 0) and Assigned(ImportDecl.Span.Coordinates) then
-      ImportDecl.Span.Coordinates.PositionAtOffset(Offset, Result.Line,
-        Result.Column);
+    Line := ADecl.Line;
+    Column := ADecl.Column;
+    Offset := ADecl.SpecifierOffset(AName, AOccurrence);
+    if (Offset > 0) and Assigned(ADecl.Span.Coordinates) then
+      ADecl.Span.Coordinates.PositionAtOffset(Offset, Line, Column);
+    RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Line, Column);
   end;
 
   procedure AddImportedName(const AName: string);
-  var
-    Site: TModuleImportBindingSite;
   begin
     if AName = '' then
       Exit;
-    Site := SiteOf(AName);
     if ImportedNames.ContainsKey(AName) then
-      RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Site.Line,
-        Site.Column);
-    ImportedNames.Add(AName, Site);
-  end;
-
-  procedure RaiseDuplicateBinding(const AName: string);
-  var
-    Site: TModuleImportBindingSite;
-  begin
-    Site := SiteOf(AName, 2);
-    RaiseModuleRedeclaration(AName, AFileName, ASourceLines, Site.Line,
-      Site.Column);
+      RaiseImportRedeclaration(ImportDecl, AName);
+    ImportedNames.Add(AName, ImportDecl);
   end;
 
 begin
@@ -530,7 +513,7 @@ begin
       begin
         ImportDecl := TGocciaImportDeclaration(Stmt);
         if ImportDecl.DuplicateBinding <> '' then
-          RaiseDuplicateBinding(ImportDecl.DuplicateBinding);
+          RaiseImportRedeclaration(ImportDecl, ImportDecl.DuplicateBinding, 2);
         AddImportedName(ImportDecl.NamespaceName);
         for ImportPair in ImportDecl.Imports do
           AddImportedName(ImportPair.Key);
@@ -550,8 +533,7 @@ begin
     for ImportedPair in ImportedNames do
       if LexicalNames.ContainsKey(ImportedPair.Key) or
          VarNames.ContainsKey(ImportedPair.Key) then
-        RaiseModuleRedeclaration(ImportedPair.Key, AFileName, ASourceLines,
-          ImportedPair.Value.Line, ImportedPair.Value.Column);
+        RaiseImportRedeclaration(ImportedPair.Value, ImportedPair.Key);
   finally
     ImportedNames.Free;
     LexicalNames.Free;

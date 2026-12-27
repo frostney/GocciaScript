@@ -25,8 +25,9 @@ const
 procedure CheckTextLength(const ALength: Int64);
 { Whether AChar ends a line of source text: LF, CR, U+2028 or U+2029, the
   LineTerminator code points of ES2026 12.3 (a CR before an LF ends the same
-  line). Positions (Goccia.SourceSpan) and a file's lines as an error shows
-  them (Goccia.TextSemantics) both ask this, so the two count the same lines
+  line). Positions (Goccia.SourceSpan), a file's lines as an error shows
+  them (Goccia.TextSemantics) and the lines a multifile input is split at
+  (Goccia.ScriptLoader.Input) all ask this, so they count the same lines
   (#2949). }
 function IsSourceLineTerminator(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 

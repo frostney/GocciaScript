@@ -2174,18 +2174,6 @@ var
       ASourceLines(), SSuggestAlreadyDeclared);
   end;
 
-  { how many of StatementNames' first ACount are AName: which binding of the
-    name in Node repeats it }
-  function Occurrence(const AName: string; const ACount: Integer): Integer;
-  var
-    K: Integer;
-  begin
-    Result := 0;
-    for K := 0 to ACount - 1 do
-      if StatementNames[K] = AName then
-        Inc(Result);
-  end;
-
 begin
   if Length(ANodes) = 0 then
     Exit;
@@ -2270,7 +2258,8 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
            (Assigned(AParameterNames) and
             BindingNameSeen(AParameterNames, StatementNames[J], Profile)) then
           RaiseAlreadyDeclared(StatementNames[J], LexicalBindingNameOffset(
-            Node, StatementNames[J], Occurrence(StatementNames[J], J)));
+            Node, StatementNames[J],
+            CountNameBefore(StatementNames, StatementNames[J], J)));
         LexicalNames.Add(StatementNames[J]);
         if AllowRepeatedFunction then
           FunctionNames.Add(StatementNames[J]);
@@ -2341,17 +2330,6 @@ var
   DeclarationNodes: array of TGocciaASTNode;
   I, Offset, L, C: Integer;
 
-  function NameCountBefore(const ANames: TUnicodeStringList;
-    const AName: string; const ACount: Integer): Integer;
-  var
-    K: Integer;
-  begin
-    Result := 0;
-    for K := 0 to ACount - 1 do
-      if ANames[K] = AName then
-        Inc(Result);
-  end;
-
 begin
   if not ((ANode is TGocciaForStatement) or
           (ANode is TGocciaForOfStatement) or
@@ -2414,10 +2392,10 @@ begin
       begin
         if ANode is TGocciaForStatement then
           Offset := LexicalBindingNameOffset(TGocciaForStatement(ANode).Init,
-            Names[I], NameCountBefore(Names, Names[I], I))
+            Names[I], CountNameBefore(Names, Names[I], I))
         else
           Offset := PatternBindingNameOffset(Pattern, Names[I],
-            NameCountBefore(Names, Names[I], I));
+            CountNameBefore(Names, Names[I], I));
       end
       else if BindingNameSeen(VarNames, Names[I], Profile) then
         Offset := VarBindingNameOffset(Body, Names[I])
@@ -7750,6 +7728,7 @@ begin
         begin
           ParamName := ConsumeVarBindingName('Expected parameter name after "..."',
             SSuggestProvideRestParameterName).Lexeme;
+          Result[ParamCount].RestNameOffset := Previous.Span.StartOffset;
           Result[ParamCount].Name := ParamName;
           Result[ParamCount].IsPattern := False;
           Result[ParamCount].Pattern := nil;
@@ -12541,7 +12520,7 @@ function TGocciaParser.ReadTraditionalDeclarationHead(const ALine, AColumn,
 var
   Variables: TArray<TGocciaVariableInfo>;
   VarCount: Integer;
-  I, J: Integer;
+  I, J, DupOffset, DupLine, DupColumn: Integer;
   BindingNames, VariableBindingNames: TUnicodeStringList;
   InExpr: TGocciaExpression;
   HeadExprs: TObjectList<TGocciaExpression>;
@@ -12656,9 +12635,23 @@ begin
           for J := 0 to VariableBindingNames.Count - 1 do
           begin
             if BindingNameSeen(BindingNames, VariableBindingNames[J], FCompileProfile) then
+            begin
+              { at the repeated name (#2769): its place in this declarator }
+              DupLine := ADeclLine;
+              DupColumn := ADeclColumn;
+              if Variables[I].IsPattern or Assigned(Variables[I].Pattern) then
+                DupOffset := PatternBindingNameOffset(Variables[I].Pattern,
+                  VariableBindingNames[J], CountNameBefore(
+                  VariableBindingNames, VariableBindingNames[J], J))
+              else
+                DupOffset := Variables[I].NameOffset;
+              if (DupOffset > 0) and Assigned(Previous.Span.Coordinates) then
+                Previous.Span.Coordinates.PositionAtOffset(DupOffset, DupLine,
+                  DupColumn);
               raise TGocciaSyntaxError.Create(
                 'Duplicate lexical binding in for-loop initializer',
-                ADeclLine, ADeclColumn, FFileName, FSourceLines);
+                DupLine, DupColumn, FFileName, FSourceLines);
+            end;
             BindingNames.Add(VariableBindingNames[J]);
           end;
         end;
@@ -13581,6 +13574,7 @@ var
   MemberCount: Integer;
   Initializer: TGocciaExpression;
   MemberLine, MemberColumn, MemberNameOffset: Integer;
+  InitializerIndex, InitializerOffset: Integer;
   IsBinding: Boolean;
   MemberNames: TOrderedStringMap<Boolean>;
 begin
@@ -13637,8 +13631,14 @@ begin
       // duplicate-member error below instead. In an ambient enum that is not
       // `const` such a member is a computed one, which TypeScript takes and
       // which is erased with the enum.
+      InitializerOffset := 0;
       if Match(gttAssign) then
-        Initializer := Assignment
+      begin
+        { its first token, read once the initializer has parsed it }
+        InitializerIndex := FCurrent;
+        Initializer := Assignment;
+        InitializerOffset := FTokens[InitializerIndex].Span.StartOffset;
+      end
       else
       begin
         Initializer := nil;
@@ -13671,6 +13671,7 @@ begin
       Members[MemberCount - 1].IsBinding := IsBinding;
       Members[MemberCount - 1].Initializer := Initializer;
       Members[MemberCount - 1].NameOffset := MemberNameOffset;
+      Members[MemberCount - 1].InitializerOffset := InitializerOffset;
 
       if not Match(gttComma) then
         Break;

@@ -502,6 +502,9 @@ type
     // where the name starts in the source: an auto-initialized member's
     // run-time TypeError is reported there
     NameOffset: Integer;
+    // where the initializer starts in the source, 0 when there is none: its
+    // run-time TypeError is reported there (#2932)
+    InitializerOffset: Integer;
   end;
 
   TGocciaEnumDeclaration = class(TGocciaStatement)

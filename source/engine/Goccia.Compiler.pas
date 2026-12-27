@@ -5881,7 +5881,10 @@ begin
       end;
       LoadString(AllowedTypes[High(AllowedTypes)], S);
       J := EmitJ(opJSEq, T, S);
-      NoteOffset(D.Span, D.Members[I].Initializer.Span.StartOffset);
+      if D.Members[I].InitializerOffset > 0 then
+        NoteOffset(D.Span, D.Members[I].InitializerOffset)
+      else
+        NoteOffset(D.Span, D.Members[I].Initializer.Span.StartOffset);
       Emit(Ins(opThrowConst, 0, 4, AtomConst(UnicodeString(Format(SErrorEnumMemberType, [D.Members[I].Name])))));
       for K := 0 to High(Allowed) do PatchHere(Allowed[K]);
       PatchHere(J);

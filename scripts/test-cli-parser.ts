@@ -17822,6 +17822,7 @@ console.log("An error points at the text that is wrong: duplicate names, enum me
   // as V8 reports it; a class or function declaration that repeats a name at
   // its start, as V8 does too (#2769).
   const PARAM = "Duplicate parameter name not allowed";
+  const FOR_HEAD = "Duplicate lexical binding in for-loop initializer";
   const declared = (name: string) => `Identifier '${name}' has already been declared`;
   const duplicates: ReadonlyArray<readonly [string, string, string[], string, number, number]> = [
     ["an arrow function's parameters", "const f = (x,\n  y,\n  x) => 1;\n", [], PARAM, 3, 3],
@@ -17831,6 +17832,11 @@ console.log("An error points at the text that is wrong: duplicate names, enum me
     ["a name in a parameter pattern", "const f = ([a,\n  b],\n  {c: a}) => 1;\n", [], PARAM, 3, 7],
     ["a class method's parameters", "class C {\n  m(a,\n    a) {}\n}\n", [], PARAM, 3, 5],
     ["parameters on one line", "const f = (a, b, a) => 1;\n", [], PARAM, 1, 18],
+    ["a rest parameter, at its name", "const f = (b, ...\n  b) => 1;\n", [], PARAM, 2, 3],
+    ["a rest parameter on one line", "const f = (a, ...a) => 1;\n", [], PARAM, 1, 18],
+    ["a for head's let list", "for (let a = 0,\n  b = 1,\n  a = 2; a < 1; a++) {}\n",
+      ["--compat-traditional-for-loop"], FOR_HEAD, 3, 3],
+    ["a for head's let pattern", "for (let [a,\n  a] = []; ; ) {}\n", ["--compat-traditional-for-loop"], FOR_HEAD, 2, 3],
     ["a let list", "let y = 2,\n  z = 1,\n  y = 3;\n", [], declared("y"), 3, 3],
     ["a let after a const", "const q = 1;\nlet r = 2,\n  q = 3;\n", [], declared("q"), 3, 3],
     ["a var after a let in a function", "function g() {\n  let v;\n  var w,\n    v;\n}\n",
@@ -17872,6 +17878,8 @@ console.log("An error points at the text that is wrong: duplicate names, enum me
     ["the last member, on one line", "enum E { A = 1, B = 2, C = [] }\n", "C", 1, 28],
     ["the last member, across lines", "enum E {\n  A = 1,\n  B = 2,\n  C = undefined\n}\n", "C", 4, 7],
     ["a member in a function", "const f = () => {\n  enum E {\n    A = [],\n    B = 1 + 1\n  }\n};\nf();\n", "A", 3, 9],
+    ["a member access across lines, at its start", "enum E {\n  A = 1,\n  B = globalThis\n    .nothing\n}\n", "B", 3, 7],
+    ["an operator's operands, at their start", "enum E { A = 0 || {} }\n", "A", 1, 14],
   ];
   for (const [desc, source, name, line, column] of members) {
     const { exitCode, json } = runLoaderJson(source);
@@ -17917,6 +17925,13 @@ console.log("An error points at the text that is wrong: duplicate names, enum me
   shows("a lexer error after a string with U+2028", `let x = "a${LS}b"; #\n`, 2, 5, 'b"; #');
   shows("a parser error after a string with U+2028", `let x = "a${LS}b";\nlet y = ;\nlet z = 3;\n`, 3, 9, "let y = ;");
   shows("a parser error after a comment with U+2029", `// note${PS}more\nlet y = ;\nlet z = 3;\n`, 3, 9, "let y = ;");
+  // A --multifile input is split at the lines a position counts, so a
+  // separator between two U+2028 is one, as it is between two LF.
+  const multifile = runLoaderJson(`null.y;${LS}---${LS}null.x;\n`, ["--multifile", "--output=compact-json"]);
+  const parts = multifile.json.files?.map((file: { error?: { fileName: string; line: number; column: number } }) =>
+    file.error && `${file.error.fileName}:${file.error.line}:${file.error.column}`);
+  if (JSON.stringify(parts) !== JSON.stringify(["<stdin>[part1]:1:6", "<stdin>[part2]:1:6"]))
+    throw new Error(`--multifile should split at a separator between two U+2028, got ${JSON.stringify(multifile.json)}`);
   shows("a run-time error after a string with U+2028", `let x = "a${LS}b";\nthrow new Error("boom");\nlet z = 3;\n`,
     3, 7, 'throw new Error("boom");');
 }
