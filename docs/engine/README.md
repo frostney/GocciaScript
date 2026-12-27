@@ -236,10 +236,9 @@ of a JSON array of 48 million characters on an arm64 Mac). Freeing what a stoppe
 for 160 million code units, and copies the JSON text it builds once more at the end. An import reads and decodes its
 file before that.
 
-Strings that `join`, `JSON.stringify`, `padStart`,
-`padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`, template literals) build stop at V8's length bound,
-536,870,888 code units, with `RangeError: Invalid string length`; a concatenation tests it before anything is
-reserved or allocated.
+Strings that `join`, `JSON.stringify`, `padStart`, `padEnd`, `repeat` and a concatenation (`+`, `+=`, `concat`,
+template literals) build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string length`;
+a concatenation tests it before anything is reserved or allocated.
 
 The timer is a plain thread of the system unit's (`BeginThread`), and a timer that ends is joined
 (`WaitForThreadTerminate`): the join sleeps until the thread has ended. `TThread.WaitFor` looks for the end only every
