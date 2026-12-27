@@ -778,10 +778,10 @@ begin
 
     { a timer's callback that a limit ends leaves neither its async context nor its nesting level behind, after which a
       zero delay is four milliseconds }
-    Host.Engine.TimeoutMs := 50;
     CheckOk(Host.Engine.Start('/nested.js', '{ let level = 0; setContext(5);' +
       'const next = () => { if (++level === 9) while (true) {} setTimeout(next, 0); }; setTimeout(next, 0);' +
       'setContext(undefined); }'), 'nested timers');
+    Host.Engine.TimeoutMs := 50;
     CheckAborted(RunAll(Host), gaTimeout, 'a nested timer without an end');
     Host.Engine.TimeoutMs := 0;
     Check(GetAsyncContext = VUndefined, 'the async context of a callback that was stopped');
@@ -944,11 +944,12 @@ begin
   Ref := Transport;
   Host := THost.Create(False, Ref);
   try
-    { shorter than the answer takes }
-    Host.Engine.TimeoutMs := 50;
     CheckOk(Host.Engine.Start('/fetch.js',
       'globalThis.get = () => { fetch("http://example.test/").then((r) => r.text()).then((t) => console.log(t)); };' +
       'globalThis.one = () => 1;'), 'the function that fetches');
+    { shorter than the answer takes. The calls and the wait are what this is about, and the start that defines them is
+      not, so it is not on the limit: a busy machine can keep a thread from a processor longer than the limit (#3683) }
+    Host.Engine.TimeoutMs := 50;
     R := Host.Call('get', VUndefined, Value);
     Check(R.Ok and R.HasPending and (R.NextDueMs = -1) and (Transport.Held <> nil), 'a call that starts a fetch: ' +
       Describe(R));
@@ -963,19 +964,22 @@ begin
     CheckDone(R, 'the fetch');
     Expect(Host.Printed, 'the answer', 'the fetch');
     Finish(Thread);
-    { one whose signal has a time of its own }
+    { one whose signal has a time of its own, longer than the limit: the wait for it is not on the limit either. Its
+      start is not what this is about, so it is not on the limit either (#3683) }
+    Host.Engine.TimeoutMs := 0;
     R := Host.Engine.Start('/signal.js',
       'fetch("http://example.test/", { signal: AbortSignal.timeout(60) }).catch((e) => console.log(e.name));');
     Check(R.Ok and R.HasPending and (R.NextDueMs >= 0) and (R.NextDueMs <= 61), 'a fetch with a timeout: ' +
       Describe(R));
+    Host.Engine.TimeoutMs := 50;
     while R.Ok and R.HasPending do R := Host.Engine.RunPending(-1);
     CheckDone(R, 'a fetch with a timeout');
     Expect(Host.Printed, 'TimeoutError', 'a fetch with a timeout');
+    Host.Engine.TimeoutMs := 0;
     { what a callback starts waits for the next turn, however long the callback takes }
     CheckOk(Host.Engine.Start('/turn.js',
       'fetch("data:,x").then(() => { console.log("task"); setTimeout(() => console.log("timer"), 0); sleep(20); });' +
       'setTimeout(() => console.log("later"), 15);'), 'an answer whose callback starts a timer');
-    Host.Engine.TimeoutMs := 0;
     Turns := 0;
     repeat
       R := Host.Engine.RunPending(0);
