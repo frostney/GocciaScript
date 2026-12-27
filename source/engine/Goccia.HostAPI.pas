@@ -103,6 +103,12 @@ function DefineConfigVirtualModulesFromBytes(const ConfigPath: UnicodeString; co
   var Err: UnicodeString): Boolean;
 function DefineManifestVirtualModules(const ManifestPath: UnicodeString; var Err: UnicodeString): Boolean;
 function DefineInlineVirtualModule(const Definition, Base: UnicodeString; var Err: UnicodeString): Boolean;
+{ the config's manifest, or the config it extends, that a spent limit stopped since the last call, and '' for none:
+  the file a set-up step names as the one that spent it (TGocciaEngine.SetupAbortFile) }
+function TakeAbortedSetUpFile: UnicodeString;
+{ whether a host data file's parse (a globals file, a manifest, a config, a --global value) failed since the last call
+  while the memory limit refused it: a refusal no script could catch (TGocciaEngine.EndSetUp) }
+function TakeDataRefused: Boolean;
 type
   { A fresh list of alternating export names and values in the requesting realm. False with a pending error. }
   TNativeModuleFactory = function(var ExportList: TValue): Boolean of object;
@@ -366,6 +372,10 @@ threadvar
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
+  { the testing prelude's stall callback (work.stalled), called once when the event loop has nothing left to run
+    while a test waits; set for this thread's engine of StallRootedGen only }
+  StallV: TValue;
+  StallRootedGen: Integer;
   ReportJson, ReportErr: UnicodeString;
   ReportDone: Boolean;
 
@@ -2642,22 +2652,37 @@ begin
   Result := GetV(M, AtomOf('parse'), F) and IsCallable(F);
 end;
 
+threadvar
+  { a data parse failed while the memory limit refused it (TakeDataRefused) }
+  DataRefused: Boolean;
+
+function TakeDataRefused: Boolean;
+begin
+  Result := DataRefused;
+  DataRefused := False;
+end;
+
 { Text parsed as a data file with extension Ext. JSON is parsed by the realm's own JSON.parse (Goccia.JSON, as a JSON
   module is), never by what the global object's JSON holds now: a script of an earlier run may have replaced JSON or
   its parse, or made either an accessor, and the host's data is still the text it passed (ADRs 0343 and 0352) }
 function DataValue(const Text, Ext: UnicodeString; var V: TValue): Boolean;
-var F, A: TValue;
+var F, A: TValue; Refusals: Int64;
 begin
-  if LowerCase(Ext) = '.json' then Exit(JSONTextHook(Text, V));
-  if not DataParser(Ext, F) then
+  Refusals := MemoryRefusalCount;
+  if LowerCase(Ext) = '.json' then Result := JSONTextHook(Text, V)
+  else if not DataParser(Ext, F) then
   begin
     Pending := VUndefined;
     Exit(ThrowTypeError('Cannot read globals from a ' + Ext + ' file'));
+  end
+  else
+  begin
+    PushRoot(F);
+    A := StrFromUnicode(Text);
+    Result := CallValue(RootAt(TempTop - 1), VUndefined, @A, 1, V);
+    PopRoots(1);
   end;
-  PushRoot(F);
-  A := StrFromUnicode(Text);
-  Result := CallValue(RootAt(TempTop - 1), VUndefined, @A, 1, V);
-  PopRoots(1);
+  if not Result and (MemoryRefusalCount <> Refusals) then DataRefused := True;
 end;
 
 { Spec (or a host file's path) as an error's message shows it: an absolute path (the host's own loads, or one the source wrote) as diagnostics
@@ -2694,6 +2719,12 @@ begin
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
       begin
+        { each name is charged to the step's limits as an instruction, which also looks at its deadline }
+        if not PollInterrupt then
+        begin
+          Err := TakePendingText;
+          Exit;
+        end;
         Name := StrToUnicode(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         if not GetV(RootAt(TempTop - 2), AtomOf(Name), V) or not InjectGlobalBinding(Name, V) then
         begin
@@ -2919,6 +2950,12 @@ begin
       N := ArrayLen(ObjOf(Keys));
       for I := 0 to N - 1 do
       begin
+        { each export is charged to the step's limits as an instruction, which also looks at its deadline }
+        if not PollInterrupt then
+        begin
+          Err := TakePendingText;
+          Exit;
+        end;
         Name := StrToUnicode(StrOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]));
         if Name = 'default' then Continue;
         { code does not cross from a config's globals module: it exports data only }
@@ -2966,8 +3003,16 @@ end;
 threadvar
   { a config's manifest as the config wrote it, and the path it names: a refusal names it as written }
   ManifestWritten, ManifestPath: UnicodeString;
+  { the manifest or extended config a spent limit stopped (TakeAbortedSetUpFile) }
+  AbortedManifestPath: UnicodeString;
   { the directory of the config whose loads are being judged: what it names inside its own tree needs no grant }
   GuestScopeDir: string;
+
+function TakeAbortedSetUpFile: UnicodeString;
+begin
+  Result := AbortedManifestPath;
+  AbortedManifestPath := '';
+end;
 
 procedure SetGuestScope(const Dir: string);
 begin
@@ -2992,6 +3037,9 @@ begin
     end
     else Result := DefineManifestVirtualModules(P, Err);
   finally
+    { the manifest a spent limit stopped, or whose parse the memory limit refused (the step ends then as the spent
+      limit does), is the file a report names }
+    if ((LimitAbortKind <> 0) or DataRefused) and (AbortedManifestPath = '') then AbortedManifestPath := ManifestPath;
     ManifestPath := '';
     ManifestWritten := '';
   end;
@@ -3065,6 +3113,9 @@ begin
   if not DataValue(Text, UnicodeString(ExtractFileExt(UTF8Encode(ConfigPath))), Cfg) then
   begin
     Err := TakePendingText;
+    { a config this one extends, whose parse a limit stopped, is the file a report names, as a manifest is }
+    if ((LimitAbortKind <> 0) or DataRefused) and (AbortedManifestPath = '') then
+      AbortedManifestPath := UnicodeString(ExpandFileName(UTF8Encode(ConfigPath)));
     Exit;
   end;
   if not IsObject(Cfg) then Exit(True);
@@ -3142,6 +3193,12 @@ var V: TValue;
 begin
   if not DataValue(ValueText, '.json', V) then
   begin
+    { a value the memory limit refused to parse is not text: the call fails with the refusal, wherever it is made }
+    if DataRefused then
+    begin
+      Err := TakePendingText;
+      Exit(False);
+    end;
     Pending := VUndefined;
     V := StrFromUnicode(ValueText);
   end;
@@ -5340,6 +5397,31 @@ begin
   Result := True;
 end;
 
+{ work.stalled(f): f is called once, with no arguments, when the event loop has nothing left to run, and nothing can
+  settle what the test it waits for waits on; undefined takes it back }
+function Work_Stalled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if FirstInEngine(StallRootedGen) then AddRoot(@StallV);
+  if (Argc >= 1) and IsCallable(Args[1]) then StallV := Args[1] else StallV := VUndefined;
+  Res := VUndefined;
+  Result := True;
+end;
+
+{ the event loop has nothing left: the stall callback, when one waits, taken and called (True), so the loop goes on
+  with the jobs it queued; Failed when it threw or met a limit }
+function StallCalled(out Failed: Boolean): Boolean;
+var F, R: TValue;
+begin
+  Failed := False;
+  if not SameEngine(StallRootedGen) or not IsCallable(StallV) then Exit(False);
+  F := StallV;
+  StallV := VUndefined;
+  PushRoot(F);
+  Failed := not CallValue(F, VUndefined, nil, 0, R);
+  PopRoots(1);
+  Result := True;
+end;
+
 { work.collected(): the suites are collected; from now on a job that throws is only recorded }
 function Work_Collected(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -5381,7 +5463,7 @@ begin
     1: begin Res := V; Result := True; end;
     2: begin Pending := V; Result := False; end;
   else
-    Result := ThrowError('Error', 'runTests did not finish: a test waits on work that never comes');
+    Result := ThrowError('Error', 'runTests did not finish: a hook or callback waits on work that never comes');
   end;
 end;
 
@@ -5445,6 +5527,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
   DefineNative(RootAt(TempTop - 1), 'collected', Work_Collected, 0);
+  DefineNative(RootAt(TempTop - 1), 'stalled', Work_Stalled, 1);
   DefineOwn(SharedV, AtomOf('work'), RootAt(TempTop - 1), pfDefault);
   PopRoots(1);
   DefineOwn(SharedV, AtomOf('moduleOnly'), MkBool(TestModuleOnly), pfDefault);
@@ -5652,7 +5735,8 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..4] of TValue; Due, Cap: QWord; HostPending, TimersIdle, StallFailed: Boolean;
+  IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -5770,14 +5854,24 @@ begin
       if not PumpEmbedderWork(EmbedderWorkWait) then Exit(False);
       Continue;
     end;
-    if not IsObject(FireNextV) then Exit(True);
     { nothing left to run: while a FinalizationRegistry cell still waits on its target, the host collects once
       (it may at any time, 9.13), so a target that died while nothing allocated still has its cleanup run (a
       sandbox caller's, whose nested run, an engine of its own, collects nothing of the caller's) }
-    if not WeakCellsWaiting then Exit(True);
-    CollectMinor;
-    CollectMajor;
-    if not WeakCleanupPending then Exit(True);
+    if IsObject(FireNextV) and WeakCellsWaiting then
+    begin
+      CollectMinor;
+      CollectMajor;
+      if WeakCleanupPending then Continue;
+    end;
+    { a test that waits on what nothing left can settle is told so (work.stalled), and the run goes on; only in a
+      loop that runs intervals (the suites' own, Test_Settle's), as one that does not (Test_CallWithin's, under
+      --test-timeout) ends with an interval still waiting }
+    if Intervals and StallCalled(StallFailed) then
+    begin
+      if StallFailed then Exit(False);
+      Continue;
+    end;
+    Exit(True);
   end;
 end;
 

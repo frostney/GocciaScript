@@ -1266,6 +1266,7 @@
   shared.KINDS = { NAMED_KEYS, SYMBOL_KEYS, PROXY_KEYS, ACCESSORS, SLOT_SHIFT, SLOT_ARGUMENTS };
   shared.inspectTarget = inspectTarget;
   shared.denseLength = denseLength;
+  shared.promiseState = n.promiseState;
   shared.ownName = (o) => {
     if ((ownKeyKinds(o, KIND_ONLY) & PROXY_KEYS) !== 0) o = inspectTarget(o);
     return o === null ? '' : ownName(o);
