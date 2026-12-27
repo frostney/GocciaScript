@@ -20,6 +20,7 @@ type
   private
     procedure TestRelativeImportKeepsANonASCIIDirectory;
     procedure TestRelativeImportStillDropsTheQuery;
+    procedure TestDotDotAfterAMalformedSegmentIsKept;
     procedure TestNonASCIISegmentsStayApartUnderAnASCIICodePage;
   public
     procedure SetupTests; override;
@@ -29,6 +30,7 @@ procedure TVirtualModuleAddressTests.SetupTests;
 begin
   Test('A relative import keeps a non-ASCII directory of its importer', TestRelativeImportKeepsANonASCIIDirectory);
   Test('A relative import still drops its importer''s query and fragment', TestRelativeImportStillDropsTheQuery);
+  Test('A `..` after a segment with an unpaired surrogate or a NUL is kept', TestDotDotAfterAMalformedSegmentIsKept);
   Test('Two addresses that differ only in a non-ASCII segment stay apart under an ASCII code page',
     TestNonASCIISegmentsStayApartUnderAnASCIICodePage);
 end;
@@ -41,6 +43,19 @@ begin
     'mem:/' + #$65E5 + #$672C + '/b.js');
   Expect<string>(ResolveRelativeVirtualAddress('./b.js', 'mem:/x' + #$0100 + 'y/a.js?v=1')).ToBe(
     'mem:/x' + #$0100 + 'y/b.js');
+end;
+
+procedure TVirtualModuleAddressTests.TestDotDotAfterAMalformedSegmentIsKept;
+begin
+  { folding it would name v:/y.js, another module (ADR 0372) }
+  Expect<string>(ResolveRelativeVirtualAddress('./dir' + #$D800 + '/../y.js', 'v:/a.js')).ToBe(
+    'v:/dir' + #$D800 + '/../y.js');
+  Expect<string>(ResolveRelativeVirtualAddress('./dir' + #0 + '/../../y.js', 'v:/lib/a.js')).ToBe(
+    'v:/lib/dir' + #0 + '/../../y.js');
+  { before the segment, `..` and `.` fold as in any address }
+  Expect<string>(ResolveRelativeVirtualAddress('../d/./x' + #$DC00 + '/../y.js', 'v:/lib/a.js')).ToBe(
+    'v:/d/x' + #$DC00 + '/../y.js');
+  Expect<string>(ResolveRelativeVirtualAddress('./dir/../y.js', 'v:/a.js')).ToBe('v:/y.js');
 end;
 
 procedure TVirtualModuleAddressTests.TestRelativeImportStillDropsTheQuery;

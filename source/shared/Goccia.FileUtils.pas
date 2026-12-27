@@ -867,7 +867,16 @@ begin
     Exit(ExpandFileName(APath));
   while (SegmentStart > 1) and
         not CharInSet(APath[SegmentStart - 1], AllowDirectorySeparators) do
+  begin
+    {$IFDEF MSWINDOWS}
+    { a drive-relative path (`D:name`): the drive is expanded against its own
+      working directory, as ExpandFileName expands `D:` }
+    if (SegmentStart = 3) and (APath[2] = ':') and
+       (UpCase(APath[1]) >= 'A') and (UpCase(APath[1]) <= 'Z') then
+      Break;
+    {$ENDIF}
     Dec(SegmentStart);
+  end;
   if SegmentStart = 1 then
     Result := IncludeTrailingPathDelimiter(HostCurrentDirectory) + APath
   else

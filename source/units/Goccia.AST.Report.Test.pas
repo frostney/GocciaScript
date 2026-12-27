@@ -15,6 +15,7 @@ type
   private
     procedure TestReportKeepsTheSourceWhole;
     procedure TestReportLongerThanTheBoundIsRefused;
+    procedure TestReportExactlyAtTheBound;
   public
     procedure SetupTests; override;
   end;
@@ -31,6 +32,8 @@ begin
     'surrogate and an astral character included', TestReportKeepsTheSourceWhole);
   Test('a report longer than the bound it is given is refused before it is ' +
     'built further', TestReportLongerThanTheBoundIsRefused);
+  Test('a report of exactly the bound is returned, and one code unit over ' +
+    'it is refused, its closing fields counted', TestReportExactlyAtTheBound);
 end;
 
 procedure TASTReportTests.TestReportKeepsTheSourceWhole;
@@ -61,6 +64,25 @@ begin
   { the same source within a bound it fits is reported }
   Expect<Boolean>(Pos('{"source":"a; b; c;"', Report('a; b; c;',
     High(Integer))) = 1).ToBe(True);
+end;
+
+procedure TASTReportTests.TestReportExactlyAtTheBound;
+var
+  Full: string;
+  Refused: Boolean;
+begin
+  { an empty source: the root's fields and the closing brace come after
+    every look at the length inside the passes }
+  Full := Report('', High(Integer));
+  Expect<string>(Report('', Length(Full))).ToBe(Full);
+  Refused := False;
+  try
+    Report('', Length(Full) - 1);
+  except
+    on EGocciaASTReportTooLong do
+      Refused := True;
+  end;
+  Expect<Boolean>(Refused).ToBe(True);
 end;
 
 begin

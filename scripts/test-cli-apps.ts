@@ -23117,6 +23117,30 @@ await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF
     const shadow = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: shadowDir, stdout: "pipe", stderr: "pipe" });
     if (shadow.exitCode !== 0 || !containsLine(shadow.stdout.toString(), "GOT REAL"))
       throw new Error(`A config module with a surrogate and .. should shadow no file: ${shadow.stdout.toString()}${shadow.stderr.toString()}`);
+    // a relative import in a virtual module keeps that `..` too, so it names
+    // no other module: v:/y.js is not loaded in its place (ADR 0372)
+    const virtDir = join(tmp, "config-module-virtual-referrer");
+    mkdirSync(virtDir, { recursive: true });
+    writeFileSync(
+      join(virtDir, "goccia.json"),
+      '{"module": ["v:/a.js=export const r = import.meta.resolve(\'./dir\\ud800/../y.js\'); ' +
+        "export const p = import('./dir\\ud800/../y.js').then(m => 'LOADED ' + m.default, e => 'REFUSED ' + e.message);\", " +
+        '"v:/y.js=export default \'Y\';"]}\n',
+    );
+    writeFileSync(join(virtDir, "app.mjs"), 'import { r, p } from "v:/a.js";\nconsole.log(r === "v:/dir\\uD800/../y.js" ? "KEPT" : "RESOLVED " + r);\nconsole.log(await p);\n');
+    const virt = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: virtDir, stdout: "pipe", stderr: "pipe" });
+    const virtOut = virt.stdout.toString();
+    if (virt.exitCode !== 0 || !containsLine(virtOut, "KEPT") || !virtOut.includes("REFUSED Module not found"))
+      throw new Error(`A virtual module's import with a surrogate and .. should name no other module: ${virtOut}${virt.stderr.toString()}`);
+    // in sandbox mode import.meta.resolve keeps the surrogate's place as
+    // %EF%BF%BD and the `..` after it, as outside the sandbox (ADR 0372)
+    const sbxDir = join(tmp, "sandbox-resolve-surrogate");
+    mkdirSync(sbxDir, { recursive: true });
+    writeFileSync(join(sbxDir, "app.mjs"), 'console.log(import.meta.resolve("./dir\\uD800/../y.js"));\nconsole.log(import.meta.resolve("./dir/../y.js"));\n');
+    const sbx = spawnSync([resolve(RUNNER), "--sandbox", "app.mjs"], { cwd: sbxDir, stdout: "pipe", stderr: "pipe" });
+    const sbxOut = sbx.stdout.toString();
+    if (sbx.exitCode !== 0 || !containsLine(sbxOut, "file:///dir%EF%BF%BD/../y.js") || !containsLine(sbxOut, "file:///y.js"))
+      throw new Error(`A sandboxed import.meta.resolve should keep a surrogate's segment and the .. after it: ${sbxOut}${sbx.stderr.toString()}`);
     // vi.mock finds such a module by its exact address, and leaves the one
     // named without the surrogate alone
     const mockDir = join(tmp, "mock-module");
@@ -23159,22 +23183,24 @@ await section("goccia:ast returns the text it was given and ranges that read it,
   try {
     writeFileSync(join(tmp, "probe.mjs"), [
       'import { parse } from "goccia:ast";',
-      "const texts = [",
-      '  \'x = "\\u{1F600}"; y;\', \'x = "\\uD800"; y;\', \'x = "\\u00E9\\u4E2D\\uFFFE\\uFFFF"; y;\',',
-      '  \'"\\u{1F600}"; abc; // c\\u00E9\\n/* \\uDC00 */ d;\',',
+      // each case: the text, then the statements, comments and identifier
+      // tokens it holds, written out, all of them after an astral character
+      // or a lone surrogate
+      "const cases = [",
+      '  [\'x = "\\u{1F600}"; y;\', [\'x = "\\u{1F600}";\', "y;"], [], ["x", "y"]],',
+      '  [\'x = "\\uD800"; y;\', [\'x = "\\uD800";\', "y;"], [], ["x", "y"]],',
+      '  [\'x = "\\u00E9\\u4E2D\\uFFFE\\uFFFF"; y;\', [\'x = "\\u00E9\\u4E2D\\uFFFE\\uFFFF";\', "y;"], [], ["x", "y"]],',
+      '  [\'"\\u{1F600}"; abc; // c\\u00E9\\n/* \\uDC00 */ d;\', [\'"\\u{1F600}";\', "abc;", "d;"], ["// c\\u00E9", "/* \\uDC00 */"], ["abc", "d"]],',
       "];",
       "let bad = 0;",
-      "for (const text of texts) {",
+      "const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);",
+      "for (const [text, statements, comments, names] of cases) {",
       "  const r = parse(text, { expressions: true, tokens: true });",
       "  if (r.source !== text) bad++;",
-      "  const walk = (n) => {",
-      "    if (!n || typeof n !== \"object\") return;",
-      "    if (Array.isArray(n)) { n.forEach(walk); return; }",
-      "    if (typeof n.start === \"number\" && typeof n.end === \"number\" &&",
-      "        r.source.slice(n.start, n.end) !== text.slice(n.start, n.end)) bad++;",
-      "    for (const k of Object.keys(n)) if (k !== \"loc\") walk(n[k]);",
-      "  };",
-      "  walk(r.root); walk(r.tokens); walk(r.comments);",
+      "  const slice = (n) => text.slice(n.start, n.end);",
+      "  if (!same(r.root.children.map(slice), statements)) bad++;",
+      "  if (!same(r.comments.map(slice), comments)) bad++;",
+      "  if (!same(r.tokens.filter((t) => t.type === \"Identifier\").map(slice), names)) bad++;",
       "}",
       'console.log("AST-BAD " + bad);',
       "",

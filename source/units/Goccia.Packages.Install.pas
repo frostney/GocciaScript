@@ -116,6 +116,9 @@ type
     FCapabilities: TGocciaCapabilities;
     FEditable: Boolean;
     FImportMap: TGocciaImportMapState;
+    { The import map was named (--import-map, or a config's import-map), not
+      found walking up: one that is not there is a usage error. }
+    FImportMapNamed: Boolean;
     FImportMapPath: string;
     FLockPath: string;
     FLockTimeoutMilliseconds: Integer;
@@ -135,6 +138,7 @@ type
       const ASubject, AReason: string);
     function RefsGet(const AURL: string; out AStatusCode: Integer;
       out ABody: TBytes; out AError: string): Boolean;
+    procedure RefuseMissingNamedImportMap;
     procedure ReadImportMap;
     procedure ReadOldLock;
     function ApplyEdits: Boolean;
@@ -580,6 +584,7 @@ begin
   inherited Create;
   FImportMapPath := ExpandHostFileName(AImportMapPath);
   FEditable := AEditable;
+  FImportMapNamed := not AEditable;
   FCapabilities := ACapabilities;
   FTransport := ATransport;
   FLockPath := IncludeTrailingPathDelimiter(ExtractFilePath(FImportMapPath)) +
@@ -640,6 +645,18 @@ begin
   Result := True;
 end;
 
+{ A named import map that is not there is a usage error, said as a run says
+  it (Goccia.Modules.Resolver). }
+procedure TGocciaPackageInstaller.RefuseMissingNamedImportMap;
+begin
+  if not FImportMapNamed or HostFileExists(FImportMapPath) then
+    Exit;
+  if HostPathIsMalformed(FImportMapPath) then
+    FailUsage(Format('Import map not found: %s (%s)',
+      [FImportMapPath, HOST_PATH_MALFORMED_REASON]));
+  FailUsage('Import map not found: ' + FImportMapPath);
+end;
+
 { Step 1: the import map as it is. Anything install mode cannot read, or
   that runs would reject, is a usage error. }
 procedure TGocciaPackageInstaller.ReadImportMap;
@@ -655,7 +672,16 @@ begin
       copy; either changes something the user did not name. }
     FEditable := False;
   if not FImportMap.Exists then
+  begin
+    { A goccia.json found walking up may be missing (--add creates it). A
+      named import map that is not there is refused before the lockfile or
+      the cache is touched, as a run refuses it, instead of being read as one
+      with no entries, which would drop every pin. A path with an embedded NUL
+      or an unpaired surrogate names no file (ADR 0372). Run checks before
+      it takes the install lock too; this catches a map removed since. }
+    RefuseMissingNamedImportMap;
     Exit;
+  end;
   try
     FImportMap.Text := ReadUTF8FileText(FImportMapPath);
   except
@@ -1392,6 +1418,8 @@ var
   Work: TGocciaPackageWork;
 begin
   FRequest := ARequest;
+  { before the install lock's file is made beside the lockfile }
+  RefuseMissingNamedImportMap;
   { One install at a time: another would read the lockfile this one is
     about to replace. The system releases the lock if this process dies. }
   Waited := 0;

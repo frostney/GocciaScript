@@ -1680,6 +1680,8 @@ begin
       Buffer.Append(']');
     end;
     Buffer.Append('}');
+    { the closing fields come after the last look at the length }
+    CheckReportLength(Buffer, AMaxLength);
     Result := Buffer.ToString;
   finally
     PipelineResult.Free;

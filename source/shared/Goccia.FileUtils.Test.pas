@@ -2568,6 +2568,13 @@ begin
   Expect<string>(ExpandHostFileName('/x' + HIGH_SURROGATE + '.js')).ToBe(
     IncludeTrailingPathDelimiter(ExpandFileName('/')) + 'x' + HIGH_SURROGATE +
     '.js');
+  {$IFDEF MSWINDOWS}
+  { a drive-relative path keeps its drive, expanded against that drive's
+    working directory }
+  Expect<string>(ExpandHostFileName('D:bad' + HIGH_SURROGATE)).ToBe(
+    IncludeTrailingPathDelimiter(ExpandFileName('D:')) + 'bad' +
+    HIGH_SURROGATE);
+  {$ENDIF}
   { a well-formed path is folded as before }
   Expect<string>(ExpandHostFileName('x' + FOLDED)).ToBe(
     ExpandFileName('x' + FOLDED));

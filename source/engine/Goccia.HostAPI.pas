@@ -3798,9 +3798,11 @@ const
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
   Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
   TStringList would take it through the system code page, which turns a lone surrogate into U+FFFD, so a module's
-  address would name a file the sandbox does not hold. }
-function SandboxPathOf(const Path, Base: string): string;
-var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
+  address would name a file the sandbox does not hold. With KeepAfterMalformed, a '..' after a name with an embedded
+  NUL or an unpaired surrogate is kept, as ExpandHostFileName keeps it for a host path: such a name names no file, and
+  folding it away would answer with the path of one that may exist (ADR 0372). }
+function SandboxPathOf(const Path, Base: string; KeepAfterMalformed: Boolean = True): string;
+var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer; AfterMalformed: Boolean;
 begin
   Combined := NormalizeSandboxPathSeparators(Path);
   if (Combined = '') or (Combined[1] <> '/') then
@@ -3808,12 +3810,13 @@ begin
   Parts := nil;
   Count := 0;
   Start := 1;
+  AfterMalformed := False;
   for I := 1 to Length(Combined) + 1 do
     if (I > Length(Combined)) or (Combined[I] = '/') then
     begin
       Segment := Copy(Combined, Start, I - Start);
       Start := I + 1;
-      if Segment = '..' then
+      if (Segment = '..') and not AfterMalformed then
       begin
         if Count > 0 then Dec(Count);
       end
@@ -3822,6 +3825,7 @@ begin
         if Count = Length(Parts) then SetLength(Parts, Count * 2 + SANDBOX_PATH_PARTS_CAPACITY_STEP);
         Parts[Count] := Segment;
         Inc(Count);
+        if KeepAfterMalformed and HostPathIsMalformed(Segment) then AfterMalformed := True;
       end;
     end;
   Result := '';
@@ -3840,7 +3844,8 @@ end;
 { the directory of a module's path, for a relative specifier: a sandbox's own path, or a host path }
 function ModuleDirOf(const Path: string): string;
 begin
-  if SandboxActive then Result := SandboxPathOf(Path + '/..', '/')
+  { the '..' this appends is the module's own directory, whatever its name holds }
+  if SandboxActive then Result := SandboxPathOf(Path + '/..', '/', False)
   else Result := IncludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(Path)));
 end;
 
