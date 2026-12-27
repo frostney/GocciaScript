@@ -1344,14 +1344,16 @@ var
   { a pointer that the look at the globals has to find }
   Planted: Pointer;
 
-{ the process's mappings; Named: the program's own file is mapped there }
+{ the process's mappings; Named: the file that this program came from is mapped there, which is a library's when the
+  program was built as one (scripts/library/program-as-library.sh) }
 function ReadMappings: TArray<TMapped>;
 var
   Stream: TFileStream;
   Lines: TStringList;
   Buffer: array[0..65535] of Byte;
   Text: RawByteString;
-  Line, Range: string;
+  Line, Range, Own: string;
+  Files: TArray<string>;
   N, Dash: Integer;
 begin
   Text := '';
@@ -1369,6 +1371,8 @@ begin
   try
     Lines.Text := string(Text);
     SetLength(Result, Lines.Count);
+    SetLength(Files, Lines.Count);
+    Own := '';
     for N := 0 to Lines.Count - 1 do
     begin
       Line := Lines[N];
@@ -1377,8 +1381,11 @@ begin
       Result[N].From := PtrUInt(StrToQWord('$' + Copy(Range, 1, Dash - 1)));
       Result[N].Till := PtrUInt(StrToQWord('$' + Copy(Range, Dash + 1, MaxInt)));
       Result[N].Writable := Pos(' rw-p ', Line) > 0;
-      Result[N].Named := Pos('/' + ExtractFileName(ParamStr(0)), Line) > 0;
+      if Pos('/', Line) > 0 then Files[N] := Copy(Line, Pos('/', Line), MaxInt);
+      if (PtrUInt(@ReadMappings) >= Result[N].From) and (PtrUInt(@ReadMappings) < Result[N].Till) then Own := Files[N];
     end;
+    Check(Own <> '', 'the program''s own file is mapped');
+    for N := 0 to High(Result) do Result[N].Named := Files[N] = Own;
   finally
     Lines.Free;
   end;
