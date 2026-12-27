@@ -2690,7 +2690,7 @@ console.log("Code inside or beside a type...");
       { desc: "a keyword as a tuple element", source: "let v: [if: Foo] = null as any;", message: '"if" is not valid type syntax', column: 9 },
       { desc: "a mapped type's key that is not a name", source: "let v: { +readonly [5 in Foo]: string } = null as any;", message: 'Expected a name as a mapped type\'s key, found "5"', column: 21 },
       // A ';' in a default or a computed key ends a statement wherever it
-      // stands outside a function's or a class's body.
+      // stands outside a function's or a class's body and an object type.
       { desc: "a ';' in parentheses in a default", source: "let a: (x = (1; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 15 },
       { desc: "a ';' in an array literal in a default", source: "let a: (x = [1; n++]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 15 },
       { desc: "a ';' in a call's arguments in a default", source: "let a: (x = Math.max(1; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 23 },
@@ -2710,6 +2710,18 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in parentheses in an asserted type", source: "let a: (x = n as (Foo; n++)) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 22 },
       { desc: "a ';' in an object literal in an arrow with a return type", source: "let a: (x = (y): Foo => ({ a: 1; b: n++ })) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 32 },
       { desc: "a ';' in an object literal between two comparisons", source: "let a: (x = n < 1 && [{ a: 1; b: n++ }] && n > 2) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
+      { desc: "a ';' in an object literal subtracted from an asserted type", source: "let a: (x = n as Foo - { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
+      { desc: "a ';' in an object literal added to an asserted type", source: "let a: (x = n as Foo + { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
+      { desc: "a ';' in an object literal compared with an asserted type by '>='", source: "let a: (x = n as Foo >= { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal compared with an asserted type by '<='", source: "let a: (x = n as Foo <= { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal compared with an asserted type by '>'", source: "let a: (x = n as Foo > { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
+      { desc: "a ';' in an object literal joined to an asserted type by '^'", source: "let a: (x = n as Foo ^ { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
+      { desc: "a ';' in an object literal searched for an asserted type", source: "let a: (x = n as Foo in { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal after an asserted type and instanceof", source: "let a: (x = n as Foo instanceof { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 39 },
+      { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
+      { desc: "a ';' in an object literal in a computed key of an asserted object type", source: "let a: (x = n as { [{ a: 1; b: n++ }]: Foo }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
     ];
     for (const { desc, source, message, column } of refused) {
       const path = join(tmp, "refused.ts");
