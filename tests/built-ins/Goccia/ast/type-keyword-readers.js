@@ -165,6 +165,10 @@ describe("the type grammar and a call's type arguments read each word alike", ()
     ["intrinsic<A>", true],
     ["(this?: 1) => 2", false],
     ["{ -readonly [typeof in K]: 1 }", true],
+    ["{ a: 1\n extends: 2 }", true],
+    ["A\nextends B ? 1 : 2", false],
+    ["(...this: 1) => 1", false],
+    ["{ a(static ...this): 1 }", false],
   ])("%s", (type, valid) => {
     expect(reads(`let x: Foo<${type}>;`) !== "SyntaxError").toBe(valid);
     expect(reads(`f<${type}>(1);`) === "CallExpression").toBe(valid);

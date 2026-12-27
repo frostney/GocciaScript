@@ -23139,6 +23139,10 @@ var
   // The token index after the last `infer V` stepped over with no
   // constraint, which no postfix '?' follows (ReadInferType).
   BareInferEnd: Integer;
+  // The source offsets of the run of modifier words whose members
+  // PeekStartsNoMember has found start, from the first word to the token
+  // after the run.
+  MemberRunFrom, MemberRunEnd: Integer;
 
   function PeekType: TGocciaTokenType;
   begin
@@ -23747,7 +23751,7 @@ var
     function SkipParameters(const ABare: Boolean = False): Boolean;
     var
       BeforeModifiers: Integer;
-      First, IsThis: Boolean;
+      First, IsThis, Spread: Boolean;
     begin
       Result := False;
       HoldsParameters := False;
@@ -23767,9 +23771,13 @@ var
             (ABare and First and (PeekType = gttSpread)))) then
           Exit;
         First := False;
-        SkipToken(gttSpread);
+        Spread := SkipToken(gttSpread);
         IsThis := (PeekType = gttThis) or (PeekIsEscaped and
           (PeekWithLexicalGoal(glgInputElementDiv).Lexeme = KEYWORD_THIS));
+        // A rest parameter is no `this` parameter, `(...this: T) => U`, as
+        // the type grammar reads it (ReadParameter).
+        if Spread and IsThis then
+          Exit;
         if not SkipParameterName(ADepth + 1) then
           Exit;
         if PeekType in [gttColon, gttComma, gttQuestion, gttAssign] then
@@ -23995,10 +24003,13 @@ var
 
       // isTypeMemberStart from a modifier word, as the type grammar reads it
       // (RefuseNoTypeMemberStart); and whether an escaped `new` starts a
-      // construct signature, which the type grammar refuses.
+      // construct signature, which the type grammar refuses. A member that
+      // starts inside a run of modifier words already read reaches the same
+      // end and the same answer, so the run is read once
+      // (MemberRunFrom, MemberRunEnd).
       function PeekStartsNoMember: Boolean;
       var
-        Saved: Integer;
+        Saved, RunFrom, RunEnd: Integer;
         SavedLexer: TGocciaLexerCheckpoint;
         Escaped, Modified: Boolean;
       begin
@@ -24006,6 +24017,10 @@ var
           (PeekWithLexicalGoal(glgInputElementDiv).Lexeme = KEYWORD_NEW);
         Modified := IsTypeModifierToken(PeekWithLexicalGoal(glgInputElementDiv));
         if not Escaped and not Modified then
+          Exit(False);
+        RunFrom := PeekWithLexicalGoal(glgInputElementDiv).Span.StartOffset;
+        if not Escaped and (RunFrom >= MemberRunFrom) and
+           (RunFrom < MemberRunEnd) then
           Exit(False);
         Saved := FCurrent;
         if Assigned(FLexer) then
@@ -24019,6 +24034,7 @@ var
         begin
           while IsTypeModifierToken(PeekWithLexicalGoal(glgInputElementDiv)) do
             AdvanceType;
+          RunEnd := PeekWithLexicalGoal(glgInputElementDiv).Span.StartOffset;
           // A '[' right after the modifiers starts an index signature or a
           // computed key.
           if PeekType = gttLeftBracket then
@@ -24033,6 +24049,11 @@ var
             Result := not HasLineTerminatorBeforePeek and
               not (PeekType in [gttLeftParen, gttLess, gttQuestion, gttColon,
                 gttComma, gttSemicolon, gttRightBrace, gttEOF]);
+          end;
+          if not Result then
+          begin
+            MemberRunFrom := RunFrom;
+            MemberRunEnd := RunEnd;
           end;
         end;
         FCurrent := Saved;
@@ -24367,7 +24388,10 @@ var
         end;
       end;
     until not (SkipToken(gttBitwiseOr) or SkipToken(gttBitwiseAnd));
-    if AAllowConditional and not HasExtends and SkipToken(gttExtends) then
+    // As in TypeScript, an `extends` after a line break starts no conditional
+    // type: in an object type it is the next member's name.
+    if AAllowConditional and not HasExtends and (PeekType = gttExtends) and
+       not HasLineTerminatorBeforePeek and SkipToken(gttExtends) then
     begin
       if not SkipType(ADepth + 1, False) then
         Exit;
@@ -24389,6 +24413,8 @@ begin
   OwedAssign := False;
   OwedLess := False;
   BareInferEnd := -1;
+  MemberRunFrom := -1;
+  MemberRunEnd := -1;
   SkipList(0, Result);
 end;
 

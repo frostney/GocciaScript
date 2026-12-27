@@ -353,6 +353,9 @@ type
     FTookPredicate: Boolean;
     // The token index after the last `infer V` read with no constraint.
     FBareInferEnd: Integer;
+    // The run of modifier words whose members RefuseNoTypeMemberStart has
+    // found start, from the first word to the token after the run.
+    FMemberRunFrom, FMemberRunEnd: Integer;
 
     function TypeAt: TGocciaTokenType; inline;
     function TypeAfter: TGocciaTokenType; inline;
@@ -634,6 +637,8 @@ begin
   FDefaults := nil;
   FTookPredicate := False;
   FBareInferEnd := -1;
+  FMemberRunFrom := -1;
+  FMemberRunEnd := -1;
   FStart := AStartIndex;
   FEnd := AEndIndex;
   if FEnd > FTokens.Count then
@@ -2318,14 +2323,21 @@ end;
 // TypeScript steps over every modifier word there, whatever follows it, and
 // over one name, and reads a member only where a '(', '<', '?', ':', ',' or
 // the member's end follows: `{ public get a(): T }` is no member, though
-// `{ get a(): T }` and `{ public get(): T }` are.
+// `{ get a(): T }` and `{ public get(): T }` are. A member that starts inside
+// a run already read reaches the same end and the same answer, so words on
+// lines of their own, each a member, are read once.
 procedure TTypeGrammarReader.RefuseNoTypeMemberStart;
 var
   Start: TTypeGrammarMark;
+  From, RunEnd: Integer;
 begin
+  From := CurrentIndex;
+  if (From >= FMemberRunFrom) and (From < FMemberRunEnd) then
+    Exit;
   Start := Mark;
   while not AtEnd and IsModifierWord do
     Next;
+  RunEnd := CurrentIndex;
   // isLiteralPropertyName takes a private name too: `{ public #a: T }`.
   if (TypeAt = gttHash) and (TypeAfter in WORD_TOKENS) then
     Next;
@@ -2334,12 +2346,16 @@ begin
   else if TypeAt = gttLeftBracket then
   begin
     Reset(Start);
+    FMemberRunFrom := From;
+    FMemberRunEnd := RunEnd;
     Exit;
   end;
   if AtEnd or BreakBefore or (TypeAt in [gttLeftParen, gttLess, gttQuestion,
      gttColon, gttComma, gttSemicolon, gttRightBrace]) then
   begin
     Reset(Start);
+    FMemberRunFrom := From;
+    FMemberRunEnd := RunEnd;
     Exit;
   end;
   Fail(Format('Unexpected %s after the member "%s"',

@@ -17943,6 +17943,20 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ...parseWork({ before: "let v: ", open: "{ [<U extends ", inner: "T", close: ">(x) => x]: 1 }", after: ";\n" }, { typescript: true, fileName: "t.ts" }),
       unit: "levels",
     }, 250, { bound: 2.5, timeout: 180_000 });
+    // Modifier words on lines of their own are each a member, and whether
+    // one starts a member is read from the end of their run
+    // (isTypeMemberStart): each reader reads the run once. Reading it again
+    // at each member took 4.5 s for 8,000 lines in a call's list and 0.5 s in
+    // an annotation, against under 60 ms on main.
+    for (const [label, before, after] of [
+      ["an annotation", "let v: { ", "a: 1 };\n"],
+      ["a call's type arguments", "const f = (x: any) => x;\nf<{ ", "a: 1 }>(1);\n"],
+    ]) {
+      expectGrowsLinearly(`modifier words on lines of their own in ${label}`, tmp, {
+        ...parseWork({ before, open: "public\n", inner: "", close: "", after }, { typescript: true, fileName: "t.ts", expressions: true }),
+        unit: "lines",
+      }, 1000, { bound: 2.5, timeout: 180_000 });
+    }
   } finally {
     clean(tmp);
   }

@@ -20,16 +20,18 @@ name of a function type's parameter (`parseModifiers`): `{ public a: T }`, `<rea
 type starts, `asserts x` included, and its checker reports one outside a return type (TS1228).
 
 Before this decision the engine read these forms in three ways. A type alias, which is erased whole, took all the
-modifiers. A type annotation took a type parameter's and a parameter's, but refused a member's:
-`let t: { public a: T };` was `Unexpected "a" after the type "public"`. A call's type arguments, which a second reader
-reads to decide whether `f<…>(x)` is a call or two comparisons, took none of them and no `asserts x`: under ADR 0345 it
-did not read a form that only the checker reports, so `f<{ static a: 1 }>(x)` and `f<asserts A>(x)` were two
-comparisons and a `SyntaxError`. #3689 asks that the readers answer alike for every word, and that a test hold them
-together.
+modifiers. A type annotation took `static`, `readonly` and `export` before a member's key and a parameter's name, and
+those and `in`, `out` and `const` before a type parameter's name, so `let t: { public a: T };` was
+`Unexpected "a" after the type "public"`. A call's type arguments, which a second reader reads to decide whether
+`f<…>(x)` is a call or two comparisons, took `readonly` before a member's key, `in`, `out` and `const` before a type
+parameter's name, none before a parameter's name, and no `asserts x`: under ADR 0345 it did not read a form that only
+the checker reports, so `f<{ static a: 1 }>(x)` and `f<asserts A>(x)` were two comparisons and a `SyntaxError`.
+Issue #3689 asks that the readers answer alike for every word, and that a test hold them together.
 
 ## Decision
 
-- **An annotation reads a member's modifiers as a type alias does,** so `let t: { public a: T };` runs.
+- **An annotation reads every modifier TypeScript's parser reads before a member's key, a parameter's name and a type
+  parameter's name, as a type alias does,** so `let t: { public a: T };` runs.
 - **The list reads the modifiers TypeScript's parser reads, where the type grammar reads them:** before a member's key,
   a type parameter's name and a parameter's name, with the rule of `nextTokenCanFollowModifier` for which word acts as
   one, a second `static` as a name, and `isTypeMemberStart` for which member may start with one.
@@ -39,7 +41,7 @@ together.
 - **A modifier written with an escape is refused by both,** as TypeScript reports it (TS1260).
 - **The list still leaves unread the other forms only the checker reports,** such as a parameter's default and a
   computed name that holds an expression other than a word and its members. The
-  [type annotations page](../type-annotations.md#angle-brackets-and-jsx) names each form the two readers read
+  [type annotations page](../type-annotations.md#angle-brackets-and-jsx) names the main forms the two readers read
   differently.
 - **In a `.tsx` file the JSX pass asks the parser for a value's list and for an optional call's,** as it asks for a
   call's (ADR 0370), so it reads them exactly where the parser does.
