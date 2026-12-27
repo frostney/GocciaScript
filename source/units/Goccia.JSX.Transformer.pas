@@ -1938,7 +1938,10 @@ end;
 { Notes where the type arguments end that open at FPos, a `<` after an operand
   on its line in a TypeScript file, when a `(` or a template follows them:
   a call's, `h<string, <T>(x: T) => T>(1)`, which TypeScript reads there as
-  the parser does, so that no `<` in them opens an element. }
+  the parser does, so that no `<` in them opens an element. A `<<` whose
+  second `<` opens a generic function type's type parameters opens them too,
+  `h<<T>(x: T) => <U>(y: U) => U>(1)` (ADR 0377); the parser says so, and a
+  `<<` that shifts is no list. }
 procedure TGocciaJSXTransformer.NoteCallTypeArguments;
 var
   ListEnd: Integer;
@@ -5371,8 +5374,7 @@ begin
         NoteHeritageTypeArguments;
 
       if (C = '<') and FIsTypeScript and (FLastTokenKind = ltkExpressionEnd) and
-         (PeekAt(1) <> '<') and (FPos >= FTypeEnd) and
-         (FPos >= FTypeScannedTo) then
+         (FPos >= FTypeEnd) and (FPos >= FTypeScannedTo) then
         NoteCallTypeArguments;
 
       if IsJSXStart then

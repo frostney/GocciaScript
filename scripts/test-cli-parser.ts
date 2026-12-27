@@ -8981,12 +8981,12 @@ console.log("A generic function type as the first type argument...");
     },
   ];
 
-  // The name of a declaration and the names of its `extends` and `implements`
-  // lists take their type arguments from a '<' alone, and before the '{' of
-  // the body TypeScript rejects a '<<' after them too; the text after the head
-  // is what the list holds, so its errors are the ones any list has. An
-  // interface and an `implements` clause ask for what follows a name, so they
-  // report the '<<' itself.
+  // Before the '{' of the body on the list's line TypeScript rejects a '<<'
+  // after the names of a declaration's `extends` and `implements` lists, and
+  // the name of a declaration takes its type parameters from a '<' alone; the
+  // text after the head is what the list holds, so its errors are the ones
+  // any list has. An interface and an `implements` clause ask for what follows
+  // a name, so they report the '<<' itself.
   const otherErrors = [
     {
       desc: "an extended class's type arguments",
@@ -9003,34 +9003,6 @@ console.log("A generic function type as the first type argument...");
     {
       desc: "an extended interface's type arguments",
       source: `interface J<F> { f?: F; } interface I extends J<${fn} { }\n`,
-      message: 'Expected "," or "{" after extended interface',
-      column: 48,
-    },
-    // TypeScript 5.9.3 accepts these four: it reads the '<<' by its rule
-    // for the type arguments of a call when a ',' or a line break follows the
-    // list. GocciaScript reads it as it does before the '{' of the body, which
-    // TypeScript rejects (docs/type-annotations.md).
-    {
-      desc: "an implemented interface's type arguments, a ',' after the list",
-      source: `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
-      message: 'Expected "," or "{" after implemented interface',
-      column: 63,
-    },
-    {
-      desc: "an implemented interface's type arguments, a line break after the list",
-      source: `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
-      message: 'Expected "," or "{" after implemented interface',
-      column: 47,
-    },
-    {
-      desc: "an extended interface's type arguments, a ',' after the list",
-      source: `interface J<F> { f?: F; } interface K { } interface I extends J<${fn}, K { }\n`,
-      message: 'Expected "," or "{" after extended interface',
-      column: 64,
-    },
-    {
-      desc: "an extended interface's type arguments, a line break after the list",
-      source: `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
       message: 'Expected "," or "{" after extended interface',
       column: 48,
     },
@@ -9075,33 +9047,38 @@ console.log("A generic function type as the first type argument...");
     },
   ];
 
+  // A ',' or a line break after a heritage type's list lets the '<<' open it
+  // there, as in TypeScript 5.9.3 (#3073).
+  const heritageLists = [
+    `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
+    `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
+    `interface J<F> { f?: F; } interface K { } interface I extends J<${fn}, K { }\n`,
+    `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
+  ];
+
   // The type arguments of a call, of `new`, of a tagged template and of an
-  // instantiation expression are not read this way ("Type Annotations" in
-  // docs/type-annotations.md): there the '<<' is still the shift operator.
+  // instantiation expression are read this way too, in a .ts file, as
+  // TypeScript reads them (#3073): the '<<' opens the list and the head.
   const callSites = [
     {
       desc: "a call's type arguments",
       source: `const id = <F,>(f: F): F => f; console.log(id<${fn}((x) => x)(3));\n`,
-      message: "An arrow function or yield expression must be parenthesized to be an operand",
-      column: 50,
+      output: "3\n",
     },
     {
       desc: "a constructor's type arguments",
       source: `class Box<F> { f?: F; } console.log(typeof new Box<${fn}());\n`,
-      message: "Expected expression",
-      column: 68,
+      output: "object\n",
     },
     {
       desc: "a tagged template's type arguments",
       source: "const tag = <F,>(s: TemplateStringsArray): number => s.length; console.log(tag<" + fn + "`a`);\n",
-      message: "An arrow function or yield expression must be parenthesized to be an operand",
-      column: 83,
+      output: "1\n",
     },
     {
       desc: "an instantiation expression",
       source: `const id = <F,>(f: F): F => f; const g = id<${fn}; console.log(typeof g);\n`,
-      message: "Expected expression",
-      column: 60,
+      output: "function\n",
     },
   ];
 
@@ -9210,7 +9187,7 @@ console.log("A generic function type as the first type argument...");
     assertSyntaxError("", "'<<' between two names in an arrow function's parameter type",
       typeScript("const f = (a: A << B) => a;\n"), { messageIncludes: notTypeSyntax, line: 1, column: 17 });
     for (const { desc, source, message, column } of [
-      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors, ...callSites,
+      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors,
     ])
       assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
 
@@ -9231,6 +9208,11 @@ console.log("A generic function type as the first type argument...");
     for (const { desc, source, output } of shifts)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         expectOutput(`${desc} (${where})`, stdin, args, output);
+    for (const { desc, source, output } of callSites)
+      expectOutput(`'<<' in ${desc}`, "", typeScript(source), output);
+    for (const source of heritageLists)
+      expectOutput(`'<<' before a ',' or a line break (${source.slice(26, 60)})`, "",
+        typeScript(`${source}console.log("ran");\n`), "ran\n");
 
     // An arrow function is no operand of '>', so the one source that would
     // read both ways is invalid as an expression too.
@@ -17000,7 +16982,6 @@ console.log("Type argument lists with a form that is not read...");
       ["ts", "a destructured key with a ')' for a '[' in a template's substitution", "f<({ [`x${ [a) }y`]: c }: T) => void>(1);", 'Expected "]" after array elements', 14],
       ["ts", "a destructured key with a ';' in parentheses in an object type after satisfies", "f<({ [a satisfies { x: (1; b) }]: c }: T) => void>(1);", 'Unexpected ";" in type syntax', 26],
       ["js", "a destructured key of two expressions in a new expression's list", "new F<({ [a b]: [c] }: T) => void>(1);", 'Expected "]" after computed property key', 13],
-      ["ts", "a generic function type right after the '<'", "f<<T>(x: T) => T>(1);", "An arrow function or yield expression must be parenthesized to be an operand", 6],
     ];
     for (const [extension, desc, source, message, column] of cases) {
       const path = join(dir, `case.${extension}`);
@@ -17323,6 +17304,190 @@ console.log("Only a name written bare before => is an arrow's one parameter (#35
           throw new Error(`${desc} (${asi.join(" ")}) should print function, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
       }
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #2832, #3640) --
+
+console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #2832, #3640)...");
+{
+  // Each row is the same SyntaxError on standard input and as `case.js` and
+  // `case.ts`: types as comments read these forms in every extension.
+  const rows: [string, string, { message: string; line: number; column: number }][] = [
+    // #2746: a getter or setter takes no type parameters (TS1094), in an
+    // object literal as in a class, reported at its name.
+    ["an object literal's getter", "const o = { get m<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["an object literal's setter", "const o = { set m<T>(v) {} };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["an object literal's computed getter", "const k = 'm'; const o = { get [k]<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 32 }],
+    ["an object literal's getter with a name that is not ASCII", "const o = { get größe<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["an object literal's getter with an escaped name", "const o = { get \\u006D<T>() { return 1; } };", { message: "An accessor cannot have type parameters", line: 1, column: 17 }],
+    ["a class's getter", "class C { get m<T>() { return 1; } }", { message: "An accessor cannot have type parameters", line: 1, column: 15 }],
+    ["a class's static computed setter", "const k = 'm'; class C { static set [k]<T>(v) {} }", { message: "An accessor cannot have type parameters", line: 1, column: 37 }],
+    ["a class's getter with a name that is not ASCII", "class C { get größe<T>() { return 1; } }", { message: "An accessor cannot have type parameters", line: 1, column: 15 }],
+    ["a class's setter with an escaped name", "class C { set \\u006D<T>(v) {} }", { message: "An accessor cannot have type parameters", line: 1, column: 15 }],
+    ["an object literal's method with an empty type parameter list", "const o = { m<>() { return 1; } };", { message: "A type parameter list cannot be empty", line: 1, column: 15 }],
+    // #3644: a class's index signature runs no code, so a decorator before it
+    // would never run (TS1206); it ends as a field does.
+    ["a decorator before an index signature", "const d = (v) => v; class C { @d [k: string]: number; }", { message: "Decorators are not valid here", line: 1, column: 31 }],
+    ["a decorator before a static index signature", "const d = (v) => v; class C { @d static [k: string]: number; }", { message: "Decorators are not valid here", line: 1, column: 31 }],
+    ["a member on an index signature's line", "class C { [k: string]: number x = 1; }", { message: 'Unexpected "x" after the type "number"', line: 1, column: 31 }],
+    ["an index signature that does not close", "class C { [k: string", { message: 'Unclosed "[" in type syntax', line: 1, column: 11 }],
+    ["an index signature's parameter named debugger", "class C { [debugger: string]: number; }", { message: 'Unexpected reserved word "debugger"', line: 1, column: 12 }],
+    ["an index signature's parameter named an escaped this", "class C { [\\u0074his: string]: number; }", { message: "Keyword must not contain escaped characters", line: 1, column: 12 }],
+    // #3073: before the body's `{` or an `implements` on the list's line,
+    // TypeScript reads a `<<` after a heritage type as a shift.
+    ["a '<<' after an extends type before the body", "class B {}\nclass A extends B<<T>(x: T) => T> {}", { message: 'Expected "{" before class body', line: 2, column: 18 }],
+    ["a '<<' after an extends type before implements", "class B {}\nclass A extends B<<T>(x: T) => T> implements I {}", { message: 'Expected "{" before class body', line: 2, column: 18 }],
+    ["a '<<' after a class expression's extends type", "class B {}\nconst A = class extends B<<T>(x: T) => T> {};", { message: 'Expected "{" before class body', line: 2, column: 26 }],
+    ["a '<<' after a type that is not ASCII", "class Größe {}\nclass A extends Größe<<É>(x: É) => É> {}", { message: 'Expected "{" before class body', line: 2, column: 22 }],
+    ["a '<<' after an escaped type name", "class B {}\nclass A extends \\u0042<<T>(x: T) => T> {}", { message: 'Expected "{" before class body', line: 2, column: 23 }],
+    ["a '<<' after an implemented type", "class A implements I<<T>(x: T) => T> {}", { message: 'Expected "," or "{" after implemented interface', line: 1, column: 21 }],
+    ["a '<<' after an extended interface", "interface J extends I<<T>(x: T) => T> {}", { message: 'Expected "," or "{" after extended interface', line: 1, column: 22 }],
+    ["a '<<' after an ambient class's implemented type", "declare class A implements I<<T>(x: T) => T> {}", { message: 'Expected "," or "{" after implemented interface', line: 1, column: 29 }],
+    ["a '<<' after an ambient class's extends type", "declare class A extends B<<T>(x: T) => T> {}", { message: 'Expected "{" before class body', line: 1, column: 26 }],
+    // #2832: a predicate after `asserts` or `keyof` as a target needs its type.
+    ["an asserted function type's predicate with no type", "const f = (v) => v as () => asserts is;", { message: 'Expected a type before ";"', line: 1, column: 39 }],
+    ["an asserted function type's predicate on keyof with no type", "const f = (v) => v as () => keyof is;", { message: 'Expected a type before ";"', line: 1, column: 37 }],
+    // #3640: a binding name in type syntax is held to the rule outside a type.
+    ["a function type's parameter named debugger", "let f: (debugger: number) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a function type's parameter named an escaped debugger", "let f: (\\u0064ebugger: number) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a function type's parameter named an escaped break", "let f: (\\u0062reak: number) => void;", { message: "Keyword must not contain escaped characters", line: 1, column: 9 }],
+    ["a tuple element labelled debugger", "let t: [debugger: string];", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a tuple element labelled an escaped break", "let t: [\\u0062reak: string];", { message: "Keyword must not contain escaped characters", line: 1, column: 9 }],
+    ["an infer name debugger", "type U<T> = T extends Array<infer debugger> ? 1 : 0;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 35 }],
+    ["an asserts target debugger", "let f: (x: unknown) => asserts debugger;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 32 }],
+    ["a predicate target debugger", "let f: (x: unknown) => debugger is string;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 24 }],
+    ["a mapped type's key debugger", "type M = { [debugger in 'a']: 1 };", { message: 'Unexpected reserved word "debugger"', line: 1, column: 13 }],
+    ["a type parameter named debugger", "let f: <debugger>(x: number) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 9 }],
+    ["a type parameter named an escaped break", "type A<\\u0062reak> = 1;", { message: "Keyword must not contain escaped characters", line: 1, column: 8 }],
+    ["a binding pattern's shorthand debugger", "let f: ({ debugger }: object) => void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 11 }],
+    ["an ambient function's parameter named debugger", "declare function f(debugger: number): void;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 20 }],
+    ["an ambient constant named debugger", "declare const debugger: number;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 15 }],
+    ["an ambient binding pattern's debugger", "declare let { debugger }: object;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 15 }],
+    ["an ambient class's computed name debugger", "declare class D { [debugger]: string; }", { message: 'Unexpected reserved word "debugger"', line: 1, column: 20 }],
+    ["an ambient class's computed name an escaped break", "declare class D { [\\u0062reak]: string; }", { message: "Keyword must not contain escaped characters", line: 1, column: 20 }],
+    ["an ambient initializer read from debugger", "declare const v = debugger.A;", { message: 'Unexpected reserved word "debugger"', line: 1, column: 19 }],
+    ["an object type's index parameter named an escaped this", "let o: { [\\u0074his: string]: number };", { message: "Keyword must not contain escaped characters", line: 1, column: 11 }],
+    // A reserved word names no index signature's parameter and no mapped
+    // type's key; each is the computed name's error outside a type.
+    ["an object type's index parameter named true", "let o: { [true: string]: number };", { message: 'Expected "]" after computed property name', line: 1, column: 15 }],
+    ["an object type's index parameter named break", "let o: { [break: string]: number };", { message: "Expected expression", line: 1, column: 11 }],
+    ["an interface's index parameter named new", "interface I { [new: string]: number }", { message: "Expected expression", line: 1, column: 19 }],
+    ["a mapped type's key new", "type M = { [new in 'a']: 1 };", { message: "Expected expression", line: 1, column: 17 }],
+    ["a mapped type's key class", "type M = { [class in 'a']: 1 };", { message: "Expected class name", line: 1, column: 19 }],
+    ["a mapped type's key super", "type M = { [super in 'a']: 1 };", { message: "'super' keyword unexpected here", line: 1, column: 13 }],
+    ["a mapped type's key import", "type M = { [import in 'a']: 1 };", { message: 'Expected "." or "(" after "import" in expression context', line: 1, column: 20 }],
+    ["an object type's index parameter named class", "let o: { [class: string]: number };", { message: 'Expected "{" before class body', line: 1, column: 16 }],
+    ["an object type's index parameter named super", "let o: { [super: string]: number };", { message: 'Expected "]" after computed property name', line: 1, column: 16 }],
+    // The message the parser gives where it reads function expressions.
+    ["an object type's index parameter named function", "let o: { [function: string]: number };", { message: 'Expected "(" before function parameters', line: 1, column: 19 }],
+    // An optional parameter's `?` ends the name too.
+    ["an object type's optional index parameter named new", "let o: { [new?: string]: number };", { message: "Expected expression", line: 1, column: 14 }],
+    ["an object type's optional index parameter named true", "let o: { [true?: string]: number };", { message: "Expected expression", line: 1, column: 16 }],
+    // A second `static` is the member's name, as in TypeScript (TS1434).
+    ["two statics before an index signature", "class Q { static static [k: string]: number; }", { message: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration', line: 1, column: 25 }],
+    // #2832: a match pattern that goes on past a predicate's type was a match
+    // before the predicate was read; TypeScript's parser refuses it too.
+    ["a match pattern after a predicate's type", "const v = 5; v as (x: unknown) => x is 5 and 6;", { message: 'Unexpected "and" after the type "5"', line: 1, column: 42 }],
+  ];
+  const tmp = mkdtemp("goccia-type-syntax-erased-");
+  try {
+    for (const [desc, source, expected] of rows) refused(desc, source, [], expected, tmp);
+    // A `.tsx` file reads a heritage type's '<<' as a `.ts` file does, after
+    // the JSX pass (ADR 0370).
+    const tsxPath = join(tmp, "case.tsx");
+    for (const [desc, source, expected] of rows.filter(([, source]) => source.includes("<<"))) {
+      writeFileSync(tsxPath, `${source}\n`);
+      assertSyntaxError("", `${desc} (.tsx)`, [tsxPath], { messageIncludes: expected.message, line: expected.line, column: expected.column });
+    }
+    // An expression's type arguments hold binding names as an annotation
+    // does: a list with `debugger` or an escaped reserved word is no list, and
+    // the comparison it is then refuses the word.
+    for (const [desc, source, message, column] of [
+      ["a call's function type", "f<(debugger: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["a call's function type with an escaped break", "f<(\\u0062reak: number) => void>(1);", "Keyword must not contain escaped characters", 4],
+      ["a call's generic function type after '<<'", "f<<debugger>(x: number) => void>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["new's function type", "new Map<string, (debugger: number) => void>();", 'Unexpected reserved word "debugger"', 18],
+      // A tuple label that is no name and starts no type, as in an annotation.
+      ["a call's tuple labelled debugger", "f<[debugger: string]>(1);", 'Unexpected reserved word "debugger"', 4],
+      ["a call's tuple labelled an escaped break", "f<[\\u0062reak: string]>(1);", "Keyword must not contain escaped characters", 4],
+      ["new's tuple labelled debugger", "new Map<string, [debugger: string]>();", 'Unexpected reserved word "debugger"', 18],
+      ["a call's tuple labelled debugger before a non-ASCII label", "f<[debugger: 1, größe: 2]>(1);", 'Unexpected reserved word "debugger"', 4],
+    ] as const) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, `${source}\n`);
+      assertSyntaxError("", `${desc} (.ts)`, [path], { messageIncludes: message, line: 1, column });
+    }
+    // An expression's type arguments take no '<<' before a '{' on their line,
+    // as in TypeScript, in `.ts` and `.tsx` alike.
+    for (const [desc, source, column] of [
+      ["a call", "const id = <F,>(f: F) => f; id<<T>(x: T) => T> {}", 35],
+      ["new", "class Box<F> {} new Box<<T>(x: T) => T> {}", 28],
+      ["a value", "const id = <F,>(f: F) => f; const g = id<<T>(x: T) => T> {}", 45],
+    ] as const)
+      for (const extension of ["ts", "tsx"]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, `${source}\n`);
+        assertSyntaxError("", `'<<' after ${desc} before a '{' on its line (.${extension})`, [path],
+          { messageIncludes: "An arrow function or yield expression must be parenthesized to be an operand", line: 1, column });
+      }
+
+    // In a JavaScript file a type right before the class body's `}` is a
+    // SyntaxError, as a field's is; a TypeScript file ends the signature there.
+    const closing = "class C { [k: string]: number }\nconsole.log('ran');\n";
+    refused("an index signature before the class body's '}' in JavaScript", closing, [], { message: 'Unexpected "}" in type syntax', line: 1, column: 31 });
+    const tsPath = join(tmp, "closing.ts");
+    writeFileSync(tsPath, closing);
+    const ran = runLoaderJson("", [tsPath]);
+    if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "ran\n")
+      throw new Error(`an index signature before the class body's '}' in TypeScript should run, got exit ${ran.exitCode} ${JSON.stringify(ran.json.error ?? ran.json.output)}`);
+
+    // --strict-types checks nothing an index signature says: it is erased.
+    const strictPath = join(tmp, "strict.ts");
+    writeFileSync(strictPath, 'class C { [k: string]: number; }\nconst c = new C();\nc.x = "s";\nconsole.log(c.x);\n');
+    const strict = runLoaderJson("", ["--strict-types", strictPath]);
+    if (strict.exitCode !== 0 || normalizeLineEndings(strict.json.output) !== "s\n")
+      throw new Error(`a write past an index signature under --strict-types should run, got exit ${strict.exitCode} ${JSON.stringify(strict.json.error ?? strict.json.output)}`);
+
+    // Where TypeScript takes any word, an escaped reserved word is a name:
+    // a tuple element's label that starts a type, a rest element's label and
+    // a `this` parameter.
+    // A rest element's label is any word, as the `...` already starts a type,
+    // and so is a mapped type's key after a `+` or `-`.
+    for (const source of ["type K = 'a'; let m: { -readonly [debugger in K]: 1 };\nconsole.log('ran');\n", "type K = 'a'; let m: { +readonly [\\u0062reak in K]: 1 };\nconsole.log('ran');\n", "let t: [\\u0074rue: string];\nconsole.log('ran');\n", "let f: (\\u0074his: number) => void;\nconsole.log('ran');\n", "let o: { [größe: string]: number };\nconsole.log('ran');\n", "let t: [...debugger: string[]];\nconsole.log('ran');\n", "type A = [...\\u0062reak?: string[]];\nconsole.log('ran');\n", "let t: [...größe: string[]];\nconsole.log('ran');\n"]) {
+      const res = runLoaderJson(source);
+      if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "ran\n")
+        throw new Error(`${JSON.stringify(source)} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+
+    // Each look these forms add reads a bounded stretch of tokens: whether a
+    // class member's `[` opens an index signature, whose look stops at a
+    // second `static` or after more modifiers than there are kinds of them,
+    // whether an object literal's
+    // method has type parameters, whether a `<<` opens a call's or a heritage
+    // type's list, and whether a function type's return type is a predicate.
+    // A larger size eight times the smaller grows linearly.
+    for (const [label, open] of [
+      ["class index signatures and the members they look like", "[k: string]: number; [a ? b : c] = 1; [k]() {}\n"],
+      ["generic methods in an object literal", "m<T>(x: T) { return x; }, get g() { return 1; },\n"],
+      ["calls and heritage types whose type arguments open with '<<'", "id<<T>(x: T) => T>(f), class extends B<<T>(x: T) => T>\n{}, a << b,\n"],
+      ["predicates in asserted function types", "v as (x: unknown) => x is number, v as number is 5,\n"],
+    ]) {
+      const [before, after] = label.startsWith("class") ? ["class C {\n", "}\n"] : label.startsWith("generic") ? ["const o = {\n", "};\n"] : ["const r = [\n", "0];\n"];
+      expectGrowsLinearly(label, tmp, {
+        ...parseWork({ before, open, inner: "", close: "", after }, { typescript: true, fileName: "t.ts" }),
+        unit: "repeats",
+      }, 500, { bound: 2.5, timeout: 180_000 });
+    }
+    // Under ASI a run of `static` lines is a member for each two lines, and
+    // each member's look stops at the second `static`, the member's name.
+    expectGrowsLinearly("a run of static lines in a class body under ASI", tmp, {
+      ...parseWork({ before: "class C {\n", open: "static\n", inner: "", close: "", after: "}\n" },
+        { fileName: "t.js", compat: ["asi"] }),
+      unit: "lines",
+    }, 500, { bound: 2.5, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
