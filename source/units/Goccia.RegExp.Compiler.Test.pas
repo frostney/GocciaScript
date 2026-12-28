@@ -207,7 +207,7 @@ begin
   { a program too large from code before the count is the limit's too; without the count it is not }
   Expect<string>(CompileErrorKind('a{9000000}b{99999999}(?=c)', '')).ToBe('limit');
   Expect<string>(CompileErrorKind('(?=a{9000000}b{99999999})', '')).ToBe('limit');
-  Expect<string>(CompileErrorKind('a{9000000}(?=c)', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{9000000}(?=c)', '')).ToBe('size');
   Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 
