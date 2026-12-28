@@ -322,8 +322,6 @@ function NormalizeSandboxPathSeparators(const APath: string): string;
 function EnsureSandboxAbsolute(const APath: string): string;
 function SandboxPathHasTrailingSeparator(const APath: string): Boolean;
 function SandboxJoinPath(const ABase, AName: string): string;
-{ '/' for a path at the root, and for the root. }
-function SandboxParentPath(const APath: string): string;
 
 { The order of sandbox names and paths: by Unicode code point, which for
   well-formed text is the order of their UTF-8 bytes, compared code unit by
@@ -403,6 +401,7 @@ begin
   Result := Result + AName;
 end;
 
+{ '/' for a path at the root, and for the root. }
 function SandboxParentPath(const APath: string): string;
 var
   Path: string;

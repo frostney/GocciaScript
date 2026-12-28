@@ -248,7 +248,7 @@ than claiming that the sandbox performed an operating-system call.
 | Virtual filesystem failure | `code` | Message description |
 |----------------------------|--------|---------------------|
 | Invalid path | `EINVAL` | `invalid argument` |
-| New name longer than 255 UTF-16 code units, or new path longer than 8,192 | `ENAMETOOLONG` | `name too long` |
+| New name or path over its [longest length](built-ins.md#sandbox-modules) | `ENAMETOOLONG` | `name too long` |
 | Path not found | `ENOENT` | `no such file or directory` |
 | Path already exists | `EEXIST` | `file already exists` |
 | Path component is not a directory | `ENOTDIR` | `not a directory` |
