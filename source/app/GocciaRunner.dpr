@@ -1293,7 +1293,7 @@ begin
         FormatDuration(GetNanoseconds - Start));
       { --print: the bare value, after the banner (node -p) }
       if RunResult.HasResult then
-        WriteLn(UTF8Encode(RunResult.ResultText));
+        WriteLn(RunResult.ResultText);
     finally
       Engine.Free;
       Resolver.Free;

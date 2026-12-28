@@ -2285,7 +2285,7 @@ begin
     if FOptions.HostEvalDeterministic then SetTest262Deterministic;
     Outcome := RunTest262Case([HostPath], ProbePath, False,
       FOptions.HostEvalModule);
-    Write(UTF8Encode(Test262PrintText));
+    Write(Test262PrintText);
     Flush(Output);
     if Outcome.Kind <> 'ok' then
     begin
