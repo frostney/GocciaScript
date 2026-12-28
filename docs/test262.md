@@ -625,19 +625,30 @@ Manual bump: `bun scripts/test262-bump-pin.ts <40-hex-sha>`.
 
 ### Corrections the pin lacks
 
-When an upstream test contradicts the current specification and a
-tc39/test262 pull request corrects it, `scripts/test262-patches/` holds that
-pull request's diff, named after it, with paths relative to the suite's root
-(`gh pr diff <number> --repo tc39/test262`), each file with a `--- a/` or
-`+++ b/` header and an unquoted path; `.gitattributes` keeps its bytes as
+`scripts/test262-patches/` holds a correction for each upstream test that
+contradicts the current specification, or encodes an older Unicode version than
+the engine's, until the pin has it. A correction comes from upstream, never from
+this repository
+([ADR 0415](adr/0415-a-test262-correction-may-be-part-of-a-pull-request-or-a-generators-output.md)):
+
+- a tc39/test262 pull request's diff (`gh pr diff <number> --repo tc39/test262`),
+  named after it;
+- the part of such a diff the pin needs, named after the pull request and the
+  part, when the whole diff does not apply or changes more than the correction;
+- the output of a generator test262 imports, for the version the engine
+  implements, named after the generator and its commit.
+
+Paths are relative to the suite's root, each file with a `--- a/` or `+++ b/`
+header and an unquoted path; `.gitattributes` keeps a patch's bytes as
 committed. Every build writes the patches to
 `source/generated/Goccia.Test262Corrections.inc`; commit it with a changed
-patch, as CI checks it. The runner applies them to every
-suite it runs ([What a run pins](#what-a-run-pins)), in CI and locally alike.
-A run stops once the pin includes the pull request, because the checkout's
-commit then has the correction or a changed test it no longer applies to:
-delete the patch in the bump PR. The current patch is tc39/test262#5112, which brings
-`annexB/language/function-code/block-decl-func-skip-arguments.js` in line with
-ES2026 §10.2.11 FunctionDeclarationInstantiation: its Annex B step checks
-`parameterNames`, not `argumentsObjectNeeded`, so a block function named
-`arguments` is still hoisted.
+patch, as CI checks it. The runner applies them to every suite it runs
+([What a run pins](#what-a-run-pins)), in CI and locally alike. A run stops once
+the pin includes a correction, because the checkout's commit then has it or a
+changed test it no longer applies to: delete the patch in the bump PR.
+
+| Patch | From | Corrects |
+|---|---|---|
+| `tc39-test262-5112-…` | tc39/test262#5112 | `annexB/language/function-code/block-decl-func-skip-arguments.js`: ES2026 §10.2.11 FunctionDeclarationInstantiation checks `parameterNames`, not `argumentsObjectNeeded`, in its Annex B step, so a block function named `arguments` is still hoisted |
+| `tc39-test262-5141-string-upper-lower-mapping` | part of tc39/test262#5141 | `staging/sm/String/string-upper-lower-mapping.js`: the case mappings of Unicode 18.0.0. The part leaves out the `noStrict` flag that the pull request adds, so the test keeps running in both modes |
+| `unicode-property-escapes-tests-c3271d56-unicode-18` | [unicode-property-escapes-tests](https://github.com/mathiasbynens/unicode-property-escapes-tests) at `c3271d56`, run for Unicode 18.0.0 | 93 files of `built-ins/RegExp/property-escapes/generated/`, and 6 new ones for the scripts 18.0.0 adds |
