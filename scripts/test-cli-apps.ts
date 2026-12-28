@@ -12297,6 +12297,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
           "  const keep = [];",
           "  for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }",
           "  for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }",
+          "  keep.length;",   // still read, so a collection keeps what it holds (ADR 0394)
           "});",
           "",
         ].join("\n"),
@@ -28464,8 +28465,9 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     // A loop that never ends, so the time and instruction limits do not depend on the machine's speed; a script that
     // catches each refusal until they end it; a recursion deeper than the frame bound.
     const loop = "for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {}";
+    // keep is read last, so it holds its blocks while the 1 MiB requests are refused, in a function too (ADR 0394)
     const keep = "const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } " +
-      "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }";
+      "catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;";
     const deep = "const f = (n) => n === 0 ? 0 : f(n - 1) + 1; f(5000);";
     const limits = [
       { flag: "--timeout=300", type: "TimeoutError", text: "Fatal error: file timed out after 300ms", body: loop },

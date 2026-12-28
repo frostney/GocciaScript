@@ -1,6 +1,6 @@
 # Tooling
 
-<!-- doc-length-limit: 860 -->
+<!-- doc-length-limit: 850 -->
 
 *Auto-formatting, editor configuration, and platform-specific pitfalls for FreePascal development.*
 

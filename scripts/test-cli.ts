@@ -3655,7 +3655,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
   // run going, also once the script has dropped everything and filled the heap again, and the eighth ends it.
   for (const [count, ends] of [[7, false], [8, true]] as const) {
     console.log(`--max-memory (the row of refusals: ${count} ${ends ? "end" : "leave"} the run)...`);
-    const row = `keep.pop(); Goccia.gc(); for (const _ of Array(${count}).keys()) { try { new Uint8Array(1048576); } catch (e) {} }`;
+    // keep is read after the requests, so the block's own keep holds its blocks while they are refused (ADR 0394)
+    const row = `keep.pop(); Goccia.gc(); for (const _ of Array(${count}).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;`;
     const src = ends
       ? `${fill} ${row} console.log("ran on");\n`
       : `${fill} ${row} keep.length = 0; Goccia.gc(); { ${fill} ${row} } console.log("ran on");\n`;

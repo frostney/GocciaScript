@@ -503,8 +503,9 @@ printf '%s\n' 'test("t", () => { Atomics.wait(new Int32Array(new SharedArrayBuff
   > "$D/limit-wait.test.js"
 check_test test-timeout-wait --timeout=300 "$D/limit-wait.test.js" '{"suiteError":"file timed out after 300ms"}'
 # the memory limit's end (eight refusals that free nothing) by its own text, with no "RangeError: " in the top level and
-# no "undefined" in the suites
-TMEM='const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }'
+# no "undefined" in the suites; keep is read last, so it holds its blocks while the 1 MiB requests are refused, in a
+# function too (ADR 0394)
+TMEM='const keep = []; for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } } for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} } keep.length;'
 for place in top describe beforeEach test afterAll; do
   test_at $place "$TMEM" > "$D/limit-mem-$place.test.js"
   check_test "test-memory-$place" --max-memory=16777216 "$D/limit-mem-$place.test.js" \

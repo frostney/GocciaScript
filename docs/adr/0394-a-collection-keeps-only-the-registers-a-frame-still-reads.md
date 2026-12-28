@@ -159,6 +159,10 @@ the collector's liveness was chosen, and 0385's clears were kept for the optimiz
 - Once no instruction of a frame reads a register again, a collection no longer keeps its value, in every tier
   and for code loaded from a bytecode file. The programs of #3692, #3695, #3697 and #3704 have none of their
   allocations refused, and a program that keeps its values is still refused.
+- A local of a function, a block or a module that no instruction reads again no longer holds its value, although it is
+  in scope. A program that fills the heap to have a later allocation refused must read what it filled afterwards; the
+  limit tests' programs now do. A script's top-level `let` and `const` are not registers and hold their values as
+  before.
 - An instruction that can collect must have its frame's PC stored first, in every tier. A new helper that
   allocates without it can have a live register cleared. A new instruction is described in `GCInsRegs`, and in
   `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts as
