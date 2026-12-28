@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /** Human-readable test summaries must not coerce realm-less report arrays. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings } from "./test-cli/assertions";
@@ -734,7 +734,8 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
  * after a JSX element whose children the transform moved; the generated code adds no line of its own.
  */
 function verifyMockLocations(binary: string, tmp: string): void {
-  const dir = join(tmp, "mock-locations");
+  // the real path, without 8.3 short names on Windows: a mock applies only when the test file is named by it
+  const dir = join(realpathSync.native(tmp), "mock-locations");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "dep.js"), "export const v = 1;\n");
   const vi = 'import { vi } from "vitest";';
