@@ -3393,10 +3393,23 @@ end;
 
 { a module's key that is a virtual module's address (a URI such as host:pkg/main or https://..., or a registered name),
   not a path. A name in angle brackets is that of code without a file, such as <eval>, for the whole engine (XImport), and
-  no address }
-function IsVirtualKey(const Key: UnicodeString): Boolean;
+  no address. 1 for yes, 0 for no, -1 when the lookup threw (LookupHostModuleKey), its error pending }
+function LookupVirtualKey(const Key: UnicodeString): Integer;
+var Registered: UnicodeString;
 begin
-  Result := IsVirtualModuleURI(Key) or ((Key <> '') and not IsAbsoluteFilePath(Key) and (Key[1] <> '<') and IsHostModuleKey(Key));
+  if IsVirtualModuleURI(Key) then Exit(1);
+  if (Key = '') or IsAbsoluteFilePath(Key) or (Key[1] = '<') then Exit(0);
+  if IsFallbackName(Key) then Exit(1);
+  Result := LookupHostModuleKey(Key, Registered);
+end;
+
+{ LookupVirtualKey as a yes or no: an error the lookup threw is dropped }
+function IsVirtualKey(const Key: UnicodeString): Boolean;
+var Found: Integer;
+begin
+  Found := LookupVirtualKey(Key);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 { ---- the read policy ---- }
@@ -4636,12 +4649,18 @@ begin
   Res := MkNumber(I);
 end;
 
-{ fileURL(key): a module's import.meta.url: the file: URL of its path, and a virtual module's address, which is its URL
-  already, a bare name too }
+{ fileURL(key): a module's import.meta.url: the file: URL of its path, or a virtual module's address as it is, a bare name
+  too }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Key: UnicodeString;
 begin
-  if IsVirtualKey(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
-  else Result := StrFromUnicodeChecked(ModuleFileURL(ArgStr(Args, Argc, 1)), Res);
+  Key := ArgStr(Args, Argc, 1);
+  case LookupVirtualKey(Key) of
+    1: Result := StrFromUnicodeChecked(Key, Res);
+    0: Result := StrFromUnicodeChecked(ModuleFileURL(Key), Res);
+  else
+    Result := False;
+  end;
 end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at

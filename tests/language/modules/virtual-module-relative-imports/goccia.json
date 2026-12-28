@@ -16,6 +16,9 @@
     "bare-name/deep": {
       "content": "export const url = import.meta.url; export const name = import.meta.resolve('./README.md');"
     },
+    "bare-name/late": {
+      "content": "export const meta = () => import.meta;"
+    },
     "./by-path.js": {
       "content": "export const url = import.meta.url;"
     },
