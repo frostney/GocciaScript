@@ -116,7 +116,8 @@ the medians, in the program against the program as it was, in the library agains
   | Are We Fast Yet: `List` | 0.88 | 0.98 | 0.90 | 1.04 | 0.97 |
   | Are We Fast Yet: `Bounce` | 0.94 | 0.94 | 0.96 | 1.00 | 0.98 |
 
-  These are more than 3% slower, as the median of the machines with that processor:
+  These are more than 3% slower, as the median of the machines with that processor. The 8573C and the 8370C were one
+  machine each in the run with 15 placements, so a benchmark counts there only if a machine with five shows it too:
 
   | Processor | Benchmark and its time against the time before |
   | --- | --- |
