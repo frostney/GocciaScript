@@ -878,7 +878,7 @@ function FailureText(const AFileName: string; const AResult: TGocciaRunResult; c
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
 var
-  Name, Suggestion, ErrorPath, FramePath, Root: string;
+  Name, Suggestion, ErrorPath, FramePath, Resolved, Root: string;
   Source, Loaded: TStringList;
 begin
   { under --hide-paths the paths the report prints are shown relative to the root (Goccia.DiagnosticPaths); the
@@ -908,9 +908,15 @@ begin
     Name := 'Error';
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
+  begin
+    { a virtual module's address can be a bare name, which HiddenDiagnosticPath takes for a file of that name }
+    Resolved := AResult.ErrorResolvedPath;
+    if IsAbsoluteHostPath(Resolved) then
+      Resolved := HiddenDiagnosticPath(Resolved, Root);
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
       HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + HiddenDiagnosticPath(AResult.ErrorResolvedPath, Root) + sLineBreak);
+      '') + '  Resolved to: ' + Resolved + sLineBreak);
+  end;
   Suggestion := '';
   if ASuggestions then
   begin
