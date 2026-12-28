@@ -100,6 +100,16 @@ function writeSandboxTree(
   return tree;
 }
 
+/**
+ * The limit for a sandboxed script that starts a program which runs until the
+ * limit. The script's clock stops while the program runs, so what it spends of
+ * the limit is its own start and its last line: 11.5 ms at the median on the
+ * hosted Intel Mac, but up to 477 ms while two checks with 1.5 GB each ran
+ * beside it (#3756). The program itself takes the rest, so a longer limit
+ * makes the check slower.
+ */
+const NESTED_RUN_TIMEOUT = "--timeout=3000";
+
 const USAGE = "Usage: bun run scripts/test-cli-apps.ts [--section=<text>]... [--list]";
 const sectionOptions = parseSectionArgs(process.argv.slice(2));
 if ("error" in sectionOptions) {
@@ -25965,7 +25975,7 @@ await section("Runner: a deadline that elapses while a fetch is pending ends the
 
     // A child that is waiting on a fetch when the deadline elapses fails
     // as a timeout, the same result a CPU-bound child gets.
-    const sandbox = await spawn([RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--timeout=500", ...base]);
+    const sandbox = await spawn([RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", NESTED_RUN_TIMEOUT, ...base]);
     if (!sandbox.output.includes('{"ok":false,"failureKind":"timeout","stdout":""}'))
       throw new Error(`Sandbox child should fail with failureKind "timeout", got exit ${sandbox.exitCode}: ${sandbox.output}`);
 
@@ -26236,13 +26246,8 @@ await section("Runner sandbox mode: every host-set ceiling reports itself as one
     if (memory.stdout !== "memory:resource-limit:false")
       throw new Error(`Sandbox mode memory ceiling should classify as a resource limit, got:\n${memory.combined}`);
 
-    // The parent shares the deadline it hands the child, so it may be out
-    // of time itself once the child is refused. Its output is captured
-    // either way; the exit code is not the assertion.
-    const timeout = runSandboxKinds(timeoutTree, [
-      "--compat-while-loops",
-      "--timeout=300",
-    ]);
+    // The exit code is not the assertion.
+    const timeout = runSandboxKinds(timeoutTree, ["--compat-while-loops", NESTED_RUN_TIMEOUT]);
     if (!containsLine(timeout.stdout, "timeout:timeout:false"))
       throw new Error(`Sandbox mode deadline should classify as a timeout, got:\n${timeout.combined}`);
 
