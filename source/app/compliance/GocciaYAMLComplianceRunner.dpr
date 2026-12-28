@@ -32,7 +32,8 @@ uses
 
   Goccia.NumericText,
   Goccia.ProcessEncoding,
-  Goccia.StringBuffer;
+  Goccia.StringBuffer,
+  Goccia.TimingUtils;
 
 const
   SUITE_NAME = 'yaml-test-suite';
@@ -772,7 +773,7 @@ begin
     Executor := TYAMLComplianceExecutor.Create(ExpandFileName(LocaleParamStr(0)),
       SuiteDirectory, TimeoutMilliseconds);
     Coordinator := TComplianceCoordinator.Create(Executor);
-    StartedAt := GetTickCount64;
+    StartedAt := GetTickMilliseconds;
     try
       Results := Coordinator.Run(Cases, Jobs);
     finally
@@ -782,7 +783,7 @@ begin
   finally
     Cases.Free;
   end;
-  DurationMilliseconds := GetTickCount64 - StartedAt;
+  DurationMilliseconds := GetTickMilliseconds - StartedAt;
   Summary := SummarizeComplianceResults(Results);
 
   ReportJSON := Format(

@@ -23139,6 +23139,135 @@ await section("Loader: hierarchical virtual module addresses preserve canonical 
     throw new Error(`Hierarchical virtual address was not preserved: ${proc.stdout.toString()}`);
 });
 
+await section("Loader: a relative import in a virtual module names its address, never a file...", async () => {
+  // #3781: with no module at the address, ./x.js was the working directory's file, though import.meta.resolve gave the
+  // address. Below, x.js is in every directory it was or could be looked for in, and each says which one it is.
+  const tmp = makeNativeTmp();
+  try {
+    const project = join(tmp, "project");
+    for (const [directory, name] of [[tmp, "above"], [project, "project"], [join(project, "lib"), "lib"], [join(project, "map"), "map"]]) {
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(join(directory, "x.js"), `export default "FILE ${name}";\nexport const n = "FILE ${name}";\n`);
+    }
+    // each way to import, as the body of the module at the address named before it
+    const forms: [string, string][] = [
+      ["dynamic", "export const p = import('./x.js');"],
+      ["above", "export const p = import('../x.js');"],
+      ["extensionless", "export const p = import('./x');"],
+      ["text", "export const p = import('./x.js', { with: { type: 'text' } });"],
+      ["bytes", "export const p = import('./x.js', { with: { type: 'bytes' } });"],
+      ["deferred", "export const p = import.defer('./x.js');"],
+      ["source", "export const p = import.source('./x.js');"],
+      ["static", "import x from './x.js'; export const p = x;"],
+      ["static-deferred", "import defer * as x from './x.js'; export const p = x.n;"],
+      ["static-source", "import source x from './x.js'; export const p = typeof x;"],
+      ["effect", "import './x.js'; export const p = 1;"],
+      ["named", "export { n as p } from './x.js';"],
+      ["star", "export * from './x.js'; export const p = 1;"],
+      ["star-as", "export * as p from './x.js';"],
+    ];
+    const specifierOf = (body: string) => /'(\.[^']*)'/.exec(body)![1];
+    const main = join(project, "main.mjs");
+    const list = JSON.stringify(forms.map(([name]) => name));
+    const program = (prefix: string) => [
+      `for (const name of ${list}) {`,
+      `  const said = await import(${JSON.stringify(prefix)} + name).then((m) => m.p)`,
+      '    .then((p) => "LOADED " + (p?.default ?? p), (e) => e.name + ": " + e.message);',
+      '  console.log(name + " => " + said);',
+      "}",
+      `const { resolved } = await import(${JSON.stringify(prefix)} + "resolver");`,
+      'console.log("resolved => " + resolved);',
+      "",
+    ].join("\n");
+    const flags = ["--source-type=module", "--experimental-js-module-source"];
+    const definitions = (prefix: string) => [
+      ...forms.flatMap(([name, body]) => ["--module", `${prefix}${name}=${body}`]),
+      "--module", `${prefix}resolver=export const resolved = import.meta.resolve('./x.js');`,
+    ];
+    const judge = (label: string, result: ReturnType<typeof spawnSync>, address: string) => {
+      const out = normalizeLineEndings(result.stdout.toString());
+      const wanted = [
+        ...forms.map(([name, body]) => `${name} => Error: Module not found: "${specifierOf(body)}"`),
+        `resolved => ${address}`,
+      ];
+      const lines = out.split("\n");
+      const missing = wanted.filter((line) => !lines.includes(line));
+      if (result.exitCode !== 0 || missing.length > 0)
+        throw new Error(`${label}: exit ${result.exitCode}, missing ${JSON.stringify(missing)} in:\n${out}${result.stderr.toString()}`);
+    };
+    // a URI, one with a path, a name with a colon only, a bare name and one with a path
+    for (const [prefix, address] of [["mem:/", "mem:/x.js"], ["mem:/deep/", "mem:/deep/x.js"], ["virtual:", "virtual:x.js"],
+      ["addr-", "x.js"], ["addr/", "addr/x.js"]]) {
+      writeFileSync(main, program(prefix));
+      const audit = join(tmp, "audit.jsonl");
+      const run = spawnSync([resolve(RUNNER), "main.mjs", ...flags, "--allow-read=..", `--audit-log=${audit}`, ...definitions(prefix)],
+        { cwd: project, stdout: "pipe", stderr: "pipe" });
+      judge(`imports in ${prefix}*`, run, address);
+      // the file above the project, whose read a capability allows, is not even judged
+      const audited = readFileSync(audit, "utf8");
+      if (audited.includes("x.js"))
+        throw new Error(`imports in ${prefix}* should ask for no file: ${audited}`);
+      const bundled = spawnSync([resolve(BUNDLER), "main.mjs", ...flags, "--output=main.gbc"], { cwd: project, stdout: "pipe", stderr: "pipe" });
+      if (bundled.exitCode !== 0) throw new Error(`bundling main.mjs failed: ${bundled.stderr.toString()}`);
+      judge(`imports in ${prefix}* from bytecode`,
+        spawnSync([resolve(RUNNER), "main.gbc", ...flags, "--allow-read=..", ...definitions(prefix)], { cwd: project, stdout: "pipe", stderr: "pipe" }), address);
+    }
+    // the sandbox's own x.js, at its root and beside the entry
+    const boxed = join(tmp, "boxed");
+    mkdirSync(join(boxed, "app"), { recursive: true });
+    for (const at of ["x.js", join("app", "x.js")]) writeFileSync(join(boxed, at), 'export default "SANDBOX FILE";\n');
+    writeFileSync(join(boxed, "app", "main.mjs"), program("mem:/"));
+    judge("imports in mem:/* in the sandbox", spawnSync(
+      [resolve(RUNNER), "--copy", `${boxed}=/`, "--entry=/app/main.mjs", ...flags, ...definitions("mem:/")],
+      { cwd: project, stdout: "pipe", stderr: "pipe" }), "mem:/x.js");
+
+    const check = (label: string, args: string[], source: string, wanted: string, cwd = project) => {
+      writeFileSync(main, source);
+      const result = spawnSync([resolve(RUNNER), main, "--source-type=module", "--allow-read=" + tmp, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      const line = normalizeLineEndings(result.stdout.toString()).split("\n")[0];
+      if (result.exitCode !== 0 || line !== wanted)
+        throw new Error(`${label}: expected ${wanted}, got (exit ${result.exitCode}) ${result.stdout.toString()}${result.stderr.toString()}`);
+    };
+    const show = (name: string) => `import { p } from ${JSON.stringify(name)};\nconsole.log(await p.then((m) => m.default, (e) => e.message));\n`;
+    const importer = (specifier: string) => `export const p = import('${specifier}');`;
+    const missing = 'Module not found: "./x.js"';
+    // the report shows the address that was looked for, not a file, also under a root that is another directory
+    const elsewhere = join(tmp, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "goccia.json"), "{}\n");
+    for (const [name, address] of [["mem:/deep/a.js", "mem:/deep/x.js"], ["addr", "x.js"]])
+      for (const hidden of [[], ["--hide-paths"], ["--hide-paths", `--config=${join(elsewhere, "goccia.json")}`]]) {
+        writeFileSync(main, `import "${name}";\n`);
+        const report = spawnSync([resolve(RUNNER), "main.mjs", ...hidden, "--source-type=module", "--module", `${name}=import './x.js';`],
+          { cwd: project, stdout: "pipe", stderr: "pipe" });
+        const shown = normalizeLineEndings(report.stdout.toString() + report.stderr.toString());
+        if (report.exitCode !== 1 || !shown.includes(missing) || !shown.includes(`  Resolved to: ${address}\n`))
+          throw new Error(`the report of ${name} should show the address (exit ${report.exitCode}, ${hidden.join(" ")}): ${shown}`);
+      }
+    // a further realm has its own records and the same rule
+    check("a further realm", ["--unsafe-shadowrealm", "--module", "mem:/a.js=export const p = await import('./x.js').then((m) => m.default, (e) => e.message);"],
+      'console.log(await new ShadowRealm().importValue("mem:/a.js", "p"));\n', missing);
+    // a module at the address is found, whatever file has the name
+    check("a registered neighbour", ["--module", `mem:/a.js=${importer("./x.js")}`, "--module", 'mem:/x.js=export default "MODULE";'],
+      show("mem:/a.js"), "MODULE");
+    check("a registered neighbour of a bare name", ["--module", `addr=${importer("./x.js")}`, "--module", 'x.js=export default "MODULE";'],
+      show("addr"), "MODULE");
+    // a module named by a file path has the files beside it
+    check("a virtual module at a file path", ["--module", `./lib/none.js=${importer("./x.js")}`], show("./lib/none.js"), "FILE lib");
+    // other specifiers go where they went
+    check("a bare specifier with an alias", ["--module", `mem:/a.js=${importer("mapped")}`, "--alias", `mapped=${join(project, "lib", "x.js")}`],
+      show("mem:/a.js"), "FILE lib");
+    // an import map's relative key is a file's path: the file has the entry in every working directory, the address in none
+    writeFileSync(join(project, "goccia.json"), '{"imports": {"./x.js": "./map/x.js"}}\n');
+    const both = 'import { p } from "mem:/a.js";\nimport file from "./x.js";\n' +
+      'console.log(file + ", " + await p.then((m) => m.default, (e) => e.message));\n';
+    for (const cwd of [project, join(project, "lib")])
+      check(`an import map's relative key, run from ${cwd}`, ["--module", `mem:/a.js=${importer("./x.js")}`], both, `FILE map, ${missing}`, cwd);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Loader: virtual modules under a non-ASCII directory import and stay apart...", async () => {
   // a character above U+007F once ended a virtual address at what looked like a query, and its segments went through
   // the code page's strings, so mem:/\u65e5/a.js and mem:/\u672c/a.js could meet
