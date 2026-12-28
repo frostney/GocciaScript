@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync, readdirSync } = require('node:fs');
+const { mkdtempSync, readFileSync, readdirSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -469,14 +470,64 @@ test('the report step warns on a recovered upload and fails the step after two f
   }
 });
 
-test('jobs checking out base.sha restore the PR artifact actions before using them', () => {
+// `main`'s side of the pull request comparison: the first parent of the merge
+// commit the pull request's side builds (ADR 0406).
+const MAIN_SIDE_CHECKOUT = 'git checkout --detach "$GITHUB_SHA^1"';
+
+test('jobs that build main check out the commit the pull request is merged into', () => {
+  const pr = loadWorkflows().get('pr.yml');
+  const dir = mkdtempSync(join(tmpdir(), 'goccia-main-side-'));
+  try {
+    const git = (...args) => {
+      const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
+        '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8' });
+      assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`);
+      return run.stdout.trim();
+    };
+    // The base branch gains a commit after the pull request's event names its base.
+    git('init', '-q', '-b', 'main');
+    git('commit', '-q', '--allow-empty', '-m', 'the base the event names');
+    git('checkout', '-q', '-b', 'pr');
+    git('commit', '-q', '--allow-empty', '-m', 'the pull request');
+    git('checkout', '-q', 'main');
+    git('commit', '-q', '--allow-empty', '-m', 'what main gained');
+    const main = git('rev-parse', 'HEAD');
+    git('merge', '-q', '--no-ff', '-m', 'the merge commit', 'pr');
+    const GITHUB_SHA = git('rev-parse', 'HEAD');
+
+    for (const [jobId, condition] of [['build-main', undefined], ['benchmark-layouts', "matrix.side == 'main'"]]) {
+      const { steps } = pr.get(jobId);
+      assert.match(steps[0].uses, /^actions\/checkout@/, `${jobId} checks out first`);
+      assert.equal(steps[0].with.ref, undefined, `${jobId} checks out the merge commit`);
+      assert.equal(steps[0].with['fetch-depth'], '0', `${jobId} fetches the merge commit's parents`);
+      assert.equal(steps[1].run, MAIN_SIDE_CHECKOUT, `${jobId} then checks out main's side`);
+      assert.equal(steps[1].if, condition, `${jobId} does so for main only`);
+      git('checkout', '-q', '--detach', GITHUB_SHA);
+      const run = spawnSync('bash', ['-eo', 'pipefail', '-c', steps[1].run], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_SHA },
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(git('rev-parse', 'HEAD'), main, `${jobId} builds the main the pull request is merged into`);
+    }
+
+    const report = pr.get('jetstream-report').steps.find(s => /--goccia-baseline-commit/.test(s.run || '')).run;
+    assert.match(report, /^main_commit="\$\(git rev-parse --verify "\$GITHUB_SHA\^1"\)"/m);
+    assert.match(report, /--goccia-baseline-commit "\$main_commit"/, 'the JetStream report names the commit build-main built');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('jobs that check out main restore the PR artifact actions before using them', () => {
   const workflows = loadWorkflows();
   let checkedBaseJobs = 0;
   for (const [file, jobs] of workflows) {
     for (const [jobId, { steps }] of jobs) {
-      const baseIdx = steps.findIndex(
-        s => (s.uses || '').startsWith('actions/checkout@') && /base\.sha/.test(s.with.ref || ''),
-      );
+      for (const step of steps) {
+        assert.doesNotMatch(step.with.ref || '', /base\.sha/,
+          `${file} job ${jobId} checks out base.sha, which can be older than the main the pull request is merged into`);
+      }
+      const baseIdx = steps.findIndex(s => s.run === MAIN_SIDE_CHECKOUT);
       if (baseIdx === -1) continue;
       for (const [uses, dir] of [
         [SHARED_USES, 'upload-artifact'],
@@ -488,12 +539,11 @@ test('jobs checking out base.sha restore the PR artifact actions before using th
         const restoreIdx = steps.findIndex(
           s =>
             s.run &&
-            /^\s*git fetch --no-tags origin "\$GITHUB_SHA"\s*$/m.test(s.run) &&
             new RegExp(`^\\s*git checkout "\\$GITHUB_SHA" -- \\.github/actions/${dir}\\s*$`, 'm').test(s.run),
         );
         assert.ok(
           restoreIdx !== -1 && baseIdx < restoreIdx && restoreIdx < useIdx,
-          `${file} job ${jobId} checks out base.sha and calls ${uses} without first restoring action.yml from $GITHUB_SHA`,
+          `${file} job ${jobId} checks out main and calls ${uses} without first restoring action.yml from $GITHUB_SHA`,
         );
       }
     }
