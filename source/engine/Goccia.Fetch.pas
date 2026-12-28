@@ -986,7 +986,8 @@ end;
   aborts the signal, which rejects the request with the signal's reason (Fetch, "abort fetch"). A socket timeout at
   the same moment must not settle the request first: the pump observes a passed signal deadline before it takes a
   finished worker, but a worker that timed out just before the deadline passed would still be taken, so on a loaded
-  runner the script would catch a TypeError instead. The slack keeps each deadline first. Both are read when the
+  runner the script would catch a TypeError instead. The slack keeps each deadline first, unless the machine's time
+  is set forward on macOS, where the HTTP client reads the wall clock (frostney/lwpt#725). Both are read when the
   request starts: the time it waited for a slot is already off them }
 procedure StartWorker(var P: TPendingFetch);
 var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;

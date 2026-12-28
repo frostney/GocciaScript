@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 831 -->
+<!-- doc-length-limit: 833 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -155,7 +155,9 @@ missed.
 
 A deadline, and the end of a wait, is a tick of `GetTickMilliseconds` (`Goccia.TimingUtils`), which setting the
 machine's time does not move. Read that clock wherever a time is compared with one, not Free Pascal's `GetTickCount64`,
-which is the wall clock on macOS.
+which is the wall clock on macOS. The sleep in `RTLEventWaitFor` still follows the machine's time on Linux and macOS,
+so setting it back during one makes that sleep longer
+([#3777](https://github.com/frostney/GocciaScript/issues/3777)).
 
 A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
 fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
