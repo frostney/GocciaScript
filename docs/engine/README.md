@@ -497,15 +497,15 @@ under the compile profile the engine parses them for that, ignoring the results.
 ### Sandbox mode
 
 GocciaRunner's sandbox mode ([ADR 0068](../adr/0068-goccia-sandbox-runner.md),
-[ADR 0122](../adr/0122-unified-capability-model.md)) runs through `Goccia.CLI.SandboxHost`, with the same
+[ADR 0122](../adr/0122-unified-capability-model.md)) runs through `TGocciaSandboxHost` (`Goccia.Sandbox.Host`), with the same
 options, config section, copied inputs, diff and write-back as the old engine's (the shared `Goccia.Sandbox.*` and
-`Sandbox*` units). A program runs on a thread of its own with a fresh
-engine whose thread is given the sandbox context (`Goccia.Sandbox`): its modules and data files are read from the
+`Sandbox*` units). A program runs in a fresh
+engine that is given the sandbox context (`Goccia.Sandbox`): its modules and data files are read from the
 virtual filesystem (`Goccia.Modules` `SetFileReadHook`), and `prelude/sandbox.js` installs the `fs`, `goccia` and
 `goccia:search` modules over `Goccia.Sandbox`'s natives.
 
-A nested run (`runScript`, or the shell's `goccia`) runs on a new thread while its caller's thread waits in the
-native. The child inherits its caller's capabilities, at most the time its
+A nested run (`runScript`, or the shell's `goccia`) runs in an engine of its own on the same thread,
+inside the native's call. The child inherits its caller's capabilities, at most the time its
 caller has left, and under `--deterministic` a random stream forked from its caller's. Its completion value comes
 back encoded as text (primitives, arrays and own data properties, cycles cut) and is decoded in the caller's realm.
 A child's error reaches its caller with the location only: no code frame and none of the host's suggestions.

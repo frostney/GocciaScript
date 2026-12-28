@@ -135,7 +135,7 @@ A sandbox diff dimension that reports timestamp changes independently from conte
 _Avoid_: Content diff.
 
 **Read-only path**:
-A sandbox virtual-filesystem path, with everything under it, that an embedder has marked so that every change there fails with `EROFS`; reads are unaffected. See [Embedding](docs/embedding.md#sandbox-filesystem).
+A sandbox virtual-filesystem path, with everything under it, that an embedder has marked so that every change there fails with `EROFS`; reads are unaffected. See [Running Programs over Files in Memory](docs/sandbox-host.md#the-files).
 _Avoid_: Read-only mount, `--copy` input.
 
 **Sandbox filesystem error**:

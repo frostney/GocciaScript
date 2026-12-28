@@ -92,7 +92,8 @@ procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
 { frees this thread's module resolution state (the plain resolver, the specifiers each module was first imported
   by): an engine's teardown, so the next engine on the thread starts without them }
 procedure HostModulesDone;
-{ the path the last failed resolution tried (EModuleNotFound's ResolvedCandidatePath; '' for none), taken }
+{ what the last failed resolution tried, taken: a path (EModuleNotFound's ResolvedCandidatePath), or the address for a
+  relative import in a virtual module; '' for none }
 function TakeResolveCandidate: UnicodeString;
 { globals injection, after InstallHostGlobals: Text, a data file's (Ext its extension: .json; .json5 and .jsonc;
   .toml; .yaml and .yml), is parsed by that format's parser into an object whose own enumerable properties become
@@ -3390,7 +3391,9 @@ begin
   Result := ResolverUnder(CurrentLoadRules);
 end;
 
-{ a module's key that is a virtual module's address (a URI such as host:pkg/main or https://...), not a path }
+{ a module's key that is a virtual module's address (a URI such as host:pkg/main or https://..., or a registered name),
+  not a path. A name in angle brackets is that of code without a file, such as <eval>, for the whole engine (XImport), and
+  no address }
 function IsVirtualKey(const Key: UnicodeString): Boolean;
 begin
   Result := IsVirtualModuleURI(Key) or ((Key <> '') and not IsAbsoluteFilePath(Key) and (Key[1] <> '<') and IsHostModuleKey(Key));
@@ -3823,13 +3826,11 @@ begin
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
     if FallbackMaySupply(Candidate) then Exit(ResolvedByFallback(Candidate, Spec, Referrer, Resolved));
-    { an address with a malformed name in it, the referrer's own included, names no module but one registered as it is;
-      the specifier alone would name a file of the working directory (ADR 0372) }
-    if IsFallbackName(Referrer) or HostPathIsMalformed(Candidate) then
-    begin
-      Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
-      Exit(-1);
-    end;
+    { no module has the address, and an address is in no directory: the specifier names no file (ADR 0094), nor an alias
+      or import map's entry for one, whose key is a path. The report shows the address that was looked for }
+    ResolveCandidate := Candidate;
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
   end;
   { a specifier with an unpaired surrogate names no host file: a missing module, named as written (ADR 0360). Only a
     registered key with the same code units, looked up above, names a module }
@@ -3839,8 +3840,7 @@ begin
     Exit(-1);
   end;
   { a registered relative address can name a module even when no file is there }
-  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
-     not SandboxActive then
+  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not SandboxActive then
   begin
     Candidate := UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandHostFileName(Referrer))) + Spec));
