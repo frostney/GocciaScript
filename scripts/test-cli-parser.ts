@@ -8781,11 +8781,13 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       column: 17,
     },
     {
+      // The '(' after '<' starts a parenthesized expression, whose `y` the
+      // ':' cannot follow: TypeScript reports ')' expected there (TS1005).
       desc: "unparenthesized return-typed arrow after '<' in computed key is rejected",
       source: 'let v: { [a < (y: number): number => y]: number } = {};\n',
-      message: 'Unexpected "=>" in expression',
+      message: 'Unexpected ":" in expression',
       line: 1,
-      column: 35,
+      column: 17,
     },
     {
       desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
@@ -8998,8 +9000,9 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
 
     // A function expression's return type ends where a complete type does:
     // `void` there is the type, not the operator waiting for its operand, and
-    // `keyof` waits for its own (#3542), but after `typeof` or written with an
-    // escape it is a name. The forms run with --compat-function
+    // `keyof` waits for its own (#3542), but after `typeof` it is a name;
+    // written with an escape it stays the keyword, which is refused in the
+    // section on unfinished expressions below. The forms run with --compat-function
     // (tests/language/types-as-comments/function-keyword/).
     const completeReturnTypes = [
       "let f: (x = function (): void {}) => void;",
@@ -9011,7 +9014,6 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       "let f: (x = function (): typeof readonly {}) => void;",
       "let f: (x = function (): typeof unique {}) => void;",
       "let f: (x = function (): typeof keyof {}) => void;",
-      "let f: (x = function (): r\\u0065adonly {}) => void;",
       "let f: { [function (): typeof keyof {}.name]: number } = {} as any;",
       "let f: (x = void 0) => void;",
     ];
@@ -18452,6 +18454,11 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["a private name in a type query", "let w: typeof a.#b;", 'Unexpected private name "#b" after "."', 17],
       ["a private name in a type alias's type query", "type T = typeof a.#b;", 'Unexpected private name "#b" after "."', 19],
       ["a private name in a type query in a call's list", "f<typeof a.#b>(1);", "Private field '#b' must be declared in an enclosing class", 13],
+      // The types inside an expression keep the grammar's rules, as
+      // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
+      // tuple element's name (TS1110) are refused in a default as anywhere.
+      ["an escaped keyword as a return type in a default", "let i: (x = function (): r\\u0065adonly {}) => void = () => {};", "Keyword must not contain escaped characters", 26],
+      ["in as a tuple element's name in a default", "let d: (p = a as [in: 1]) => void;", '"in" is not valid type syntax', 19],
     ] as const) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
       assertSyntaxError("", desc, [path], { message, line: 2, column });

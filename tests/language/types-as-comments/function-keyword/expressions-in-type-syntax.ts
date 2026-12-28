@@ -155,13 +155,14 @@ describe("void and other complete return types of a function expression inside t
       ["function", "function", "function", "function", "function", "function"]);
   });
 
-  test("keyof, unique and readonly as names after typeof or with an escape", () => {
+  test("keyof, unique and readonly as names after typeof", () => {
+    // `readonly` written with an escape is the keyword, which TypeScript's
+    // parser refuses so (TS1260): scripts/test-cli-parser.ts has that row.
     let f: (x = function (): typeof readonly {}) => void = () => {};
     let g: (x = function (): typeof unique {}) => void = () => {};
     let h: (x = function (): typeof keyof {}) => void = () => {};
-    let i: (x = function (): r\u0065adonly {}) => void = () => {};
 
-    expect([typeof f, typeof g, typeof h, typeof i]).toEqual(["function", "function", "function", "function"]);
+    expect([typeof f, typeof g, typeof h]).toEqual(["function", "function", "function"]);
   });
 
   test("void as an operator, an asserted type or a type argument keeps its reading", () => {
