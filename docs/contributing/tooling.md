@@ -485,7 +485,7 @@ TEST262_PATH=../test262 bun run scripts/build-fuzz-corpus.ts
 
 AFL++ needs a coverage-instrumented harness, and FPC has no AFL compiler, so
 the instrumentation comes from the assembler. On x86-64 Linux with `curl`
-and access to GitHub, a C compiler and make:
+7.71 or later and access to GitHub, a C compiler and make:
 
 ```bash
 scripts/afl/build-afl.sh

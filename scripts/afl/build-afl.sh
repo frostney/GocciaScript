@@ -11,8 +11,8 @@
 # and afl-showmap from a current one. Their fork server speaks the original
 # handshake afl-as adds, which AFL++ still accepts ("Old fork server model is
 # used by the target, this still works though"). Each release is checked
-# against its SHA-256; building them needs curl with access to GitHub, a C
-# compiler and make.
+# against its SHA-256; building them needs curl 7.71 or later with access to
+# GitHub, a C compiler and make.
 #
 # All three are built with a 1 MiB coverage map in place of AFL++'s 64 KiB
 # (MAP_SIZE_POW2 16), which the harness's edges fill within minutes, so that
