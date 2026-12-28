@@ -2237,7 +2237,7 @@ console.log("Statement-leading await/async before `/`...");
     ["for (await /x/g; false;) in a module with export",
       'export {};\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
     ["for (await /x/g; false;) with explicit --source-type=module",
-      'for (await /x/g; false;) {}\nconsole.log("after");\n'],
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', ["--source-type=module"]],
     ["for (await /x/g; false;) after top-level await in a detected module",
       'await 0;\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
     ["for (await /[)]/; false;) in an async arrow inside a module",
@@ -14586,8 +14586,8 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     ["const f = async function* arguments() {};\n", "async generator expression arguments", 27, ["--compat-function"]],
     ["function f(eval) {}\n", "function declaration parameter eval", 12, ["--compat-function"]],
     ["const g = async (a, eval) => 1;\n", "async arrow second parameter eval", 21, []],
-    ["export class arguments {}\n", "exported class arguments", 14],
-    ["export default class eval {}\n", "default-exported class eval", 22],
+    ["export class arguments {}\n", "exported class arguments", 14, ["--source-type=module"]],
+    ["export default class eval {}\n", "default-exported class eval", 22, ["--source-type=module"]],
 
     // Class declarations and expressions
     ["class eval {}\n", "class declaration eval", 7, []],
@@ -14643,12 +14643,12 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     ["const o = { set x(eval) {} };\n", "object setter param eval", 19, []],
 
     // Import bindings
-    ['import eval from "./dep.mjs";\n', "default import eval", 8],
-    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13],
-    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10],
-    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15],
-    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19],
-    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15],
+    ['import eval from "./dep.mjs";\n', "default import eval", 8, ["--source-type=module"]],
+    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13, ["--source-type=module"]],
+    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10, ["--source-type=module"]],
+    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15, ["--source-type=module"]],
+    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19, ["--source-type=module"]],
+    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15, ["--source-type=module"]],
     ['import eval from "./dep.mjs";\n', "script import eval under compat-non-strict-mode", 8, ["--compat-non-strict-mode", "--source-type=script"]],
 
     // Enum and pattern matching
@@ -16272,7 +16272,7 @@ console.log("Enum member names repeated...");
       'console.log("start");\nclass C {\n  m() {\n    enum E { A = 1, A = 2 }\n  }\n}\n', "A", 4, 21, []],
     ["an exported enum", 'console.log("start");\nexport enum E {\n  A = 1,\n  A = 2\n}\n', "A", 4, 3,
       ["--source-type=module"]],
-    ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3],
+    ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3, ["--source-type=module"]],
   ];
   for (const [desc, source, name, line, column, args] of cases) {
     assertSyntaxError(source, desc, args, { messageIncludes: `Duplicate enum member '${name}'`, line, column });
@@ -17804,7 +17804,7 @@ console.log("Namespaces...");
     ["return in a namespace body", "namespace N { return; }\n", "Illegal return statement", 2, 15, []],
     ["export default in a namespace", "namespace N { export default 1; }\n", exportForm, 2, 15, []],
     ["an export list in a namespace", "namespace N { const x = 1; export { x }; }\n", exportForm, 2, 28, []],
-    ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15],
+    ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15, ["--source-type=module"]],
     ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11, []],
     ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 5, []],
     ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
@@ -17841,7 +17841,7 @@ console.log("Namespaces...");
     ["a labelled namespace", "foo: namespace N { export const x = 1; }\n", "Invalid labeled declaration", 2, 1,
       ["--compat-label"]],
     ["an export list's name before an exported namespace", "const foo = 1;\nexport { foo as N };\nexport namespace N { export const x = 1; }\n",
-      "Duplicate export of 'N'", 4, 8],
+      "Duplicate export of 'N'", 4, 8, ["--source-type=module"]],
   ];
   for (const [desc, source, message, line, column, args] of cases) {
     assertSyntaxError(start + source, desc, args, { messageIncludes: message, line, column });
