@@ -62,6 +62,9 @@ type
     procedure TestUnicodeEscapeOverflowRaisesLexerError;
     procedure TestTokenSpansUseUTF16CodeUnitOffsets;
     procedure TestGroupRecordAnswersOnlyForTheTokensItPaired;
+    procedure TestGroupRecordSaysHowTheGroupWasRead;
+    procedure TestUnclosedGroupRecordHoldsWhileItsTokensDo;
+    procedure TestClosingBracketsNotedAreFoundInOrder;
     procedure TestTruncationLogAnswersHowManyTokensSurvived;
     procedure TestIdentifierNameTextFollowsSourceIdentifierRules;
     procedure AssertTokenLines(const AToken: TGocciaToken;
@@ -113,6 +116,12 @@ begin
     TestTokenSpansUseUTF16CodeUnitOffsets);
   Test('A group record answers only for the two tokens it paired',
     TestGroupRecordAnswersOnlyForTheTokensItPaired);
+  Test('A group record says how the group was read',
+    TestGroupRecordSaysHowTheGroupWasRead);
+  Test('A record of an unclosed group holds while its tokens do',
+    TestUnclosedGroupRecordHoldsWhileItsTokensDo);
+  Test('Closing brackets that were noted are found in order',
+    TestClosingBracketsNotedAreFoundInOrder);
   Test('The truncation log answers how many tokens survived since a stamp',
     TestTruncationLogAnswersHowManyTokensSurvived);
   Test('Identifier name text follows the source identifier rules',
@@ -240,6 +249,134 @@ begin
     Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
     Expect<Integer>(Tokens.GroupClose(2)).ToBe(-1);
     Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
+  finally
+    Tokens.Free;
+  end;
+end;
+
+procedure AddLetterTokens(const ATokens: TGocciaTokenList;
+  const ACount: Integer);
+var
+  Offset: Integer;
+begin
+  for Offset := ATokens.Count to ATokens.Count + ACount - 1 do
+    ATokens.Add(gttIdentifier, 'a', Offset, Offset + 1);
+end;
+
+procedure TLexerTests.TestGroupRecordSaysHowTheGroupWasRead;
+const
+  LEVELS: array[0..4] of Integer = (0, 17, 126, 127, 1024);
+var
+  Tokens: TGocciaTokenList;
+  Detail: Byte;
+  Index, Read: Integer;
+begin
+  Tokens := TGocciaTokenList.Create(nil);
+  try
+    AddLetterTokens(Tokens, 2 * Length(LEVELS));
+    for Index := 0 to High(LEVELS) do
+      Tokens.RecordGroup(Index, Tokens.Count - 1 - Index,
+        GROUP_KIND_UNIT * 3 or GROUP_REFUSED_AFTER, LEVELS[Index]);
+    for Index := 0 to High(LEVELS) do
+    begin
+      Expect<Integer>(Tokens.ReadGroupClose(Index, Detail, Read)).ToBe(
+        Tokens.Count - 1 - Index);
+      Expect<Integer>(Detail).ToBe(GROUP_KIND_UNIT * 3 or GROUP_REFUSED_AFTER);
+      Expect<Integer>(Read).ToBe(LEVELS[Index]);
+      Expect<Integer>(Tokens.GroupClose(Index)).ToBe(Tokens.Count - 1 - Index);
+    end;
+
+    // One whose brackets do not pair up is for ReadGroupClose alone.
+    Tokens.RecordGroup(0, 9, GROUP_UNPAIRED, 1);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    Expect<Integer>(Tokens.ReadGroupClose(0, Detail, Read)).ToBe(9);
+    // A record that only pairs the two leaves what it says of the reading.
+    Tokens.RecordGroup(1, 8);
+    Expect<Integer>(Tokens.ReadGroupClose(1, Detail, Read)).ToBe(8);
+    Expect<Integer>(Read).ToBe(17);
+
+    // A list that keeps no readings has the groups any scan may step over.
+    Tokens.KeepsReadings := False;
+    Tokens.RecordGroup(2, 7, GROUP_TEMPLATE_SKIPPED, 1);
+    Expect<Integer>(Tokens.ReadGroupClose(0, Detail, Read)).ToBe(-1);
+    Expect<Integer>(Tokens.ReadGroupClose(2, Detail, Read)).ToBe(7);
+    Expect<Integer>(Detail).ToBe(GROUP_KIND_UNIT * 3 or GROUP_REFUSED_AFTER);
+    Tokens.KeepsReadings := True;
+
+    // ReadGroupClose also finds a closing token that is parked.
+    Tokens.Park(5);
+    Expect<Integer>(Tokens.GroupClose(1)).ToBe(-1);
+    Expect<Integer>(Tokens.ReadGroupClose(1, Detail, Read)).ToBe(8);
+    Tokens.DeleteParked;
+    Expect<Integer>(Tokens.ReadGroupClose(1, Detail, Read)).ToBe(-1);
+  finally
+    Tokens.Free;
+  end;
+end;
+
+procedure TLexerTests.TestUnclosedGroupRecordHoldsWhileItsTokensDo;
+var
+  Tokens: TGocciaTokenList;
+  Detail: Byte;
+  Levels, Seen: Integer;
+begin
+  Tokens := TGocciaTokenList.Create(nil);
+  try
+    AddLetterTokens(Tokens, 6);
+    Tokens.RecordUnclosedGroup(3, GROUP_KIND_UNIT, 1024);
+    Tokens.RecordUnclosedGroup(1, GROUP_KIND_UNIT * 2, 0);
+    Expect<Boolean>(Tokens.UnclosedGroup(3, Detail, Levels, Seen)).ToBe(True);
+    Expect<Integer>(Detail).ToBe(GROUP_KIND_UNIT);
+    Expect<Integer>(Levels).ToBe(1024);
+    Expect<Integer>(Seen).ToBe(6);
+    Expect<Boolean>(Tokens.UnclosedGroup(1, Detail, Levels, Seen)).ToBe(True);
+    Expect<Integer>(Levels).ToBe(0);
+    Expect<Boolean>(Tokens.UnclosedGroup(2, Detail, Levels, Seen)).ToBe(False);
+    Expect<Integer>(Tokens.GroupClose(1)).ToBe(-1);
+    Expect<Integer>(Tokens.ReadGroupClose(1, Detail, Levels)).ToBe(-1);
+
+    // A list that keeps no readings has none to give.
+    Tokens.KeepsReadings := False;
+    Expect<Boolean>(Tokens.UnclosedGroup(1, Detail, Levels, Seen)).ToBe(False);
+    Tokens.KeepsReadings := True;
+
+    // Parked and given back, the tokens are the same.
+    Tokens.Park(4);
+    Tokens.Unpark(6);
+    Expect<Boolean>(Tokens.UnclosedGroup(1, Detail, Levels, Seen)).ToBe(True);
+    // Replaced, they may close the group.
+    Tokens.Truncate(5);
+    AddLetterTokens(Tokens, 1);
+    Expect<Boolean>(Tokens.UnclosedGroup(1, Detail, Levels, Seen)).ToBe(False);
+  finally
+    Tokens.Free;
+  end;
+end;
+
+procedure TLexerTests.TestClosingBracketsNotedAreFoundInOrder;
+var
+  Tokens: TGocciaTokenList;
+begin
+  Tokens := TGocciaTokenList.Create(nil);
+  try
+    AddLetterTokens(Tokens, 10);
+    Tokens.NoteUnpairedClose(7);
+    Tokens.NoteUnpairedClose(2);
+    Tokens.NoteUnpairedClose(5);
+    Tokens.NoteUnpairedClose(5);
+    Tokens.NoteStray(8);
+    Expect<Integer>(Tokens.UnpairedCloseAfter(-1)).ToBe(2);
+    Expect<Integer>(Tokens.UnpairedCloseAfter(2)).ToBe(5);
+    Expect<Integer>(Tokens.UnpairedCloseAfter(5)).ToBe(7);
+    Expect<Integer>(Tokens.UnpairedCloseAfter(7)).ToBe(-1);
+    Expect<Boolean>(Tokens.HasStray(0, 8)).ToBe(False);
+    Expect<Boolean>(Tokens.HasStray(0, 9)).ToBe(True);
+    Expect<Boolean>(Tokens.HasStray(8, 9)).ToBe(False);
+
+    Tokens.Truncate(6);
+    Expect<Integer>(Tokens.UnpairedCloseAfter(2)).ToBe(5);
+    Expect<Integer>(Tokens.UnpairedCloseAfter(5)).ToBe(-1);
+    Expect<Boolean>(Tokens.HasStray(0, 10)).ToBe(False);
   finally
     Tokens.Free;
   end;

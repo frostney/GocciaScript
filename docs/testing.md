@@ -691,7 +691,7 @@ Pascal unit tests are the tertiary testing layer for low-level internals that ar
 
 | Test File | Tests |
 |-----------|-------|
-| `Goccia.Lexer.Test.pas` | Hashbang handling, Unicode line terminators in comments, identifier and keyword tokenization |
+| `Goccia.Lexer.Test.pas`, `Goccia.Lexer.LookAhead.Test.pas`, `Goccia.Parser.TypeTokenCounts.Test.pas` | Hashbang handling, Unicode line terminators in comments, identifier and keyword tokenization, and the token list's records of the groups a scan read; `TGocciaLookAheadLexer` against `TGocciaLexer`: the same tokens, errors and offsets after every rewind, goal and split of a `>`; `TGocciaTypeTokenCounts` against a count of the tokens |
 | `Goccia.TOML.Test.pas` | `TGocciaTOMLParser.ParseDocument` scalar and array kinds, CRLF normalization in multiline strings, Unicode escapes and keys |
 | `Goccia.YAML.Events.Test.pas` | `TGocciaYAMLEventParser` event streams for anchors, flow pairs, explicit keys and node properties, CRLF breaks, surrogate-pair escapes, directives and error positions |
 | `Goccia.NumberConversion.Test.pas` | `ToUint32`, `ToInt32`, `ToUint16`, `ToUint8Clamp` and float32 rounding |

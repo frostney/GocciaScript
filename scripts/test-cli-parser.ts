@@ -8457,6 +8457,134 @@ const work = (text) => parse(text, { fileName: ${JSON.stringify(fileName)} });`,
   }
 }
 
+// -- Nests of arrow probes whose tokens are given back -------------------------
+
+console.log("Nests of arrow probes whose tokens are given back...");
+{
+  // The look ahead that decides whether a "(" opens an arrow function gives
+  // its tokens back when the parse may read one of them under another goal: a
+  // "/", a template with substitutions, a ">" split off ">=". The look ahead
+  // at the next "(" inside them read all of it again, so a nest took the
+  // square of its depth (#2882). A bracket that pairs with none kept the
+  // groups around it from being stepped over (#2885), and three shapes with
+  // conditionals lost what a look ahead had found (#3728). docs/adr has the
+  // decision. goccia:ast's parse of each shape is the work here, caught where
+  // the shape is an error. A nest's levels sit around an array of 20 numbers
+  // per level, or of as many as `numbers` says, so that the reads on main are
+  // long. On x86_64 Linux one read of the larger size took 0.8 to 1.4 times as
+  // long as eight of the smaller; on main it took 4.4 to 27 times. Neither was
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-given-back-probe-");
+  try {
+    const names = `"let r, x, c = 0, a = 1, d = 2, e = 3, T = 1;\\n"`;
+    // size times `open` and then `close`, around the array and `centre`
+    const nest = (open: string, close: string, centre: string, before = "r = ") =>
+      `${names} + ${JSON.stringify(before)} + ${JSON.stringify(open)}.repeat(size) + array + ${JSON.stringify(centre)} + ` +
+      `${JSON.stringify(close)}.repeat(size) + ";\\n"`;
+    const lines = `${names} + "r = c ? (a) : d < e;\\n".repeat(size)`;
+    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string; error?: string; numbers?: number }> = [
+      { label: "defaults around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = ", ") => 1", " / 2") },
+      { label: "defaults around a regular expression (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = ", ") => 1", " + /a/.source") },
+      { label: "defaults around a template with a substitution (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = ", ") => 1", " + `${1}`") },
+      { label: "defaults after a type that ends in '>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a: A<B>= ", ") => 1", "") },
+      { label: "defaults after a type that ends in '>>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a: A<A<B>>= ", ") => 1", "") },
+      { label: "defaults after a type that ends in '>>>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a: A<A<A<B>>>= ", ") => 1", "") },
+      { label: "pattern defaults around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("({ a = ", " }) => 1", " / 2") },
+      { label: "function bodies in defaults, each with a regular expression (#2882)", unit: "levels", size: 20, fileName: "t.js",
+        text: nest("(a = () => { x = /a/; return ", "; }) => 1", "") },
+      { label: "templates in defaults (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = `${", "}`) => 1", "") },
+      { label: "a chain of conditionals around a division (#2882)", unit: "levels", size: 60, fileName: "t.js",
+        text: nest("c ? (a) : ", "", " / 2") },
+      { label: "a chain of conditionals around a template (#2882)", unit: "levels", size: 60, fileName: "t.js",
+        text: nest("c ? (a) : ", "", " + `${1}`") },
+      { label: "conditionals in alternates in parentheses around a division (#2882)", unit: "levels", size: 40, fileName: "t.js",
+        text: nest("c ? (a) : (", ")", " / 2") },
+      { label: "defaults around '[1)' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("(a = ", ") => 1", " + [1)") },
+      { label: "defaults around '] [1]' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
+        error: "Expected expression", text: nest("(a = ", ") => 1", " + ] [1]") },
+      { label: "defaults around '{ ( }' (#2885)", unit: "levels", size: 40, numbers: 1, fileName: "t.js",
+        error: "Expected property name", text: nest("(a = ", ") => 1", " + { ( }") },
+      { label: "defaults around '[1)' in a template (#2885)", unit: "levels", size: 30, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("(a = ", ") => 1", " + `${[1)}`") },
+      { label: "conditionals around '[1)' in a template (#2885)", unit: "levels", size: 20, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("c ? (a) : (r = ", ")", " + `${[1)}`") },
+      { label: "templates in defaults around '[1)' (#2885)", unit: "levels", size: 40, fileName: "t.js",
+        error: `Expected "]" after array elements`, text: nest("(a = `${", "}`) => 1", " + [1)") },
+      { label: "assignments in alternates in parentheses (#3728)", unit: "levels", size: 40, numbers: 400, fileName: "t.js",
+        text: nest("c ? (a) : (r = ", ")", "") },
+      { label: "a chain of conditionals on class expressions (#3728)", unit: "levels", size: 100, numbers: 1, fileName: "t.js",
+        text: `"class B {}\\n" + ${nest("class extends B {} ? (a) : ", "", "", "x = ")}` },
+      { label: "statements with a comparison before a string left open (#3728)", unit: "statements", size: 150, fileName: "t.js",
+        error: "Unterminated string", text: `${lines} + "r = \\"abc"` },
+      { label: "statements with a comparison before a division", unit: "statements", size: 150, fileName: "t.js",
+        text: `${lines} + "r = d / e;\\n"` },
+    ];
+    for (const { label, text, unit, size, fileName, error, numbers = 20 } of shapes)
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => {
+  const array = "[" + "1, ".repeat(size * ${numbers}) + "1]";
+  return ${text};
+};
+const work = (text) => {
+  let message;
+  try {
+    parse(text, { fileName: ${JSON.stringify(fileName)} });
+  } catch (error) {
+    message = error.message.replace(/ \\(\\d+:\\d+\\)$/, "");
+  }
+  if (message !== ${JSON.stringify(error)}) throw new Error("parse gave " + message);
+};`,
+        unit,
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A token that does not scan inside nested templates -------------------------
+
+console.log("A token that does not scan inside nested templates...");
+{
+  // The look ahead at each "(" reads the templates and meets the string left
+  // open. It left the levels of nesting it was in counted as open, so the
+  // parse was refused for its nesting, below the limit.
+  const templates = "`${".repeat(40);
+  for (const before of ["r = " + "(a = ".repeat(40), "r = " + "c ? (a) : ".repeat(40)])
+    refused("a string left open in templates", `${before}${templates}"abc`, [], {
+      message: "Unterminated string",
+      line: 1,
+      column: before.length + templates.length + 5,
+    });
+}
+
+// -- A nest of look aheads that meets the nesting limit ------------------------
+
+console.log("A nest of look aheads that meets the nesting limit...");
+{
+  // The look ahead at each "(" steps over the groups inside it that an earlier
+  // one read. One read at a smaller depth may pass the limit from here, and is
+  // read again: the template is refused where it stands, not a "(" before it.
+  for (const before of ["(a = ".repeat(1024), "c ? (a) : (r = ".repeat(513)])
+    refused("a template past the nesting limit", `r = ${before}[1] + \`\${{ ( }}\``, [], {
+      message: "Nesting exceeds the supported limit of 1024 levels",
+      line: 1,
+      column: "r = ".length + before.length + "[1] + ".length + 1,
+    });
+}
+
 // -- Arrow return types that are function or constructor types ------------------
 
 console.log("Arrow return types that are function or constructor types...");
