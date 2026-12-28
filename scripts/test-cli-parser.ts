@@ -5,7 +5,7 @@
  * Parser-level CLI tests: error display (caret, suggestions, JSON fields).
  */
 
-import { realpathSync, writeFileSync } from "fs";
+import { readFileSync, realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
@@ -1050,6 +1050,8 @@ console.log("A skipped statement is read as the parser reads it...");
       ["a for-in loop", (e: string) => `for (const k in {}) { const v = ${e}; }\n`, "--compat-for-in-loop"],
       ["an operand of ==", (e: string) => `const v = 1 == (${e});\n`, "--compat-loose-equality"],
       ["an operand of !=", (e: string) => `const v = (${e}) != 1;\n`, "--compat-loose-equality"],
+      ["an abstract field's name", (e: string) => `abstract class C { abstract [1 == (${e})]: number; }\n`,
+        "--compat-loose-equality"],
     ] as const;
     const shown = (r: ReturnType<typeof runLoaderJson>) =>
       JSON.stringify([r.exitCode, r.json.output, r.json.error?.message, r.json.error?.line, r.json.error?.column]);
@@ -1093,6 +1095,78 @@ console.log("A skipped statement is read as the parser reads it...");
       if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
         throw new Error(`${desc} should be skipped, got exit=${exitCode} json=${JSON.stringify(json).slice(0, 2000)}`);
     }
+  }
+  // Nor does it leave a trace in the bytecode, the coverage report or the
+  // compile profile: a program with a skipped statement compiles as the one
+  // with an empty statement in its place, and a skipped `==` as undefined.
+  {
+    const dir = mkdtemp("goccia-skipped-");
+    try {
+      const file = join(dir, "case.js");
+      const out = join(dir, "out.json");
+      const compiled = (source: string, args: string[], env: Record<string, string> = {}) => {
+        writeFileSync(file, source);
+        const run = spawnSync([RUNNER, "--source-type=script", "--compat-asi", "--warning-unsupported-features", ...args,
+          file], { env: { ...process.env, ...env } });
+        const stderr = normalizeLineEndings(run.stderr.toString());
+        if (run.exitCode !== 0)
+          throw new Error(`${JSON.stringify(source)} should run, got exit=${run.exitCode} stderr=${stderr}`);
+        return stderr;
+      };
+      const bytecode = (source: string) => {
+        const stderr = compiled(source, [], { GOCCIA_DUMP: "*" });
+        return stderr.slice(stderr.indexOf("== <"));
+      };
+      const coverage = (source: string) => {
+        compiled(source, ["--coverage", "--coverage-format=json", `--coverage-output=${out}`]);
+        return readFileSync(out, "utf-8");
+      };
+      const profile = (source: string) => {
+        compiled(source, ["--profile=compile", "--profile-deterministic", `--profile-output=${out}`]);
+        // The nodes compiled: its other counts are of the parser too, which reads what is skipped.
+        return JSON.stringify(readFileSync(out, "utf-8").match(/"(nodesCompiled": [1-9]\d*|nodeKinds": \{[^}]+\})/g));
+      };
+      const program = (statement: string) => `const f = (a) => { ${statement} return a; };\nf(1);\n`;
+      for (const [name, read] of [["bytecode", bytecode], ["coverage", coverage], ["compile profile", profile]] as const) {
+        for (const statement of ["var v = (b) => b ? f : tag`a${b}`;", "while (a) { const c = [a, 1n, 1.5]; }",
+          "function g(b = a) { return class { m() { return b; } }; }", "for (const k in a) { a = k; }", "with (a) { b = 1; }"]) {
+          const skipped = read(program(statement));
+          const empty = read(program(";".padEnd(statement.length)));
+          if (skipped !== empty)
+            throw new Error(`the ${name} of a skipped ${statement} should be that of an empty statement, got ${skipped} and ${empty}`);
+        }
+      }
+      const added = bytecode("const f = (a) => a + (1 == 2);\n");
+      const instructions = added.slice(added.indexOf("== f ")).match(/op\w+/g)?.join(" ");
+      if (instructions !== "opLoadUndef opAdd opRet")
+        throw new Error(`a skipped == should compile as undefined does, got ${added}`);
+      const field = Object.values(JSON.parse(coverage("class C { x = 1 == 2; }\nnew C();\n")))[0] as
+        { statementMap: object };
+      if (Object.keys(field.statementMap).length !== 1)
+        throw new Error(`a skipped == should be no statement to cover, got ${JSON.stringify(field)}`);
+    } finally {
+      clean(dir);
+    }
+  }
+  // Its names, strings and BigInts take nothing from the memory limit.
+  {
+    const source = Array.from({ length: 20_000 }, (_, i) => `var name${i} = ["text ${i}", ${i}n, () => { g${i}.p${i}(); }];\n`)
+      .join("");
+    const { exitCode, json } = runLoaderJson(`${source}console.log("after");\n`,
+      ["--warning-unsupported-features", "--max-memory=4194304"]);
+    if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(`20,000 skipped vars should run within 4 MiB, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
+  }
+  // The function that the Function constructor makes has no binding for its
+  // name `anonymous` (ES2026 20.2.1.1.1), whatever its body skips.
+  for (const [body, args] of [
+    ["if (false) g() = 1; return typeof anonymous;", ["--compat-non-strict-mode"]],
+    ["var x = 1; return typeof anonymous;", ["--warning-unsupported-features"]],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(`console.log(new Function(${JSON.stringify(body)})());\n`,
+      ["--unsafe-function-constructor", ...args]);
+    if (exitCode !== 0 || normalizeLineEndings(json.output) !== "undefined\n")
+      throw new Error(`new Function(${JSON.stringify(body)}) should bind no anonymous, got exit=${exitCode} json=${JSON.stringify(json)}`);
   }
   // Without a flag, what a TypeScript signature or a class member without a
   // body holds never runs either and has its early errors, at the same place

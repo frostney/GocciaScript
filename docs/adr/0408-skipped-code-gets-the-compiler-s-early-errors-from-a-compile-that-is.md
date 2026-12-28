@@ -30,14 +30,16 @@ compiler then report it, and they ran the program instead.
 - **The parser keeps what it read**, under the node that stands for it: `TGocciaSkippedStatement`,
   `TGocciaSkippedExpression`, an overload signature's `SignatureHeader`, a class's erased members and the `Value` of a
   `TGocciaCallAssignmentTargetExpression`. None is a child of the tree, so nothing that looks for code that runs sees
-  it. `TGocciaProgram.HoldsUnrunCode` says that the tree holds such code, and is not set after a pre-parse, which has
+  it: a skipped statement is an empty statement and a skipped expression an `undefined` literal to all but the check.
+  `TGocciaProgram.HoldsUnrunCode` says that the tree holds such code, and is not set after a pre-parse, which has
   checked it.
 - **`CompileProgram` compiles such a program once more, before the compile that it keeps**, with that code in it
   (`CheckUnrunCode`). That compile raises the first early error it meets, in that code or around it, and everything it
   made is freed. The compile that is kept steps over that code.
 - **A limit that the first compile meets is no error**, such as more than 65535 names in a function or arguments in a
   call, since the program without that code may be within it. What comes after the limit is not looked at, so an early
-  error there is not given; the options refuse such a program for the limit.
+  error there is not given; the options refuse such a program for the limit. That compile makes no atom and no BigInt
+  constant, which live as long as the engine, so the code takes nothing from `--max-memory` either.
 
 The alternative was to generate the code where it stands, behind a jump. It needs one compile, but the code stays in
 the program: in the bytecode file, in the registers and captured variables of the function around it, and in the count
@@ -56,5 +58,4 @@ before.
 - A program without such code compiles as before, once. One that has some takes a second compile: TypeScript's
   `typescript.js` under warning recovery, nearly all of it skipped, takes 1.8 seconds of processor time instead of 1.3,
   as long as it takes with the options on.
-- The compile profile counts the compile that is kept and not the check. What stands for skipped code is now a
-  `SkippedStatement` or a `SkippedExpression` in it, not an `EmptyStatement` or a `LiteralExpression`.
+- The compile profile counts the compile that is kept and not the check, so it is the one it was before too.

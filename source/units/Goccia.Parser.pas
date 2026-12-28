@@ -7974,6 +7974,35 @@ begin
     Match(gttSemicolon);
 end;
 
+// Whether a pattern holds a default value or a computed key.
+function PatternHoldsExpression(
+  const APattern: TGocciaDestructuringPattern): Boolean;
+var
+  I: Integer;
+  Elements: TObjectList<TGocciaDestructuringPattern>;
+  Properties: TObjectList<TGocciaDestructuringProperty>;
+begin
+  Result := APattern is TGocciaAssignmentDestructuringPattern;
+  if APattern is TGocciaRestDestructuringPattern then
+    Result := PatternHoldsExpression(
+      TGocciaRestDestructuringPattern(APattern).Argument)
+  else if APattern is TGocciaArrayDestructuringPattern then
+  begin
+    Elements := TGocciaArrayDestructuringPattern(APattern).Elements;
+    for I := 0 to Elements.Count - 1 do
+      if PatternHoldsExpression(Elements[I]) then
+        Exit(True);
+  end
+  else if APattern is TGocciaObjectDestructuringPattern then
+  begin
+    Properties := TGocciaObjectDestructuringPattern(APattern).Properties;
+    for I := 0 to Properties.Count - 1 do
+      if Properties[I].Computed or
+         PatternHoldsExpression(Properties[I].Pattern) then
+        Exit(True);
+  end;
+end;
+
 // What a signature's parameters hold as expressions, a default value or a
 // computed key of a pattern, never runs. They are kept as the parameters of a
 // function with an empty body, for the early errors that the compiler finds
@@ -7987,7 +8016,8 @@ var
 begin
   Result := nil;
   for I := 0 to High(AParameters) do
-    if AParameters[I].IsPattern or Assigned(AParameters[I].DefaultValue) then
+    if Assigned(AParameters[I].DefaultValue) or (AParameters[I].IsPattern and
+       PatternHoldsExpression(AParameters[I].Pattern)) then
     begin
       Span := SourceSpanAtPosition(ALine, AColumn);
       Result := TGocciaFunctionExpression.Create(AParameters,
@@ -15827,6 +15857,9 @@ var
   // (`[Symbol.iterator]`, `[s?.k]`).
   function IsInertComputedName(const AExpression: TGocciaExpression): Boolean;
   begin
+    // A skipped operator is no literal, as it is none with its option on.
+    if AExpression is TGocciaSkippedExpression then
+      Exit(False);
     if (AExpression is TGocciaLiteralExpression) or
        (AExpression is TGocciaTemplateLiteralExpression) or
        (AExpression is TGocciaIdentifierExpression) then
@@ -15834,7 +15867,9 @@ var
     if AExpression is TGocciaUnaryExpression then
       Exit((TGocciaUnaryExpression(AExpression).Operator = gttMinus) and
         (TGocciaUnaryExpression(AExpression).Operand is
-         TGocciaLiteralExpression));
+         TGocciaLiteralExpression) and
+        not (TGocciaUnaryExpression(AExpression).Operand is
+         TGocciaSkippedExpression));
     Result := (AExpression is TGocciaMemberExpression) and
       not TGocciaMemberExpression(AExpression).Computed and
       IsInertComputedName(TGocciaMemberExpression(AExpression).ObjectExpr);
@@ -15845,7 +15880,8 @@ var
   begin
     if (Length(MemberDecorators) = 0) and not Assigned(AHeader) and
        (not IsComputed or
-        (ComputedKeyExpression is TGocciaLiteralExpression)) then
+        ((ComputedKeyExpression is TGocciaLiteralExpression) and
+         not (ComputedKeyExpression is TGocciaSkippedExpression))) then
       Exit;
     FHoldsUnrunCode := True;
     SetLength(ErasedMembers, Length(ErasedMembers) + 1);

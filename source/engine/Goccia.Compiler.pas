@@ -791,6 +791,7 @@ type
     function Returning(const Annotation: string): TCompiler;
     procedure ProfNameAll(T: PFuncTemplate);
     procedure ProfExpr(E: TGocciaExpression);
+    procedure ProfStmt(S: TGocciaASTNode);
   public
     DefaultSuperForward: Boolean;   { next CompileFunction is a default derived constructor }
     { the register (+ 1; 0 none) of the computed key the next anonymous class is named by: named on creation,
@@ -888,6 +889,8 @@ type
     procedure PatchListHere(const L: TJumpList);
     function Here: Integer;
     function AddConst(V: TValue): Integer;
+    function KeptAtom(const S: UnicodeString): PStr;
+    function GLexIndexOf(const N: UnicodeString): Integer;
     function AtomConst(const S: UnicodeString): Integer;
     function CheckedAtomConst(const S: UnicodeString; Limit: Integer): Integer;
     function NewIC(const Key: UnicodeString): Integer;
@@ -2031,7 +2034,7 @@ begin
   N := Length(FS.Tpl^.CallSites);
   SetLength(FS.Tpl^.CallSites, N + 1);
   FS.Tpl^.CallSites[N].PC := FS.Tpl^.CodeLen;
-  FS.Tpl^.CallSites[N].Text := AtomOf(Text);
+  FS.Tpl^.CallSites[N].Text := KeptAtom(Text);
 end;
 
 procedure TCompiler.PatchHere(PC: Integer);
@@ -2122,8 +2125,23 @@ begin
   T^.ICs[Result].Slot := -1;
 end;
 
+{ S's atom, for a template that is kept. An atom lives as long as the engine and counts towards its memory limit, so a
+  compile that is dropped makes none (nil), nor a BigInt constant }
+function TCompiler.KeptAtom(const S: UnicodeString): PStr;
+begin
+  if Checking then Result := nil else Result := AtomOf(S);
+end;
+
+{ the slot of the global lexical binding N, -1 without one. No early error rests on it, so a compile that only looks
+  for them asks for none }
+function TCompiler.GLexIndexOf(const N: UnicodeString): Integer;
+begin
+  if Checking then Result := -1 else Result := GLexIndex(AtomOf(N));
+end;
+
 function TCompiler.AtomConst(const S: UnicodeString): Integer;
 begin
+  if Checking then Exit(AddConst(MkNumber(0)));
   Result := AddConst(MkPtr(AtomOf(S)));
 end;
 
@@ -2137,7 +2155,7 @@ end;
 function TCompiler.NewIC(const Key: UnicodeString): Integer;
 begin
   Result := NewICSlot;
-  FS.Tpl^.ICs[Result].Key := AtomOf(Key);
+  FS.Tpl^.ICs[Result].Key := KeptAtom(Key);
 end;
 
 function TCompiler.SuperIC(const Key: UnicodeString): Integer;
@@ -2216,7 +2234,9 @@ end;
   loaded as one), and the visit that classifies its kind }
 procedure TCompiler.ProfExpr(E: TGocciaExpression);
 begin
-  Prof.CountNode(E.ClassType);
+  { a skipped expression is the undefined that stands for it }
+  if E is TGocciaSkippedExpression then Prof.CountNode(TGocciaLiteralExpression)
+  else Prof.CountNode(E.ClassType);
   Prof.Count(ccConstantEmitAttempts);
   Prof.Count(ccExpressionTypeVisits);
 end;
@@ -2984,7 +3004,7 @@ begin
   if N = 'undefined' then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if N = 'NaN' then begin LoadNumber(NaN, Dest); Exit; end;
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
-  U := GLexIndex(AtomOf(N));
+  U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
   Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
 end;
@@ -3066,7 +3086,7 @@ function TCompiler.IsGlobalRef(const N: UnicodeString): Boolean;
 var R: Integer;
 begin
   Result := not ResolveLocal(FS, N, R) and (ResolveUpval(FS, N) < 0) and not (ModImportsVisible and (ModImportSlot(N) >= 0)) and
-    not ((N = 'arguments') and ArgumentsBound) and (GLexIndex(AtomOf(N)) < 0);
+    not ((N = 'arguments') and ArgumentsBound) and (GLexIndexOf(N) < 0);
 end;
 
 procedure TCompiler.StoreIdentStatic(const N: UnicodeString; Src: Integer; IsInit: Boolean; Resolved: Boolean = False);
@@ -3145,7 +3165,7 @@ begin
       Exit;
     end;
   end;
-  U := GLexIndex(AtomOf(N));
+  U := GLexIndexOf(N);
   if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
   Emit(Ins(opSetGlobal, Src, Ord(Resolved), NewIC(N)));
 end;
@@ -3241,14 +3261,23 @@ begin
 end;
 
 procedure TCompiler.CompileLiteral(L: TGocciaLiteralExpression; Dest: Integer);
+var Save: Integer;
 begin
+  if Checking and (L is TGocciaSkippedExpression) then
+  begin
+    Save := FS.FreeReg;
+    ExprAny(TGocciaSkippedExpression(L).Skipped);
+    FreeTo(Save);
+  end;
   case L.Kind of
     lkNumber: LoadNumber(L.NumberValue, Dest);
     lkString: LoadString(UnicodeString(L.StringValue), Dest);
     lkBoolean: if L.BooleanValue then Emit(Ins(opLoadTrue, Dest, 0, 0)) else Emit(Ins(opLoadFalse, Dest, 0, 0));
     lkNull: Emit(Ins(opLoadNull, Dest, 0, 0));
     lkUndefined: Emit(Ins(opLoadUndef, Dest, 0, 0));
-    lkBigInt: Emit(Ins(opLoadK, Dest, 0, AddConst(BigToValue(L.BigIntValue, True))));
+    lkBigInt:
+      if Checking then Emit(Ins(opLoadK, Dest, 0, AddConst(MkNumber(0))))
+      else Emit(Ins(opLoadK, Dest, 0, AddConst(BigToValue(L.BigIntValue, True))));
   end;
 end;
 
@@ -3319,7 +3348,7 @@ begin
   Stub^.NoArguments := NoArgs;
   Stub^.StaticBlock := StaticBlk;
   Stub^.InDerivedCtor := IsArrow and InDerivedCtor;
-  KeepUpvalNames(T, FS);
+  if not Checking then KeepUpvalNames(T, FS);
   SetLength(Stub^.Names, Length(T^.Upvals));
   SetLength(Stub^.Flags, Length(T^.Upvals));
   for I := 0 to High(T^.Upvals) do
@@ -3426,7 +3455,7 @@ begin
   New(T);
   RegisterTemplate(T);
   FillChar(T^, SizeOf(TFuncTemplate), 0);
-  T^.Name := AtomOf(Name);
+  T^.Name := KeptAtom(Name);
   { where coverage locates the function: its body's start (a hoisted declaration or a method is compiled away from
     where it stands), else where the compiler stands }
   if (Body <> nil) and (Body.Span.Coordinates <> nil) then
@@ -3983,7 +4012,7 @@ begin
       if GlobalTop then
       begin
         GlobalTop := False;
-        if Outer = nil then
+        if (Outer = nil) and not Checking then
           { each top-level let, const and class register becomes a global lexical binding's cell }
           for I := 0 to High(T^.GdiLex) do
           begin
@@ -4067,7 +4096,7 @@ begin
     SetLength(T^.Code, T^.CodeLen);
     SetLength(T^.Lines, T^.CodeLen);
     T^.EntryPC := 0;
-    KeepUpvalNames(T, F);
+    if not Checking then KeepUpvalNames(T, F);
     FinishTemplate(T);
     Result := T;
   finally
@@ -4285,7 +4314,7 @@ begin
         { B.3.2.3: in eval whose variable environment is global, skip block functions shadowing a global lexical }
         if (((FS.Parent = nil) and (Goal = 2)) or
             ((FS.Parent <> nil) and FS.Parent.IsEvalOuter and FS.Parent.GlobalVarEnv)) and
-           (GLexIndex(AtomOf(FD.Name)) >= 0) then Continue;
+           (GLexIndexOf(FD.Name) >= 0) then Continue;
         if AnnexBFuncs = nil then AnnexBFuncs := TDictionary<Pointer, Boolean>.Create;
         AnnexBFuncs.AddOrSetValue(FD, True);
         if Names.IndexOf(FD.Name) < 0 then Names.AddObject(FD.Name, FD);
@@ -5112,7 +5141,7 @@ var I, K: Integer; N: TGocciaASTNode; Funcs, Typed: TStringList; VD: TGocciaVari
   procedure AddLex(const Name: UnicodeString; IsConst: Boolean; TypeCode: Integer = 0);
   begin
     SetLength(T^.GdiLex, Length(T^.GdiLex) + 1);
-    T^.GdiLex[High(T^.GdiLex)] := AtomOf(Name);
+    T^.GdiLex[High(T^.GdiLex)] := KeptAtom(Name);
     SetLength(T^.GdiLexConst, Length(T^.GdiLexConst) + 1);
     T^.GdiLexConst[High(T^.GdiLexConst)] := IsConst;
     { strict-types: the binding's type goes with its cell, so a store from code compiled apart from it (another
@@ -5160,7 +5189,7 @@ begin
         begin
           Funcs.Add(TGocciaFunctionDeclaration(N).Name);
           SetLength(T^.GdiFuncs, Length(T^.GdiFuncs) + 1);
-          T^.GdiFuncs[High(T^.GdiFuncs)] := AtomOf(TGocciaFunctionDeclaration(N).Name);
+          T^.GdiFuncs[High(T^.GdiFuncs)] := KeptAtom(TGocciaFunctionDeclaration(N).Name);
         end;
       end
       else if Goal = 1 then
@@ -5200,7 +5229,7 @@ begin
         begin
           Typed.Add(VarNames[I]);
           SetLength(T^.GdiTypedVars, Length(T^.GdiTypedVars) + 1);
-          T^.GdiTypedVars[High(T^.GdiTypedVars)] := AtomOf(VarNames[I]);
+          T^.GdiTypedVars[High(T^.GdiTypedVars)] := KeptAtom(VarNames[I]);
           SetLength(T^.GdiTypedVarCodes, Length(T^.GdiTypedVars));
           T^.GdiTypedVarCodes[High(T^.GdiTypedVarCodes)] := VarType;
         end;
@@ -5213,7 +5242,7 @@ begin
       begin
         Funcs.Add(VarNames[I]);   { also dedupes the var names }
         SetLength(T^.GdiVars, Length(T^.GdiVars) + 1);
-        T^.GdiVars[High(T^.GdiVars)] := AtomOf(VarNames[I]);
+        T^.GdiVars[High(T^.GdiVars)] := KeptAtom(VarNames[I]);
       end;
     end;
   finally
@@ -6732,6 +6761,13 @@ begin
   RaiseLimitError(SErrorNestingStackExhausted, Node);
 end;
 
+{ a statement compiled: its node, by kind (a skipped statement is the empty one that stands for it) }
+procedure TCompiler.ProfStmt(S: TGocciaASTNode);
+begin
+  if S is TGocciaSkippedStatement then Prof.CountNode(TGocciaEmptyStatement)
+  else Prof.CountNode(S.ClassType);
+end;
+
 procedure TCompiler.CountStep;
 begin
   Dec(LimitCountdown);
@@ -6745,7 +6781,7 @@ begin
   if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(S);
   Dec(LimitCountdown);
   if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
-  if Prof <> nil then Prof.CountNode(S.ClassType);
+  if Prof <> nil then ProfStmt(S);
   NotePosition(S, True);
   if CompileCoverage then CovStatement(S);
   if (S is TGocciaStatement) and (TGocciaStatement(S).LabelCount > 0) then
@@ -9710,7 +9746,7 @@ begin
   F := FS;
   while F <> nil do
   begin
-    if not F.IsArrow and (F.ArgsReg >= 0) and not F.Tpl^.IsStrict and (F.Tpl^.Name = AtomOf(N)) then
+    if not F.IsArrow and (F.ArgsReg >= 0) and not F.Tpl^.IsStrict and (F.Tpl^.Name = KeptAtom(N)) then
     begin
       F.ArgsUsed := True;
       F.ArgsEscaped := True;
@@ -10557,13 +10593,6 @@ begin
     Emit(Ins(opThrowConst, 0, 3, AtomConst('Invalid assignment target')));
     { the value is never evaluated }
     if Checking then ExprAny(TGocciaCallAssignmentTargetExpression(E).Value);
-    FreeTo(Save);
-    Emit(Ins(opLoadUndef, Dest, 0, 0));
-  end
-  else if E is TGocciaSkippedExpression then
-  begin
-    Save := FS.FreeReg;
-    if Checking then ExprAny(TGocciaSkippedExpression(E).Skipped);
     FreeTo(Save);
     Emit(Ins(opLoadUndef, Dest, 0, 0));
   end
@@ -12246,11 +12275,12 @@ end;
   compile meets is no error, as the program without that code may be within it; what comes after it is not looked at. }
 procedure CheckUnrunCode(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations; SourceMap: TGocciaSourceMap);
-var Mark, SavedSites: Integer; SavedPrefix: Boolean;
+var Mark, SavedSites: Integer; SavedPrefix, SavedAnonymous: Boolean;
 begin
   Mark := TemplateMark;
   SavedSites := TemplateSiteNext;
   SavedPrefix := EvalStrictPrefix;
+  SavedAnonymous := DynFuncAnonymous;
   try
     try
       CompileOnce(Prog, SourceName, ReturnLast, Goal, DeclarationLocations, '', SourceMap, True);
@@ -12263,6 +12293,7 @@ begin
     FreeTemplatesFrom(Mark);
     TemplateSiteNext := SavedSites;
     EvalStrictPrefix := SavedPrefix;
+    DynFuncAnonymous := SavedAnonymous;
   end;
 end;
 

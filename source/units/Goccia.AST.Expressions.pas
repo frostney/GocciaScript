@@ -202,11 +202,12 @@ type
     property Value: TGocciaExpression read FValue;
   end;
 
-  // An expression of a kind that is off, read under warning recovery: its
-  // value is undefined and Skipped never runs. Skipped is kept for the early
-  // errors that the compiler finds in it (TGocciaProgram.HoldsUnrunCode). It
-  // is no child of the tree: what looks for code that runs does not see it.
-  TGocciaSkippedExpression = class(TGocciaExpression)
+  // An expression of a kind that is off, read under warning recovery: the
+  // undefined literal stands for it, in the tree and in the compiled code, and
+  // Skipped never runs. Skipped is kept for the early errors that the compiler
+  // finds in it (TGocciaProgram.HoldsUnrunCode). It is no child of the tree:
+  // what looks for code that runs does not see it.
+  TGocciaSkippedExpression = class(TGocciaLiteralExpression)
   private
     FSkipped: TGocciaExpression;
   public
@@ -1306,7 +1307,7 @@ end;
 constructor TGocciaSkippedExpression.Create(
   const ASkipped: TGocciaExpression; const ASpan: TGocciaSourceSpan);
 begin
-  inherited Create(ASpan);
+  inherited CreateUndefined(ASpan);
   FSkipped := ASkipped;
 end;
 
