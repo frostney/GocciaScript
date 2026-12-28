@@ -267,7 +267,7 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given:
 
 - What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload).
-- A later `import` of its own address gets the latest run's module. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry.
+- A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry.
 - Functions, timers and promises that an earlier run left go on as they were. What nothing uses any more is freed.
 
 ### Reading Return Values

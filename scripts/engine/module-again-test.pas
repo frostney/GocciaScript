@@ -173,6 +173,8 @@ begin
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-module-again-'));
   try
     WriteFile('counts.mjs', 'globalThis.evaluated = (globalThis.evaluated ?? 0) + 1; export const times = evaluated;');
+    { for the resolver, which looks for the file: what the runs are given is not in it }
+    WriteFile('main.mjs', 'export const v = "disk";');
     WriteFile('back.mjs', 'import { v } from "./main.mjs"; export const seen = () => v;');
     Engine := TGocciaEngine.Create;
     try
