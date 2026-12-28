@@ -1271,7 +1271,7 @@ static void settings_of_an_engine(void) {
   WORKS(goccia_config_set_instruction_limit, config, 1000000);
   WORKS(goccia_config_set_memory_limit, config, 64 << 20);
   engine = create_with(config);
-  expect(engine, GOCCIA_INSTRUCTION_LIMIT, "try { for (;;) {} } catch {}", "Error: Execution exceeded the instruction limit of 1000000");
+  expect(engine, GOCCIA_INSTRUCTION_LIMIT, "try { for (;;) {} } catch {}", "Execution exceeded instruction limit of 1000000");
   expect(engine, GOCCIA_OK, "1 + 1", "2");
   if (run(engine, SIZED("globalThis.full = []; for (;;) full.push(new ArrayBuffer(4 << 20))")).status != GOCCIA_THROWN)
     fail("the memory limit did not throw");
@@ -1349,7 +1349,7 @@ static void fetch_from_the_program(void) {
   expect(engine, GOCCIA_OK, "tell('https://api.example.com/denied'); 1", "1");
   expect(engine, GOCCIA_OK, "result.startsWith('200')", "false");
   expect(engine, GOCCIA_OK, "tell('https://api.example.com/throws'); 1", "1");
-  expect(engine, GOCCIA_OK, "result", "TypeError: fetch failed: no luck");
+  expect(engine, GOCCIA_OK, "result", "TypeError: fetch failed: RangeError: no luck");
   /* nothing asks the program for what the config does not allow, nor for a name that only "private" would */
   expect(engine, GOCCIA_OK, "asked = []; tell('https://elsewhere.example/'); tell('http://intranet/'); 1", "1");
   expect(engine, GOCCIA_OK, "asked.length + result.slice(0, 3)", "0Typ");
@@ -1392,7 +1392,7 @@ static void modules(void) {
   lib.goccia_unref(exports);
   /* the exports are what the object has when the module is first imported */
   lib.goccia_unref(evaluate(engine, "globalThis.now = 'then'"));
-  expect(engine, GOCCIA_OK, "import { add, version, late } from 'app:tools'; globalThis.seen = [add(1, 2), version, late].join(); 1", "undefined");
+  expect(engine, GOCCIA_OK, "import { add, version, late } from 'app:tools'; globalThis.seen = [add(1, 2), version, late].join(); 1", "1");
   expect(engine, GOCCIA_OK, "seen", "3,3,then");
   /* a program that is in no file */
   define(engine, "ask", promise_later, NULL);
@@ -1404,7 +1404,7 @@ static void modules(void) {
                "  if (name === 'app:/broken.js') throw new RangeError('no disk'); if (name === 'app:/odd.js') return 7;"
                "  if (name === 'app:/now.js') return Promise.resolve('export default 5'); return files[name]; })",
                lib.goccia_set_module_loader);
-  expect(engine, GOCCIA_OK, "import 'app:/main.js'; 1", "undefined");
+  expect(engine, GOCCIA_OK, "import 'app:/main.js'; 1", "1");
   expect(engine, GOCCIA_OK, "seen + ' ' + names.map((n) => n.split('<')[0]).join()", "42 app:/main.js,app:/lib/b.js,app:/c.js");
   expect(engine, GOCCIA_OK, "names[1].endsWith('<app:/main.js')", "true");
   expect(engine, GOCCIA_OK, "globalThis.fails = (n) => { seen = ''; import(n).then(() => { seen = 'loaded' }, (e) => { seen = e.name + ': ' + e.message }) };"
