@@ -60,6 +60,8 @@ a token that does not scan kept nothing (#3728).
 - **A group is recorded with how it was read.** Next to where it closes, the record says which kind of group the scan
   took the bracket to open, whether the scan had met what the parse refuses before the group and by its end, whether a
   bracket in it pairs with none, whether it holds a template, and how many levels of nesting the scan went down in it.
+  The second lexer also keeps which operators in the group the scan read whole and which `>` a type in it read: another
+  probe may read the same operator otherwise later, and the mark on the token says only how it was read last.
   A scan steps over a group whose brackets do not pair, or that holds a template, only when it is in the state the
   first one was in and stays within the nesting limit. Groups that no bracket closes are recorded the same way, with
   where their scan ended.

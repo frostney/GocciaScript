@@ -171,8 +171,9 @@ type
     function PlaceAfter(const AIndex: Integer): Integer;
   public
     procedure Add(const AIndex: Integer);
-    // Takes AIndex off when it is the last one.
-    procedure RemoveLast(const AIndex: Integer); inline;
+    procedure Remove(const AIndex: Integer);
+    // Takes AIndex and every index after it off.
+    procedure RemoveFrom(const AIndex: Integer); inline;
     procedure Clear;
     // The first index after AIndex, or -1.
     function FirstAfter(const AIndex: Integer): Integer;
@@ -627,8 +628,8 @@ begin
     if (FSlashTokenCount > 0) and
        (FSlashTokens[FSlashTokenCount - 1] = I) then
       Dec(FSlashTokenCount);
-    FUnpairedCloses.RemoveLast(I);
-    FStrays.RemoveLast(I);
+    FUnpairedCloses.RemoveFrom(I);
+    FStrays.RemoveFrom(I);
     ReleaseTemplate(T);
     T^.FLexeme := '';
     FillChar(T^, SizeOf(TGocciaTokenRec), 0);
@@ -891,10 +892,22 @@ begin
   Inc(FCount);
 end;
 
-procedure TGocciaTokenIndices.RemoveLast(const AIndex: Integer);
+procedure TGocciaTokenIndices.Remove(const AIndex: Integer);
+var
+  Place, I: Integer;
 begin
-  if (FCount > 0) and (FItems[FCount - 1] = AIndex) then
-    Dec(FCount);
+  Place := PlaceAfter(AIndex) - 1;
+  if (Place < 0) or (FItems[Place] <> AIndex) then
+    Exit;
+  Dec(FCount);
+  for I := Place to FCount - 1 do
+    FItems[I] := FItems[I + 1];
+end;
+
+procedure TGocciaTokenIndices.RemoveFrom(const AIndex: Integer);
+begin
+  if (FCount > 0) and (FItems[FCount - 1] >= AIndex) then
+    FCount := PlaceAfter(AIndex - 1);
 end;
 
 procedure TGocciaTokenIndices.Clear;

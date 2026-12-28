@@ -189,6 +189,8 @@ type
     // in it may have read on past EndIndex. A later read that takes the
     // stretch has read those tokens too.
     ReadCount: Integer;
+    // How a stretch on the look-ahead lexer read the operators in it.
+    OperatorReads: TGocciaOperatorReads;
     ReadEnds: Boolean;
     Fails: Boolean;
     EndInTypeQuery: Boolean;
@@ -10456,6 +10458,8 @@ begin
             FoldNestingPeaks(SavedStackTop);
             FTokens.RecordUnclosedGroup(HeadIndex, GROUP_TEMPLATE_SKIPPED,
               FNestingPeak - LevelDepth);
+            if FLookAheadActive then
+              FLookAhead.KeepGroupReads(HeadIndex, FTokens.Count);
             Exit;
           end;
           case CurrentType of
@@ -10495,6 +10499,8 @@ begin
       FTokens.RecordGroup(HeadIndex, FCurrent - 1,
         GROUP_TEMPLATE_SKIPPED or GROUP_READ_BY_BRACES,
         FNestingPeak - FNestingDepth);
+      if FLookAheadActive then
+        FLookAhead.KeepGroupReads(HeadIndex, FCurrent);
     except
       // A head search ends at a token that does not scan as at the end of the
       // source, with the template it is in still open: it is kept as one that
@@ -10507,6 +10513,8 @@ begin
         FoldNestingPeaks(SavedStackTop);
         FTokens.RecordUnclosedGroup(HeadIndex, GROUP_TEMPLATE_SKIPPED,
           FNestingPeak - LevelDepth);
+        if FLookAheadActive then
+          FLookAhead.KeepGroupReads(HeadIndex, FTokens.Count);
         raise;
       end;
     end;
@@ -10554,7 +10562,7 @@ begin
   if FNestingDepth + Levels > FNestingPeak then
     FNestingPeak := FNestingDepth + Levels;
   if Seen > FTokens.Count then
-    FLookAhead.UnparkThrough(Seen - 1);
+    FLookAhead.UnparkGroup(FCurrent, Seen - 1);
   if Unscannable then
     raise TGocciaLexerError.Create(SUnscannableToken, 0, 0, FFileName, nil);
   FScanRecordableFrom := FScanBracketTop;
@@ -17728,7 +17736,7 @@ begin
        (FNestingDepth + Levels > MAX_NESTING_DEPTH) then
       Exit;
     if CloseIndex >= FTokens.Count then
-      FLookAhead.UnparkThrough(CloseIndex);
+      FLookAhead.UnparkGroup(FCurrent - 1, CloseIndex);
     if Detail and GROUP_REFUSED_AFTER <> 0 then
       FProbeRefused := True;
     if Detail and GROUP_UNPAIRED <> 0 then
@@ -17776,7 +17784,7 @@ begin
   if Detail and GROUP_REFUSED_AFTER <> 0 then
     FProbeRefused := True;
   if Seen > FTokens.Count then
-    FLookAhead.UnparkThrough(Seen - 1);
+    FLookAhead.UnparkGroup(AOpenIndex, Seen - 1);
   if Unscannable then
     raise TGocciaLexerError.Create(SUnscannableToken, 0, 0, FFileName, nil);
   FCurrent := Seen - 1;
@@ -17799,7 +17807,11 @@ begin
       if FProbeRefused then
         Detail := Detail or GROUP_REFUSED_AFTER;
       if OpenIndex >= 0 then
+      begin
         FTokens.RecordUnclosedGroup(OpenIndex, Detail, Peak - FNestingDepth);
+        if FLookAheadActive then
+          FLookAhead.KeepGroupReads(OpenIndex, FTokens.Count);
+      end;
       if PeakBefore > Peak then
         Peak := PeakBefore;
     end;
@@ -18560,6 +18572,9 @@ begin
     else
       Stretch.EndIndex := FCurrent;
     Stretch.ReadCount := FTokens.Count;
+    if FLookAheadActive then
+      Stretch.OperatorReads := FLookAhead.ReadsIn(Pending.Point,
+        Stretch.ReadCount);
     Stretch.ReadEnds := AReadEnds;
     Stretch.Fails := AFails;
     Stretch.EndInTypeQuery := AInTypeQuery;
@@ -18608,9 +18623,12 @@ begin
   NoteTypeLookback(AStretch.LookLow);
   if FNestingDepth + AStretch.Levels > FNestingPeak then
     FNestingPeak := FNestingDepth + AStretch.Levels;
-  if FLookAheadActive then
-    FLookAhead.UnparkThrough(AStretch.ReadCount - 1);
   FCurrent := AStretch.EndIndex;
+  // The token it ends at is left for the read to scan: one such as '>=' has to
+  // be whole there, for the read to split.
+  if FLookAheadActive then
+    FLookAhead.UnparkThrough(AStretch.ReadCount - 1 -
+      Ord(FCurrent = AStretch.ReadCount - 1), AStretch.OperatorReads);
   Result := True;
 end;
 
@@ -19378,6 +19396,8 @@ var
           Detail := Detail or GROUP_READ_BY_BRACES;
         FTokens.RecordGroup(StartIndex, FCurrent - 1, Detail,
           FNestingPeak - FNestingDepth + 1);
+        if FLookAheadActive then
+          FLookAhead.KeepGroupReads(StartIndex, FCurrent);
         // SkipTemplateLiteral reads over a closing bracket that pairs with
         // none of its kind, so a scan may take this template as whole.
         if FScanUnpairedFrom > 0 then
@@ -30621,8 +30641,13 @@ begin
     if FScanBracketTop < FScanRecordableFrom then
       Detail := Detail or GROUP_TEMPLATE_SKIPPED;
     if AState.RecordsReadings or (Detail and GROUP_READ_ONLY = 0) then
+    begin
       FTokens.RecordGroup(FScanBracketStack[FScanBracketTop].OpenIndex,
         FCurrent, Detail, Levels);
+      if FLookAheadActive then
+        FLookAhead.KeepGroupReads(
+          FScanBracketStack[FScanBracketTop].OpenIndex, FCurrent);
+    end;
   end;
   ClearScanGroupMarks;
 end;
