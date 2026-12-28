@@ -294,6 +294,7 @@ Code, tests or output that worked in 0.21.0 can behave differently.
 - TypeScript files can give an optional call type arguments, as in `f?.<string>(x)` (#3716).
 - In TypeScript files, more types are read: modifiers such as `{ public a: T }`, and in `.tsx` a generic function type as a value's type argument (#3716), members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
 - An import or export name written as the string `"*namespace*"`, `"*defernamespace*"` or `"*source*"` is an ordinary name. Modules and `Map`s whose names are chosen to collide no longer take quadratic time (#3705).
+- `--max-memory` holds where it could be passed by up to 36%: a loop that grows one array, many waiting promise jobs, and a promise with many reactions. Looking up keys that no object has no longer uses up memory for good (#3717).
 
 #### Upgrade notes
 
@@ -307,18 +308,19 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 - **Messages** of some failed connections, and of bodies that are cut off or malformed, have new wording. They are still `TypeError`s.
 - **HTTPS on Linux:** a new connection takes about 10 ms longer, because each one reads the system's certificates. A request that reuses an open connection takes no longer. A replaced certificate file now takes effect without a restart.
 
-**JavaScript syntax** (#3710)
+**JavaScript syntax**
 
-- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`. After a declaration such as `const z = x++`, it is a `SyntaxError` unless `--compat-asi` is on. A `.` or `?.` on the next line always is.
-- An arrow function used as a condition needs parentheses: `(() => {}) ? a : b`.
+- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`. After a declaration such as `const z = x++`, it is a `SyntaxError` unless `--compat-asi` is on. A `.` or `?.` on the next line always is (#3710).
+- An arrow function used as a condition needs parentheses: `(() => {}) ? a : b` (#3710).
+- An invalid regular expression that also repeats something too often, such as `/a{99999999}(/`, is a `SyntaxError` even in code that never runs (#3730).
 
 **`goccia:semver`** (#3671)
 
 - **Versions:** `=1.2.3` and `V1.2.3` are no longer versions. `valid` returns `null` for them and `satisfies` returns `false`, while `major`, `sort` and comparisons such as `gt` throw a `TypeError`. `clean` still turns `=1.2.3` into `1.2.3`.
 - **Ranges:** `V1.2.3`, `==1.2.3`, `1.x.3` and `1.2-beta` are no longer ranges, so `validRange` returns `null`.
 - **`{ loose: true }`** still accepts `=1.2.3` and `==1.2.3`, and now also `01.2.3`, but none of the others.
-- **`sort` and `rsort`** sort the array they are given, where they returned a new one. Pass a copy to keep the order.
-- **Wrong types:** `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`. The `intersects` method of a `Range` takes a `Range`, no longer a string.
+- **`sort` and `rsort`** sort the array they are given, where they returned a new one. Pass a copy to keep the order. `simplifyRange` sorts its array too.
+- **Wrong types:** `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`. A range has to be a string, a `Range` or a `Comparator`: for a number such as `18`, `satisfies` returns `false` and `validRange` returns `null`, while `minVersion` and `intersects` throw a `TypeError`. The `intersects` method of a `Range` takes a `Range` and that of a `Comparator` a `Comparator`, no longer a string.
 - **Prereleases:** with `{ includePrerelease: true }`, `^1.2.3` and `~1.2.3` no longer match `1.2.3-alpha`, and `coerce` keeps the prerelease.
 - **Others:** the range `>*` matches nothing, where it matched everything. `coerce` with `{ rtl: true }` reads `1.2.3.4` as `2.3.4`, where it gave `4.0.0`.
 
@@ -326,7 +328,7 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 
 - `let v: (x = n > { a: 1; b: 2 }) => void` is a `SyntaxError`, as in TypeScript (#3698).
 - `n++! / 2` is also a `SyntaxError`; write `(n++)! / 2`. So is `import type yield = require("./m.js")`, because `yield` is a reserved word in modules (#3710).
-- These are `SyntaxError`s too, as in TypeScript: a keyword of a type written with an escape, such as `\\u0061ny`, a reserved word as a tuple element or type argument, such as `[debugger]`, and an arrow function's type parameter that starts with `in` or `out`, such as `<in T,>(x: T) => x`. In JSX, so is an element after a `.`, such as `h.<div />` (#3716).
+- These are `SyntaxError`s too, as in TypeScript: a keyword of a type written with an escape, such as `\\u0061ny`, `debugger` as a tuple element or type argument, such as `[debugger]`, and an arrow function's type parameter list that starts with `in`, such as `<in T,>(x: T) => x`. In JSX, so is an element after a `.`, such as `h.<div />` (#3716).
 
 **Pascal hosts and builds from source**
 
