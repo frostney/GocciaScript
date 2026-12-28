@@ -86,7 +86,7 @@ of the medians against the program as it was:
   or end it, so compare such a loss at other distances before looking for more work.
 - A program runs the 438 benchmarks at 1.001 to 1.008 times its speed before (geometric means on ten machines with five
   models of processor, five layouts of the program each). Benchmarks that read a missing property gain 11 to 51%. Some
-  short ones lose: `recursive sum to 50` of `closures.js` up to 7% on an Intel Xeon 8573C, where it depends on the place
+  short ones lose: `recursive sum to 50` of `closures.js` up to 8% on an Intel Xeon 8573C, where it depends on the place
   of its code, the parsers of `csv.js` up to 7% on the same processor, and `await` in `async-await.js` up to 8% on an
   EPYC 7763. No benchmark's ranges lie apart on the slower side on more than two of the five models.
 - A library runs scripts compiled, at 0.84 to 0.88 of the program's speed on the 438 benchmarks, depending on the
