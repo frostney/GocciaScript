@@ -632,7 +632,7 @@ var
     made in, as its proof that no setter or read-only property on the chain applies. Shared by the agents'
     threads (a global loads cheaper than a threadvar): another agent's bump only costs a cache miss. }
   ProtoEpoch: Integer;
-  { Goccia.VM's: forgets the cached add transitions of this agent's code (a bump is rare: the walk is cheap enough) }
+  { Goccia.VM's: forgets the cached add transitions of this agent's code (those NoteAddTransition listed) }
   ProtoChangeHook: procedure = nil;
 threadvar
   { Goccia.VM's megamorphic get cache: (shape, key) entries for sites whose inline cache is full (nil until one is) }

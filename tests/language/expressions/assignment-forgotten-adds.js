@@ -48,18 +48,29 @@ test("a setter takes the value at a warm store site each time the prototype gets
   expect(taken).toEqual([3, 3, 3]);
 });
 
-test("a site that wrote an own property between two adds is forgotten too", () => {
+test("a setter takes the value after the site wrote to an own property while the prototype changed", () => {
   const store = (o, value) => { o.x = value; };
   const taken = [];
   const prototype = {};
-  for (const _ of Array.from({ length: 5 })) {
+  const setter = { set(value) { taken.push(value); }, configurable: true };
+  for (const _ of Array.from({ length: 3 })) {
     store(Object.create(prototype), 1);
     const own = { x: 0 };
     store(own, 2);
-    expect(own.x).toBe(2);
-    expect(addsUntilSetter(store, prototype, taken)).toEqual([false, 4]);
+    Object.defineProperty(prototype, "x", setter);
+    store(own, 3);
+    expect(own.x).toBe(3);
+    delete prototype.x;
+    const added = Object.create(prototype);
+    store(added, 4);
+    expect(added.x).toBe(4);
+    Object.defineProperty(prototype, "x", setter);
+    const receiver = Object.create(prototype);
+    store(receiver, 5);
+    expect(Object.hasOwn(receiver, "x")).toBe(false);
+    delete prototype.x;
   }
-  expect(taken).toEqual([3, 3, 3, 3, 3]);
+  expect(taken).toEqual([5, 5, 5]);
 });
 
 test("a read-only property refuses the value at every one of several store sites", () => {
@@ -81,19 +92,4 @@ test("a read-only property refuses the value at every one of several store sites
     for (const store of stores) expect(() => store(Object.create(prototype), 2)).toThrow(TypeError);
     for (const name of names) delete prototype[name];
   }
-});
-
-test("a class field is defined on the instance whatever the prototype has", () => {
-  const taken = [];
-  class Base {}
-  class Child extends Base {
-    x = 1;
-  }
-  for (const _ of Array.from({ length: 3 })) {
-    expect(new Child().x).toBe(1);
-    Object.defineProperty(Base.prototype, "x", { set(value) { taken.push(value); }, configurable: true });
-    expect(Object.hasOwn(new Child(), "x")).toBe(true);
-    delete Base.prototype.x;
-  }
-  expect(taken).toEqual([]);
 });

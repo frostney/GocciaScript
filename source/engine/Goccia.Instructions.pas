@@ -386,7 +386,8 @@ var
   { Goccia.VM's: frees what the baseline JIT and the optimizing tier made for a template (its entry tables, its
     optimizing state). JitEngineDone unmaps the engine's compiled code. }
   FreeJitStateHook: procedure(T: PFuncTemplate) = nil;
-{ IC got an add transition (NewShape): the next ForgetAddTransitions clears it }
+{ IC is about to get an add transition (NewShape), which the next ForgetAddTransitions clears. Called before the
+  transition is in: should the list have no memory to grow, the cache holds none }
 procedure NoteAddTransition(IC: PPropIC);
 { clears every cached add transition of this thread's templates (Goccia.Core ProtoChanged) }
 procedure ForgetAddTransitions;
@@ -498,11 +499,11 @@ end;
 procedure NoteAddTransition(IC: PPropIC);
 begin
   if IC^.AddNoted then Exit;
-  IC^.AddNoted := True;
   if AddTransitionCount = Length(AddTransitionICs) then
     SetLength(AddTransitionICs, AddTransitionCount * 2 + 64);
   AddTransitionICs[AddTransitionCount] := IC;
   Inc(AddTransitionCount);
+  IC^.AddNoted := True;
 end;
 
 procedure ForgetAddTransitions;
