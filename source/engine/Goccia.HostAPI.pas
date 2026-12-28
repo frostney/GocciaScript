@@ -5802,7 +5802,7 @@ end;
 
 function RunHoistedMocks(const FileName: string): Boolean;
 var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Path: string; Source: UnicodeString;
-  Mock: TMockModule; Base: UnicodeString;
+  Mock: TMockModule; Base: UnicodeString; SavedSpecifiers: TDictionary<UnicodeString, UnicodeString>;
 begin
   Result := True;
   if (HoistFile = '') or (HoistFile <> FileName) then Exit;
@@ -5815,11 +5815,16 @@ begin
     Path := ExpandHostFileName(FileName);
     Base := HostRealFilePath(UnicodeString(Path));
     if Base = '' then Base := UnicodeString(Path);
+    { a load error names a module by the first import of it, which a mock's specifier is not }
+    SavedSpecifiers := ImportSpecifiers;
+    ImportSpecifiers := nil;
     R := TMockResolver.Create;
     try
       R.Base := Base;
       Mocks := CollectModuleMocks(Lines, Path, [ppJSX], R.Resolve);
     finally
+      ImportSpecifiers.Free;
+      ImportSpecifiers := SavedSpecifiers;
       R.Free;
       Lines.Free;
     end;

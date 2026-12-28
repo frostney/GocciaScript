@@ -210,20 +210,42 @@ export function verifyModuleIdentity() {
         `mock-${name}-file.test.js`, `unmock-${name}.test.js`, `unmock-${name}-file.test.js`);
       assert.ok(!output.includes("shadows module"), output);
     }
-    // a factory's import() and import.meta resolve from the test file's real path, for a module at any address (#3790)
-    write("real/beside.mjs", ["export const beside = import.meta.url;"]);
-    write("real/mock-factory.test.js", [
+    // a mock that names nothing fails only an import of it, and the name in a mock is not a load error's name
+    write("mock-unresolved.test.js", [
       'import { vi } from "vitest";',
-      'import { load, resolved, url } from "virtual:factory";',
-      'vi.mock("virtual:factory", () => ({ load: () => import("./beside.mjs"), url: import.meta.url,',
-      '  resolved: import.meta.resolve("./beside.mjs") }));',
+      'import { v } from "./real/mocked.mjs";',
+      ...["no-such-package", "./no-such-file.mjs"].map((path) => `vi.mock("${path}", () => ({ v: 2 }));`),
+      'vi.unmock("named");',
       'test("mock", async () => {',
-      "  expect([(await load()).beside, url]).toEqual([resolved, import.meta.url]);",
-      '  expect(resolved).toBe(import.meta.resolve("./beside.mjs"));',
+      "  expect(v).toBe(1);",
+      '  await expect(import("no-such-package")).rejects.toThrow(\'bare module specifier "no-such-package"\');',
+      '  await expect(import("./real/invalid.json", { with: { type: "json" } })).rejects.toThrow("./real/invalid.json");',
       "});",
     ]);
-    for (const name of ["real", "linked"])
-      run(TESTRUNNER, "-P", "--no-progress", "--module", "virtual:factory=export {};", `${name}/mock-factory.test.js`);
+    write("real/invalid.json", ["{"]);
+    run(TESTRUNNER, "-P", "--no-progress", "--alias", "named=./real/invalid.json", "mock-unresolved.test.js");
+    // a factory's import() and import.meta resolve from the test file's real path, for a module at any address (#3790)
+    // whether a file of the same name is beside the mocked module or not
+    for (const path of ["real/beside.mjs", "real/inner/beside.mjs"])
+      write(path, ["export const beside = import.meta.url;"]);
+    for (const path of ["real/only.mjs", "real/inner/factory.mjs"]) write(path, ["export {};"]);
+    const factories: [string, string][] = [["virtual", "virtual:factory"], ["file", "./inner/factory.mjs"]];
+    for (const [name, specifier] of factories) {
+      write(`real/mock-factory-${name}.test.js`, [
+        'import { vi } from "vitest";',
+        `import { load, only, resolved, url } from "${specifier}";`,
+        `vi.mock("${specifier}", () => ({ load: () => import("./beside.mjs"), only: () => import("./only.mjs"),`,
+        '  resolved: import.meta.resolve("./beside.mjs"), url: import.meta.url }));',
+        'test("mock", async () => {',
+        "  expect([(await load()).beside, url]).toEqual([resolved, import.meta.url]);",
+        '  expect(resolved).toBe(import.meta.resolve("./beside.mjs"));',
+        '  expect(await only()).toBe(await import("./only.mjs"));',
+        "});",
+      ]);
+      for (const directory of ["real", "linked"])
+        run(TESTRUNNER, "-P", "--no-progress", "--module", "virtual:factory=export {};",
+          `${directory}/mock-factory-${name}.test.js`);
+    }
     // two files whose names differ only in case are two modules, where the volume keeps such names apart
     write("real/twin.mjs", ["export const v = 1;"]);
     if (!existsSync(join(real, "TWIN.mjs"))) {
