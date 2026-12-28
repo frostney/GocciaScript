@@ -16,7 +16,8 @@ unit Goccia.Artifact;
     module   a Module's record (TModuleInfo); a Script's import text (ScriptImportSource, an explicit Script's
              imports run as a module first)
     template the top-level template and, nested, every function in it (each upvalue: its descriptor, then the
-             name of the binding it captures)
+             name of the binding it captures; then its source text, and the length of the rest of it, its body: the
+             code, the tables and the functions in it, which a host's load can leave for the first call)
   Strings are UTF-16 code units, a u32 length first (-1: none). Constants carry an explicit kind (a double,
   an int32, undefined, null, a boolean, a string or a BigInt's decimal text): never raw value bits, which
   could forge a pointer or a hole. A tagged template's site number is stored relative to the file's first
@@ -32,7 +33,7 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 211;
+  GOCCIA_GBC_VERSION = 212;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
   { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
@@ -57,14 +58,28 @@ type
   hold (a lazy function not compiled yet, a constant of another kind, a filled inline cache) and for a file larger
   than GOCCIA_GBC_MAX_FILE_BYTES, which every reader refuses }
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
-{ reads and verifies Size bytes at Data (borrowed for the call only): False with Err set when they are not a
-  valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
-  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address).
-  A suspension's live register count is the compiler's proof, which a file cannot be trusted to carry: the verifier
-  sets it to every register, unless KeepSuspensionLiveness says the bytes are this engine's own (Goccia.Modules'
-  compiled module cache, which only passes bytes it knows this process wrote). }
+type
+  TGocciaArtifactLoadOption = (
+    { the bytes are this engine's own (Goccia.Modules' compiled module cache, which only passes bytes it knows this
+      process wrote): a suspension's live register count is taken from them. It is the compiler's proof, which a file
+      cannot be trusted to carry, so without this the verifier sets it to every register. }
+    aloKeepSuspensionLiveness,
+    { Data stays where it is, unchanged, until this thread's engine is done with (a host's own bytecode, linked into
+      its program): a function in it is read and verified on its first call, a class constructor and a field initializer
+      with what holds it. A body the reader or the verifier refuses is that call's SyntaxError. }
+    aloLazyBodies,
+    { the functions' source texts are left out: Function.prototype.toString answers as for a built-in }
+    aloWithoutSource);
+  TGocciaArtifactLoadOptions = set of TGocciaArtifactLoadOption;
+
+{ reads and verifies Size bytes at Data (borrowed for the call only, but for aloLazyBodies): False with Err set when they
+  are not a valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
+  long as it); their ModuleId is ModuleId and their SourceName RuntimeName (the module's logical address). }
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
-  out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean = False): Boolean;
+  out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions = []): Boolean;
+{ reads and verifies the body of T, a function an aloLazyBodies load left for its first call (T^.Lazy a PLazyStub with
+  Bodies set): False with an exception pending when the file's bytes are refused }
+function ReadArtifactBody(T: PFuncTemplate): Boolean;
 { whether the bytes start as a bytecode file of any engine (the magic) }
 function LooksLikeArtifact(Data: PByte; Size: Int64): Boolean;
 { the source path a bytecode file of this engine records (its header only, checked as LoadArtifact checks it):
@@ -84,7 +99,7 @@ implementation
 
 uses
   TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
-  Goccia.ThreadState, Goccia.TextSemantics, Goccia.StringHash;
+  Goccia.Lazy, Goccia.ThreadState, Goccia.TextSemantics, Goccia.StringHash;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -226,7 +241,7 @@ begin
 end;
 
 procedure TWriter.Template(T, Parent: PFuncTemplate; Depth: Integer);
-var I, K, Flags, Start, Len: Integer; V: TValue; Ins_: QWord; Src: string; IC: PPropIC;
+var I, K, Flags, Start, Len: Integer; BodyAt: Int64; BodyLen: Integer; V: TValue; Ins_: QWord; Src: string; IC: PPropIC;
 begin
   if T^.Lazy <> nil then raise EGocciaArtifact.Create('a function not compiled yet (lazy)');
   Str(T^.Name);
@@ -249,6 +264,33 @@ begin
       raise EGocciaArtifact.Create('an upvalue without the name of the binding it captures');
     Str(T^.UpvalNames[I]);
   end;
+  { Function.prototype.toString: a range of one of the sources, or text of its own }
+  if T^.SourceRange.GetRange(Src, Start, Len) then
+  begin
+    U8(1);
+    I32(SourceIndex(Src));
+    I32(Start);
+    I32(Len);
+  end
+  else
+  begin
+    U8(0);
+    Text(T^.SourceRange.Get);
+  end;
+  { a class's field initializer is a function of the constructor's parent too (Goccia.Compiler makes its closure
+    there): its index among the parent's children, -1 for none }
+  K := -1;
+  if T^.FieldInit <> nil then
+  begin
+    if Parent <> nil then
+      for I := 0 to High(Parent^.Children) do
+        if Parent^.Children[I] = T^.FieldInit then begin K := I; Break; end;
+    if K < 0 then raise EGocciaArtifact.Create('a field initializer that is not a function of its class''s scope');
+  end;
+  I32(K);
+  { the body's length, set once it is written }
+  I32(0);
+  BodyAt := S.Size;
   { code: a tagged template's site relative to the file's first }
   I32(T^.CodeLen); I32(T^.EntryPC);
   for I := 0 to T^.CodeLen - 1 do
@@ -311,32 +353,12 @@ begin
   end;
   I32(Length(T^.GdiFuncs));
   for I := 0 to High(T^.GdiFuncs) do Str(T^.GdiFuncs[I]);
-  { Function.prototype.toString: a range of one of the sources, or text of its own }
-  if T^.SourceRange.GetRange(Src, Start, Len) then
-  begin
-    U8(1);
-    I32(SourceIndex(Src));
-    I32(Start);
-    I32(Len);
-  end
-  else
-  begin
-    U8(0);
-    Text(T^.SourceRange.Get);
-  end;
   I32(Length(T^.Children));
   for I := 0 to High(T^.Children) do Template(T^.Children[I], T, Depth + 1);
-  { a class's field initializer is a function of the constructor's parent too (Goccia.Compiler makes its closure
-    there): its index among the parent's children, -1 for none }
-  K := -1;
-  if T^.FieldInit <> nil then
-  begin
-    if Parent <> nil then
-      for I := 0 to High(Parent^.Children) do
-        if Parent^.Children[I] = T^.FieldInit then begin K := I; Break; end;
-    if K < 0 then raise EGocciaArtifact.Create('a field initializer that is not a function of its class''s scope');
-  end;
-  I32(K);
+  BodyLen := S.Size - BodyAt;
+  S.Position := BodyAt - SizeOf(BodyLen);
+  I32(BodyLen);
+  S.Position := S.Size;
 end;
 
 const
@@ -488,12 +510,24 @@ type
     { a count of items at least MinBytes each, checked against what is left }
     function Count(MinBytes: Integer): Integer;
     function Text: UnicodeString;
+    { past a text, unread }
+    procedure SkipText;
     function Str: PStr;
   end;
 
 procedure Fail(const Msg: string);
 begin
   raise EGocciaArtifact.Create(Msg);
+end;
+
+procedure TReader.SkipText;
+var N: Integer;
+begin
+  N := I32;
+  if N < -1 then Fail('invalid string length in bytecode file');
+  if N <= 0 then Exit;
+  Need(Int64(N) * 2);
+  Inc(P, N * 2);
 end;
 
 procedure TReader.Need(N: Int64);
@@ -541,11 +575,16 @@ begin
 end;
 
 type
-  TLoadState = record
+  { what reading a function of a file needs beside its bytes: one for a load, kept by the stubs of the functions it left
+    for their first call }
+  TLoadState = class(TInterfacedObject)
+  public
     Sources: array of UnicodeString;
     SiteBase, SiteCount: Integer;
     RuntimeName: UnicodeString;
     ModuleId: Integer;
+    Limit: PByte;
+    Options: TGocciaArtifactLoadOptions;
   end;
 
 function ValidBigIntText(const S: UnicodeString): Boolean;
@@ -559,11 +598,15 @@ begin
     if (S[I] < '0') or (S[I] > '9') then Exit(False);
 end;
 
+procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer); forward;
+procedure ReadStubBody(T: PFuncTemplate; Depth: Integer); forward;
+procedure DropStub(T: PFuncTemplate); forward;
+procedure VerifyTree(T: PFuncTemplate; IsTop: Boolean); forward;
+
 { FieldInitIdx: the template's field initializer as an index among its parent's children (-1 none), which the
   parent resolves }
-function ReadTemplate(var R: TReader; var St: TLoadState; Depth: Integer; out FieldInitIdx: Integer): PFuncTemplate;
-var T: PFuncTemplate; I, N, Flags, SrcIdx, Start, Len, Site: Integer; Ins_, Bits: QWord; Kind, B: Byte;
-  BigText: UnicodeString; P: PStr; FI: array of Integer;
+function ReadTemplate(var R: TReader; St: TLoadState; Depth: Integer; out FieldInitIdx: Integer): PFuncTemplate;
+var T: PFuncTemplate; I, Flags, SrcIdx, Start, Len: Integer; B: Byte; Rest: PByte; Stub: PLazyStub;
 begin
   if Depth > GOCCIA_GBC_MAX_DEPTH then Fail(Format('functions nested more than %d deep', [GOCCIA_GBC_MAX_DEPTH]));
   New(T);
@@ -600,6 +643,47 @@ begin
     T^.UpvalNames[I] := R.Str;
     if (T^.UpvalNames[I] = nil) or (T^.UpvalNames[I]^.Len = 0) then Fail('invalid upvalue name in bytecode file');
   end;
+  case R.U8 of
+    0: if aloWithoutSource in St.Options then R.SkipText else T^.SourceRange.SetText(R.Text);
+    1:
+      begin
+        SrcIdx := R.I32; Start := R.I32; Len := R.I32;
+        if (SrcIdx < 0) or (SrcIdx > High(St.Sources)) or (Start < 0) or (Len < 0) or
+           (not (aloWithoutSource in St.Options) and (Int64(Start) + Len > Length(St.Sources[SrcIdx]))) then
+          Fail('invalid source range in bytecode file');
+        if (Len > 0) and not (aloWithoutSource in St.Options) then T^.SourceRange.SetRange(St.Sources[SrcIdx], Start, Len);
+      end;
+  else
+    Fail('invalid source text tag in bytecode file');
+  end;
+  T^.SourceName := St.RuntimeName;
+  T^.ModuleId := St.ModuleId;
+  FieldInitIdx := R.I32;
+  if FieldInitIdx < -1 then Fail('invalid field initializer in bytecode file');
+  if (FieldInitIdx >= 0) and (Depth = 1) then Fail('field initializer on a top level in bytecode file');
+  Rest := R.P + SizeOf(Integer);
+  Len := R.Count(1);
+  Inc(Rest, Len);
+  if (aloLazyBodies in St.Options) and (Depth > 1) and not T^.IsClassCtor then
+  begin
+    New(Stub);
+    Stub^.Src := nil;
+    Stub^.SnapPos := R.P;
+    Stub^.Bodies := St;
+    T^.Lazy := Stub;
+    T^.FastCall := False;
+    R.P := Rest;
+    Exit;
+  end;
+  ReadBody(R, St, T, Depth);
+  if R.P <> Rest then Fail('a function of another length than its bytecode file says');
+end;
+
+{ what a function's head leaves: its code, tables and functions }
+procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer);
+var I, N, Site: Integer; Ins_, Bits: QWord; Kind, B: Byte; BigText: UnicodeString; P: PStr; FI: array of Integer;
+  Init: PFuncTemplate;
+begin
   T^.CodeLen := R.Count(8);
   T^.EntryPC := R.I32;
   SetLength(T^.Code, T^.CodeLen);
@@ -688,21 +772,6 @@ begin
   end;
   SetLength(T^.GdiFuncs, R.Count(4));
   for I := 0 to High(T^.GdiFuncs) do T^.GdiFuncs[I] := R.Str;
-  case R.U8 of
-    0: T^.SourceRange.SetText(R.Text);
-    1:
-      begin
-        SrcIdx := R.I32; Start := R.I32; Len := R.I32;
-        if (SrcIdx < 0) or (SrcIdx > High(St.Sources)) or (Start < 0) or (Len < 0) or
-           (Int64(Start) + Len > Length(St.Sources[SrcIdx])) then
-          Fail('invalid source range in bytecode file');
-        if Len > 0 then T^.SourceRange.SetRange(St.Sources[SrcIdx], Start, Len);
-      end;
-  else
-    Fail('invalid source text tag in bytecode file');
-  end;
-  T^.SourceName := St.RuntimeName;
-  T^.ModuleId := St.ModuleId;
   SetLength(T^.Children, R.Count(4));
   SetLength(FI, Length(T^.Children));
   for I := 0 to High(T^.Children) do T^.Children[I] := nil;
@@ -712,11 +781,15 @@ begin
     if FI[I] >= 0 then
     begin
       if (FI[I] > High(T^.Children)) or (FI[I] = I) then Fail('invalid field initializer in bytecode file');
-      T^.Children[I]^.FieldInit := T^.Children[FI[I]];
+      Init := T^.Children[FI[I]];
+      { a construction reads more of it than a call's frame does. It is verified with the function read here }
+      if Init^.Lazy <> nil then
+      begin
+        ReadStubBody(Init, Depth + 1);
+        DropStub(Init);
+      end;
+      T^.Children[I]^.FieldInit := Init;
     end;
-  FieldInitIdx := R.I32;
-  if FieldInitIdx < -1 then Fail('invalid field initializer in bytecode file');
-  if (FieldInitIdx >= 0) and (Depth = 1) then Fail('field initializer on a top level in bytecode file');
   { the cached parts: constant and IC bases, the call and capture flags }
   FinishTemplate(T);
 end;
@@ -785,6 +858,22 @@ const
   { registers an instruction can name (A and B are 16-bit) }
   MAX_REGS = $FFFF;
 
+{ reads the body of T that the load left in its stub, which stays }
+procedure ReadStubBody(T: PFuncTemplate; Depth: Integer);
+var R: TReader; St: TLoadState;
+begin
+  St := PLazyStub(T^.Lazy)^.Bodies as TLoadState;
+  R.P := PLazyStub(T^.Lazy)^.SnapPos;
+  R.Limit := St.Limit;
+  ReadBody(R, St, T, Depth);
+end;
+
+procedure DropStub(T: PFuncTemplate);
+begin
+  Dispose(PLazyStub(T^.Lazy));
+  T^.Lazy := nil;
+end;
+
 procedure Reject(T: PFuncTemplate; PC: Integer; const Msg: string);
 var N: UnicodeString;
 begin
@@ -795,8 +884,8 @@ begin
     raise EGocciaArtifact.CreateFmt('invalid bytecode in %s: %s', [string(N), Msg]);
 end;
 
-{ the template-level invariants: register layout, tables, upvalues against the parent }
-procedure VerifyTemplateShape(T, Parent: PFuncTemplate; IsTop: Boolean);
+{ the invariants of a function's head: its register layout, and its upvalues against the parent, which makes its closure }
+procedure VerifyHead(T, Parent: PFuncTemplate; IsTop: Boolean);
   procedure OptReg(R: Integer; const What: string);
   begin
     if (R < -1) or (R >= T^.MaxRegs) then Reject(T, -1, Format('%s register %d outside 0..%d', [What, R, T^.MaxRegs - 1]));
@@ -813,6 +902,29 @@ begin
   OptReg(T^.NewTargetReg, 'new.target');
   OptReg(T^.AsyncReg, 'promise');
   if T^.Length < 0 then Reject(T, -1, 'negative length');
+  if IsTop then
+  begin
+    if not T^.TopLevel then Reject(T, -1, 'top level not marked so');
+    if Length(T^.Upvals) <> 0 then Reject(T, -1, 'top level with upvalues');
+  end
+  else
+  begin
+    if T^.TopLevel then Reject(T, -1, 'nested function marked as a top level');
+    for I := 0 to High(T^.Upvals) do
+      if T^.Upvals[I].FromParentLocal then
+      begin
+        if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index >= Parent^.MaxRegs) then
+          Reject(T, -1, Format('upvalue %d names register %d of its parent', [I, T^.Upvals[I].Index]));
+      end
+      else if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index > High(Parent^.Upvals)) then
+        Reject(T, -1, Format('upvalue %d names upvalue %d of its parent', [I, T^.Upvals[I].Index]));
+  end;
+end;
+
+{ the invariants of its body's tables }
+procedure VerifyTables(T: PFuncTemplate; IsTop: Boolean);
+var I: Integer;
+begin
   if T^.CodeLen < 1 then Reject(T, -1, 'no code');
   if (T^.EntryPC < 0) or (T^.EntryPC >= T^.CodeLen) then Reject(T, -1, Format('entry %d outside the code', [T^.EntryPC]));
   for I := 0 to High(T^.CallSites) do
@@ -838,35 +950,23 @@ begin
     if T^.GdiTypedVars[I] = nil then Reject(T, -1, 'typed global var without a name');
   if ((Length(T^.GdiLexTypes) <> 0) or (Length(T^.GdiTypedVars) <> 0)) and (T^.GdiKind = 0) then
     Reject(T, -1, 'global declaration types without global declarations');
-  if (T^.GdiKind <> 0) and not (IsTop and T^.TopLevel) then Reject(T, -1, 'global declarations outside a top level');
-  if IsTop then
-  begin
-    if not T^.TopLevel then Reject(T, -1, 'top level not marked so');
-    if Length(T^.Upvals) <> 0 then Reject(T, -1, 'top level with upvalues');
-  end
-  else
-  begin
-    if T^.TopLevel then Reject(T, -1, 'nested function marked as a top level');
-    for I := 0 to High(T^.Upvals) do
-      if T^.Upvals[I].FromParentLocal then
-      begin
-        if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index >= Parent^.MaxRegs) then
-          Reject(T, -1, Format('upvalue %d names register %d of its parent', [I, T^.Upvals[I].Index]));
-      end
-      else if (T^.Upvals[I].Index < 0) or (T^.Upvals[I].Index > High(Parent^.Upvals)) then
-        Reject(T, -1, Format('upvalue %d names upvalue %d of its parent', [I, T^.Upvals[I].Index]));
-  end;
+  if (T^.GdiKind <> 0) and not IsTop then Reject(T, -1, 'global declarations outside a top level');
 end;
 
 procedure VerifyCode(T: PFuncTemplate); forward;
 
-procedure VerifyTree(T, Parent: PFuncTemplate; IsTop: Boolean);
+procedure VerifyTree(T: PFuncTemplate; IsTop: Boolean);
 var I: Integer;
 begin
-  VerifyTemplateShape(T, Parent, IsTop);
+  VerifyTables(T, IsTop);
   VerifyCode(T);
   { a field initializer is one of the parent's children (the reader made it so): verified as that }
-  for I := 0 to High(T^.Children) do VerifyTree(T^.Children[I], T, False);
+  for I := 0 to High(T^.Children) do
+  begin
+    VerifyHead(T^.Children[I], T, False);
+    { one left for its first call is verified then }
+    if T^.Children[I]^.Lazy = nil then VerifyTree(T^.Children[I], False);
+  end;
 end;
 
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
@@ -1132,7 +1232,7 @@ begin
 end;
 
 threadvar
-  { LoadArtifact's KeepSuspensionLiveness, for the verifier }
+  { LoadArtifact's aloKeepSuspensionLiveness, for the verifier }
   KeepLiveness: Boolean;
 
 procedure VerifyArtifact(const A: TGocciaArtifact);
@@ -1145,7 +1245,8 @@ begin
     Scramble(A.Top);
   end;
   VerifyModuleInfo(A);
-  VerifyTree(A.Top, nil, True);
+  VerifyHead(A.Top, nil, True);
+  VerifyTree(A.Top, True);
 end;
 
 {$I Goccia.ArtifactVerify.inc}
@@ -1260,17 +1361,21 @@ begin
 end;
 
 function LoadArtifact(Data: PByte; Size: Int64; const RuntimeName: UnicodeString; ModuleId: Integer;
-  out A: TGocciaArtifact; var Err: UnicodeString; KeepSuspensionLiveness: Boolean): Boolean;
-var R: TReader; St: TLoadState; I: Integer;
+  out A: TGocciaArtifact; var Err: UnicodeString; Options: TGocciaArtifactLoadOptions): Boolean;
+var R: TReader; St: TLoadState; Held: IInterface; I: Integer;
 begin
   Result := False;
   A := Default(TGocciaArtifact);
-  KeepLiveness := KeepSuspensionLiveness;
+  KeepLiveness := aloKeepSuspensionLiveness in Options;
+  St := TLoadState.Create;
+  Held := St;
+  St.Options := Options;
   try
     ReadHead(R, Data, Size, A.SourcePath);
     ReadProfile(R, A.Profile, A.Unrestricted);
     SetLength(St.Sources, R.Count(4));
-    for I := 0 to High(St.Sources) do St.Sources[I] := R.Text;
+    for I := 0 to High(St.Sources) do
+      if aloWithoutSource in Options then R.SkipText else St.Sources[I] := R.Text;
     St.SiteCount := R.I32;
     if (St.SiteCount < 0) or (St.SiteCount > $7FFFFF) then Fail('invalid tagged template count in bytecode file');
     { each site is an instruction of the code that follows }
@@ -1286,6 +1391,7 @@ begin
       Fail('invalid bytecode file kind');
     end;
     if (A.Info <> nil) <> (A.Profile.SourceType = bstModule) then Fail('bytecode file kind does not match its goal');
+    St.Limit := R.Limit;
     A.Top := ReadTemplate(R, St, 1, I);
     if R.P <> R.Limit then Fail('trailing data in bytecode file');
     VerifyArtifact(A);
@@ -1301,6 +1407,28 @@ begin
     end;
   end;
   KeepLiveness := False;
+end;
+
+function ReadArtifactBody(T: PFuncTemplate): Boolean;
+begin
+  Result := True;
+  KeepLiveness := aloKeepSuspensionLiveness in (PLazyStub(T^.Lazy)^.Bodies as TLoadState).Options;
+  try
+    try
+      { a body that is refused leaves the stub: none of its instructions can run, and the next call is refused too }
+      ReadStubBody(T, 2);
+      VerifyTree(T, False);
+      DropStub(T);
+    except
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then raise;
+        Result := ThrowError('SyntaxError', UnicodeString(E.Message));
+      end;
+    end;
+  finally
+    KeepLiveness := False;
+  end;
 end;
 
 initialization

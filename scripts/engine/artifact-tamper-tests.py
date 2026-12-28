@@ -648,6 +648,20 @@ TYPED_NAME = 'qzxTypedGlobal'
 TYPED_FLAGS = ['--strict-types', '--compat-var']
 
 
+def body_lengths(data, at, end):
+    """where the lengths of the function bodies stand that hold the byte at and end at end: a body's length, an i32,
+    is written right before it"""
+    return [off for off in range(at - 3) if off + 4 + struct.unpack_from('<i', data, off)[0] == end]
+
+
+def with_part(data, at, old, new, lengths):
+    """data with the bytes old at at replaced by new, and the lengths of the bodies around them set to match"""
+    grown = bytearray(data)
+    for off in lengths:
+        struct.pack_into('<i', grown, off, struct.unpack_from('<i', data, off)[0] + len(new) - len(old))
+    return bytes(grown[:at]) + new + bytes(grown[at + len(old):])
+
+
 def run_typed_global_case(tmp):
     """a typed global var's entry (count u32, name as a u32 length and UTF-16 code units, type code u8) with its
     name replaced by none (length -1)"""
@@ -663,8 +677,14 @@ def run_typed_global_case(tmp):
     entry = struct.pack('<I', 1) + name + struct.pack('<I', 1) + name + bytes([1])
     if data.count(entry) != 1:
         return 'found the global var tables %d times, expected once (has the encoding changed?)' % data.count(entry)
-    data = data.replace(entry, struct.pack('<I', 1) + name + struct.pack('<Ii', 1, -1) + bytes([1]))
-    open(gbc, 'wb').write(data)
+    # after the tables: no functions, declared or nested, and the script's body ends
+    at = data.index(entry)
+    end = at + len(entry) + 2 * 4
+    lengths = body_lengths(data, at, end)
+    if data[at + len(entry):end] != bytes(8) or len(lengths) != 1:
+        return 'found the lengths of %d bodies around the tables, expected 1 (has the encoding changed?)' % len(lengths)
+    nameless = struct.pack('<I', 1) + name + struct.pack('<Ii', 1, -1) + bytes([1])
+    open(gbc, 'wb').write(with_part(data, at, entry, nameless, lengths))
     p = subprocess.run([RUNNER] + TYPED_FLAGS + [gbc], capture_output=True, timeout=120)
     out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
     if p.returncode == 0 or 'typed global var without a name' not in out:
@@ -1151,8 +1171,18 @@ def run_upval_count_case(tmp):
         return 'found the closure\'s upvalue table %d times, expected once (has the encoding changed?)' % len(found)
     idx, entry = found[0]
     descriptor = struct.pack('<B', 1) + struct.pack('<i', idx) + name
+    # after the table: the source range (its kind, 1, and three numbers), the field initializer's index and the
+    # length of the body, which ends the closure. The two functions around it have it as their last child, so
+    # their bodies end there too, and the lengths written before those have to grow with the table
+    at = data.index(entry)
+    after = at + len(entry) + 1 + 3 * 4 + 4
+    end = after + 4 + struct.unpack_from('<i', data, after)[0]
+    lengths = body_lengths(data, at, end)
+    if data[at + len(entry)] != 1 or len(lengths) != 2:
+        return 'found the lengths of %d bodies around the closure, expected 2 (has the encoding changed?)' % len(lengths)
     for count, want_ok in ((65536, True), (65537, False)):
-        open(gbc, 'wb').write(data.replace(entry, struct.pack('<I', count) + descriptor * count))
+        table = struct.pack('<I', count) + descriptor * count
+        open(gbc, 'wb').write(with_part(data, at, entry, table, lengths))
         p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
         out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
         if want_ok and (p.returncode != 0 or '5' not in out.split()):

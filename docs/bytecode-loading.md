@@ -70,6 +70,12 @@ Imports of `.gbc` files go through the module loader (`Goccia.Modules`): an expl
 
 Lower down, `Goccia.Artifact` provides `SaveArtifact` (a compiled Script or Module to bytes; it raises `EGocciaArtifact` for a template the format cannot hold, such as a lazy function not compiled yet, and for a file over the 64 MiB limit, [Validation](#validation)) and `LoadArtifact` (read and verify; the templates join the calling thread's current engine and live as long as it). Load and run bytecode on the engine's own thread, and where that thread has several engines, after `TGocciaEngine.MakeCurrent`.
 
+`LoadArtifact` takes options (`TGocciaArtifactLoadOptions`), none by default:
+
+- `aloLazyBodies` leaves each function for its first call: the load reads its name, parameters, registers and captures, and the call reads and verifies its code, tables and the functions in it. It is for bytecode a host links into its program and that a run calls little of, such as a large library loaded into each of several realms. The bytes are not copied: they must stay in place, unchanged, until the engine is freed. A class constructor and the class's field initializers are read with the function that makes the class. A body the reader or the verifier refuses is a `SyntaxError` at each call of its function, and nothing of it runs; without the option, the whole file is refused at the load.
+- `aloWithoutSource` leaves out the functions' source texts, so `Function.prototype.toString` answers `function name() { [native code] }`, as for a built-in.
+- `aloKeepSuspensionLiveness` trusts the file's live register counts at suspensions. Only for bytes this process wrote itself and kept intact: the compiled module cache uses it.
+
 Not supported yet: `.gbc` test files in GocciaTestRunner and `.gbc` benchmark files in GocciaBenchmarkRunner.
 
 ## Output layout and collision checks

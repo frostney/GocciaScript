@@ -419,7 +419,7 @@ begin
     end;
     if Op in KIND_TRUSTING_OPS then T^.Trusting := True;
     { a suspension keeps every register (its live count, a compiler proof, becomes 0: all of them), unless the bytes
-      are this engine's own (LoadArtifact's KeepSuspensionLiveness) }
+      are this engine's own (LoadArtifact's aloKeepSuspensionLiveness) }
     if (Op in [opYield, opAwait, opYieldStar, opYieldStarAsync, opGenStart]) and not KeepLiveness then
       T^.Code[PC] := Ins(Op, A, B, 0);
   end;
