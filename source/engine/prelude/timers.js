@@ -363,8 +363,13 @@
   // while another timer is pending, leftovers dropped. Under fake timers, installed before the drain or by one of its
   // callbacks, it runs only the host timers, which the fake members do not reach: the faked ones are the fake timers'
   // API's to run. It has a budget of its own, and so have the hooks that run after it
-  async function drainTest() {
-    refill();
+  // collected: a drain while the suites are collected (ADR 0392), which spends what is left of the budget and leaves it
+  // so, for one limit across the load and every pass of the collection (the test runner refills it once the collection
+  // ends): a chain the load stopped at the limit is not started again before the tests, and timers that keep
+  // registering suites cannot keep the collection going. What is left once nothing else runs stays queued, an interval
+  // the file started say
+  async function drainTest(collected = false) {
+    if (!collected) refill();
     for (let waits = 0; ;) {
       const tasks = shared.fetchTasks;
       if (tasks !== undefined && tasks.pending()) {
@@ -378,8 +383,10 @@
       await yieldTask();
     }
     const p = takeError();
-    discard();
-    refill();
+    if (!collected) {
+      discard();
+      refill();
+    }
     return p;
   }
   function yieldTask() { return new Promise((resolve) => { append(hostTasks, resolve); }); }
@@ -566,9 +573,10 @@
   };
   if (exposed) shared.hostModules['goccia:timers'] = () => timersModule;
   // the test runner, after a unit: what it left on the real timers does not run (fake timers are the suite's), and the
-  // exception kept for it is no other unit's
-  function discard() {
-    parked = null;
+  // exception kept for it is no other unit's. keepError: the host, when the timers spent the limit inside a unit (ADR
+  // 0347), which keeps the exception for the unit to report with the limit's error
+  function discard(keepError = false) {
+    if (!keepError) parked = null;
     if (!fake) dropAll();
     else MapPrototypeForEach(queue, (t) => { if (!faked(t)) MapPrototypeDelete(queue, t.id); });
   }
@@ -576,6 +584,14 @@
   // loop, its drain say, which would go on inside the next test
   function abandon() {
     discard();
+    hostTasks.length = 0;
+  }
+  // the test runner, after a unit (a test, a suite's callback) whose wait it ended: the real timers the unit started, and
+  // those their callbacks started, go with what waited for a turn, so none of it fires in the next unit's time or spends
+  // its limit; the timers of the units before it, an interval the file's own code started among them, stay
+  function abandonOwn() {
+    parked = null;
+    MapPrototypeForEach(queue, (t) => { if (t.root >= unitFrom && (!fake || !faked(t))) MapPrototypeDelete(queue, t.id); });
     hostTasks.length = 0;
   }
   // a test's or a describe's own deadline stopped its code wherever it was, a callback's or the queue's here: what that
@@ -595,7 +611,7 @@
   }
   // the host, after a limit or a stop request ended an entry, whose timers it dropped
   function stopped() { interrupted({ nesting: 0, ticks: 0, depth: 0 }); }
-  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, running, interrupted, count: () => MapPrototypeGetSize(queue),
+  shared.timers = { fireNext, setPaced, stopped, startTurn, fireDue, untilDue, pass, drainTest, begin, takeError, strays, refill, add, clear, discard, abandon, abandonOwn, running, interrupted, count: () => MapPrototypeGetSize(queue),
     queue, oneShots, intervals, hostTasks, rearmed, settle };
   if (exposed) shared.runtimeGlobals.push('setTimeout', 'setInterval', 'clearTimeout', 'clearInterval');
 })

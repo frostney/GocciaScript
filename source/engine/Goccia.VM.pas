@@ -401,6 +401,10 @@ threadvar
     (Goccia.Clone) }
   LimitTimersEnd: Boolean;
 
+{ ends the threads of the timers that wait for a run, which no engine needs: before a library with the engine is
+  unloaded, because a thread cannot end while the system unloads it. From any thread }
+procedure EndIdleLimitTimers;
+
 { Execution limits for the next run: a timeout in milliseconds and an instruction budget, each 0 for none. A spent
   limit aborts the run: a pending Error ('Execution timed out after Nms', 'Execution exceeded instruction limit
   of N') that no handler catches, with Aborting set. LimitsDisarm ends them (and clears an abort) but preserves a
@@ -1282,15 +1286,14 @@ begin
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
 
+{ without try, though nothing here raises: it writes a thread variable, and a host's thread that only stops engines must
+  have none of the runtime's (goccia_stop) }
 procedure TRunAbortSignal.Request;
 begin
   EnterCriticalSection(FLock);
-  try
-    InterlockedExchange(FRequested, 1);
-    Publish;
-  finally
-    LeaveCriticalSection(FLock);
-  end;
+  InterlockedExchange(FRequested, 1);
+  Publish;
+  LeaveCriticalSection(FLock);
 end;
 
 procedure TRunAbortSignal.Bind(AInterrupt, AFrameLimit: PLongInt);
@@ -2701,16 +2704,18 @@ begin
   {$IFDEF GOCCIA_NO_THREADS}T.Free;{$ELSE}EndLimitTimer(T);{$ENDIF}
 end;
 
-{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 procedure EndIdleLimitTimers;
+{$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
 var T: TLimitTimer;
+{$ENDIF}
 begin
+  {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
   repeat
     T := TakeIdleLimitTimer;
     if T <> nil then EndLimitTimer(T);
   until T = nil;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 { the reserve this engine did not spend goes back to the job, and the engine lets go of the budget: when its limits
   disarm, and when the VM or its thread ends with them still armed }

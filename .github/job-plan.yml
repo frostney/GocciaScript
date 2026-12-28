@@ -91,6 +91,7 @@ workflows:
       reads: ["@engine"]
       checks:
         - scripts/generate-preludes.pas
+        - scripts/library/generate-interface.pas
         - scripts/test-build-hooks.py
         - scripts/test-yaml-compliance-runner.py
         - tests/compliance/yaml-test-suite.pin

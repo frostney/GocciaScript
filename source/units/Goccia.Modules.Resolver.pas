@@ -332,7 +332,7 @@ var
   Package: TGocciaMaterializedPackage;
 begin
   ResetCompanionResolution;
-  if HostPathHasNul(AModulePath) then
+  if HostPathIsMalformed(AModulePath) then
     raise EModuleNotFound.CreateNotFound(AModulePath, '');
   { A package names its own files by relative specifier. An absolute path
     is let through to CheckPathCandidate, which keeps it inside the package:
@@ -469,6 +469,11 @@ var
   ImportsNode, ValueNode: TGocciaDataNode;
 begin
   ImportMapPath := ExpandHostFileName(APath);
+  { a path with an embedded NUL or an unpaired surrogate names no file: said
+    so, as a missing file under a UTF-8 locale may show a name that exists }
+  if HostPathIsMalformed(ImportMapPath) then
+    raise Exception.Create('Import map not found: ' + ImportMapPath + ' (' +
+      HOST_PATH_MALFORMED_REASON + ')');
   if not HostFileExists(ImportMapPath) then
     raise Exception.Create('Import map not found: ' + ImportMapPath);
 
