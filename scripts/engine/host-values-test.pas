@@ -36,6 +36,8 @@ type
 
 const
   { garbage enough to collect the young and the old }
+  { enough for a collection now and then, and at each use with a small nursery }
+  SOME_LITTER = 'for (const i of Array(2000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
   LITTER = 'for (const i of Array(20000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
 
 var
@@ -208,7 +210,7 @@ end;
 procedure CheckFetch(AHost: THost);
 var H: TGocciaHandle; R: TGocciaRunResult;
 begin
-  H := AHost.Value('(async ({ url, headers }) => { ' + LITTER + 'await null; return { headers, body: url.slice(-2) }; })');
+  H := AHost.Value('(async ({ url, headers }) => { ' + SOME_LITTER + 'await null; return { headers, body: url.slice(-2) }; })');
   AHost.Engine.SetFetchHandler(H);
   AHost.V.Release(H);
   { more than are asked at a time }

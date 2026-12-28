@@ -190,7 +190,7 @@ begin
 end;
 
 { the function called for the question AIndex }
-function AskQuestion(const ASettle: TValue; AIndex: Integer): Boolean;
+function AskQuestion(ASettle, AIndex: Integer): Boolean;
 var Base, Id: Integer; Request: TGocciaFetchTransportRequest; Responder: IGocciaFetchResponder;
 begin
   Id := Questions[AIndex].Id;
@@ -208,24 +208,24 @@ begin
     end;
     Request.Headers := nil;
     Request.Body := nil;
-    Result := CallSettle(ASettle, [MkInt(Id), MkInt(4), Handler, RootAt(TempTop - 1)]);
+    Result := CallSettle(RootAt(ASettle), [MkInt(Id), MkInt(4), Handler, RootAt(TempTop - 1)]);
   finally
     PopRoots(TempTop - Base);
   end;
 end;
 
-function RunFetchHandler(const ASettle: TValue): Boolean;
+{ RunFetchHandler, with the settle function in the root ASettle, because each call may move it }
+function RunQuestions(ASettle: Integer): Boolean;
 var I, Limit: Integer; Ids: array of Integer;
 begin
   Result := True;
-  if not IsCallable(ASettle) then Exit;
   if Length(Unwanted) > 0 then
   begin
     Ids := Unwanted;
     Unwanted := nil;
     PushRoot(MkPtr(NewArray(0, Length(Ids))));
     for I := 0 to High(Ids) do ArrayPush(ObjOf(RootAt(TempTop - 1)), MkInt(Ids[I]));
-    Result := CallSettle(ASettle, [MkInt(-1), MkInt(5), RootAt(TempTop - 1)]);
+    Result := CallSettle(RootAt(ASettle), [MkInt(-1), MkInt(5), RootAt(TempTop - 1)]);
     PopRoots(1);
     if not Result then Exit;
   end;
@@ -242,6 +242,17 @@ begin
       { the call may have taken some off the list }
       I := 0;
     end;
+end;
+
+function RunFetchHandler(const ASettle: TValue): Boolean;
+begin
+  if not IsCallable(ASettle) then Exit(True);
+  PushRoot(ASettle);
+  try
+    Result := RunQuestions(TempTop - 1);
+  finally
+    PopRoots(1);
+  end;
 end;
 
 { ---- the answer ---- }
