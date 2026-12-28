@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, Goccia.CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.EngineFault;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, Goccia.FileUtils, Goccia.TextEncoding, Goccia.TextSemantics, Goccia.ProcessEncoding, Goccia.ConsoleStreams, Goccia.EngineFault;
 
 type
   { GOCCIA_SAMPLE: every millisecond, the function of the innermost frame of the thread that runs the script. The
@@ -411,13 +411,16 @@ begin
 end;
 
 procedure TWatchdog.Execute;
-var Seen: TSeenFrames; Shown, Total, I, P, L: Integer; T: PFuncTemplate; Nm: UnicodeString;
+var Seen: TSeenFrames; Shown, Total, I, P, L: Integer; T: PFuncTemplate; Nm, Unsteady: UnicodeString;
 begin
   Sleep(Secs * 1000);
   if ReadRunFrames(TopAt, Base, Seen, Shown, Total) then
-    WriteLn(ErrOutput, 'watchdog: ', Total, ' frames')
+    Unsteady := ''
   else
-    WriteLn(ErrOutput, 'watchdog: ', Total, ' frames, changing while they were read; the ', Shown, ' that held still:');
+    Unsteady := UnicodeString(Format(', changing while they were read; the %d that held still:', [Shown]));
+  { each line takes the stream's lock, as the run writes on; one that cannot be written is dropped, so that the
+    watchdog ends the run even when stderr is closed }
+  WriteConsoleLine(True, UnicodeString(Format('watchdog: %d frames', [Total])) + Unsteady);
   for I := 0 to Shown - 1 do
   begin
     T := Seen[I].Tpl;
@@ -433,9 +436,8 @@ begin
       if (P >= 0) and (P < Length(T^.Lines)) then L := T^.Lines[P];
     end;
     if Nm = '' then Nm := '<anonymous>';
-    WriteLn(ErrOutput, '  ', UTF8Encode(Nm), ' line ', L);
+    WriteConsoleLine(True, '  ' + Nm + ' line ' + UnicodeString(IntToStr(L)));
   end;
-  Flush(ErrOutput);
   { from this thread, Halt would run unit finalization under the main thread, which is still running the script }
   TerminateProcessNow(9);
 end;

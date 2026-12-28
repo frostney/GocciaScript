@@ -64,6 +64,13 @@ if [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
 count();' "watchdog: 2 frames" $'\n  count line ' $'\n  <script> line 5'
 fi
 
+# with nowhere to print the frames, the run still ends with the watchdog's status
+printf '%s\n' 'const end = Date.now() + 20000;' 'while (Date.now() < end);' 'console.log("finished");' > "$D/closed.js"
+got=$(GOCCIA_WATCHDOG=1 timeout 30 "$ENGINE" "$D/closed.js" 2>&-); rc=$?
+if [ $rc -ne 9 ] || [ -n "$got" ]; then
+  fail "a closed stderr: exit $rc, want 9; output: $got"
+fi
+
 # the development sampler (GOCCIA_SAMPLE=1) reads the same frames: a run spent in one function attributes its samples
 # to it (#3713). It runs for a second, not for a number of steps: on a busy machine a run of 50 ms can end before the
 # sampler's thread is given a processor
