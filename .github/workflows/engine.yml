@@ -795,6 +795,12 @@ jobs:
             -obuild/charge-cut-nursery-test scripts/engine/charge-cut-nursery-test.pas
           timeout 120 build/charge-cut-nursery-test
 
+      - name: The collection before the memory limit counts what the nursery's cells take in old space
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
+          timeout 120 build/promoted-cells-limit-test
+
       - name: A chain of values holds what a plain list of the same operations holds, while the heap collects
         run: |
           scripts/engine/unit-fpc.sh engine -obuild/value-chain-test scripts/engine/value-chain-test.pas

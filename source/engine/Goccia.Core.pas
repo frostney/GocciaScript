@@ -349,9 +349,10 @@ procedure GCVisit(var V: TValue); inline;
 procedure GCVisitPtr(var P: Pointer);
 procedure CollectMinor;
 procedure CollectMajor;
-{ the nursery's bound under HeapCeiling: no more than the room the old space leaves under it (at least
-  NURSERY_MIN_ROOM), so that the collection that tests the limit runs before the heap can pass it. Never below the
-  cells allocated already (IsYoung tests against the bound); a minor collection applies it to the emptied nursery }
+{ the nursery's bound under HeapCeiling: no more than what old space can take of it under the ceiling, a cell taking up
+  to twice its bytes there (PromotedAtMost), and at least NURSERY_MIN_ROOM, so that the collection that tests the limit
+  runs before the heap can pass it. Never below the cells allocated already (IsYoung tests against the bound); a minor
+  collection applies it to the emptied nursery }
 procedure NurseryFitCeiling;
 { NurseryFitCeiling's bound after old space or the charged bytes grew without a minor collection (a cell born old, a
   charge): lowered to the room they leave, never raised and never below the cells allocated already, so the nursery's
@@ -1338,6 +1339,20 @@ const
   ClassSizes: array[0..NUM_CLASSES - 1] of Integer =
     (16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 256, 320, 384, 512, 768, 1024, 2048, 4096, 8192, 16384);
 
+{ the most bytes of old space the nursery's Used bytes take when all its cells survive: AllocOld gives each its size
+  class, which is less than twice a cell's size (the widest step, 8,200 bytes into 16,384) }
+function PromotedAtMost(Used: Int64): Int64; inline;
+begin
+  Result := Used * 2;
+end;
+
+{ the bytes the nursery may hold so that they fit into Room bytes of old space (PromotedAtMost's inverse) }
+function NurseryRoomFor(Room: Int64): Int64; inline;
+begin
+  if Room < NURSERY_MIN_ROOM * 2 then Exit(NURSERY_MIN_ROOM);
+  Result := Room shr 1;
+end;
+
 type
   PFreeCell = ^TFreeCell;
   TFreeCell = packed record
@@ -1533,12 +1548,12 @@ begin
   Result := (Size + 7) and not 7 <= (NurseryLimit - NurseryStart) div 16;
 end;
 
-{ a cell of OldSize bytes born old would pass the major trigger, or take old space, the nursery's used part (the cell
-  joins old space while those bytes are still held) and the charged bytes past the limit }
+{ a cell of OldSize bytes born old would pass the major trigger, or take old space, what the nursery's used part can
+  take there (the cell joins old space while those cells are still held) and the charged bytes past the limit }
 function OldCellCollects(OldSize: SizeInt): Boolean; inline;
 begin
   Result := (GCOldBytes + OldSize - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100))
-    or OverCeiling(OldSize + (NurseryTop - NurseryStart));
+    or OverCeiling(OldSize + PromotedAtMost(NurseryTop - NurseryStart));
 end;
 
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
@@ -1887,8 +1902,7 @@ begin
   if HeapCeiling > 0 then
   begin
     Room := HeapCeiling - GCOldBytes;
-    Room := Room - HeapChargedExternalBytes;
-    if Room < NURSERY_MIN_ROOM then Room := NURSERY_MIN_ROOM;
+    Room := NurseryRoomFor(Room - HeapChargedExternalBytes);
     if Room > Size then Room := Size;
   end;
   Lim := NurseryStart + Room;
@@ -1902,8 +1916,7 @@ var Room: Int64; Lim, Top: PByte;
 begin
   if (HeapCeiling <= 0) or InMinor then Exit;
   Room := HeapCeiling - GCOldBytes;
-  Room := Room - HeapChargedExternalBytes;
-  if Room < NURSERY_MIN_ROOM then Room := NURSERY_MIN_ROOM;
+  Room := NurseryRoomFor(Room - HeapChargedExternalBytes);
   if Room >= NurseryLimit - NurseryStart then Exit;
   Lim := NurseryStart + Room;
   Top := NurseryTop;
@@ -1944,6 +1957,8 @@ begin
   if Assigned(GCWeakRefHook) then GCWeakRefHook;
   RunGCFinalizeHooks;
   InMinor := False;
+  { the survivors, in their size classes, can take more than the nursery held }
+  if GCOldBytes > GCPeakBytes then GCPeakBytes := GCOldBytes;
   if GCVerify then
   begin
     VerifyShapesAfterMinor;
@@ -2120,8 +2135,18 @@ begin
 end;
 
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
+var Fits: Boolean;
 begin
-  if HeapHasRoom(Bytes) then
+  { HeapHasRoom's test, with the nursery's cells counted as what they can take in old space: they get there while the
+    allocation is held }
+  Fits := (HeapCeiling <= 0) or
+    (Bytes <= HeapCeiling - GCOldBytes - PromotedAtMost(NurseryTop - NurseryStart) - HeapChargedExternalBytes);
+  if not Fits then
+  begin
+    CollectMinor;
+    Fits := HeapHasRoom(Bytes);
+  end;
+  if Fits then
   begin
     ReserveRefusedBytes := 0;
     Exit(True);
@@ -2130,7 +2155,6 @@ begin
   ReserveCollecting := True;
   ReserveClearDue := False;
   try
-    CollectMinor;
     CollectMajor;
   finally
     ReserveCollecting := False;
@@ -2140,6 +2164,9 @@ begin
   begin
     Inc(HeapRefusals);
     if ReportBytes > 0 then HeapRefusedBytes := ReportBytes else HeapRefusedBytes := Bytes;
+    { the collection can have ended a few bytes within the limit: a shape or an atom the script's catch block makes
+      would take the heap past it, and the next allocation would refuse again (HeapNativeCharge) }
+    ChargeCheckAt := Max(ChargeCheckAt, GCOldBytes + HeapChargedExternalBytes + NURSERY_MIN_ROOM);
   end;
   ReserveRefusedBytes := 0;
   { the collection ended within the limit: room made is the clear it would have run; a reservation it could not make
