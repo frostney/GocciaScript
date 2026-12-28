@@ -927,3 +927,42 @@ void ffi_v2_capture_large_callback_result_on_foreign_thread(
   ffi_v2_last_large_callback_sum =
     call.result.first + call.result.second + call.result.third;
 }
+
+// -- Small aggregates on the stack ----------------------------------------
+//
+// The first eight integers fill the registers of every ABI, so `before`, the
+// aggregate and `after` are on the stack. A call gives before * 1e8 + parts *
+// 100 + after, which has the digits of each value in a place of its own.
+
+typedef struct { uint8_t first, second, third; } ffi_v2_bytes3;
+typedef struct { int32_t first; } ffi_v2_int1;
+typedef struct { int32_t first, second, third; } ffi_v2_int3;
+typedef union { ffi_v2_int3 as_ints; uint8_t as_bytes[12]; } ffi_v2_int3_union;
+
+#define FFI_V2_SPILLED(name, type, parts, ...) \
+  typedef double (*ffi_v2_spilled_##name##_callback)( \
+    int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, \
+    uint8_t, type, uint8_t \
+  ); \
+  double ffi_v2_spilled_##name( \
+    int32_t a, int32_t b, int32_t c, int32_t d, int32_t e, int32_t f, \
+    int32_t g, int32_t h, uint8_t before, type value, uint8_t after \
+  ) { \
+    if (a + b + c + d + e + f + g + h != 36) return -1.0; \
+    return before * 1e8 + (parts) * 100.0 + after; \
+  } \
+  double ffi_v2_call_spilled_##name##_callback( \
+    ffi_v2_spilled_##name##_callback callback \
+  ) { \
+    type value = __VA_ARGS__; \
+    return callback(1, 2, 3, 4, 5, 6, 7, 8, 9, value, 14); \
+  }
+
+FFI_V2_SPILLED(bytes3, ffi_v2_bytes3,
+  value.first * 1e4 + value.second * 1e2 + value.third, { 11, 12, 13 })
+FFI_V2_SPILLED(int1, ffi_v2_int1, value.first, { 111213 })
+FFI_V2_SPILLED(int3, ffi_v2_int3,
+  value.first * 1e4 + value.second * 1e2 + value.third, { 11, 12, 13 })
+FFI_V2_SPILLED(int3_union, ffi_v2_int3_union,
+  value.as_ints.first * 1e4 + value.as_ints.second * 1e2 + value.as_ints.third,
+  { { 11, 12, 13 } })
