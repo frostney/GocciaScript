@@ -313,9 +313,8 @@ begin
       P := QHat * UInt64(V[I]) + Carry;
       T := Int64(U[I + J]) - Int64(Cardinal(P));
       U[I + J] := Cardinal(T);
-      Carry := (P shr LIMB_BITS);
-      if T < 0 then
-        Carry := Carry + 1;
+      // The top bit of T is the borrow; a jump on it is mispredicted.
+      Carry := (P shr LIMB_BITS) + (UInt64(T) shr 63);
     end;
     T := Int64(U[J + N]) - Int64(Carry);
     U[J + N] := Cardinal(T);

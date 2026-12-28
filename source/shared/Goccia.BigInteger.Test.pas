@@ -1537,7 +1537,7 @@ begin
   Expect<String>(A.Divide(B).ToString).ToBe('2743709050692289985336075173425292156');
   Expect<String>(A.Modulo(B).ToString).ToBe('48217202920371253320500644384064885579');
 
-  { the trial quotient is one too large after its correction: added back }
+  { the trial quotient passes its check one too large: added back }
   A := TBigInteger.FromHexString('800000000000000000000003');
   B := TBigInteger.FromHexString('200000000000000000000001');
   Expect<String>(A.Divide(B).ToString).ToBe('3');
