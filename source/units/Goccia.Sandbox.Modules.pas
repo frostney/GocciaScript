@@ -98,19 +98,11 @@ begin
     Result := Base + '/' + Path;
 end;
 
-function HasSandboxTrailingSeparator(const APath: string): Boolean;
-var
-  Path: string;
-begin
-  Path := NormalizeSandboxPathSeparators(APath);
-  Result := (Path <> '') and (Path[Length(Path)] = '/');
-end;
-
 function EnsureSandboxTrailingSeparatorIfNeeded(const APath: string;
   const ANeedsTrailingSeparator: Boolean): string;
 begin
   Result := APath;
-  if ANeedsTrailingSeparator and not HasSandboxTrailingSeparator(Result) then
+  if ANeedsTrailingSeparator and not SandboxPathHasTrailingSeparator(Result) then
     Result := Result + '/';
 end;
 
@@ -247,7 +239,7 @@ begin
     Result := Path;
 
   Result := EnsureSandboxTrailingSeparatorIfNeeded(Result,
-    HasSandboxTrailingSeparator(Path));
+    SandboxPathHasTrailingSeparator(Path));
 end;
 
 function TGocciaSandboxModuleResolver.NormalizeImportBase(
