@@ -7,6 +7,12 @@ interface
 function GetMilliseconds: Int64;
 function GetNanoseconds: Int64;
 function GetEpochNanoseconds: Int64;
+{ The clock of deadlines and waits, in milliseconds. Setting the machine's
+  time does not move it. FPC's GetTickCount64 is such a clock except on macOS,
+  where it reads the wall clock: with the time set back by 15 seconds, a run
+  went on 15 seconds past its limit (#3774). A deadline and every reading
+  compared with it come from this function. }
+function GetTickMilliseconds: QWord;
 function FormatDuration(const ANanoseconds: Int64): string;
 
 implementation
@@ -98,6 +104,15 @@ end;
 function GetMilliseconds: Int64;
 begin
   Result := GetNanoseconds div 1000000;
+end;
+
+function GetTickMilliseconds: QWord;
+begin
+  {$IFDEF DARWIN}
+  Result := QWord(GetMilliseconds);
+  {$ELSE}
+  Result := GetTickCount64;
+  {$ENDIF}
 end;
 
 function GetEpochNanoseconds: Int64;

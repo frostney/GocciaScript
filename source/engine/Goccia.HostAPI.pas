@@ -2133,7 +2133,7 @@ end;
 { hrNow(): the system's monotonic time in milliseconds, whatever the script's clocks read: the deadlines of real I/O }
 function Host_HrNow(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkNumber(GetTickCount64);
+  Res := MkNumber(GetTickMilliseconds);
   Result := True;
 end;
 
@@ -5359,12 +5359,12 @@ begin
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
-  Start := GetTickCount64;
+  Start := GetTickMilliseconds;
   R := VUndefined;
   Ok := CallValue(Args[1], VUndefined, nil, 0, R);
   PushRoot(R);
   if Ok then Ok := RunEventLoopIn(False);
-  Elapsed := Int64(GetTickCount64 - Start);
+  Elapsed := Int64(GetTickMilliseconds - Start);
   E := VUndefined;
   if not Ok and Binding and (AbortKind = 1) then
   begin
@@ -5838,7 +5838,7 @@ begin
   if (Remaining > 0) and (Remaining < Result) then Result := Remaining;
   if not AsyncWaitsPending then Exit;
   Due := NextAsyncDeadline;
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if Due <= Now_ then Exit(0);
   if Due - Now_ < Result then Result := Due - Now_;
 end;
@@ -5955,7 +5955,7 @@ begin
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not Checkpoint then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
+      if FetchPending and (not FetchPump(True, GetTickMilliseconds) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
@@ -5967,7 +5967,7 @@ begin
       if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
-      Cap := GetTickCount64 + 50;
+      Cap := GetTickMilliseconds + 50;
       if Due > Cap then Due := Cap;
       if not FetchPump(True, Due) then Exit(False);
       Continue;
@@ -6154,7 +6154,7 @@ begin
     if Waits < Fetches then Fetches := Waits;
     if Fetches <> High(QWord) then
     begin
-      Now_ := GetTickCount64;
+      Now_ := GetTickMilliseconds;
       if Fetches > Now_ then Work.OutsideMs := Fetches - Now_ else Work.OutsideMs := 0;
     end;
   end;
