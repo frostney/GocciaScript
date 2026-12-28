@@ -440,7 +440,7 @@ begin
   if IsNaN(AValue) or IsInfinite(AValue) then
     raise Exception.Create('Cannot convert non-finite number to BigInt');
 
-  if Frac(AValue) <> 0 then
+  if not IsWhole(AValue) then
     raise Exception.Create('Cannot convert non-integer to BigInt');
 
   if AValue = 0 then

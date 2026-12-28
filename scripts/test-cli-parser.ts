@@ -872,9 +872,9 @@ console.log("A skipped statement is read as the parser reads it...");
     ["a skipped function whose parameter list does not close",
       'function f(a = () => { if (a) {} /)/.test("x"); ) {}\n', [], "Expected expression", 1, 49],
     ["a name declared twice in a skipped function", "function f() { let a; let a; }\n", [],
-      "Identifier 'a' has already been declared", 1, 23],
+      "Identifier 'a' has already been declared", 1, 27],
     ["a duplicate parameter in a skipped strict function", 'function f(a, a) { "use strict"; }\n', [],
-      "Duplicate parameter name not allowed", 1, 1],
+      "Duplicate parameter name not allowed", 1, 15],
     ["a return outside a function in a skipped with statement", "with ({}) { return; }\n",
       ["--compat-non-strict-mode"], "Illegal return statement", 1, 13],
     ["an undeclared private name in a skipped function",
@@ -4039,11 +4039,13 @@ console.log("Malformed type annotations...");
         column: 9,
       },
       {
+        // TypeScript reads a constraint that starts with `in` as an
+        // expression and reports it at the `in` (TS1109).
         desc: "in followed by a name inside a type parameter constraint",
         source: "let f: <T extends in U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
-        messageIncludes: 'Unexpected "U" after the type "in"',
+        messageIncludes: 'Expected a type after "extends", found "in"',
         line: 1,
-        column: 22,
+        column: 19,
       },
       {
         desc: "const followed by a name inside a type parameter constraint",
@@ -4051,20 +4053,6 @@ console.log("Malformed type annotations...");
         messageIncludes: 'Unexpected "U" after the type "const"',
         line: 1,
         column: 25,
-      },
-      {
-        desc: "abstract modifier on an arrow type parameter",
-        source: "const f = <abstract T>(x: T) => x;\nconsole.log(f(1));\n",
-        messageIncludes: 'Unexpected "T" after the type "abstract"',
-        line: 1,
-        column: 21,
-      },
-      {
-        desc: "declare modifier on an arrow type parameter",
-        source: "const f = <declare T>(x: T) => x;\nconsole.log(f(1));\n",
-        messageIncludes: 'Unexpected "T" after the type "declare"',
-        line: 1,
-        column: 20,
       },
     ];
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
@@ -8411,6 +8399,62 @@ console.log("Arrow in a ternary consequent under ASI...");
     "const r = 1 ? (x): number => x : 2 : 3;\n",
     "return-typed arrow consequent with a surplus ':' is rejected",
   );
+}
+
+// -- The arrow probe's read of a return type is read once -------------------------
+
+console.log("The arrow probe's read of a return type in a conditional...");
+{
+  // In a conditional's consequent the probe at `(a)` reads what follows its ':'
+  // as a return type: to the end of the statement in a chain of conditionals,
+  // and to the end of the block or file inside a '<' that a comparison opened
+  // and nothing closes. A later read goes on from where an earlier one ended
+  // (ADR 0390); tests/language/types-as-comments/conditional-arrow-return-types.ts
+  // holds the results. goccia:ast's parse of each shape is the work here. A
+  // chain's levels sit around an array of 20 numbers per level, so that each
+  // read on main, which went on to the end of the statement, is long. On
+  // x86_64 Linux one read of the larger size took 0.9 to 1.4 times as long as
+  // eight of the smaller; on main it took 6.3 to 8.7 times. Neither was
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-return-type-read-");
+  try {
+    const comparisons = `"let r, c = 1, a = 2, d = 3, e = 4;\\n" + "r = c ? (a) : d < e;\\n".repeat(size)`;
+    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string }> = [
+      { label: "a chain of conditionals with parenthesized consequents (#2884)", unit: "levels", size: 60,
+        fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + array + ";\\n"` },
+      { label: "the same with each alternate in parentheses (#2884)", unit: "levels", size: 40, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : (".repeat(size) + array + ")".repeat(size) + ";\\n"` },
+      { label: "a chain ending in an arrow with a default (#2884)", unit: "levels", size: 60, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + "((x = 1) => " + array + ");\\n"` },
+      { label: "both mixed with return-typed arrows in consequents", unit: "levels", size: 20, fileName: "t.ts",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : c ? (a) : (c ? (a): T => (".repeat(size) + array +
+          ") : a)".repeat(size) + ";\\n"` },
+      { label: "statements with a comparison after a conditional's ':' (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: comparisons },
+      { label: "the same in a .ts file (#3074)", unit: "statements", size: 150, fileName: "t.ts", text: comparisons },
+      { label: "the same before a block with an assignment and a shift (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: `${comparisons} + "if (c) { r = d << e; }\\n"` },
+      { label: "case clauses with a comparison after a parenthesized label", unit: "clauses", size: 150,
+        fileName: "t.js",
+        text: `"let r, v = 1, a = 2, x = 3, y = 4;\\nswitch (v) {\\n" + "case (a): r = x < y; break;\\n".repeat(size) + "}\\n"` },
+    ];
+    for (const { label, text, unit, size, fileName } of shapes)
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => {
+  const array = "[" + "1, ".repeat(size * 20) + "1]";
+  return ${text};
+};
+const work = (text) => parse(text, { fileName: ${JSON.stringify(fileName)} });`,
+        unit,
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
 }
 
 // -- Arrow return types that are function or constructor types ------------------
@@ -13313,29 +13357,22 @@ console.log("Invalid private member destructuring targets...");
   for (const { desc, source, messageIncludes, line } of rejected)
     assertSyntaxError(source, desc, [], { messageIncludes, line });
 
-  // Rest elements/properties with a member default are rejected by the
-  // compiler's early-error check (which emits a SyntaxError without a source
-  // position), matching public member rest targets such as [...o.x = 1] = [].
-  const compilerRejected = [
+  // Rest elements and rest properties with a private member default are
+  // rejected by the parser at the rest element (#2710), as public member rest
+  // targets such as [...o.x = 1] = [] are.
+  for (const { desc, source, column } of [
     {
       desc: "array rest element with private member default",
       source: "class C {\n  #x = 0;\n  m() {\n    [...this.#x = 1] = [];\n  }\n}\n",
-      messageIncludes: "Rest element may not have a default initializer",
+      column: 6,
     },
     {
       desc: "object rest property with private member default",
       source: "class C {\n  #x = 0;\n  m() {\n    ({ ...this.#x = 1 } = {});\n  }\n}\n",
-      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+      column: 8,
     },
-  ] as const;
-
-  for (const { desc, source, messageIncludes } of compilerRejected) {
-    const { exitCode, json } = runLoaderJson(source);
-    if (exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError")
-      throw new Error(`${desc} should fail with SyntaxError, got exit=${exitCode} error=${JSON.stringify(json.error)}`);
-    if (!String(json.error.message).includes(messageIncludes))
-      throw new Error(`${desc} should mention ${JSON.stringify(messageIncludes)}, got ${JSON.stringify(json.error.message)}`);
-  }
+  ] as const)
+    assertSyntaxError(source, desc, [], { message: "Rest element may not have a default initializer", line: 4, column });
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
@@ -14087,18 +14124,20 @@ console.log("Comma after rest element in binding patterns...");
     });
 
   // The suggestion under the error names the fix, in a binding pattern and in
-  // an assignment pattern alike. A rest element with an initializer and a rest
-  // property whose target is a pattern are other mistakes under the same
-  // message and keep the general hint.
+  // an assignment pattern alike. A rest element with an initializer has a
+  // message and a hint of its own; a rest property whose target is a pattern
+  // is another mistake and keeps the general hint.
   const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove what comes after it";
   const TARGET_HINT = "Suggestion: Destructuring targets must be variables or properties, not expressions";
+  const DEFAULT_HINT = 'Suggestion: A rest element or rest property takes what is left and has no default: remove the "= value"';
   for (const [source, hint] of [
     ["const [...r,] = [1];", REST_HINT],
     ["const [...r, a] = [1];", REST_HINT],
     ["const {...r,} = { a: 1 };", REST_HINT],
     ["let r; [...r,] = [1];", REST_HINT],
     ["let r; ({...r,} = { a: 1 });", REST_HINT],
-    ["let r; [...r = 1] = [1];", TARGET_HINT],
+    ["let r; [...r = 1] = [1];", DEFAULT_HINT],
+    ["let r; ({...r = 1} = {});", DEFAULT_HINT],
     ["let a; ({...[a]} = { a: 1 });", TARGET_HINT],
   ] as const) {
     const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
@@ -16812,7 +16851,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "object rest with default initializer in destructuring assignment",
       source: "let o = {};\n({ ...o.x = 1 } = {});\n",
-      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+      messageIncludes: "Rest element may not have a default initializer",
       line: 2,
       column: 4,
     },
@@ -17312,7 +17351,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     assertSyntaxError("", "early error after an element inside an attribute", [jsxEarlyPath], {
       messageIncludes: "Identifier 'f' has already been declared",
       line: 1,
-      column: 47,
+      column: 53,
       fileName: jsxEarlyPath,
     });
 
@@ -17410,8 +17449,8 @@ console.log("Namespaces...");
     ["export default in a namespace", "namespace N { export default 1; }\n", exportForm, 2, 15, []],
     ["an export list in a namespace", "namespace N { const x = 1; export { x }; }\n", exportForm, 2, 28, []],
     ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15, ["--source-type=module"]],
-    ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
-    ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 1, []],
+    ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11, []],
+    ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 5, []],
     ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
     ["a namespace after an enum of its name", "enum N { A }\nnamespace N { export const x = 1; }\n",
       "Namespace 'N' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 1, []],
@@ -17432,10 +17471,10 @@ console.log("Namespaces...");
     ["export type of a list in a namespace", "namespace N { export type { }; }\n", exportForm, 2, 15, []],
     ["an import in a namespace", 'namespace N { import x from "./a.ts"; }\n',
       "An import declaration may only appear at the top level of a module", 2, 15, []],
-    ["a const before a namespace of its name", "const N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
-    ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1,
+    ["a const before a namespace of its name", "const N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11, []],
+    ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11,
       ["--compat-var"]],
-    ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 1, []],
+    ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 6, []],
     ["an exported enum in a second block of a namespace",
       "namespace N { export enum E { A } }\nnamespace N { export enum E { B = 1 } }\n",
       "Enum 'E' is already exported by another block of this namespace, and an enum is frozen when its declaration ends",
@@ -18190,6 +18229,199 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
   }
 }
 
+// -- Type keywords are keywords however written (#3681, #3689, #3686, #3707, #3708) --
+
+console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3707, #3708)...");
+{
+  const escaped = "Keyword must not contain escaped characters";
+  const reservedDebugger = 'Unexpected reserved word "debugger"';
+  // Each row is the same SyntaxError on standard input and as `case.js` and
+  // `case.ts`. Where the type grammar reads a word as a keyword, TypeScript's
+  // scanner reads it as one however it is written, and its parser refuses an
+  // escape in it (TS1260); a tuple element, a type argument, an indexed
+  // access's index and a conditional type's first branch start only with a
+  // word that starts a type (isStartOfType).
+  const rows: [string, string, { message: string; line: number; column: number }][] = [
+    ["a predefined type written with an escape", "let a: \\u0061ny;", { message: escaped, line: 1, column: 8 }],
+    ["a predefined type with a braced escape at its end", "let a: numbe\\u{72};", { message: escaped, line: 1, column: 8 }],
+    ["an escaped this type", "let a: \\u0074his;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped void type", "let a: \\u0076oid;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped typeof", "let a: \\u0074ypeof x;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped null type", "let a: \\u006eull;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped true type", "let a: \\u0074rue;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped import after typeof", "let a: typeof \\u0069mport(\"m\");", { message: escaped, line: 1, column: 15 }],
+    ["an escaped keyof", "let a: \\u006beyof T;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped unique", "let a: \\u0075nique symbol;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped readonly operator", "let a: \\u0072eadonly string[];", { message: escaped, line: 1, column: 8 }],
+    ["an escaped infer", "type A<T> = T extends \\u0069nfer U ? U : never;", { message: escaped, line: 1, column: 23 }],
+    ["an escaped asserts in a return type", "const f = (x): \\u0061sserts x => {};", { message: escaped, line: 1, column: 16 }],
+    ["an escaped is in a return type", "const f = (x): x \\u0069s string => true;", { message: escaped, line: 1, column: 18 }],
+    ["an escaped is in a function type", "let a: (x) => x \\u0069s string;", { message: escaped, line: 1, column: 17 }],
+    ["an escaped abstract before new", "let a: \\u0061bstract new () => void;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped new that starts a constructor type", "let a: \\u006eew () => void;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped get", "let a: { \\u0067et x(): number };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped set", "let a: { \\u0073et x(v: number) };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped readonly member modifier", "let a: { \\u0072eadonly x: number };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped public member modifier", "let a: { \\u0070ublic x: number };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped readonly mapped type modifier", "type M = { \\u0072eadonly [K in \"a\"]: 1 };", { message: escaped, line: 1, column: 12 }],
+    ["an escaped out type parameter modifier", "type A<\\u006fut T> = T;", { message: escaped, line: 1, column: 8 }],
+    ["an escaped with in an import type's attributes", "let a: import(\"m\", { \\u0077ith: { a: \"b\" } });", { message: escaped, line: 1, column: 22 }],
+    ["an escaped assert in an import type's attributes", "let a: import(\"m\", { \\u0061ssert: { a: \"b\" } });", { message: escaped, line: 1, column: 22 }],
+    ["an escaped predefined type in a type that is not ASCII", "let a: größe<\\u0061ny>;", { message: escaped, line: 1, column: 14 }],
+    ["an escaped predefined type in an escaped type name", "let a: \\u0047<\\u0061ny>;", { message: escaped, line: 1, column: 15 }],
+    ["a tuple element debugger", "let a: [debugger];", { message: reservedDebugger, line: 1, column: 9 }],
+    ["a tuple element that is an escaped break", "let a: [string, \\u0062reak];", { message: escaped, line: 1, column: 17 }],
+    ["a type argument debugger", "let a: A<debugger>;", { message: reservedDebugger, line: 1, column: 10 }],
+    ["an index debugger", "let a: A[debugger];", { message: reservedDebugger, line: 1, column: 10 }],
+    ["an index that is an escaped break", "let a: A[\\u0062reak];", { message: escaped, line: 1, column: 10 }],
+    ["a conditional type's first branch debugger", "let a: A extends B ? debugger : D;", { message: reservedDebugger, line: 1, column: 22 }],
+    // TypeScript reads a constraint that starts with these as an expression.
+    ["a constraint class", "type A<T extends class> = T;", { message: 'Expected a type after "extends", found "class"', line: 1, column: 18 }],
+    ["a constraint delete", "type A<T extends delete> = T;", { message: 'Expected a type after "extends", found "delete"', line: 1, column: 18 }],
+    ["a constraint instanceof", "type A<T extends instanceof> = T;", { message: 'Expected a type after "extends", found "instanceof"', line: 1, column: 18 }],
+    ["a constraint super", "type A<T extends super> = T;", { message: 'Expected a type after "extends", found "super"', line: 1, column: 18 }],
+    ["a constraint that is an escaped in", "type A<T extends \\u0069n> = T;", { message: escaped, line: 1, column: 18 }],
+    // `function` without a '(' is a name alone (parseJSDocFunctionType).
+    ["a member of function", "let a: function.A;", { message: 'Unexpected "." after the type "function"', line: 1, column: 16 }],
+    ["type arguments after function", "let a: function<A>;", { message: 'Unexpected "<" after the type "function"', line: 1, column: 16 }],
+    // A type parameter starts with `in`, `const` or a name (isListElement).
+    ["a type parameter after export", "let a: <export T>() => 1;", { message: "Expected a type parameter's name here, found \"export\"", line: 1, column: 9 }],
+    ["a member after const", "let a: { const a: 1 };", { message: 'Unexpected "a" after the member "const"', line: 1, column: 16 }],
+    // isTypeMemberStart: after the modifier words, one name and then a '(',
+    // '<', '?', ':', ',' or the member's end; and a second `static` is a name.
+    ["an accessor after a modifier", "let a: { public get a(): 1 };", { message: 'Unexpected "a" after the member "get"', line: 1, column: 21 }],
+    ["an accessor after a modifier on the line before", "let a: { public\n get a(): 1 };", { message: 'Unexpected "a" after the member "get"', line: 2, column: 6 }],
+    ["a second static", "let a: { static static a: 1 };", { message: 'Unexpected "a" after the member "static"', line: 1, column: 24 }],
+    ["a second static before a type parameter", "let a: <static static T>() => 1;", { message: 'Unexpected "T" after the type "static"', line: 1, column: 23 }],
+    // nextTokenCanFollowModifier reads past `export` to `default` and `type`.
+    ["export before default", "let a: { export default: 1 };", { message: 'Unexpected "default" after the member "export"', line: 1, column: 17 }],
+    ["export before type", "let a: { export type: 1 };", { message: 'Unexpected "type" after the member "export"', line: 1, column: 17 }],
+    ["an escaped new that starts a construct signature", "let a: { \\u006eew(): 1 };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped static before a line break", "let a: { \\u0073tatic\n a: 1 };", { message: escaped, line: 1, column: 10 }],
+    ["an escaped in before a type parameter", "let a: <\\u0069n T>() => 1;", { message: escaped, line: 1, column: 9 }],
+    ["an escaped intrinsic as an alias's type", "type A = \\u0069ntrinsic;", { message: escaped, line: 1, column: 10 }],
+    ["a modifier before a this parameter", "let a: (public this: 1) => 2;", { message: 'A modifier cannot be applied to a "this" parameter, found "public"', line: 1, column: 9 }],
+    ["a computed name that is a statement keyword", "let a: { [break]: 1 };", { message: "Expected expression", line: 1, column: 11 }],
+    // TypeScript reads a postfix '?' after the constraint, so the branch has
+    // to start a type.
+    ["a first branch after an infer with a constraint", "type A<U> = U extends infer V extends string ? class : 1;", { message: '"class" is not valid type syntax', line: 1, column: 48 }],
+    // A '(' starts a type argument or a tuple element only where a ')', a
+    // parameter or a type follows it (isStartOfParenthesizedOrFunctionType).
+    ["a parenthesized debugger as a type argument", "let a: Array<(debugger)>;", { message: '"(" is not valid type syntax', line: 1, column: 14 }],
+    ["a parenthesized if as a tuple element", "let a: [(if)];", { message: '"(" is not valid type syntax', line: 1, column: 9 }],
+    // A bare '(' whose first parameter has a modifier and a `...` is no
+    // function type to TypeScript (isUnambiguouslyStartOfFunctionType).
+    ["a rest parameter after a modifier first", "let a: (public ...a: 1) => 1;", { message: 'Unexpected "..." after the type "public"', line: 1, column: 16 }],
+    ["an escaped new after abstract", "let a: abstract \\u006eew () => 1;", { message: escaped, line: 1, column: 17 }],
+    // A value's list that holds a word the grammar refuses is a comparison,
+    // and the ';' has no operand before it.
+    ["a value's list that holds an escaped predefined type", "const f = (x: any) => x;\nconst g = f<\\u0061ny>;", { message: "Expected expression", line: 2, column: 22 }],
+    // #3708: a class expression's head that does not close is still refused
+    // where it goes wrong.
+    ["an implements list with no name in an arrow's default", "interface I<T> {} const g = (C = class implements I<number>, {}) => C;", { message: 'Expected interface name after ","', line: 1, column: 62 }],
+    ["an implements list with no body in an arrow's default", "interface I<T> {} interface J<T> {} const g = (C = class implements I<number>, J<number>) => C;", { message: 'Expected "," or "{" after implemented interface', line: 1, column: 89 }],
+  ];
+  const tmp = mkdtemp("goccia-type-keywords-");
+  try {
+    for (const [desc, source, expected] of rows) refused(desc, source, [], expected, tmp);
+
+    // A type parameter and a member of an object type take the modifiers
+    // TypeScript's parser takes before them (parseModifiers), in an arrow
+    // function's own type parameters too; its checker refuses most of them.
+    const modifiers = join(tmp, "modifiers.ts");
+    writeFileSync(modifiers, "const f = <abstract T, declare U>(x: T) => x;\nlet o: { public a: 1; static b(): 2 } = { a: 1, b: () => 2 };\nconsole.log(f(1), o.a);\n");
+    const ranModifiers = runLoaderJson("", [modifiers]);
+    if (ranModifiers.exitCode !== 0 || ranModifiers.json.ok !== true || normalizeLineEndings(ranModifiers.json.output) !== "1 1\n")
+      throw new Error(`modifiers before a type parameter and a member should run, got exit ${ranModifiers.exitCode} ${JSON.stringify(ranModifiers.json.error ?? ranModifiers.json.output)}`);
+
+    // In a TypeScript file an arrow's type parameters start with a name or
+    // `const` (isParenthesizedArrowFunctionExpression).
+    const inArrow = join(tmp, "in-arrow.ts");
+    writeFileSync(inArrow, "const f = <in T,>(x: T) => x;\n");
+    assertSyntaxError("", "an arrow's type parameters after in", [inArrow], { message: "Expected expression", line: 1, column: 11 });
+
+    // A member's `.` or `?.` is followed by its name, never by an element,
+    // in a `.jsx` and a `.tsx` file alike (#3707).
+    for (const [desc, source, column] of [
+      ["an element after a member's '.'", "const h = (v) => v;\nh.<div />;\n", 3],
+      ["an element after '?.'", "const h = (v) => v;\nh?.<div />;\n", 4],
+      ["an element after the '.' of a name that is not ASCII", "const größe = (v) => v;\ngröße.<div />;\n", 7],
+      ["an optional call's type arguments before a template", "const h = (v) => v;\nh?.<string>`t`;\n", 4],
+    ] as const)
+      for (const extension of ["jsx", "tsx"]) {
+        const path = join(tmp, `case.${extension}`);
+        writeFileSync(path, source);
+        assertSyntaxError("", `${desc} (.${extension})`, [path], { messageIncludes: 'Expected property name after "."', line: 2, column });
+      }
+
+    // An optional call takes type arguments in a TypeScript file only, a
+    // `.cts` file being JavaScript here, and a '(' must follow them (#3680).
+    for (const [extension, source] of [
+      ["js", "const f = (x) => x;\nf?.<string>(1);\n"],
+      ["jsx", "const f = (x) => x;\nf?.<string>(1);\n"],
+      ["cts", "const f = (x) => x;\nf?.<string>(1);\n"],
+      ["ts", "const f = (x: any) => x;\nf?.<string>;\n"],
+    ] as const) {
+      const path = join(tmp, `optional.${extension}`);
+      writeFileSync(path, source);
+      assertSyntaxError("", `an optional call's type arguments (.${extension})`, [path], { messageIncludes: 'Expected property name after "."', line: 2, column: 4 });
+    }
+    const mts = join(tmp, "optional.mts");
+    writeFileSync(mts, "const f = (x: any) => x;\nconsole.log(f?.<string>(1));\n");
+    const ranMts = runLoaderJson("", [mts]);
+    if (ranMts.exitCode !== 0 || ranMts.json.ok !== true || normalizeLineEndings(ranMts.json.output) !== "1\n")
+      throw new Error(`an optional call's type arguments should run in a .mts file, got exit ${ranMts.exitCode} ${JSON.stringify(ranMts.json.error ?? ranMts.json.output)}`);
+    // In a .tsx file a generic function type in an optional call's list before
+    // a template reads as an element: TypeScript's checker refuses the form
+    // (TS1358), and JavaScript refuses a template after `?.`.
+    const tsxTemplate = join(tmp, "template.tsx");
+    writeFileSync(tsxTemplate, "const h = (x: any) => x;\nh?.<string, <T>(x: T) => T>`t`;\n");
+    assertSyntaxError("", "an optional call's generic list before a template (.tsx)", [tsxTemplate], { messageIncludes: "JSX: Element <T> has no closing tag </T>", line: 2, column: 13 });
+    // A number's '.' is no member's: `1..<div />` is, and refused.
+    const numberDot = join(tmp, "number.jsx");
+    writeFileSync(numberDot, "const h = 1..<div />;\n");
+    assertSyntaxError("", "an element after a number's member '.' (.jsx)", [numberDot], { messageIncludes: 'Expected property name after "."', line: 1, column: 14 });
+
+    // #3686: nested computed names in a type read in time that grows with
+    // their depth, as they did before #3668, wherever the parser collects the
+    // type: an annotation, a class field's, a parameter's and an assertion's.
+    for (const [label, before, after] of [
+      ["an annotation", "const a = 'k';\nlet v: ", ";\n"],
+      ["a class field's type", "const a = 'k';\nclass C { m: ", "; }\n"],
+      ["a parameter's type", "const a = 'k';\nconst g = (p: ", ") => p;\n"],
+      ["an assertion's type", "const a = 'k';\nconst w = 1 as ", ";\n"],
+    ]) {
+      expectGrowsLinearly(`nested computed names asserted in ${label}`, tmp, {
+        ...parseWork({ before, open: "{ [a as ", inner: "T", close: "]: 1 }", after }, { typescript: true, fileName: "t.ts" }),
+        unit: "levels",
+      }, 250, { bound: 2.5, timeout: 180_000 });
+    }
+    // A generic arrow as the key, whose constraint holds the next key: the
+    // probe that asks whether a list starts there built the text of every
+    // list inside it. On main one read of 4,000 levels took about 650 ms.
+    expectGrowsLinearly("nested computed names that are generic arrows", tmp, {
+      ...parseWork({ before: "let v: ", open: "{ [<U extends ", inner: "T", close: ">(x) => x]: 1 }", after: ";\n" }, { typescript: true, fileName: "t.ts" }),
+      unit: "levels",
+    }, 250, { bound: 2.5, timeout: 180_000 });
+    // Modifier words on lines of their own are each a member, and whether
+    // one starts a member is read from the end of their run
+    // (isTypeMemberStart): each reader reads the run once. Reading it again
+    // at each member took 4.5 s for 8,000 lines in a call's list and 0.5 s in
+    // an annotation, against under 60 ms on main.
+    for (const [label, before, after] of [
+      ["an annotation", "let v: { ", "a: 1 };\n"],
+      ["a call's type arguments", "const f = (x: any) => x;\nf<{ ", "a: 1 }>(1);\n"],
+    ]) {
+      expectGrowsLinearly(`modifier words on lines of their own in ${label}`, tmp, {
+        ...parseWork({ before, open: "public\n", inner: "", close: "", after }, { typescript: true, fileName: "t.ts", expressions: true }),
+        unit: "lines",
+      }, 1000, { bound: 2.5, timeout: 180_000 });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Mismatched brackets in erased code that holds type syntax -----------------
 {
   console.log("A bracket that does not match is refused in an expression among types, whatever type syntax is around it...");
@@ -18217,6 +18449,194 @@ console.log("Type syntax TypeScript erases or refuses (#2746, #3644, #3073, #283
     }
   } finally {
     clean(tmp);
+  }
+}
+
+// -- An error points at the text that is wrong (#2769, #2932, #2949) ----------
+
+console.log("An error points at the text that is wrong: duplicate names, enum members, U+2028 and U+2029...");
+{
+  // A duplicate parameter or declared name is reported where the name
+  // repeats, the later of the two; a class or function declaration that
+  // repeats a name at its start (#2769).
+  const PARAM = "Duplicate parameter name not allowed";
+  const FOR_HEAD = "Duplicate lexical binding in for-loop initializer";
+  const declared = (name: string) => `Identifier '${name}' has already been declared`;
+  const duplicates: ReadonlyArray<readonly [string, string, string[], string, number, number]> = [
+    ["an arrow function's parameters", "const f = (x,\n  y,\n  x) => 1;\n", [], PARAM, 3, 3],
+    ["an async arrow function's parameters", "const f = async (x,\n  x) => 1;\n", [], PARAM, 2, 3],
+    ["a method's parameters", "const o = { m(a,\n  b,\n  a) {} };\n", [], PARAM, 3, 3],
+    ["a strict function's parameters", 'function f(a,\n  b,\n  a) { "use strict"; }\n', ["--compat-function"], PARAM, 3, 3],
+    ["a name in a parameter pattern", "const f = ([a,\n  b],\n  {c: a}) => 1;\n", [], PARAM, 3, 7],
+    ["a class method's parameters", "class C {\n  m(a,\n    a) {}\n}\n", [], PARAM, 3, 5],
+    ["parameters on one line", "const f = (a, b, a) => 1;\n", [], PARAM, 1, 18],
+    ["a rest parameter, at its name", "const f = (b, ...\n  b) => 1;\n", [], PARAM, 2, 3],
+    ["a rest parameter on one line", "const f = (a, ...a) => 1;\n", [], PARAM, 1, 18],
+    ["a for head's let list", "for (let a = 0,\n  b = 1,\n  a = 2; a < 1; a++) {}\n",
+      ["--compat-traditional-for-loop"], FOR_HEAD, 3, 3],
+    ["a for head's let pattern", "for (let [a,\n  a] = []; ; ) {}\n", ["--compat-traditional-for-loop"], FOR_HEAD, 2, 3],
+    ["a let list", "let y = 2,\n  z = 1,\n  y = 3;\n", [], declared("y"), 3, 3],
+    ["a let after a const", "const q = 1;\nlet r = 2,\n  q = 3;\n", [], declared("q"), 3, 3],
+    ["a var after a let in a function", "function g() {\n  let v;\n  var w,\n    v;\n}\n",
+      ["--compat-function", "--compat-var"], declared("v"), 4, 5],
+    ["a let of a catch parameter's name", "try {} catch (e) {\n  let d,\n    e;\n}\n", [], declared("e"), 3, 5],
+    ["a catch parameter pattern", "try {} catch ([e,\n  e]) {}\n", [], declared("e"), 2, 3],
+    ["a for-of head", "for (let [a,\n  a] of []) {}\n", [], declared("a"), 2, 3],
+    ["a for-in head", "for (const {a,\n  b: a} in {}) {}\n", ["--compat-for-in-loop"], declared("a"), 2, 6],
+    ["a let pattern", "let [a,\n  a] = [];\n", [], declared("a"), 2, 3],
+    ["a let of a class's name", "class K {}\nlet x = 1,\n  K = 2;\n", [], declared("K"), 3, 3],
+    ["a class after a let, at the class", "let K = 1;\nclass K {}\n", [], declared("K"), 2, 1],
+    ["a let in a switch", "switch (1) {\n  case 1: let a;\n  case 2: let a;\n}\n", [], declared("a"), 3, 15],
+    ["a const in an arrow function's body", "const f = () => {\n  let a = 1;\n  const b = 2,\n    a = 3;\n};\n", [],
+      declared("a"), 4, 5],
+    ["a let of a parameter's name", "const f = (a) => {\n  let b,\n    a;\n};\n", [], declared("a"), 3, 5],
+    ["a var of a for-of head's name in its body", "for (let a of []) {\n  var b,\n    a;\n}\n", ["--compat-var"],
+      declared("a"), 3, 5],
+    ["a var of a for head's name in its body", "for (let a = 0; a < 1; a++) {\n  var b, a;\n}\n",
+      ["--compat-var", "--compat-traditional-for-loop"], declared("a"), 2, 10],
+    ["a var of a catch pattern's name", "try {} catch ([e]) {\n  var e;\n}\n", ["--compat-var"], declared("e"), 2, 7],
+    ["a var in an inner block of a let's name", "{\n  let a;\n  {\n    var a;\n  }\n}\n", ["--compat-var"],
+      declared("a"), 4, 9],
+    ["named imports", 'import { a,\n  b,\n  a } from "./m.js";\n', ["--source-type=module"], declared("a"), 3, 3],
+    ["a default and a named import", 'import a, {\n  a } from "./m.js";\n', ["--source-type=module"], declared("a"), 2, 3],
+    ["a let of an imported name", 'import { a } from "./m.js";\nlet b,\n  a;\n', ["--source-type=module"],
+      declared("a"), 3, 3],
+  ];
+  for (const [desc, source, args, message, line, column] of duplicates)
+    assertSyntaxError(source, `a duplicate name in ${desc}`, args, { message, line, column });
+
+  // An enum member whose value is not allowed is reported at its initializer,
+  // still once every initializer has run (#2932).
+  const member = (name: string) => `Enum member '${name}' must be a number, string, symbol, or bigint`;
+  const members: ReadonlyArray<readonly [string, string, string, number, number]> = [
+    ["the first member, on one line", "enum E { A = {}, B = 1, C = 2 }\n", "A", 1, 14],
+    ["the first member, across lines", "enum E {\n  A = {},\n  B = 1,\n  C = 2\n}\n", "A", 2, 7],
+    ["a middle member, across lines", "enum E {\n  A = 1,\n  B = null,\n  C = 3\n}\n", "B", 3, 7],
+    ["a middle member, on one line", "enum E { A = 1, B = [], C = 3 }\n", "B", 1, 21],
+    ["the last member, on one line", "enum E { A = 1, B = 2, C = [] }\n", "C", 1, 28],
+    ["the last member, across lines", "enum E {\n  A = 1,\n  B = 2,\n  C = undefined\n}\n", "C", 4, 7],
+    ["a member in a function", "const f = () => {\n  enum E {\n    A = [],\n    B = 1 + 1\n  }\n};\nf();\n", "A", 3, 9],
+    ["a member access across lines, at its start", "enum E {\n  A = 1,\n  B = globalThis\n    .nothing\n}\n", "B", 3, 7],
+    ["an operator's operands, at their start", "enum E { A = 0 || {} }\n", "A", 1, 14],
+  ];
+  for (const [desc, source, name, line, column] of members) {
+    const { exitCode, json } = runLoaderJson(source);
+    if (exitCode !== 1 || json.error?.type !== "TypeError" || json.error?.message !== member(name) ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be TypeError "${member(name)}" at ${line}:${column}, got exit=${exitCode} ` +
+        JSON.stringify(json.error));
+  }
+  const late = runLoaderJson('enum E {\n  A = {},\n  B = (console.log("B ran"), 1)\n}\n');
+  if (normalizeLineEndings(late.json.output) !== "B ran\n" || late.json.error?.line !== 2 || late.json.error?.column !== 7)
+    throw new Error(`an enum's members should all run before the check, got ${JSON.stringify(late.json)}`);
+
+  // U+2028 and U+2029 end a line wherever they stand: a lexer error after a
+  // string that holds one is on the line a parser error there gets, and the
+  // line an error shows is the line its position names (#2949).
+  const LS = "\u2028";
+  const PS = "\u2029";
+  const lexed: ReadonlyArray<readonly [string, string, string, number, number]> = [
+    ["a character after a string with U+2028", `let x = "a${LS}b"; #\n`, "Unexpected character", 2, 5],
+    ["a character after a string with U+2029", `let x = "a${PS}b"; #\n`, "Unexpected character", 2, 5],
+    ["a numeric separator after a string with U+2028", `let x = "a${LS}b"; let n = 1__0;\n`,
+      "Numeric separator", 2, 15],
+    ["a character two lines after a string with U+2028", `let x = "a${LS}b";\nlet y = 1;\n#\n`,
+      "Unexpected character", 4, 1],
+    ["a character after a template with U+2028", `let x = \`a${LS}b\`; #\n`, "Unexpected character", 2, 5],
+    ["a character after a comment with U+2028", `/* a${LS}b */ #\n`, "Unexpected character", 2, 6],
+  ];
+  for (const [desc, source, messageIncludes, line, column] of lexed)
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+  // The display: the line numbered as the position's line is that line of the
+  // source, and the caret is under the position's column.
+  const shows = (desc: string, source: string, line: number, column: number, text: string) => {
+    const { text: out } = runLoaderText(source);
+    const lines = out.split("\n");
+    const at = lines.findIndex((l) => new RegExp(`^\\s*${line} \\| `).test(l));
+    const shown = at < 0 ? undefined : lines[at].replace(/^\s*\d+ \| /, "");
+    const caret = at < 0 ? undefined : lines[at + 1];
+    const bar = caret?.indexOf("| ") ?? -1;
+    if (shown !== text || caret == null || bar < 0 || caret.indexOf("^") - (bar + 2) !== column - 1)
+      throw new Error(`${desc} should show line ${line} as ${JSON.stringify(text)} with the caret at column ${column}, ` +
+        `got: ${out}`);
+  };
+  shows("a lexer error after a string with U+2028", `let x = "a${LS}b"; #\n`, 2, 5, 'b"; #');
+  shows("a parser error after a string with U+2028", `let x = "a${LS}b";\nlet y = ;\nlet z = 3;\n`, 3, 9, "let y = ;");
+  shows("a parser error after a comment with U+2029", `// note${PS}more\nlet y = ;\nlet z = 3;\n`, 3, 9, "let y = ;");
+  // A --multifile input is split at the lines a position counts, so a
+  // separator between two U+2028 is one, as it is between two LF.
+  const multifile = runLoaderJson(`null.y;${LS}---${LS}null.x;\n`, ["--multifile", "--output=compact-json"]);
+  const parts = multifile.json.files?.map((file: { error?: { fileName: string; line: number; column: number } }) =>
+    file.error && `${file.error.fileName}:${file.error.line}:${file.error.column}`);
+  if (JSON.stringify(parts) !== JSON.stringify(["<stdin>[part1]:1:6", "<stdin>[part2]:1:6"]))
+    throw new Error(`--multifile should split at a separator between two U+2028, got ${JSON.stringify(multifile.json)}`);
+  shows("a run-time error after a string with U+2028", `let x = "a${LS}b";\nthrow new Error("boom");\nlet z = 3;\n`,
+    3, 7, 'throw new Error("boom");');
+}
+
+// -- Early errors that stop a file before it runs (#3700, #2710, #3122) ---------
+
+{
+  console.log("Early errors that stop a file before it runs: cover-initialized names, rest initializers and regular expressions...");
+  // A cover-initialized name in the object of an assignment target (#3700):
+  // the object literal is followed by a member, so it is never read again as
+  // a pattern (ES2026 13.2.5.1). The engine binary's pre-parse has its own
+  // checks, in scripts/engine/lazy-early-errors-test.sh.
+  const SHORTHAND = "Invalid shorthand property initializer";
+  // A rest element or rest property with an initializer (#2710): neither
+  // AssignmentRestElement nor AssignmentRestProperty has one (ES2026 13.15.5),
+  // whatever its target; reported at the rest element.
+  const REST = "Rest element may not have a default initializer";
+  // An invalid pattern is an early error whatever words it holds (#3122): the
+  // repetition-count limit is told apart by its kind, not by the message,
+  // which quotes the pattern.
+  const QUANTIFIER = (flags: string) =>
+    `Invalid regular expression: /(quantifier bound too large/${flags}: Unterminated capturing group`;
+  const cases: ReadonlyArray<readonly [string, string, string, number, number]> = [
+    ["a member of a cover-initialized object, assigned in an array", "[{y = 1}.x = 1];\n", SHORTHAND, 1, 3],
+    ["the same in an arrow function's body", "const f = () => {\n  [{y = 1}.x = 1];\n};\n", SHORTHAND, 2, 5],
+    ["a parenthesized cover-initialized object's member", "const f = () => {\n  ({ y = 1 }).x = 1;\n};\n", SHORTHAND, 2, 6],
+    ["a computed member in a parameter's default", "const f = (a = [{ b, y = 1 }[0] = 1]) => a;\n", SHORTHAND, 1, 22],
+    ["a member chain nested in arrays in a method", "class C {\n  m() {\n    [[{ y = 1 }.x.z = 1]];\n  }\n}\n", SHORTHAND, 3, 9],
+    ["a compound assignment", "const f = () => {\n  [{ y = 1 }.x += 1];\n};\n", SHORTHAND, 2, 6],
+    ["a rest element's computed member target", 'let o = {};\n[...o["x"] = 1] = [];\n', REST, 2, 2],
+    ["a rest element in a for-of head", "let o = {};\nfor ([...o.x = 1] of [[]]) {}\n", REST, 2, 7],
+    ["a rest property whose target is a name", "let r;\n({ ...r = 1 } = {});\n", REST, 2, 4],
+    ["a rest element whose target is a name", "let r;\n[...r = 1] = [];\n", REST, 2, 2],
+    ["a rest element whose target is a pattern", "let r;\n[...[r] = []] = [];\n", REST, 2, 2],
+    ["a rest element in an arrow function's body", "let o = {};\nconst f = () => {\n  [...o.x = 1] = [];\n};\n", REST, 3, 4],
+    ["the words in code that is never reached", "if (false) {\n  /(quantifier bound too large/;\n}\n", QUANTIFIER(""), 2, 3],
+    ["the words in an arrow function that is never called", "const f = () => /(quantifier bound too large/u;\n", QUANTIFIER("u"), 1, 17],
+    ["the words in a try block of a method", "class C {\n  m() {\n    try { /(quantifier bound too large/; } catch (e) {}\n  }\n}\n",
+      QUANTIFIER(""), 3, 11],
+    // A count past the limit does not hide a syntax error after it.
+    ["a count past the limit before a syntax error", "if (false) {\n  /a{99999999}(/;\n}\n",
+      "Invalid regular expression: /a{99999999}(/: Unterminated capturing group", 2, 3],
+    // A parenthesized assignment is not a rest element's initializer, and no
+    // simple target either.
+    ["a parenthesized assignment as a rest element's target", "let r;\n[...(r = 1)] = [];\n",
+      "Parenthesized destructuring target", 2, 8],
+  ];
+  for (const [desc, source, message, line, column] of cases)
+    assertSyntaxError(source, desc, [], { message, line, column });
+
+  // The neighbours run: a rest element without an initializer, a cover-initialized
+  // object read as a pattern, a spread of an assignment in an array or object
+  // literal that is no pattern, and a repetition count past the RegExp
+  // compiler's limit, which throws only when the literal is evaluated.
+  const runs: ReadonlyArray<readonly [string, string, string]> = [
+    ["a rest element whose target is a pattern with a default", "let a;\n[...[a = 1]] = [];\nconsole.log(a);\n", "1\n"],
+    ["a cover-initialized object read as a pattern", "let y;\n[{ y = 2 }] = [{}];\nconsole.log(y);\n", "2\n"],
+    ["a spread of an assignment in literals that are no pattern",
+      "let r;\nconst a = [...r = [8]];\nconst b = ({ ...r = { c: 9 } });\nconsole.log(a[0] + b.c);\n", "17\n"],
+    ["a repetition count past the limit, never evaluated", "if (false) {\n  /a{99999999}/;\n}\nconsole.log(\"ran\");\n", "ran\n"],
+    ["a repetition count past the limit, evaluated",
+      "let r;\ntry {\n  /a{99999999}/;\n  r = \"made\";\n} catch (e) {\n  r = e.name;\n}\nconsole.log(r);\n", "SyntaxError\n"],
+  ];
+  for (const [desc, source, output] of runs) {
+    const res = runLoaderJson(source);
+    if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== output)
+      throw new Error(`${desc} should print ${JSON.stringify(output)}, got exit=${res.exitCode} ${JSON.stringify(res.json)}`);
   }
 }
 
