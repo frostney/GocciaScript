@@ -19,7 +19,7 @@ implementation
 
 uses
   SysUtils, Math, DateUtils, Goccia.TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   okDate = 18;
@@ -590,7 +590,7 @@ begin
   if IsDouble(V) then
   begin
     D := DoubleOf(V);
-    if not IsNaN(D) and not IsInfinite(D) and (Frac(D) = 0) and (Abs(D) <= 9007199254740991.0) then Res := VTrue;
+    if not IsNaN(D) and not IsInfinite(D) and IsWhole(D) and (Abs(D) <= 9007199254740991.0) then Res := VTrue;
   end;
   Result := True;
 end;
