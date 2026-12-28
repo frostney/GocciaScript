@@ -9796,10 +9796,9 @@ begin
     case P.PropertyType of
       pstStatic:
         begin
-          { 13.2.5.5: __proto__: v (not a shorthand, not a method) sets the prototype and names nothing }
-          ProtoSetter := (P.StaticKey = '__proto__') and not (P.Expression is TGocciaObjectMethodDefinition) and
-            not ((P.Expression is TGocciaIdentifierExpression) and (TGocciaIdentifierExpression(P.Expression).Name = '__proto__'));
-          if ProtoSetter and not (P.Expression is TGocciaObjectMethodDefinition) then
+          { 13.2.5.6: __proto__: v (not a shorthand, not a method) sets the prototype and names nothing }
+          ProtoSetter := (P.StaticKey = '__proto__') and P.UsesColonSyntax;
+          if ProtoSetter then
             ExprTo(P.Expression, V)
           else if (P.Expression is TGocciaFunctionExpression) or (P.Expression is TGocciaArrowFunctionExpression) or
              (P.Expression is TGocciaObjectMethodDefinition) then
@@ -9827,7 +9826,7 @@ begin
           begin
             ExprTo(Pair.Key, K);
             Emit(Ins(opToPropKey, K, K, 0));
-            { 13.2.5.5: an anonymous function definition takes the key as its name }
+            { 13.2.5.6: an anonymous function definition takes the key as its name }
             if Pair.Value is TGocciaObjectMethodDefinition then
             begin
               ExprTo(Pair.Value, V);
