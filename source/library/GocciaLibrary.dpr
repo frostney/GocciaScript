@@ -66,14 +66,14 @@ type
     constructor Create;
   end;
 
-  { a callback that a host sets for an engine, with its data. A call of it counts as a use, so one that replaces itself
+  { a callback that a host sets for an engine, with its data. A call of it holds it too, so one that replaces itself
     is cleaned up once it has returned }
   THostCallback = class
   public
     Code: CodePointer;
     Data: Pointer;
     CleanUp: TGocciaLibraryCleanUp;
-    Uses: Integer;
+    Holds: Integer;
   end;
   THostCallbackKind = (hcConsole, hcAudit, hcRejection, hcFault);
 
@@ -874,10 +874,10 @@ begin
   EnterGocciaFloatingPointScope(Own);
 end;
 
-procedure DropUse(const AEngine: TGocciaEngineObject; const ACallback: THostCallback);
+procedure DropHold(const AEngine: TGocciaEngineObject; const ACallback: THostCallback);
 begin
-  Dec(ACallback.Uses);
-  if ACallback.Uses = 0 then
+  Dec(ACallback.Holds);
+  if ACallback.Holds = 0 then
     AEngine.Table.CleanUpNow(ACallback, CleanUpHostCallback);
 end;
 
@@ -886,24 +886,24 @@ procedure SetCallback(const AEngine: TGocciaEngineObject; const AKind: THostCall
   const AData: Pointer; const ACleanUp: TGocciaLibraryCleanUp);
 var
   Group: Integer;
-  New, Old: THostCallback;
+  Fresh, Old: THostCallback;
 begin
-  New := nil;
+  Fresh := nil;
   if ACode <> nil then
   begin
-    New := THostCallback.Create;
-    New.Code := ACode;
-    New.Data := AData;
-    New.CleanUp := ACleanUp;
-    New.Uses := 1;
+    Fresh := THostCallback.Create;
+    Fresh.Code := ACode;
+    Fresh.Data := AData;
+    Fresh.CleanUp := ACleanUp;
+    Fresh.Holds := 1;
   end;
   Group := GroupOf(AEngine.Number);
   EnterCriticalSection(EngineLocks[Group]);
   Old := AEngine.Callbacks[AKind];
-  AEngine.Callbacks[AKind] := New;
+  AEngine.Callbacks[AKind] := Fresh;
   LeaveCriticalSection(EngineLocks[Group]);
   if Old <> nil then
-    DropUse(AEngine, Old);
+    DropHold(AEngine, Old);
 end;
 
 type
@@ -920,14 +920,14 @@ var
   Status: TGocciaLibraryStatus;
 begin
   Callback := AEngine.Callbacks[AKind];
-  Inc(Callback.Uses);
+  Inc(Callback.Holds);
   Error := nil;
   AEngine.Table.BeginHostCode(Code);
   LeaveGocciaFloatingPointScope(HostSettings);
   Status := ACall(Callback, @Error);
   EnterGocciaFloatingPointScope(Own);
   AEngine.Table.EndHostCode(Code);
-  DropUse(AEngine, Callback);
+  DropHold(AEngine, Callback);
   if Status <> GOCCIA_OK then
     raise ECallbackFailure.Create(Status, Error);
   FreeError(Error);
