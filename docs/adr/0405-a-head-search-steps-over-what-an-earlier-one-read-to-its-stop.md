@@ -53,11 +53,10 @@ Three designs were compared:
   `extends` on the next line; and whether the group before a `=>` in a return type held a function type's parameters
   (ADR 0401). The last also needs the tokens of a group stepped over whole. A search that asks one of them there keeps
   nothing more and runs once more, stepping over nothing an earlier search kept.
-- **The B.3.5 search steps over no span, and ends at any closing bracket at its own depth.** It does not stop at an
-  unmatched bracket inside another, so each bracket an earlier one passed is a whole group to it, or one that reaches
-  the end; past a span it would read the closing brackets after the stop again. At its own depth it ended at a `)`
-  but read on past a `]` or a `}` to the end of the source, once for each head. An initializer cannot go on past any
-  of the three, so it now ends there.
+- **The B.3.5 search steps over no span.** It does not stop at an unmatched bracket inside another, so each bracket an
+  earlier one passed is a whole group to it, or one that reaches the end. At its own depth it ends at a `)`, but reads
+  on past a `]` or a `}`, as before: to end it there too would save reading the text after the nest's levels again, but
+  changes which error a source with brackets of mixed kinds gets.
 - **The error is the one it was.** The message, line and column of each error, and whether warning recovery skips a
   loop, stay what they were.
 
@@ -74,6 +73,9 @@ Three designs were compared:
   of the levels inside, so the copies are at most of the order of D² small records. The parse's nesting limit of
   1,024 brackets bounds D, which makes them at most a fixed multiple of the number of heads. The bound rests on that
   limit and on the reader keeping its state per depth.
+- In a nest of `var x = init in obj` heads whose levels each lack a bracket, the B.3.5 search still reads what follows
+  the level's loop once for each head around it, up to the first `,` or `;`. That is a few closing brackets, unless a
+  level holds a long statement without either.
 - A nest is still read again by each search where each level asks one of the four questions above of tokens stepped
   over. The first three take a malformed type in every level, the last an arrow function whose return type ends in a
   group that an inner search read.

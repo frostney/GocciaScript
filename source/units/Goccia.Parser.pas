@@ -12611,9 +12611,9 @@ end;
 // whose AssignmentExpression ends at `in`. The scan runs only on a head the
 // parse could not read up to its `;`: a depth-0 `in` in a conditional's
 // consequent (`a ? b in c : d`, [+In]) or after `.` (a member name) is not
-// that `in`, and a depth-0 `,`, `;` or closing bracket ends the scan. The scan
-// reads a `/` as the parse would (ScanGoal), and a lexer error means "not this
-// head", so such a head is not taken for one.
+// that `in`, and a depth-0 `,`, `;` or `)` ends the scan. The scan reads a
+// `/` as the parse would (ScanGoal), and a lexer error means "not this head",
+// so such a head is not taken for one.
 function TGocciaParser.LooksLikeForInInitializerHead: Boolean;
 begin
   Result := SearchForInInitializerHead;
@@ -12685,8 +12685,7 @@ begin
               if (QuestionDepth = 0) and
                  not (Previous.TokenType in [gttDot, gttOptionalChaining]) then
                 Exit(not CheckEscapedIdentifierKeyword(KEYWORD_IN));
-            gttComma, gttSemicolon, gttRightParen, gttRightBracket,
-            gttRightBrace:
+            gttComma, gttSemicolon, gttRightParen:
               Exit;
             gttQuestion:
               Inc(QuestionDepth);
