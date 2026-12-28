@@ -12,6 +12,7 @@ import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, r
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
 import { expectGrowsLinearly, parseWork, type NestedText } from "./test-cli/growth";
+import { assertPeakRssBelow, runWithPeakRss } from "./test-cli/rss";
 
 // How a failure names the flags a source ran with.
 const mode = (flags: string[]) => flags.join(" ") || "no flags";
@@ -12919,8 +12920,9 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // the outermost loop's where that loop is off, or for the nest of
     // `var x = init in obj` heads with traditional loops on and for-in loops
     // off, the for-in loop's at the second `for`. On `main` before #3735 one
-    // parse of the larger source took at least 3.1 times as long as the eight
-    // of the smaller in each row but the guards: the nests with a level that
+    // parse of the larger source took about 2.7 to 6 times as long as the eight
+    // of the smaller in each row but the guards, the least on a machine under
+    // load: the nests with a level that
     // lacks its `)` or its last `}` with no loop option, where the outermost
     // loop is refused before any search, and the one whose levels hold a closed
     // one, whose search passes the levels inside it whole.
@@ -12988,6 +12990,15 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
           traditional: atOuterAssign,
           unflagged: atOuterAssign,
         },
+        {
+          // Whether the arguments can be an arrow function's parameters is asked
+          // at the `:`, past tokens the search stepped over.
+          desc: "the same nest, each level without the `]` of an array in a call in a conditional",
+          nest: { before: "const c = 1, f = ", open: `() => { for (let a = [c ? f(x, [${ones}`, inner: "0 0", close: ") : 1]; ;) {} }", after: ";\n" },
+          flags: [],
+          traditional: atOuterAssign,
+          unflagged: atOuterAssign,
+        },
       ];
       for (const { desc, nest, small = 25, flags, traditional, unflagged } of unclosedLevels) {
         const source = nest.before + nest.open.repeat(3) + nest.inner + nest.close.repeat(3) + nest.after;
@@ -13005,6 +13016,19 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
             { message, line: 1, column: columnOf(source) });
         }
       }
+    }
+
+    // A search takes the brackets left open in what it steps over, and drops
+    // that once it has them (ADR 0405): with all of them kept, one for each
+    // level, this source of 109 KB took about 600 MB.
+    {
+      const levels = 200;
+      const path = join(growthTmp, "open-brackets.js");
+      writeFileSync(path, `const f = ${`() => { for (let a = [${ones}`.repeat(levels)}0 0${`${"[ ".repeat(200)}} `.repeat(levels)};\n`);
+      const run = await runWithPeakRss([RUNNER, path]);
+      if (run.exitCode === 0 || !run.output.includes(needsOfOrIn))
+        throw new Error(`a nest whose levels leave 200 brackets open should be refused, got exit ${run.exitCode} ${run.output.slice(0, 200)}`);
+      assertPeakRssBelow(run, "a nest whose levels leave 200 brackets open", 200 * 1024 * 1024);
     }
 
     // What the search of the outer head finds where it steps over what the
@@ -13026,6 +13050,27 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
         assertSyntaxError(source, `a head around one that fails at ${desc}`, [], { message: traditionalDisabled, line: 1, column: 1 });
         assertSyntaxError(source, `a head around one that fails at ${desc}, with traditional loops`, [traditionalLoops],
           { message: needsOfOrIn, line: 1, column: source.indexOf("!") + 1 });
+      }
+      // The group before a conditional's `:` still open at the inner stop, with
+      // whether it can be an arrow function's parameters. Only then does the `)`
+      // before that `:` end them, so that the `/]/` in the arrow function's body
+      // is a regular expression and the outer head has a `;` of its own.
+      const openGroups: [string, boolean, string][] = [
+        ["a name", true, "async y => c ? async (x, ( } ) : x => await /]/ ) ] )"],
+        ["a pattern", true, "async y => c ? async ([] = { ) ) : x => await /]/ ] } }"],
+        ["an array pattern still open", true, "async y => c ? async ([ 1, } ) : x => await /]/ ] ) ]"],
+        ["an object pattern still open", true, "async y => c ? async ({ a: [ ) ] ) : x => await /]/ } ] }"],
+        ["a group", false, "async y => c ? async ((x), ( } ) : x => await /]/ ) ] )"],
+        ["an array with a member", false, "async y => c ? async ([ 1 ].x, ( } ) : x => await /]/ ) ] )"],
+        ["an open array with a member", false, "async y => c ? async ([ 1, } .x ) : x => await /]/ ] ) ]"],
+      ];
+      for (const [desc, parameters, inner] of openGroups) {
+        const source = `for (let a = () => { for (let b ! x [ ${inner} ; ; ) {}\n`;
+        const place = parameters ? source.indexOf("!") + 1 : source.indexOf("=") + 1;
+        assertSyntaxError(source, `a head around one whose search stops in a group that starts with ${desc}`, [],
+          parameters ? { message: traditionalDisabled, line: 1, column: 1 } : { message: needsOfOrIn, line: 1, column: place });
+        assertSyntaxError(source, `a head around one whose search stops in a group that starts with ${desc}, with traditional loops`,
+          [traditionalLoops], { message: needsOfOrIn, line: 1, column: place });
       }
       // The reader takes what comes after the group for what it is, not for
       // what an empty group would make it.

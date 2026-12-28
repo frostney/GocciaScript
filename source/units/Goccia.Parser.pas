@@ -234,6 +234,9 @@ type
   // How many parentheses, brackets and braces a head search has open, in
   // that order, by the kind of each bracket alone.
   TGocciaBracketCounts = array[0..2] of Integer;
+  // Whether a group in parentheses can be an arrow function's parameters
+  // (TGocciaParser.GroupParameters).
+  TGocciaGroupParameters = (ggpUnknown, ggpNo, ggpYes);
   // A group of brackets that a head search passed whole
   // (TGocciaParser.BeginHeadSearch): the source offset and the type of the
   // closing bracket that ends it, the bracket that closes the last one open,
@@ -252,7 +255,6 @@ type
   // `/`, `/=` and regular expression tokens in it that were lexed before the
   // search began. Parameters says, for one that ends at a `)`, whether it can
   // be an arrow function's parameters (TGocciaParser.GroupParameters).
-  TGocciaGroupParameters = (ggpUnknown, ggpNo, ggpYes);
   TGocciaHeadSearchGroup = record
     CloseOffset: Integer;
     CloseType: TGocciaTokenType;
@@ -661,6 +663,15 @@ type
         Context: Integer;
         Counts: TGocciaBracketCounts;
         Low: TGocciaBracketCounts;
+        // For GroupParameters, once the search has stepped from the bracket, or
+        // from one around it, to a span's stop (Stepped), so that the tokens
+        // right after it are not there to read: the answer they gave
+        // (Parameters). It is unknown while the group starts with a pattern
+        // whose bracket is still open: that one is LeadsGroup, and once it is
+        // closed, LeaderClose of the group is the index of its closing bracket.
+        Parameters: TGocciaGroupParameters;
+        Stepped, LeadsGroup: Boolean;
+        LeaderClose: Integer;
       end;
       // What the search for a head's own `;` had read where it stopped at a
       // closing bracket with none of its kind open, from the first opening
@@ -675,11 +686,13 @@ type
       // the tokens right inside it left there. Entries and Opens are the
       // brackets the search still had open above it, and State its reading at
       // the stop, of which Levels, Arrows and Classes hold only what is inside
-      // the bracket.
+      // the bracket. Parameters is what THeadSearchOpen keeps for the opening
+      // bracket itself.
       THeadSearchSpan = record
         Group: TGocciaHeadSearchGroup;
         Level, OpenerFunctionDepth, ArrowBase: Integer;
         OpenCounts: TGocciaBracketCounts;
+        Parameters: TGocciaGroupParameters;
         ForHeadPhase: TScanForHeadPhase;
         Entries: array of TScanBracketEntry;
         Opens: array of THeadSearchOpen;
@@ -691,10 +704,10 @@ type
       // search inside it ends (EndHeadSearch).
       THeadSearchSaved = record
         StartCount, GapClose, OpenBase, OpenCount, NestingDepth: Integer;
-        SpanEnd: Integer;
+        SpanEnd, SteppedClose: Integer;
         Counts: TGocciaBracketCounts;
         GapLastType: TGocciaTokenType;
-        GapParameters: TGocciaGroupParameters;
+        GapParameters, SteppedParameters: TGocciaGroupParameters;
         Gapped, Unsure: Boolean;
       end;
       // An early error on one name a binding pattern binds, raised at the
@@ -810,6 +823,11 @@ type
     // nothing more and runs once more, stepping over nothing an earlier one
     // kept (FHeadSearchAgain, FHeadSearchStepsOff).
     FHeadSearchSpanEnd: Integer;
+    // The index of the last closing bracket that ended a group whose first
+    // tokens the search stepped over with a span, or -1, and whether that group
+    // can be an arrow function's parameters.
+    FHeadSearchSteppedClose: Integer;
+    FHeadSearchSteppedParameters: TGocciaGroupParameters;
     FHeadSearchUnsure: Boolean;
     FHeadSearchAgain: Boolean;
     FHeadSearchStepsOff: Boolean;
@@ -1572,6 +1590,9 @@ type
       const AStopsByKind: Boolean): Boolean;
     function GroupParameters(
       const AOpenIndex, ACloseIndex: Integer): TGocciaGroupParameters;
+    function OpenParameters(const AOpen: THeadSearchOpen;
+      const ACloseIndex: Integer): TGocciaGroupParameters;
+    procedure RememberOpenParameters(var AOpen, ANext: THeadSearchOpen);
     function HeadSearchTypeBeforePrevious: TGocciaTokenType;
     procedure RememberSearchedGroup(const AOpen: THeadSearchOpen;
       const ACloseType: TGocciaTokenType; const ACloseIndex: Integer;
@@ -12051,6 +12072,8 @@ begin
   ASaved.Counts := FHeadSearchCounts;
   ASaved.NestingDepth := FHeadSearchNestingDepth;
   ASaved.SpanEnd := FHeadSearchSpanEnd;
+  ASaved.SteppedClose := FHeadSearchSteppedClose;
+  ASaved.SteppedParameters := FHeadSearchSteppedParameters;
   ASaved.Unsure := FHeadSearchUnsure;
   FHeadSearchStartCount := FTokens.Count;
   FHeadSearchGapClose := -1;
@@ -12061,6 +12084,8 @@ begin
   FHeadSearchCounts := Default(TGocciaBracketCounts);
   FHeadSearchNestingDepth := FNestingDepth;
   FHeadSearchSpanEnd := -1;
+  FHeadSearchSteppedClose := -1;
+  FHeadSearchSteppedParameters := ggpUnknown;
   FHeadSearchUnsure := False;
 end;
 
@@ -12068,6 +12093,8 @@ procedure TGocciaParser.EndHeadSearch(const ASaved: THeadSearchSaved);
 begin
   FHeadSearchAgain := FHeadSearchUnsure;
   FHeadSearchSpanEnd := ASaved.SpanEnd;
+  FHeadSearchSteppedClose := ASaved.SteppedClose;
+  FHeadSearchSteppedParameters := ASaved.SteppedParameters;
   FHeadSearchUnsure := ASaved.Unsure;
   FHeadSearchStartCount := ASaved.StartCount;
   FHeadSearchGapClose := ASaved.GapClose;
@@ -12100,19 +12127,30 @@ begin
     FHeadSearchUnsure := True;
 end;
 
+// Whether a group whose first name or pattern the token type AAfter follows can
+// be an arrow function's parameters.
+function ParametersBefore(
+  const AAfter: TGocciaTokenType): TGocciaGroupParameters;
+begin
+  if AAfter in [gttRightParen, gttComma, gttColon, gttAssign] then
+    Result := ggpYes
+  else
+    Result := ggpNo;
+end;
+
 // Whether the group from the opening bracket at AOpenIndex to the closing one
 // at ACloseIndex can be an arrow function's parameters, by the tokens it starts
-// with: `(1)`, `(a.b)`, `(f(x))` and `({} / 2)` cannot. For a group a head
-// search stepped over it is what the search that kept it found, and for one
-// whose opening bracket a head search stepped over it is unknown.
+// with: `(1)`, `(a.b)`, `(f(x))` and `({} / 2)` cannot. For a group that a head
+// search stepped over, whole or in its first tokens, it is what the search that
+// kept it found (OpenParameters). One with no opening bracket is unknown.
 function TGocciaParser.GroupParameters(
   const AOpenIndex, ACloseIndex: Integer): TGocciaGroupParameters;
-const
-  ANSWER: array[Boolean] of TGocciaGroupParameters = (ggpNo, ggpYes);
 var
   Group: TGocciaHeadSearchGroup;
   Index, InnerClose: Integer;
 begin
+  if (ACloseIndex >= 0) and (ACloseIndex = FHeadSearchSteppedClose) then
+    Exit(FHeadSearchSteppedParameters);
   if (ACloseIndex >= 0) and (ACloseIndex = FHeadSearchGapClose) then
     Exit(FHeadSearchGapParameters);
   if AOpenIndex < 0 then
@@ -12126,17 +12164,29 @@ begin
     if (InnerClose < 0) and Assigned(FHeadSearchGroups) and
        FHeadSearchGroups.TryGetValue(FTokens[Index].StartOffset, Group) then
       InnerClose := HeadSearchLexedIndex(Index, Group.CloseOffset);
-    Exit(ANSWER[(InnerClose < 0) or
-      (ScanTypeAt(InnerClose + 1) in [gttRightParen, gttComma, gttColon,
-        gttAssign])]);
+    if InnerClose < 0 then
+      Exit(ggpYes);
+    Exit(ParametersBefore(ScanTypeAt(InnerClose + 1)));
   end;
   if not (IsIdentifierBindingToken(ScanTypeAt(Index)) or
           (ScanTypeAt(Index) in [gttLet, gttThis])) then
     Exit(ggpNo);
   if ScanTypeAt(Index + 1) = gttQuestion then
     Inc(Index);
-  Result := ANSWER[ScanTypeAt(Index + 1) in [gttRightParen, gttComma, gttColon,
-    gttAssign]];
+  Result := ParametersBefore(ScanTypeAt(Index + 1));
+end;
+
+// GroupParameters for the group that AOpen, a bracket a head search has open,
+// opens and the token at ACloseIndex ends. The tokens it starts with are not
+// there to read where the search stepped over them with a span.
+function TGocciaParser.OpenParameters(const AOpen: THeadSearchOpen;
+  const ACloseIndex: Integer): TGocciaGroupParameters;
+begin
+  if not AOpen.Stepped then
+    Exit(GroupParameters(AOpen.Index, ACloseIndex));
+  Result := AOpen.Parameters;
+  if (Result = ggpUnknown) and (AOpen.LeaderClose >= 0) then
+    Result := ParametersBefore(ScanTypeAt(AOpen.LeaderClose + 1));
 end;
 
 // The type of the token before the one before the cursor, in the source.
@@ -12196,6 +12246,10 @@ begin
     Open.Context := AContext;
     Open.Counts := FHeadSearchCounts;
     Open.Low := FHeadSearchCounts;
+    Open.Parameters := ggpUnknown;
+    Open.Stepped := False;
+    Open.LeadsGroup := False;
+    Open.LeaderClose := -1;
     FHeadSearchOpen[FHeadSearchOpenCount] := Open;
     Inc(FHeadSearchOpenCount);
     if FTokens.GroupClose(AIndex) >= 0 then
@@ -12214,6 +12268,13 @@ begin
     Exit;
   Dec(FHeadSearchOpenCount);
   Open := FHeadSearchOpen[FHeadSearchOpenCount];
+  if Open.Stepped then
+  begin
+    FHeadSearchSteppedParameters := OpenParameters(Open, AIndex);
+    FHeadSearchSteppedClose := AIndex;
+  end;
+  if Open.LeadsGroup then
+    FHeadSearchOpen[FHeadSearchOpenCount - 1].LeaderClose := AIndex;
   RememberSearchedGroup(Open, AType, AIndex, True);
   // The counts inside the group and after its closing bracket are counts
   // inside the group around it.
@@ -12268,7 +12329,7 @@ begin
   else
     Group.LastInnerType := FTokens[ACloseIndex - 1].TokenType;
   if ACloseType = gttRightParen then
-    Group.Parameters := GroupParameters(AOpen.Index, ACloseIndex);
+    Group.Parameters := OpenParameters(AOpen, ACloseIndex);
   Group.Kind := Ord(AOpen.Kind);
   Group.Context := AOpen.Context;
   Group.NestingDepth := FHeadSearchNestingDepth;
@@ -12297,6 +12358,22 @@ begin
       ACloseType, FCurrent, False);
   if FHeadSearchOpenCount > FHeadSearchOpenBase + 1 then
     RememberSpanAtStop(ACloseType, AState);
+end;
+
+// AOpen is a bracket a search still has open where it stops, and ANext the one
+// it opened next and still has open: AOpen's Parameters become the answer its
+// first tokens give (OpenParameters), or unknown where ANext opens the pattern
+// they start with, whose closing bracket the answer waits for.
+procedure TGocciaParser.RememberOpenParameters(
+  var AOpen, ANext: THeadSearchOpen);
+begin
+  if not AOpen.Stepped then
+    ANext.LeadsGroup := (ANext.Index = AOpen.Index + 1) and
+      (ScanTypeAt(ANext.Index) in [gttLeftBracket, gttLeftBrace]);
+  if ANext.LeadsGroup then
+    AOpen.Parameters := ggpUnknown
+  else
+    AOpen.Parameters := OpenParameters(AOpen, -1);
 end;
 
 // Where the search for a head's own `;` stops at the closing bracket at the
@@ -12328,9 +12405,6 @@ begin
     Span.Group.LastInnerType := FHeadSearchGapLastType
   else
     Span.Group.LastInnerType := FTokens[FCurrent - 1].TokenType;
-  if ACloseType = gttRightParen then
-    Span.Group.Parameters := GroupParameters(
-      FHeadSearchOpen[FHeadSearchOpenCount - 1].Index, FCurrent);
   Span.Group.Kind := Ord(Bottom.Kind);
   Span.Group.Context := Bottom.Context;
   Span.Group.NestingDepth := FHeadSearchNestingDepth;
@@ -12352,6 +12426,12 @@ begin
   Span.Entries := Copy(FScanBracketStack, Level + 1, Top - Level - 1);
   Span.Opens := Copy(FHeadSearchOpen, FHeadSearchOpenBase + 1,
     FHeadSearchOpenCount - FHeadSearchOpenBase - 1);
+  RememberOpenParameters(Bottom, Span.Opens[0]);
+  for I := 0 to High(Span.Opens) - 1 do
+    RememberOpenParameters(Span.Opens[I], Span.Opens[I + 1]);
+  I := High(Span.Opens);
+  Span.Opens[I].Parameters := OpenParameters(Span.Opens[I], -1);
+  Span.Parameters := Bottom.Parameters;
   Span.State := AState;
   Span.State.Levels := Copy(AState.Levels, 1, Top - Level);
   I := AState.ArrowCount;
@@ -12554,7 +12634,16 @@ begin
   OpenCounts := FHeadSearchCounts;
   if not StepToSearchedEnd(Span.Group, AOpenIndex, True, AContext) then
     Exit;
+  // This search keeps what it reads around the span, so a later one comes to
+  // that first: kept too, the spans of a nest would each hold the open
+  // brackets of every level inside them.
+  FHeadSearchSpans.Remove(FTokens[AOpenIndex].StartOffset);
   FHeadSearchSpanEnd := FCurrent;
+  with FHeadSearchOpen[FHeadSearchOpenCount - 1] do
+  begin
+    Stepped := True;
+    Parameters := Span.Parameters;
+  end;
   Level := FScanBracketTop - 1;
   Delta := Level - Span.Level;
   FunctionDelta := FScanBracketStack[Level].SavedFunctionDepth -
@@ -12579,6 +12668,8 @@ begin
   begin
     FHeadSearchOpen[FHeadSearchOpenCount] := Span.Opens[I];
     FHeadSearchOpen[FHeadSearchOpenCount].Index := -1;
+    FHeadSearchOpen[FHeadSearchOpenCount].Stepped := True;
+    FHeadSearchOpen[FHeadSearchOpenCount].LeaderClose := -1;
     for K := 0 to 2 do
     begin
       Inc(FHeadSearchOpen[FHeadSearchOpenCount].Counts[K],
