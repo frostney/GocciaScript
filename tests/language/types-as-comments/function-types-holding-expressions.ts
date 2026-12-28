@@ -732,6 +732,12 @@ describe("a computed key that starts with a name and `in` is an expression in a 
     { const h: ({ [K in (({ [a in b >= c]: z }) => number) | keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
   });
 
+  test("so does one inside eight mapped types' keys, and past them a key is a mapped type's", async () => {
+    // At each level `| keyof T` keeps the key from being an expression.
+    { const h: ({ [K in ({ [K in ({ [K in ({ [K in ({ [K in ({ [K in ({ [K in ({ [K in (({ [a in b < c]: z }) => number) | keyof T]: number }) | keyof T]: number }) | keyof T]: number }) | keyof T]: number }) | keyof T]: number }) | keyof T]: number }) | keyof T]: number }) | keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    await expect(import("./helpers/key-in-nine-mapped-types.ts")).rejects.toThrow(SyntaxError);
+  });
+
   test("a function type in an arrow function's return type is read whole", () => {
     const less = (): (({ [a in b < c]: z }) => number) => fn;
     expect(less()).toBe(fn);
@@ -739,13 +745,13 @@ describe("a computed key that starts with a name and `in` is an expression in a 
     expect(greater()).toBe(fn);
   });
 
+  // The next three tests guard what stays as it was: a key without its last
+  // operand, a mapped type, and an arrow function's own return type.
   test("a key without its last operand is no expression", async () => {
     await expect(import("./helpers/key-ending-in-greater.ts")).rejects.toThrow(SyntaxError);
     await expect(import("./helpers/key-ending-in-slash.ts")).rejects.toThrow(SyntaxError);
   });
 
-  // The next two tests guard what stays as it was: a mapped type, and an arrow
-  // function's own return type.
   test("a mapped type in parentheses is still read as one", () => {
     { const h: ({ [K in string]: number }) = { a: 1 }; expect(h.a).toBe(1); }
     { const h: ({ [K in keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
@@ -758,6 +764,13 @@ describe("a computed key that starts with a name and `in` is an expression in a 
   test("an arrow function's return type that holds a mapped type is not its parameter list", () => {
     const make = (): ({ [K in string]: number }) => ({ a: 1 });
     expect(make().a).toBe(1);
+  });
+});
+
+describe("an asserted type `void` in a parameter's default or key", () => {
+  test("is complete, so a slash after it divides", () => {
+    { const h: (x = c as void / 2) => number = fn; expect(h).toBe(fn); }
+    { const h: ({ [a in b >= c as void / 2]: z }) => number = fn; expect(h).toBe(fn); }
   });
 });
 

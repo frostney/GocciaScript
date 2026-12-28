@@ -589,6 +589,10 @@ type
     // Whether the last SkipTypeExpression that returned True stopped where an
     // operand was missing.
     FSkippedExpressionLacksOperand: Boolean;
+    // How many member keys in brackets stand around the one that
+    // IsPatternKeyExpression is reading, itself included, in every type and
+    // expression it is nested in.
+    FEnclosingKeyDepth: Integer;
     // The token index just past the last `new X` parsed with no argument
     // list, or -1: a call's type arguments read there could be X's tag's.
     FBareNewEnd: Integer;
@@ -20204,14 +20208,16 @@ end;
 //
 // The brackets of a key that turns out to be a mapped type's are read again as
 // types, and so are the keys in them. Past MAX_ENCLOSING_KEYS such brackets
-// around it a key is taken for a mapped type's without a look, or the time
-// would grow with the square of the nesting.
+// around it a key is taken for a mapped type's without a look, which bounds how
+// often the same text is read, however deep the keys nest. FEnclosingKeyDepth
+// carries their count into the types of the expressions in a key,
+// `[a in (x as T)]`, which have a bracket stack of their own.
 function TGocciaParser.IsPatternKeyExpression(const AStack: TTypeBracketStack;
   const ABracketIndex: Integer): Boolean;
 const
   MAX_ENCLOSING_KEYS = 8;
 var
-  SavedCurrent, Offset: Integer;
+  SavedCurrent, SavedKeyDepth, KeyDepth, Offset: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   Key: TGocciaPatternKey;
 begin
@@ -20219,15 +20225,29 @@ begin
      not StandsInParameterPattern(AStack) then
     Exit(False);
   Offset := FTokens[ABracketIndex].Span.StartOffset;
-  if (AStack.Items[AStack.Count - 1].KeyDepth > MAX_ENCLOSING_KEYS) and
+  KeyDepth := FEnclosingKeyDepth + AStack.Items[AStack.Count - 1].KeyDepth;
+  if (KeyDepth > MAX_ENCLOSING_KEYS) and
      not (Assigned(FPatternKeys) and FPatternKeys.ContainsKey(Offset)) then
+  begin
+    Key := Default(TGocciaPatternKey);
+    Key.CloseOffset := -1;
+    if not Assigned(FPatternKeys) then
+      FPatternKeys := TGocciaPatternKeys.Create;
+    FPatternKeys.Add(Offset, Key);
     Exit(False);
+  end;
   SavedCurrent := FCurrent;
+  SavedKeyDepth := FEnclosingKeyDepth;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
   FCurrent := ABracketIndex;
-  Result := SkipPatternKeyExpression(AStack.Count) and
-    FPatternKeys.TryGetValue(Offset, Key) and not Key.LacksOperand;
+  FEnclosingKeyDepth := KeyDepth + 1;
+  try
+    Result := SkipPatternKeyExpression(AStack.Count) and
+      FPatternKeys.TryGetValue(Offset, Key) and not Key.LacksOperand;
+  finally
+    FEnclosingKeyDepth := SavedKeyDepth;
+  end;
   FCurrent := SavedCurrent;
   if not Result and Assigned(FLexer) then
     FLexer.RestoreCheckpoint(SavedLexer);
@@ -20240,7 +20260,7 @@ end;
 // destructuring default (`= expr` directly inside `(...)`, `[...]` or `{...}`,
 // never `<T = DefaultType>` or a top-level `=`). Returns the tokens that end
 // the expression at depth 0.
-// With AUseLexer, reading a key that starts with `[name in` can raise what
+// Reading a key that starts with `[name in` for the first time can raise what
 // SkipPatternKeyExpression can.
 function TGocciaParser.TryGetTypeExpressionStopTokens(
   const AStack: TTypeBracketStack; const AIndex, ALastIndex: Integer;
@@ -22048,7 +22068,16 @@ begin
       else
       begin
         if AUseLexer then
+        begin
           AdvanceScanLexicalState(ScanState, TokenType);
+          // `void` as a type is complete, so a '/' after it divides.
+          if (TokenType = gttVoid) and
+             (InAssertionType or (WasInReturnType and InReturnType)) then
+          begin
+            ScanState.NeedsOperand := False;
+            ScanState.PreviousWasCompleteOperand := True;
+          end;
+        end;
 
         // Every stop test and type-state transition runs at LocalStack.Count = 0
         // (or OpenAngleRun > 0), and the brackets in the group pair up inside
@@ -24505,10 +24534,10 @@ end;
 // do not hold one expression, by the check that a type annotation's keys get,
 // which lets a missing operand through (TGocciaPatternKey.LacksOperand).
 //
-// The key is ADepth levels deep in the list or the annotation, and a list inside the key goes on
-// counting from there. That list can hold a pattern with such a key again, and
-// a list may be read more than once, so what a key was read as is remembered,
-// and keys inside keys do not multiply the work. As in SkipTypeArgumentList, a
+// The key is ADepth levels deep in the list or the annotation, and a list
+// inside the key goes on counting from there. That list can hold a pattern with
+// such a key again, and a list may be read more than once, so what a key was
+// read as is remembered, and keys inside keys do not multiply the work. As in SkipTypeArgumentList, a
 // key is none until it is read, so one that a lexer error or the nesting limit
 // ends stays none.
 //
