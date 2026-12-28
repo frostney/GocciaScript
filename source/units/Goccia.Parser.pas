@@ -114,8 +114,13 @@ type
   TGocciaTypeArgumentStarts = TGocciaProbeMemo<TGocciaTypeArgumentUses>;
   // For the computed keys that a type argument list has read, a destructuring
   // pattern's or an object type's (SkipPatternKeyExpression): the source offset
-  // of the ']' by that of the '[', or -1 when the brackets hold no expression.
-  TGocciaPatternKeys = TGocciaProbeMemo<Integer>;
+  // of the ']' by that of the '[', or -1 when the brackets hold no expression,
+  // and how many levels of nesting its reading went down.
+  TGocciaPatternKey = record
+    CloseOffset: Integer;
+    Levels: Integer;
+  end;
+  TGocciaPatternKeys = TGocciaProbeMemo<TGocciaPatternKey>;
   // The regular expressions in such keys and the parts of their templates
   // after a substitution, each by the offset where the token before it ends,
   // with the goal it was lexed under. Any other token in a key lexes under
@@ -1370,7 +1375,7 @@ type
       out ADepth: Integer): Integer;
     function DescribePatternKey(const AStart: Integer;
       out ACloseOffset: Integer): Boolean;
-    procedure SkipKnownPatternKey(const ACloseOffset: Integer);
+    procedure SkipKnownPatternKey(const AKey: TGocciaPatternKey);
     function KeyIsBroken(const AStart: Integer): Boolean;
     procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint);
     function EndsOutermostList(const AError: TObject): Boolean;
@@ -25132,7 +25137,8 @@ end;
 function TGocciaParser.DescribePatternKey(const AStart: Integer;
   out ACloseOffset: Integer): Boolean;
 var
-  I, CloseIndex, InnerClose, StatementDepth: Integer;
+  I, CloseIndex, StatementDepth: Integer;
+  Inner: TGocciaPatternKey;
 
   procedure Remember(const AGoal: TGocciaLexicalGoal);
   begin
@@ -25162,8 +25168,8 @@ begin
   begin
     CloseIndex := -1;
     if (FTokens[I].TokenType = gttLeftBracket) and
-       FPatternKeys.TryGetValue(FTokens[I].Span.StartOffset, InnerClose) and
-       (InnerClose >= 0) then
+       FPatternKeys.TryGetValue(FTokens[I].Span.StartOffset, Inner) and
+       (Inner.CloseOffset >= 0) then
       CloseIndex := FTokens.GroupClose(I);
     if (CloseIndex > I) and (CloseIndex < FCurrent) then
       I := CloseIndex
@@ -25180,9 +25186,9 @@ begin
   ACloseOffset := Peek.Span.StartOffset;
 end;
 
-// Steps over a key that was read before, from its '[' past its ']' at
-// ACloseOffset, and lexes its tokens as they were lexed then.
-procedure TGocciaParser.SkipKnownPatternKey(const ACloseOffset: Integer);
+// Steps over a key that was read before, from its '[' past its ']', and lexes
+// its tokens as they were lexed then.
+procedure TGocciaParser.SkipKnownPatternKey(const AKey: TGocciaPatternKey);
 var
   CloseIndex, OpenIndex: Integer;
 
@@ -25202,12 +25208,12 @@ begin
   end;
   OpenIndex := FCurrent;
   Advance;
-  while PeekWithLexicalGoal(NextGoal).Span.StartOffset < ACloseOffset do
+  while PeekWithLexicalGoal(NextGoal).Span.StartOffset < AKey.CloseOffset do
   begin
     CountArrowProbeToken;
     Advance;
   end;
-  FTokens.RecordGroup(OpenIndex, FCurrent);
+  FTokens.RecordGroup(OpenIndex, FCurrent, AKey.Levels);
   Advance;
 end;
 
@@ -25258,7 +25264,8 @@ end;
 // splitting a '>' off one, would move them under that pass.
 function TGocciaParser.SkipPatternKeyExpression(const ADepth: Integer): Boolean;
 var
-  Offset, CloseOffset, Start, Index, CloseIndex, SavedDepth: Integer;
+  Offset, Start, Index, CloseIndex, SavedDepth, OuterPeak: Integer;
+  Key: TGocciaPatternKey;
   Holds: Boolean;
 
   procedure RaiseBroken;
@@ -25271,9 +25278,9 @@ begin
   Offset := Peek.Span.StartOffset;
   if not Assigned(FPatternKeys) then
     FPatternKeys := TGocciaPatternKeys.Create;
-  if FPatternKeys.TryGetValue(Offset, CloseOffset) then
+  if FPatternKeys.TryGetValue(Offset, Key) then
   begin
-    Result := CloseOffset >= 0;
+    Result := Key.CloseOffset >= 0;
     // A key known to hold no expression is not stepped over again, which
     // would lex it again: a nest of keys that ends in an error is stepped
     // into once from each level.
@@ -25283,17 +25290,22 @@ begin
     if Result then
     begin
       Start := FCurrent + 1;
-      SkipKnownPatternKey(CloseOffset);
+      NoteReadGroup(0, ADepth + 1 + Key.Levels);
+      SkipKnownPatternKey(Key);
       Result := KeyExpressionHolds(Offset, Start, FCurrent - 1);
     end;
     Exit;
   end;
-  FPatternKeys.AddOrSetValue(Offset, -1);
+  Key.CloseOffset := -1;
+  Key.Levels := 0;
+  FPatternKeys.AddOrSetValue(Offset, Key);
 
   Start := FCurrent + 1;
   CloseIndex := ScannedBracketClose(FCurrent);
   SavedDepth := FNestingDepth;
   Inc(FNestingDepth, ADepth + 1);
+  OuterPeak := FNestingPeak;
+  FNestingPeak := FNestingDepth;
   Inc(FKeysScanned);
   try
     try
@@ -25316,6 +25328,9 @@ begin
     end;
   finally
     FNestingDepth := SavedDepth;
+    Key.Levels := FNestingPeak - (SavedDepth + ADepth + 1);
+    if OuterPeak > FNestingPeak then
+      FNestingPeak := OuterPeak;
     Dec(FKeysScanned);
     if FKeysScanned = 0 then
       FKeptTokensEnd := 0;
@@ -25323,13 +25338,13 @@ begin
   // The steps above find the key's extent; whether it holds one whole
   // expression, `[a.]` or `[a + ]` none, is the type grammar's to say, which
   // reads it as TypeScript's parser does.
-  Result := Result and DescribePatternKey(Start, CloseOffset) and
+  Result := Result and DescribePatternKey(Start, Key.CloseOffset) and
     KeyExpressionHolds(Offset, Start, FCurrent);
   if Result then
   begin
-    FTokens.RecordGroup(Start - 1, FCurrent);
+    FTokens.RecordGroup(Start - 1, FCurrent, Key.Levels);
     Advance;
-    FPatternKeys.AddOrSetValue(Offset, CloseOffset);
+    FPatternKeys.AddOrSetValue(Offset, Key);
   end
   else if (FKeysScanned > 0) and KeyIsBroken(Start) then
     RaiseBroken;

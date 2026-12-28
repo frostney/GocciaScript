@@ -19,9 +19,10 @@ type
     FSeed: UInt32;
     function NextRandom(const ARange: Integer): Integer;
     // One scan, as text: the token, or the error, after which the lexer goes
-    // back to where it was, as the parser puts it back.
+    // back to where it was, as the parser mostly puts it back, or with AGoBack
+    // False stays past the text that did not scan.
     function ScanText(const ALexer: TGocciaLexer;
-      const AGoal: TGocciaLexicalGoal): string;
+      const AGoal: TGocciaLexicalGoal; const AGoBack: Boolean = True): string;
     function TokensText(const ALexer: TGocciaLexer): string;
     procedure AssertSameAnswers(const ASource: string; const ASteps: Integer);
     procedure TestAnswersAsTheLexerItReadsFor;
@@ -70,7 +71,7 @@ begin
 end;
 
 function TLookAheadLexerTests.ScanText(const ALexer: TGocciaLexer;
-  const AGoal: TGocciaLexicalGoal): string;
+  const AGoal: TGocciaLexicalGoal; const AGoBack: Boolean): string;
 var
   Checkpoint: TGocciaLexerCheckpoint;
 begin
@@ -81,7 +82,8 @@ begin
     on E: TGocciaLexerError do
     begin
       Result := Format('%s %d:%d', [E.Message, E.Line, E.Column]);
-      ALexer.RestoreCheckpoint(Checkpoint);
+      if AGoBack then
+        ALexer.RestoreCheckpoint(Checkpoint);
     end;
   end;
 end;
@@ -110,6 +112,7 @@ var
     TGocciaLexerCheckpoint;
   Step, Slot, Index: Integer;
   Goal: TGocciaLexicalGoal;
+  GoBack: Boolean;
 begin
   Lexer := TGocciaLexer.Create(ASource, '<test>');
   LookAhead := TGocciaLookAheadLexer.Create(Lexer);
@@ -157,8 +160,9 @@ begin
            (Lexer.Tokens.At(Lexer.Tokens.Count - 1).TokenType =
             gttRightBrace) then
           Goal := glgInputElementTemplateTail;
-        Expect<string>(ScanText(LookAhead, Goal)).ToBe(
-          ScanText(Lexer, Goal));
+        GoBack := NextRandom(2) = 0;
+        Expect<string>(ScanText(LookAhead, Goal, GoBack)).ToBe(
+          ScanText(Lexer, Goal, GoBack));
       end;
       Expect<Integer>(LookAhead.Tokens.Count).ToBe(Lexer.Tokens.Count);
     end;
@@ -171,7 +175,7 @@ end;
 
 procedure TLookAheadLexerTests.TestAnswersAsTheLexerItReadsFor;
 const
-  ROUNDS = 40;
+  ROUNDS = 200;
   STEPS = 200;
 var
   Round: Integer;
@@ -185,6 +189,8 @@ begin
       STEPS);
     AssertSameAnswers('`a${ `b${ c }d` }e` + 1a + 2 + "abc', STEPS);
     AssertSameAnswers('[1) /* c */ ] { ( } / x' + #10 + '/ y /* open', STEPS);
+    AssertSameAnswers('{ [ "a' + #10 + ' b >= 1 ] / "c' + #10 + '} >>= `${ d',
+      STEPS);
   end;
 end;
 

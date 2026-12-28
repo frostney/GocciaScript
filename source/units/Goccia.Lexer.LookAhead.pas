@@ -52,6 +52,14 @@ type
     // -1.
     FJoined: Integer;
     FError: TGocciaLookAheadError;
+    // The tokens that a scan read past text that does not scan, in token
+    // order. One before the end of Tokens may stand for a token there is none
+    // of any more.
+    FPastErrors: array of Integer;
+    FPastErrorCount: Integer;
+    // Where the scan goes on although the last token ends before it: at the
+    // start of a token that was read from there, or of the first one.
+    FResumedAt: Integer;
     // See KeptTo.
     FKeptTo: Integer;
     // Where the first operator that the running probe split for a type starts,
@@ -77,6 +85,12 @@ type
     function FirstSplitFrom(const ATokenIndex: Integer): Integer;
     // How many of FSplits are tokens of Tokens now, as a '>'.
     function SplitsInTokens: Integer;
+    // Remembers the token at ATokenIndex, which was scanned from AStartOffset,
+    // when that is where an error left the scan.
+    procedure NotePastError(const AStartOffset, ATokenIndex: Integer);
+    function ReadsFromHere(const AToken: TGocciaToken): Boolean;
+    // Goes back to the token at index ACount, which starts at AOffset.
+    procedure ResumeAt(const ACount, AOffset: Integer);
     // Moves the end of Tokens back to ACount.
     procedure ParkFrom(const ACount: Integer);
     procedure MakeJoinedWhole;
@@ -204,6 +218,8 @@ procedure TGocciaLookAheadLexer.StartAt(const AOffset: Integer);
 begin
   Restart(AOffset, EndOffset);
   FSplitCount := 0;
+  FPastErrorCount := 0;
+  FResumedAt := AOffset;
   FJoined := -1;
 end;
 
@@ -386,10 +402,41 @@ begin
   FJoined := -1;
 end;
 
+procedure TGocciaLookAheadLexer.NotePastError(const AStartOffset,
+  ATokenIndex: Integer);
+begin
+  if (AStartOffset = FResumedAt) or ((ATokenIndex > 0) and
+     (AStartOffset = Tokens.At(ATokenIndex - 1).EndOffset)) then
+    Exit;
+  while (FPastErrorCount > 0) and
+        (FPastErrors[FPastErrorCount - 1] >= ATokenIndex) do
+    Dec(FPastErrorCount);
+  if FPastErrorCount = Length(FPastErrors) then
+    SetLength(FPastErrors, FPastErrorCount * 2 + SPLIT_GROWTH);
+  FPastErrors[FPastErrorCount] := ATokenIndex;
+  Inc(FPastErrorCount);
+end;
+
+// A scan that goes back to before text that does not scan meets its error
+// again, so the tokens read past it are not kept.
 procedure TGocciaLookAheadLexer.ParkFrom(const ACount: Integer);
+var
+  PastError: Integer;
 begin
   if FJoined >= ACount then
     SplitJoined;
+  PastError := MaxInt;
+  while (FPastErrorCount > 0) and
+        (FPastErrors[FPastErrorCount - 1] >= ACount) do
+  begin
+    Dec(FPastErrorCount);
+    PastError := FPastErrors[FPastErrorCount];
+  end;
+  if PastError < Tokens.Count then
+  begin
+    Tokens.Truncate(PastError);
+    FSplitCount := FirstSplitFrom(PastError);
+  end;
   Tokens.Park(ACount);
 end;
 
@@ -438,12 +485,14 @@ begin
   end;
   try
     Result := inherited ScanNextTokenUntimed(AGoal);
+    NotePastError(StartOffset, TokensBefore);
   except
     on E: TGocciaLexerError do
     begin
       // Another scan from here has to add the token again before it raises.
       if Tokens.Count > TokensBefore then
       begin
+        NotePastError(StartOffset, TokensBefore);
         Tokens.NoteScanFailed;
         raise;
       end;
@@ -460,6 +509,15 @@ begin
   end;
 end;
 
+// Whether a scan from where this lexer is now reads the next parked token. A
+// checkpoint can lie past an error that a scan met there.
+function TGocciaLookAheadLexer.ReadsFromHere(
+  const AToken: TGocciaToken): Boolean;
+begin
+  Result := (ScanOffset = AToken.StartOffset) or (Tokens.Count = 0) or
+    (ScanOffset = Tokens.At(Tokens.Count - 1).EndOffset);
+end;
+
 function TGocciaLookAheadLexer.ScanNextTokenUntimed(
   const ALexicalGoal: TGocciaLexicalGoal): TGocciaToken;
 var
@@ -472,7 +530,8 @@ begin
   Token := Tokens.NextParked;
   if Token = nil then
     Exit(ScanAndNoteError(ALexicalGoal));
-  if Token.ScanFailed or not ReadsUnderGoal(Token, ALexicalGoal) then
+  if Token.ScanFailed or not ReadsUnderGoal(Token, ALexicalGoal) or
+     not ReadsFromHere(Token) then
   begin
     Tokens.DeleteParked;
     FSplitCount := FirstSplitFrom(Tokens.Count);
@@ -497,11 +556,17 @@ end;
 
 procedure TGocciaLookAheadLexer.KeepTokens(const ACount: Integer);
 begin
-  if ACount >= Tokens.Count then
-    Exit;
+  if ACount < Tokens.Count then
+    ResumeAt(ACount, Tokens.At(ACount).StartOffset);
+end;
+
+procedure TGocciaLookAheadLexer.ResumeAt(const ACount, AOffset: Integer);
+begin
   ParkFrom(ACount);
-  MoveTo(Tokens.At(ACount).StartOffset);
+  MoveTo(AOffset);
   EOFEmitted := False;
+  if Tokens.StoredCount > ACount then
+    FResumedAt := AOffset;
 end;
 
 function TGocciaLookAheadLexer.CreateCheckpoint: TGocciaLexerCheckpoint;
@@ -601,16 +666,13 @@ end;
 
 procedure TGocciaLookAheadLexer.UnsplitFrom(const ATokenIndex: Integer);
 var
-  First, StartOffset: Integer;
+  First: Integer;
 begin
   First := FirstSplitFrom(ATokenIndex);
   if (First >= FSplitCount) or (FSplits[First].TokenIndex >= Tokens.Count) or
      (FSplits[First].TokenIndex = FJoined) then
     Exit;
-  StartOffset := FSplits[First].StartOffset;
-  ParkFrom(FSplits[First].TokenIndex);
-  MoveTo(StartOffset);
-  EOFEmitted := False;
+  ResumeAt(FSplits[First].TokenIndex, FSplits[First].StartOffset);
 end;
 
 end.

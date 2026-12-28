@@ -265,8 +265,10 @@ type
     // it. A scan that passes the group again can step from one to the other
     // (GroupClose). The parser also records a '<<' in a type with the '>'
     // that closes its function type's type parameters, which pairs no
-    // brackets: the record there says that the '<<' opens two lists.
-    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); overload;
+    // brackets: the record there says that the '<<' opens two lists. ALevels
+    // is how many levels of nesting reading the group went down in it.
+    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer;
+      const ALevels: Integer = 0); overload;
     // The same by a scan that says how it read the group (GROUP_*) and how
     // many levels of nesting it went down in it. A group recorded with one of
     // GROUP_READ_ONLY is for ReadGroupClose alone.
@@ -788,11 +790,12 @@ end;
 const
   DEEP_LEVELS = 127;
 
-procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
+procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer;
+  const ALevels: Integer);
 begin
   // A record that already pairs the two says more of how the group was read.
   if (GroupClose(AOpenIndex) <> ACloseIndex) or (ACloseIndex < 0) then
-    RecordGroup(AOpenIndex, ACloseIndex, 0, 0);
+    RecordGroup(AOpenIndex, ACloseIndex, 0, ALevels);
 end;
 
 procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer;

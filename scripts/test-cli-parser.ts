@@ -8584,8 +8584,9 @@ console.log("What a look ahead on the second lexer leaves to the parse...");
     ["a template in the key of an asserted type", `(a=${comment}([(\`\${b as{[\`\${}\``, "}`)}", "Expected expression"],
     ["an assertion that ends in brackets of a template", `(a=${comment}b as(=){(({{((={{((\`\${b as[}\`))}`, "}))}}))}", `Unexpected "}" in type syntax`],
     ["a template whose tail follows a '>='", `c?(a):${comment}({`, "`${f<>=}`", "Expected property name"],
-    // This one starts on the parse's lexer, and again on the other.
+    // These two start on the parse's lexer, and again on the other.
     ["a look ahead that starts again", "(a:", "=(class<{[`${(}`}``", "Expected a type annotation"],
+    ["a scan that goes on past a comment left open", "({", "`${b<{[1/*", "Expected property name"],
   ];
   for (const [label, before, after, message] of broken)
     refused(label, before + after, [], { message, line: 1, column: before.length + 1 });
