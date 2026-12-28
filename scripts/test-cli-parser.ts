@@ -1797,6 +1797,16 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
+  // `asserts` at the end of a line begins no assertion: its operand goes on
+  // its line, as TypeScript reads it, so the nested return-typed arrow ends
+  // there and the conditional around it is refused, with or without ASI
+  // (#3608). The other type operators read on across the line break
+  // (tests/language/types-as-comments/conditional-arrow-return-types.ts).
+  for (const flags of [[], ["--compat-asi"]]) {
+    assertSyntaxError("const c = 1, a = 2;\nconst v = c ? (p): unknown => c ? (q): asserts\nq => a : 1 : 2;\n",
+      `a nested return type ending its line with asserts (${flags.join(" ") || "no options"})`, flags, { line: 3 });
+  }
+
   const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
     "--warning-unsupported-features",
     "--compat-asi",
@@ -11286,6 +11296,15 @@ console.log("A for head with no ';' of its own...");
   // is a for(;;) head, as with traditional loops on.
   assertPrints('const g = { *m() { for (yield /re/.exec("s"); false; ) {} } };\nconsole.log("after");\n',
     "a for(;;) head that starts with yield and a regular expression, in a generator method, skipped",
+    [warningRecovery], [traditionalWarning, "after"]);
+  // The same with a `)` in the regular expression, which the search for the
+  // head's `;` steps over, and in a generator declared with `function`
+  // (#2783).
+  assertPrints('function* g() { for (yield /[)]/; false;) {} console.log("after"); }\ng().next();\n',
+    "a for(;;) head that starts with yield and a regular expression holding a ), in a generator declared with function, skipped",
+    [warningRecovery, "--compat-function"], [traditionalWarning, "after"]);
+  assertPrints('const o = { *g() { for (yield /[)]/; false;) {} console.log("after"); } };\no.g().next();\n',
+    "a for(;;) head that starts with yield and a regular expression holding a ), in a generator method, skipped",
     [warningRecovery], [traditionalWarning, "after"]);
 
   // `await` begins no for-in or for-of head before a name, or before `using`
