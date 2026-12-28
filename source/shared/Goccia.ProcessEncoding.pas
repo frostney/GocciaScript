@@ -304,9 +304,10 @@ uses
   where cwstring would have taken the locale's legacy codeset.
 
   Malformed UTF-8 and lone surrogates become U+FFFD in UTF-8. In a single-byte
-  code page, as iconv does, a character it does not have becomes '?' (a
-  surrogate pair one '?') and a lone surrogate is dropped; iconv's
-  transliterations (an em dash as "--") are not made. Case mapping and comparison through the
+  code page a character it does not have becomes '?' (a surrogate pair one
+  '?'), and so does a lone surrogate, as U+FFFD does there, so it keeps its
+  place in the text; iconv's transliterations (an em dash as "--") are not
+  made. Case mapping and comparison through the
   RTL's string manager (UnicodeUpperCase, UnicodeCompareStr and their wide
   forms) are ASCII case mapping and code unit order: the engine maps case
   with its own Unicode data (Goccia.TextSemantics), and nothing compares through the
@@ -721,7 +722,8 @@ begin
     { iconv's }
   else
   begin
-    { as iconv does: a surrogate pair is one character ('?'), a lone surrogate is dropped }
+    { a surrogate pair is one character ('?'), and a lone surrogate is written as U+FFFD is, which none of these
+      code pages has }
     SetLength(ADest, ALength);
     P := PAnsiChar(Pointer(ADest));
     N := 0;
@@ -730,22 +732,16 @@ begin
     begin
       B := Ord(ASource[I]);
       Inc(I);
-      if (B >= $D800) and (B <= $DFFF) then
+      if B > $7F then
       begin
-        if (B <= $DBFF) and (I < ALength) and (Ord(ASource[I]) >= $DC00) and (Ord(ASource[I]) <= $DFFF) then
-        begin
+        if (B >= $D800) and (B <= $DBFF) and (I < ALength) and
+          (Ord(ASource[I]) >= $DC00) and (Ord(ASource[I]) <= $DFFF) then
           Inc(I);
-          P[N] := '?';
-          Inc(N);
-        end;
-        Continue;
+        if CodePage = CP_LATIN9 then
+          B := Latin9ByteOf(B)
+        else if (CodePage <> CP_LATIN1) or (B > $FF) then
+          B := -1;
       end;
-      if CodePage = CP_LATIN9 then
-        B := Latin9ByteOf(B)
-      else if (CodePage = CP_LATIN1) and (B <= $FF) then
-        { as it is }
-      else if B > $7F then
-        B := -1;
       if B < 0 then
         P[N] := '?'
       else
