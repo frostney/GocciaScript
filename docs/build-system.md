@@ -54,7 +54,7 @@ lwpt build --list           # Name every entry
 
 `lwpt.toml` has an entry (`[build.<name>]`) for each program. A build without names builds each entry except those with `default = false`: the recorders below, the fault-injection, fuzzing and layout variants, the Win32 exception probes and the WebAssembly programs. Name one to build it.
 
-Each application embeds the engine's JavaScript preludes compiled. lwpt builds `<name>-recorder` first, the program for this machine without them; `scripts/hooks/prelude-snapshot.pas` runs it once and writes the include `<name>` compiles in.
+Each application embeds the engine's JavaScript preludes compiled. lwpt builds `<name>-recorder` first, the program for this machine without them; `scripts/hooks/prelude-snapshot.pas` runs it once and writes the include `<name>` compiles in. The variants of a program, such as `<name>-faults`, share its recorder and its include, and one `lwpt build` can name them together.
 
 ### What a Build Writes First
 

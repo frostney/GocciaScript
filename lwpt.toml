@@ -159,7 +159,7 @@ source = "source/app/GocciaBundler.dpr"
 output = "build/GocciaBundler"
 depends = ["bundler-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/bundler"]
-prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler", "--output=build/snapshots/bundler/record.gbc"] } }
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
 [build.repl-recorder]
@@ -283,7 +283,7 @@ output = "build/GocciaBundlerFaultInjection"
 default = false
 depends = ["bundler-recorder"]
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-Fibuild/snapshots/bundler", "-dGOCCIA_FAULT_INJECTION"]
-prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler", "--output=build/snapshots/bundler/record.gbc"] } }
+prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/bundler", "build/snapshots/bundler"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
 [build.repl-faults]
