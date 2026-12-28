@@ -16,8 +16,10 @@
 
 The engine's state is its thread's threadvars. Compiled code named them by their distance from `%fs`, the register that
 points at a thread's own data on Linux x86-64. In a program that distance is the same constant in every thread. In a
-library that the host opens with `dlopen` it is not: the system gives each thread its variables on first use, in a
-block somewhere on the heap, so the JIT turned itself off there.
+library that the host opens with `dlopen` it is not: each thread gets its variables on first use, in a block of its own
+somewhere in the address space. Up to Free Pascal 3.3.1+22 the C library takes the block from its heap, mostly too far
+from `%fs` for an instruction to name, so the JIT turned itself off there. From 3.3.1+23 the compiler's run-time library
+maps the block, mostly near enough, but each thread's block still lies at a distance of its own.
 
 One thread of a process compiled, and the others ran the interpreter: the compiler's buffers were the process's, and so
 were the stubs that all compiled code calls. A host with an engine for each request, or a test runner with a worker for
@@ -61,9 +63,9 @@ instruction itself** (RIP-relative addressing).
 
 ## Alternatives
 
-Each was built into the engine and run on the 438 benchmarks, in a program and in a library opened with `dlopen`, on six
-runners with five models of processor, five runs at another place of the stack each. The figures are geometric means of
-the medians, in the program against the program as it was, in the library against the library with the choice:
+Each was built into the engine with Free Pascal 3.3.1+22 and run on the 438 benchmarks, in a program and in a library
+opened with `dlopen`, on six runners with five models of processor, five runs at another place of the stack each. The
+figures are geometric means of the medians, in the program against the program as it was, in the library against the library with the choice:
 
 | How compiled code reaches the variables | In a program | In a library |
 | --- | ---: | ---: |
@@ -77,8 +79,9 @@ the medians, in the program against the program as it was, in the library agains
   a script runs sees the engine's `gs`.
 - **A base register** takes one from the optimizing tier, and every stub and callback has to keep it.
 - **The distance from `%fs`, read when the library is loaded,** works only for variables in the block that the system
-  reserves at the start of the process. It keeps at most a few hundred bytes free there for libraries that come later,
-  and the engine has 84 KiB of variables. The distance to a block of its own differs from thread to thread.
+  reserves at the start of the process. It keeps less than 2 KB free there for all libraries that come later (glibc
+  2.39), and the engine has 84 KiB of variables. Free Pascal 3.3.1+23 puts a pointer to the thread's block there, not the
+  variables: the distance to the block differs from thread to thread, so no one distance serves the library's code.
 - **`%fs` where it reaches, RIP-relative elsewhere,** keeps two forms of every access. A small test that counts a
   variable down in memory took 2.5 ns a step through RIP-relative addresses on a Xeon 8573C and 0.5 ns through `%fs`;
   on an EPYC 9V45 it was 0.25 ns and 1.7 ns. The engine's programs show no such difference: on the 8573C the two forms
@@ -133,8 +136,9 @@ the medians, in the program against the program as it was, in the library agains
   loops (0.5% in `Permute`, 0.6% in `List`). Many run at two speeds, before and now, depending on where the engine's own
   code and the stack lie, so in all but those two programs the slowest placement before is slower than the fastest now.
   On the 7763, `slice()` of `float16array.js` has its slow speed in all 15 placements, and had it in 8 or 9 before.
-- A library runs scripts compiled, by the same code as a program. The engine's own Pascal code still asks the system for
-  the address of its variables once in each routine that uses one (`__tls_get_addr`), which a program does not have to.
+- A library runs scripts compiled, by the same code as a program. The engine's own Pascal code still looks up the
+  address of the thread's block once in each routine that uses one of its variables, which a program does not have to.
+  Up to Free Pascal 3.3.1+22 that is a call of the C library (`__tls_get_addr`), from 3.3.1+23 it is two loads.
 - Each thread that compiles has the code, the stubs and the compiler's buffers for itself.
   A host whose threads each make an engine and run one script, medians of seven runs on four cores of an AMD EPYC
   9V45. Before, the main thread held the JIT, as in any host that did not hand it on, so no script was compiled:
