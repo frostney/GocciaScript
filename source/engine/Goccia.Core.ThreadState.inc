@@ -21,6 +21,7 @@ ThreadStateAdd(HeapCeiling, SizeOf(HeapCeiling), 'Goccia.Core.HeapCeiling');
 ThreadStateAdd(ReserveRefusedBytes, SizeOf(ReserveRefusedBytes), 'Goccia.Core.ReserveRefusedBytes');
 ThreadStateAdd(ReserveRefusedOld, SizeOf(ReserveRefusedOld), 'Goccia.Core.ReserveRefusedOld');
 ThreadStateAdd(HeapRefusals, SizeOf(HeapRefusals), 'Goccia.Core.HeapRefusals');
+ThreadStateAdd(MemStrikes, SizeOf(MemStrikes), 'Goccia.Core.MemStrikes');
 ThreadStateAdd(HeapRefusedBytes, SizeOf(HeapRefusedBytes), 'Goccia.Core.HeapRefusedBytes');
 ThreadStateAdd(TempRoots, SizeOf(TempRoots), 'Goccia.Core.TempRoots');
 ThreadStateAdd(TempTop, SizeOf(TempTop), 'Goccia.Core.TempTop');

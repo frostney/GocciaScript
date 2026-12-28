@@ -16,7 +16,12 @@ program PromotedCellsLimitTest;
 
   What a step asks for fits unless the limit is near: a refused step whose bytes would have fitted beside what the
   program keeps is a failure as well. A size chosen by a test that counts the nursery's cells otherwise than the
-  reservation after it was refused, or made past the limit, with half the heap free. }
+  reservation after it was refused, or made past the limit, with half the heap free.
+
+  The last program recovers from each refusal: it drops a cache before the next one, so a full collection in between
+  finds less than the last refusal left, and the row that ends a run at the eighth refusal (ADR 0185) never forms. The
+  reservation that would not fit beside the nursery's garbage has to run that full collection, not the minor one
+  alone. }
 
 {$mode delphiunicode}{$H+}
 
@@ -56,8 +61,9 @@ const
     (Name: 'array buffers beside arrays of 130 elements'; Setup: '';
      Step: 'kept = { kept, values: new Array(130).fill(0), bytes: n % 50 === 49 ? new ArrayBuffer(100000) : null };';
      Needs: 100000),
-    { one growth to twice the size, or to less when twice does not fit, once arrays beside it (2,112 bytes each with
-      the object that holds them) have left room for about that: an array's elements, and a string's buffer }
+    { one growth to twice the size, or to less when twice does not fit, once arrays beside it (about 2,200 bytes each
+      with the object that holds them) have left room for about that, more of it under a small limit than under a
+      large one: an array's elements, and a string's buffer }
     (Name: 'an array that grows beside arrays of 130 elements';
      Setup: 'const list = new Array(100000).fill(0), last = Math.floor((limit - 4100000) / 2112);';
      Step: 'if (n === last) list.push(n); kept = { kept, values: new Array(130).fill(0) };'; Needs: 850100),
@@ -72,6 +78,13 @@ const
      Step: 'f(); if (started !== n + 1) throw new RangeError("refused in the call");'; Needs: 0)
   );
 
+  RECOVER_LIMIT = 16 * 1024 * 1024;
+  { a cache of 2 MB, 4 MB of nursery garbage and an array of 10.5 MB: more than the limit, less without the garbage }
+  RECOVER = 'let cache = new Array(250000).fill(1), junk, refused = 0; for (let round = 0; round < 12; round++) { ' +
+    'cache = null; for (let i = 0; i < 3700; i++) junk = new Array(130).fill(0); junk = new Array(1312500).fill(0); ' +
+    'junk = null; cache = new Array(250000).fill(1); try { new Array(2000000).fill(0); } catch (e) { refused++; } } ' +
+    'refused;';
+
 var
   VMLimitHook: procedure = nil;
   { the most bytes a collection left over the limit in this run }
@@ -83,19 +96,40 @@ begin
   VMLimitHook;
 end;
 
+function NewEngineUnder(Limit: Int64): TGocciaEngine;
+var Prof: TLangProfile;
+begin
+  Result := TGocciaEngine.Create;
+  Prof := Default(TLangProfile);
+  Prof.ForLoop := True;
+  Result.Profile := Prof;
+  Result.SourceKind := gskScript;
+  Result.ResultForm := grfString;
+  Result.MaxMemory := Limit;
+end;
+
+function Recovers: Boolean;
+var Engine: TGocciaEngine; R: TGocciaRunResult;
+begin
+  Engine := NewEngineUnder(RECOVER_LIMIT);
+  try
+    R := Engine.Run('/recovers.js', RECOVER);
+    Result := R.Ok and (R.ResultText = '12');
+    if not Result then
+      WriteLn(ErrOutput, 'FAIL twelve refusals with a cache dropped between them: ended with ', R.ResultText,
+        R.ErrorMessage);
+  finally
+    Engine.Free;
+  end;
+end;
+
 function RunUnder(const P: TProgram; Limit: Int64; out Failure: UnicodeString): Boolean;
-var Engine: TGocciaEngine; R: TGocciaRunResult; Prof: TLangProfile; Left: Int64; ErrorText: UnicodeString;
+var Engine: TGocciaEngine; R: TGocciaRunResult; Left: Int64; ErrorText: UnicodeString;
 begin
   Past := 0;
   Failure := '';
-  Engine := TGocciaEngine.Create;
+  Engine := NewEngineUnder(Limit);
   try
-    Prof := Default(TLangProfile);
-    Prof.ForLoop := True;
-    Engine.Profile := Prof;
-    Engine.SourceKind := gskScript;
-    Engine.ResultForm := grfString;
-    Engine.MaxMemory := Limit;
     if not Engine.PrepareHost(ErrorText) then
     begin
       Failure := 'no host: ' + ErrorText;
@@ -151,6 +185,7 @@ begin
     if First <> '' then WriteLn(ErrOutput, 'FAIL ', PROGRAMS[I].Name, First);
     WriteLn('     ', PROGRAMS[I].Name, ': at most ', Most, ' bytes past the limit');
   end;
+  if not Recovers then Inc(Failed);
   if Failed > 0 then
   begin
     WriteLn(ErrOutput, Failed, ' runs failed');

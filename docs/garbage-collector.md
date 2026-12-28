@@ -59,7 +59,7 @@ itself, as the heap snapshot code runs a minor one before it walks the built-ins
 | After that minor collection, old space and the external bytes are over the memory limit (`OverCeiling`) | Major as well |
 | After that minor collection, the shapes made since the last major collection outnumber those it left, and at least 65,536 (`ShapesDueMajor`) | Major as well |
 | A cell allocated directly in old space that trips the growth or limit test (the limit test counts the nursery's used part twice) | Minor, then major when the test still holds after it, before the cell is allocated |
-| An explicit reservation that does not fit (`HeapReserve`) | Minor, then major when it still does not fit, then the test again |
+| An explicit reservation that does not fit (`HeapReserve`) | Minor and major, then the test again; the minor one alone when it makes room for bytes that only the nursery's rounding kept out |
 | `Goccia.gc()` | Minor and major |
 | The end of `InitIntrinsics` (an engine's or a new realm's) and of a host's set-up (`TGocciaEngine.InstallHost`, `CreateHostRealm`) | Minor |
 
@@ -303,7 +303,10 @@ times and is then refused, rather than copying the string, and collecting, at ev
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
-refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it runs a full collection and tests again.
+refusal itself. It succeeds when the bytes fit under the ceiling; otherwise it collects and tests again: a minor
+collection when only the rounding of the nursery's cells keeps the bytes out, and a full one when they do not fit
+after it, when they would not fit beside the heap as it stands, and always in a row of refusals, which only a full
+collection that finds less than the last one left can end.
 A reservation that still does not fit is a catchable `RangeError` at once, with the same suggestion as a refusal at a
 safe point (`ThrowMemoryLimit`). When its collection ended within the limit, that collection resets nothing; the
 reservation is recorded (`ReserveRefusedBytes`), and once its refusal reaches the script, through `ThrowMemoryLimit` or a
@@ -354,8 +357,7 @@ in its place). A string cell small enough to start in the nursery (no larger tha
 nursery's bound) is not reserved: the string reservations (`HeapReserveString`, `HeapReserveCell`) succeed for it at
 once and leave it to the nursery's bound, which keeps the nursery within the room the limit leaves except within
 128 KiB of it ([Memory Ceiling](#memory-ceiling)). A reservation counts the nursery's used part twice, as what it can
-take in old space; when that does not fit, the minor collection runs, and the major one only when the bytes still do
-not fit. `HeapReserve` collects, so the caller's values must be rooted, as for any allocation.
+take in old space. `HeapReserve` collects, so the caller's values must be rooted, as for any allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
 engine. Release the charge when freeing the storage. This includes failed construction and replacement of a buffer.

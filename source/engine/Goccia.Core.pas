@@ -355,8 +355,8 @@ procedure CollectMajor;
   collection applies it to the emptied nursery }
 procedure NurseryFitCeiling;
 { NurseryFitCeiling's bound after old space or the charged bytes grew without a minor collection (a cell born old, a
-  charge): lowered to the room they leave, never raised and never below the cells allocated already, so the nursery's
-  used part does not take the heap past HeapCeiling before the next collection tests it }
+  charge): lowered to half the room they leave, with the same floor, never raised and never below the cells allocated
+  already, so the nursery's cells do not take the heap past HeapCeiling before the next collection tests it }
 procedure NurseryFitDown;
 const
   NURSERY_MIN_ROOM = 64 * 1024;
@@ -371,9 +371,9 @@ function HeapUsedBytes: Int64;
 function HeapAllocatedBytes: Int64;
 { the most the heap has held since HeapInit, garbage included until a collection frees it (peakLiveBytes) }
 function HeapPeakBytes: Int64;
-{ whether Bytes more fit under HeapCeiling, after a minor collection when they do not yet, and a full one when they
-  still do not: the charge of an allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's
-  values stay rooted. ReportBytes is the requested size recorded when refused (defaults to Bytes) }
+{ whether Bytes more fit under HeapCeiling, after a collection when they do not yet (a full one, unless the minor one
+  makes room for bytes that only the rounding of the nursery's cells kept out): the charge of an allocation a
+  RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes is the requested size recorded when refused (defaults to Bytes) }
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 { the reservation a heap cell of Size bytes needs before it is made (ADR 0202): none for one that starts in the
   nursery (AllocCell: at most a sixteenth of the nursery's bound), which the nursery's bound holds (NurseryFitCeiling
@@ -451,6 +451,9 @@ threadvar
     adds them: a refused charge's native raises its own exception, as a regular expression's compile does). A refusal
     the native recovers from, retrying smaller, still counts }
   HeapRefusals: Int64;
+  { the refusals in a row that left no less than the one before (Goccia.VM CountMemoryRefusal counts them, and
+    MemoryLimitClear ends the row) }
+  MemStrikes: Integer;
   { the bytes of the last reservation HeapReserve refused after its collection, of any size (0: none since Goccia.VM's
     LimitsArm or LimitsDisarm): the memory limit's message when a refusal no script could catch ends a set-up step
     (Goccia.VM EndOnMemoryRefusal) }
@@ -2149,13 +2152,17 @@ begin
 end;
 
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
-var Fits: Boolean;
+var Fits, Rounding: Boolean;
 begin
   Fits := HeapHasRoom(Bytes);
   if not Fits then
   begin
+    { bytes that fit beside the heap as it stands, and not beside what the nursery's cells can take in old space, may
+      fit once the survivors are there. Any others take the full collection, and so does every one in a row of
+      refusals: only that collection finds what the script freed since the last, and ends the row (GCLimitClearHook) }
+    Rounding := (MemStrikes = 0) and (Bytes <= HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes);
     CollectMinor;
-    Fits := HeapHasRoom(Bytes);
+    Fits := Rounding and HeapHasRoom(Bytes);
   end;
   if Fits then
   begin

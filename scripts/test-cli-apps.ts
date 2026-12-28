@@ -24667,8 +24667,8 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // 24 times the limit allocated, with the string at 40% of the limit or more, and
 // the refused step leaves the string it was given as it was. Near the limit
 // each new buffer takes a quarter of the room left, as an append's does, so the
-// string reaches the limit in a few dozen copies: 3.5 to 3.9 times the limit
-// allocated for prepends, 13 to 14 times for prepends and appends, measured.
+// string reaches the limit in a few dozen copies: 3 to 5 times the limit
+// allocated for prepends, 12 to 14 times for prepends and appends, measured.
 await section("Memory budget: a run of prepends writes in place, not a copy per prepend (#3616)...", async () => {
   const tmp = makeTmp();
   try {
@@ -24834,9 +24834,9 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
 // a Set or Map of 400,000 at 24.5 MB, a Set or Map an endless iterator fills
 // a fifth past a 33 MiB limit (the entries and the index grow together), and
 // under 4 MiB Intl.ListFormat's parts of 20,000 items at 7.9 MB. Each now
-// peaks within a tenth past the limit. Promise.race of more values, and a
-// script's own loop that grows one array, are held to the limit itself in the
-// sections below (#3669, #3655).
+// peaks within the limit. Promise.race of more values, and a
+// script's own loop that grows one array, are in the sections below (#3669,
+// #3655).
 await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
   const tmp = makeTmp();
   try {
@@ -24936,8 +24936,8 @@ await section("Memory budget: a native loop that fills a list stays within the l
         failures.push(`${label}: the report has no memory.gc`);
         continue;
       }
-      if (gc.peakLiveBytes > 1.1 * gc.limitBytes)
-        failures.push(`${label}: the live heap should stay within a tenth past the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+      if (gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {

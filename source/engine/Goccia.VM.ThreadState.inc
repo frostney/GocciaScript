@@ -166,7 +166,6 @@ ThreadStateAdd(HostAbortText, SizeOf(HostAbortText), 'Goccia.VM.HostAbortText');
 ThreadStateAdd(MemRefusePending, SizeOf(MemRefusePending), 'Goccia.VM.MemRefusePending');
 ThreadStateAdd(MemDelivering, SizeOf(MemDelivering), 'Goccia.VM.MemDelivering');
 ThreadStateAdd(MemStrikeBytes, SizeOf(MemStrikeBytes), 'Goccia.VM.MemStrikeBytes');
-ThreadStateAdd(MemStrikes, SizeOf(MemStrikes), 'Goccia.VM.MemStrikes');
 ThreadStateAdd(ActiveRunAbort, SizeOf(ActiveRunAbort), 'Goccia.VM.ActiveRunAbort');
 ThreadStateAddOwned(NestingFloor, SizeOf(NestingFloor), 'Goccia.VM.NestingFloor');
 ThreadStateAddOwned(JitSetupDepth, SizeOf(JitSetupDepth), 'Goccia.VM.JitSetupDepth');
