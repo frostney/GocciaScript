@@ -104,5 +104,7 @@ ThreadStateAdd(ShapesMadeAtMajor, SizeOf(ShapesMadeAtMajor), 'Goccia.Core.Shapes
 ThreadStateAdd(ShapesLiveAtMajor, SizeOf(ShapesLiveAtMajor), 'Goccia.Core.ShapesLiveAtMajor');
 ThreadStateAdd(ShapeVersionNext, SizeOf(ShapeVersionNext), 'Goccia.Core.ShapeVersionNext');
 ThreadStateAdd(FreshDict, SizeOf(FreshDict), 'Goccia.Core.FreshDict');
+ThreadStateAdd(ShapesOwn, SizeOf(ShapesOwn), 'Goccia.Core.ShapesOwn');
+ThreadStateAdd(ShapesGrowing, SizeOf(ShapesGrowing), 'Goccia.Core.ShapesGrowing');
 ThreadStateAdd(LastPrimProto, SizeOf(LastPrimProto), 'Goccia.Core.LastPrimProto');
 ThreadStateAdd(LastPrimShape, SizeOf(LastPrimShape), 'Goccia.Core.LastPrimShape');

@@ -726,6 +726,16 @@ jobs:
             -o"$fixture/engine-image-engine-units-test" scripts/engine/engine-image-engine-units-test.pas
           timeout 120 "$fixture/engine-image-engine-units-test"
 
+      - name: What an engine charges against its memory limit before a script runs stays under its bound
+        # scripts/engine/start-up-charge-test.pas (#2751). The second run checks the heap at every collection of a small
+        # nursery, while the set-up grows the built-ins' shapes in place
+        run: |
+          fixture=$(mktemp -d build/start-up-charge.XXXXXX)
+          scripts/engine/unit-fpc.sh runner \
+            -o"$fixture/start-up-charge-test" scripts/engine/start-up-charge-test.pas
+          timeout 60 "$fixture/start-up-charge-test"
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 "$fixture/start-up-charge-test"
+
       - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
         run: |
           scripts/engine/unit-fpc.sh engine \
@@ -1049,22 +1059,22 @@ jobs:
           perl -e 'alarm 120; exec @ARGV or die' build/test-deadline-end-test
 
       # The waits of a host that runs an engine in steps, its floating-point settings, its threads, the numbers a
-      # handle is packed into and where its threadvars lie are each platform's own. The JavaScript suite job below runs these tests
-      - name: Build the tests of an engine run in steps, of a host's handles and of several engines on a thread (macOS)
+      # handle is packed into, where its threadvars lie and the size of its records are each platform's own. The JavaScript suite job below runs these tests
+      - name: Build the tests of an engine run in steps, of a host's handles, of several engines on a thread and of the start-up charge (macOS)
         if: matrix.os == 'darwin'
         run: |
           set -euo pipefail
-          for t in pending-steps-test value-handles-test several-engines-test; do
+          for t in pending-steps-test value-handles-test several-engines-test start-up-charge-test; do
             scripts/engine/unit-fpc.sh testrunner -obuild/$t scripts/engine/$t.pas
           done
 
       # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
       # runs it
-      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles and of several engines (Linux, Windows)
+      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles, of several engines and of the start-up charge (Linux, Windows)
         if: matrix.os != 'darwin'
         run: |
           set -euo pipefail
-          for t in limit-timer-kept-test pending-steps-test value-handles-test several-engines-test; do
+          for t in limit-timer-kept-test pending-steps-test value-handles-test several-engines-test start-up-charge-test; do
             scripts/engine/unit-fpc.sh testrunner "-obuild/$t${{ matrix.os != 'linux' && '.exe' || '' }}" \
               scripts/engine/$t.pas
           done
@@ -1097,6 +1107,7 @@ jobs:
             build/pending-steps-test*
             build/value-handles-test*
             build/several-engines-test*
+            build/start-up-charge-test*
             build/engine/goccia.exe
             build/library/*goccia.*
 
@@ -1225,6 +1236,12 @@ jobs:
           chmod +x build/several-engines-test*
           if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 600; exec @ARGV or die' build/several-engines-test
           else timeout 600 build/several-engines-test; fi
+
+      - name: What an engine charges against its memory limit before a script runs stays under its bound
+        run: |
+          chmod +x build/start-up-charge-test*
+          if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 120; exec @ARGV or die' build/start-up-charge-test
+          else timeout 120 build/start-up-charge-test; fi
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through
