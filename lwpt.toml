@@ -63,7 +63,7 @@ finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared
 
 # The engine keeps its own style: renamed parameters would break its nested routines and with blocks.
 [format]
-include = ["*.pas", "scripts/*.pas", "scripts/hooks/*.pas", "source/app/compliance/*.pas", "source/app/compliance/*.dpr", "source/library/*.dpr"]
+include = ["*.pas", "scripts/*.pas", "scripts/hooks/*.pas", "scripts/library/*.pas", "source/app/compliance/*.pas", "source/app/compliance/*.dpr", "source/library/*.dpr"]
 exclude = ["source/engine/**"]
 group-uses = true
 sort-uses = true
@@ -215,6 +215,7 @@ output = "build/library/goccia"
 kind = "library"
 default = false
 flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated"]
+prebuild = { interface = { command = "instantfpc", args = ["scripts/library/generate-interface.pas"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
 
 [build.tomlcompliancerunner]

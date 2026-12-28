@@ -92,10 +92,11 @@ jobs:
         run: python3 scripts/test-build-hooks.py
 
       # Before any build, since a build brings the includes up to date itself
-      - name: Check prelude includes and test262 corrections
+      - name: Check prelude includes, test262 corrections and the C interface's files
         run: |
           ./scripts/generate-preludes.pas --check
           instantfpc scripts/hooks/test262-corrections.pas --check
+          ./scripts/library/generate-interface.pas --check
 
       - name: Build all
         run: lwpt build --mode release

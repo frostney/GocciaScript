@@ -441,6 +441,8 @@ type
     { the engine is the one that code using the engine's own routines and raw values (TValue) works on, until a call on
       another engine of the thread. Raises while another engine is inside a call }
     procedure MakeCurrent;
+    { whether this engine compiles code that runs often to machine code (JitRunsHere, Goccia.VM) }
+    function UsesJit: Boolean;
     { the sandbox the engine runs in (nil: none), whose files it then reads instead of the host's. Set before the host is
       prepared; the caller frees it after the engine }
     property Sandbox: TGocciaSandboxContext read FSandbox write SetSandboxContext;
@@ -453,6 +455,9 @@ type
     { Call on the engine thread before an entry (Run, RunArtifact, Start, StartArtifact, Call or RunPending). The returned
       handle targets that one entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
+    { For a host whose use of Values was what it captured AHandle for: a later request of it stops nothing. Without effect
+      while an entry or such a use is under way, and when AHandle is not the one captured last. }
+    procedure DropAbortHandle(const AHandle: IGocciaAbortHandle);
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
     { Run for a bytecode file (a .gbc entry, Goccia.Artifact): its recorded goal unless SourceKind names one (a
       conflicting one is an error), its profile checked against the settings before anything of it runs, a
@@ -483,6 +488,9 @@ type
       the wait. A deterministic engine does not wait for its timers: its virtual clock moves by TimeoutMs, at most to
       the next timer }
     function RunPending(TimeoutMs: Int64): TGocciaRunResult;
+    { what is left now, as the last entry's result said it then (HasPending, NextDueMs, Waiting): the uses of handles in
+      between, which have no such result, may have added to it. Between two entries only }
+    procedure ReadPending(out AHasPending: Boolean; out ANextDueMs: Int64; out AWaiting: Boolean);
     { ends RunPending's wait from any thread: the wait under way, or the next one when none is. Get it on the engine's
       thread; it may be kept and used after the engine is freed }
     function WakeHandle: IGocciaWakeHandle;
@@ -2416,6 +2424,23 @@ begin
   Result := FNextRunAbort;
 end;
 
+function TGocciaEngine.UsesJit: Boolean;
+var Use: TEngineUse;
+begin
+  BeginUse(Use);
+  try
+    Result := JitRunsHere;
+  finally
+    FState.EndUse(Use);
+  end;
+end;
+
+procedure TGocciaEngine.DropAbortHandle(const AHandle: IGocciaAbortHandle);
+begin
+  NeedThread;
+  if not Busy and (AHandle = IGocciaAbortHandle(FNextRunAbort)) then FNextRunAbort := nil;
+end;
+
 { a run the host cancelled through its abort handle, reported the same whenever the request was observed }
 procedure ReportHostCancellation(var R: TGocciaRunResult);
 begin
@@ -3627,6 +3652,24 @@ begin
   if (Due < 0) or ((Work.TimerMs >= 0) and (Work.TimerMs < Due)) then Due := Work.TimerMs;
   if Due >= 0 then R.NextDueMs := Trunc(DCeil(Due));
   FStepsLeft := R.HasPending or R.Waiting;
+end;
+
+procedure TGocciaEngine.ReadPending(out AHasPending: Boolean; out ANextDueMs: Int64; out AWaiting: Boolean);
+var R: TGocciaRunResult; S: TEntryScope;
+begin
+  NeedUsable;
+  if Busy then raise ValueError(gvsRefused, EntryRefused('ReadPending'));
+  R := Default(TGocciaRunResult);
+  OpenScope(S);
+  try
+    ReportPending(R);
+    S.Returned := True;
+  finally
+    CloseScope(S);
+  end;
+  AHasPending := R.HasPending;
+  ANextDueMs := R.NextDueMs;
+  AWaiting := R.Waiting;
 end;
 
 { the limit or stop request that ended the entry, while it is still in force: its error, and the instructions counted

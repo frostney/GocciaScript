@@ -274,7 +274,9 @@ jobs:
         run: lwpt build --mode release engine runner bundler fuzzharness
 
       - name: Build the shared library and use it from C
+        # lwpt brings the header and the export list up to date itself, so they are compared before it runs
         run: |
+          ./scripts/library/generate-interface.pas --check
           lwpt build --mode release goccia
           scripts/library/library-test.sh build/engine/goccia
 

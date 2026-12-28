@@ -211,7 +211,7 @@ Code that works on the engine's own values uses [raw values](raw-values.md) and 
 
 | Group | Members |
 |-------|---------|
-| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `WakeHandle` |
+| Life cycle | `Create`, `Destroy`, `PrepareHost`, `Run`, `RunArtifact`, `CompileArtifact`, `CaptureAbortHandle`, `DropAbortHandle`, `UsesJit`; [in steps](running-in-steps.md) `Start`, `StartArtifact`, `Call`, `RunPending`, `ReadPending`, `WakeHandle` |
 | Language | `Profile` (`TLangProfile`, from `RecommendedProfile`), `SourceKind`, `JSModuleSources` |
 | Host surface | `Bare`, `ExposeTimers`, `ConfigJson`, `TestMode`, `BenchMode`, `HeapSnapshots`, `Deterministic`, `RandomRoot`, `HostEnvironment`, `Sandbox`, [`SetHostWork`](raw-values.md#asynchronous-host-work) |
 | Values | [`Values`](#values); [`MakeCurrent`](several-engines.md#code-that-uses-the-engines-units) for [raw values](raw-values.md) |
@@ -831,7 +831,7 @@ cancelled before it started made nothing, so it leaves what earlier runs queued 
 
 The handle targets one entry. A late request cannot affect the next run, even if the same engine is reused.
 Use a fresh handle for every run. Capturing again before the run replaces the earlier handle, whose requests then do
-nothing. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
+nothing. A use of `Values` that runs script is stopped by the handle too, and leaves it to the entry it was captured for. When that use was all the host captured it for, call `Engine.DropAbortHandle(Handle)` after it, so that a late request does not stop the next entry. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
 A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or
