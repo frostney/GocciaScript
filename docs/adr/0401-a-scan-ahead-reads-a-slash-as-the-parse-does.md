@@ -110,10 +110,13 @@ Four designs were compared:
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- **One form is still read otherwise than the parse reads it.** In a `case`'s conditional whose first arrow function has a
-  function type as its return type, `case c ? (x): (y: T) => U => z : class {} / 2:`, only the second `:` shows that
-  `(y: T) => U` was a type. The reader takes it for the conditional's second branch, so the `/` starts a regular
-  expression there. `main` ran such a program; parentheses around `(y: T) => U` make it run.
+- **Two forms in a `case` are still read otherwise than the parse reads them.** A `:` after a group in a `case`'s
+  conditional may start a return type, and the reader decides at the `=>`. In
+  `case c ? (x): (y: T) => U => z : class {} / 2:` only the next `:` shows that `(y: T) => U` was a type: the reader
+  takes it for the conditional's second branch, and the `/` starts a regular expression. `main` ran such a program;
+  parentheses around `(y: T) => U` make it run. In `case c ? (1) : z => {} : { l: {} /[}]/ }` the reader takes `z` for a
+  return type, though `(1)` is no parameter list, so the `/` divides, as it did on `main`; parentheses around the arrow
+  function make it run.
 - The reader does a constant amount of work per token, but for two reads: a return type once per `:` before it (#3608),
   and the group before a `=>` that may be a function type's, once. What it keeps is bounded by the scans' bracket stack,
   the class heads and the arrow functions whose concise bodies are open.
