@@ -126,6 +126,13 @@ var
 begin
   ALock := Default(THostFileLock);
   AError := '';
+  { as on POSIX, where the path's UTF-8 cannot hold either: CreateFileW reads
+    a name up to a NUL, and opens a name with a lone surrogate in it }
+  if HostPathIsMalformed(ALockPath) then
+  begin
+    AError := 'cannot encode the lock file path ' + ALockPath;
+    Exit(hflFailed);
+  end;
   ALock.Handle := CreateFileW(PWideChar(UnicodeString(ALockPath)),
     GENERIC_READ or GENERIC_WRITE,
     FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
