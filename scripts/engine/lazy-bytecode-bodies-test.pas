@@ -6,7 +6,7 @@ program LazyBytecodeBodiesTest;
   initializers; aloWithoutSource leaves the source texts out, and Function.prototype.toString answers as for a built-in.
   A damaged body is a SyntaxError at each call of its function, nothing of it runs or stays, and the rest of the program
   does run. A damage to what a closure is made from is refused by the load. The run's limits stop the reading of a body,
-  and a later call reads it.
+  and a later call reads it. A loaded constructor of a class with fields is one the inliner takes, as a compiled one is.
   Prints "Lazy bytecode bodies: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -197,6 +197,21 @@ begin
   Result := Run(AEngine, 'try { ' + ASource + '; "nothing"; } catch (e) { e.name + ": " + e.message; }');
 end;
 
+{ the constructor among T's functions has a field initializer, which does not keep the inliner from it }
+procedure CheckConstructor(T: PFuncTemplate);
+var
+  I: Integer;
+begin
+  for I := 0 to High(T^.Children) do
+    if T^.Children[I]^.IsClassCtor then
+    begin
+      Check(T^.Children[I]^.FieldInit <> nil, 'a class with a field has no initializer');
+      Check(T^.Children[I]^.NoCaptures, 'the inliner leaves a loaded constructor with a field alone');
+      Exit;
+    end;
+  raise Exception.Create('no constructor');
+end;
+
 const
   DAMAGE: array[0..3] of UnicodeString = ('its first instruction', 'its length of code', 'a register',
     'the length of its body');
@@ -206,9 +221,36 @@ const
   MARKED: array[0..4] of UnicodeString = ('inAsync', 'inGenerator', 'inGetter', 'inField', 'inFieldFunction');
   MARKS: array[0..4] of UnicodeString = ('90071992547409931', '90071992547409932', '90071992547409933',
     '90071992547409934', '90071992547409935');
-  { a BigInt that takes far longer to read than SHORT_MS }
+  { bodies that take far longer to read than SHORT_MS: a long BigInt, many that are not, and plain code }
+  LONG: array[0..2] of UnicodeString = ('a long BigInt', 'many BigInts', 'much code');
+  SHORT_MS: array[0..2] of Integer = (30, 30, 5);
   LONG_DIGITS = 150000;
-  SHORT_MS = 30;
+  MANY = 1500;
+  MANY_DIGITS = 4000;
+  STATEMENTS = 150000;
+
+{ what an arrow function that takes long to read answers, a BigInt: LONG's }
+function LongBody(AKind: Integer): UnicodeString;
+var
+  I: Integer;
+  Text: TStringBuilder;
+begin
+  case AKind of
+    0: Exit('1' + StringOfChar(WideChar('7'), LONG_DIGITS) + 'n');
+    1: Result := '1' + StringOfChar(WideChar('7'), MANY_DIGITS);
+  end;
+  Text := TStringBuilder.Create;
+  try
+    Text.Append('{ let b = 0n; ');
+    if AKind = 1 then
+      for I := 1 to MANY do Text.Append('b = ').Append(IntToStr(I)).Append(Result).Append('n; ')
+    else
+      for I := 1 to STATEMENTS do Text.Append('a = a + 1; ');
+    Result := Text.Append('return b; }').ToString;
+  finally
+    Text.Free;
+  end;
+end;
 
 var
   E: TGocciaEngine;
@@ -345,18 +387,33 @@ begin
     Check(Refusal(Damaged, []) <> '', 'a whole load accepts a function without a name');
     Check(Refusal(Damaged, [aloLazyBodies]) <> '', 'a load that leaves the bodies accepts a function without a name');
 
-    { a body that takes long to read: the run's deadline stops it, and a call without one reads it }
-    if not E.CompileArtifact('/program.js', 'globalThis.long = () => typeof 1' + StringOfChar(WideChar('7'), LONG_DIGITS) +
-      'n;', Bytes, Compiled) then raise Exception.Create('compile: ' + Compiled.ErrorMessage);
-    Later := LoadAndRun(Bytes, [aloLazyBodies]);
-    E.TimeoutMs := SHORT_MS;
-    R := E.Run('/caller.js', 'long()');
-    E.TimeoutMs := 0;
-    Check(not R.Ok and (R.Aborted = gaTimeout), 'a body that takes long to read, with a deadline: ' + R.ResultText +
-      R.ErrorMessage);
-    Check(Later^.Children[0]^.Lazy <> nil, 'the deadline came only after the body was read');
-    Answer := Run(E, 'long()');
-    Check(Answer = 'bigint', 'a body whose reading a deadline stopped: ' + Answer);
+    { bodies that take long to read: the run's deadline stops them, and a call without one reads them }
+    for I := 0 to High(LONG) do
+    begin
+      if not E.CompileArtifact('/program.js', 'globalThis.long = (a) => ' + LongBody(I) + ';', Bytes, Compiled) then
+        raise Exception.Create('compile: ' + Compiled.ErrorMessage);
+      Later := LoadAndRun(Bytes, [aloLazyBodies]);
+      E.TimeoutMs := SHORT_MS[I];
+      R := E.Run('/caller.js', 'long(1)');
+      E.TimeoutMs := 0;
+      Check(not R.Ok and (R.Aborted = gaTimeout), LONG[I] + ' to read, with a deadline: ' + R.ResultText + R.ErrorMessage);
+      Check(Later^.Children[0]^.Lazy <> nil, 'the deadline came only after ' + LONG[I] + ' had been read');
+      Answer := Run(E, 'typeof long(1)');
+      Check(Answer = 'bigint', LONG[I] + ' whose reading a deadline stopped: ' + Answer);
+    end;
+
+    { a class with a field, made by the program and by a function that is read on its first call }
+    if not E.CompileArtifact('/program.js', '{ globalThis.Outer = class { x = 1; constructor(a) { this.a = a; } };' +
+      ' const make = () => class { x = 2; constructor(a) { this.a = a; } }; globalThis.make = make; }', Bytes, Compiled) then
+      raise Exception.Create('compile: ' + Compiled.ErrorMessage);
+    for I := 0 to 1 do
+    begin
+      if I = 0 then Later := LoadAndRun(Bytes, []) else Later := LoadAndRun(Bytes, [aloLazyBodies]);
+      Answer := Run(E, '(() => { const o = new Outer(3), i = new (make())(4); return [o.x, o.a, i.x, i.a].join(); })()');
+      Check(Answer = '1,3,2,4', 'classes with a field: ' + Answer);
+      CheckConstructor(Later);
+      CheckConstructor(ChildNamed(Later, 'make'));
+    end;
   finally
     E.Free;
   end;

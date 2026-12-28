@@ -22,9 +22,9 @@ const
   { a handler PC is packed with its kind into an int32 at a suspension (PC or Kind shl 28) }
   MAX_CODE_LEN = 1 shl 27;
 
-procedure VerifyCode(T: PFuncTemplate);
+procedure VerifyCode(T: PFuncTemplate; IsBodyOfCall: Boolean);
 var
-  PC, A, B, C, CS, N, Target, I: Integer;
+  PC, A, B, C, CS, N, Target, I, Steps: Integer;
   Ins_: QWord;
   Op: TOp;
   Depth: array of Integer;
@@ -163,6 +163,14 @@ var
     end;
   end;
 
+  { one instruction more: the run's limits stop a pass over the body of a function that is called }
+  procedure Step; inline;
+  begin
+    if not IsBodyOfCall then Exit;
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
+  end;
+
   procedure Visit(At, D: Integer);
   begin
     if Depth[At] = -1 then
@@ -176,6 +184,8 @@ var
   end;
 
 begin
+  { (0: a function of a few instructions looks at the limits once) }
+  Steps := 0;
   if T^.CodeLen > MAX_CODE_LEN then Reject(T, -1, 'code too long');
   if T^.EntryPC <> 0 then Reject(T, -1, 'entry not at the first instruction');
   for I := 0 to High(T^.CallSites) do
@@ -188,6 +198,7 @@ begin
   DeclSeen := False;
   for PC := 0 to T^.CodeLen - 1 do
   begin
+    Step;
     Ins_ := T^.Code[PC];
     Op := InsOp(Ins_);
     A := InsA(Ins_);
@@ -433,6 +444,7 @@ begin
   Visit(0, 0);
   while WorkTop > 0 do
   begin
+    Step;
     Dec(WorkTop);
     PC := Work[WorkTop];
     Ins_ := T^.Code[PC];

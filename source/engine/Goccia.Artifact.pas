@@ -504,6 +504,10 @@ end;
 type
   TReader = record
     P, Limit: PByte;
+    { the body of a function that is called: its caller's run may be stopped while it is read (Goccia.NativeLimits
+      CheckCompileLimits), Steps reads from now }
+    IsBodyOfCall: Boolean;
+    Steps: Integer;
     procedure Need(N: Int64);
     function U8: Byte;
     function U16: Word;
@@ -527,6 +531,10 @@ end;
 procedure TReader.Need(N: Int64);
 begin
   if (N < 0) or (N > Limit - P) then Fail('truncated bytecode file');
+  if not IsBodyOfCall then Exit;
+  { (a long text counts by its length) }
+  Dec(Steps, 1 + N shr 6);
+  if Steps <= 0 then CheckCompileLimits(Steps);
 end;
 
 function TReader.U8: Byte; begin Need(1); Result := P^; Inc(P); end;
@@ -603,7 +611,7 @@ begin
 end;
 
 procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer); forward;
-procedure ReadStubBody(T: PFuncTemplate); forward;
+procedure ReadStubBody(T: PFuncTemplate; IsBodyOfCall: Boolean); forward;
 procedure DropStub(T: PFuncTemplate); forward;
 
 { FieldInitIdx: the template's field initializer as an index among its parent's children (-1 none), which the
@@ -743,8 +751,9 @@ begin
         begin
           BigText := R.Text;
           if not ValidBigIntText(BigText) then Fail('invalid BigInt constant in bytecode file');
-          { a long one takes a while, and a body is read while its caller runs }
-          if aloLazyBodies in St.Options then Step := @CheckCompileLimitsNow else Step := nil;
+          { (one of a few thousand digits takes as long as a thousand instructions, a long one much longer) }
+          if R.IsBodyOfCall then CheckCompileLimitsNow;
+          if R.IsBodyOfCall then Step := @CheckCompileLimitsNow else Step := nil;
           T^.Consts[I] := BigToValue(TBigInteger.FromDecimalString(string(BigText), Step), True);
         end;
     else
@@ -791,7 +800,7 @@ begin
       { a construction reads more of it than a call's frame does. It is verified with the function read here }
       if Init^.Lazy <> nil then
       begin
-        ReadStubBody(Init);
+        ReadStubBody(Init, R.IsBodyOfCall);
         DropStub(Init);
       end;
       T^.Children[I]^.FieldInit := Init;
@@ -863,13 +872,15 @@ const
   MAX_REGS = $FFFF;
 
 { reads the body of T that the load left in its stub, which stays }
-procedure ReadStubBody(T: PFuncTemplate);
+procedure ReadStubBody(T: PFuncTemplate; IsBodyOfCall: Boolean);
 var R: TReader; St: TLoadState; Stub: PLazyStub;
 begin
   Stub := PLazyStub(T^.Lazy);
   St := Stub^.Bodies as TLoadState;
+  R := Default(TReader);
   R.P := Stub^.SnapPos;
   R.Limit := Stub^.BodyEnd;
+  R.IsBodyOfCall := IsBodyOfCall;
   { the functions in it are the same Script's or module's, also when the host named that after the load
     (Goccia.Modules MarkScriptTemplates) }
   St.ModuleId := T^.ModuleId;
@@ -971,24 +982,30 @@ begin
   if (T^.GdiKind <> 0) and not IsTop then Reject(T, -1, 'global declarations outside a top level');
 end;
 
-procedure VerifyCode(T: PFuncTemplate); forward;
+procedure VerifyCode(T: PFuncTemplate; IsBodyOfCall: Boolean); forward;
 
 { verifies a function whose body was read, and those read in it. Only one that passed is finished: until then no engine
-  tier runs its code (FastCall is False, and its code, caches and constants have no base) }
-procedure VerifyTree(T: PFuncTemplate; IsTop: Boolean);
-var I: Integer;
+  tier runs its code (FastCall is False, and its code, caches and constants have no base). IsBodyOfCall: the run's limits
+  stop it, as they do the read }
+procedure VerifyTree(T: PFuncTemplate; IsTop, IsBodyOfCall: Boolean);
+var I: Integer; FieldInit: PFuncTemplate;
 begin
   VerifyTables(T, IsTop);
-  VerifyCode(T);
+  VerifyCode(T, IsBodyOfCall);
   { a field initializer is one of the parent's children (the reader made it so): verified as that }
   for I := 0 to High(T^.Children) do
   begin
     VerifyHead(T^.Children[I], T, False);
     { one left for its first call is verified then }
-    if T^.Children[I]^.Lazy = nil then VerifyTree(T^.Children[I], False);
+    if T^.Children[I]^.Lazy = nil then VerifyTree(T^.Children[I], False, IsBodyOfCall);
   end;
-  { the cached parts: constant and IC bases, the call and capture flags }
+  { the cached parts: constant and IC bases, the call and capture flags. A constructor is finished without its field
+    initializer, as the compiler finishes it before the class around it adds one: it does not make the constructor
+    itself one that captures, which the inliner leaves alone }
+  FieldInit := T^.FieldInit;
+  T^.FieldInit := nil;
   FinishTemplate(T);
+  T^.FieldInit := FieldInit;
 end;
 
 { The module record check's tables: names found by hash in a table sized once for the count it will hold, so that
@@ -1268,7 +1285,7 @@ begin
   end;
   VerifyModuleInfo(A);
   VerifyHead(A.Top, nil, True);
-  VerifyTree(A.Top, True);
+  VerifyTree(A.Top, True, False);
 end;
 
 {$I Goccia.ArtifactVerify.inc}
@@ -1313,6 +1330,7 @@ begin
   if (Size < 0) or (Size > GOCCIA_GBC_MAX_FILE_BYTES) then
     Fail(Format('bytecode file exceeds the %d byte limit', [GOCCIA_GBC_MAX_FILE_BYTES]));
   if not LooksLikeArtifact(Data, Size) then Fail('not a GocciaScript bytecode file');
+  R := Default(TReader);
   R.P := Data + 4;
   R.Limit := Data + Size;
   Version := R.U16;
@@ -1441,10 +1459,10 @@ begin
   KeepLiveness := aloKeepSuspensionLiveness in (Stub^.Bodies as TLoadState).Options;
   try
     try
-      ReadStubBody(T);
+      ReadStubBody(T, True);
       { it waits for nothing now, which VerifyTree finishes it as; a refusal puts the stub back }
       T^.Lazy := nil;
-      VerifyTree(T, False);
+      VerifyTree(T, False, True);
       Dispose(Stub);
     except
       on E: Exception do

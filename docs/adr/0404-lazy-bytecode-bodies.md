@@ -36,9 +36,10 @@ bytecode that is part of the program.
 **A body is still untrusted input.** Nothing of a body runs before it is
 verified. A body the reader or the verifier refuses is a `SyntaxError` at every
 call of its function, always the same one, and leaves nothing of itself behind.
-The run's limits stop the reading of a body, as they stop the compile of a
-function at its first call; that refusal is the run's, and a later call reads
-the body again.
+The run's limits stop the reading and the verifying of a body, as they stop the
+compile of a function at its first call; that refusal is the run's, and a later
+call reads the body again. A load itself takes no look at the limits, with the
+option or without it.
 A whole load would have refused the file; with the option, the functions around
 the damaged one run.
 
