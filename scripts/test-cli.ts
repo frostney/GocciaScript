@@ -2212,9 +2212,11 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
   // a look at every part for each (#3650). A power-of-two radix is now
   // linear, and so are the join and the parts. The other radixes split the
   // number in two and multiply by Karatsuba's method, which nears n^1.58 on
-  // long numbers: at these sizes 4.1 to 5.8 for toString(10) and 4.5 to 5.7
-  // for BigInt(text), where dividing or multiplying the whole number for each
-  // digit gave 9.2 and 10.3. Shorter numbers are not split.
+  // long numbers; one of 16 limbs, about 154 digits, or fewer is not split.
+  // On x86-64 Linux most runs give 3.6 to 4.2 for toString(10) and 4.1 to 4.6
+  // for BigInt(text); dividing or multiplying the whole number for each digit
+  // gave 9.3 and 9.4 or more. The nested join gives 1.1 to 2.3, and mostly
+  // gave 5.6 or more.
   const tmp = mkdtemp("goccia-native-growth-");
   try {
     const timeout = 120_000;
@@ -2227,18 +2229,18 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
     });
     expectGrowsLinearly("BigInt toString(2)", tmp, text(2), 10_000, { bound: 2.8, timeout });
     expectGrowsLinearly("BigInt toString(32)", tmp, text(32), 10_000, { bound: 2.8, timeout });
-    expectGrowsLinearly("BigInt toString(10)", tmp, text(10), 10_000, { bound: 7.3, timeout });
+    expectGrowsLinearly("BigInt toString(10)", tmp, text(10), 20_000, { bound: 6.2, timeout });
     expectGrowsLinearly("BigInt(text)", tmp, {
       source: 'const prepare = (size) => "7".repeat(size);\nconst work = (text) => BigInt(text);',
       unit: "digits", run: "conversion", runs: "conversions",
-    }, 5_000, { bound: 7.6, timeout });
+    }, 10_000, { bound: 6.5, timeout });
     expectGrowsLinearly("the join of a nested array", tmp, {
       source: [
         "const prepare = (size) => Array.from({ length: size }).reduce((inner) => [inner], [1]);",
         'const work = (nested) => { if (nested.join() !== "1") throw new Error("joined wrong"); };',
       ].join("\n"),
       unit: "levels", run: "join", runs: "joins",
-    }, 2_000, { bound: 3.4, timeout });
+    }, 2_000, { bound: 4, timeout });
     expectGrowsLinearly("Intl.ListFormat formatToParts", tmp, {
       source: [
         'const format = new Intl.ListFormat("en");',

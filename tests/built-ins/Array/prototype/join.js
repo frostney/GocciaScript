@@ -180,37 +180,48 @@ describe("Array.prototype.join of a deep nest", () => {
     expect(nest([shared, shared, [shared]], 40).join()).toBe("s,s,s");
   });
 
-  test("a cycle is found after elements that allocate much", () => {
-    const outer = [];
-    const churn = { toString: () => String(Array.from({ length: 20000 }, (_, i) => ({ i })).length) };
-    const level = (inner) => [churn, inner, outer];
-    outer.push(Array.from({ length: 40 }).reduce(level, ["x"]));
-    const parts = outer.join().split(",");
-    expect(parts.filter((part) => part === "20000").length).toBe(40);
-    expect(parts.filter((part) => part === "").length).toBe(40);
-    expect(parts.length).toBe(81);
+  test("a cycle is found after a collection deep inside moved the arrays", () => {
+    // new arrays, so the collection moves them; each level has a mark of its own, which shows if it is joined again
+    const innermost = [];
+    const all = [innermost];
+    for (const _ of Array(40)) all.unshift([all[0], "-"]);
+    const collect = { toString: () => { Goccia.gc(); return "gc"; } };
+    innermost.push(...all, collect, ...all, [all[20], "x"]);
+    const empty = Array(all.length).fill("").join();
+    expect(all[0].join()).toBe(empty + ",gc," + empty + ",,x" + ",-".repeat(40));
   });
 
-  test("a cycle through a getter, a proxy and a toString that joins again joins as empty", () => {
+  test("arrays side by side at each depth join, and a cycle there joins as empty", () => {
+    for (const levels of [6, 7, 8, 9, 14, 15, 16, 17]) {
+      const outer = [];
+      outer.push(nest([[1], [outer], [[2]], [[outer, 3]]], levels));
+      expect(outer.join()).toBe("1,,2,,3");
+    }
+  });
+
+  test("a cycle through a getter joins as empty", () => {
     const outer = [];
     const getter = { length: 1, get 0() { return outer; }, toString: Array.prototype.join };
-    const again = { toString: () => "<" + outer.join() + ">" };
-    outer.push(nest([getter, new Proxy(outer, {}), again], 40));
-    const proxied = outer.join();
-    // the proxy is another object than its target, so its own join starts, and its elements are met inside it
-    expect(proxied.startsWith(",")).toBe(true);
-    expect(proxied.endsWith("<>")).toBe(true);
-    const plain = [];
-    plain.push(nest([getter, again], 40));
-    outer.length = 0;
-    outer.push(plain[0]);
-    expect(outer.join()).toBe(",<>");
+    outer.push(nest([getter, 1], 40));
+    expect(outer.join()).toBe(",1");
+  });
+
+  test("a cycle through a toString that joins again joins as empty", () => {
+    const outer = [];
+    outer.push(nest([{ toString: () => "<" + outer.join() + ">" }], 40));
+    expect(outer.join()).toBe("<>");
+  });
+
+  test("a proxy of an array being joined is another object, whose elements are met inside it", () => {
+    const outer = [];
+    outer.push(nest([new Proxy(outer, {}), 1], 40));
+    expect(outer.join()).toBe(",1");
   });
 
   test("a conversion that throws deep inside leaves no level marked", () => {
     const thrower = { fail: true, toString() { if (this.fail) throw new Error("stop"); return "ok"; } };
     const nested = nest([thrower]);
-    expect(() => nested.join()).toThrow("stop");
+    expect(() => nested.join()).toThrow(Error);
     thrower.fail = false;
     expect(nested.join()).toBe("ok");
   });

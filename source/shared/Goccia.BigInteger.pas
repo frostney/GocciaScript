@@ -5,6 +5,10 @@ unit Goccia.BigInteger;
 
 interface
 
+const
+  { So many digits of any radix always fit an Int64: 36^12 < 2^63 }
+  SHORT_DIGITS = 12;
+
 type
   TLimbArray = array of Cardinal;
 
@@ -38,6 +42,10 @@ type
     class function NegativeOne: TBigInteger; static;
     class function FromInt64(const AValue: Int64): TBigInteger; static;
     class function FromDouble(const AValue: Double): TBigInteger; static;
+    { The value of ACount digits in ARadix (2 to 36), at most SHORT_DIGITS of
+      them, or -1 when one of the characters is not such a digit }
+    class function ShortDigitsValue(const ADigits: PChar;
+      const ACount, ARadix: Integer): Int64; static;
     { The value of ACount digits in ARadix (2 to 36), or False when one of the
       characters is not such a digit or there is none. As the operations of
       TBigIntegerAbortCheck do, it asks that check as it goes. }
@@ -122,9 +130,10 @@ const
     limbs runs between two looks at its caller's limits }
   LOOK_WORK = 1 shl 20;
   { the shortest factors, in limbs, Karatsuba's method multiplies faster than
-    row by row, and the limbs its halvings need beyond four times a factor }
+    row by row, and the limbs its halvings need beyond twice a factor, which
+    are three and two more for each halving }
   KARATSUBA_LIMBS = 32;
-  KARATSUBA_SCRATCH = 256;
+  KARATSUBA_SCRATCH = 64;
   { the longest row, in limbs, a base conversion does not split }
   LEAF_LIMBS = 16;
   DIGIT_CHARS: array[0..35] of Char = '0123456789abcdefghijklmnopqrstuvwxyz';
@@ -603,7 +612,7 @@ begin
 end;
 
 { ADest := AX * AY, ACount limbs each, by Karatsuba's method. ADest has
-  2 * ACount limbs and AScratch 4 * ACount + KARATSUBA_SCRATCH }
+  2 * ACount limbs and AScratch 2 * ACount + KARATSUBA_SCRATCH }
 procedure MultiplySquare(const ADest, AX, AY: PLimb; const ACount: Integer;
   const ABase: UInt64; const AScratch: PLimb; var ALook: TLimitLook);
 var
@@ -671,7 +680,7 @@ begin
   else
   begin
     { the longer one in pieces of the shorter one's length }
-    SetLength(Scratch, 4 * ShortCount + KARATSUBA_SCRATCH);
+    SetLength(Scratch, 2 * ShortCount + KARATSUBA_SCRATCH);
     SetLength(Part, 2 * ShortCount);
     FillChar(Result[0], Length(Result) * SizeOf(Cardinal), 0);
     I := 0;
@@ -950,7 +959,7 @@ begin
     Result := Result.Negate;
 end;
 
-{ ACount digits of ABits bits each, or nil with AValid False }
+{ ACount digits of ABits bits each; without a use when AValid is False }
 function LimbsOfBitDigits(const ADigits: PChar;
   const ACount, ARadix, ABits: Integer; var ALook: TLimitLook;
   out AValid: Boolean): TLimbArray;
@@ -986,8 +995,8 @@ begin
   AValid := True;
 end;
 
-{ ACount digits as limbs in the base of GetDigitGroup, or nil with AValid
-  False }
+{ ACount digits as limbs in the base of GetDigitGroup; without a use when
+  AValid is False }
 function LimbsOfDigitGroups(const ADigits: PChar;
   const ACount, ARadix, AGroupDigits: Integer; var ALook: TLimitLook;
   out AValid: Boolean): TLimbArray;
@@ -1032,6 +1041,21 @@ begin
     AValid);
   if AValid and (Length(Result) > 1) then
     Result := ConvertBase(Result, GroupBase, LIMB_BASE, ALook);
+end;
+
+class function TBigInteger.ShortDigitsValue(const ADigits: PChar;
+  const ACount, ARadix: Integer): Int64;
+var
+  I, Digit: Integer;
+begin
+  Result := 0;
+  for I := 0 to ACount - 1 do
+  begin
+    Digit := DigitValue(ADigits[I], ARadix);
+    if Digit < 0 then
+      Exit(-1);
+    Result := Result * ARadix + Digit;
+  end;
 end;
 
 class function TBigInteger.TryFromDigits(const ADigits: PChar;
@@ -1404,13 +1428,25 @@ function TBigInteger.Multiply(const AOther: TBigInteger): TBigInteger;
 var
   Count, OtherCount: Integer;
   Look: TLimitLook;
+  Product: UInt64;
 begin
   if IsZero or AOther.IsZero then
     Exit(Zero);
 
-  Look := NewLimitLook(nil, True);
   Count := Length(FLimbs);
   OtherCount := Length(AOther.FLimbs);
+  if (Count = 1) and (OtherCount = 1) then
+  begin
+    Product := UInt64(FLimbs[0]) * AOther.FLimbs[0];
+    SetLength(Result.FLimbs, 1 + Ord(Product > High(Cardinal)));
+    Result.FLimbs[0] := Cardinal(Product and High(Cardinal));
+    if Product > High(Cardinal) then
+      Result.FLimbs[1] := Cardinal(Product shr LIMB_BITS);
+    Result.FNegative := FNegative xor AOther.FNegative;
+    Exit;
+  end;
+
+  Look := NewLimitLook(nil, True);
   if Min(Count, OtherCount) >= KARATSUBA_LIMBS then
     Result.FLimbs := MultiplyLimbs(FLimbs, AOther.FLimbs, LIMB_BASE, Look)
   else

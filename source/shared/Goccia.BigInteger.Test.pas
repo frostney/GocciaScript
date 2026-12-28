@@ -1563,6 +1563,12 @@ begin
     False);
   Expect<Boolean>(TBigInteger.TryFromDigits(PChar('0'), 0, 10, Back)).ToBe(
     False);
+  { 36^12 - 1, the largest value a short text has }
+  Text := StringOfChar('z', SHORT_DIGITS);
+  Expect<Boolean>(TBigInteger.ShortDigitsValue(PChar(Text), SHORT_DIGITS,
+    36) = 4738381338321616895).ToBe(True);
+  Expect<Boolean>(TBigInteger.ShortDigitsValue(PChar('12a'), 3, 10) = -1).ToBe(
+    True);
 end;
 
 procedure TBigIntegerTests.TestLongProductEqualsItsRowsSum;

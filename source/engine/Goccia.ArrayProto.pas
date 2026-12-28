@@ -1473,16 +1473,19 @@ end;
 
 { ---- join, toString, toLocaleString ---- }
 
-{ JoinStack's search. Up to JOIN_SCAN_DEPTH arrays are compared one by one; a deeper nest has JoinIndex, a value array
+{ JoinStack's search. Up to JOIN_SCAN_DEPTH arrays are compared one by one; a deeper nest has JoinIndex, which stays
+  until the nest is back at JOIN_KEEP_DEPTH, so many arrays side by side at the limit do not build it each. It is an array
   of ints: the minor collection count it was built at, its slot count - 1, then slots that hold a position in
   JoinStack + 1, or 0, open addressing by the array's address. Only a minor collection moves an array: it leaves the
   index stale, the search then compares again, and the next push builds the index anew. The arrays leave in the
   opposite order they came in, so a slot is simply cleared: no later one was placed past it }
 const
   JOIN_SCAN_DEPTH = 16;
+  JOIN_KEEP_DEPTH = 8;
   JIX_EPOCH = 0; JIX_MASK = 1; JIX_SLOTS = 2;
 
-function JoinIndexCurrent: Boolean; inline;
+{ noinline: GCMinorCount is another unit's threadvar }
+function JoinIndexCurrent: Boolean; noinline;
 begin
   Result := (JoinIndex <> VUndefined) and
     (PValueArray(PtrOf(JoinIndex))^.Data[JIX_EPOCH] = MkInt(Int32(GCMinorCount)));
@@ -1520,17 +1523,22 @@ begin
   Result := False;
 end;
 
-{ the array just pushed on a JoinStack deeper than JOIN_SCAN_DEPTH enters the index, which is built when it is stale
-  or half full. Collects }
+{ the array just pushed on a JoinStack deeper than JOIN_KEEP_DEPTH enters the index, which is built beyond
+  JOIN_SCAN_DEPTH when it is missing, stale or half full, and dropped before when it is stale. Collects }
 procedure JoinIndexPush; noinline;
 var E, Ix: PValueArray; I, First, Slots: Integer;
 begin
   E := ObjOf(JoinStack)^.Elements;
   First := E^.Len - 1;
+  if (First < JOIN_SCAN_DEPTH) and not JoinIndexCurrent then
+  begin
+    JoinIndex := VUndefined;
+    Exit;
+  end;
   if not JoinIndexCurrent or (E^.Len * 2 > IntOf(PValueArray(PtrOf(JoinIndex))^.Data[JIX_MASK])) then
   begin
     First := 0;
-    Slots := JOIN_SCAN_DEPTH * 4;
+    Slots := JOIN_SCAN_DEPTH * 8;
     if JoinIndex <> VUndefined then Slots := IntOf(PValueArray(PtrOf(JoinIndex))^.Data[JIX_MASK]) + 1;
     if (JoinIndex = VUndefined) or (E^.Len * 2 >= Slots) then
     begin
@@ -1549,11 +1557,11 @@ begin
   for I := First to E^.Len - 1 do Ix^.Data[JoinIndexSlot(Ix, E, E^.Data[I])] := MkInt(I + 1);
 end;
 
-{ the innermost array leaves the index before it leaves JoinStack; the index goes once JoinStack is searched without it }
+{ the innermost array leaves the index before it leaves JoinStack; the index goes at JOIN_KEEP_DEPTH }
 procedure JoinIndexPop(E: PValueArray); noinline;
 var Ix: PValueArray;
 begin
-  if E^.Len = JOIN_SCAN_DEPTH + 1 then JoinIndex := VUndefined
+  if E^.Len = JOIN_KEEP_DEPTH + 1 then JoinIndex := VUndefined
   else if JoinIndexCurrent then
   begin
     Ix := PValueArray(PtrOf(JoinIndex));
@@ -1566,7 +1574,7 @@ var E: PValueArray;
 begin
   E := ObjOf(JoinStack)^.Elements;
   if E^.Len = 0 then Exit;
-  if E^.Len > JOIN_SCAN_DEPTH then JoinIndexPop(E);
+  if E^.Len > JOIN_KEEP_DEPTH then JoinIndexPop(E);
   Dec(E^.Len);
   E^.Data[E^.Len] := VUndefined;
 end;
@@ -1618,7 +1626,7 @@ begin
   if OnJoinStack(Args[0]) then begin Res := StrFromUnicode(''); Exit(True); end;
   PushRoot(Sep);
   ArrayPush(ObjOf(JoinStack), Args[0]);
-  if ObjOf(JoinStack)^.Elements^.Len > JOIN_SCAN_DEPTH then JoinIndexPush;
+  if ObjOf(JoinStack)^.Elements^.Len > JOIN_KEEP_DEPTH then JoinIndexPush;
   B := '';
   Used := 0;
   Charge := Default(THeapExternalCharge);

@@ -305,7 +305,7 @@ A built-in that reads a whole string looks at the deadline and a host's abort ev
 (`PollDeadlineLimits` in `Goccia.VM`): `normalize`, the case mappings, `encodeURIComponent` and its siblings,
 `parseInt`, `parseFloat`, `Number`, `JSON.stringify` and the comparison of two long strings, also in a search through
 an array. So does the hash of a long string that becomes a key: a property's, a `Map`'s, a `Set`'s or a `Symbol`'s.
-`TextEncoder` looks every 262,144, and `BigInt` every 256 digits. None charges instruction units for it. `escape` and
+`TextEncoder` looks every 262,144, and `BigInt` every `LOOK_WORK` steps. None charges instruction units. `escape` and
 `unescape` are prelude JavaScript and stop as script code does. `normalize` hands the normalizer pieces that end
 before a character that neither reorders nor composes with what precedes it, so the result is the whole text's.
 

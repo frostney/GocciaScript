@@ -5947,13 +5947,13 @@ end;
 function StringToBigIntV(S: PStr; var B: TValue): Boolean;
 const
   SKIPPED_CHARS_PER_POLL = 16384;
-var P: PWideChar; I, Radix, L, H, PollLeft: Integer; Neg: Boolean; R: TBigInteger;
+var P: PWideChar; I, Radix, L, H, PollLeft: Integer; Neg: Boolean; Short: Int64; R: TBigInteger;
 begin
   P := StrChars(S);
   L := 0;
   H := S^.Len - 1;
   { a countdown, not `if (I and 255) = 0`: FPC 3.3.1 before 3.3.1+10 drops that test after an add to the same variable
-    in memory and branches on the add's flags (frostney/fpc-toolchain#23), so the i386 build never polled here.
+    in memory and branches on the add's flags (frostney/fpc-toolchain#23), so an i386 build would never poll.
     scripts/engine/listing-scan.sh finds the pattern }
   PollLeft := SKIPPED_CHARS_PER_POLL;
   while (L <= H) and IsStrWhiteSpace(P[L]) do
@@ -6007,12 +6007,19 @@ begin
       if InterruptPending then Exit;
     end;
   end;
+  if H - I < SHORT_DIGITS then
+  begin
+    Short := TBigInteger.ShortDigitsValue(P + I, H - I + 1, Radix);
+    if Short < 0 then Exit;
+    if Neg then Short := -Short;
+    B := BigFromInt64(Short);
+    Exit(True);
+  end;
   { the conversion stops at a spent limit (TBigInteger's abort check), False as for no literal, and the caller polls
     before it reads False as one }
-  if I > H then R := TBigInteger.Zero
-  else if not TBigInteger.TryFromDigits(P + I, H - I + 1, Radix, R) then Exit
+  if not TBigInteger.TryFromDigits(P + I, H - I + 1, Radix, R) then Exit;
   { a value past the largest BigInt is no literal either, as in V8 }
-  else if R.LimbCount > MAX_BIGINT_BITS div 32 then Exit;
+  if R.LimbCount > MAX_BIGINT_BITS div 32 then Exit;
   if Neg then R := R.Negate;
   B := BigToValue(R);
   Result := True;
