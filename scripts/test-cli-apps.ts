@@ -23193,15 +23193,19 @@ await section("Loader: a relative import in a virtual module names its address, 
     const show = (name: string) => `import { p } from ${JSON.stringify(name)};\nconsole.log(await p.then((m) => m.default, (e) => e.message));\n`;
     const importer = (specifier: string) => `export const p = import('${specifier}');`;
     const missing = 'Module not found: "./x.js"';
-    // the report shows the address that was looked for, not a file
-    for (const hidden of [[], ["--hide-paths"]]) {
-      writeFileSync(main, 'import "mem:/deep/a.js";\n');
-      const report = spawnSync([resolve(RUNNER), "main.mjs", ...hidden, "--source-type=module", "--module", "mem:/deep/a.js=import './x.js';"],
-        { cwd: project, stdout: "pipe", stderr: "pipe" });
-      const shown = normalizeLineEndings(report.stdout.toString() + report.stderr.toString());
-      if (report.exitCode !== 1 || !shown.includes(missing) || !shown.includes("  Resolved to: mem:/deep/x.js\n"))
-        throw new Error(`the report should show the address (exit ${report.exitCode}, ${hidden}): ${shown}`);
-    }
+    // the report shows the address that was looked for, not a file, also under a root that is another directory
+    const elsewhere = join(tmp, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(join(elsewhere, "goccia.json"), "{}\n");
+    for (const [name, address] of [["mem:/deep/a.js", "mem:/deep/x.js"], ["addr", "x.js"]])
+      for (const hidden of [[], ["--hide-paths"], ["--hide-paths", `--config=${join(elsewhere, "goccia.json")}`]]) {
+        writeFileSync(main, `import "${name}";\n`);
+        const report = spawnSync([resolve(RUNNER), "main.mjs", ...hidden, "--source-type=module", "--module", `${name}=import './x.js';`],
+          { cwd: project, stdout: "pipe", stderr: "pipe" });
+        const shown = normalizeLineEndings(report.stdout.toString() + report.stderr.toString());
+        if (report.exitCode !== 1 || !shown.includes(missing) || !shown.includes(`  Resolved to: ${address}\n`))
+          throw new Error(`the report of ${name} should show the address (exit ${report.exitCode}, ${hidden.join(" ")}): ${shown}`);
+      }
     // a further realm has its own records and the same rule
     check("a further realm", ["--unsafe-shadowrealm", "--module", "mem:/a.js=export const p = await import('./x.js').then((m) => m.default, (e) => e.message);"],
       'console.log(await new ShadowRealm().importValue("mem:/a.js", "p"));\n', missing);

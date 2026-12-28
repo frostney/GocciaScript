@@ -174,9 +174,9 @@ seam.
 A virtual module named by a host file path imports the files beside it. The
 loader resolves its parent directory through aliases such as symlinks, junctions
 and Windows short names. The configured filename can name a virtual module even
-when no file exists. A `file:` URL as a name is an address like any other URL. A
-name that starts with `<` is not: the engine names code without a file that way,
-such as `<eval>`, and a relative import there starts at the working directory.
+when no file exists. A `file:` URL as a name is an address like any other URL.
+Do not start a name with `<`: the engine names code without a file that way, such
+as `<eval>`, so a relative import in such a module does not resolve from its name.
 
 Virtual definitions take precedence over import maps and filesystem modules.
 When both a virtual definition and filesystem resolution match, the loader

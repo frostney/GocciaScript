@@ -92,7 +92,8 @@ procedure SetProviderGraphCheck(Check: TProviderGraphCheck);
 { frees this thread's module resolution state (the plain resolver, the specifiers each module was first imported
   by): an engine's teardown, so the next engine on the thread starts without them }
 procedure HostModulesDone;
-{ the path the last failed resolution tried (EModuleNotFound's ResolvedCandidatePath; '' for none), taken }
+{ what the last failed resolution tried, taken: a path (EModuleNotFound's ResolvedCandidatePath), or the address for a
+  relative import in a virtual module; '' for none }
 function TakeResolveCandidate: UnicodeString;
 { globals injection, after InstallHostGlobals: Text, a data file's (Ext its extension: .json; .json5 and .jsonc;
   .toml; .yaml and .yml), is parsed by that format's parser into an object whose own enumerable properties become
@@ -4664,7 +4665,7 @@ begin
     (docs/provider-imports.md). A registered relative address goes first, as HostResolveSpec has it: importing the
     specifier loads that module, so its address is the answer below }
   try
-    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and not IsVirtualKey(Ref) and
+    if not (IsRelativeSpecifier(Spec) and (Ref <> '') and (Ref[1] <> '<') and
        not SandboxActive and FindHostModuleKey(UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(
        ExtractFileDir(ExpandHostFileName(Ref))) + Spec)), Registered)) and
        Resolver.TryExternalAliasTarget(Spec, RefPath, Path) then
