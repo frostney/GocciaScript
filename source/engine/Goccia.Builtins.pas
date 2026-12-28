@@ -351,7 +351,7 @@ begin
     if not ToStringV(Args[I], S) then Exit(False);
     Line := Line + StrToUnicode(StrOf(S));
   end;
-  if Assigned(ConsoleSink) then CallConsoleSink(Line) else WriteLn(UTF8Encode(Line));
+  if Assigned(ConsoleSink) then CallConsoleSink(Line) else WriteLn(Line);
   Res := VUndefined;
   Result := True;
 end;

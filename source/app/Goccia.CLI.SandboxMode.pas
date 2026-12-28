@@ -4,7 +4,7 @@ unit Goccia.CLI.SandboxMode;
   why, which host inputs it copies and where, which entry it runs, and how it
   reports the diff (ADR 0122). Pure: nothing here touches a virtual
   filesystem or an engine, so the whole decision is unit-testable.
-  Goccia.CLI.SandboxHost carries the decision out.
+  Goccia.Sandbox.Host carries the decision out.
 
   Sandbox mode turns on with --sandbox, --copy, --copy-rw, or a trusted
   `sandbox` section in the root config. Command-line inputs are added to the
@@ -23,13 +23,11 @@ uses
 
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
+  Goccia.Sandbox.Context,
   Goccia.SandboxHostInputs,
   Goccia.UnicodeStringList;
 
 type
-  { sdfJsonContents is sdfJson with each created or changed file's bytes. }
-  TGocciaSandboxDiffFormat = (sdfJson, sdfJsonContents, sdfUnified);
-
   { One host input: a --copy or --copy-rw argument, or a `copy` / `copy-rw`
     entry of the config's sandbox section. }
   TGocciaSandboxInput = record
@@ -168,7 +166,6 @@ uses
   Goccia.CLI.Application,
   Goccia.FileExtensions,
   Goccia.FileUtils,
-  Goccia.Sandbox.Context,
   Goccia.ScriptLoader.Input;
 
 const
