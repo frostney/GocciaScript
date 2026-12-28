@@ -366,8 +366,14 @@ begin
     Box.Deepest := 0;
     R := Box.Run(NEST + 'console.log(runScript("/deep.js").ok);');
     Check(R.Ok and (TrimRight(R.Output) = 'true'), 'the nesting limit: ' + R.Output + R.ErrorMessage);
+    {$IFDEF CPU32}
+    { or, if that comes first, once the process has no address space for another engine's stacks: a limit too }
+    Check((Box.Deepest >= 8) and (Box.Deepest <= MAX_RUN_SCRIPT_DEPTH), Format('nested %d deep', [Box.Deepest]));
+    Check(Copy(Box.Lines[0], 1, 15) = 'resource-limit ', 'the nesting limit: ' + Box.Lines[0]);
+    {$ELSE}
     Check(Box.Deepest = MAX_RUN_SCRIPT_DEPTH, Format('nested %d deep', [Box.Deepest]));
     Check(Box.Lines[0] = 'resource-limit sandbox runScript nesting limit exceeded', 'the nesting limit: ' + Box.Lines[0]);
+    {$ENDIF}
     Box.Released('the nesting limit');
   finally
     Box.Free;
