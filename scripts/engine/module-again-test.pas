@@ -4,7 +4,7 @@ program ModuleAgainTest;
   each run compiles and evaluates the code it is given, as source and as bytecode, in one call and in steps, and
   reports that code's output, result and errors, whatever the file name's extension is. The modules it imports stay
   loaded, an import of the entry's own address gets the latest run's module, what an earlier run left goes on with that
-  run's module, and what an earlier run held is freed.
+  run's module, and what an earlier run held is freed when nothing imported its module.
   Prints "Module again: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -21,7 +21,7 @@ type
     { what the runs printed, each line followed by a space }
     Printed: UnicodeString;
     procedure Console(const AMethod, ALine: UnicodeString);
-    { host:late is there once the host supplies it }
+    { host:late and what else begins so is there once the host supplies it }
     function Later(const ASpecifier, AImporter: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
   end;
 
@@ -38,7 +38,7 @@ end;
 
 function THost.Later(const ASpecifier, AImporter: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
 begin
-  Result := ASpecifier = 'host:late';
+  Result := Copy(ASpecifier, 1, 9) = 'host:late';
   if Result then AAnswer.Kind := mpaLater;
 end;
 
@@ -127,6 +127,10 @@ begin
   Gives('code', 'a source under the name of a data file');
   R := Engine.Run(Dir + 'data.json', '"other code";');
   Gives('other code', 'another source under the name of a data file');
+  { a bytecode file that is none, which an import would refuse }
+  R := Engine.Run(Dir + 'text.gbc', 'export const v = "given"; v;');
+  Gives('given', 'a source under the name of a file that is no bytecode');
+  Asks('import { v } from "./text.gbc"; v;', 'given', 'an import of that name');
 end;
 
 procedure CheckSources;
@@ -190,6 +194,9 @@ begin
     'an import after a source that does not link');
   RunMain('export const v = "thrown"; throw new Error("gone");');
   Asks('await import("./main.mjs").catch((e) => e.message);', 'gone', 'an import after a source that throws');
+  RunMain('export const v = "no text"; ({ toString() { throw new Error("no text for it"); } });');
+  Fails('no text for it', 'a result without a text');
+  Asks('(await import("./main.mjs")).v;', 'no text', 'an import after a result without a text');
   RunMain('export const v = "after"; v;');
   Asks('(await import("./main.mjs")).v;', 'after', 'an import after the next run');
 end;
@@ -207,28 +214,12 @@ begin
   RunMain('"between";');
   RunMain('[next(), next(), where().endsWith("/main.mjs")].join();');
   Gives('5,6,true', 'the functions of an earlier run');
-  { 1 MB for each run, and room for a few }
+  { 1 MB for each run that nothing imports, and room for a few }
   Engine.MaxMemory := 48 * 1024 * 1024;
   for I := 1 to 200 do
   begin
     RunMain(HOLDS + 'kept.length;');
     Gives('1048576', 'run ' + UnicodeString(IntToStr(I)) + ' with 1 MB');
-  end;
-  { each imported by an entry that is itself replaced }
-  for I := 1 to 100 do
-  begin
-    R := Engine.Run(Dir + 'held.mjs', HOLDS);
-    Check(R.Ok, 'the imported entry: ' + R.ErrorMessage);
-    RunMain('import { kept } from "./held.mjs"; kept.length;');
-    Gives('1048576', 'run ' + UnicodeString(IntToStr(I)) + ' with an imported 1 MB');
-  end;
-  { and by one that does not link }
-  for I := 1 to 100 do
-  begin
-    R := Engine.Run(Dir + 'held.mjs', HOLDS);
-    Check(R.Ok, 'the entry whose importer does not link: ' + R.ErrorMessage);
-    RunMain('import { nothing } from "./held.mjs"; nothing;');
-    Fails('nothing', 'run ' + UnicodeString(IntToStr(I)) + ' that does not link');
   end;
   { each still waits when the next one takes its place, and ends then }
   for I := 1 to 100 do
@@ -268,25 +259,84 @@ begin
   Asks('(await chosen).v;', 'one', 'the module that an import had chosen');
 end;
 
-{ an entry that waits for a module goes on as it was, its import of itself included }
-procedure CheckLateModules;
+procedure Supply(const Name: UnicodeString);
 var
   Answer: TGocciaModuleProviderAnswer;
 begin
-  Engine.ModuleFallback := Host.Later;
-  StartMain('import * as self from "./main.mjs"; import "host:late"; export const v = "waited"; ' +
-    'globalThis.seen = self.v;');
-  Check(R.Waiting, 'an entry that waits for a module: ' + R.ErrorMessage);
-  StartMain('export const v = "meanwhile";');
-  Check(R.ErrorMessage = '', 'an entry beside one that waits: ' + R.ErrorMessage);
   Answer := Default(TGocciaModuleProviderAnswer);
   Answer.Kind := mpaSource;
   Answer.Source := 'export {};';
-  Check(Engine.SupplyModule('host:late', Answer), 'host:late is waited for');
+  Check(Engine.SupplyModule(Name, Answer), Name + ' is waited for');
+end;
+
+{ an entry of its own name that waits }
+procedure StartWaiting(const Name, Source: UnicodeString);
+begin
+  R := Engine.Start(Dir + string(Name), Source);
+  Check(R.Waiting, Name + ' that waits for a module: ' + R.ErrorMessage);
+end;
+
+procedure StartBeside(const Name, Source: UnicodeString);
+begin
+  R := Engine.Start(Dir + string(Name), Source);
+  Check(R.ErrorMessage = '', Name + ' beside one that waits: ' + R.ErrorMessage);
+end;
+
+{ what waits for a module goes on with the modules that it had found, whatever runs meanwhile }
+procedure CheckLateModules;
+begin
+  Engine.ModuleFallback := Host.Later;
+  { an entry that imports itself }
+  StartWaiting('main.mjs', 'import * as self from "./main.mjs"; import "host:late"; export const v = "waited"; ' +
+    'globalThis.seen = self.v;');
+  StartBeside('main.mjs', 'export const v = "meanwhile";');
+  Supply('host:late');
   Finish('the entry that waited');
   Asks('seen;', 'waited', 'the import of itself of the entry that waited');
   Asks('(await import("./main.mjs")).v;', 'meanwhile', 'the latest entry after one that waited');
+  { one that waits because of a module in a cycle with another entry, and had found what it imports itself }
+  RunMain('export const v = "found";');
+  StartWaiting('cycle.mjs', 'import "./through.mjs"; import "host:late-2";');
+  StartWaiting('waits.mjs', 'import { v } from "./main.mjs"; import "./through.mjs"; globalThis.seen = v;');
+  StartBeside('waits.mjs', '"meanwhile";');
+  StartBeside('main.mjs', 'export const v = "newer";');
+  StartBeside('main.mjs', 'export const v = "newest";');
+  Supply('host:late-2');
+  Finish('the entries of the cycle');
+  Asks('seen;', 'found', 'the import of the entry that waited because of a cycle');
+  { an entry that itself waited when it was found }
+  StartWaiting('main.mjs', 'import "host:late-3"; export const v = "old";');
+  StartWaiting('waits.mjs', 'import { v } from "./main.mjs"; globalThis.seen = v;');
+  StartBeside('main.mjs', 'export const v = "new";');
+  Engine.ResumeImports;
+  R := Engine.RunPending(0);
+  Check(R.ErrorMessage = '', 'imports that are asked for again: ' + R.ErrorMessage);
+  Asks('seen;', 'found', 'the entry that waits for one that waits');
+  Supply('host:late-3');
+  Finish('the entry that waited for one that waited');
+  Asks('seen;', 'old', 'the import of an entry that waited');
+  { and one that had failed }
+  StartMain('export const v = "failed"; throw new Error("the old error");');
+  Fails('the old error', 'an entry that throws');
+  StartWaiting('waits.mjs', 'import { v } from "./main.mjs"; import "host:late-4"; globalThis.seen = v;');
+  StartBeside('main.mjs', 'export const v = "no error";');
+  Supply('host:late-4');
+  R := Engine.RunPending(-1);
+  Fails('the old error', 'the import of an entry that had failed');
+  Asks('seen;', 'old', 'the entry that imported one that had failed');
   Engine.ModuleFallback := nil;
+end;
+
+{ a virtual module at the address of the entry is another module }
+procedure CheckVirtual;
+var
+  Err: UnicodeString;
+begin
+  Check(Engine.DefineInlineVirtualModule('./shadowed.mjs="virtual"; export const v = "virtual";', UnicodeString(Dir), Err),
+    'a virtual module: ' + Err);
+  R := Engine.Run(Dir + 'shadowed.mjs', 'globalThis.shadow = import("./shadowed.mjs"); "own";');
+  Gives('own', 'an entry that imports the virtual module of its name');
+  Asks('(await shadow).v;', 'virtual', 'the virtual module');
 end;
 
 { a ShadowRealm runs the entry's code as a module of its own: its result is not the run's }
@@ -336,7 +386,11 @@ begin
     { for the resolver, which looks for the file: what the runs are given is not in it }
     WriteFile('main.mjs', 'export const v = "disk";');
     WriteFile('other.mjs', '');
-    WriteFile('held.mjs', '');
+    WriteFile('text.gbc', 'no bytecode');
+    WriteFile('cycle.mjs', '');
+    WriteFile('waits.mjs', '');
+    WriteFile('shadowed.mjs', '');
+    WriteFile('through.mjs', 'import "./cycle.mjs";');
     WriteFile('data.json', '{ "from": "the file" }');
     WriteFile('back.mjs', 'import { v } from "./main.mjs"; export const seen = () => v;');
     Host := THost.Create;
@@ -357,6 +411,7 @@ begin
       CheckWhatStays;
       CheckSteps;
       CheckLateModules;
+      CheckVirtual;
       CheckOtherRealm;
       CheckArtifacts;
       if ExitCode = 0 then WriteLn('Module again: passed');

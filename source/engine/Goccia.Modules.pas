@@ -361,10 +361,11 @@ type
     HasModified: Boolean;
     Modified: TDateTime;
     Superseded: Boolean;
-    { it was superseded because a later run gave its address other code (SupersedeEarlierEntry) }
+    { it was superseded because a later run gave its address other code (SupersedeEarlierEntry): what imported it keeps
+      it. No longer once an abort cut it short }
     EarlierEntry: Boolean;
-    { it let go of what it held (ReleaseEvaluated) }
-    Released: Boolean;
+    { the entry of a run that gave its code, and whether an import, by itself included, or anything else found it }
+    OfRun, Found: Boolean;
     { an exception of the host's ended its evaluation (SupersedeCutShortModules) }
     CutShort: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
@@ -1064,13 +1065,14 @@ begin
 end;
 
 { M is the provided entry, compiled to keep its completion value: not an earlier run's under the same path, which may
-  still be evaluating, nor the record a ShadowRealm made of that path }
+  still be evaluating, nor the record a ShadowRealm made of that path, nor a virtual module or a data module there }
 function IsCompletionEntry(M: TModRec): Boolean;
 var P: UnicodeString; Realm: Integer;
 begin
   P := ProvidedPath;
   Realm := CompletionRealm;
-  Result := CompletionWanted and (P <> '') and (M.Address.Path = P) and not M.Superseded and (M.Realm = Realm);
+  Result := CompletionWanted and (P <> '') and (M.Address.Path = P) and not M.Superseded and (M.Realm = Realm) and
+    not M.Address.VirtualKey and (M.Address.ModuleType = '') and (M.Address.ScriptOrigin = '');
 end;
 
 function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
@@ -1790,7 +1792,8 @@ end;
   still loaded, so that the host is asked for the whole graph it can reach, and the result is False with LoadWaits and no
   error pending; an error of any of them is the result instead. }
 function LinkRequests(M: TModRec): Boolean;
-var Resolved: TModuleAddress; Path, Site: UnicodeString; I: Integer; D: TModRec; SourceOnly, Waits: Boolean;
+var Resolved: TModuleAddress; Path, Site: UnicodeString; I: Integer; D: TModRec;
+  SourceOnly, Waits, Loaded: Boolean;
 begin
   { two modules of the graph that is loading import M: its requests were walked for the first }
   if (LoadPass <> 0) and (M.WaitPass = LoadPass) then
@@ -1812,40 +1815,46 @@ begin
   begin
     D := M.Deps[I];
     { a record that an abort or a newer file superseded is asked for again; an earlier run's entry goes on as it was, and
-      M with it }
-    if (D <> nil) and D.Superseded and (not D.EarlierEntry or D.Errored or (D.Status = msLinking)) then
+      M with it (EarlierEntry) }
+    if (D <> nil) and D.Superseded and not D.EarlierEntry then
     begin
       D := nil;
       M.Deps[I] := nil;
     end;
     if (D <> nil) and not RequestsUnloaded(D) then Continue;
     LoadWaits := False;
-    { the declaration is where a host's resolution decision is made (ImportSiteNow) }
-    SitePath := Site;
-    SiteLine := 0;
-    SiteColumn := 0;
-    if I <= High(M.Info.RequestLines) then
+    { by its record: its address is a later run's }
+    if (D <> nil) and D.EarlierEntry then Loaded := LinkRequests(D)
+    else
     begin
-      SiteLine := M.Info.RequestLines[I];
-      SiteColumn := M.Info.RequestColumns[I];
+      { the declaration is where a host's resolution decision is made (ImportSiteNow) }
+      SitePath := Site;
+      SiteLine := 0;
+      SiteColumn := 0;
+      if I <= High(M.Info.RequestLines) then
+      begin
+        SiteLine := M.Info.RequestLines[I];
+        SiteColumn := M.Info.RequestColumns[I];
+      end;
+      SourceOnly := not EvaluatedRequest(M, M.Info.Requests[I]);
+      SourcePhaseRequest := SourceOnly;
+      try
+        { a candidate path an earlier resolution left (a caught import()'s) is not this request's }
+        if Assigned(TakeLoadFailureResolved) then TakeLoadFailureResolved();
+        Resolved := ResolveRequest(M.Info.Requests[I], M.Address.ReferrerPath);
+      finally
+        SitePath := '';
+        SourcePhaseRequest := False;
+      end;
+      if SourceOnly and NativeModuleHasNoSource(Resolved) then
+      begin
+        M.RequestsState := 0;
+        Exit(ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(M.Info.Requests[I]) +
+          '"'));
+      end;
+      Loaded := LoadModule(Resolved, D);
     end;
-    SourceOnly := not EvaluatedRequest(M, M.Info.Requests[I]);
-    SourcePhaseRequest := SourceOnly;
-    try
-      { a candidate path an earlier resolution left (a caught import()'s) is not this request's }
-      if Assigned(TakeLoadFailureResolved) then TakeLoadFailureResolved();
-      Resolved := ResolveRequest(M.Info.Requests[I], M.Address.ReferrerPath);
-    finally
-      SitePath := '';
-      SourcePhaseRequest := False;
-    end;
-    if SourceOnly and NativeModuleHasNoSource(Resolved) then
-    begin
-      M.RequestsState := 0;
-      Exit(ThrowError('SyntaxError', 'Module source is not available for "' + RequestSpecifier(M.Info.Requests[I]) +
-        '"'));
-    end;
-    if not LoadModule(Resolved, D) then
+    if not Loaded then
     begin
       if LoadWaits then
       begin
@@ -1939,6 +1948,7 @@ begin
   M := FindModule(Address);
   if Assigned(M) then
   begin
+    M.Found := True;
     if M.Errored and (M.Status = msNew) then begin Pending := GetRoot(M, rError); Exit(False); end;
     { a record whose requests failed to load: loaded again, so the failure repeats (or a dependency now there
       loads) instead of the graph walk meeting the missing dependency }
@@ -2125,12 +2135,12 @@ begin
     { a failed resolution (ResolvePath) }
     Exit(ThrowError('Error', Copy(Path, 2, MaxInt)));
   end;
-  { bytecode: the provided entry, or a .gbc file }
+  { bytecode: the provided entry, or a .gbc file, unless a run was given source under that name }
   GivenSource := IsProvidedSource(Address);
-  if not GivenSource and not Address.VirtualKey and (Address.ModuleType = '') and
+  M := FindModule(Address);
+  if (M = nil) and not GivenSource and not Address.VirtualKey and (Address.ModuleType = '') and
      SameText(ExtractFileExt(string(Path)), '.gbc') then
     Exit(LoadArtifactModule(Address, M));
-  M := FindModule(Address);
   if (M = nil) and (Address.ScriptOrigin = '') and (Address.ModuleType = '') and
     (ProvidedArtifactPath <> '') and (Path = ProvidedArtifactPath) then
     Exit(LoadArtifactRecord(Address, Path, ProvidedArtifactBytes, M));
@@ -2144,6 +2154,7 @@ begin
   end;
   if Assigned(M) then
   begin
+    M.Found := True;
     if M.Errored and (M.Status = msNew) then begin Pending := GetRoot(M, rError); Exit(False); end;
     { a record whose requests failed to load: loaded again, so the failure repeats (or a dependency now there
       loads) instead of the graph walk meeting the missing dependency }
@@ -3505,7 +3516,7 @@ end;
 
 { the host's entry point: the module loaded, linked and evaluated, its evaluation's jobs run until it settles }
 function RunModuleFile(const Path: UnicodeString; var Phase: Integer): Boolean;
-var M: TModRec; P, R: TValue; Entry: TModuleAddress;
+var M: TModRec; P, R: TValue; Entry: TModuleAddress; Given: Boolean;
 begin
   Phase := 0;
   { a provided entry may have no file for the resolver to find }
@@ -3514,14 +3525,20 @@ begin
     Entry := HostFileAddress(Path);
     if ProvidedArtifactPath = Path then Entry.RealPath := ProvidedArtifactRealPath;
     SupersedeEarlierEntry(Entry);
+    Given := True;
   end
-  else Entry := ResolvePath(Path, '');
+  else
+  begin
+    Entry := ResolvePath(Path, '');
+    Given := False;
+  end;
   EntryEvalPromise := VUndefined;
   try
     if not LoadEntry(Entry, '', M, P) then Exit(False);
   finally
     ClearParsedEntryModule;
   end;
+  M.OfRun := Given;
   Phase := 1;
   if not IsObject(P) then P := EvaluateModule(M);
   PushRoot(P);
@@ -3726,9 +3743,7 @@ const
   IMPORT_FLAGS = 3;
   IMPORT_STACK = 4;        { the frames of the call (StackFramesNow): its failure, found in a job, is located there }
   IMPORT_NUMBER = 5;       { which import() of the engine it is (ImportsMade) }
-  { the module's namespace, once it is linked: its record may let go of its exports before the import settles
-    (ReleaseEarlierEntries). An entry's: its module's id, from the start }
-  IMPORT_MODULE = 6;
+  IMPORT_MODULE = 6;       { the module's id, once it is linked; an entry's, from the start }
   IMPORT_DEPS_LEFT = 7;    { import.defer(): the asynchronous dependencies still evaluating }
   IMPORT_FIELDS = 8;
   { IMPORT_FLAGS }
@@ -3772,9 +3787,16 @@ end;
 
 { fulfilledClosure: the namespace (deferred for import.defer()), nothing for an entry }
 procedure ImportFulfilled(Rec: Integer);
+var M: TModRec; NS: TValue;
 begin
-  if ImportHas(Rec, IMPORT_ENTRY) then SettleImport(Rec, True, VUndefined)
-  else SettleImport(Rec, True, ImportField(Rec, IMPORT_MODULE));
+  if ImportHas(Rec, IMPORT_ENTRY) then
+  begin
+    SettleImport(Rec, True, VUndefined);
+    Exit;
+  end;
+  M := Mods[IntOf(ImportField(Rec, IMPORT_MODULE))];
+  if ImportHas(Rec, IMPORT_DEFER) then NS := GetDeferredNamespace(M) else NS := GetNamespace(M);
+  SettleImport(Rec, True, NS);
 end;
 
 function ImportFulfilledFn(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -4096,8 +4118,7 @@ begin
     end;
     Exit;
   end;
-  if ImportHas(Rec, IMPORT_DEFER) then R := GetDeferredNamespace(M) else R := GetNamespace(M);
-  SetImportField(Rec, IMPORT_MODULE, R);
+  SetImportField(Rec, IMPORT_MODULE, MkInt(M.Id));
   if not ImportHas(Rec, IMPORT_DEFER) then
   begin
     ThenImport(EvaluateModule(M), ImportFulfilledFn, Rec);
@@ -4585,7 +4606,6 @@ end;
   may }
 procedure ReleaseEvaluated(M: TModRec; KeepError: Boolean);
 begin
-  M.Released := True;
   if not KeepError then SetRoot(M, rError, VUndefined);
   SetRoot(M, rTable, VUndefined);
   SetRoot(M, rGen, VUndefined);
@@ -4597,56 +4617,24 @@ begin
   if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
 end;
 
-{ which records' errors a deferred namespace may still read: the record's own, or that of its cycle root, to which its
-  evaluation defers }
-function ErrorsToKeep: TArray<Boolean>;
-var M: TModRec;
-begin
-  Result := nil;
-  SetLength(Result, Mods.Count);
-  for M in Mods do
-    if RootInReach(M, rDNS) and IsObject(GetRoot(M, rDNS)) then
-    begin
-      Result[M.Id] := True;
-      if M.CycleRoot <> nil then Result[M.CycleRoot.Id] := True;
-    end;
-end;
-
-{ the entries of earlier runs that evaluated let go of what they held, but for those that a record still in use imports,
-  directly or through others: linking it, or making a namespace of what it exports again, reads their cells. In use are
-  the records an import can find and those that still evaluate or wait for a module. An entry that still waited when a
+{ the entries of earlier runs that have ended let go of what they held when nothing but their own run ever asked for them.
+  One that was imported stays as it is: what linked with it, or waits to, reads its cells. One that still waited when a
   later run took its address is looked at again at each run after it }
 procedure ReleaseEarlierEntries;
-var M, D: TModRec; InUse: TRecordSet; I: Integer; Any: Boolean; KeepError: TArray<Boolean>;
+var M: TModRec;
 begin
   if Mods = nil then Exit;
-  Any := False;
-  for M in Mods do Any := Any or (M.EarlierEntry and not M.Released and (M.Status = msEvaluated));
-  if not Any then Exit;
-  InUse := TRecordSet.Create;
-  try
-    for M in Mods do
-      if not M.Released and (not M.EarlierEntry or not (M.Status in [msNew, msEvaluated]) or
-        ((M.Status = msNew) and (M.WaitPass <> 0))) then InUse.Add(M);
-    I := 0;
-    while I < InUse.Items.Count do
+  for M in Mods do
+    if M.OfRun and not M.Found and M.Superseded and (M.Status = msEvaluated) then
     begin
-      for D in InUse.Items[I].Deps do
-        if (D <> nil) and not D.Released then InUse.Add(D);
-      Inc(I);
+      M.OfRun := False;
+      ReleaseEvaluated(M, False);
     end;
-    KeepError := ErrorsToKeep;
-    for M in Mods do
-      if M.EarlierEntry and not M.Released and (M.Status = msEvaluated) and not InUse.Contains(M) then
-        ReleaseEvaluated(M, KeepError[M.Id]);
-  finally
-    InUse.Free;
-  end;
 end;
 
 { the records that go with those superseded since WasSuperseded, and what all of them held }
 procedure SupersedeWithThem(const WasSuperseded: TArray<Boolean>);
-var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; KeepError: TArray<Boolean>;
+var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; KeepError: array of Boolean;
 begin
   { what the caller superseded, and what follows from it until neither rule adds a record: a record only loaded (a
     source phase import's) or linked and never started ran nothing, so it stays, and with it the identity of its
@@ -4685,12 +4673,25 @@ begin
       namespace may still start it. A deferred namespace may still be held and read: its record's evaluation, or its
       cycle root's, then rejects with the error, so that error stays while a deferred namespace of the record or of a
       member deferring to it was made }
-    KeepError := ErrorsToKeep;
+    SetLength(KeepError, Mods.Count);
+    for M in Mods do
+      if RootInReach(M, rDNS) and IsObject(GetRoot(M, rDNS)) then
+      begin
+        KeepError[M.Id] := True;
+        if M.CycleRoot <> nil then KeepError[M.CycleRoot.Id] := True;
+      end;
     for M in Fresh do
       if M.Status = msEvaluated then ReleaseEvaluated(M, KeepError[M.Id]);
   finally
     Fresh.Free;
   end;
+end;
+
+{ M goes, as an abort cut it short; an earlier run's entry that had gone already is not what its importers keep }
+procedure SupersedeCut(M: TModRec);
+begin
+  M.EarlierEntry := False;
+  Supersede(M);
 end;
 
 procedure SupersedeAbortedModules(RecordMark: Integer; EvalMark: Int64);
@@ -4703,20 +4704,20 @@ begin
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
-    if M.Superseded then Continue;
+    if M.Superseded and not M.EarlierEntry then Continue;
     { what the aborted work made: msLinked is linked but never started (an import.defer namespace nobody read), so it
       stays as a loaded one does }
     if I >= RecordMark then
     begin
       if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
-      then Supersede(M);
+      then SupersedeCut(M);
     end
     { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
       evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
       abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
     else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
       ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
-      Supersede(M);
+      SupersedeCut(M);
   end;
   SupersedeWithThem(WasSuperseded);
 end;
@@ -4730,7 +4731,7 @@ begin
     if (M.Status = msEvaluatingAsync) and RootInReach(M, rBody) and IsObject(GetRoot(M, rBody)) and
       PromiseCutShort(GetRoot(M, rBody)) then AsyncRejected(M, VUndefined);
   Any := False;
-  for M in Mods do Any := Any or (M.CutShort and not M.Superseded);
+  for M in Mods do Any := Any or (M.CutShort and (not M.Superseded or M.EarlierEntry));
   if not Any then Exit;
   { what a deferred namespace that is still held throws from now on }
   PushRoot(MakeError(ErrorProto, HostAbortMessage));
@@ -4738,9 +4739,9 @@ begin
   for I := 0 to Mods.Count - 1 do
   begin
     M := Mods[I];
-    if not M.CutShort or M.Superseded then Continue;
+    if not M.CutShort or (M.Superseded and not M.EarlierEntry) then Continue;
     SetRoot(M, rError, RootAt(TempTop - 1));
-    Supersede(M);
+    SupersedeCut(M);
   end;
   PopRoots(1);
   SupersedeWithThem(WasSuperseded);

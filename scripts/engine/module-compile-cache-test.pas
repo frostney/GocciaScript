@@ -947,8 +947,8 @@ begin
     ModuleWarnings.Free;
   end;
 
-  { A filling module-cache run parses the entry once, stores it, a reused engine hits FindModule cleanly, and a
-    cache hit with an import runs cleanly }
+  { A filling module-cache run parses the entry once, stores it, the same entry again on the engine is parsed
+    and evaluated from the cache, and a cache hit with an import runs cleanly }
   Cache := TTestCache.Create;
   try
     WriteFile('cache-dep.mjs', 'export const dep = 2;');

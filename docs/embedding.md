@@ -269,8 +269,8 @@ A Module can run again under the same file name, with the same source or an edit
 - What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload).
 - A later `import` of its own address gets the latest run's module, not the file's text. The resolver still has to find that file. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry.
 - Functions, timers and promises that an earlier run left go on as they were, unless a later `Run` fails or a limit stops one: that [discards the pending work](#execution-limits) of all of them.
-- A run whose source does not parse leaves the module of the run before it in place. One that parses and then fails takes its place: a later `import` gets the error that it failed with, or, after a limit stopped it, [loads the file](#module-evaluations-an-abort-cut-short).
-- What an earlier run's module exported is freed at a later run, once it has ended and neither a module that is still loaded nor a value that is still reachable uses it. Its compiled code stays until the engine is destroyed ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
+- A run whose source does not parse leaves the module of the run before it in place. A later failure does not, and what an `import` then gets depends on how far that run came. A module that threw gives its error. One with an import that could not be loaded or linked is loaded and linked again. One that a limit or a stop request ended [loads from the file](#module-evaluations-an-abort-cut-short). One that ran to its end, in a run that failed only after that, such as at the text of its result, is a module like any other.
+- What an earlier run's module exported can be collected from the first run after it has ended, unless something imported that module: then it stays until the engine is destroyed, as every imported module does. The compiled code of each run stays that long too ([ADR 0139](adr/0139-a-reload-links-into-the-cached-module-record.md)).
 
 ### Reading Return Values
 
