@@ -338,6 +338,8 @@ Code that worked in 0.22.0 can behave differently. Bytecode files keep their for
 - **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. Most types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation`. `THTTPRequestOptions` replaces `THTTPRequestPolicy` (#3671).
 - **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. Where a thread has several engines, a hook such as `SetFileReadHook`, set before `Create`, reaches only the first; set it after each `Create` (#3706).
 """ },
+  # #3517 is breaking for Pascal hosts of the sandbox; the CLI is unchanged.
+  { pattern = '(?m)^(- feat\(embedding\)!: run programs over files in memory from any host, nested runs included, on the caller.s thread \(#\d+\))$', replace = "$1 — breaking for hosts of `TGocciaSandboxHost`: its unit is `Goccia.Sandbox.Host`, `CompileRootRuns` is `CompileRuns` and compiles nested runs too, callbacks arrive on the thread that called `Run`, with that thread's stack, an exception from a nested run's callback ends the whole run, and `TGocciaSandboxDiffFormat` is in `Goccia.Sandbox.Context` (docs/sandbox-host.md)" },
 ]
 
 [git]

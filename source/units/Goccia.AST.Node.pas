@@ -362,6 +362,7 @@ type
   private
     FBody: TObjectList<TGocciaStatement>;
     FHasTopLevelAwait: Boolean;
+    FHoldsUnrunCode: Boolean;
     FDirectEvalUsage: TGocciaDirectEvalUsage;
     FNodeArena: TGocciaASTArena;
   public
@@ -378,6 +379,12 @@ type
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
     property Body: TObjectList<TGocciaStatement> read FBody;
     property HasTopLevelAwait: Boolean read FHasTopLevelAwait write FHasTopLevelAwait;
+    { The tree holds code that never runs, and nothing has looked for the
+      early errors in it that are the compiler's to find: a statement or an
+      expression that warning recovery skipped, what a signature or a class
+      member without a body holds, the value of an assignment to a call. }
+    property HoldsUnrunCode: Boolean read FHoldsUnrunCode
+      write FHoldsUnrunCode;
     property DirectEvalUsage: TGocciaDirectEvalUsage read FDirectEvalUsage
       write FDirectEvalUsage;
   end;

@@ -1,0 +1,917 @@
+unit Goccia.Sandbox.Host;
+
+{ Runs programs over a file system in memory, for any host (docs/sandbox-host.md): owns the file system, gives each
+  program an engine of its own, nests the ones that runScript and the shell's goccia start, says how a run ended and
+  what it changed.
+
+  Everything happens on the calling thread, which can hold several engines (ADR 0387): a nested run is carried out
+  inside the call of the engine that asked for it, and so are the host's callbacks for it. Values belong to their
+  engine, so a nested run's completion value comes back as text (Goccia.Sandbox EncodeSandboxValue) that the caller
+  decodes.
+
+  What an engine may do is not decided here. The host configures each engine through OnConfigureEngine and formats a
+  failed run's error through OnFormatFailure; a nested run starts with its caller's settings and capability set, so it
+  never reaches more than its caller. }
+
+{$mode delphiunicode}{$H+}
+{$I Goccia.Checks.inc}
+
+interface
+
+uses
+  Classes,
+  SysUtils,
+
+  Goccia.Capabilities,
+  Goccia.Embed,
+  Goccia.HostEnvironment,
+  Goccia.Packages.Address,
+  Goccia.Sandbox.Context,
+  Goccia.SandboxHostInputs,
+  Goccia.SandboxVirtualFileSystem,
+  Goccia.UnicodeStringList,
+  Goccia.VM;
+
+const
+  { Each nesting level holds an engine and maybe a file system, so the depth a script may ask for is a resource
+    ceiling. }
+  MAX_RUN_SCRIPT_DEPTH = 32;
+
+type
+  TGocciaSandboxHost = class;
+
+  { what OnConfigureEngine raises when a set-up step of the run's engine (TGocciaEngine.InjectModuleGlobals and the
+    others) spent a limit (TGocciaEngine.SetupAborted, or the memory limit's first refusal left uncaught): the run ends
+    as the same limit spent by its code ends it. Location, for the root run only, is the line that names the file that
+    spent it, which a nested run's caller does not see (it names a host path) }
+  EGocciaSandboxSetUpAbort = class(Exception)
+  public
+    Aborted: TGocciaAbort;
+    Location: string;
+  end;
+
+  { One program's run: its context, entry and engine, the run that asked for it (nil for the root), and the console
+    lines it printed. }
+  TGocciaSandboxRun = class
+  private
+    FHost: TGocciaSandboxHost;
+    FResolver: TObject;
+    FPreviousClamp: TSandboxRootClampCallback;
+    FOuterStop: IRunAbortSignal;
+    FRandomRoot: IGocciaHostRandom;
+    FText: string;
+    FFromTemplate: Boolean;
+    FConfigured: Boolean;
+    { the program runs, or a callback after it: an exception is a host callback's }
+    FRunning: Boolean;
+    { while FRunning: the process had no memory for what the engine itself needed, which is no callback's exception }
+    FOutOfMemory: Boolean;
+    { how the run ended }
+    FResult: TGocciaSandboxRunResult;
+    FAuditFailed: Boolean;
+    FHostFailed: Boolean;
+    procedure AuditRootClamp(const APath, ABase, ACanonicalPath: string);
+    procedure TakeCallersSettings;
+    procedure TakeHostsSettings;
+    procedure Configure;
+    procedure Perform;
+    procedure PerformInterpreted;
+    procedure Classify(const AResult: TGocciaRunResult);
+    procedure EndOnAbort(const AKind: TGocciaAbort; const AErrorText: string);
+    procedure EndAs(const AKind: TGocciaSandboxFailureKind; const AMessage: string);
+    procedure Execute;
+    procedure MarkAttached;
+  public
+    Context: TGocciaSandboxContext;
+    EntryPath: string;
+    Source: TStringList;
+    Engine: TGocciaEngine;
+    Parent: TGocciaSandboxRun;
+    { 0 for the root, else the nested runs under way with this one }
+    Depth: Integer;
+    { what the engine starts with; a nested run's are its caller's }
+    Capabilities: TGocciaCapabilities;
+    Output: TStringList;
+    { the run's timeout in milliseconds (0 none): the host's, or what is left of the caller's when that is less }
+    TimeoutMilliseconds: Int64;
+    Deterministic: Boolean;
+    { Silent: Output gets no console line; LogLine gets each one, whatever Silent says }
+    Silent: Boolean;
+    LogLine: procedure(const AMethod, ALine: string) of object;
+    { the host's own, for its callbacks }
+    Data: Pointer;
+    constructor Create;
+    destructor Destroy; override;
+    procedure CaptureConsole(const AMethod, ALine: UnicodeString);
+    property Host: TGocciaSandboxHost read FHost;
+  end;
+
+  { Configures the engine ARun.Engine, which is the thread's current one, before the program runs. An exception is the
+    run's result, as a host error. }
+  TGocciaSandboxEngineConfigurator = procedure(const ARun: TGocciaSandboxRun) of object;
+  { The engine template ARun's engine comes from (TGocciaEngineTemplate.NewEngine, ADR 0274), or nil for a built
+    engine. The template's settings are the engine's once OnConfigureEngine has run: timers hidden unless it exposes
+    them, and the run's deterministic profile; an engine whose settings end up otherwise is built after all. The
+    embedder owns the template and frees it after every run. }
+  TGocciaSandboxEngineTemplateSource = function(const ARun: TGocciaSandboxRun): TGocciaEngineTemplate of object;
+  { The error text of a run that failed with a script error. }
+  TGocciaSandboxFailureFormatter = function(const ARun: TGocciaSandboxRun;
+    const AResult: TGocciaRunResult): string of object;
+
+  TGocciaSandboxHost = class
+  private
+    FContext: TGocciaSandboxContext;
+    FInputs: TSandboxHostInputs;
+    FTimeoutMilliseconds: Integer;
+    FMaxInstructions: Int64;
+    FInspectDepth: Integer;
+    FImportMapPath: string;
+    { The alias specs. Not a TStringList, which keeps each string as an
+      AnsiString and loses a lone surrogate. }
+    FAliases: TUnicodeStringList;
+    FRootCapabilities: TGocciaCapabilities;
+    FOnConfigureEngine: TGocciaSandboxEngineConfigurator;
+    FOnRunEnded: TGocciaSandboxEngineConfigurator;
+    FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
+    FOnFormatFailure: TGocciaSandboxFailureFormatter;
+    FPrintRootResult: Boolean;
+    FDeterministic: Boolean;
+    FCompileRuns: Boolean;
+    { the runs under way, an attached engine left out }
+    FRunsUnderWay: Integer;
+    FAttached: TGocciaSandboxRun;
+    procedure NeedNoEngine;
+    function ExecuteInContext(const AContext: TGocciaSandboxContext;
+      const AEntryPath: string; const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
+    function ExecuteNested(const AContext: TGocciaSandboxContext;
+      const AEntryPath: string; const AOptions: TGocciaSandboxRunOptions):
+      TGocciaSandboxRunResult;
+    function ExecuteIsolated(const AContext: TGocciaSandboxContext;
+      const AEntryPath: string; const AOptions: TGocciaSandboxRunOptions;
+      const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
+    procedure CopyNestedInputs(const AParentContext,
+      AChildContext: TGocciaSandboxContext;
+      const AOptions: TGocciaSandboxRunOptions);
+  public
+    { AQuotaBytes and ANodeQuota limit what the file system holds, 0 for no limit. AClock stamps the files of the
+      host's file system and of every isolated nested run's; nil reads the wall clock. Not owned. }
+    constructor Create(const AQuotaBytes: Int64; const ANodeQuota: Integer;
+      const AClock: TSandboxFsClock = nil);
+    destructor Destroy; override;
+    function CopyIn(const AHostPath, ASandboxPath: string;
+      const AReadWrite: Boolean): string; overload;
+    function CopyIn(const AHostPath, ASandboxPath: string;
+      const AReadWrite: Boolean; const APin: TSandboxHostPin): string;
+      overload;
+    { What Context.Changes, DiffText and the other diffs compare with: the files as they are now. }
+    procedure CaptureBaseline;
+    { Runs AEntryPath, a sandbox path, as the root program, on this thread. A failure of the run is returned, classified;
+      only a capability audit the sink could not take is raised (EGocciaCapabilityAuditDeliveryError). A call that is a
+      mistake raises: a path that is none (ESandboxFsError), or Run after Attach (EInvalidOperation). }
+    function Run(const AEntryPath: string): TGocciaSandboxRunResult;
+    { Gives AEngine, a new engine of the host's that it goes on using itself, this file system in place of the machine's
+      files, with fs, goccia and goccia:search. What its scripts start with runScript are nested runs of this host. Call
+      it before AEngine's host is prepared, for one engine, and free the engine before this host. }
+    procedure Attach(const AEngine: TGocciaEngine);
+    { Where the root run's relative paths start. Raises ESandboxFsNotFound when there is no such directory. }
+    procedure SetWorkingDirectory(const APath: string);
+    function DiffText(const AFormat: TGocciaSandboxDiffFormat): string;
+    { the resolver's import map and aliases, for a run's module resolver }
+    procedure ConfigureResolver(const AResolver: TObject);
+    { sandbox mode never grants a provider package: the refusal is the PermissionDenied a missing import
+      capability is (TGocciaSandboxModuleResolver asks before it refuses) }
+    procedure RefuseProvider(const ASpecifier: string; const AAddress: TGocciaProviderAddress);
+
+    property Context: TGocciaSandboxContext read FContext;
+    property Inputs: TSandboxHostInputs read FInputs;
+    { each run's limits, 0 for none. A nested run gets no more time than its caller has left. An attached engine's own
+      limits hold instead for it and what it starts }
+    property TimeoutMilliseconds: Integer read FTimeoutMilliseconds
+      write FTimeoutMilliseconds;
+    property MaxInstructions: Int64 read FMaxInstructions
+      write FMaxInstructions;
+    { console output's inspection depth in each run, 0 for the default }
+    property InspectDepth: Integer read FInspectDepth write FInspectDepth;
+    property ImportMapPath: string read FImportMapPath write FImportMapPath;
+    { each as key=value }
+    property Aliases: TUnicodeStringList read FAliases;
+    property RootCapabilities: TGocciaCapabilities read FRootCapabilities
+      write FRootCapabilities;
+    { the deterministic profile for every run }
+    property Deterministic: Boolean read FDeterministic write FDeterministic;
+    { the thread claims the JIT for a root run (JitClaimThread), so its code and that of its nested runs runs compiled;
+      a run that finds the claim held runs interpreted. Default False: runs are interpreted, on a thread that holds the
+      JIT too. What an attached engine starts runs as the engine's own code does. Compiled code keeps every limit the
+      interpreter keeps. }
+    property CompileRuns: Boolean read FCompileRuns write FCompileRuns;
+    property OnConfigureEngine: TGocciaSandboxEngineConfigurator
+      read FOnConfigureEngine write FOnConfigureEngine;
+    { called once for each run that OnConfigureEngine was called for, however the run ended, when its engine is freed
+      (ARun.Engine is nil): what the host made for the run in ARun.Data can go }
+    property OnRunEnded: TGocciaSandboxEngineConfigurator
+      read FOnRunEnded write FOnRunEnded;
+    property OnEngineTemplate: TGocciaSandboxEngineTemplateSource
+      read FOnEngineTemplate write FOnEngineTemplate;
+    property OnFormatFailure: TGocciaSandboxFailureFormatter
+      read FOnFormatFailure write FOnFormatFailure;
+    { the root run's completion value as String gives it (ResultText) }
+    property PrintRootResult: Boolean read FPrintRootResult
+      write FPrintRootResult;
+  end;
+
+implementation
+
+uses
+  Goccia.CapabilityAudit,
+  Goccia.Core,
+  Goccia.EngineFault,
+  Goccia.Error.Suggestions,
+  Goccia.HostAPI,
+  Goccia.Sandbox,
+  Goccia.Sandbox.Modules,
+  Goccia.TextEncoding,
+  Goccia.TextSemantics;
+
+const
+  SANDBOX_ROOT = '/';
+  { the native stack that a nested run has at least, above the engine's guards: its engine's set-up takes about 70 KB on
+    64-bit Linux }
+  NESTED_RUN_STACK = 72 * 1024;
+
+procedure ImportVirtualFile(const ASourceFs,
+  ADestinationFs: TSandboxVirtualFileSystem; const ASourcePath,
+  ADestinationPath: string; const ADestinationIsDirectory: Boolean);
+var
+  SourceStat: TSandboxFsStat;
+  TargetPath: string;
+begin
+  SourceStat := ASourceFs.Stat(ASourcePath);
+  TargetPath := ADestinationFs.Normalize(EnsureSandboxAbsolute(
+    ADestinationPath));
+  if ADestinationIsDirectory or (TargetPath = SANDBOX_ROOT) or
+     SandboxPathHasTrailingSeparator(ADestinationPath) or
+     ADestinationFs.IsDirectory(TargetPath) then
+    TargetPath := ADestinationFs.Normalize(SandboxJoinPath(TargetPath,
+      SourceStat.Name));
+  ADestinationFs.MakeDirectory(SandboxParentPath(TargetPath), True);
+  ADestinationFs.WriteAllBytes(TargetPath, ASourceFs.ReadAllBytes(
+    ASourcePath));
+end;
+
+procedure ImportVirtualDirectoryContents(const ASourceFs,
+  ADestinationFs: TSandboxVirtualFileSystem; const ASourceDirectory,
+  ADestinationDirectory: string);
+var
+  Entries: TSandboxFsStatArray;
+  TargetDirectory: string;
+  TargetChild: string;
+  I: Integer;
+begin
+  TargetDirectory := ADestinationFs.Normalize(EnsureSandboxAbsolute(
+    ADestinationDirectory));
+  ADestinationFs.MakeDirectory(TargetDirectory, True);
+  Entries := ASourceFs.List(ASourceDirectory);
+  for I := 0 to High(Entries) do
+  begin
+    TargetChild := SandboxJoinPath(TargetDirectory, Entries[I].Name);
+    if Entries[I].Kind = nkDirectory then
+      ImportVirtualDirectoryContents(ASourceFs, ADestinationFs,
+        Entries[I].Path, TargetChild)
+    else
+      ImportVirtualFile(ASourceFs, ADestinationFs, Entries[I].Path,
+        TargetChild, False);
+  end;
+end;
+
+procedure ImportVirtualPath(const ASourceFs,
+  ADestinationFs: TSandboxVirtualFileSystem; const ASourcePath,
+  ADestinationPath: string; const ADestinationIsDirectory: Boolean);
+var
+  SourceStat: TSandboxFsStat;
+  TargetPath: string;
+begin
+  SourceStat := ASourceFs.Stat(ASourcePath);
+  TargetPath := ADestinationFs.Normalize(EnsureSandboxAbsolute(
+    ADestinationPath));
+  if SourceStat.Kind = nkDirectory then
+    ImportVirtualDirectoryContents(ASourceFs, ADestinationFs, ASourcePath,
+      TargetPath)
+  else
+    ImportVirtualFile(ASourceFs, ADestinationFs, ASourcePath, TargetPath,
+      ADestinationIsDirectory);
+end;
+
+{ TGocciaSandboxRun }
+
+constructor TGocciaSandboxRun.Create;
+begin
+  inherited Create;
+  Output := TStringList.Create;
+  EndAs(sfkHostError, '');
+end;
+
+destructor TGocciaSandboxRun.Destroy;
+begin
+  Output.Free;
+  Source.Free;
+  FResolver.Free;
+  inherited Destroy;
+end;
+
+procedure TGocciaSandboxRun.CaptureConsole(const AMethod, ALine: UnicodeString);
+begin
+  if Assigned(LogLine) then
+    LogLine(AMethod, ALine);
+  if not Silent then
+    try
+      Output.Add(ALine);
+    except
+      on EOutOfMemory do
+      begin
+        FOutOfMemory := True;
+        raise;
+      end;
+    end;
+end;
+
+{ a path that left the sandbox root was clamped back into it: audited as a
+  denial at the script's call site, by the engine whose script it is. The host's own use of the files, from outside
+  every run or after an attached engine was freed, is nobody's decision }
+procedure TGocciaSandboxRun.AuditRootClamp(const APath, ABase,
+  ACanonicalPath: string);
+var
+  Asking: TGocciaSandboxRun;
+begin
+  Asking := TGocciaSandboxRun(CurrentSandboxRun);
+  { no engine: it is being freed, and this is a host function's clean-up }
+  if Assigned(Asking) and Assigned(Asking.Engine) and Asking.Engine.Running then
+    Asking.Engine.Audit(gckSandboxFileSystem, False, APath,
+      Format('path from %s escaped the sandbox root and was clamped to %s',
+        [ABase, ACanonicalPath]));
+end;
+
+procedure TGocciaSandboxRun.EndAs(const AKind: TGocciaSandboxFailureKind;
+  const AMessage: string);
+begin
+  FResult.Ok := False;
+  FResult.ExitCode := 1;
+  FResult.FailureKind := AKind;
+  FResult.ErrorMessage := AMessage;
+end;
+
+{ the run ended by a spent limit or a host abort (AKind), whose error text is AErrorText; the run's engine is current }
+procedure TGocciaSandboxRun.EndOnAbort(const AKind: TGocciaAbort;
+  const AErrorText: string);
+begin
+  case AKind of
+    gaTimeout:
+      { the limit the host set, not what was left of it for a nested run }
+      if (FHost.FAttached = nil) and (FHost.TimeoutMilliseconds > 0) then
+        EndAs(sfkTimeout, Format('file timed out after %dms',
+          [FHost.TimeoutMilliseconds]))
+      else
+        EndAs(sfkTimeout, AErrorText);
+    gaInstructionLimit:
+      if (FHost.FAttached = nil) and (FHost.MaxInstructions > 0) then
+        EndAs(sfkResourceLimit, Format(
+          'Execution exceeded instruction limit of %d',
+          [FHost.MaxInstructions]))
+      else
+        EndAs(sfkResourceLimit, AErrorText);
+    gaMemoryLimit:
+      EndAs(sfkResourceLimit, 'memory limit exceeded: ' + AErrorText);
+    gaHostAbort:
+      { a ceiling of the sandbox's or the embedder's natives, a capability audit (this run's or a nested
+        run's) that could not be delivered, or else the embedder's own abort }
+      if TakeSandboxCeiling then
+        EndAs(sfkResourceLimit, AErrorText)
+      else
+      begin
+        FAuditFailed := TakeSandboxAuditFailure or Engine.AuditDeliveryFailed;
+        { an audit the sink could not take is the host's failure, raised in the caller. The embedder's own abort (an
+          abort handle, this run's or its caller's) ends the run, as the embedder asked, and the embedder knows why }
+        EndAs(sfkHostError, AErrorText);
+      end;
+  end;
+end;
+
+{ a nested run's engine as its caller's is: OnConfigureEngine then changes what the host wants otherwise. A template's
+  engine keeps what the template fixes. A transport for fetch() is not passed on: the host gives it to each run it is
+  for }
+procedure TGocciaSandboxRun.TakeCallersSettings;
+var
+  Caller: TGocciaEngine;
+begin
+  Caller := Parent.Engine;
+  if not FFromTemplate then
+  begin
+    Engine.Profile := Caller.Profile;
+    Engine.ConfigJson := Caller.ConfigJson;
+    Engine.ExposeTimers := Caller.ExposeTimers;
+  end;
+  Engine.JSModuleSources := Caller.JSModuleSources;
+  Engine.FetchMaxResponseBytes := Caller.FetchMaxResponseBytes;
+  Engine.InspectDepth := Caller.InspectDepth;
+  Engine.AuditSink := Caller.AuditSink;
+  Engine.MaxInstructions := Caller.MaxInstructions;
+  Engine.InstructionBudget := Caller.InstructionBudget;
+  Engine.MaxMemory := Caller.MaxMemory;
+  Engine.MaxFrames := Caller.MaxFrames;
+  Engine.NativeStackReserve := Caller.NativeStackReserve;
+  Engine.ResultForm := grfSandbox;
+  { a stop request for the caller's entry is one for the program that runs in it }
+  Engine.FollowStop(FOuterStop);
+end;
+
+procedure TGocciaSandboxRun.TakeHostsSettings;
+begin
+  Engine.ExposeTimers := False;
+  Engine.MaxInstructions := FHost.MaxInstructions;
+  Engine.InspectDepth := FHost.InspectDepth;
+  if FHost.PrintRootResult then
+    Engine.ResultForm := grfString;
+end;
+
+procedure TGocciaSandboxRun.Configure;
+begin
+  Engine.Sandbox := Context;
+  SetSandboxRun(Self);
+  Engine.Resolver := TGocciaSandboxModuleResolver(FResolver);
+  Engine.Capabilities := Capabilities;
+  Engine.Deterministic := Deterministic;
+  if FRandomRoot <> nil then
+    Engine.RandomRoot := FRandomRoot;
+  Engine.OnConsole := CaptureConsole;
+  Engine.FailOnUnhandledRejection := True;
+  Engine.TimeoutMs := TimeoutMilliseconds;
+  if Parent <> nil then
+    TakeCallersSettings
+  else
+    TakeHostsSettings;
+  if Assigned(FHost.OnConfigureEngine) then
+  begin
+    FConfigured := True;
+    FHost.OnConfigureEngine(Self);
+  end;
+end;
+
+procedure TGocciaSandboxRun.Classify(const AResult: TGocciaRunResult);
+begin
+  if AResult.Ok then
+  begin
+    FResult.Ok := True;
+    FResult.ExitCode := 0;
+    FResult.FailureKind := sfkNone;
+    if Parent <> nil then
+    begin
+      FResult.ResultEncoded := AResult.ResultText;
+      FResult.HasResultEncoded := AResult.HasResult;
+    end
+    else if AResult.HasResult then
+    begin
+      FResult.ResultText := AResult.ResultText;
+      FResult.HasResultText := True;
+    end;
+    Exit;
+  end;
+  { each kind the guest can steer is named before the script error }
+  if AResult.Aborted <> gaNone then
+    EndOnAbort(AResult.Aborted, AResult.ErrorText)
+  else if (AResult.ErrorSuggestion = SSuggestMemoryLimitExceeded) or
+    (AResult.ErrorSuggestion = SSuggestStackMemoryLimitExceeded) then
+    { the memory limit's refusal (ADR 0185: a catchable RangeError, which the engine marks with its suggestion
+      in a slot the script cannot set) left uncaught: the host's ceiling, as the run the limit ends }
+    EndAs(sfkResourceLimit, 'memory limit exceeded: ' + AResult.ErrorText)
+  else if Assigned(FHost.OnFormatFailure) then
+  begin
+    FRunning := True;
+    EndAs(sfkScriptError, FHost.OnFormatFailure(Self, AResult));
+    FRunning := False;
+  end
+  else
+    EndAs(sfkScriptError, AResult.ErrorMessage);
+end;
+
+{ the program in its engine, which is the thread's current one }
+procedure TGocciaSandboxRun.Perform;
+var
+  EngineResult: TGocciaRunResult;
+begin
+  try
+    Configure;
+    FPreviousClamp := Context.Fs.RootClampCallback;
+    Context.Fs.RootClampCallback := AuditRootClamp;
+    FRunning := True;
+    try
+      try
+        EngineResult := Engine.Run(EntryPath, UnicodeString(FText));
+      except
+        on E: EOutOfMemory do
+        begin
+          if not CameFromHost(E) then
+            FOutOfMemory := True;
+          raise;
+        end;
+      end;
+    finally
+      Context.Fs.RootClampCallback := FPreviousClamp;
+    end;
+    FRunning := False;
+    Classify(EngineResult);
+  except
+    on E: EGocciaSandboxSetUpAbort do
+    begin
+      { a set-up step spent the limit before the entry ran: the run's own abort }
+      EndOnAbort(E.Aborted, E.Message);
+      if (E.Location <> '') and (FResult.ErrorMessage <> '') then
+        FResult.ErrorMessage := FResult.ErrorMessage + sLineBreak + E.Location;
+    end;
+  end;
+end;
+
+{ the same in the interpreter: the thread's own setting is put back while the run's engine is still the current one }
+procedure TGocciaSandboxRun.PerformInterpreted;
+var
+  Interpreted: Boolean;
+begin
+  Interpreted := JitInterpretThread(True);
+  try
+    Perform;
+  finally
+    JitInterpretThread(Interpreted);
+  end;
+end;
+
+procedure TGocciaSandboxRun.Execute;
+var
+  Template: TGocciaEngineTemplate;
+  Started, Spent: Boolean;
+begin
+  try
+    try
+      FResolver := TGocciaSandboxModuleResolver.Create(Context.Fs, SANDBOX_ROOT);
+      FHost.ConfigureResolver(FResolver);
+      Template := nil;
+      if Assigned(FHost.OnEngineTemplate) then
+        Template := FHost.OnEngineTemplate(Self);
+      FFromTemplate := Template <> nil;
+      if FFromTemplate then
+        Engine := Template.NewEngine
+      else
+        Engine := TGocciaEngine.Create;
+      if (Parent = nil) and not FHost.CompileRuns then
+        Engine.Within(PerformInterpreted)
+      else
+        Engine.Within(Perform);
+    finally
+      { however the run ended. Its caller's engine, when it has one, is current again }
+      try
+        FreeAndNil(Engine);
+      finally
+        FreeAndNil(FResolver);
+        if FConfigured and Assigned(FHost.OnRunEnded) then
+        begin
+          Started := FRunning;
+          Spent := FOutOfMemory;
+          FRunning := True;
+          FOutOfMemory := False;
+          FHost.OnRunEnded(Self);
+          FRunning := Started;
+          FOutOfMemory := Spent;
+        end;
+      end;
+    end;
+  except
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        AbortOnEngineFault(EntryPath, E);
+      EndAs(sfkHostError, E.Message);
+      if (Parent <> nil) and (E is EOutOfMemory) and (FOutOfMemory or not FRunning) then
+        { a nested run's engine the process has no memory for (on a 32-bit build the nesting limit's engines,
+          each with its register stack and frames, fill the address space first): the host's ceiling, which a
+          guest reaches by nesting, as the nesting depth is }
+        EndAs(sfkResourceLimit, E.Message)
+      else if (Parent <> nil) and FRunning then
+      begin
+        { a callback of the host's raised it, which ends the scripts of both engines (docs/several-engines.md) }
+        FHostFailed := True;
+        CarryHostException;
+      end;
+    end;
+  end;
+  FResult.Output := Output.Text;
+  if FResult.ErrorMessage <> '' then
+    FResult.ErrorOutput := FResult.ErrorMessage + sLineBreak;
+end;
+
+procedure TGocciaSandboxRun.MarkAttached;
+begin
+  SetSandboxRun(Self);
+end;
+
+{ TGocciaSandboxHost }
+
+constructor TGocciaSandboxHost.Create(const AQuotaBytes: Int64;
+  const ANodeQuota: Integer; const AClock: TSandboxFsClock);
+begin
+  inherited Create;
+  FContext := TGocciaSandboxContext.Create(AQuotaBytes, ANodeQuota, AClock);
+  FContext.RunScriptCallback := ExecuteNested;
+  FInputs := TSandboxHostInputs.Create(FContext.Fs);
+  FAliases := TUnicodeStringList.Create;
+  FRootCapabilities := TGocciaCapabilities.None;
+end;
+
+destructor TGocciaSandboxHost.Destroy;
+begin
+  FAttached.Free;
+  FAliases.Free;
+  FInputs.Free;
+  FContext.Free;
+  inherited Destroy;
+end;
+
+function TGocciaSandboxHost.CopyIn(const AHostPath, ASandboxPath: string;
+  const AReadWrite: Boolean): string;
+begin
+  Result := FInputs.CopyIn(AHostPath, ASandboxPath, AReadWrite);
+end;
+
+function TGocciaSandboxHost.CopyIn(const AHostPath, ASandboxPath: string;
+  const AReadWrite: Boolean; const APin: TSandboxHostPin): string;
+begin
+  Result := FInputs.CopyIn(AHostPath, ASandboxPath, AReadWrite, APin);
+end;
+
+procedure TGocciaSandboxHost.SetWorkingDirectory(const APath: string);
+var
+  Path: string;
+begin
+  Path := FContext.Fs.Normalize(APath);
+  if not FContext.Fs.IsDirectory(Path) then
+    raise ESandboxFsNotFound.CreateFmt('%s: no such directory', [Path]);
+  FContext.Shell.WorkingDirectory := Path;
+end;
+
+procedure TGocciaSandboxHost.CaptureBaseline;
+begin
+  FContext.CaptureBaseline;
+end;
+
+function TGocciaSandboxHost.DiffText(
+  const AFormat: TGocciaSandboxDiffFormat): string;
+begin
+  if AFormat = sdfUnified then
+    Result := FContext.DiffUnified(False)
+  else
+    Result := FContext.DiffJson(True, AFormat = sdfJsonContents);
+end;
+
+procedure TGocciaSandboxHost.RefuseProvider(const ASpecifier: string; const AAddress: TGocciaProviderAddress);
+begin
+  raise EGocciaPermissionDenied.CreateDenied(CapabilityName(gcImport), AAddress.PackageKey, '');
+end;
+
+procedure TGocciaSandboxHost.ConfigureResolver(const AResolver: TObject);
+var
+  Resolver: TGocciaSandboxModuleResolver;
+  AliasSpec, AliasKey, AliasValue: string;
+  I, SeparatorIndex: Integer;
+begin
+  Resolver := AResolver as TGocciaSandboxModuleResolver;
+  Resolver.ProviderGrant := RefuseProvider;
+  if FImportMapPath <> '' then
+    Resolver.LoadImportMap(FImportMapPath);
+  for I := 0 to FAliases.Count - 1 do
+  begin
+    AliasSpec := FAliases[I];
+    SeparatorIndex := Pos('=', AliasSpec);
+    if SeparatorIndex <= 1 then
+      raise Exception.Create('Invalid --alias argument. Use --alias key=value.');
+    AliasKey := Copy(AliasSpec, 1, SeparatorIndex - 1);
+    AliasValue := Copy(AliasSpec, SeparatorIndex + 1, MaxInt);
+    if AliasValue = '' then
+      raise Exception.Create('Invalid --alias argument. Use --alias key=value.');
+    Resolver.AddAlias(AliasKey, AliasValue);
+  end;
+end;
+
+procedure TGocciaSandboxHost.CopyNestedInputs(const AParentContext,
+  AChildContext: TGocciaSandboxContext;
+  const AOptions: TGocciaSandboxRunOptions);
+var
+  CopySpec: TGocciaSandboxCopySpec;
+begin
+  for CopySpec in AOptions.Copies do
+    case CopySpec.Kind of
+      sckParentPath:
+        ImportVirtualPath(AParentContext.Fs, AChildContext.Fs,
+          CopySpec.FromPath, CopySpec.ToPath, CopySpec.ToDirectory);
+      sckText:
+        AChildContext.StoreFile(CopySpec.Path, EncodeUTF8WithReplacement(CopySpec.Text));
+      sckBytes:
+        AChildContext.StoreFile(CopySpec.Path, CopySpec.Bytes);
+    end;
+end;
+
+procedure TGocciaSandboxHost.NeedNoEngine;
+begin
+  if FAttached <> nil then
+    raise EInvalidOperation.Create('This sandbox host belongs to an engine (Attach): give another run or engine a host of its own');
+end;
+
+function TGocciaSandboxHost.Run(const AEntryPath: string): TGocciaSandboxRunResult;
+begin
+  NeedNoEngine;
+  Result := ExecuteInContext(FContext, FContext.Fs.Normalize(AEntryPath), nil);
+end;
+
+procedure TGocciaSandboxHost.Attach(const AEngine: TGocciaEngine);
+var
+  Attached: TGocciaSandboxRun;
+begin
+  NeedNoEngine;
+  if FRunsUnderWay > 0 then
+    raise EInvalidOperation.Create('This sandbox host is running a program');
+  Attached := TGocciaSandboxRun.Create;
+  try
+    Attached.FHost := Self;
+    Attached.Context := FContext;
+    Attached.Engine := AEngine;
+    Attached.FResolver := TGocciaSandboxModuleResolver.Create(FContext.Fs, SANDBOX_ROOT);
+    ConfigureResolver(Attached.FResolver);
+    { refused, with nothing changed, once the engine's host is prepared }
+    AEngine.Sandbox := FContext;
+    AEngine.Resolver := TGocciaSandboxModuleResolver(Attached.FResolver);
+    AEngine.Within(Attached.MarkAttached);
+  except
+    Attached.Free;
+    raise;
+  end;
+  FAttached := Attached;
+  FContext.Fs.RootClampCallback := Attached.AuditRootClamp;
+end;
+
+function TGocciaSandboxHost.ExecuteInContext(
+  const AContext: TGocciaSandboxContext; const AEntryPath: string;
+  const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
+var
+  Run: TGocciaSandboxRun;
+  Remaining, Paused: Int64;
+  OwnsJit: Boolean;
+begin
+  Run := TGocciaSandboxRun.Create;
+  try
+    if not AContext.Fs.IsFile(AEntryPath) then
+    begin
+      { the entry is an argument, and for a nested run the guest chose it }
+      Run.EndAs(sfkScriptError, 'sandbox entry file not found: ' + AEntryPath);
+      Run.FResult.ErrorOutput := Run.FResult.ErrorMessage + sLineBreak;
+      Exit(Run.FResult);
+    end;
+    Run.FHost := Self;
+    Run.Context := AContext;
+    Run.EntryPath := AEntryPath;
+    Run.FText := AContext.Fs.SnapshotReadAllText(AEntryPath);
+    Run.Source := CreateFileTextLines(Run.FText);
+    Run.Parent := AParent;
+    if FAttached = nil then
+      Run.TimeoutMilliseconds := FTimeoutMilliseconds;
+    Paused := 0;
+    if AParent = nil then
+    begin
+      Run.Capabilities := FRootCapabilities;
+      Run.Deterministic := FDeterministic;
+    end
+    else
+    begin
+      { on another path of the host's than its caller's native, each is the caller's: a nested run has its caller's
+        capabilities, and at most the time its caller has left }
+      Run.Depth := FRunsUnderWay + Ord(FAttached <> nil);
+      Run.Capabilities := AParent.Engine.Capabilities;
+      Run.Deterministic := AParent.Engine.Deterministic;
+      Remaining := LimitRemainingMs;
+      if (Remaining > 0) and ((Run.TimeoutMilliseconds = 0) or
+         (Remaining < Run.TimeoutMilliseconds)) then
+        Run.TimeoutMilliseconds := Remaining;
+      Run.FOuterStop := RunAbortSignal;
+      { a deterministic child draws a stream forked from its caller's }
+      Run.FRandomRoot := AParent.Engine.ForkRandom;
+      { the caller's deadline waits while the child, which has what is left of it, runs }
+      Paused := LimitsSuspend;
+    end;
+    OwnsJit := (AParent = nil) and FCompileRuns and JitClaimThread;
+    Inc(FRunsUnderWay);
+    try
+      Run.Execute;
+    finally
+      Dec(FRunsUnderWay);
+      if OwnsJit then
+        JitReleaseThread;
+      if AParent <> nil then
+        LimitsResume(Paused);
+    end;
+    if Run.FHostFailed then
+      raise EGocciaSandboxHostException.Create(Run.FResult.ErrorMessage);
+    if Run.FAuditFailed then
+      raise EGocciaCapabilityAuditDeliveryError.Create(Run.FResult.ErrorMessage);
+    Result := Run.FResult;
+  finally
+    Run.Free;
+  end;
+end;
+
+function TGocciaSandboxHost.ExecuteNested(const AContext: TGocciaSandboxContext;
+  const AEntryPath: string; const AOptions: TGocciaSandboxRunOptions):
+  TGocciaSandboxRunResult;
+var
+  Parent: TGocciaSandboxRun;
+begin
+  { the engine whose script asks is the thread's current one }
+  Parent := TGocciaSandboxRun(CurrentSandboxRun);
+  if Parent = nil then
+    raise EInvalidOperation.Create('This engine has the files of a sandbox host that it is not attached to (TGocciaSandboxHost.Attach)');
+  if FRunsUnderWay + Ord(FAttached <> nil) > MAX_RUN_SCRIPT_DEPTH then
+    raise EGocciaSandboxNestingLimitExceeded.Create(
+      'sandbox runScript nesting limit exceeded');
+  if not NativeStackHolds(NESTED_RUN_STACK) then
+    raise EGocciaSandboxStackLow.Create('Maximum call stack size exceeded');
+  if AOptions.Isolated then
+    Result := ExecuteIsolated(AContext, AEntryPath, AOptions, Parent)
+  else
+    Result := ExecuteInContext(AContext, AEntryPath, Parent);
+end;
+
+{ what is left of a quota for an isolated run, 0 when there is none }
+function RemainingQuota(const AQuota, AUsed: Int64; const AWhat: string): Int64;
+begin
+  if AQuota <= 0 then
+    Exit(0);
+  Result := AQuota - AUsed;
+  if Result <= 0 then
+    raise ESandboxFsQuotaExceeded.CreateFmt('sandbox %s quota exhausted', [AWhat]);
+end;
+
+function TGocciaSandboxHost.ExecuteIsolated(const AContext: TGocciaSandboxContext;
+  const AEntryPath: string; const AOptions: TGocciaSandboxRunOptions;
+  const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
+var
+  ChildContext: TGocciaSandboxContext;
+  RemainingBytes: Int64;
+  RemainingNodes: Integer;
+
+  function Failed(const AKind: TGocciaSandboxFailureKind; const AMessage: string): TGocciaSandboxRunResult;
+  begin
+    Result := Default(TGocciaSandboxRunResult);
+    Result.ExitCode := 1;
+    Result.FailureKind := AKind;
+    Result.ErrorMessage := AMessage;
+    Result.ErrorOutput := AMessage + sLineBreak;
+  end;
+
+begin
+  RemainingBytes := RemainingQuota(AContext.Fs.QuotaBytes, AContext.Fs.UsedBytes, 'byte');
+  RemainingNodes := Integer(RemainingQuota(AContext.Fs.NodeQuota, AContext.Fs.NodeCount, 'node'));
+  { the child's filesystem keeps its parent's clock, as its quotas are
+    inherited }
+  ChildContext := TGocciaSandboxContext.Create(RemainingBytes,
+    RemainingNodes, AContext.Clock);
+  try
+    try
+      ChildContext.RunScriptCallback := ExecuteNested;
+      CopyNestedInputs(AContext, ChildContext, AOptions);
+      ChildContext.CaptureBaseline;
+      Result := ExecuteInContext(ChildContext,
+        ChildContext.Fs.Normalize(AEntryPath), AParent);
+      if AOptions.IncludeDiff then
+      begin
+        Result.DiffRequested := True;
+        if AOptions.DiffFormat = SANDBOX_DIFF_FORMAT_UNIFIED then
+          Result.Diff := ChildContext.DiffUnified(False)
+        else
+          Result.Diff := ChildContext.DiffJson(True);
+      end;
+    except
+      { these end the calling run too }
+      on E: EGocciaCapabilityAuditDeliveryError do
+        raise;
+      on E: EGocciaSandboxHostException do
+        raise;
+      on E: ESandboxFsQuotaExceeded do
+        Result := Failed(sfkResourceLimit, E.Message);
+      on E: ESandboxFsError do
+        Result := Failed(sfkScriptError, E.Message);
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(AEntryPath, E);
+        Result := Failed(sfkHostError, E.Message);
+      end;
+    end;
+  finally
+    ChildContext.Free;
+  end;
+end;
+
+end.
