@@ -195,7 +195,7 @@ begin
   AHost.Engine.SetModuleLoader(H);
   AHost.V.Release(H);
   R := AHost.Run('import a from "app:/a.js"; import b from "app:/late.js"; globalThis.modules = a + b;', True);
-  Check(R.Ok and R.Waiting, 'an entry waits for the loader''s promise');
+  Check(R.Ok and R.Waiting, 'an entry waits for the loader''s promise: ' + string(R.ErrorMessage));
   AHost.Ask(LITTER + 'give("export default 1")');
   R := AHost.Engine.RunPending(-1);
   Check(R.Ok, 'the module that came: ' + string(R.ErrorMessage));

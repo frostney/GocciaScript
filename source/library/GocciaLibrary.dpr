@@ -558,7 +558,12 @@ end;
 procedure GiveTextOrNull(const AResult: PPAnsiChar; const ALength: PPtrUInt; const AText: UnicodeString);
 begin
   if AText <> '' then
-    GiveText(AResult, ALength, AText);
+    GiveText(AResult, ALength, AText)
+  else
+  begin
+    AResult^ := nil;
+    ALength^ := 0;
+  end;
 end;
 
 procedure GiveBytes(const AResult: PPByte; const ALength: PPtrUInt; const ABytes: TBytes);
