@@ -37,7 +37,7 @@ function DecodeURIComponent(const AString: string): string;
 { RFC 3986 §2.3 — percent-encode file-path characters for file:// URLs.
   Preserves unreserved characters plus sub-delims and '/', ':', '@'; every
   other character is percent-encoded as its UTF-8 bytes (RFC 3986 §2.5), so
-  é is %C3%A9. }
+  é is %C3%A9, and a lone surrogate as U+FFFD's, %EF%BF%BD. }
 function PercentEncodePath(const APath: string): string;
 
 { RFC 8089 — the host path a `file:` URL names, the inverse of the URLs
@@ -342,18 +342,20 @@ end;
 function PercentEncodePath(const APath: string): string;
 var
   Buffer: TStringBuffer;
-  Bytes: RawByteString;
+  Bytes: TBytes;
   I: Integer;
   B: Byte;
 begin
   if Length(APath) = 0 then
     Exit('');
 
-  Bytes := UTF8Encode(UnicodeString(APath));
+  { a lone surrogate is U+FFFD's bytes, as the WHATWG URL serializer has it,
+    never dropped: a URL without it would name another file }
+  Bytes := EncodeUTF8WithReplacement(APath);
   Buffer := TStringBuffer.Create(Length(Bytes));
-  for I := 1 to Length(Bytes) do
+  for I := 0 to Length(Bytes) - 1 do
   begin
-    B := Ord(Bytes[I]);
+    B := Bytes[I];
     if (B < $80) and (Char(B) in PERCENT_ENCODE_PATH_UNESCAPED) then
       Buffer.Append(Char(B))
     else

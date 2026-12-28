@@ -479,8 +479,7 @@ end;
 
 procedure TGocciaLexer.SkipTo(const AOffset, AKeepTokens: Integer);
 begin
-  while FTokens.Count > AKeepTokens do
-    FTokens.Delete(FTokens.Count - 1);
+  FTokens.Truncate(AKeepTokens);
   while (FSplitCount > 0) and
         (FSplits[FSplitCount - 1].TokenIndex >= AKeepTokens) do
     Dec(FSplitCount);
@@ -530,8 +529,7 @@ begin
   FHashbangSkipped := ACheckpoint.HashbangSkipped;
   FEOFEmitted := ACheckpoint.EOFEmitted;
 
-  while FTokens.Count > ACheckpoint.TokenCount do
-    FTokens.Delete(FTokens.Count - 1);
+  FTokens.Truncate(ACheckpoint.TokenCount);
 end;
 
 function TGocciaLexer.SplitGreater(const ATokenIndex: Integer): Boolean;
@@ -831,17 +829,10 @@ begin
     ACookedValid, FStart - 1, FCurrent - 1);
 end;
 
-// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
+// ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>, as positions count them (#2949)
 function TGocciaLexer.IsLineTerminator: Boolean;
 begin
-  if IsAtEnd then
-    Exit(False);
-  case FSource[FCurrent] of
-    #10, #13:
-      Result := True;
-  else
-    Result := IsUnicodeLineTerminator;
-  end;
+  Result := not IsAtEnd and IsSourceLineTerminator(FSource[FCurrent]);
 end;
 
 // ES2026 §12.3 LS (U+2028) and PS (U+2029).
@@ -1603,6 +1594,13 @@ begin
           ProcessEscapeSequence(SB);
         end;
       end;
+    end
+    else if IsUnicodeLineTerminator then
+    begin
+      { ES2019: a string holds U+2028 and U+2029 as they are, and each still
+        ends a line (12.3), as the source coordinates count it (#2949) }
+      SB.AppendChar(Peek);
+      ConsumeUnicodeLineTerminator;
     end
     else
       SB.AppendChar(Advance);

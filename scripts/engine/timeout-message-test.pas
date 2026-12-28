@@ -13,10 +13,11 @@ program TimeoutMessageTest;
   runs under a sooner deadline of its own, lets some milliseconds pass so that what is left of the file's deadline
   is no longer its length, and ends: it returns, it throws, its own deadline ends it, or it stays in a native past
   both deadlines, which leaves nothing of the file's. Then code that runs under the file's deadline alone outlasts
-  it: an afterAll hook, the file's top level, a test of a file with no deadline for its tests, or the code that
-  follows a unit with nothing left. The run must end as a timeout whose message names the file's limit: from
-  RunTests in Err, and from Run in ErrorText and, after the error's name, in ErrorMessage. The file of the report
-  this fixes is here too: two tests, the second started with less of the file's deadline left than a test gets.
+  it: an afterAll hook, a job a describe callback queued, a test of a file with no deadline for its tests, or the
+  code that follows a unit with nothing left (a describe callback is called as RunTests collects the suites, once
+  the file's top level has run, ADR 0392). The run must end as a timeout whose message names the file's limit, from
+  RunTests in Err. The file of the report this fixes is here too: two tests, the second started with less of the
+  file's deadline left than a test gets.
 
   Every file also shows that its unit did run under its own deadline: the time left before the unit is more than
   the unit's deadline, and the deadline in force inside it falls before the one in force before it. The time left
@@ -25,9 +26,8 @@ program TimeoutMessageTest;
   too slow for a case fails it, where it would otherwise pass unchecked.
 
   While a unit's own deadline is in force the message names that deadline, as before. A script sees it as the reason
-  of a promise the deadline rejected. Checked for a test's deadline, and for a test's deadline that is back in force
-  after a describe callback nested in the test ran under a sooner one: the reason names the test's deadline, not
-  what was left of it when the callback ended.
+  of a promise the deadline rejected. Checked for a test's deadline: the reason names the test's deadline. (A describe
+  callback can no longer be called inside a test, ADR 0392.)
 
   Prints "Timeout message: passed". }
 
@@ -53,11 +53,9 @@ const
   REPORT_FILE_MS = 1500;
   REPORT_TEST_MS = 1000;
   FIRST_TEST_MS = 700;
-  { the file whose promise a test's deadline rejects: a file deadline it does not reach, the test's deadline, and
-    the sooner one of the describe callback nested in the test }
+  { the file whose promise a test's deadline rejects: a file deadline it does not reach, and the test's deadline }
   UNREACHED_FILE_MS = 60000;
   REJECTING_TEST_MS = 600;
-  NESTED_DESCRIBE_MS = 200;
   { the natives' own limits }
   MAX_NOTED = 8;
   { outlast(): a million million steps, which every deadline here ends long before }
@@ -279,57 +277,21 @@ begin
     Result := Result + ': ' + Got(Ran);
 end;
 
-{ A file whose load the file's deadline ends, after a describe callback that ran under OWN_MS of its own: Run reports
-  the file's limit. What went wrong, or '' }
-function LoadEndsAtFileLimit(const ASource: UnicodeString): string;
-var
-  Ran: TFileResult;
-begin
-  Ran := RunFile(ASource, FILE_MS, 0, OWN_MS);
-  if Ran.Setup <> '' then Exit(Ran.Setup);
-  Result := RanUnderOwnDeadline(OWN_MS, 2);
-  if Result = '' then
-    if Ran.Loaded or (Ran.LoadAborted <> gaTimeout) then
-      Result := 'the file''s deadline should end the load as a timeout'
-    else if (Ran.LoadText <> TimeoutMessage(FILE_MS)) or (Ran.LoadName <> 'Error') or
-      (Ran.LoadMessage <> 'Error: ' + TimeoutMessage(FILE_MS)) then
-      Result := 'the timeout should report the file''s limit, "' + string(TimeoutMessage(FILE_MS)) + '"';
-  if Result <> '' then
-    Result := Result + ': ' + Got(Ran);
-end;
-
 { A file whose first test's own deadline ends a loop in an async function, which rejects that function's promise
-  with the timeout's error; the second test reads the reason. With ANested the first test, before the loop, calls
-  describe with a callback that runs under a sooner deadline of its own and returns. The reason names the test's
-  deadline. What went wrong, or '' }
-function RejectionNamesTestDeadline(ANested: Boolean): string;
+  with the timeout's error; the second test reads the reason. The reason names the test's deadline. What went wrong,
+  or '' }
+function RejectionNamesTestDeadline: string;
 var
   Ran: TFileResult;
-  Nested: UnicodeString;
-  DescribeMs: Int64;
-  Count: Integer;
 begin
-  Nested := '';
-  DescribeMs := 0;
-  Count := 2;
-  if ANested then
-  begin
-    Nested := 'describe("nested in the test", () => { noteLeft(); ' + PassTime + ' });';
-    DescribeMs := NESTED_DESCRIBE_MS;
-    Count := 3;
-  end;
   Ran := RunFile('let rejected; beforeAll(() => { noteLeft(); });' +
-    'test("is ended by its own deadline", () => { noteLeft(); ' + PassTime + ' ' + Nested +
+    'test("is ended by its own deadline", () => { noteLeft(); ' + PassTime + ' ' +
     'rejected = (async () => { outlast(); })(); });' +
     'test("reads the reason", async () => { let reason = "fulfilled"; ' +
     'try { await rejected; } catch (e) { reason = String(e && e.message); } noteReason(reason); });',
-    UNREACHED_FILE_MS, REJECTING_TEST_MS, DescribeMs);
+    UNREACHED_FILE_MS, REJECTING_TEST_MS, 0);
   if Ran.Setup <> '' then Exit(Ran.Setup);
-  Result := RanUnderOwnDeadline(REJECTING_TEST_MS, Count);
-  if (Result = '') and ANested and (not SoonerDeadline(2, 1) or (Noted[2] <= 0) or
-    (Noted[2] > NESTED_DESCRIBE_MS)) then
-    Result := Format('the nested describe callback should run under its own deadline of %d ms, one that falls ' +
-      'before the test''s (a machine too slow for this case)', [NESTED_DESCRIBE_MS]);
+  Result := RanUnderOwnDeadline(REJECTING_TEST_MS, 2);
   if Result = '' then
     if not Ran.Loaded or (Ran.SuitesAborted <> gaNone) then
       Result := 'the file should load and its suites finish'
@@ -371,18 +333,18 @@ begin
         'test("takes most of its deadline", () => { noteLeft(); sleepMs(' + Number(FIRST_TEST_MS) +
         '); expect(1).toBe(1); });' +
         'test("outlasts the file", () => { outlast(); });', REPORT_FILE_MS, REPORT_TEST_MS, 0, REPORT_TEST_MS));
-    Check('a describe callback that returns, then the top level outlasts the file',
-      LoadEndsAtFileLimit(DescribeHead + ' }); outlast();'));
-    Check('a describe callback that throws, then the top level outlasts the file',
-      LoadEndsAtFileLimit(DescribeHead + ' throw new Error("thrown"); }); outlast();'));
-    Check('a describe callback its own deadline ends, then the top level outlasts the file',
-      LoadEndsAtFileLimit(DescribeHead + ' outlast(); }); outlast();'));
+    Check('a describe callback that returns, then an afterAll hook outlasts the file',
+      SuitesEndAtFileLimit('afterAll(() => { outlast(); });' + DescribeHead + ' });', FILE_MS, 0, OWN_MS, OWN_MS));
+    Check('a describe callback that throws, then a job it queued outlasts the file',
+      SuitesEndAtFileLimit(DescribeHead + ' queueMicrotask(() => { outlast(); }); throw new Error("thrown"); });',
+        FILE_MS, 0, OWN_MS, OWN_MS));
+    Check('a describe callback its own deadline ends, then an afterAll hook outlasts the file',
+      SuitesEndAtFileLimit('afterAll(() => { outlast(); });' + DescribeHead + ' outlast(); });',
+        FILE_MS, 0, OWN_MS, OWN_MS));
     Check('a describe callback that returns, then a test of its suite outlasts the file',
       SuitesEndAtFileLimit(DescribeHead + ' test("outlasts the file", () => { outlast(); }); });',
         FILE_MS, 0, OWN_MS, OWN_MS));
-    Check('a promise a test''s own deadline rejected', RejectionNamesTestDeadline(False));
-    Check('a promise a test''s own deadline rejected after a describe callback nested in the test ended',
-      RejectionNamesTestDeadline(True));
+    Check('a promise a test''s own deadline rejected', RejectionNamesTestDeadline);
     if Failures <> '' then
       raise Exception.Create(Failures);
 

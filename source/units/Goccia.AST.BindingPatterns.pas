@@ -44,6 +44,28 @@ procedure CollectVariableDeclarationBindingNames(
   const AProfile: TGocciaCompileProfiler = nil);
 function ParameterListBindsName(const AParameters: TGocciaParameterArray;
   const AName: string): Boolean;
+{ Where a repeated name is, for its early error (#2769): the offset of a
+  binding of AName, counted in the order the matching collector lists the
+  names (CollectPatternBindingNames, CollectLexicallyDeclaredNames,
+  CollectVarBindingNamesFromNode), AOccurrence from 0; 0 when none is
+  recorded. They walk the tree again, so only an error's path calls them; no
+  position is stored per name. A function declaration in a block, which the
+  caller lists as a lexical name, is found by LexicalBindingNameOffset too. }
+function PatternBindingNameOffset(const APattern: TGocciaDestructuringPattern;
+  const AName: string; const AOccurrence: Integer = 0): Integer;
+function LexicalBindingNameOffset(const ANode: TGocciaASTNode;
+  const AName: string; const AOccurrence: Integer = 0): Integer;
+function VarBindingNameOffset(const ANode: TGocciaASTNode;
+  const AName: string): Integer;
+{ how many of the first ACount names of ANames are AName: which occurrence a
+  name repeated at ACount is, for the offset finders above }
+function CountNameBefore(const ANames: TUnicodeStringList; const AName: string;
+  const ACount: Integer): Integer;
+{ The offset of the first parameter binding, in source order, whose name an
+  earlier one binds, as ParameterListHasDuplicateBindingNames finds it; 0
+  when there is none or its place is not recorded. }
+function ParameterListDuplicateBindingOffset(
+  const AParameters: TGocciaParameterArray): Integer;
 function ParameterListHasDuplicateBindingNames(
   const AParameters: TGocciaParameterArray;
   const AProfile: TGocciaCompileProfiler = nil): Boolean;
@@ -278,6 +300,146 @@ begin
     Names.Free;
   end;
   Result := False;
+end;
+
+{ the binding offsets of #2769's errors: each walks what its collector walks,
+  in the same order, counting the bindings of AName down from ARemaining }
+function FindPatternBindingNameOffset(
+  const APattern: TGocciaDestructuringPattern; const AName: string;
+  var ARemaining: Integer): Integer;
+var
+  ObjPat: TGocciaObjectDestructuringPattern;
+  ArrPat: TGocciaArrayDestructuringPattern;
+  I: Integer;
+begin
+  Result := 0;
+  if not Assigned(APattern) then
+    Exit;
+  if APattern is TGocciaIdentifierDestructuringPattern then
+  begin
+    if TGocciaIdentifierDestructuringPattern(APattern).Name = AName then
+    begin
+      if ARemaining = 0 then
+        Exit(APattern.Span.StartOffset);
+      Dec(ARemaining);
+    end;
+  end
+  else if APattern is TGocciaObjectDestructuringPattern then
+  begin
+    ObjPat := TGocciaObjectDestructuringPattern(APattern);
+    for I := 0 to ObjPat.Properties.Count - 1 do
+    begin
+      Result := FindPatternBindingNameOffset(ObjPat.Properties[I].Pattern,
+        AName, ARemaining);
+      if Result > 0 then
+        Exit;
+    end;
+  end
+  else if APattern is TGocciaArrayDestructuringPattern then
+  begin
+    ArrPat := TGocciaArrayDestructuringPattern(APattern);
+    for I := 0 to ArrPat.Elements.Count - 1 do
+    begin
+      Result := FindPatternBindingNameOffset(ArrPat.Elements[I], AName,
+        ARemaining);
+      if Result > 0 then
+        Exit;
+    end;
+  end
+  else if APattern is TGocciaAssignmentDestructuringPattern then
+    Result := FindPatternBindingNameOffset(
+      TGocciaAssignmentDestructuringPattern(APattern).Left, AName, ARemaining)
+  else if APattern is TGocciaRestDestructuringPattern then
+    Result := FindPatternBindingNameOffset(
+      TGocciaRestDestructuringPattern(APattern).Argument, AName, ARemaining);
+end;
+
+function PatternBindingNameOffset(const APattern: TGocciaDestructuringPattern;
+  const AName: string; const AOccurrence: Integer): Integer;
+var
+  Remaining: Integer;
+begin
+  Remaining := AOccurrence;
+  Result := FindPatternBindingNameOffset(APattern, AName, Remaining);
+end;
+
+{ a declaration's names, as CollectVariableInfoBindingNames lists them }
+function FindVariableBindingNameOffset(
+  const AVariables: array of TGocciaVariableInfo; const AName: string;
+  var ARemaining: Integer): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to High(AVariables) do
+    if AVariables[I].IsPattern or Assigned(AVariables[I].Pattern) then
+    begin
+      Result := FindPatternBindingNameOffset(AVariables[I].Pattern, AName,
+        ARemaining);
+      if Result > 0 then
+        Exit;
+    end
+    else if AVariables[I].Name = AName then
+    begin
+      if ARemaining = 0 then
+        Exit(AVariables[I].NameOffset);
+      Dec(ARemaining);
+    end;
+end;
+
+function CountNameBefore(const ANames: TUnicodeStringList; const AName: string;
+  const ACount: Integer): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to ACount - 1 do
+    if ANames[I] = AName then
+      Inc(Result);
+end;
+
+function ParameterListDuplicateBindingOffset(
+  const AParameters: TGocciaParameterArray): Integer;
+var
+  I, J: Integer;
+  Names, PatternNames: TUnicodeStringList;
+begin
+  Result := 0;
+  Names := TUnicodeStringList.Create;
+  PatternNames := TUnicodeStringList.Create;
+  try
+    for I := 0 to High(AParameters) do
+      if AParameters[I].IsPattern then
+      begin
+        PatternNames.Clear;
+        CollectPatternBindingNames(AParameters[I].Pattern, PatternNames);
+        for J := 0 to PatternNames.Count - 1 do
+        begin
+          if PatternNames[J] = '' then
+            Continue;
+          if Names.HasString(PatternNames[J]) then
+            Exit(PatternBindingNameOffset(AParameters[I].Pattern,
+              PatternNames[J], CountNameBefore(PatternNames, PatternNames[J], J)));
+          Names.Add(PatternNames[J]);
+        end;
+      end
+      else if AParameters[I].Name <> '' then
+      begin
+        if Names.HasString(AParameters[I].Name) then
+        begin
+          // a rest parameter starts at its `...`, not at its name
+          if AParameters[I].IsRest then
+            Exit(AParameters[I].RestNameOffset);
+          if AParameters[I].EndOffset > AParameters[I].StartOffset then
+            Exit(AParameters[I].StartOffset);
+          Exit(0);
+        end;
+        Names.Add(AParameters[I].Name);
+      end;
+  finally
+    PatternNames.Free;
+    Names.Free;
+  end;
 end;
 
 function ParameterListIsSimple(
@@ -940,6 +1102,198 @@ begin
   else if ((LexMask and Cardinal(1024)) <> 0) then
     AddBindingName(ANames,
       TGocciaExportEnumDeclaration(ANode).Declaration.Name, False);
+end;
+
+{ CollectVarBindingNamesFromNodeInternal's walk in its standard mode, for the
+  first binding of AName (the list it fills holds each name once); a function
+  declaration is reported at its start, as V8 reports it }
+function FindVarBindingNameOffset(const ANode: TGocciaASTNode;
+  const AName: string; const AAtVarScopedLevel: Boolean): Integer;
+var
+  Remaining, I, J: Integer;
+  Fn: TGocciaFunctionDeclaration;
+  ForOf: TGocciaForOfStatement;
+  ForIn: TGocciaForInStatement;
+  SwitchStmt: TGocciaSwitchStatement;
+
+  function Child(const ANode: TGocciaASTNode;
+    const AAtLevel: Boolean = False): Integer;
+  begin
+    Result := FindVarBindingNameOffset(ANode, AName, AAtLevel);
+  end;
+
+begin
+  Result := 0;
+  Remaining := 0;
+  if not Assigned(ANode) then
+    Exit;
+  Fn := nil;
+  if ANode is TGocciaFunctionDeclaration then
+    Fn := TGocciaFunctionDeclaration(ANode)
+  else if ANode is TGocciaExportFunctionDeclaration then
+    Fn := TGocciaExportFunctionDeclaration(ANode).Declaration;
+  if ANode is TGocciaExportVariableDeclaration then
+    Result := Child(TGocciaExportVariableDeclaration(ANode).Declaration,
+      AAtVarScopedLevel)
+  else if ANode is TGocciaExportDestructuringDeclaration then
+    Result := Child(TGocciaExportDestructuringDeclaration(ANode).Declaration,
+      AAtVarScopedLevel)
+  else if ANode is TGocciaVariableDeclaration then
+  begin
+    if TGocciaVariableDeclaration(ANode).IsVar then
+      Result := FindVariableBindingNameOffset(
+        TGocciaVariableDeclaration(ANode).Variables, AName, Remaining);
+  end
+  else if Assigned(Fn) then
+  begin
+    if AAtVarScopedLevel and (Fn.Name = AName) and
+       Assigned(Fn.FunctionExpression) then
+      Result := Fn.Span.StartOffset;
+  end
+  else if ANode is TGocciaDestructuringDeclaration then
+  begin
+    if TGocciaDestructuringDeclaration(ANode).IsVar then
+      Result := PatternBindingNameOffset(
+        TGocciaDestructuringDeclaration(ANode).Pattern, AName);
+  end
+  else if ANode is TGocciaBlockStatement then
+  begin
+    for I := 0 to TGocciaBlockStatement(ANode).Nodes.Count - 1 do
+    begin
+      Result := Child(TGocciaBlockStatement(ANode).Nodes[I]);
+      if Result > 0 then
+        Exit;
+    end;
+  end
+  else if ANode is TGocciaIfStatement then
+  begin
+    Result := Child(TGocciaIfStatement(ANode).Consequent);
+    if Result = 0 then
+      Result := Child(TGocciaIfStatement(ANode).Alternate);
+  end
+  else if ANode is TGocciaForOfStatement then
+  begin
+    ForOf := TGocciaForOfStatement(ANode);
+    if ForOf.IsVar then
+    begin
+      if Assigned(ForOf.BindingPattern) then
+        Result := PatternBindingNameOffset(ForOf.BindingPattern, AName)
+      else if ForOf.BindingName = AName then
+        Result := ForOf.BindingNameOffset;
+    end;
+    if Result = 0 then
+      Result := Child(ForOf.Body);
+  end
+  else if ANode is TGocciaForInStatement then
+  begin
+    ForIn := TGocciaForInStatement(ANode);
+    if ForIn.IsVar then
+    begin
+      if Assigned(ForIn.BindingPattern) then
+        Result := PatternBindingNameOffset(ForIn.BindingPattern, AName)
+      else if ForIn.BindingName = AName then
+        Result := ForIn.BindingNameOffset;
+    end;
+    if Result = 0 then
+      Result := Child(ForIn.Body);
+  end
+  else if ANode is TGocciaForStatement then
+  begin
+    Result := Child(TGocciaForStatement(ANode).Init, AAtVarScopedLevel);
+    if Result = 0 then
+      Result := Child(TGocciaForStatement(ANode).Body);
+  end
+  else if ANode is TGocciaWhileStatement then
+    Result := Child(TGocciaWhileStatement(ANode).Body)
+  else if ANode is TGocciaDoWhileStatement then
+    Result := Child(TGocciaDoWhileStatement(ANode).Body)
+  else if ANode is TGocciaWithStatement then
+    Result := Child(TGocciaWithStatement(ANode).Body)
+  else if ANode is TGocciaTryStatement then
+  begin
+    Result := Child(TGocciaTryStatement(ANode).Block);
+    if Result = 0 then
+      Result := Child(TGocciaTryStatement(ANode).CatchBlock);
+    if Result = 0 then
+      Result := Child(TGocciaTryStatement(ANode).FinallyBlock);
+  end
+  else if ANode is TGocciaSwitchStatement then
+  begin
+    SwitchStmt := TGocciaSwitchStatement(ANode);
+    for I := 0 to SwitchStmt.Cases.Count - 1 do
+      for J := 0 to SwitchStmt.Cases[I].Consequent.Count - 1 do
+      begin
+        Result := Child(SwitchStmt.Cases[I].Consequent[J]);
+        if Result > 0 then
+          Exit;
+      end;
+  end;
+end;
+
+function VarBindingNameOffset(const ANode: TGocciaASTNode;
+  const AName: string): Integer;
+begin
+  Result := FindVarBindingNameOffset(ANode, AName, True);
+end;
+
+{ CollectLexicallyDeclaredNames's walk }
+function LexicalBindingNameOffset(const ANode: TGocciaASTNode;
+  const AName: string; const AOccurrence: Integer): Integer;
+var
+  Remaining: Integer;
+  VarDecl: TGocciaVariableDeclaration;
+  DefaultDecl: TGocciaExportDefaultDeclaration;
+begin
+  Result := 0;
+  Remaining := AOccurrence;
+  VarDecl := nil;
+  if ANode is TGocciaVariableDeclaration then
+    VarDecl := TGocciaVariableDeclaration(ANode)
+  else if ANode is TGocciaExportVariableDeclaration then
+    VarDecl := TGocciaExportVariableDeclaration(ANode).Declaration;
+  if Assigned(VarDecl) then
+  begin
+    if not VarDecl.IsVar then
+      Result := FindVariableBindingNameOffset(VarDecl.Variables, AName,
+        Remaining);
+  end
+  else if ANode is TGocciaDestructuringDeclaration then
+  begin
+    if not TGocciaDestructuringDeclaration(ANode).IsVar then
+      Result := PatternBindingNameOffset(
+        TGocciaDestructuringDeclaration(ANode).Pattern, AName, AOccurrence);
+  end
+  else if ANode is TGocciaExportDestructuringDeclaration then
+    Result := LexicalBindingNameOffset(
+      TGocciaExportDestructuringDeclaration(ANode).Declaration, AName,
+      AOccurrence)
+  else if ANode is TGocciaExportClassDeclaration then
+    { V8 reports a class or a function declaration at its start, not at its
+      name: so does this, at the declaration after `export` }
+    Result := TGocciaExportClassDeclaration(ANode).Declaration.Span.StartOffset
+  else if ANode is TGocciaImportDeclaration then
+    { its specifiers, in source order, are every binding it makes }
+    Result := TGocciaImportDeclaration(ANode).SpecifierOffset(AName,
+      AOccurrence + 1)
+  else if ANode is TGocciaExportDefaultDeclaration then
+  begin
+    DefaultDecl := TGocciaExportDefaultDeclaration(ANode);
+    if DefaultDecl.IsDirectDeclaration and (DefaultDecl.LocalName = AName) and
+       Assigned(DefaultDecl.Expression) then
+      Result := DefaultDecl.Expression.Span.StartOffset;
+  end
+  else if ANode is TGocciaUsingDeclaration then
+    Result := FindVariableBindingNameOffset(
+      TGocciaUsingDeclaration(ANode).Variables, AName, Remaining)
+  else if ANode is TGocciaEnumDeclaration then
+    Result := TGocciaEnumDeclaration(ANode).NameOffset
+  else if ANode is TGocciaExportEnumDeclaration then
+    Result := TGocciaExportEnumDeclaration(ANode).Declaration.NameOffset
+  else if ANode is TGocciaExportFunctionDeclaration then
+    Result := TGocciaExportFunctionDeclaration(ANode).Declaration.Span.StartOffset;
+  { a class or function declaration: 0, its own start }
+  if Result < 0 then
+    Result := 0;
 end;
 
 initialization

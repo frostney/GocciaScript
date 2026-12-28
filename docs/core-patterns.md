@@ -55,7 +55,7 @@ function Atomics_Pause(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var V: TValue;
 begin
   V := Arg(Args, Argc, 1);
-  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or (Frac(NumOf(V)) <> 0)) then
+  if (V <> VUndefined) and (not IsNumber(V) or IsNaN(NumOf(V)) or IsInfinite(NumOf(V)) or not IsWhole(NumOf(V))) then
     Exit(ThrowTypeError('Atomics.pause argument must be an integral Number'));
   ReadWriteBarrier;
   Res := VUndefined;

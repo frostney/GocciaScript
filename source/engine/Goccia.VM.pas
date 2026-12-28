@@ -1068,7 +1068,7 @@ uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   SMALL_ELEMENTS = 496;   { with its header, less than a sixteenth of the smallest nursery a limit leaves (64 KiB) }
@@ -6959,7 +6959,7 @@ begin
     if D > 0 then Exit(-1);
     Exit(1);
   end;
-  T := Int(D);
+  T := WholePart(D);
   C := ValueToBig(Big).Compare(TBigInteger.FromDouble(T));
   if C < 0 then Exit(-1);
   if C > 0 then Exit(1);
@@ -11430,10 +11430,7 @@ begin
        (O^.Shape^.Keys[O^.Shape^.Count - 1] = IC^.Key) and (IC^.Depth = ProtoEpoch) and not AddICUnsafe then
     begin
       { Goccia.Core ProtoChanged forgets it when a prototype gains a setter or read-only property }
-      IC^.Shape := PShape(PtrOf(VB));
-      IC^.NewShape := O^.Shape;
-      IC^.Slot := O^.Shape^.Count - 1;
-      IC^.DblNoted := 0;
+      CacheAddTransition(IC, O^.Shape);
       if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
@@ -12279,10 +12276,7 @@ LReload:
             if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
                (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
             begin
-              IC^.Shape := PShape(PtrOf(VB));
-              IC^.NewShape := O^.Shape;
-              IC^.Slot := O^.Shape^.Count - 1;
-              IC^.DblNoted := 0;
+              CacheAddTransition(IC, O^.Shape);
               V := R[(I shr 24) and $FFFF];
               if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
             end;

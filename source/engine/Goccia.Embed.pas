@@ -742,7 +742,8 @@ function RecommendedProfile: TLangProfile;
 function DefaultHostSettings: TGocciaHostSettings;
 function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
 { the project of an entry as the command-line programs name it (ProjectRoot): the nearest goccia config's directory
-  above it, else its own directory, canonical }
+  above it, else its own directory, canonical. A directory with an embedded NUL or an unpaired surrogate in its path
+  holds no file (ADR 0372): its ancestors' configs count, and with none the answer is '' (no project) }
 function DiscoverProjectRoot(const EntryFileName: string): string;
 
 implementation
@@ -751,7 +752,7 @@ uses
   Math, Goccia.FileUtils, Goccia.TimingUtils, Goccia.BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Thrown, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -1112,7 +1113,7 @@ begin
   if IsNumber(R) then
   begin
     D := NumOf(R);
-    if IsNan(D) or IsInfinite(D) or (Frac(D) <> 0) or (Abs(D) > 9007199254740991.0) then
+    if IsNan(D) or IsInfinite(D) or not IsWhole(D) or (Abs(D) > 9007199254740991.0) then
       Exit(ThrowError('RangeError', 'Host environment export "' + Name +
         '" must return a safe integer Number or Int64-range BigInt'));
     Ns := Trunc(D);
@@ -1156,7 +1157,7 @@ begin
   if FDeterministic then
     Exit(ThrowTypeError('A host environment module cannot be combined with the deterministic profile'));
   Result := False;
-  if not EvaluateModuleNamespace(UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment))), NS) then Exit;
+  if not EvaluateModuleNamespace(ExpandHostFileName(FHostEnvironment), NS) then Exit;
   PushRoot(NS);
   try
     for I := 0 to 3 do
@@ -1392,7 +1393,7 @@ begin
     { a static import's declaration while its module links, else the running script's call site; the entry's file
       reads as the host named it }
     Found := AuditSiteOverride(Src, Line, Col) or ImportSiteNow(Src, Line, Col) or CallSiteNow(Src, Line, Col);
-    if Found and (Src = ExpandFileName(FRunFile)) then Src := FRunFile;
+    if Found and (Src = ExpandHostFileName(FRunFile)) then Src := FRunFile;
     if Found then
     begin
       Event.Source.FilePath := Src;
@@ -1627,7 +1628,7 @@ end;
 function EntryKeyOf(const FileName: string): UnicodeString;
 begin
   if SandboxActive then Result := UnicodeString(FileName)
-  else Result := UnicodeString(ExpandFileName(FileName));
+  else Result := UnicodeString(ExpandHostFileName(FileName));
 end;
 
 function DiscoverProjectRoot(const EntryFileName: string): string;
@@ -1635,19 +1636,21 @@ const
   NAMES: array[0..2] of string = ('goccia.json', 'goccia.json5', 'goccia.toml');
 var EntryDirectory, Directory, Parent: string; I: Integer;
 begin
-  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandFileName(EntryFileName)));
+  EntryDirectory := ExcludeTrailingPathDelimiter(ExtractFilePath(ExpandHostFileName(EntryFileName)));
   if EntryDirectory = '' then EntryDirectory := HostCurrentDirectory;
   Directory := EntryDirectory;
   while Directory <> '' do
   begin
     for I := Low(NAMES) to High(NAMES) do
-      if FileExists(IncludeTrailingPathDelimiter(Directory) + NAMES[I]) then
+      if HostFileExists(IncludeTrailingPathDelimiter(Directory) + NAMES[I]) then
         Exit(CanonicalCapabilityPath(Directory));
     Parent := ExtractFileDir(Directory);
     if (Parent = '') or (Parent = Directory) then Break;
     Directory := Parent;
   end;
-  Result := CanonicalCapabilityPath(EntryDirectory);
+  { CanonicalCapabilityPath answers a NUL with the directory named before it, which the entry does not name }
+  if HostPathIsMalformed(EntryDirectory) then Result := ''
+  else Result := CanonicalCapabilityPath(EntryDirectory);
 end;
 
 function TGocciaEngine.ForkRandom: IGocciaHostRandom;
@@ -2160,7 +2163,7 @@ begin
       Spent := TakeAbortedSetUpFile;
       if Spent = '' then Spent := Path;
       { by its full path, as a module's error names it (a report shows it relative under --hide-paths) }
-      if Spent <> '' then FSetupAbortFile := UnicodeString(ExpandFileName(UTF8Encode(Spent)));
+      if Spent <> '' then FSetupAbortFile := UnicodeString(ExpandHostFileName(Spent));
     end;
   end;
   { the work a step that a limit stopped left goes with it, as does that of a host exception or of a globals module
@@ -2989,7 +2992,7 @@ begin
     R.ErrorName := EnvAbortName;
     R.ErrorText := EnvAbortMessage;
     { the provider spent it, not the entry: a report names its file (Goccia.CLI.FileEngine SetupAbortOf) }
-    R.ErrorFile := UnicodeString(ExpandFileName(UTF8Encode(FHostEnvironment)));
+    R.ErrorFile := UnicodeString(ExpandHostFileName(FHostEnvironment));
   end
   else
   begin
@@ -3573,11 +3576,19 @@ begin
   Result := True;
 end;
 
-{ a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too }
+{ a run's event loop, then the entries of earlier steps that it let go on, which it runs to their end too. A test
+  file whose own code awaits a run of its tests (runTests()) while nothing is left and a unit of that run waits: the
+  loop goes on as the runner's own pass runs it (RunTestSuites), so the unit fails alone and the file goes on, as it
+  would in that pass (ADR 0392, ADR 0393) }
 function TGocciaEngine.RunToEnd(var Key: UnicodeString; var FileName: string): Boolean;
 begin
   Result := RunEventLoop;
   while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  while Result and EntryEvaluationPending and UnitWaits do
+  begin
+    Result := RunEventLoopIn(True);
+    while Result and AnyWaiting(True) do Result := RunWaiting(Key, FileName) and RunEventLoop;
+  end;
 end;
 
 { the first error held for the host, pending: what a callback of an earlier step threw, then, when they fail a run, a
@@ -3614,7 +3625,7 @@ begin
   R.HasPending := Work.Any;
   Due := Work.OutsideMs;
   if (Due < 0) or ((Work.TimerMs >= 0) and (Work.TimerMs < Due)) then Due := Work.TimerMs;
-  if Due >= 0 then R.NextDueMs := Ceil64(Due);
+  if Due >= 0 then R.NextDueMs := Trunc(DCeil(Due));
   FStepsLeft := R.HasPending or R.Waiting;
 end;
 

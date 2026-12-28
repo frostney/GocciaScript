@@ -22,7 +22,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;   { 2^53 - 1 }
@@ -216,7 +216,7 @@ begin
   if IsInt(V) then begin D := IntOf(V); Exit(True); end;
   if not ToNumberV(V, D) then Exit(False);
   if IsNaN(D) then D := 0
-  else if not IsInfinite(D) then D := Int(D);
+  else if not IsInfinite(D) then D := WholePart(D);
   if D = 0 then D := 0;   { -0 to +0 }
   Result := True;
 end;

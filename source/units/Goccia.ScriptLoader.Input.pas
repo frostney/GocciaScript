@@ -78,6 +78,7 @@ uses
   SysUtils,
 
   Goccia.StandardInput,
+  Goccia.TextEncoding,
   Goccia.TextSemantics;
 
 const
@@ -120,10 +121,19 @@ var
   procedure AddSection(const AEnd: Integer);
   var
     SectionText: string;
+    I: Integer;
   begin
     SectionText := Copy(Text, SectionStart, AEnd - SectionStart);
-    if Trim(SectionText) <> '' then
-      Result.Add(CreateFileTextLines(SectionText));
+    { a section has content when one of its lines does, as
+      MultifileSectionLineOffset (Goccia.TestRunner.SnapshotHost) counts
+      sections: Trim leaves U+2028 and U+2029, which end lines here }
+    for I := 1 to Length(SectionText) do
+      if (SectionText[I] > ' ') and
+         not IsSourceLineTerminator(SectionText[I]) then
+      begin
+        Result.Add(CreateFileTextLines(SectionText));
+        Exit;
+      end;
   end;
 
 begin
@@ -135,10 +145,11 @@ begin
     PreviousLineEnd := 1;
     while LineStart <= Length(Text) do
     begin
-      { a line ends at CR, LF or CR LF, as CreateTextLines splits it }
+      { a line ends where CreateFileTextLines ends it, so a separator is
+        found here on the lines ContainsMultifileSeparator reads (#2949) }
       LineEnd := LineStart;
-      while (LineEnd <= Length(Text)) and (Text[LineEnd] <> #13) and
-        (Text[LineEnd] <> #10) do
+      while (LineEnd <= Length(Text)) and
+        not IsSourceLineTerminator(Text[LineEnd]) do
         Inc(LineEnd);
       NextLineStart := LineEnd + 1;
       if (LineEnd < Length(Text)) and (Text[LineEnd] = #13) and
