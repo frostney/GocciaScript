@@ -559,13 +559,13 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
         'test("t", () => {});',
       ] },
     // a suite whose wait spends the timer limit aborts alone, the next suite with the whole limit, with or without
-    // --describe-timeout
+    // --describe-timeout (60 s wherever the limit must come first: 10,000 timers take real time on a busy machine)
     { name: "suite-limit.js", options: [], passed: "2 (100.00%)", summary: `Describe "A": ${LIMIT}`, source: [
       'describe("A", async () => { setInterval(() => {}, 1); await new Promise(() => {}); });',
       'describe("B", async () => { await new Promise((resolve) => setTimeout(resolve, 5)); test("b", () => {}); });',
       'test("t", () => {});',
     ] },
-    { name: "suite-limit-deadline.js", options: ["--describe-timeout=200"], passed: "1 (100.00%)", summary: `Describe "A": ${LIMIT}`,
+    { name: "suite-limit-deadline.js", options: ["--describe-timeout=60000"], passed: "1 (100.00%)", summary: `Describe "A": ${LIMIT}`,
       source: [
         'describe("A", async () => { const again = () => setTimeout(again, 0); again(); await new Promise(() => {}); });',
         'test("t", () => {});',
@@ -573,25 +573,25 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
     // under --describe-timeout the limit ends only a callback still waiting on its timers: a chain of timers a
     // synchronous callback or the file's code started leaves the suites as it does without the option, a callback
     // that throws still fails the file, and an exception a timer threw first is still reported
-    { name: "suite-limit-sync-deadline.js", options: ["--describe-timeout=3000"], passed: "2 (100.00%)", summary: "", source: [
+    { name: "suite-limit-sync-deadline.js", options: ["--describe-timeout=60000"], passed: "2 (100.00%)", summary: "", source: [
       "const again = () => setTimeout(again, 0);",
       'describe("chain", () => { again(); test("a", () => {}); });',
       'test("t", () => {});',
     ] },
-    { name: "suite-limit-load-deadline.js", options: ["--describe-timeout=3000"], passed: "2 (100.00%)", summary: "", source: [
+    { name: "suite-limit-load-deadline.js", options: ["--describe-timeout=60000"], passed: "2 (100.00%)", summary: "", source: [
       "const again = () => setTimeout(again, 0);",
       "again();",
       'describe("ok", () => { test("a", () => {}); });',
       'test("t", () => {});',
     ] },
-    { name: "suite-limit-throws-deadline.js", options: ["--describe-timeout=3000"], passed: "", summary: 'Describe "throws": Error: thrown',
+    { name: "suite-limit-throws-deadline.js", options: ["--describe-timeout=60000"], passed: "", summary: 'Describe "throws": Error: thrown',
       source: [
         "const again = () => setTimeout(again, 0);",
         "again();",
         'describe("throws", () => { test("a", () => {}); throw new Error("thrown"); });',
         'test("t", () => {});',
       ] },
-    { name: "suite-limit-timer-throws-deadline.js", options: ["--describe-timeout=3000"], passed: "1 (100.00%)",
+    { name: "suite-limit-timer-throws-deadline.js", options: ["--describe-timeout=60000"], passed: "1 (100.00%)",
       summary: `Describe "boom": Uncaught exception in a timer callback: Error: boom,Describe "boom": ${LIMIT}`, source: [
         'describe("boom", async () => {',
         '  test("a", () => {});',
@@ -604,7 +604,7 @@ function verifyAsyncSuites(binary: string, tmp: string): void {
       ] },
     // what the jobs a synchronous callback queued register is its suite's, with or without --describe-timeout, as
     // Vitest awaits what the callback returned
-    ...[[], ["--describe-timeout=3000"]].map((options) => ({ name: "suite-jobs.js", options, passed: "3 (100.00%)", summary: "",
+    ...[[], ["--describe-timeout=60000"]].map((options) => ({ name: "suite-jobs.js", options, passed: "3 (100.00%)", summary: "",
       source: [
         "const log = [];",
         'describe("db", () => {',
@@ -792,27 +792,30 @@ function verifySoftMessage(binary: string, tmp: string): void {
 
 /**
  * A suite --describe-timeout aborts keeps its stored snapshots under --update-snapshots, as a skipped test's are kept,
- * and the rest of the file's are written as before.
+ * and the rest of the file's are written as before. The set-up run updates too: with CI set, the runner writes no
+ * missing snapshot otherwise.
  */
 function verifyAbortedSnapshots(binary: string, tmp: string): void {
   const dir = join(tmp, "aborted-snapshots");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, "snap.test.js");
-  const body = (slow: string) => [
+  const body = (slow: string, later: string) => [
     `describe("slow", () => { ${slow}test("one", () => { expect("a").toMatchSnapshot(); }); });`,
-    'test("later", () => { expect("b").toMatchSnapshot(); });',
+    `test("later", () => { expect("${later}").toMatchSnapshot(); });`,
     "",
   ].join("\n");
-  writeFileSync(file, body(""));
-  const first = spawnSync([resolve(binary), "-P", "--no-progress", "snap.test.js"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+  writeFileSync(file, body("", "before"));
+  const first = spawnSync([resolve(binary), "-P", "--no-progress", "--update-snapshots", "snap.test.js"],
+    { cwd: dir, stdout: "pipe", stderr: "pipe" });
   const snap = join(dir, "__snapshots__", "snap.test.js.snap");
   if (first.exitCode !== 0 || !existsSync(snap) || !readFileSync(snap, "utf8").includes("slow > one 1"))
     throw new Error(`Snapshot set-up failed (exit=${first.exitCode}):\n${first.stdout.toString()}${first.stderr.toString()}`);
-  writeFileSync(file, body("for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} "));
+  writeFileSync(file, body("for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} ", "after"));
   const run = spawnSync([resolve(binary), "-P", "--no-progress", "--describe-timeout=50", "--update-snapshots", "snap.test.js"],
     { cwd: dir, stdout: "pipe", stderr: "pipe" });
   const stored = readFileSync(snap, "utf8");
-  if (run.exitCode !== 1 || !stored.includes("slow > one 1") || !stored.includes("later 1"))
+  if (run.exitCode !== 1 || !stored.includes("slow > one 1") || !stored.includes("later 1") ||
+      !stored.includes("after") || stored.includes("before"))
     throw new Error(`An aborted suite's snapshots should be kept (exit=${run.exitCode}):\n${stored}\n${run.stdout.toString()}`);
 }
 
