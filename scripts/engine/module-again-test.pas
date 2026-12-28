@@ -439,9 +439,9 @@ var
   end;
 
 begin
-  { WriteFile ends the file with a line break, and what the host gives is the file's text }
+  { WriteFile ends the file with a line break; the text the host gives may end otherwise, as may its lines }
   SetUp('program', COUNTED);
-  R := Engine.Run(Dir + 'program.mjs', COUNTED + UnicodeString(LineEnding));
+  R := Engine.Run(Dir + 'program.mjs', COUNTED);
   Check(R.Ok, 'a program that the set-up imported: ' + R.ErrorMessage);
   Asks('programAtSetUp() + ":" + runs;', '1:1', 'its first run');
   R := Engine.Run(Dir + 'program.mjs', COUNTED + UnicodeString(LineEnding));
@@ -465,13 +465,13 @@ begin
   R := Engine.RunArtifact(Dir + 'compiled.gbc', Bytes);
   Gives('6', 'the second run of the bytecode');
   { an entry of a cycle, preloaded: it has not run, and it and the module of the cycle are one program }
-  WriteFile('preloaded.mjs', 'import "./partner.mjs"; ' + COUNTED);
+  WriteFile('preloaded.mjs', 'import "./partner.mjs";' + LineEnding + COUNTED);
   WriteFile('partner.mjs', 'import * as entry from "./preloaded.mjs"; globalThis.partner = () => entry.run;');
   PushRoot(NewNativeFunction(PreloadNative, 'preload', 0));
   Check(DefineOwn(GlobalObj, AtomOf('preload'), RootAt(TempTop - 1), pfDefault), 'the preload native');
   PopRoots(1);
   Asks('await preload(); runs;', '6', 'a preload');
-  R := Engine.Run(Dir + 'preloaded.mjs', 'import "./partner.mjs"; ' + COUNTED + UnicodeString(LineEnding));
+  R := Engine.Run(Dir + 'preloaded.mjs', 'import "./partner.mjs";' + #13 + COUNTED + #13#10#13#10);
   Check(R.Ok, 'an entry that was preloaded: ' + R.ErrorMessage);
   Asks('partner() + ":" + runs;', '7:7', 'its run');
   { one that an earlier run imported is an earlier one }

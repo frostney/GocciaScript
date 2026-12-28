@@ -378,8 +378,8 @@ type
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
       PathTable under this one's path (NextByPath); nil for the last, and for a superseded record }
     NextByKey, NextByPath: TModRec;
-    { the source it was compiled from (SourceHash), 0 for none }
-    Hash: QWord;
+    { the source it was compiled from (SourceHashOf), 0 for none, and the same whatever its line ends are }
+    Hash, TextHash: QWord;
     { the name its code reports in stack frames and diagnostics (DiagnosticPathOf), set when it is compiled; '' for
       its address }
     DiagPath: UnicodeString;
@@ -567,13 +567,30 @@ begin
   if Result then Modified := FileDateToDateTime(Age);
 end;
 
-{ FNV-1a over a module's source: which version of it a record was compiled from }
-function SourceHashOf(const S: UnicodeString): QWord;
-var I: Integer;
+{ FNV-1a over a module's source: which version of it a record was compiled from. AnyLineEnds is the same for a text that
+  differs only in how its lines end: each CR LF and CR counts as LF, and line breaks at the end not at all }
+function SourceHashOf(const S: UnicodeString; out AnyLineEnds: QWord): QWord;
+var I, Last: Integer; C: WideChar;
 begin
   {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
+  Last := Length(S);
+  while (Last > 0) and ((S[Last] = #10) or (S[Last] = #13)) do Dec(Last);
   Result := 14695981039346656037;
-  for I := 1 to Length(S) do Result := (Result xor Ord(S[I])) * 1099511628211;
+  for I := 1 to Last do Result := (Result xor Ord(S[I])) * 1099511628211;
+  AnyLineEnds := Result;
+  for I := Last + 1 to Length(S) do Result := (Result xor Ord(S[I])) * 1099511628211;
+  if (Last = 0) or (IndexWord(PWideChar(S)^, Last, 13) < 0) then Exit;
+  AnyLineEnds := 14695981039346656037;
+  for I := 1 to Last do
+  begin
+    C := S[I];
+    if C = #13 then
+    begin
+      if S[I + 1] = #10 then Continue;
+      C := #10;
+    end;
+    AnyLineEnds := (AnyLineEnds xor Ord(C)) * 1099511628211;
+  end;
   {$POP}
 end;
 
@@ -2243,7 +2260,7 @@ begin
   M.HostOwned := HostLoading or (FromFile and SameFileAsHostModule(Address));
   M.HasModified := FromFile;
   if FromFile then M.Modified := Modified;
-  M.Hash := SourceHashOf(Src);
+  M.Hash := SourceHashOf(Src, M.TextHash);
   M.DiagPath := DiagnosticPathOf(Address);
   if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;
   AddRecord(M);
@@ -3532,7 +3549,7 @@ end;
   the one given, and either the host's set-up loaded it, a globals module's import say, or it has not started and
   another module has it, such as one of a cycle that was preloaded. A second record would run the program twice }
 function IsEntryLoadedBefore(M: TModRec; const Entry: TModuleAddress): Boolean;
-var Other, D: TModRec; Imported: Boolean; Src: UnicodeString;
+var Other, D: TModRec; Imported: Boolean; Src: UnicodeString; TextHash: QWord;
 begin
   if M.OfRun or (M.Errored and (M.Status = msNew)) then Exit(False);
   if M.Rules = lrEngine then
@@ -3547,7 +3564,10 @@ begin
   { bytecode and a source say nothing of each other: the set-up's is then the program too }
   if M.Bytecode <> (ProvidedArtifactPath = Entry.Path) then Exit(True);
   if M.Bytecode then Exit(M.Hash = BytesHashOf(ProvidedArtifactBytes));
-  Result := ReadSource(Entry, Src) and (M.Hash = SourceHashOf(Src));
+  { a host that reads the file as a list of lines gives it with other line ends }
+  Result := ReadSource(Entry, Src);
+  if Result then SourceHashOf(Src, TextHash);
+  Result := Result and (M.TextHash = TextHash);
 end;
 
 { the record an earlier run or import left under the address of an entry whose code the host gives: it goes, so that the
