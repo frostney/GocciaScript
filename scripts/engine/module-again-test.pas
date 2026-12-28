@@ -146,12 +146,20 @@ begin
   Gives('second,first', 'two entries under one name');
 end;
 
+function Compiled(const Source: UnicodeString): RawByteString;
+var
+  Bytes: TBytes;
+begin
+  Check(Engine.CompileArtifact(Dir + 'main.mjs', Source, Bytes, R), 'compiling: ' + R.ErrorMessage);
+  SetString(Result, PAnsiChar(@Bytes[0]), Length(Bytes));
+end;
+
 procedure CheckArtifacts;
 var
   First, Second: RawByteString;
 begin
-  Check(Engine.CompileArtifact(Dir + 'main.mjs', '"bytes one";', First, R), 'compiling: ' + R.ErrorMessage);
-  Check(Engine.CompileArtifact(Dir + 'main.mjs', '"bytes two";', Second, R), 'compiling: ' + R.ErrorMessage);
+  First := Compiled('"bytes one";');
+  Second := Compiled('"bytes two";');
   R := Engine.RunArtifact(Dir + 'main.gbc', First);
   Gives('bytes one', 'a bytecode file');
   R := Engine.RunArtifact(Dir + 'main.gbc', Second);
