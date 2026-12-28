@@ -358,7 +358,7 @@ included, load from a directory preopened under a relative name, and that `--cop
 formats with ICU's data when its host offers the file and without locale data when it does not.
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a compressed one, a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private
-address and a name only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
+address, a name only `private` allows, and `.invalid` and `localhost` names), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
 ICU, or restores it from its cache, builds the modules with `--mode release` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).

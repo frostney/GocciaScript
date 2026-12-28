@@ -18,7 +18,9 @@
 //   redirect that leaves the origin drops Authorization, Cookie and
 //   Proxy-Authorization, twenty redirects are followed and a twenty-first is
 //   refused, and a redirect to another scheme is refused;
-// - without the device, fetch() fails without connecting, as before.
+// - without the device, fetch() fails without connecting, as before;
+// - .invalid and localhost names, a trailing dot included, get the same
+//   answer with the device and without it.
 //
 //   node scripts/check-wasm-fetch.js <GocciaRunner module>
 //
@@ -324,8 +326,8 @@ async function checkFetch(runner, options = []) {
       '}',
       '',
     ].join('\n'));
-    for (const [host, hostOptions] of [['with the device', ['--fetch-device']], ['without the device', []]]) {
-      const answers = await runModule(runner, dir, hostOptions, ['--allow-net=never.invalid,localhost', known]);
+    for (const [host, deviceOptions] of [['with the device', ['--fetch-device']], ['without the device', []]]) {
+      const answers = await runModule(runner, dir, deviceOptions, ['--allow-net=never.invalid,localhost', known]);
       expectLines(`names known without a lookup, ${host}`, answers.output, [
         `${knownUrls[0]} TypeError Failed to resolve host: never.invalid (an .invalid name never resolves)`,
         `${knownUrls[1]} TypeError Failed to resolve host: never.invalid. (an .invalid name never resolves)`,

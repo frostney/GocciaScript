@@ -23,8 +23,9 @@ makes a new context when one of them differs. GocciaScript still keeps no TLS co
 
 - A new HTTPS connection on Linux no longer reads the CA bundle: lwpt measured 0.14 s instead of 1.1 s for 100 requests,
   each on a connection of its own.
-- A changed variable, a changed or replaced CA file, and a certificate added to or removed from a listed directory hold
-  from the next connection on, as before.
-- A certificate overwritten in place inside a listed directory does not change the directory's state. OpenSSL keeps the
-  certificates it has loaded from a directory, so the old content can stay trusted until another change or a restart.
-  Renaming a new file over the old one changes the directory and avoids this.
+- A changed variable, a changed or replaced CA file, and an entry added to, replaced in or removed from a certificate
+  directory in use hold from the next connection on, as before. The directories are those `SSL_CERT_DIR` names, or
+  OpenSSL's default one.
+- The client looks at the state of a directory, not of its entries. A certificate file overwritten in place there, or a
+  changed target of a link there, as distributions fill the default directory with links, goes unnoticed. OpenSSL keeps
+  the certificates it has loaded from a directory, so an old one can stay trusted until another change or a restart.

@@ -27,7 +27,7 @@ import {
   networkErrorAnswer,
   parseFetchDeviceRequest,
 } from './fetch-device-codec.mjs';
-import { netVerdict, parseIPAddress } from './fetch-device-net.mjs';
+import { netVerdict, parseIPAddress, stripTrailingDot } from './fetch-device-net.mjs';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CREDENTIAL_HEADERS = new Set(['authorization', 'cookie', 'proxy-authorization']);
@@ -172,7 +172,7 @@ async function allowedAddresses(net, url, method, signal) {
     throw new DeviceError(CLIENT_MESSAGES.destinationRefused, scope);
   }
   let candidates;
-  const name = host.replace(/\.$/, '');
+  const name = stripTrailingDot(host);
   if (parseIPAddress(host)) candidates = [host];
   else if (name === 'localhost' || name.endsWith('.localhost')) candidates = LOCALHOST_ADDRESSES;
   else if (name === 'invalid' || name.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
