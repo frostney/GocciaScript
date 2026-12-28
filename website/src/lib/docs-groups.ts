@@ -279,6 +279,10 @@ const WORK: DocsGroup[] = [
         text: "Arguments, streams and exit codes of the programs.",
       },
       {
+        path: "docs/contributing/library-interface.md",
+        text: "Change the C interface, its header and its numbers.",
+      },
+      {
         path: "docs/contributing/tooling.md",
         text: "Formatting, compiler traps, fuzzing and memory checks.",
       },
