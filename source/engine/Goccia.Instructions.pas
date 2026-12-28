@@ -223,7 +223,7 @@ type
       receiver's inline capacity; ICGetMiss), so the optimizing tier does not check once, at an earlier get, that
       later receivers hold the slot inline (Goccia.Opt.inc OInlHoist). Sticky }
     OvfSeen: Byte;
-    { a store cache's: it is in AddTransitionICs (NoteAddTransition) }
+    { a store cache's: it is in AddTransitionICs (CacheAddTransition) }
     AddNoted: Boolean;
   end;
 
@@ -386,9 +386,9 @@ var
   { Goccia.VM's: frees what the baseline JIT and the optimizing tier made for a template (its entry tables, its
     optimizing state). JitEngineDone unmaps the engine's compiled code. }
   FreeJitStateHook: procedure(T: PFuncTemplate) = nil;
-{ IC is about to get an add transition (NewShape), which the next ForgetAddTransitions clears. Called before the
-  transition is in: should the list have no memory to grow, the cache holds none }
-procedure NoteAddTransition(IC: PPropIC);
+{ makes IC hold the add transition from NewShape's parent to NewShape, until the next ForgetAddTransitions. A cache
+  gets one only here, because that visits only the caches this lists }
+procedure CacheAddTransition(IC: PPropIC; NewShape: PShape);
 { clears every cached add transition of this thread's templates (Goccia.Core ProtoChanged) }
 procedure ForgetAddTransitions;
 { forgets the retired shapes (Goccia.Core ShapeRetired) this thread's templates cache: an inline cache that names one
@@ -484,8 +484,8 @@ threadvar
   AllTemplates: array of PFuncTemplate;
   TemplateCount: Integer;
   { the store caches that got an add transition since the last ForgetAddTransitions, each once (its AddNoted), so that
-    a prototype's change visits these and not every cache of every template. FreeTemplatesFrom's never ran: none is
-    of theirs }
+    a prototype's change visits these and not every cache of every template. The templates FreeTemplatesFrom frees
+    never ran, so none of their caches is here }
   AddTransitionICs: array of PPropIC;
   AddTransitionCount: Integer;
 
@@ -496,14 +496,21 @@ begin
   Inc(TemplateCount);
 end;
 
-procedure NoteAddTransition(IC: PPropIC);
+procedure CacheAddTransition(IC: PPropIC; NewShape: PShape);
 begin
-  if IC^.AddNoted then Exit;
-  if AddTransitionCount = Length(AddTransitionICs) then
-    SetLength(AddTransitionICs, AddTransitionCount * 2 + 64);
-  AddTransitionICs[AddTransitionCount] := IC;
-  Inc(AddTransitionCount);
-  IC^.AddNoted := True;
+  if not IC^.AddNoted then
+  begin
+    { first, for growing the list can raise: a cached add that is not in it would outlive a prototype's change }
+    if AddTransitionCount = Length(AddTransitionICs) then
+      SetLength(AddTransitionICs, AddTransitionCount * 2 + 64);
+    AddTransitionICs[AddTransitionCount] := IC;
+    Inc(AddTransitionCount);
+    IC^.AddNoted := True;
+  end;
+  IC^.Shape := NewShape^.Parent;
+  IC^.NewShape := NewShape;
+  IC^.Slot := NewShape^.Count - 1;
+  IC^.DblNoted := 0;
 end;
 
 procedure ForgetAddTransitions;
