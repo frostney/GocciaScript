@@ -542,7 +542,7 @@ begin
   AddRoot(@TypedArrayProto); AddRoot(@ArrayBufferProto); AddRoot(@DataViewProto); AddRoot(@Scratch);
   AddRoot(@BigIntProto);
   RealmValRange(@TAProtos[0], Length(TAProtos));
-  RealmVals([@TypedArrayProto, @ArrayBufferProto, @DataViewProto, @PromiseProto, @TypedArrayCtor]);
+  RealmVals([@TypedArrayProto, @ArrayBufferProto, @DataViewProto, @PromiseProto, @TypedArrayCtor, @Scratch]);
 
   { generators }
   GeneratorProto := MkPtr(NewPlainObject(IteratorProto, 4));

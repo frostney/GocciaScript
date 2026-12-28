@@ -1561,7 +1561,7 @@ begin
   DefineNative(GlobalObj, 'decodeURI', G_DecodeURI, 1);
   DefineNative(GlobalObj, 'eval', G_Eval, 1);
   AddRoot(@RealmEvalFn);
-  RealmVals([@RealmEvalFn]);
+  RealmVals([@RealmEvalFn, @Scratch]);
   RealmEvalFn := Lookup(GlobalObj, 'eval');
   Scratch := Lookup(GlobalObj, 'Date');
   DefineNative(Scratch, 'UTC', Date_UTC, 7);

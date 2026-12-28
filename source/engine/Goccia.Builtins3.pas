@@ -250,15 +250,19 @@ end;
 function Object_GetOwnPropertyDescriptor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr;
 begin
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Arg(Args, Argc, 1), Arg(Args, Argc, 2), True, K) then Exit(False);
+  { a key held nowhere (never for undefined or null): no own property }
+  if K = nil then begin Res := VUndefined; Exit(True); end;
   Result := DescriptorOf(Arg(Args, Argc, 1), K, Res);
 end;
 
 function ObjProto_PropertyIsEnumerable(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: PObj; Idx: Int64; S: Integer;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
   Res := VFalse;
+  { a key held nowhere (never for undefined or null): no own property }
+  if K = nil then Exit(True);
   if IsString(Args[0]) then
   begin
     Res := MkBool(IndexFromString(K, Idx) and (Idx < StrOf(Args[0])^.Len));
@@ -709,7 +713,8 @@ function Reflect_Has(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Found: Boolean;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('Reflect.has called on non-object'));
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), False, K) then Exit(False);
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if not HasPropertyV(Args[1], K, Found) then Exit(False);
   Res := MkBool(Found);
   Result := True;
@@ -758,7 +763,7 @@ var C, G: TValue; M: TValue;
 begin
   AddRoot(@DateProto); AddRoot(@WeakMapProto); AddRoot(@WeakSetProto); AddRoot(@Scratch); AddRoot(@Scratch2);
   AddRoot(@SymbolRegistry);
-  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto]);
+  RealmVals([@DateProto, @WeakMapProto, @WeakSetProto, @Scratch, @Scratch2]);
   { 20.4.2.2: the GlobalSymbolRegistry is shared by all realms }
   if not RealmInit then SymbolRegistry := MkPtr(NewPlainObject(VNull, 8));
 
