@@ -66,11 +66,11 @@ unit Goccia.Parser.TypeGrammar;
 // or '>>>' that closes type argument lists as that many '>', and a '<<' where a
 // list opens as two '<'. It recurses once for each level a type nests; past
 // READER_NESTING_DEPTH levels, or when the native stack runs low, it stops and
-// reports nothing, leaving the run to the token-level check alone, so code in
-// a type nested deeper than that is erased as before. Types nest deeper than
-// expressions may (test-cli-parser.ts parses predicates 20,000 levels deep),
-// so this is no SyntaxError. The deepest nesting in real code is far below
-// that limit (Goccia.NestingLimit).
+// reports no more than a bracket that does not pair (HasUnpairedBracket), so
+// code in a type nested deeper than that is erased unread. Types nest deeper
+// than expressions may (test-cli-parser.ts parses predicates 20,000 levels
+// deep), so this is no SyntaxError. The deepest nesting in real code is far
+// below that limit (Goccia.NestingLimit).
 
 interface
 
@@ -384,7 +384,8 @@ type
     Suggestion: string;
   end;
 
-  // Too deep to read further: the run is left to the token-level check.
+  // Too deep to read further: of the run, only its brackets are still checked
+  // (HasUnpairedBracket).
   ETypeGrammarTooDeep = class(Exception);
 
   TTypeGrammarMark = record
@@ -408,6 +409,7 @@ type
     AmbientBindings: Boolean;
     AwaitContext: Boolean;
     YieldContext: Boolean;
+    InDecorator: Boolean;
     PrivateNameAt: Integer;
     TakesPrivateName: Boolean;
   end;
@@ -501,6 +503,12 @@ type
     // starts outside them (ReadType).
     FAwaitContext: Boolean;
     FYieldContext: Boolean;
+    // Whether what is read is a decorator's own expression, in which a '['
+    // after an operand is no element access but a member's computed name
+    // (TypeScript's decorator context). An expression in brackets, a call's
+    // arguments, a conditional's true branch and a function clear it; the
+    // elements of a literal and a type do not.
+    FInDecorator: Boolean;
     // Set while TryReadExpressionTypeArguments reads a list: a private name in
     // an entity name there, `typeof a.#b`, is stepped over, and the first
     // one's '#' is kept, or -1. TypeScript reads one so too: it refuses the
@@ -644,7 +652,7 @@ type
     function IsBinaryOperator: Boolean;
     function StartsExpression: Boolean;
     function OperandFollows: Boolean;
-    function IsReservedInContext: Boolean;
+    function IsReservedInContext(const AIndex: Integer): Boolean;
     function BreakBetween(const AIndex: Integer): Boolean;
     procedure ReadExpression;
     procedure ReadAssignment(const AAllowReturnType: Boolean);
@@ -659,13 +667,13 @@ type
     function ReadUnary: Boolean;
     procedure ReadSimpleUnary;
     function ReadUpdate: Boolean;
-    procedure ReadLeftHandSide(const AInDecorator: Boolean = False);
+    procedure ReadLeftHandSide;
     procedure ReadPrimary;
     procedure ReadSplitRegex;
     procedure ReadNameAfterDot;
-    procedure ReadMemberRest(const AAllowOptionalChain, AInDecorator: Boolean;
+    procedure ReadMemberRest(const AAllowOptionalChain: Boolean;
       var AInChain: Boolean);
-    procedure ReadCallRest(const AInDecorator: Boolean; var AInChain: Boolean);
+    procedure ReadCallRest(var AInChain: Boolean);
     function TryReadExpressionTypeArguments: Boolean;
     function CanFollowTypeArguments: Boolean;
     procedure ReadArguments;
@@ -1151,9 +1159,10 @@ end;
 
 // What a piece and the context it is read in are kept as in a finding.
 function PieceKey(const APiece: TTypeGrammarPiece;
-  const AAwait, AYield: Boolean): Byte;
+  const AAwait, AYield, AInDecorator: Boolean): Byte;
 begin
-  Result := (Ord(APiece) * 2 + Ord(AAwait)) * 2 + Ord(AYield);
+  Result := ((Ord(APiece) * 2 + Ord(AAwait)) * 2 + Ord(AYield)) * 2 +
+    Ord(AInDecorator);
 end;
 
 // TTypeGrammarReader
@@ -1219,6 +1228,7 @@ begin
   FExpressionDepth := 0;
   FAwaitContext := False;
   FYieldContext := False;
+  FInDecorator := False;
   FTakesPrivateName := False;
   FPrivateNameAt := -1;
   FFoundCleared := False;
@@ -1626,16 +1636,25 @@ end;
 // pair, the one check left for it, which AError then says.
 function TTypeGrammarReader.HasUnpairedBracket(
   out AError: TGocciaTypeGrammarError): Boolean;
+var
+  Closer: Integer;
 begin
   if not FGroupEndsKnown then
     ComputeGroupEnds;
   Result := True;
   AError.Suggestion := SSuggestMatchTypeBrackets;
-  if FMismatchedCloser >= 0 then
+  // A closer that ended the run closes a bracket around it, not the one that is
+  // still open in it.
+  Closer := FMismatchedCloser;
+  if (Closer < 0) and (FUnclosedOpener >= 0) and (FEnd < FTokens.Count) and
+     (FTokens.At(FEnd).TokenType in [gttRightParen, gttRightBracket,
+      gttRightBrace]) then
+    Closer := FEnd;
+  if Closer >= 0 then
   begin
-    AError.TokenIndex := FMismatchedCloser;
+    AError.TokenIndex := Closer;
     AError.Message := Format('Unexpected %s in type syntax',
-      [Describe(FMismatchedCloser)]);
+      [Describe(Closer)]);
   end
   else if FUnclosedOpener >= 0 then
   begin
@@ -2738,7 +2757,8 @@ begin
     not FDisallowConditional;
   if Pushed then
   begin
-    if WasRead(Open, PieceKey(tgpTypeArguments, False, False)) then
+    if WasRead(Open,
+         PieceKey(tgpTypeArguments, False, False, FInDecorator)) then
     begin
       if PrivateBefore >= 0 then
         FPrivateNameAt := PrivateBefore;
@@ -2764,7 +2784,8 @@ begin
   if Pushed then
   begin
     Dec(FArgumentStartCount);
-    RememberRead(Open, PieceKey(tgpTypeArguments, False, False), nil);
+    RememberRead(Open, PieceKey(tgpTypeArguments, False, False, FInDecorator),
+      nil);
   end;
   if PrivateBefore >= 0 then
     FPrivateNameAt := PrivateBefore;
@@ -4062,6 +4083,7 @@ begin
   Result.AmbientBindings := FAmbientBindings;
   Result.AwaitContext := FAwaitContext;
   Result.YieldContext := FYieldContext;
+  Result.InDecorator := FInDecorator;
   Result.PrivateNameAt := FPrivateNameAt;
   Result.TakesPrivateName := FTakesPrivateName;
 end;
@@ -4078,6 +4100,7 @@ begin
   FAmbientBindings := AState.AmbientBindings;
   FAwaitContext := AState.AwaitContext;
   FYieldContext := AState.YieldContext;
+  FInDecorator := AState.InDecorator;
   FPrivateNameAt := AState.PrivateNameAt;
   FTakesPrivateName := AState.TakesPrivateName;
 end;
@@ -4170,14 +4193,14 @@ begin
   FScratch^.Findings[Index].EndOwedLess := FOwedLess;
   FScratch^.Findings[Index].EndOwedAssign := FOwedAssign;
   FScratch^.Findings[Index].PrivateNameAt := -1;
-  if AWhat = PieceKey(tgpTypeArguments, False, False) then
+  if AWhat = PieceKey(tgpTypeArguments, False, False, FInDecorator) then
     FScratch^.Findings[Index].PrivateNameAt := FPrivateNameAt;
 end;
 
 // Reads a piece of an expression from the current token, or an arrow
 // function's body from the '=>' before it and a default from the '>=' that
-// holds its '=', once in each await and yield
-// context, the only state that such a piece reads differently in. A failed
+// holds its '=', once in each await, yield and decorator context, the only
+// state that such a piece reads differently in. A failed
 // look ahead, `a < { [k]: 1 }` read as a type argument list first, leads to
 // the same piece again by another path, and in a nest that happens at every
 // level: read again each time, a nest would take time in proportion to the
@@ -4191,7 +4214,7 @@ begin
   if (APiece in [tgpArrowBody, tgpArrowBodyInBranch]) or
      ((APiece = tgpDefault) and FOwedAssign) then
     Dec(Open);
-  What := PieceKey(APiece, FAwaitContext, FYieldContext);
+  What := PieceKey(APiece, FAwaitContext, FYieldContext, FInDecorator);
   if WasRead(Open, What) then
     Exit;
   try
@@ -4300,10 +4323,15 @@ end;
 
 // Whether the current token is `yield` in a generator's parameters or `await`
 // in an async function's, where neither is a name (isIdentifier).
-function TTypeGrammarReader.IsReservedInContext: Boolean;
+function TTypeGrammarReader.IsReservedInContext(
+  const AIndex: Integer): Boolean;
+var
+  Token: TGocciaToken;
 begin
-  Result := (FYieldContext and IsWord(KEYWORD_YIELD)) or
-    (FAwaitContext and IsWord(KEYWORD_AWAIT));
+  Token := FTokens.At(AIndex);
+  Result := (Token.TokenType = gttIdentifier) and
+    ((FYieldContext and SameWord(Token.Lexeme, KEYWORD_YIELD)) or
+     (FAwaitContext and SameWord(Token.Lexeme, KEYWORD_AWAIT)));
 end;
 
 // A computed property name's expression or a default's, from a type or a
@@ -4333,13 +4361,18 @@ end;
 
 // parseExpression.
 procedure TTypeGrammarReader.ReadExpression;
+var
+  SavedInDecorator: Boolean;
 begin
+  SavedInDecorator := FInDecorator;
+  FInDecorator := False;
   ReadAssignment(True);
   while TypeAt = gttComma do
   begin
     Next;
     ReadAssignment(True);
   end;
+  FInDecorator := SavedInDecorator;
 end;
 
 // parseAssignmentExpressionOrHigher. AAllowReturnType is False in a
@@ -4348,7 +4381,7 @@ end;
 procedure TTypeGrammarReader.ReadAssignment(const AAllowReturnType: Boolean);
 var
   First: Integer;
-  LeftHandSide: Boolean;
+  LeftHandSide, SavedInDecorator: Boolean;
 begin
   Enter;
   // parseYieldExpression: in a generator's parameters the operand is
@@ -4389,7 +4422,10 @@ begin
   else if TypeAt = gttQuestion then
   begin
     Next;
+    SavedInDecorator := FInDecorator;
+    FInDecorator := False;
     ReadAssignment(False);
+    FInDecorator := SavedInDecorator;
     if TypeAt <> gttColon then
       FailInExpression;
     Next;
@@ -4493,7 +4529,8 @@ begin
           // `async x => ...`
           if (FPosition + 2 >= FEnd) or
              (FTokens.At(FPosition + 2).TokenType <> gttArrow) or
-             BreakBetween(FPosition + 2) then
+             BreakBetween(FPosition + 2) or
+             IsReservedInContext(FPosition + 1) then
             Exit;
           Next;
           NextName;
@@ -4671,7 +4708,7 @@ begin
     Exit;
   end;
   InChain := False;
-  ReadCallRest(False, InChain);
+  ReadCallRest(InChain);
 end;
 
 // parseUnaryExpressionOrHigher: a prefix operator's operand takes no `**`
@@ -4745,7 +4782,7 @@ begin
 end;
 
 // parseLeftHandSideExpressionOrHigher.
-procedure TTypeGrammarReader.ReadLeftHandSide(const AInDecorator: Boolean);
+procedure TTypeGrammarReader.ReadLeftHandSide;
 var
   InChain: Boolean;
 begin
@@ -4771,9 +4808,9 @@ begin
   else
   begin
     ReadPrimary;
-    ReadMemberRest(True, AInDecorator, InChain);
+    ReadMemberRest(True, InChain);
   end;
-  ReadCallRest(AInDecorator, InChain);
+  ReadCallRest(InChain);
   Leave;
 end;
 
@@ -4839,7 +4876,7 @@ begin
         Next;
         ReadFunctionExpression(True);
       end
-      else if IsReservedInContext then
+      else if IsReservedInContext(FPosition) then
         FailNoExpression
       else
         NextName;
@@ -4890,10 +4927,9 @@ end;
 
 // parseMemberExpressionRest. AInChain is set once a '?.' has started an
 // optional chain, which takes no private name (TS18030). A decorator's own
-// expression takes no '[' outside such a chain's step: the '[' after `@a` is a
-// member's computed name (inDecoratorContext).
+// expression takes no '[' outside such a chain's step (FInDecorator).
 procedure TTypeGrammarReader.ReadMemberRest(
-  const AAllowOptionalChain, AInDecorator: Boolean; var AInChain: Boolean);
+  const AAllowOptionalChain: Boolean; var AInChain: Boolean);
 var
   Optional, Instantiated, WasInstantiated: Boolean;
 begin
@@ -4929,7 +4965,7 @@ begin
       ReadNameAfterDot;
       Continue;
     end;
-    if (TypeAt = gttLeftBracket) and (Optional or not AInDecorator) then
+    if (TypeAt = gttLeftBracket) and (Optional or not FInDecorator) then
     begin
       ReadOnce(tgpBracketed);
       Continue;
@@ -4972,14 +5008,13 @@ begin
 end;
 
 // parseCallExpressionRest.
-procedure TTypeGrammarReader.ReadCallRest(const AInDecorator: Boolean;
-  var AInChain: Boolean);
+procedure TTypeGrammarReader.ReadCallRest(var AInChain: Boolean);
 var
   Optional, Arguments: Boolean;
 begin
   while True do
   begin
-    ReadMemberRest(True, AInDecorator, AInChain);
+    ReadMemberRest(True, AInChain);
     Optional := False;
     Arguments := False;
     if TypeAt = gttOptionalChaining then
@@ -5088,7 +5123,11 @@ end;
 
 // parseArgumentList, from its '('.
 procedure TTypeGrammarReader.ReadArguments;
+var
+  SavedInDecorator: Boolean;
 begin
+  SavedInDecorator := FInDecorator;
+  FInDecorator := False;
   Next;
   while TypeAt <> gttRightParen do
   begin
@@ -5101,6 +5140,7 @@ begin
       FailInExpression;
   end;
   Next;
+  FInDecorator := SavedInDecorator;
 end;
 
 // parseParenthesizedExpression: `()` holds no expression.
@@ -5183,7 +5223,8 @@ begin
   Generator := TypeAt = gttStar;
   if Generator then
     Next;
-  Identifier := (TypeAt in BINDING_TOKENS) and not IsReservedInContext;
+  Identifier := (TypeAt in BINDING_TOKENS) and
+    not IsReservedInContext(FPosition);
   ReadExpressionPropertyName;
   if TypeAt = gttQuestion then
     Next;
@@ -5268,8 +5309,10 @@ end;
 // parseFunctionExpression, from `function`; its body is stepped over.
 procedure TTypeGrammarReader.ReadFunctionExpression(const AAsync: Boolean);
 var
-  Generator: Boolean;
+  Generator, SavedInDecorator: Boolean;
 begin
+  SavedInDecorator := FInDecorator;
+  FInDecorator := False;
   Next;
   Generator := TypeAt = gttStar;
   if Generator then
@@ -5289,6 +5332,7 @@ begin
   if TypeAt <> gttLeftBrace then
     FailExpected('"{"', 'before a function''s body');
   SkipBody;
+  FInDecorator := SavedInDecorator;
 end;
 
 // Whether the current `implements` starts a clause: an expression starts
@@ -5376,12 +5420,17 @@ end;
 
 // The decorators before a class expression.
 procedure TTypeGrammarReader.ReadDecorators;
+var
+  SavedInDecorator: Boolean;
 begin
+  SavedInDecorator := FInDecorator;
+  FInDecorator := True;
   while TypeAt = gttAt do
   begin
     Next;
-    ReadLeftHandSide(True);
+    ReadLeftHandSide;
   end;
+  FInDecorator := SavedInDecorator;
 end;
 
 // parseTemplateExpression, from its head: no substitution is empty.
@@ -5422,7 +5471,7 @@ begin
   end;
   InChain := False;
   ReadPrimary;
-  ReadMemberRest(False, False, InChain);
+  ReadMemberRest(False, InChain);
   if TypeAt = gttOptionalChaining then
     FailInExpression;
   if TypeAt = gttLeftParen then

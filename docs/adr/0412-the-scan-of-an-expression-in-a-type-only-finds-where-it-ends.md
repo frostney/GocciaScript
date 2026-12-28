@@ -35,7 +35,9 @@ functions in conditionals, templates and asserted types, exponentially: 40 level
   steps over a key by its brackets and over a default by that end. When both refuse the type, the error that stands first
   is reported, as ADR 0344 decides.
 - **A type argument list in the expression ends as TypeScript's parser ends it**
-  (`canFollowTypeArgumentsInExpression`), in JavaScript files too, so a `/` after the list divides. The same scan finds the
+  (`canFollowTypeArgumentsInExpression`), so a `/` after the list divides. A JavaScript file is read the same way. That is
+  this engine's own choice: TypeScript's parser reports no fault for `[a<b> /+/g]` in one, and here it is refused in both,
+  so that a type reads alike wherever it stands. The same scan finds the
   end of an arrow function's parameter default, which runs: there `a < b > /c/d` stays a comparison with a regular
   expression, and a list is what the parse takes for one.
 - **The grammar checks the brackets of what it does not read.** The token-level check no longer reads the expressions of a
@@ -48,11 +50,14 @@ functions in conditionals, templates and asserted types, exponentially: 40 level
 - **A bracket that nothing closes ends the scans of every group around it at once.** Each level found out for itself that
   the group inside it does not pair, by going over the rest of the source. The innermost one now ends the outermost scan,
   which steps over the tokens once and reports the bracket. It does so only where every token in between lexes alike
-  whoever reads it, since one reading's division can be another's regular expression that holds the bracket.
+  whoever reads it, since one reading's division can be another's regular expression that holds the bracket. A lexer error,
+  such as a string that is not closed, ends them in the same way.
 - **What a scan found out about a group that does not pair is kept by where the group starts,** the lexer error that ended
   it included. A later scan takes that answer when no token lexed after the opening bracket could read otherwise.
-- **The type arguments of a class's superclass are read once,** and the token after them says whether they are a call's
-  or the clause's own.
+- **The type arguments in a class's `extends` and `implements` clauses are read once,** and the token after them says
+  whether they are a call's or the clause's own.
+- **A `<<` that opens a generic function type is never read again as a shift.** The `=>` that made it a list leaves no other
+  reading, so the tokens after it are kept.
 
 Keeping the check in the scan and teaching it each missing form was the alternative. It is what the scan did before, and
 it means two readers of TypeScript's expressions that have to agree.
@@ -68,14 +73,20 @@ it means two readers of TypeScript's expressions that have to agree.
 - Inside further brackets, and in a declaration erased whole, the scan still lexes a `/` after a type argument list as
   code that runs does, so one division there, `[(a<b> / c)]`, is an unterminated regular expression. Two divisions are
   read, `[(a<b> / c / d)]`, but the text between them is not.
-- 186 nests were timed at 16, 64 and 256 levels: 37 cycles of asserted types, return-typed and generic arrow functions,
-  templates, classes, calls' lists, defaults and divisions, each valid, unfinished, not closed, with a stray `)` and with a
-  string that is not closed, and one of lists that never close. Each takes 0.2 to 4.1 ms at 256 levels, 3 to 29 times as
-  long as at 16. Before, two of the cycles ran past 10 s at 128 levels, valid ones included, and the ones that grew with
-  the square of the depth took up to 93 ms at 256.
-- A nest that ends in a bracket that does not pair or in a string that is not closed still takes time growing with the
-  square of its depth when it also divides after a `}`, a `>`, a `!`, a `++` or a `--`, where a `/` could start a regular
-  expression instead: at most 63 ms at 256 levels. With a template and a conditional in the cycle it was exponential.
+- Two kinds of valid expression with a type argument list are still refused, as before this decision. A default in a
+  function type in a list that a `,` or a single division follows is read as if the list were a call's:
+  `(p = f<(x = 1) => T, U>(1), q = 3) => void` and `[f<(x = 1) => T> / b]`. In a parameter's default that runs, an asserted
+  type's key takes no single division after a list: `(x = a as { [a<b> / 2]: 1 }) => x`.
+- 466 nests were timed at 16, 64 and 256 levels: 94 cycles of asserted types, return-typed and generic arrow functions,
+  templates, classes, calls' lists, defaults, objects and divisions, each valid, unfinished, not closed, with a stray `)`
+  and with a string that is not closed, as far as the cycle allows it. Each valid nest takes at most 2.5 ms at 256 levels
+  and grows no faster than its length. Before, several cycles ran past 10 s at 128 levels, valid ones included.
+- Some broken nests still take time growing with the square of their depth, at most 64 ms at 256 levels: those that divide
+  after the `}` of a function's or a class's body or after a `>`, where a `/` could start a regular expression instead,
+  and classes with `implements` lists around an unfinished expression.
 - These times hold for a nest within the parser's nesting limit of 1,024 templates and classes. Past it, no scan can read
   a level's group, and the time grows faster, as it did before: 480 classes in 480 templates, 1,440 levels to that count,
   take 51 ms.
+- A lexer error inside nested templates left its levels counted. From 46 levels on, a string that is not closed was reported
+  as too deep a nest, and 80 levels of templates and asserted keys around one crashed the parser. The levels are now given
+  back, so the error is the lexer's at any depth.

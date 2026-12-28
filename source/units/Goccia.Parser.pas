@@ -106,8 +106,8 @@ type
   // tauInstantiation is a list on a value that no call follows, `f<string>;`
   // (TypeScript's instantiation expression). tauErased is any list on a value
   // in an expression inside a type, which never runs.
-  // tauHeritage is a superclass's own list, before the '{' of the class's body
-  // or its `implements`.
+  // tauHeritage is a list of a class's `extends` or `implements` clause, before
+  // the '{' of the class's body or its `implements`.
   TGocciaTypeArgumentUse = (tauCall, tauConstructor, tauInstantiation,
     tauErased, tauHeritage);
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
@@ -1003,6 +1003,8 @@ type
     function KnownColonRun(const AKey: Integer; out AComplete: Boolean): Integer;
     procedure SkipAssignmentExpressionForProbe(const AGroup: Boolean = False);
     procedure SkipGroupForProbe;
+    function ScannedGroupsLexAlike: Boolean;
+    procedure EndGroupScansAtLexerError;
     function ScannedGroupClose(var AScannedUntil: Integer;
       const ACounted: Boolean): Integer;
     procedure SkipErasedTemplate(var AScannedUntil: Integer);
@@ -1155,7 +1157,8 @@ type
       out AStopTokens: TTypeTokenSet): Boolean;
     function FollowsNewCallee(const AIndex: Integer): Boolean;
     function TrySkipTypeExpressionCallTypeArguments(var AIndex: Integer;
-      const ALastIndex: Integer; const AUseLexer, ARuns: Boolean;
+      const ALastIndex: Integer; const AUseLexer, ARuns,
+      AInClassHead: Boolean;
       const AStarts: TGocciaTypeArgumentStarts): Boolean;
     function SkipTypeExpression(var AIndex: Integer; const ALastIndex: Integer;
       const AStopTokens: TTypeTokenSet; const AUseLexer: Boolean;
@@ -1322,7 +1325,8 @@ type
       out ACloseOffset: Integer): Boolean;
     procedure SkipKnownPatternKey(const ACloseOffset: Integer);
     function KeyIsBroken(const AStart: Integer): Boolean;
-    procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint);
+    procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint;
+      const AInClassHead: Boolean);
     function GoalSensitiveTokenFrom(const AFrom: Integer): Integer;
     procedure DropGoalSensitiveTokens(const AFrom: Integer);
     function EndsOutermostList(const AError: TObject): Boolean;
@@ -10301,6 +10305,8 @@ begin
       end;
     end;
   finally
+    // An error can leave the levels of the templates in this one open.
+    FNestingDepth := LevelDepth;
     FScanBracketTop := SavedStackTop;
     if FScanRecordableFrom > FScanBracketTop then
       FScanRecordableFrom := FScanBracketTop;
@@ -18629,7 +18635,7 @@ var
   // a substitution runs to it.
   function SkipTemplateForProbe: Boolean;
   var
-    StartIndex: Integer;
+    StartIndex, LevelDepth: Integer;
     StartLexer: TGocciaLexerCheckpoint;
   begin
     StartIndex := FCurrent;
@@ -18637,6 +18643,7 @@ var
       StartLexer := FLexer.CreateCheckpoint;
     Result := False;
     EnterNesting;
+    LevelDepth := FNestingDepth;
     try
       try
         Advance; // `...${
@@ -18665,7 +18672,12 @@ var
         Result := True;
       except
         on E: TGocciaLexerError do
+        begin
+          // The template's own skip would meet the same error, at each level of
+          // a nest of them.
+          EndGroupScansAtLexerError;
           Result := False;
+        end;
         on E: TGocciaSyntaxError do
         begin
           if EndsOutermostList(E) then
@@ -18674,6 +18686,9 @@ var
         end;
       end;
     finally
+      // An error can leave levels inside the template open. Leaving the
+      // template from one past the limit would write past FNestingFrames.
+      FNestingDepth := LevelDepth;
       LeaveNesting;
       if not Result and not ReachedEnd then
       begin
@@ -19221,6 +19236,106 @@ begin
   end;
 end;
 
+// Whether every token since the start of the outermost group being scanned
+// lexes alike whoever reads it; one reading's division can be another's regular
+// expression that holds a bracket. A '/' after a name that is no operator
+// (`await`, `yield`, the `of` of a loop, the `is` of a pattern match), a
+// literal, a ']', the ')' of anything but a statement's head, the '}' of an
+// object, or a '!', '++' or '--' after any of these always divides, and one
+// after an operator or an opening bracket never does.
+function TGocciaParser.ScannedGroupsLexAlike: Boolean;
+const
+  ENDS_OPERAND = [gttNumber, gttBigInt, gttString, gttTemplate,
+    gttTemplateTail, gttTrue, gttFalse, gttNull, gttThis, gttRightBracket];
+  TAKES_OPERAND = [gttLeftParen, gttLeftBracket, gttLeftBrace,
+    gttTemplateHead, gttTemplateMiddle, gttComma, gttColon, gttSemicolon,
+    gttQuestion, gttAssign, gttArrow, gttPlus, gttMinus, gttStar,
+    gttEqual, gttNotEqual, gttAnd, gttOr, gttNullishCoalescing];
+  // Where a '{' opens an object or an object type, never a block: a label, a
+  // case, a type alias or an arrow function can stand before the others. So it
+  // does after a ':' inside parentheses or an object.
+  BEFORE_OBJECT = TAKES_OPERAND + [gttAs] -
+    [gttLeftBrace, gttColon, gttSemicolon, gttAssign, gttArrow];
+  STATEMENT_HEADS = [gttIf, gttWhile, gttFor, gttWith];
+var
+  I, Depth: Integer;
+  // Whether the group of each '(', '{' and substitution that is open is an
+  // operand, and whether the token before the current one ends an operand.
+  Operands: array of Boolean;
+  Ends: Boolean;
+  Before, Token: TGocciaToken;
+
+  procedure Open(const AIsOperand: Boolean);
+  begin
+    if Depth = Length(Operands) then
+      SetLength(Operands, Depth * 2 + 8);
+    Operands[Depth] := AIsOperand;
+    Inc(Depth);
+    Ends := False;
+  end;
+
+begin
+  if FTokens.SlashRun(FScannedGroupStart, FTokens.Count).Count = 0 then
+    Exit(True);
+  Depth := 0;
+  Operands := nil;
+  Ends := False;
+  // The scan of a type starts past the first token.
+  for I := FScannedGroupStart to FTokens.Count - 1 do
+  begin
+    Before := FTokens.At(I - 1);
+    Token := FTokens.At(I);
+    if ((Token.TokenType = gttRegex) and
+        not (Before.TokenType in TAKES_OPERAND)) or
+       ((Token.TokenType in SLASH_TOKENS - [gttRegex]) and not Ends) then
+      Exit(False);
+    case Token.TokenType of
+      gttLeftParen:
+        // `for await (`
+        Open(not ((Before.TokenType in STATEMENT_HEADS) or
+          (Before.Lexeme = KEYWORD_AWAIT)));
+      gttLeftBrace:
+        Open((Before.TokenType in BEFORE_OBJECT) or
+          ((Before.TokenType = gttColon) and (Depth > 0) and
+           Operands[Depth - 1]));
+      gttTemplateHead, gttTemplateMiddle:
+        Open(False);
+      gttRightParen, gttRightBrace:
+        begin
+          Ends := Depth > 0;
+          if Ends then
+          begin
+            Dec(Depth);
+            Ends := Operands[Depth];
+          end;
+        end;
+      // After an operand on its line each is a postfix.
+      gttNot, gttIncrement, gttDecrement:
+        Ends := Ends and not HasLineTerminatorBetween(Before, Token);
+      gttIdentifier:
+        Ends := (Token.Lexeme <> KEYWORD_AWAIT) and
+          (Token.Lexeme <> KEYWORD_YIELD) and (Token.Lexeme <> KEYWORD_OF) and
+          (Token.Lexeme <> KEYWORD_IS);
+    else
+      Ends := Token.TokenType in ENDS_OPERAND;
+    end;
+  end;
+  Result := True;
+end;
+
+// At a lexer error in a group being scanned: ends the scans of all of them
+// (EGocciaUnpairedGroup) when any other reading of the tokens meets it too.
+procedure TGocciaParser.EndGroupScansAtLexerError;
+begin
+  if (FScannedGroupStart < 0) or FLexer.ScansGoalSensitiveToken or
+     not ScannedGroupsLexAlike then
+    Exit;
+  // The error left the lexer past the character that starts no token; the
+  // caller of the outermost scan is to meet the error there.
+  FLexer.SkipTo(FTokens.At(FTokens.Count - 1).EndOffset, FTokens.Count);
+  raise EGocciaUnpairedGroup.Create('');
+end;
+
 // Where the group or the template with substitutions at the cursor closes, for
 // a scan that goes over the tokens by index; the cursor stays. -1 when its
 // brackets do not pair by their kinds, or it does not close: the caller then
@@ -19240,11 +19355,7 @@ end;
 // outermost ends there (EGocciaUnpairedGroup) and its caller steps over the
 // tokens. Each level finding that out by itself would go over the rest of the
 // source again. That holds where every token since the outermost group's start
-// lexes alike whoever reads it; one reading's division can be another's
-// regular expression that holds the bracket. A '/' after a name that is no
-// operator (`await`, `yield`, the `of` of a loop), a literal, a
-// ']' or the ')' of anything but a statement's head always divides, and one
-// after an operator or an opening bracket never does.
+// lexes alike whoever reads it (ScannedGroupsLexAlike).
 function TGocciaParser.ScannedGroupClose(var AScannedUntil: Integer;
   const ACounted: Boolean): Integer;
 const
@@ -19287,66 +19398,6 @@ var
     with FGroupLexerErrors[AIndex] do
       raise TGocciaLexerError.Create(Text, Line, Column, FFileName,
         FSourceLines, Suggestion);
-  end;
-
-  function LexesAlike: Boolean;
-  const
-    ENDS_OPERAND = [gttNumber, gttBigInt, gttString, gttTemplate,
-      gttTemplateTail, gttTrue, gttFalse, gttNull, gttThis, gttRightBracket];
-    TAKES_OPERAND = [gttLeftParen, gttLeftBracket, gttLeftBrace,
-      gttTemplateHead, gttTemplateMiddle, gttComma, gttColon, gttSemicolon,
-      gttQuestion, gttAssign, gttArrow, gttPlus, gttMinus, gttStar,
-      gttEqual, gttNotEqual, gttAnd, gttOr, gttNullishCoalescing];
-    STATEMENT_HEADS = [gttIf, gttWhile, gttFor, gttWith];
-  var
-    I, Depth: Integer;
-    // Whether each '(' that is open starts a statement's head, and whether the
-    // last one that closed did.
-    Heads: array of Boolean;
-    Head: Boolean;
-    Before: TGocciaToken;
-  begin
-    if FTokens.SlashRun(FScannedGroupStart, FTokens.Count).Count = 0 then
-      Exit(True);
-    Depth := 0;
-    Heads := nil;
-    Head := True;
-    for I := FScannedGroupStart + 1 to FTokens.Count - 1 do
-      if FTokens.At(I).TokenType = gttLeftParen then
-      begin
-        if Depth = Length(Heads) then
-          SetLength(Heads, Depth * 2 + 8);
-        // `for await (`
-        Heads[Depth] := (FTokens.At(I - 1).TokenType in STATEMENT_HEADS) or
-          (FTokens.At(I - 1).Lexeme = KEYWORD_AWAIT);
-        Inc(Depth);
-      end
-      else if FTokens.At(I).TokenType = gttRightParen then
-      begin
-        Head := Depth = 0;
-        if Depth > 0 then
-        begin
-          Dec(Depth);
-          Head := Heads[Depth];
-        end;
-      end
-      else if FTokens.At(I).TokenType in SLASH_TOKENS then
-      begin
-        Before := FTokens.At(I - 1);
-        if FTokens.At(I).TokenType = gttRegex then
-        begin
-          if not (Before.TokenType in TAKES_OPERAND) then
-            Exit(False);
-        end
-        else if not (Before.TokenType in ENDS_OPERAND) and
-                ((Before.TokenType <> gttRightParen) or Head) and
-                ((Before.TokenType <> gttIdentifier) or
-                 (Before.Lexeme = KEYWORD_AWAIT) or
-                 (Before.Lexeme = KEYWORD_YIELD) or
-                 (Before.Lexeme = KEYWORD_OF)) then
-          Exit(False);
-      end;
-    Result := True;
   end;
 
 begin
@@ -19394,7 +19445,7 @@ begin
         if FTokens[Start].TokenType = gttTemplateHead then
           FTokens.RecordGroup(Start, Result);
       end
-      else if not Outermost and LexesAlike then
+      else if not Outermost and ScannedGroupsLexAlike then
         raise EGocciaUnpairedGroup.Create('')
       else if FCurrent < FTokens.Count then
         Keep(FCurrent - Start, FTokens[FCurrent].StartOffset, -1)
@@ -19403,15 +19454,8 @@ begin
     except
       on E: TGocciaLexerError do
       begin
-        if not Outermost and LexesAlike and
-           not FLexer.ScansGoalSensitiveToken then
-        begin
-          // The error left the lexer past the character that starts no token;
-          // the caller of the outermost scan is to meet the error there.
-          FLexer.SkipTo(FTokens.At(FTokens.Count - 1).EndOffset,
-            FTokens.Count);
-          raise EGocciaUnpairedGroup.Create('');
-        end;
+        if not Outermost then
+          EndGroupScansAtLexerError;
         Keep(0, -1, KeptLexerError(E));
         raise;
       end;
@@ -19477,8 +19521,8 @@ function TypeOperatorContinuesType(const AToken: TGocciaToken): Boolean;
   forward;
 
 // Keywords that begin a statement or a prefix expression operand rather than
-// continuing a preceding operand or complete type. Shared by
-// SkipTypeExpression and ValidateTypeSyntaxTokens.
+// continuing a preceding operand or complete type
+// (ValidateTypeSyntaxTokens).
 function IsStatementKeywordToken(const ATokenType: TGocciaTokenType): Boolean;
 begin
   case ATokenType of
@@ -20576,16 +20620,19 @@ end;
 // over. A type erases the expression, so a list ends there as TypeScript's
 // parser ends it (CanFollowErasedTypeArguments), in any file. In one that runs
 // (ARuns), the default of an arrow function's parameter, a list is what the
-// parse takes for one: `a < b > /[)]/g` compares there. Never raises.
+// parse takes for one: `a < b > /[)]/g` compares there. In a class's head
+// (AInClassHead) the list can be the clause's own, `implements D<T> {`, which
+// read as none would be read again from every level of a nest. Never raises.
 function TGocciaParser.TrySkipTypeExpressionCallTypeArguments(
   var AIndex: Integer; const ALastIndex: Integer;
-  const AUseLexer, ARuns: Boolean;
+  const AUseLexer, ARuns, AInClassHead: Boolean;
   const AStarts: TGocciaTypeArgumentStarts): Boolean;
 var
   SavedCurrent: Integer;
   SavedLexer: TGocciaLexerCheckpoint;
   DummyRanges: TGocciaTypeRangeArray;
   Use: TGocciaTypeArgumentUse;
+  ListUses: TGocciaTypeArgumentUses;
   Matched, Instantiation: Boolean;
 begin
   Result := False;
@@ -20609,10 +20656,20 @@ begin
   // proportion to the square of its depth when the ranges are recorded.
   Inc(FTypeRangesDropped);
   try
-    if not ARuns then
-      Matched := TryReadTypeArgumentList([tauErased], AStarts, DummyRanges, Use)
-    else if FollowsNewCallee(AIndex) then
+    if ARuns and FollowsNewCallee(AIndex) then
       Matched := TryCollectNewExpressionTypeArguments(DummyRanges, AStarts)
+    else if not ARuns or (AInClassHead and not FollowsPreprocessorText) then
+    begin
+      if not ARuns then
+        ListUses := [tauErased]
+      else if FAllowsTypeScriptOnlySyntax then
+        ListUses := [tauCall, tauInstantiation]
+      else
+        ListUses := [];
+      if AInClassHead then
+        Include(ListUses, tauHeritage);
+      Matched := TryReadTypeArgumentList(ListUses, AStarts, DummyRanges, Use);
+    end
     else
       Matched := TryCollectCallExpressionTypeArguments(DummyRanges,
         Instantiation, False, AStarts);
@@ -21292,7 +21349,7 @@ var
               ProbeTypeArgumentStarts := LocalTypeArgumentStarts;
             end;
             if TrySkipTypeExpressionCallTypeArguments(ScanIndex, ALastIndex,
-                 AUseLexer, ARuns, ProbeTypeArgumentStarts) then
+                 AUseLexer, ARuns, False, ProbeTypeArgumentStarts) then
             begin
               AppendUnit(csukOtherTypeToken, ProbeToken.Span.StartOffset);
               PreviousWasCloseParenthesis := False;
@@ -22002,7 +22059,8 @@ begin
               ActiveTypeArgumentStarts := LocalTypeArgumentStarts;
             end;
             if TrySkipTypeExpressionCallTypeArguments(AIndex, ALastIndex,
-                 AUseLexer, ARuns, ActiveTypeArgumentStarts) then
+                 AUseLexer, ARuns, ClassHeads > 0, ActiveTypeArgumentStarts)
+            then
             begin
               if AIndex > 0 then
                 PreviousToken := FTokens[AIndex - 1]
@@ -26401,7 +26459,7 @@ begin
       if Raised then
         FLexer.RestoreCheckpoint(SavedLexer)
       else
-        DropFailedListTokens(SavedLexer);
+        DropFailedListTokens(SavedLexer, tauHeritage in AUses);
   end;
 end;
 
@@ -26411,26 +26469,38 @@ end;
 // be one, those that read alike there stay (DropGoalSensitiveTokens): the scan
 // of the key then steps over the groups recorded among them, where lexing the
 // rest of a nest of keys again from every level took time in proportion to the
-// square of its depth.
+// square of its depth. So do those of a list in a class's head (AInClassHead),
+// where a '<' is no operator and the clause's own reader goes over them next.
+//
+// All of them stay after a '<<' that opens the head of a generic function type
+// (ReadsGenericFunctionTypeHead): the '=>' of that head makes any other reading
+// of the '<<' an error, and a nest of such lists around a key that is no whole
+// expression would be read twice from every level.
 procedure TGocciaParser.DropFailedListTokens(
-  const ABefore: TGocciaLexerCheckpoint);
+  const ABefore: TGocciaLexerCheckpoint; const AInClassHead: Boolean);
 begin
-  if FKeysScanned = 0 then
+  if (ABefore.TokenCount < FTokens.Count) and
+     IsGenericFunctionTypeLeftShift(FCurrent) then
+    Exit;
+  if (FKeysScanned = 0) and not AInClassHead then
   begin
     FLexer.RestoreCheckpoint(ABefore);
     Exit;
   end;
   DropGoalSensitiveTokens(ABefore.TokenCount);
-  if (FTokens.Count > ABefore.TokenCount) and
+  if (FKeysScanned > 0) and (FTokens.Count > ABefore.TokenCount) and
      (FTokens.At(FTokens.Count - 1).EndOffset > FKeptTokensEnd) then
     FKeptTokensEnd := FTokens.At(FTokens.Count - 1).EndOffset;
 end;
 
 // The first token from index AFrom on that another reading may lex otherwise,
 // or the end of the tokens: a slash or a template's part, which depends on the
-// lexical goal, a '<<' taken for two lists or a '>' split off a longer
-// operator, each outside a recorded group. Such a group was lexed as an
-// expression is, and a scan steps over it whole.
+// lexical goal, or a '>' split off a longer operator, each outside a recorded
+// group. Such a group was lexed as an expression is, and a scan steps over it
+// whole. The tokens between a '<<' and the '>' recorded with it
+// (ReadsGenericFunctionTypeHead) are types', so they are looked at one by one;
+// the pair itself stays, since the '=>' that it was recorded for follows
+// whoever reads the '<<'.
 function TGocciaParser.GoalSensitiveTokenFrom(const AFrom: Integer): Integer;
 const
   GOAL_SENSITIVE_TOKENS = [gttRegex, gttSlash, gttSlashAssign, gttTemplateHead,
@@ -26449,12 +26519,9 @@ begin
     if Result = NextSplit then
       Exit;
     CloseIndex := FTokens.GroupClose(Result);
-    if CloseIndex > Result then
-    begin
-      if FTokens.At(Result).TokenType = gttLeftShift then
-        Exit;
-      Result := CloseIndex;
-    end
+    if (CloseIndex > Result) and
+       (FTokens.At(Result).TokenType <> gttLeftShift) then
+      Result := CloseIndex
     else if FTokens.At(Result).TokenType in GOAL_SENSITIVE_TOKENS then
       Exit;
     Inc(Result);

@@ -18557,6 +18557,10 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // A decorator's expression takes no '[' (TS1109): one starts a member's
       // computed name.
       ["an element access in a decorator", "let v: { [@a['b'] class {}]: 1 };", "Expected expression", 13],
+      ["an element access after 'new' in a decorator", "let v: { [@new a['b'] class {}]: 1 };", "Expected expression", 17],
+      ["an element access in an object literal in a decorator", "let v: { [@{ a: b['c'] } class {}]: 1 };", 'Unexpected "[" in expression', 18],
+      // `await` names no parameter in an async function (TS1005).
+      ["'await' as an async arrow function's parameter in an async function", "let v: { [async () => async await => a]: 1 };", 'Unexpected "await" in expression', 29],
       // The error that stands first, as in TypeScript (TS1005).
       ["two operands before a ';' in a key", "type V = { [a b; c]: 1 };", 'Unexpected "b" in expression', 15],
       ["an assignment to a shift", "let v: (p = a <<b>>= a, q = 1) => void;", 'Unexpected ">>=" in expression', 18],
@@ -18604,6 +18608,11 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // checked: code after either would be erased.
       ["a ')' left out 9,000 levels deep in a type alias", `type T = { [${"(".repeat(9_000)}a${")".repeat(8_999)}]: 1 };`, 'Unexpected "]" in type syntax'],
       ["a '(' that nothing closes 9,000 levels deep in a type alias", `type T = [(p = ${"(".repeat(9_000)}a${")".repeat(8_999)}`, "Unclosed \"(\" in type syntax"],
+      ["a ']' that closes none of 9,000 '('", `let v: { [${"(".repeat(9_000)}a]: 1 };`, 'Unexpected "]" in type syntax'],
+      // The nesting levels that a string's error left open counted toward the
+      // nesting limit, and past it crashed the parser.
+      ["64 levels of templates around a string that is not closed", "let v: { [" + "`${".repeat(64) + "'", "String literals cannot contain unescaped line terminators"],
+      ["80 levels of templates and asserted keys around a string that is not closed", "let v: { [" + "`${{} / a as { [".repeat(80) + "'", "String literals cannot contain unescaped line terminators"],
       ["a ';' after a default 9,000 levels deep", `let v: (p = ${"(".repeat(9_000)}a${")".repeat(9_000)}; f(1)) => void;`, 'Expected "," after a default, found ";"'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
@@ -18660,7 +18669,12 @@ const work = (text) => {
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
       // #3773: a nest that a bracket, a string or nothing ends is given up at
       // the innermost level for all of them, and what a look ahead read of a
-      // group stays. The first two took time that grew exponentially.
+      // group stays, and an 'implements' list is read once. One read of the
+      // larger size takes 0.4 to 1.2 times as long as eight of the smaller on
+      // x86_64 Linux; before #3773 the rows took 3.6 to 8.9 times as long, but
+      // for these: the three with templates in conditional arrow functions and
+      // the two with '<<' did not finish, and the unbroken 'implements' lists
+      // were refused.
       ["templates and asserted keys in conditional arrow functions", 8, false, { ...inKey, open: "a ? (x): { [`${a as { [", inner: "a", close: "]: 1 }}`]: 1 } => 1 : 2" }],
       ["templates and asserted keys in conditional arrow functions, around a stray ')'", 8, true, { ...inKey, open: "a ? (x): { [`${a as A<B<{ [", inner: "a)", close: "]: 1 }>>}`]: 1 } => 1 : 2" }],
       ["asserted keys that nothing closes", 60, true, { ...inKey, open: "a as { [", inner: "a", close: "" }],
@@ -18673,6 +18687,10 @@ const work = (text) => {
       ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
       ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
       ["classes with type arguments in their superclass in templates", 30, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
+      ["asserted keys and keys in 'implements' lists", 30, false, { ...inKey, open: "class implements D<{ [a as { [", inner: "1", close: "]: 1 }]: 1 }> {}" }],
+      ["asserted keys and keys in 'implements' lists that end in an error", 5, true, { ...inKey, open: "class implements D<{ [a as { [", inner: "a +", close: "]: 1 }]: 1 }> {}" }],
+      ["keys in lists that open with '<<' that end in an error", 60, true, { ...inKey, open: "f<<T extends { [", inner: "a +", close: "]: 1 }>(x: T) => T>(1)" }],
+      ["asserted keys after divisions of an object in lists that open with '<<', that nothing closes", 30, true, { ...inKey, open: "f<<T extends { [{} / a as { [", inner: "a", close: "" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
   } finally {
