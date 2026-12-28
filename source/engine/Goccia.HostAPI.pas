@@ -3561,8 +3561,10 @@ end;
 
 procedure TReadPolicy.EnterPackage(const Dir, FileName: string);
 begin
-  if Literal and (Dir <> '') and not Resolver.IsProviderPackagePath(FileName) then
-    PackageDir := CanonicalCapabilityPath(Dir);
+  if not Literal or (Dir = '') or Resolver.IsProviderPackagePath(FileName) then Exit;
+  PackageDir := CanonicalCapabilityPath(Dir);
+  { a link in node_modules does not open the project's .goccia cache either }
+  if (Root <> '') and IsPathWithinScope(PackageDir, Root) and not IsProjectGraph(PackageDir) then PackageDir := '';
 end;
 
 procedure TReadPolicy.KeepPackage;

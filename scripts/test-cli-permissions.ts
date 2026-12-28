@@ -819,10 +819,13 @@ console.log("A package a granted node_modules scope finds outside the project is
       expectIncludes(root.stdout, "root:outside", "a linked workspace root");
       expectIncludes(root.combined, "PermissionDenied: read: ../outside.js", "a project file beside its linked workspace root");
 
-      // Nor does it open the provider package cache in it, by a name or from its own file.
+      // Nor does a link open the provider package cache: one to a package around it, by a name or from that
+      // package's own file, or one into it.
       const cached = "app/.goccia/packages/p/f.js";
       add(tmp, { [cached]: 'export default "cached";\n', "cache.js": `export { default } from "./${cached}";\n` });
-      for (const [specifier, refusal] of [[`root/${cached}`, `root/${cached}`], ["root/cache.js", `./${cached}`]]) {
+      add(join(project, ".goccia", "packages", "p"), { "package.json": '{"name": "p", "main": "f.js"}' });
+      symlinkSync(join(project, ".goccia", "packages", "p"), join(project, "node_modules", "cached"));
+      for (const [specifier, refusal] of [[`root/${cached}`, `root/${cached}`], ["root/cache.js", `./${cached}`], ["cached", "cached"]]) {
         const cache = imports(`import c from "${specifier}";\nconsole.log(c);\n`);
         expectExit(cache, 1, `the provider package cache by ${specifier}`);
         expectIncludes(cache.combined, `PermissionDenied: read: ${refusal}`, `the provider package cache by ${specifier}`);
