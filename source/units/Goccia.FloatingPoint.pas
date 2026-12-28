@@ -48,12 +48,18 @@ const
 
 function GetFPCR: LongWord;
 procedure SetFPCR(const AValue: LongWord);
+function GetFPSR: LongWord;
+procedure SetFPSR(const AValue: LongWord);
 {$ENDIF}
 
 procedure EnterGocciaFloatingPointScope(
   out AState: TGocciaFloatingPointState);
 procedure LeaveGocciaFloatingPointScope(
   const AState: TGocciaFloatingPointState);
+
+{ Masks every exception on the calling thread, for good, and changes nothing
+  else: an operation then gives NaN or an infinity instead of a trap. }
+procedure MaskFloatingPointExceptions;
 
 implementation
 
@@ -66,6 +72,10 @@ implementation
   process, and each thread that FPC starts afterwards begins with it. The
   scope's settings belong to the calling thread alone, so on these processors
   it loads the registers itself and leaves what is stored as it was. }
+
+const
+  ALL_EXCEPTIONS = [exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
+    exUnderflow, exPrecision];
 
 {$IF DEFINED(FPC) AND (DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_X86))}
 const
@@ -121,6 +131,12 @@ begin
   LoadControlWord(AState.ControlWord);
   LoadVectorControl(AState.VectorControl);
 end;
+
+procedure MaskFloatingPointExceptions;
+begin
+  LoadControlWord(Get8087CW or X87_EXCEPTION_MASKS);
+  LoadVectorControl(GetMXCSR or MXCSR_EXCEPTION_MASKS);
+end;
 {$ELSEIF DEFINED(FPC) AND DEFINED(GOCCIA_CPU_AARCH64)}
 const
   FPCR_ROUNDING_MODE = LongWord(3) shl 22;
@@ -159,8 +175,7 @@ begin
   AState.Status := GetFPSR;
   AState.ExceptionMask := softfloat_exception_mask;
   AState.RoundingMode := softfloat_rounding_mode;
-  softfloat_exception_mask := [exInvalidOp, exDenormalized, exZeroDivide,
-    exOverflow, exUnderflow, exPrecision];
+  softfloat_exception_mask := ALL_EXCEPTIONS;
   softfloat_rounding_mode := rmNearest;
   SetFPCR(AState.Control and
     not (FPCR_TRAPS or FPCR_ROUNDING_MODE or FPCR_FLUSH_TO_ZERO));
@@ -169,11 +184,17 @@ end;
 procedure LeaveGocciaFloatingPointScope(
   const AState: TGocciaFloatingPointState);
 begin
-  { The status first: a flag of the engine's must not trap. }
-  SetFPSR(AState.Status);
   SetFPCR(AState.Control);
+  { The host's exception flags, without those of the engine's arithmetic. }
+  SetFPSR(AState.Status);
   softfloat_rounding_mode := AState.RoundingMode;
   softfloat_exception_mask := AState.ExceptionMask;
+end;
+
+procedure MaskFloatingPointExceptions;
+begin
+  softfloat_exception_mask := ALL_EXCEPTIONS;
+  SetFPCR(GetFPCR and not FPCR_TRAPS);
 end;
 {$ELSE}
 procedure EnterGocciaFloatingPointScope(
@@ -183,8 +204,7 @@ begin
   AState.RoundingMode := GetRoundMode;
   AState.PrecisionMode := GetPrecisionMode;
 
-  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow,
-    exUnderflow, exPrecision]);
+  SetExceptionMask(ALL_EXCEPTIONS);
   SetRoundMode(rmNearest);
   SetPrecisionMode(pmDouble);
 end;
@@ -195,6 +215,11 @@ begin
   SetPrecisionMode(AState.PrecisionMode);
   SetRoundMode(AState.RoundingMode);
   SetExceptionMask(AState.ExceptionMask);
+end;
+
+procedure MaskFloatingPointExceptions;
+begin
+  SetExceptionMask(ALL_EXCEPTIONS);
 end;
 {$ENDIF}
 

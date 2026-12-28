@@ -105,11 +105,12 @@ end;
 
 { Free Pascal starts each thread with the settings that a setter stored last,
   on whichever thread. The host's own, which the scope puts back, are not for
-  a thread that the engine starts later. }
+  a thread that the engine starts later, and nor are those that making an
+  engine leaves on the thread. }
 procedure TFloatingPointTests.TestScopeLeavesThreadsStartedLaterAlone;
 var
-  OriginalMask, Mask: TGocciaExceptionMask;
-  OriginalRounding, Rounding: TGocciaRoundingMode;
+  OriginalMask, HostMask, Mask: TGocciaExceptionMask;
+  OriginalRounding, HostRounding, Rounding: TGocciaRoundingMode;
   FloatingPointState: TGocciaFloatingPointState;
 begin
   OriginalMask := GetExceptionMask;
@@ -121,6 +122,9 @@ begin
     RunSettingsThread(Mask, Rounding);
     EnterGocciaFloatingPointScope(FloatingPointState);
     LeaveGocciaFloatingPointScope(FloatingPointState);
+    MaskFloatingPointExceptions;
+    HostMask := GetExceptionMask;
+    HostRounding := GetRoundMode;
     RunSettingsThread(Mask, Rounding);
   finally
     SetExceptionMask(OriginalMask);
@@ -128,6 +132,11 @@ begin
   end;
   Expect<Boolean>(Mask = USUAL_MASK).ToBe(True);
   Expect<Boolean>(Rounding = rmNearest).ToBe(True);
+  { Masking for good, as making an engine does, changes this thread's mask and
+    nothing else of it. }
+  Expect<Boolean>(HostMask = [exInvalidOp, exDenormalized, exZeroDivide,
+    exOverflow, exUnderflow, exPrecision]).ToBe(True);
+  Expect<Boolean>(HostRounding = rmUp).ToBe(True);
 end;
 
 {$IFDEF GOCCIA_FLUSH_TO_ZERO_CONTROL}
@@ -139,6 +148,9 @@ const
   TWO_POW_MINUS_1060 = UInt64($0000000000004000); // Subnormal.
   TWO_POW_100 = UInt64($4630000000000000);
   TWO_POW_MINUS_960 = UInt64($03F0000000000000);
+  {$IF DEFINED(GOCCIA_CPU_AARCH64)}
+  FPSR_INEXACT = LongWord($10); // An operation had no exact result.
+  {$ENDIF}
 
 var
   // Globals, so the compiler cannot fold the products below.
@@ -146,10 +158,13 @@ var
 
 { A host may run with flush-to-zero set, as audio and graphics code often
   does. Inside the scope a subnormal result and a subnormal operand keep
-  their values, and leaving it gives the host its exact register back. }
+  their values, and leaving it gives the host its exact registers back. }
 procedure TFloatingPointTests.TestScopeUnderflowsGraduallyUnderHostFlushToZero;
 var
   Original, HostControl, Restored: LongWord;
+  {$IF DEFINED(GOCCIA_CPU_AARCH64)}
+  HostStatus, RestoredStatus: LongWord;
+  {$ENDIF}
   FloatingPointState: TGocciaFloatingPointState;
   Product, Scaled: Double;
   {$IF DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_X86)}
@@ -165,6 +180,8 @@ begin
   Original := GetFPCR;
   HostControl := Original or FPCR_FLUSH_TO_ZERO;
   SetFPCR(HostControl);
+  HostStatus := GetFPSR and not FPSR_INEXACT;
+  SetFPSR(HostStatus);
   {$ELSE}
   Original := GetMXCSR;
   // Flush-to-zero, denormals-are-zero and rounding toward -Infinity, set in
@@ -180,6 +197,10 @@ begin
     try
       Product := NormalFactor * SmallFactor;
       Scaled := SubnormalOperand * ScaleFactor;
+      {$IF DEFINED(GOCCIA_CPU_AARCH64)}
+      // As an operation without an exact result does.
+      SetFPSR(GetFPSR or FPSR_INEXACT);
+      {$ENDIF}
       {$IF DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_X86)}
       // FPC's thread start loads these process-wide defaults, so the scope's
       // settings must not reach them.
@@ -191,6 +212,7 @@ begin
     end;
     {$IF DEFINED(GOCCIA_CPU_AARCH64)}
     Restored := GetFPCR;
+    RestoredStatus := GetFPSR;
     {$ELSE}
     Restored := GetMXCSR;
     {$ENDIF}
@@ -206,6 +228,9 @@ begin
   Expect<UInt64>(DoubleToBits(Product)).ToBe(TWO_POW_MINUS_1060);
   Expect<UInt64>(DoubleToBits(Scaled)).ToBe(TWO_POW_MINUS_960);
   Expect<UInt64>(Restored).ToBe(HostControl);
+  {$IF DEFINED(GOCCIA_CPU_AARCH64)}
+  Expect<UInt64>(RestoredStatus).ToBe(HostStatus);
+  {$ENDIF}
   {$IF DEFINED(GOCCIA_CPU_X86_64) OR DEFINED(GOCCIA_CPU_X86)}
   Expect<UInt64>(ScopeDefaultVectorControl).ToBe(DefaultVectorControl);
   Expect<UInt64>(ScopeDefaultControlWord).ToBe(DefaultControlWord);
