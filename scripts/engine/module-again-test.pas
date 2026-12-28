@@ -15,9 +15,6 @@ uses
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem;
 
-type
-  ECheckFailed = class(Exception);
-
 var
   Dir: string;
   Engine: TGocciaEngine;
@@ -37,7 +34,9 @@ end;
 
 procedure Check(ACondition: Boolean; const What: UnicodeString);
 begin
-  if not ACondition then raise ECheckFailed.Create(UTF8Encode(What));
+  if ACondition then Exit;
+  WriteLn(ErrOutput, 'Module again: ', What);
+  ExitCode := 1;
 end;
 
 { R is a run that ended well with Want as its value }
@@ -71,7 +70,7 @@ begin
   RunMain('"after an error";');
   Gives('after an error', 'a run after one that threw');
   RunMain('const = 1;');
-  Fails('SyntaxError', 'a source that does not parse');
+  Fails('Expected variable name', 'a source that does not parse');
   RunMain('import { nothing } from "./counts.mjs"; nothing;');
   Fails('nothing', 'a source that does not link');
   RunMain('const a = await Promise.resolve("awaited"); a;');
@@ -151,7 +150,7 @@ var
   Bytes: TBytes;
 begin
   Check(Engine.CompileArtifact(Dir + 'main.mjs', Source, Bytes, R), 'compiling: ' + R.ErrorMessage);
-  SetString(Result, PAnsiChar(@Bytes[0]), Length(Bytes));
+  SetString(Result, PAnsiChar(Bytes), Length(Bytes));
 end;
 
 procedure CheckArtifacts;
@@ -180,20 +179,12 @@ begin
       Engine.ProjectRoot := Dir;
       Engine.SourceKind := gskModule;
       Engine.ResultForm := grfString;
-      try
-        CheckSources;
-        CheckImports;
-        CheckWhatStays;
-        CheckSteps;
-        CheckArtifacts;
-        WriteLn('Module again: passed');
-      except
-        on E: ECheckFailed do
-        begin
-          WriteLn(ErrOutput, 'Module again: ', E.Message);
-          ExitCode := 1;
-        end;
-      end;
+      CheckSources;
+      CheckImports;
+      CheckWhatStays;
+      CheckSteps;
+      CheckArtifacts;
+      if ExitCode = 0 then WriteLn('Module again: passed');
     finally
       Engine.Free;
     end;
