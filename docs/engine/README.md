@@ -420,8 +420,7 @@ destination it refuses is audited, as a `net.fetch` deny
 whose deadline passed, and while a request is in flight it waits for it before firing timers: the engine's timers do not
 keep real time, so an `AbortSignal.timeout` timer would otherwise abort the request as soon as the loop went idle.
 The wait wakes at a signal's deadline and at the run's timeout. A timer that is due while a request is in flight
-fires after the request settles. A request that a [function of the host's](../embedding.md#a-function-that-answers)
-answers is the exception: the function runs on the engine's own thread and may use timers, so they go on.
+fires after the request settles, but a request that a [host's function](../embedding.md#a-function-that-answers) answers delays none.
 
 ### Coverage
 
