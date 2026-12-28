@@ -84,7 +84,11 @@ of the medians against the program as it was:
   Moved apart by 1 to 33, 48, 64 and 80 bytes more, they were slow at 16, 32, 48, 64 and 80, in between at 15 and 17, and
   fast at the others. What in the processor does it is not known. A change of an instruction's length can bring it about
   or end it, so compare such a loss at other distances before looking for more work.
-- A program's compiled code runs as fast as before.
+- A program runs the 438 benchmarks at 1.001 to 1.008 times its speed before (geometric means on ten machines with five
+  models of processor, five layouts of the program each). Benchmarks that read a missing property gain 11 to 51%. Some
+  short ones lose: `recursive sum to 50` of `closures.js` up to 7% on an Intel Xeon 8573C, where it depends on the place
+  of its code, the parsers of `csv.js` up to 7% on the same processor, and `await` in `async-await.js` up to 8% on an
+  EPYC 7763. No benchmark's ranges lie apart on the slower side on more than two of the five models.
 - A library runs scripts compiled, at 0.84 to 0.88 of the program's speed on the 438 benchmarks, depending on the
   processor. Compiled code is not what differs. The engine's own Pascal code asks the system for the address of its
   variables once in each routine that uses one (`__tls_get_addr`), and small routines, such as those that allocate or
