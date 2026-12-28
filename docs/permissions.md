@@ -10,7 +10,7 @@
 
 - **One immutable set per engine** — `TGocciaCapabilities` grants `read`, `net`, `ffi`, and `import`; the engine receives it at construction and never changes it
 - **Deny by default, deny wins** — an engine created without a set gets `None`, and a deny always beats an allow regardless of the order they were added in
-- **The module graph is exempt** — static imports with literal specifiers of files inside the project need no `read` grant; every other host read does
+- **The module graph is exempt** — static imports with literal specifiers of files inside the project or a package `import` grants need no `read` grant; every other host read does
 - **Nested contexts only narrow** — ShadowRealm children, sandbox `runScript` children, and test262 realms inherit their parent's set and can never reach more
 - **Denials are catchable and auditable** — a denied operation fails with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) naming the capability and the requested scope, never a host path, and emits an audit event
 - **One command-line grammar** — `--allow-<cap>[=scope,...]` and `--deny-<cap>[=scope,...]`, a `permissions` block in config files, and `--max-*` limits with units
@@ -194,13 +194,13 @@ bare specifier resolved to through the `import` capability, nor a literal import
 made by a file of that package (not of the project) that stays inside its canonical
 root. A path that merely contains a `node_modules` segment is no grant: a relative or
 absolute import of `./node_modules/x/file` is judged like any other path, by
-where it canonically lives. Nor is the provider package cache: a path inside
-any `.goccia` directory of the project is outside the exemption, and its
+where it canonically lives. Nor is the provider package cache: a path inside any
+`.goccia` directory of the project or the package is outside the exemption, and its
 files load without a read grant only as a resolved provider package. For the
 command-line programs the project is the directory of the nearest `goccia.json`,
 `goccia.json5` or `goccia.toml` above the entry file, or the entry file's own.
-A Pascal host names it in `TGocciaEngine.ProjectRoot`; until it does, no file is
-exempt ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)).
+A Pascal host names it in `TGocciaEngine.ProjectRoot`; until it does, only a
+package's files are exempt ([ADR 0348](adr/0348-a-pascal-host-names-the-folder-a-script-s-imports-may-read.md)).
 
 Everything else needs a `read` grant covering the canonical path:
 
@@ -247,9 +247,9 @@ but refuses the extensionless computed `import("/x/mod")`, whose first candidate
 `/x/mod` it does not cover. Grant the directory, or write the extension.
 
 The path a request finally resolves to is judged again before any cache serves
-it. `import.meta.resolve` runs the same judgment, always as for a literal
-import, and when a candidate is refused answers with the unprobed URL instead:
-for an aliased specifier, the path the alias maps it to. It emits no `read` event.
+it. `import.meta.resolve` runs the same judgment, always as for a literal import (so a
+computed name can show which project file it finds), and when a candidate is refused
+answers with the unprobed URL: for an aliased one, its mapped path. It emits no `read` event.
 
 ## PermissionDenied
 
@@ -350,7 +350,7 @@ RunResult := Engine.Run('/srv/app/main.js', Source);
 | `.ExplainNetHostDenial` | The host-side reason a net host is refused, for audit |
 | `.ToJSON` | The layers, as `capabilities.effective` reports them |
 | `TGocciaEngine.Capabilities` | The engine's set, `TGocciaCapabilities.None` until the host sets it; set it before the host is prepared (later, it reaches module reads only). Module reads are judged by its `read` scopes and the module-graph exemption, `fetch` by its `net` scopes (a [`data:` URL](built-ins-fetch.md#data-urls) is answered locally), and the `FFI` global is installed when it grants `ffi` |
-| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set. Empty until then: no file is exempt. `DiscoverProjectRoot(FileName)` gives the one the command-line programs use for an entry |
+| `Engine.ProjectRoot` | The exemption's project directory; in force from when it is set. Empty until then: only a granted package's files are exempt. `DiscoverProjectRoot(FileName)` gives the one the command-line programs use for an entry |
 | `Engine.FetchMaxResponseBytes` | Response-body ceiling for `fetch` (0 = default, 8 MiB) |
 | `Engine.AuditSink` | Receives each capability decision, during a run or between two ([Capability Audit](capability-audit.md)) |
 

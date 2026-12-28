@@ -721,12 +721,24 @@ console.log("import.meta.resolve is judged as an import is, and tells nothing of
     same(answers(["named", "./x.js", "@/lib/x"], "--deny-read=project/lib"), ["project/lib/x", "project/lib/x.js", "project/lib/x"], "mapped project files under a deny scope");
 
     // A module loaded from its bytecode companion has its source's address.
-    expectExit(run(BUNDLER, [join(project, "lib", "x.js")]), 0, "a companion for lib/x.js");
-    same(answers(["named", "./x.js"], "--prefer-bytecode"), ["project/lib/x.js", "project/lib/x.js"], "mapped files with bytecode companions");
+    writeFileSync(join(project, "lib", "typed.ts"), "export default import.meta.url as string;\n");
+    writeFileSync(join(project, "lib", "gone.js"), "export default import.meta.url;\n");
+    for (const name of ["x.js", "typed.ts", "gone.js"]) {
+      expectExit(run(BUNDLER, [join(project, "lib", name)]), 0, `a companion for lib/${name}`);
+      if (!existsSync(join(project, "lib", name.replace(/\.\w+$/, ".gbc")))) throw new Error(`no companion for lib/${name}`);
+    }
+    rmSync(join(project, "lib", "gone.js"));
+    const compiled = ["named", "./x.js", "@/lib/typed", "@/lib/typed.js", "@/lib/gone"];
+    same(answers(compiled, "--prefer-bytecode"), ["x.js", "x.js", "typed.ts", "typed.ts", "gone.js"].map((name) => `project/lib/${name}`), "mapped files with bytecode companions");
+    writeFileSync(entry, 'import x from "named";\nimport t from "@/lib/typed";\nimport g from "@/lib/gone";\nconsole.log(["named", "@/lib/typed", "@/lib/gone"].map((s) => import.meta.resolve(s)).join() === [x, t, g].join());\n');
+    expectIncludes(run(RUNNER, ["--prefer-bytecode", entry], { cwd: tmp }).stdout, "true", "import.meta.resolve gives each companion's import.meta.url");
+    rmSync(join(project, "lib", "gone.gbc"));
 
     // A refused answer is no read, and no refusal to report.
     answers(outside, "--audit-log=resolve.jsonl");
     expectExcludes(readFileSync(join(tmp, "resolve.jsonl"), "utf8"), "secret", "import.meta.resolve of a refused path emits no event");
+    answers(outside, "--allow-read=secret", "--audit-log=allowed.jsonl");
+    expectExcludes(readFileSync(join(tmp, "allowed.jsonl"), "utf8"), '"read.file"', "import.meta.resolve of a granted path emits no event");
 
     // A sandbox's files are its own: the same answers, by its own paths.
     writeFileSync(entry, 'import at from "./x.js";\nconsole.log(at, ["./x.js", "named", "@/lib/gone"].map((s) => import.meta.resolve(s)).join(" "));\n');
@@ -802,10 +814,19 @@ console.log("A package a granted node_modules scope finds outside the project is
       // One that contains the project: the project's own files are still held to the project.
       add(tmp, { "package.json": '{"name": "root", "main": "root.js"}', "root.js": 'export { default } from "./outside.js";\n' });
       symlinkSync(tmp, join(project, "node_modules", "root"));
-      const root = imports('import r from "root";\nconsole.log(r);\nawait import("../outside.js");\n');
+      const root = imports('import r from "root";\nconsole.log(`root:${r}`);\nawait import("../outside.js");\n');
       expectExit(root, 1, "a project file beside its linked workspace root");
-      expectIncludes(root.stdout, "outside", "a linked workspace root");
+      expectIncludes(root.stdout, "root:outside", "a linked workspace root");
       expectIncludes(root.combined, "PermissionDenied: read: ../outside.js", "a project file beside its linked workspace root");
+
+      // Nor does it open the provider package cache in it, by a name or from its own file.
+      const cached = "app/.goccia/packages/p/f.js";
+      add(tmp, { [cached]: 'export default "cached";\n', "cache.js": `export { default } from "./${cached}";\n` });
+      for (const [specifier, refusal] of [[`root/${cached}`, `root/${cached}`], ["root/cache.js", `./${cached}`]]) {
+        const cache = imports(`import c from "${specifier}";\nconsole.log(c);\n`);
+        expectExit(cache, 1, `the provider package cache by ${specifier}`);
+        expectIncludes(cache.combined, `PermissionDenied: read: ${refusal}`, `the provider package cache by ${specifier}`);
+      }
     }
   } finally {
     clean(tmp);

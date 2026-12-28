@@ -20,9 +20,10 @@ type
 
 { the read capability over this thread's module graph (ADR 0122), as GocciaScript's loader judges it: a request's
   every host candidate, and the file it resolves to, is readable when no deny covers it and it is a literal import
-  inside ProjectRoot (outside its .goccia cache), inside the node_modules package a literal bare import resolved in
-  (for the package's own files too, whose literal imports stay in it), or covered by a read grant; a refusal throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are
-  never judged, nor are the loads a host makes for itself (Goccia.Modules TLoadRules). }
+  inside ProjectRoot or inside the node_modules package a literal bare import resolved in (for the package's own files
+  too, whose literal imports stay in it), outside every .goccia cache there, or covered by a read grant; a refusal
+  throws PermissionDenied naming the specifier. Off: no judgment. A sandbox's own files are never judged, nor are the
+  loads a host makes for itself (Goccia.Modules TLoadRules). }
 procedure SetReadPolicy(On: Boolean; const Caps: TGocciaCapabilities; const ProjectRoot: string;
   Audit: TGocciaReadAudit);
 { while On, what the host loads for a config (its module manifests, globals and host-environment modules) is read
@@ -3589,17 +3590,12 @@ begin
   until Packages.Find(Result, I);
 end;
 
-function TReadPolicy.IsPackageGraph(const Canonical: string): Boolean;
-begin
-  Result := (PackageDir <> '') and IsPathWithinScope(Canonical, PackageDir);
-end;
-
-{ inside the project and outside every .goccia directory in it }
-function TReadPolicy.IsProjectGraph(const Canonical: string): Boolean;
+{ inside Dir ('' for no directory) and outside every .goccia directory in it, whose files are provider packages }
+function InTree(const Canonical, Dir: string): Boolean;
 var Rel: string; I, Start: Integer;
 begin
-  if (Root = '') or not IsPathWithinScope(Canonical, Root) then Exit(False);
-  Rel := Copy(Canonical, Length(Root) + 1, MaxInt);
+  if (Dir = '') or not IsPathWithinScope(Canonical, Dir) then Exit(False);
+  Rel := Copy(Canonical, Length(Dir) + 1, MaxInt);
   Start := 1;
   for I := 1 to Length(Rel) + 1 do
     if (I > Length(Rel)) or (Rel[I] = PathDelim) then
@@ -3608,6 +3604,18 @@ begin
       Start := I + 1;
     end;
   Result := True;
+end;
+
+{ inside the request's package }
+function TReadPolicy.IsPackageGraph(const Canonical: string): Boolean;
+begin
+  Result := InTree(Canonical, PackageDir);
+end;
+
+{ inside the project }
+function TReadPolicy.IsProjectGraph(const Canonical: string): Boolean;
+begin
+  Result := InTree(Canonical, Root);
 end;
 
 function TReadPolicy.Verdict(const Canonical: string; Literal_, Guest: Boolean; out Denial: TReadDenial): Boolean;
@@ -4728,9 +4736,10 @@ end;
 
 { metaResolve(modulePath, argc, specifier, module): import.meta.resolve(specifier) of the module (its record's id) at
   modulePath, a host module's address or a file: URL. A specifier that an alias or import map maps, or a bare one, gives
-  the address of the module an import of it there loads; when that finds no file, or the read policy refuses it, which
-  tells the script nothing of the file, the path it is mapped to, and for an unmapped one the path of that name beside
-  the module. Any other relative or absolute specifier is its path as written, whether or not a file is there }
+  the address of the module a literal import of it there loads, symbolic links not followed; when that finds no file, or
+  the read policy refuses it before a look at the file, the path it is mapped to, and for an unmapped one the path of
+  that name beside the module. Any other relative or absolute specifier is its path as written, whether or not a file is
+  there }
 function Host_MetaResolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Spec, Path, RefPath: string; S: TValue; Ref, Registered: UnicodeString; Resolver: TModuleResolver;
   Rules: TLoadRules; Mapped, External, Absolute, Relative: Boolean;
@@ -4779,8 +4788,9 @@ begin
   begin
     try
       Registered := UnicodeString(ResolveUnderPolicy(Resolver, Spec, RefPath, LoadIsJudged(Rules), True, Rules));
-      { a module loaded from its .gbc companion has its source's address }
-      if Resolver.LastCompanionSourceExists then Registered := UnicodeString(Resolver.LastCompanionSourcePath);
+      { a bytecode file's module has the address of the source it was compiled from }
+      if SameText(ExtractFileExt(Registered), '.gbc') and not IsVirtualModuleURI(Registered) then
+        Registered := BytecodeFileModulePath(Registered);
       if IsVirtualModuleURI(Registered) then Exit(StrFromUnicodeChecked(Registered, Res));
       Exit(StrFromUnicodeChecked(ModuleFileURL(Registered), Res));
     except

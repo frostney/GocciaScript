@@ -85,10 +85,10 @@ entry reached through a symlink, and a ShadowRealm's `importValue`.
 against it, as in Node, whichever spelling loaded the module first. A relative
 or absolute specifier that no alias or import map maps answers with its path as
 written, whether or not a file is there. A mapped or a bare specifier answers
-with the file an import of it finds; when there is none, or the
-[`read` capability](permissions.md#the-module-graph-exemption) refuses it, a
-mapped one answers with the mapped path and a bare one with the path of that
-name beside the module. Symlinks in the result are not followed. Coverage
+with the file an import of it finds, or for a bytecode file its source. When there
+is none, or the [`read` capability](permissions.md#the-module-graph-exemption)
+refuses it, a mapped one answers with the mapped path and a bare one with the
+path of that name beside the module. Symlinks in the result are not followed. Coverage
 records use the canonical path too, and so do an imported module's stack frames
 and diagnostics, whichever spelling loaded it first: its error location, code
 frame, parse and link errors. The entry keeps the name it was run under
