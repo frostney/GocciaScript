@@ -91,6 +91,7 @@ type
     procedure TestCopyOntoAnOpenFileIsRefused;
     procedure TestFileMadeShorterGivesItsBufferBack;
     procedure TestNamesHaveALongestLength;
+    procedure TestPathsHaveALongestLength;
     procedure TestNamesDifferingInNonASCIICharactersAreTwoEntries;
     procedure TestNamesDifferingInUnpairedSurrogatesAreTwoEntries;
     procedure TestNamesDifferingInCaseAreTwoEntries;
@@ -183,6 +184,7 @@ begin
   Test('A file made shorter gives its buffer back',
     TestFileMadeShorterGivesItsBufferBack);
   Test('A new name has at most 255 code units', TestNamesHaveALongestLength);
+  Test('A new path has at most 8,192 code units', TestPathsHaveALongestLength);
   Test('Names that differ only in a non-ASCII character are two entries ' +
     'whatever the system code page',
     TestNamesDifferingInNonASCIICharactersAreTwoEntries);
@@ -515,6 +517,32 @@ begin
     Expect<Boolean>(Raised).ToBe(True);
     Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
     Expect<Boolean>(LimitedFs.Exists('/second')).ToBe(False);
+  finally
+    LimitedFs.Free;
+  end;
+
+  { Only a recursive call would make the missing parent, so the count has room
+    for what this one makes. }
+  LimitedFs := TSandboxVirtualFileSystem.Create(0, 2, FClock);
+  try
+    LimitedFs.MakeDirectory('/first');
+    Raised := False;
+    try
+      LimitedFs.MakeDirectory('/missing/child');
+    except
+      on E: ESandboxFsNotFound do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Raised := False;
+    try
+      LimitedFs.MakeDirectory('/missing/child', True);
+    except
+      on E: ESandboxFsQuotaExceeded do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+    Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
   finally
     LimitedFs.Free;
   end;
@@ -1092,10 +1120,13 @@ end;
 
 procedure TTestSandboxVirtualFileSystem.TestCopyOntoAnOpenFileIsRefused;
 var
+  AccessedAt: TDateTime;
   Handle: TSandboxFsFile;
 begin
   FFs.WriteAllText('/source.txt', 'source');
   FFs.WriteAllText('/open.txt', 'open');
+  AccessedAt := FFs.Stat('/source.txt').AccessedAt;
+  FClock.Value := FClock.Value + 1;
   Handle := FFs.Open('/open.txt', omRead);
   try
     Expect<string>(ProbeError(ProbeCopy, '/source.txt', '/open.txt')).ToBe(
@@ -1103,6 +1134,8 @@ begin
   finally
     Handle.Free;
   end;
+  { It is refused before the copy is made, which reads the source. }
+  Expect<Boolean>(FFs.Stat('/source.txt').AccessedAt = AccessedAt).ToBe(True);
   Expect<string>(FFs.ReadAllText('/open.txt')).ToBe('open');
   Expect<Int64>(FFs.UsedBytes).ToBe(10);
 end;
@@ -1162,6 +1195,51 @@ begin
     TOO_LONG);
   Expect<Boolean>(FFs.Exists('/a')).ToBe(False);
   Expect<Boolean>(FFs.Exists(TooLong)).ToBe(False);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestPathsHaveALongestLength;
+const
+  TOO_LONG = 'ESandboxFsNameTooLong: ' +
+    '/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn...: path too long: ' +
+    '8193 UTF-16 code units, at most 8192 are allowed';
+var
+  Deep: string;
+  Index, Nodes: Integer;
+begin
+  { 31 directories, whose path has 7,936 code units }
+  Deep := '';
+  for Index := 1 to 31 do
+    Deep := Deep + '/' + StringOfChar('n', 255);
+  FFs.MakeDirectory(Deep, True);
+  FFs.WriteAllText(Deep + '/' + StringOfChar('n', 255), 'x');
+  FFs.DeletePath(Deep + '/' + StringOfChar('n', 255));
+  FFs.MakeDirectory(Deep + '/' + StringOfChar('n', 200));
+  FFs.WriteAllText('/file.txt', 'x');
+  FFs.MakeDirectory('/dir');
+  FFs.WriteAllText('/dir/' + StringOfChar('f', 50), 'x');
+  Deep := Deep + '/' + StringOfChar('n', 200) + '/';
+  Nodes := FFs.NodeCount;
+
+  { 8,138 code units so far, the last separator included }
+  Expect<string>(ProbeError(ProbeWriteAllBytes, Deep + StringOfChar('a', 55),
+    '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeTouch, Deep + StringOfChar('a', 55),
+    '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMakeDirectory, Deep + StringOfChar('a', 55),
+    '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMakeDirectoryRecursive,
+    Deep + 'a/' + StringOfChar('a', 53), '')).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeMove, '/file.txt',
+    Deep + StringOfChar('a', 55))).ToBe(TOO_LONG);
+  Expect<string>(ProbeError(ProbeCopy, '/file.txt',
+    Deep + StringOfChar('a', 55))).ToBe(TOO_LONG);
+  { A directory's longest path below it counts too. }
+  Expect<string>(ProbeError(ProbeMove, '/dir', Deep + 'aaaa')).ToBe(TOO_LONG);
+  Expect<Integer>(FFs.NodeCount).ToBe(Nodes);
+
+  FFs.MovePath('/dir', Deep + 'aaa');
+  Expect<Boolean>(FFs.IsFile(Deep + 'aaa/' + StringOfChar('f', 50))).ToBe(
+    True);
 end;
 
 { AFirst and ASecond, two names in ADirectory, hold their own contents, list

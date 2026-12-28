@@ -21405,16 +21405,26 @@ await section("Runner sandbox mode: files hold no more memory than --max-fs-byte
     if (run.exitCode !== 0 || !["kept 8388608", "ENOSPC false", "ab"].every((line) => containsLine(run.output, line)))
       throw new Error(`the first file should keep its 8 MiB and what is refused should not be made (exit ${run.exitCode}):\n${run.output}`);
     assertPeakRssBelow(run, "files under --max-fs-bytes=9MiB", 200 * 1024 * 1024);
+  } finally {
+    clean(tmp);
+  }
+});
 
+await section("Runner sandbox mode: a new file's name and path have a longest length...", async () => {
+  const tmp = makeNativeTmp();
+  try {
     writeFileSync(join(tmp, "long.js"), [
       'import fs from "fs";',
       'fs.writeFileSync("/" + "n".repeat(255), "x");',
       'try { fs.writeFileSync("/" + "n".repeat(256), "x"); } catch (error) { console.log(error.code + " " + error.message.slice(0, 32)); }',
       'console.log(fs.readdirSync("/").filter((name) => name.startsWith("n")).length);',
+      'try { fs.mkdirSync("/ddd".repeat(2049), { recursive: true }); } catch (error) { console.log(error.code + " " + fs.existsSync("/ddd")); }',
+      'fs.mkdirSync("/ddd".repeat(2048), { recursive: true });',
+      'try { fs.renameSync("/ddd", "/dddd"); } catch (error) { console.log(error.code + " " + fs.existsSync("/ddd")); }',
     ].join("\n"));
     const names = runSandboxCli(["long.js", "--sandbox", "--source-type=module"], { cwd: tmp });
-    if (names.exitCode !== 0 || normalizeLineEndings(names.stdout).trim() !== "ENAMETOOLONG ENAMETOOLONG: name too long, wri\n1")
-      throw new Error(`a name of 256 characters should be refused (exit ${names.exitCode}):\n${names.stdout}${names.stderr}`);
+    if (names.exitCode !== 0 || normalizeLineEndings(names.stdout).trim() !== "ENAMETOOLONG ENAMETOOLONG: name too long, wri\n1\nENAMETOOLONG false\nENAMETOOLONG true")
+      throw new Error(`a name of 256 characters and a path of over 8,192 should be refused (exit ${names.exitCode}):\n${names.stdout}${names.stderr}`);
   } finally {
     clean(tmp);
   }
