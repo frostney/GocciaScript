@@ -186,6 +186,44 @@ export function verifyModuleIdentity() {
       "});",
     ]);
     run(TESTRUNNER, "-P", "--no-progress", "mock-once.test.js");
+    // A specifier in vi.mock and vi.unmock resolves as it does in an import: by a package, an import map, an alias of a
+    // name or of a prefix (#3789). A mock is there to replace a file, so none warns that it shadows one (#3714).
+    write("mocked-map.json", ['{"imports":{"mapped":"./linked/mocked.mjs"}}']);
+    mkdirSync(join(project, "node_modules", "mock-package"));
+    write("node_modules/mock-package/package.json", ['{"type":"module","exports":"./index.js"}']);
+    write("node_modules/mock-package/index.js", ["export const v = 1;"]);
+    write("package-importer.mjs", ['export { v as w } from "mock-package";']);
+    const named: [string, string, string, string, string[]][] = [
+      ["package", "mock-package", "./node_modules/mock-package/index.js", "./package-importer.mjs",
+        ["--allow-import=node_modules"]],
+      ["map", "mapped", "./real/mocked.mjs", "./real/importer.mjs", ["--import-map=mocked-map.json"]],
+      ["alias", "named", "./real/mocked.mjs", "./real/importer.mjs", ["--alias", "named=./real/mocked.mjs"]],
+      ["prefix", "@/mocked.mjs", "./real/mocked.mjs", "./real/importer.mjs", ["--alias", "@/=./linked/"]],
+    ];
+    for (const [name, specifier, file, importer, options] of named) {
+      const mocks = (path: string, mock: string, value: number) => `vi.mock("${path}", () => ({ v: ${value} }));${mock}`;
+      mockTest(`mock-${name}.test.js`, specifier, importer, 2, mocks(specifier, "", 2));
+      mockTest(`mock-${name}-file.test.js`, specifier, importer, 2, mocks(file, mocks(specifier, "", 2), 3));
+      mockTest(`unmock-${name}.test.js`, specifier, importer, 1, mocks(file, `vi.unmock("${specifier}");`, 2));
+      mockTest(`unmock-${name}-file.test.js`, specifier, importer, 1, mocks(specifier, `vi.unmock("${file}");`, 2));
+      const output = run(TESTRUNNER, "-P", "--no-progress", ...options, `mock-${name}.test.js`,
+        `mock-${name}-file.test.js`, `unmock-${name}.test.js`, `unmock-${name}-file.test.js`);
+      assert.ok(!output.includes("shadows module"), output);
+    }
+    // a factory's import() and import.meta resolve from the test file's real path, for a module at any address (#3790)
+    write("real/beside.mjs", ["export const beside = import.meta.url;"]);
+    write("real/mock-factory.test.js", [
+      'import { vi } from "vitest";',
+      'import { load, resolved, url } from "virtual:factory";',
+      'vi.mock("virtual:factory", () => ({ load: () => import("./beside.mjs"), url: import.meta.url,',
+      '  resolved: import.meta.resolve("./beside.mjs") }));',
+      'test("mock", async () => {',
+      "  expect([(await load()).beside, url]).toEqual([resolved, import.meta.url]);",
+      '  expect(resolved).toBe(import.meta.resolve("./beside.mjs"));',
+      "});",
+    ]);
+    for (const name of ["real", "linked"])
+      run(TESTRUNNER, "-P", "--no-progress", "--module", "virtual:factory=export {};", `${name}/mock-factory.test.js`);
     // two files whose names differ only in case are two modules, where the volume keeps such names apart
     write("real/twin.mjs", ["export const v = 1;"]);
     if (!existsSync(join(real, "TWIN.mjs"))) {
