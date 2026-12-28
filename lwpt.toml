@@ -70,7 +70,7 @@ sort-uses = true
 
 # Each engine program carries its preludes compiled. <name>-recorder is the program built for this machine without them;
 # the prebuild hook of <name> runs it once and writes the include that <name> compiles in. The engine's code is not
-# written for the development build's range, overflow and assertion checks, so its flags are the same in both modes.
+# written for the development build's range, stack and assertion checks, so its flags are the same in both modes.
 
 [build.runner-recorder]
 source = "source/app/GocciaRunner.dpr"
