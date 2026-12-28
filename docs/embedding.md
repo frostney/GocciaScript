@@ -59,7 +59,7 @@ The engine is not written for the range, stack and assertion checks of a develop
 
 A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
-- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`), and from the `source` directories of lwpt's `semver`, `cli` and `httpclient` packages;
+- units from `source/engine`, `source/units`, `source/shared` and `source/generated` (and `source/app` for `Goccia.CLI.*` helpers such as `TGocciaSandboxHost`), and from the `source` directories of the `semver`, `cli` and `httpclient` packages of lwpt 1.1.0 or later;
 - includes from the same directories. `source/generated` holds each JS prelude of `source/engine/prelude` as a Pascal constant, an empty `Goccia.PreludeSnapshot.inc` and a version include with the last release's version, so a checkout compiles without a step before it (this repository's build writes a snapshot and a version include of its own, which FPC finds first);
 - the compiled resources of `source/generated` (`*.res`) in the unit output directory.
 
