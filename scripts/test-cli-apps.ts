@@ -21375,12 +21375,16 @@ await section("Runner sandbox mode: --max-fs-bytes and --max-fs-nodes take units
 await section("Runner sandbox mode: files hold no more memory than --max-fs-bytes, and a refused write changes nothing...", async () => {
   const tmp = makeNativeTmp();
   try {
-    // Each of the 40 rounds writes 8 of the quota's 9 MiB (the script is a file too) and takes them back. Files that
-    // kept their memory after that would hold 320 MiB in each of the two loops, none of it counted.
+    // The quota is 9 MiB, and the script is a file too. Each loop would hold 320 MiB that nothing counts if the memory
+    // stayed: a copy of 4 MiB that is refused because its target is open, a file of 8 MiB that is emptied again, and
+    // one that a second write, which is refused, emptied. As it is, /refused0 stays and the rest of that loop is refused.
     writeFileSync(join(tmp, "hold.js"), [
       'import fs from "fs";',
       'import { $ } from "goccia";',
       'const full = "x".repeat(8 * 1024 * 1024);',
+      'fs.writeFileSync("/half", full.slice(full.length / 2));',
+      'for (const i of Array.from({ length: 80 }, (_, k) => k)) await $`cp /half /open > /open`.nothrow();',
+      'await $`rm /half /open`;',
       'for (const i of Array.from({ length: 40 }, (_, k) => k)) {',
       '  fs.writeFileSync("/emptied" + i, full);',
       '  await $`printf "" > /emptied${i}`;',
@@ -21392,11 +21396,15 @@ await section("Runner sandbox mode: files hold no more memory than --max-fs-byte
       '  if (fs.existsSync("/refused" + i)) kept += fs.statSync("/refused" + i).size;',
       '}',
       'console.log("kept " + kept);',
+      'try { fs.appendFileSync("/appended", full); } catch (error) { console.log(error.code + " " + fs.existsSync("/appended")); }',
+      'fs.appendFileSync("/appended", "a");',
+      'fs.appendFileSync("/appended", "b");',
+      'console.log(fs.readFileSync("/appended", "utf8"));',
     ].join("\n"));
     const run = await runWithPeakRss([resolve(RUNNER), join(tmp, "hold.js"), "--sandbox", "--source-type=module", "--max-fs-bytes=9MiB"]);
-    if (run.exitCode !== 0 || !containsLine(run.output, "kept 8388608"))
-      throw new Error(`the first file should keep its 8 MiB and the others should not be made (exit ${run.exitCode}):\n${run.output}`);
-    assertPeakRssBelow(run, "files emptied again under --max-fs-bytes=9MiB", 200 * 1024 * 1024);
+    if (run.exitCode !== 0 || !["kept 8388608", "ENOSPC false", "ab"].every((line) => containsLine(run.output, line)))
+      throw new Error(`the first file should keep its 8 MiB and what is refused should not be made (exit ${run.exitCode}):\n${run.output}`);
+    assertPeakRssBelow(run, "files under --max-fs-bytes=9MiB", 200 * 1024 * 1024);
 
     writeFileSync(join(tmp, "long.js"), [
       'import fs from "fs";',

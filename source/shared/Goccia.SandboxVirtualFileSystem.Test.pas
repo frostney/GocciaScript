@@ -87,6 +87,8 @@ type
     procedure TestWholeFileWritesHoldExactlyTheirBytes;
     procedure TestHandleWritesStillGrowByDoubling;
     procedure TestWriteRefusedByQuotaChangesNothing;
+    procedure TestRefusedStoreMakesNoDirectory;
+    procedure TestCopyOntoAnOpenFileIsRefused;
     procedure TestFileMadeShorterGivesItsBufferBack;
     procedure TestNamesHaveALongestLength;
     procedure TestNamesDifferingInNonASCIICharactersAreTwoEntries;
@@ -176,9 +178,11 @@ begin
     TestHandleWritesStillGrowByDoubling);
   Test('A write the quota refuses changes nothing',
     TestWriteRefusedByQuotaChangesNothing);
+  Test('A refused store makes no directory', TestRefusedStoreMakesNoDirectory);
+  Test('A copy onto an open file is refused', TestCopyOntoAnOpenFileIsRefused);
   Test('A file made shorter gives its buffer back',
     TestFileMadeShorterGivesItsBufferBack);
-  Test('A new name has at most 255 characters', TestNamesHaveALongestLength);
+  Test('A new name has at most 255 code units', TestNamesHaveALongestLength);
   Test('Names that differ only in a non-ASCII character are two entries ' +
     'whatever the system code page',
     TestNamesDifferingInNonASCIICharactersAreTwoEntries);
@@ -1046,6 +1050,63 @@ begin
   end;
 end;
 
+procedure TTestSandboxVirtualFileSystem.TestRefusedStoreMakesNoDirectory;
+var
+  LimitedFs: TSandboxVirtualFileSystem;
+
+  procedure ExpectRefused(const APath: string; const ALength: Integer;
+    const AError: string);
+  var
+    Raised: string;
+  begin
+    Raised := '';
+    try
+      LimitedFs.StoreAllBytes(APath, FilledBytes(ALength));
+    except
+      on E: ESandboxFsError do
+        Raised := E.ClassName;
+    end;
+    Expect<string>(Raised).ToBe(AError);
+    Expect<Integer>(LimitedFs.NodeCount).ToBe(1);
+  end;
+
+begin
+  LimitedFs := TSandboxVirtualFileSystem.Create(100, 3, FClock);
+  try
+    { A read-only path below a new directory does not get in the way of the
+      quota's error. }
+    LimitedFs.AddReadOnlyPath('/new/config.json');
+    LimitedFs.StoreAllBytes('/file.bin', FilledBytes(50));
+    ExpectRefused('/new/big.bin', 51, 'ESandboxFsQuotaExceeded');
+    ExpectRefused('/new/deep/small.bin', 1, 'ESandboxFsQuotaExceeded');
+    ExpectRefused('/new/config.json', 1, 'ESandboxFsReadOnly');
+    ExpectRefused('/new/' + StringOfChar('n', 256), 1,
+      'ESandboxFsNameTooLong');
+    ExpectRefused('/file.bin/below/small.bin', 1, 'ESandboxFsNotADirectory');
+    LimitedFs.StoreAllBytes('/new/fits.bin', FilledBytes(50));
+    Expect<Integer>(Length(LimitedFs.ReadAllBytes('/new/fits.bin'))).ToBe(50);
+  finally
+    LimitedFs.Free;
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestCopyOntoAnOpenFileIsRefused;
+var
+  Handle: TSandboxFsFile;
+begin
+  FFs.WriteAllText('/source.txt', 'source');
+  FFs.WriteAllText('/open.txt', 'open');
+  Handle := FFs.Open('/open.txt', omRead);
+  try
+    Expect<string>(ProbeError(ProbeCopy, '/source.txt', '/open.txt')).ToBe(
+      'ESandboxFsBusy: /open.txt: resource busy (open handle)');
+  finally
+    Handle.Free;
+  end;
+  Expect<string>(FFs.ReadAllText('/open.txt')).ToBe('open');
+  Expect<Int64>(FFs.UsedBytes).ToBe(10);
+end;
+
 procedure TTestSandboxVirtualFileSystem.TestFileMadeShorterGivesItsBufferBack;
 var
   Handle: TSandboxFsFile;
@@ -1079,7 +1140,7 @@ procedure TTestSandboxVirtualFileSystem.TestNamesHaveALongestLength;
 const
   TOO_LONG = 'ESandboxFsNameTooLong: ' +
     'nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn...: name too long: ' +
-    '256 characters, at most 255 are allowed';
+    '256 UTF-16 code units, at most 255 are allowed';
 var
   Longest, TooLong: string;
 begin

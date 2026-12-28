@@ -774,7 +774,7 @@ begin
       'catch (e) { console.log(e.code); }'));
     R := Host.Run('/main.js');
     Check(R.Ok and (TrimRight(R.Output) = 'ENOSPC'), 'the byte quota: ' + R.Output + R.ErrorMessage);
-    { and for the host's own, which leaves nothing behind when it is refused }
+    { and for the host's own, which makes no directory when it is refused }
     Got := '';
     try
       Host.Context.StoreFile('/new/dir/big', TEncoding.UTF8.GetBytes(UnicodeString(StringOfChar('x', 5000))));

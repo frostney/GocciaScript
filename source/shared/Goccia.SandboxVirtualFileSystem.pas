@@ -154,11 +154,19 @@ type
     function SubtreeBytes(const ANode: TSandboxFsNode): Int64;
     function SubtreeNodes(const ANode: TSandboxFsNode): Integer;
     function SubtreeHasOpenHandles(const ANode: TSandboxFsNode): Boolean;
+    procedure EnsureClosed(const ANode: TSandboxFsNode);
     function IsDescendantOf(const ANode, AAncestor: TSandboxFsNode): Boolean;
     procedure EnsureGrowth(const ADelta: Int64);
     procedure EnsureNodeGrowth(const ADelta: Integer);
     procedure GrowFile(const ANode: TSandboxFsNode; const ANewSize: Int64);
     procedure ValidateLeafName(const AName: string);
+    { How many of ASegments' last entries do not exist. 0 too when a file is
+      where a directory has to be. }
+    function MissingSegments(const ASegments: TStringArray): Integer;
+    { Refuses to make the last AMissing entries of the path ACanonicalPath,
+      whose segments are ASegments. }
+    procedure EnsureCreatable(const ACanonicalPath: string;
+      const ASegments: TStringArray; const AMissing: Integer);
     { ABytes is what the caller goes on to write, which the byte quota has
       to allow before the file is made. }
     function CreateFileNode(const ACanonicalPath: string;
@@ -212,7 +220,11 @@ type
     function IsReadOnly(const APath: string): Boolean;
 
     procedure WriteAllBytes(const APath: string; const AData: TBytes);
+    { WriteAllBytes that also makes the directories the file needs. A refused
+      one makes none. }
+    procedure StoreAllBytes(const APath: string; const AData: TBytes);
     procedure WriteAllText(const APath: string; const AText: string);
+    procedure AppendAllBytes(const APath: string; const AData: TBytes);
     procedure AppendAllText(const APath: string; const AText: string);
     function ReadAllBytes(const APath: string): TBytes;
     function ReadAllText(const APath: string): string;
@@ -891,7 +903,7 @@ begin
     raise ESandboxFsInvalidPath.CreateFmt('%s: invalid name', [AName]);
   if Length(AName) > MAX_SANDBOX_NAME_LENGTH then
     raise ESandboxFsNameTooLong.CreateFmt(
-      '%s...: name too long: %d characters, at most %d are allowed',
+      '%s...: name too long: %d UTF-16 code units, at most %d are allowed',
       [Copy(AName, 1, SHOWN_NAME_LENGTH), Length(AName),
       MAX_SANDBOX_NAME_LENGTH]);
 end;
@@ -1077,6 +1089,40 @@ begin
     Result[Index] := StatOf(Node.FChildren[Index]);
 end;
 
+function TSandboxVirtualFileSystem.MissingSegments(
+  const ASegments: TStringArray): Integer;
+var
+  Current: TSandboxFsNode;
+  Index: Integer;
+begin
+  Current := FRoot;
+  for Index := 0 to High(ASegments) do
+  begin
+    if Current.FKind <> nkDirectory then
+      Break;
+    Current := Current.FindChild(ASegments[Index]);
+    if Current = nil then
+      Exit(Length(ASegments) - Index);
+  end;
+  Result := 0;
+end;
+
+procedure TSandboxVirtualFileSystem.EnsureCreatable(
+  const ACanonicalPath: string; const ASegments: TStringArray;
+  const AMissing: Integer);
+var
+  Index: Integer;
+begin
+  if AMissing = 0 then
+    Exit;
+  { A path under a read-only one is read-only too, so checking the deepest
+    path checks every entry. }
+  EnsureWritable(ACanonicalPath);
+  EnsureNodeGrowth(AMissing);
+  for Index := Length(ASegments) - AMissing to High(ASegments) do
+    ValidateLeafName(ASegments[Index]);
+end;
+
 procedure TSandboxVirtualFileSystem.MakeDirectory(const APath: string;
   const ARecursive: Boolean);
 begin
@@ -1092,7 +1138,6 @@ var
   Next: TSandboxFsNode;
   Index: Integer;
   Time: TDateTime;
-  MissingCount: Integer;
 begin
   Result := '';
   Canonical := Normalize(APath);
@@ -1104,29 +1149,13 @@ begin
   end;
 
   Segments := SplitPath(Canonical);
-  MissingCount := 0;
-  Current := FRoot;
-  for Index := 0 to High(Segments) do
-  begin
-    if Current.FKind <> nkDirectory then
-      Break;
-    Next := Current.FindChild(Segments[Index]);
-    if Next = nil then
-    begin
-      MissingCount := High(Segments) - Index + 1;
-      Break;
-    end;
-    Current := Next;
-  end;
-  { A path under a read-only one is read-only too, so checking the deepest
-    path checks every directory this call would create. }
-  if MissingCount > 0 then
-    EnsureWritable(Canonical);
-  EnsureNodeGrowth(MissingCount);
-  { every new name before the first directory is made }
   if ARecursive then
-    for Index := Length(Segments) - MissingCount to High(Segments) do
-      ValidateLeafName(Segments[Index]);
+    EnsureCreatable(Canonical, Segments, MissingSegments(Segments))
+  else if MissingSegments(Segments) > 0 then
+  begin
+    EnsureWritable(Canonical);
+    EnsureNodeGrowth(1);
+  end;
 
   Current := FRoot;
   for Index := 0 to High(Segments) do
@@ -1195,6 +1224,13 @@ begin
         Exit(True);
 end;
 
+procedure TSandboxVirtualFileSystem.EnsureClosed(const ANode: TSandboxFsNode);
+begin
+  if SubtreeHasOpenHandles(ANode) then
+    raise ESandboxFsBusy.CreateFmt('%s: resource busy (open handle)',
+      [ANode.FullPath]);
+end;
+
 function TSandboxVirtualFileSystem.IsDescendantOf(const ANode,
   AAncestor: TSandboxFsNode): Boolean;
 var
@@ -1224,9 +1260,7 @@ begin
     not ARecursive then
     raise ESandboxFsNotEmpty.CreateFmt('%s: directory not empty',
       [Node.FullPath]);
-  if SubtreeHasOpenHandles(Node) then
-    raise ESandboxFsBusy.CreateFmt('%s: resource busy (open handle)',
-      [Node.FullPath]);
+  EnsureClosed(Node);
   FUsedBytes := FUsedBytes - SubtreeBytes(Node);
   FNodeCount := FNodeCount - SubtreeNodes(Node);
   Time := CurrentTime;
@@ -1408,6 +1442,10 @@ begin
         [DestNode.FullPath]);
   end;
 
+  { Before the copy is made, which a refusal to delete the file it replaces
+    would leave to nobody. }
+  if Assigned(DestNode) then
+    EnsureClosed(DestNode);
   EnsureGrowth(SubtreeBytes(SourceNode) - ReplacedBytes);
   EnsureNodeGrowth(SubtreeNodes(SourceNode) - ReplacedNodes);
   Time := CurrentTime;
@@ -1457,26 +1495,50 @@ begin
   end;
 end;
 
+procedure TSandboxVirtualFileSystem.StoreAllBytes(const APath: string;
+  const AData: TBytes);
+var
+  Canonical: string;
+  Segments: TStringArray;
+  Missing: Integer;
+begin
+  Canonical := Normalize(APath);
+  Segments := SplitPath(Canonical);
+  Missing := MissingSegments(Segments);
+  { With its directory there, WriteAllBytes checks all of it. }
+  if Missing > 1 then
+  begin
+    EnsureCreatable(Canonical, Segments, Missing);
+    EnsureGrowth(Length(AData));
+    MakeDirectory(SandboxParentPath(Canonical), True);
+  end;
+  WriteAllBytes(Canonical, AData);
+end;
+
 procedure TSandboxVirtualFileSystem.WriteAllText(const APath: string;
   const AText: string);
 begin
   WriteAllBytes(APath, EncodeUTF8WithReplacement(AText));
 end;
 
-procedure TSandboxVirtualFileSystem.AppendAllText(const APath: string;
-  const AText: string);
+procedure TSandboxVirtualFileSystem.AppendAllBytes(const APath: string;
+  const AData: TBytes);
 var
   Handle: TSandboxFsFile;
-  Bytes: TBytes;
 begin
-  Bytes := EncodeUTF8WithReplacement(AText);
-  Handle := OpenToWrite(APath, omAppend, Length(Bytes));
+  Handle := OpenToWrite(APath, omAppend, Length(AData));
   try
-    if Length(Bytes) > 0 then
-      Handle.Write(Bytes[0], Length(Bytes));
+    if Length(AData) > 0 then
+      Handle.Write(AData[0], Length(AData));
   finally
     Handle.Free;
   end;
+end;
+
+procedure TSandboxVirtualFileSystem.AppendAllText(const APath: string;
+  const AText: string);
+begin
+  AppendAllBytes(APath, EncodeUTF8WithReplacement(AText));
 end;
 
 function TSandboxVirtualFileSystem.ReadAllBytes(const APath: string): TBytes;
