@@ -30648,7 +30648,8 @@ var
   end;
 
   // Whether the group before the token can be an arrow function's parameters.
-  // A head search that stepped over the opening bracket cannot say.
+  // Where a head search stepped over its opening bracket, that is what
+  // GroupParameters kept of it; when nothing was kept, the search cannot say.
   function MayFollowParameters: Boolean;
   begin
     case GroupParameters(AState.ClosedGroupStart, FCurrent - 1) of

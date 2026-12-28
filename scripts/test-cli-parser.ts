@@ -12880,7 +12880,15 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     const refusingWork = (shape: NestedText, flags: string[]) => ({
       source: `const shape = ${JSON.stringify(shape)};
 const prepare = (size) => shape.before + shape.open.repeat(size) + shape.inner + shape.close.repeat(size) + shape.after;
-const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+const work = (text) => {
+  try {
+    Function(text);
+  } catch (error) {
+    // A nest deeper than the parser reads is refused before it is all read,
+    // so it would take the same time whatever its size.
+    if (!(error instanceof SyntaxError) || error.message.startsWith("Nesting exceeds")) throw error;
+  }
+};`,
       unit: "levels",
       run: "parse",
       runs: "parses",
@@ -12919,13 +12927,11 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
     // is the one `main` reported: the for-of head's at the outermost `=`, or
     // the outermost loop's where that loop is off, or for the nest of
     // `var x = init in obj` heads with traditional loops on and for-in loops
-    // off, the for-in loop's at the second `for`. On `main` before #3735 one
-    // parse of the larger source took about 2.7 to 6 times as long as the eight
-    // of the smaller in each row but the guards, the least on a machine under
-    // load: the nests with a level that
-    // lacks its `)` or its last `}` with no loop option, where the outermost
-    // loop is refused before any search, and the one whose levels hold a closed
-    // one, whose search passes the levels inside it whole.
+    // off, the for-in loop's at the second `for`. With the parser as it was
+    // just before the spans, one parse of the larger source took 3.5 to 8 times
+    // as long as the eight of the smaller, but in the guards: the nests with a
+    // level that lacks its `)` or its last `}`, with no loop option, where the
+    // outermost loop is refused before any search.
     {
       const atFor = (source: string) => source.indexOf("for") + 1;
       const atSecondFor = (source: string) => source.indexOf("for", source.indexOf("for") + 1) + 1;
@@ -12991,10 +12997,11 @@ const work = (text) => { try { Function(text); } catch (error) { if (!(error ins
           unflagged: atOuterAssign,
         },
         {
-          // Whether the arguments can be an arrow function's parameters is asked
-          // at the `:`, past tokens the search stepped over.
-          desc: "the same nest, each level without the `]` of an array in a call in a conditional",
-          nest: { before: "const c = 1, f = ", open: `() => { for (let a = [c ? f(x, [${ones}`, inner: "0 0", close: ") : 1]; ;) {} }", after: ";\n" },
+          // At the `:` the reader asks whether the group before it, the one the
+          // `)` ends, can be an arrow function's parameters. Its first tokens
+          // say so, which the search has stepped over.
+          desc: "a nest of loops in arrow functions in a conditional in loop heads, each level without its `]`",
+          nest: { before: "", open: `for (let a = c ? [${ones}() => { `, inner: "0 0", close: "}; ) : 1; ;) {} ", after: ";\n" },
           flags: [],
           traditional: atOuterAssign,
           unflagged: atOuterAssign,
