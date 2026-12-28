@@ -82,7 +82,7 @@ begin
       opLoadTrue: R[A] := VTrue;
       opLoadFalse: R[A] := VFalse;
       opLoadHole: R[A] := VHole;
-      opArgCount: R[A] := MkInt(Fr^.Argc);
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opGetUpv:
         begin
           U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));
@@ -278,17 +278,23 @@ LGetProp:
           end;
           goto LBail;
         end;
-      opClosure: XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
+      opClosure:
+        begin
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
+          XFastClosure(Fr, R, A, PCardinal(PByte(IP) - 4)^ shr 8);
+        end;
       opDefProp:
         begin
           { a bytecode file's code: Execute checks the receiver }
           if Fr^.Tpl^.Loaded then goto LBail;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastDefProp(R[A], PStr(PtrOf(K[PCardinal(PByte(IP) - 4)^ shr 8])), R[PWord(PByte(IP) - 5)^]);
         end;
       opNewObj:
         begin
           { an object literal's object, as Execute (a collection here is safe: no local holds a cell across
-            instructions, the registers are roots up to StackTop) }
+            instructions, and the PC stored first tells the collection which registers the frame still reads) }
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastNewObj(R, A, PCardinal(PByte(IP) - 4)^ shr 8);
         end;
       opSetProp:
@@ -1069,6 +1075,7 @@ LSetPropSlow:
           if (Fr^.Kind <> 4) or MultiRealmAny then goto LBail;
           PushRoot(R[PWord(PByte(IP) - 5)^]);
           J := Fr^.RetIdx;
+          Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           SaveSuspension(Fr, Fr^.Tpl, R, A, Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3), Integer((PCardinal(PByte(IP) - 4)^ shr 8)));
           GenYielded := False;
           VS[J] := RootAt(TempTop - 1);
@@ -1103,6 +1110,7 @@ LSetPropSlow:
             if Fr^.Kind = 4 then
             begin
               { a for-of's generator completes (as Execute): done, its consumer's loop ends }
+              Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               XGenInlineReturn(Fr);
               Fr := FrameAt(FrameTop - 1);
               T := Fr^.Tpl;
@@ -1162,6 +1170,7 @@ LSetPropSlow:
           begin
             { super()'s construction: this bound in the frame that called it, its field initializers' frame
               above it (XSuperReturn); a second super() throws from that frame }
+            Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             Fr := XSuperReturn(Fr, V);
             if Fr = nil then
             begin

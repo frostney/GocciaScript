@@ -791,6 +791,7 @@ begin
     { each run takes half of what it was given, calls the next one, and holds what it has until that has returned }
     Box.Write('/half.js', NEST + HALF + 'host("held"); const r = runScript("/half.js"); ' +
       'console.log(r.failureKind, held.length > 0);');
+    { what a program reads no more is garbage: each reads what it holds after the call that shall not have the room }
     Box.Write('/full.js', NEST + FULL + 'host("held");');
     Box.Write('/pass.js', NEST + 'const r = runScript("/pass.js"); if (r.failureKind !== "none") console.log(r.failureKind);');
     Box.Write('/buffer.js', 'console.log(new ArrayBuffer(15 * 1024 * 1024).byteLength);');
@@ -813,8 +814,9 @@ begin
         [Box.Configured, Box.Lines.CommaText]));
       Within('each run holds half');
       { less is left than an engine needs: the caller learns it, frees what it holds and goes on }
-      Expect(Box, NEST + FULL + 'held.length -= 50; host("held"); const first = runScript("/one.js").failureKind; held = null; ' +
-        'console.log(first, runScript("/value.js").ok);', 'resource-limit true', 'nothing is left');
+      Expect(Box, NEST + FULL + 'held.length -= 50; host("held"); const first = runScript("/one.js").failureKind; ' +
+        'const holds = held.length > 0; held = null; console.log(first, holds, runScript("/value.js").ok);',
+        'resource-limit true true', 'nothing is left');
       Within('nothing is left');
       { one after another, each has all that its caller does not hold, and the caller has it again }
       Expect(Box, NEST + 'const kinds = new Set(); for (const n of Array(' + IntToStr(Times) + ').keys()) kinds.add(runScript("/full.js").failureKind); ' +
@@ -856,7 +858,7 @@ begin
         '15728640', 'a call back into the caller');
       Box.Most := 0;
       { and nothing when the nested run holds the rest }
-      Box.Write('/full-back.js', NEST + FULL + 'host("held");');
+      Box.Write('/full-back.js', NEST + FULL + 'host("held"); console.log(held.length);');
       Expect(Box, NEST + 'const kept = []; globalThis.spin = () => { try { for (const n of Array(200).keys()) ' +
         'kept.push(new Array(10000).fill(n)); } catch {} host("held"); }; runScript("/full-back.js"); ' +
         'console.log(kept.length < 40);', 'true', 'a call back into the caller with nothing left');
@@ -867,8 +869,8 @@ begin
     { the result of a run is its caller's, and past the caller's limit the error that its script can catch }
     Box.Write('/prints.js', 'const line = "x".repeat(500000); for (const n of Array(12).keys()) console.log(line);');
     Expect(Box, NEST + FULL + 'held.length -= 800; let got; try { got = runScript("/prints.js").stdout.length; } ' +
-      'catch (e) { got = e.name; } held = null; console.log(got, runScript("/prints.js").stdout.length > 6000000);',
-      'RangeError true', 'a result that does not fit');
+      'catch (e) { got = e.name; } const holds = held.length > 0; held = null; ' +
+      'console.log(got, holds, runScript("/prints.js").stdout.length > 6000000);', 'RangeError true true', 'a result that does not fit');
     { an engine from a template shares the limit, with what it has from the template }
     Settings := DefaultHostSettings;
     Settings.ExposeTimers := False;

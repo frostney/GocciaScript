@@ -25,7 +25,7 @@ implementation
 
 uses
   Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
-  Goccia.ThreadState, Goccia.UnicodeStringList;
+  Goccia.TimingUtils, Goccia.ThreadState, Goccia.UnicodeStringList;
 
 type
   TArgs = PValue;
@@ -74,7 +74,7 @@ end;
 
 function Agent_MonotonicNow(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkNumber(GetTickCount64 - StartTicks);
+  Res := MkNumber(GetTickMilliseconds - StartTicks);
   Result := True;
 end;
 
@@ -283,7 +283,7 @@ initialization
   InitCriticalSection(AgentLock);
   Agents := TList.Create;
   Reports := TUnicodeStringList.Create;
-  StartTicks := GetTickCount64;
+  StartTicks := GetTickMilliseconds;
 
 finalization
   { agents still running when the main script ends are left to the process exit }

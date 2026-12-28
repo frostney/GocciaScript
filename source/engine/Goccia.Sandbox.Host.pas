@@ -79,9 +79,10 @@ type
     FResult: TGocciaSandboxRunResult;
     FAuditFailed: Boolean;
     FHostFailed: Boolean;
-    { of a nested run: when the time its caller gave it is over (a tick count, 0 none), the instructions that its
-      caller gave it (nil no limit), how many of them the caller set aside, and its share of the
-      memory limit. FCallersShare is the caller's own, when it got that for this run }
+    { of a nested run: when the time its caller gave it is over (a tick of GetTickMilliseconds, 0 none), the
+      instructions that its caller gave it (nil no limit), how many of them the caller set aside, and its share of the
+      memory limit. FCallersShare is the caller's own, when it got that for this run, and FCallerRested its
+      HeapRestsAt from before }
     FEndsBy: QWord;
     FAllowance: IGocciaInstructionBudget;
     FSetAside: Int64;
@@ -251,7 +252,8 @@ uses
   Goccia.Sandbox,
   Goccia.Sandbox.Modules,
   Goccia.TextEncoding,
-  Goccia.TextSemantics;
+  Goccia.TextSemantics,
+  Goccia.TimingUtils;
 
 const
   SANDBOX_ROOT = '/';
@@ -438,7 +440,7 @@ begin
   if Left > 0 then
   begin
     Left := GivenOf(Left, CALLERS_PART_OF_TIME, CALLERS_MOST_TIME_MS);
-    FEndsBy := GetTickCount64 + QWord(Left);
+    FEndsBy := GetTickMilliseconds + QWord(Left);
     if (TimeoutMilliseconds = 0) or (Left < TimeoutMilliseconds) then
       TimeoutMilliseconds := Left;
   end;

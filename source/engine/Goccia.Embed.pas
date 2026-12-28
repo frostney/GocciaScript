@@ -99,7 +99,8 @@ type
     ErrorLine, ErrorColumn: Integer;
     { the stack the error was made with, '' without one }
     ErrorStack: UnicodeString;
-    { a static import that failed to load: the path its resolution tried, for the host's "Resolved to" line }
+    { a static import that failed to load: the path its resolution tried, or the address for a relative import in a
+      virtual module, for the host's "Resolved to" line }
     ErrorResolvedPath: UnicodeString;
     { nanoseconds spent parsing and compiling the entry (lexing included), and running it with its event loop }
     CompileNanoseconds, ExecuteNanoseconds: Int64;
@@ -493,8 +494,9 @@ type
       handles of the entries and uses. Call it between entries }
     procedure FollowStop(const AOuter: IRunAbortSignal);
     { for such an engine too: what the outer engine gives it of its own time, instructions and memory, for all that it
-      runs together, its set-up steps included. AEndsBy is a GetTickCount64 (0: no end), AAllowance a budget (nil: none)
-      and AHeapShare the engine's part in the outer engine's memory limit (nil: none), which the caller frees after it.
+      runs together, its set-up steps included. AEndsBy is a tick of GetTickMilliseconds (0: no end), AAllowance a
+      budget (nil: none) and AHeapShare the engine's part in the outer engine's memory limit (nil: none), which the
+      caller frees after it.
       The properties below can lower these limits and not raise them. Call it once, before the first set-up step: an
       engine that has them already refuses others with an EGocciaValueError }
     procedure LimitWithin(AEndsBy: QWord; const AAllowance: IGocciaInstructionBudget; AHeapShare: THeapShare);
@@ -2541,7 +2543,7 @@ begin
   if FEndsBy > 0 then
   begin
     { past the end, the least that is a limit }
-    Left := Max(1, Int64(FEndsBy) - Int64(GetTickCount64));
+    Left := Max(1, Int64(FEndsBy) - Int64(GetTickMilliseconds));
     if (Timeout <= 0) or (Timeout > Left) then Timeout := Left;
   end;
   LimitsArm(Timeout, FMaxInstructions, AMeasures, BudgetInForce);

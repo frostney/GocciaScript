@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 826 -->
+<!-- doc-length-limit: 834 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -153,6 +153,13 @@ the end of its wait. While the engine's thread waits (`WaitForRunEvent` in `Gocc
 timer (`RunWait`), and the timer thread sets it as it fires. Both happen under the timer's lock, so a fire is never
 missed.
 
+A run's deadline, and the end of an `Atomics` or `fetch` wait, is a tick of `GetTickMilliseconds`
+(`Goccia.TimingUtils`), which setting the machine's time does not move. Read that clock wherever a time is compared with
+such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS. On Linux the sleep in
+`RTLEventWaitFor` still follows the machine's time, so setting it back during one makes that sleep longer. The limit's
+timer sleeps there too, and the limit then comes late
+([#3777](https://github.com/frostney/GocciaScript/issues/3777)).
+
 A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
 fired, each such wait returns within a millisecond, so code that waits on in a loop does not spin. A wait the host's
 code makes on its own, such as a plain `RTLEventWaitFor`, is not ended at the deadline.
@@ -174,9 +181,10 @@ the run goes on as late as that wakes. [ADR
 [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) the kernel's rule.
 
 `scripts/engine/limit-timer-on-time-test.pas` checks this. A native wait of 20 s under a deadline of 200 ms must end
-within 2 s, and a run of 300 ms under a deadline of 2e13 ms must leave the timer thread asleep. On macOS the run's
-kqueue must close on exec and be closed when the run ends, and a loop, calls, native work and the waits must each end
-as a timeout, with the timer firing within 20 ms of the deadline in three of five attempts. `LimitTimerPlainWait` and
+within 2 s, and a run of 300 ms under a deadline of 2e13 ms must leave the timer thread asleep and, on Linux and macOS,
+have that deadline on the monotonic clock. On macOS the run's kqueue must close on exec and be closed when the run
+ends, and a loop, calls, native work and the waits must each end as a timeout, with the timer firing within 20 ms of
+the deadline in three of five attempts. `LimitTimerPlainWait` and
 `LimitTimerFiredLateMs` (`Goccia.VM`, settings for tests that only a host's own code uses) make the timer use the
 plain timed wait and say how late it fired, so the test can show what the critical timer changes. On a desktop Mac the
 plain wait is late enough for that only at background priority (`taskpolicy -b`).
@@ -510,9 +518,9 @@ call. It has its caller's capabilities, a part of the time, instructions and mem
 a random stream forked from its caller's. Its value comes back encoded as text (primitives, arrays, own data properties,
 cycles cut) for the caller's realm to decode, and its error with the location only: no code frame, no host suggestions.
 
-The child has its own heap, so a collection in it frees nothing of its caller's. When its event loop runs out of
-work while a `FinalizationRegistry` cell still waits on its target, the engine collects once, so a caller's cleanup that
-came due during a nested run still runs.
+The child has its own heap: its collections free nothing of its caller's, which is collected only before the child would
+be refused memory. When its event loop runs out of work while a `FinalizationRegistry` cell still waits on its target,
+the engine collects once, so a caller's cleanup that came due during a nested run still runs.
 
 ### Module reload
 
