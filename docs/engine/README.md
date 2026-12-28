@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 833 -->
+<!-- doc-length-limit: 834 -->
 # Engine
 
 This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
@@ -153,10 +153,11 @@ the end of its wait. While the engine's thread waits (`WaitForRunEvent` in `Gocc
 timer (`RunWait`), and the timer thread sets it as it fires. Both happen under the timer's lock, so a fire is never
 missed.
 
-A deadline, and the end of a wait, is a tick of `GetTickMilliseconds` (`Goccia.TimingUtils`), which setting the
-machine's time does not move. Read that clock wherever a time is compared with one, not Free Pascal's `GetTickCount64`,
-which is the wall clock on macOS. The sleep in `RTLEventWaitFor` still follows the machine's time on Linux and macOS,
-so setting it back during one makes that sleep longer
+A run's deadline, and the end of an `Atomics` or `fetch` wait, is a tick of `GetTickMilliseconds`
+(`Goccia.TimingUtils`), which setting the machine's time does not move. Read that clock wherever a time is compared with
+such a tick, not Free Pascal's `GetTickCount64`, which is the wall clock on macOS. The sleep in `RTLEventWaitFor` still
+follows the machine's time on Linux and macOS, so setting it back during one makes that sleep longer. On Linux the
+limit's timer sleeps there too, and the limit then comes late
 ([#3777](https://github.com/frostney/GocciaScript/issues/3777)).
 
 A host's work counts when its code waits through `WaitForNativeEvent` (`Goccia.NativeLimits`). Once the deadline has
