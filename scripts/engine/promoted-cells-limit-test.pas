@@ -12,7 +12,11 @@ program PromotedCellsLimitTest;
   the limit comes near depends on the limit, so the programs run under many.
 
   Each catch block makes an object with a new shape: a refused reservation can leave the heap a few bytes within the
-  limit, and the shape's charge then had the next allocation refused too, in the catch block. }
+  limit, and the shape's charge then had the next allocation refused too, in the catch block.
+
+  What a step asks for fits unless the limit is near: a refused step whose bytes would have fitted beside what the
+  program keeps is a failure as well. A size chosen by a test that counts the nursery's cells otherwise than the
+  reservation after it was refused, or made past the limit, with half the heap free. }
 
 {$mode delphiunicode}{$H+}
 
@@ -26,54 +30,63 @@ uses
 type
   TProgram = record
     Name, Setup, Step: UnicodeString;
+    { the bytes of the largest cell or block a step cannot do without, beside what the program keeps }
+    Needs: Integer;
   end;
 
 const
   FIRST_LIMIT = 6 * 1024 * 1024;
-  { no multiple of a page, a size class or the nursery }
+  { no multiple of a page or of the nursery }
   LIMIT_STEP = 1013 * 1024;
   LIMITS = 24;
   { a cell takes less than twice its size in old space }
   MOST_PAST = 2 * NURSERY_MIN_ROOM;
-  PROGRAMS: array[0..9] of TProgram = (
-    (Name: 'objects of two slots'; Setup: ''; Step: 'kept = { kept, n };'),
+  PROGRAMS: array[0..11] of TProgram = (
+    (Name: 'objects of two slots'; Setup: ''; Step: 'kept = { kept, n };'; Needs: 0),
     (Name: 'objects of nine slots'; Setup: '';
-     Step: 'kept = { kept, a: n, b: n, c: n, d: n, e: n, f: n, g: n, h: n };'),
-    (Name: 'arrays of 62 elements'; Setup: ''; Step: 'kept = { kept, values: new Array(62).fill(0) };'),
-    (Name: 'arrays of 130 elements'; Setup: ''; Step: 'kept = { kept, values: new Array(130).fill(0) };'),
-    (Name: 'arrays of 260 elements'; Setup: ''; Step: 'kept = { kept, values: new Array(260).fill(0) };'),
-    (Name: 'strings of 1,000 code units'; Setup: ''; Step: 'kept = { kept, text: "abcdefghij".repeat(100) + n };'),
+     Step: 'kept = { kept, a: n, b: n, c: n, d: n, e: n, f: n, g: n, h: n };'; Needs: 0),
+    (Name: 'arrays of 62 elements'; Setup: ''; Step: 'kept = { kept, values: new Array(62).fill(0) };'; Needs: 0),
+    (Name: 'arrays of 130 elements'; Setup: ''; Step: 'kept = { kept, values: new Array(130).fill(0) };'; Needs: 0),
+    (Name: 'arrays of 260 elements'; Setup: ''; Step: 'kept = { kept, values: new Array(260).fill(0) };'; Needs: 0),
+    (Name: 'strings of 1,000 code units'; Setup: ''; Step: 'kept = { kept, text: "abcdefghij".repeat(100) + n };';
+     Needs: 0),
     { cells born in old space beside a filling nursery, with a reservation each }
     (Name: 'arrays of 130 elements and every tenth of 9,000'; Setup: '';
-     Step: 'kept = { kept, values: new Array(n % 10 === 9 ? 9000 : 130).fill(0) };'),
+     Step: 'kept = { kept, values: new Array(n % 10 === 9 ? 9000 : 130).fill(0) };'; Needs: 72040),
     (Name: 'array buffers beside arrays of 130 elements'; Setup: '';
-     Step: 'kept = { kept, values: new Array(130).fill(0), bytes: n % 50 === 49 ? new ArrayBuffer(100000) : null };'),
+     Step: 'kept = { kept, values: new Array(130).fill(0), bytes: n % 50 === 49 ? new ArrayBuffer(100000) : null };';
+     Needs: 100000),
+    { one growth to twice the size, or to less when twice does not fit, once arrays beside it (2,112 bytes each with
+      the object that holds them) have left room for about that: an array's elements, and a string's buffer }
+    (Name: 'an array that grows beside arrays of 130 elements';
+     Setup: 'const list = new Array(100000).fill(0), last = Math.floor((limit - 4100000) / 2112);';
+     Step: 'if (n === last) list.push(n); kept = { kept, values: new Array(130).fill(0) };'; Needs: 850100),
+    (Name: 'a string that grows beside arrays of 130 elements';
+     Setup: 'const text = "0123456789".repeat(50000), last = Math.floor((limit - 4700000) / 2112);';
+     Step: 'if (n === last) text + "2".repeat(600); kept = { kept, values: new Array(130).fill(0) };'; Needs: 1001300),
     (Name: 'then on one pending promise'; Setup: 'const p = new Promise(() => {}); const f = () => {};';
-     Step: 'p.then(f);'),
+     Step: 'p.then(f);'; Needs: 0),
     { a refusal inside f rejects its promise, and the loop would go on to the next one }
     (Name: 'an await of one pending promise in each call';
      Setup: 'let started = 0; const p = new Promise(() => {}); const f = async () => { started++; await p; };';
-     Step: 'f(); if (started !== n + 1) throw new RangeError("refused in the call");')
+     Step: 'f(); if (started !== n + 1) throw new RangeError("refused in the call");'; Needs: 0)
   );
 
 var
   VMLimitHook: procedure = nil;
-  { the most bytes a collection left over the limit in this run, and how many did }
+  { the most bytes a collection left over the limit in this run }
   Past: Int64;
-  Refusals: Integer;
 
 procedure NoteLimit;
 begin
   Past := Max(Past, HeapUsedBytes + HeapChargedExternalBytes - HeapCeiling);
-  Inc(Refusals);
   VMLimitHook;
 end;
 
 function RunUnder(const P: TProgram; Limit: Int64; out Failure: UnicodeString): Boolean;
-var Engine: TGocciaEngine; R: TGocciaRunResult; Prof: TLangProfile; Peak: Int64; ErrorText: UnicodeString;
+var Engine: TGocciaEngine; R: TGocciaRunResult; Prof: TLangProfile; Left: Int64; ErrorText: UnicodeString;
 begin
   Past := 0;
-  Refusals := 0;
   Failure := '';
   Engine := TGocciaEngine.Create;
   try
@@ -91,17 +104,22 @@ begin
     VMLimitHook := GCLimitHook;
     GCLimitHook := NoteLimit;
     try
-      R := Engine.Run('/promoted-cells.js', 'let kept = null, n = 0, ended = ""; ' + P.Setup +
-        ' try { for (;;) { ' + P.Step + ' n++; } } catch (e) { const told = { refusedWith: e.name }; ended = told.refusedWith; } ended;');
+      R := Engine.Run('/promoted-cells.js',
+        'const limit = ' + IntToStr(Limit) + '; let kept = null, n = 0, ended = ""; ' + P.Setup +
+        ' try { for (;;) { ' + P.Step +
+        ' n++; } } catch (e) { const told = { refusedWith: e.name }; ended = told.refusedWith; } ended;');
     finally
-      GCLimitHook := VMLimitHook;
+      GCLimitHook := nil;
     end;
-    Peak := HeapPeakBytes;
+    { what the limit leaves beside what the program keeps }
+    CollectMinor;
+    CollectMajor;
+    GCLimitHook := VMLimitHook;
+    Left := Limit - HeapUsedBytes - HeapChargedExternalBytes;
     if not R.Ok or (R.ResultText <> 'RangeError') then Failure := 'ended with ' + R.ResultText + R.ErrorMessage
     else if Past > MOST_PAST then Failure := 'a collection left the heap ' + IntToStr(Past) + ' bytes past the limit'
-    { a rule that refused early would pass the check above }
-    else if (Refusals = 0) and (Peak < Limit div 2) then
-      Failure := 'refused with a heap of ' + IntToStr(Peak) + ' bytes at the most';
+    else if Left > P.Needs + MOST_PAST then
+      Failure := 'refused a step with ' + IntToStr(Left) + ' bytes free that needs ' + IntToStr(P.Needs);
   finally
     Engine.Free;
   end;
@@ -138,6 +156,6 @@ begin
     WriteLn(ErrOutput, Failed, ' runs failed');
     Halt(1);
   end;
-  WriteLn('ok   ', Length(PROGRAMS), ' programs under ', LIMITS, ' memory limits, none past one by more than ', MOST_PAST,
-    ' bytes');
+  WriteLn('ok   ', Length(PROGRAMS), ' programs under ', LIMITS, ' memory limits, none past one by more than ',
+    MOST_PAST, ' bytes');
 end.

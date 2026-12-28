@@ -371,9 +371,9 @@ function HeapUsedBytes: Int64;
 function HeapAllocatedBytes: Int64;
 { the most the heap has held since HeapInit, garbage included until a collection frees it (peakLiveBytes) }
 function HeapPeakBytes: Int64;
-{ whether Bytes more fit under HeapCeiling, after a full collection when they do not yet: the charge of an
-  allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes
-  is the requested size recorded when refused (defaults to Bytes) }
+{ whether Bytes more fit under HeapCeiling, after a minor collection when they do not yet, and a full one when they
+  still do not: the charge of an allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's
+  values stay rooted. ReportBytes is the requested size recorded when refused (defaults to Bytes) }
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 { the reservation a heap cell of Size bytes needs before it is made (ADR 0202): none for one that starts in the
   nursery (AllocCell: at most a sixteenth of the nursery's bound), which the nursery's bound holds (NurseryFitCeiling
@@ -1388,7 +1388,8 @@ threadvar
   RememberedTop: Integer;
   InMinor: Boolean;
   { HeapNativeCharge's: every structure's bytes, the permanent ones among them; ChargeCheckAt the heap and charged
-    bytes past which a charge asks for a collection (ChargePending), set by each major collection }
+    bytes past which a charge asks for a collection (ChargePending), set by each major collection and raised by a
+    refused reservation (HeapReserve) }
   StructBytes, PermBytes, ChargeCheckAt: Int64;
   ChargePending: Boolean;
   { HeapReserve's collection is running (ReserveCollecting), and it ended within the limit (ReserveClearDue): the
@@ -2127,20 +2128,30 @@ begin
 end;
 
 
-function HeapHasRoom(Bytes: Int64): Boolean;
-var Ceiling: Int64;
+{ the bytes of old space and of charges that HeapCeiling leaves free, with the nursery's used part counted as what its
+  cells can take in old space (PromotedAtMost), where they are once an allocation of any size has collected. Every
+  choice of a size and every reservation asks this one rule, so that a size chosen because it fits is not refused, or
+  made past the limit, by a test that counts otherwise }
+function HeapRoom: Int64;
+var Old: Int64; Top, Start: PByte;
 begin
-  Ceiling := HeapCeiling;
-  Result := (Ceiling <= 0) or (Bytes <= Ceiling - HeapUsedBytes - HeapChargedExternalBytes);
+  { (each threadvar in a statement of its own, as in HeapUsedBytes) }
+  Old := GCOldBytes;
+  Top := NurseryTop;
+  Start := NurseryStart;
+  Result := HeapCeiling - Old;
+  Result := Result - PromotedAtMost(Top - Start) - HeapChargedExternalBytes;
+end;
+
+function HeapHasRoom(Bytes: Int64): Boolean;
+begin
+  Result := (HeapCeiling <= 0) or (Bytes <= HeapRoom);
 end;
 
 function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 var Fits: Boolean;
 begin
-  { HeapHasRoom's test, with the nursery's cells counted as what they can take in old space: they get there while the
-    allocation is held }
-  Fits := (HeapCeiling <= 0) or
-    (Bytes <= HeapCeiling - GCOldBytes - PromotedAtMost(NurseryTop - NurseryStart) - HeapChargedExternalBytes);
+  Fits := HeapHasRoom(Bytes);
   if not Fits then
   begin
     CollectMinor;
@@ -2921,7 +2932,7 @@ begin
   if StrBufFits(Result) then Exit;
   { the bytes under HeapCeiling beside the result's own buffer, half of them in code units of two bytes; less than
     the doubled buffer, which did not fit }
-  Room := HeapCeiling - HeapUsedBytes - HeapChargedExternalBytes - CellBytes(StrBufCellSize(Total));
+  Room := HeapRoom - CellBytes(StrBufCellSize(Total));
   if Room <= 0 then Exit(Total);
   Result := Total + Integer(Min(Int64(Total), Room div 4));
   { a size class can round a small cell past the room: then the result alone, which is reserved }

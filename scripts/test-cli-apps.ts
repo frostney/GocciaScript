@@ -24570,8 +24570,8 @@ await section("Memory budget: a string result is reserved before it is made (#28
 // room the last buffer leaves, which a few bytes of the heap decide: the
 // nursery takes no more than that room, but never less than 64 KiB
 // (NURSERY_MIN_ROOM). The
-// same btoa run makes 34 collections at 15,104 KiB and over 300 at 15,040 KiB,
-// at most one of them major, for about the same bytes. So a collection for each
+// same btoa run makes a few dozen collections at one limit and hundreds at
+// another 64 KiB away, for about the same bytes. So a collection for each
 // 64 KiB allocated is expected work, and 200 more are allowed. The string
 // reaches at least 40% of the limit (45% to 48% here), so a rule that refuses
 // early fails too, and the peak stays within the limit. 9 MiB and 24 MiB took
@@ -24662,8 +24662,9 @@ await section("Memory budget: appends near the limit regrow a few times, not at 
 // prepended strings of 50,000 run within 32 MiB, as on main.
 // Under 9 MiB and 24 MiB a loop of prepends, and one of prepends and appends,
 // runs until the limit refuses a step. That ends in the script's catch block
-// with the peak within the limit, after at most one collection in 1,000 steps
-// and under 24 times the limit allocated, with the string at 40% of the limit or more, and
+// with the peak within the limit, after at most a
+// collection for each 64 KiB allocated and 200 more (as the appends above) and under
+// 24 times the limit allocated, with the string at 40% of the limit or more, and
 // the refused step leaves the string it was given as it was. Near the limit
 // each new buffer takes a quarter of the room left, as an append's does, so the
 // string reaches the limit in a few dozen copies: 3.5 to 3.9 times the limit
@@ -24752,11 +24753,8 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
       }
       if (gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
-      // most limits take about a hundred, and one where the string stops growing with 100 KiB left up to 2,000 (one
-      // in 3,000 steps): the nursery's bound is near its 64 KiB floor then
-      const steps = (len - 1000) / (kind === "prepends" ? 4 : 2);
-      if (gc.collections > steps / 1000)
-        failures.push(`${label}: ${gc.collections} collections in ${steps} steps, more than one in 1,000: the string is copied at every prepend`);
+      if (gc.collections > 200 + gc.allocatedDuringRunBytes / 65536)
+        failures.push(`${label}: ${gc.collections} collections for ${gc.allocatedDuringRunBytes} bytes allocated, more than one for each 64 KiB and 200 more`);
       if (gc.allocatedDuringRunBytes > 24 * gc.limitBytes)
         failures.push(`${label}: ${gc.allocatedDuringRunBytes} bytes allocated, more than 24 times the limit`);
       if (Number.isFinite(len) && len * 2 < 0.4 * gc.limitBytes)

@@ -797,7 +797,7 @@ jobs:
 
       - name: The collection before the memory limit counts what the nursery's cells take in old space
         run: |
-          scripts/engine/unit-fpc.sh engine \
+          scripts/engine/unit-fpc.sh runner \
             -obuild/promoted-cells-limit-test scripts/engine/promoted-cells-limit-test.pas
           timeout 120 build/promoted-cells-limit-test
 
