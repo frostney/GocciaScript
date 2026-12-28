@@ -150,6 +150,7 @@ uses
 
   Goccia.FileUtils,
   Goccia.JSONParser,
+  Goccia.NumberBits,
   Goccia.NumericText,
   Goccia.TextSemantics;
 
@@ -460,7 +461,7 @@ var
 begin
   FormatSettings := CreateInvariantFormatSettings;
   if (not IsNan(AValue)) and (not IsInfinite(AValue)) and
-     (Frac(AValue) = 0) and (Abs(AValue) < LARGEST_PRINTED_WHOLE) then
+     IsWhole(AValue) and (Abs(AValue) < LARGEST_PRINTED_WHOLE) then
     Result := Format('%.0f', [AValue], FormatSettings)
   else
     Result := FloatToStr(AValue, FormatSettings);

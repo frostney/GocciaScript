@@ -33,7 +33,7 @@ uses
   Goccia.FFI.CallbackSlots, Goccia.FFI.Types, Goccia.FFI.UTF8String, Goccia.URI,
   Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.Typed, Goccia.ThreadCleanupRegistry,
   Goccia.FileUtils, Goccia.ModuleResolver, Goccia.Modules.Resolver, Goccia.HostAPI, Goccia.EngineFault,
-  Goccia.EngineSwitch, Goccia.ThreadState, Goccia.Thrown;
+  Goccia.EngineSwitch, Goccia.NumberBits, Goccia.ThreadState, Goccia.Thrown;
 
 const
   {$IFDEF DARWIN}
@@ -647,7 +647,7 @@ end;
 function SaturateToInt64(D: Double): Int64;
 begin
   if IsNaN(D) or IsInfinite(D) then Exit(0);
-  D := Int(D);
+  D := WholePart(D);
   if D >= 9223372036854775807.0 then Exit(High(Int64));
   if D <= -9223372036854775808.0 then Exit(Low(Int64));
   Result := Trunc(D);
@@ -2007,7 +2007,7 @@ begin
   PushRoot(Args[1]);
   try
     if not ToNumberV(Args[2], L) then Exit(False);
-    if IsNaN(L) or IsInfinite(L) or (L < 1) or (L > MAX_FFI_AGGREGATE_SIZE) or (L <> Int(L)) then
+    if IsNaN(L) or IsInfinite(L) or (L < 1) or (L > MAX_FFI_AGGREGATE_SIZE) or (L <> WholePart(L)) then
       Exit(ThrowTypeError(SErrorFFIArrayLengthPositive));
     if not ParseType(RootAt(TempTop - 1), tpStorage, E) then Exit(False);
   finally
