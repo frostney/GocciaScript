@@ -106,11 +106,13 @@ end;
 { Free Pascal starts each thread with the settings that a setter stored last,
   on whichever thread. The host's own, which the scope puts back, are not for
   a thread that the engine starts later, and nor are those that making an
-  engine leaves on the thread. }
+  engine leaves on the thread: a new thread starts as one before them did. On
+  64-bit Windows that is with the processor's settings, whatever is stored. }
 procedure TFloatingPointTests.TestScopeLeavesThreadsStartedLaterAlone;
 var
-  OriginalMask, HostMask, Mask: TGocciaExceptionMask;
-  OriginalRounding, HostRounding, Rounding: TGocciaRoundingMode;
+  OriginalMask, HostMask, MaskBefore, Mask: TGocciaExceptionMask;
+  OriginalRounding, HostRounding, RoundingBefore, Rounding:
+    TGocciaRoundingMode;
   FloatingPointState: TGocciaFloatingPointState;
 begin
   OriginalMask := GetExceptionMask;
@@ -119,7 +121,8 @@ begin
   SetRoundMode(rmUp);
   try
     { The usual settings for the threads to come, and the host's here. }
-    RunSettingsThread(Mask, Rounding);
+    RunSettingsThread(MaskBefore, RoundingBefore);
+    RunSettingsThread(MaskBefore, RoundingBefore);
     EnterGocciaFloatingPointScope(FloatingPointState);
     LeaveGocciaFloatingPointScope(FloatingPointState);
     MaskFloatingPointExceptions;
@@ -130,8 +133,10 @@ begin
     SetExceptionMask(OriginalMask);
     SetRoundMode(OriginalRounding);
   end;
-  Expect<Boolean>(Mask = USUAL_MASK).ToBe(True);
-  Expect<Boolean>(Rounding = rmNearest).ToBe(True);
+  Expect<Boolean>(Mask = MaskBefore).ToBe(True);
+  Expect<Boolean>(Rounding = RoundingBefore).ToBe(True);
+  { The host's would show. }
+  Expect<Boolean>(RoundingBefore = rmNearest).ToBe(True);
   { Masking for good, as making an engine does, changes this thread's mask and
     nothing else of it. }
   Expect<Boolean>(HostMask = [exInvalidOp, exDenormalized, exZeroDivide,
