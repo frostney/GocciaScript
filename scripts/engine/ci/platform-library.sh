@@ -6,13 +6,11 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
+# not a step, which a broken step.sh could pass
+bash scripts/engine/ci/step-test.sh || { echo "::error::scripts/engine/ci/step.sh fails its own test"; exit 1; }
 # shellcheck source=scripts/engine/ci/step.sh
 source scripts/engine/ci/step.sh
 export ENGINE_TARGET=$1
-
-step "The step runner fails a run, names the test that failed and leaves out the ones after it" <<'STEP'
-bash scripts/engine/ci/step-test.sh
-STEP
 
 step "Use the shared library from C" <<'STEP'
 if [[ $ENGINE_TARGET == i386-win32 ]]; then
