@@ -8,9 +8,10 @@ features: [compat-function, compat-arguments-object, compat-non-strict-mode, com
 // makes it, as f.arguments reads it from outside the function. Each case runs often enough for the
 // compiled tiers to take the function too.
 const ROUNDS = 3000;
+// a result against the expected one, whose arrays have no holes: every() would pass over a hole in the result
 const same = (a, b) =>
   Array.isArray(a) && Array.isArray(b)
-    ? a.length === b.length && a.every((v, k) => same(v, b[k]))
+    ? a.length === b.length && b.every((v, k) => same(a[k], v))
     : Object.is(a, b);
 // f(i) gives [actual, expected] pairs; the first pair of any round that differs is the one expectation, so a run
 // that checks every value it observes makes one check per case, not one per round
