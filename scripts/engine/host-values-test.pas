@@ -42,6 +42,8 @@ const
 
 var
   CleanedUp: Integer;
+  { the scripts run so far, for their file names }
+  Runs: Integer;
 
 procedure Check(ACondition: Boolean; const AMessage: string);
 begin
@@ -69,9 +71,13 @@ begin
 end;
 
 function THost.Run(const ASource: UnicodeString; AInSteps: Boolean): TGocciaRunResult;
+var Name: string;
 begin
-  if AInSteps then Result := Engine.Start('host-values.js', ASource)
-  else Result := Engine.Run('host-values.js', ASource);
+  { a module of its own each time: a name stands for one module }
+  Inc(Runs);
+  Name := Format('host-values-%d.js', [Runs]);
+  if AInSteps then Result := Engine.Start(Name, ASource)
+  else Result := Engine.Run(Name, ASource);
 end;
 
 function THost.Value(const ASource: UnicodeString): TGocciaHandle;
@@ -210,10 +216,11 @@ end;
 procedure CheckFetch(AHost: THost);
 var H: TGocciaHandle; R: TGocciaRunResult;
 begin
-  H := AHost.Value('(async ({ url, headers }) => { ' + SOME_LITTER + 'await null; return { headers, body: url.slice(-2) }; })');
+  H := AHost.Value('(async ({ url, headers }) => { ' + SOME_LITTER +
+    'await new Promise((r) => setTimeout(r, 1)); return { headers, body: url.slice(-2) }; })');
   AHost.Engine.SetFetchHandler(H);
   AHost.V.Release(H);
-  { more than are asked at a time }
+  { more than are asked at a time, each answered after a timer }
   R := AHost.Run('globalThis.got = []; for (const i of [...Array(50).keys()].slice(10)) fetch("https://api.example.com/" + i, { headers: { n: i } })' +
     '.then(async (r) => { got.push(r.headers.get("n") + await r.text()) });');
   Check(R.Ok, 'the fetches: ' + string(R.ErrorMessage));

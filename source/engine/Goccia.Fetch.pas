@@ -1421,11 +1421,19 @@ begin
 end;
 
 function FetchWaitsOutside: Boolean;
-var I: Integer;
+var I, Inside: Integer; Queued: Boolean;
 begin
+  Inside := 0;
+  Queued := False;
   for I := 0 to High(Pendings) do
-    if not Pendings[I].Cancelled and not Pendings[I].Inside then Exit(True);
-  Result := False;
+    if Pendings[I].Inside then Inc(Inside)
+    else if not Pendings[I].Cancelled then
+    begin
+      if Started(Pendings[I]) then Exit(True);
+      Queued := True;
+    end;
+  { a request that has not started waits for the handler's own when those hold every slot }
+  Result := Queued and (Inside < MAX_FETCH_WORKERS);
 end;
 
 function FetchWaitsInside: Boolean;
