@@ -155,6 +155,8 @@ workflows:
         - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.ContentCodings.pas
         - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.Types.pas
         - source/units/Goccia.FetchDevice.Protocol.pas
+        # the members that the sandbox page's Pascal program calls
+        - source/engine/Goccia.Sandbox.Host.pas
     wasm:
       reads:
         - "@engine"
@@ -266,9 +268,9 @@ workflows:
       # embedding-examples-test.py compiles and runs the guides' programs
       checks: [docs/embedding.md, docs/late-modules.md]
     platform-build:
-      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test and the
+      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test, sandbox-host-nesting-test and the
       # shared library's C test, which use what this job builds
-      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/unit-fpc.sh]
+      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/sandbox-host-nesting-test.pas, scripts/engine/unit-fpc.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]

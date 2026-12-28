@@ -671,7 +671,7 @@ begin
   end;
   InitTest262Engine(GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '');
   O := RunTest262Case(Harness, TestFile, Strict, IsModule);
-  Write(UTF8Encode(Test262PrintText));
+  Write(Test262PrintText);
   WriteLn(#$1E'GocciaT262 {"kind":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Kind))), ',"name":',
     UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Name))), ',"message":', UTF8Encode(JsonQuote(ToWellFormedUTF16(O.Message))),
     ',"file":', UTF8Encode(JsonQuote(O.FileName)), '}');

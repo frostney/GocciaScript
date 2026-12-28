@@ -997,12 +997,15 @@ end;
 
 { AOk False: raises what is pending }
 procedure TGocciaValues.Need(var AUse: TValuesUse; AOk: Boolean);
+var E: TObject; Addr: CodePointer;
 begin
   { what ended the script ends the use, though something on the way took its error (an async function's promise, a
     host's function that caught it) }
   if AUse.RunsScript and (AbortKind <> 0) then
   begin
-    RaiseHostException;
+    { not RaiseHostException: this is not the end of an entry, and the host's function may handle it }
+    E := TakeHostException(Addr);
+    if E <> nil then raise E at Addr;
     AOk := False;
   end;
   AUse.Returned := True;

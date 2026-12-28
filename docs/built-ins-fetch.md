@@ -148,8 +148,7 @@ what `bytesAllocated` tracks](garbage-collector.md#what-bytesallocated-tracks).
 The capability set and the ceiling belong to one engine: embedders fix the set
 at engine construction and set `FetchMaxResponseBytes` on the engine. Each
 request carries them to the worker that performs it, so two engines, such as a
-sandbox `runScript` child (which runs on a thread of its own) and its parent,
-neither see nor change each other's policy. An embedder can answer requests
+sandbox `runScript` child and its parent, neither see nor change each other's policy. An embedder can answer requests
 itself through the engine's fetch transport or a function, after every check
 `fetch` makes; see [Embedding — Fetch Transport](embedding.md#fetch-transport).
 

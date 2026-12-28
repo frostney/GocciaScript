@@ -9,6 +9,7 @@ tests/built-ins/FFI/ffi-v2-callback.js                                          
 tests/built-ins/FFI/ffi-v2-composition.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-moving-values.js                                                   # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-self-assign-ties.js                                                # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/ffi-v2-stack-aggregates.js                                                # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-struct.js                                                          # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-types.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/ffi-v2-union.js                                                           # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)

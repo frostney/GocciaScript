@@ -333,7 +333,7 @@ jobs:
             -o"$fixture/jit-limits-test" scripts/engine/jit-limits-test.pas
           timeout 900 python3 scripts/engine/jit-limits-test.py "$fixture/jit-limits-test" scripts/engine/jit-limits
 
-      - name: The sandbox host's root run compiles on its own thread and its nested runs do not
+      - name: The sandbox host's runs, nested ones too, compile when the host asks for it
         run: |
           fixture=$(mktemp -d build/sandbox-host-jit.XXXXXX)
           scripts/engine/unit-fpc.sh runner \
@@ -959,6 +959,18 @@ jobs:
             -o"$fixture/sandbox-host-aborts-test" scripts/engine/sandbox-host-aborts-test.pas
           timeout 60 "$fixture/sandbox-host-aborts-test"
 
+      - name: Nested sandbox runs are on the caller's thread, and stops, limits, small stacks and host exceptions reach them
+        # -Xs- keeps the symbols, which show that the sandbox host links no unit of the command line
+        run: |
+          fixture=$(mktemp -d build/sandbox-host-nesting.XXXXXX)
+          scripts/engine/unit-fpc.sh engine -Xs- \
+            -o"$fixture/sandbox-host-nesting-test" scripts/engine/sandbox-host-nesting-test.pas
+          nm "$fixture/sandbox-host-nesting-test" > "$fixture/symbols"
+          grep -q 'GOCCIA\.SANDBOX\.HOST' "$fixture/symbols"
+          if grep -m 3 '\(GOCCIA\.\)\?CLI\.' "$fixture/symbols"; then exit 1; fi
+          timeout 120 "$fixture/sandbox-host-nesting-test"
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 180 "$fixture/sandbox-host-nesting-test"
+
       - name: Sandbox runs and their nested runs start as clones of an engine template and print what built engines print
         run: |
           fixture=$(mktemp -d build/sandbox-host-template.XXXXXX)
@@ -1071,21 +1083,21 @@ jobs:
 
       # The waits of a host that runs an engine in steps, its floating-point settings, its threads, the numbers a
       # handle is packed into and where its threadvars lie are each platform's own. The JavaScript suite job below runs these tests
-      - name: Build the tests of an engine run in steps, of a host's handles and of several engines on a thread (macOS)
+      - name: Build the tests of an engine run in steps, of a host's handles, of several engines on a thread and of nested sandbox runs (macOS)
         if: matrix.os == 'darwin'
         run: |
           set -euo pipefail
-          for t in pending-steps-test value-handles-test several-engines-test; do
+          for t in pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test; do
             scripts/engine/unit-fpc.sh testrunner -obuild/$t scripts/engine/$t.pas
           done
 
       # Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. The JavaScript suite job below
       # runs it
-      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles and of several engines (Linux, Windows)
+      - name: Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles, of several engines and of nested sandbox runs (Linux, Windows)
         if: matrix.os != 'darwin'
         run: |
           set -euo pipefail
-          for t in limit-timer-kept-test pending-steps-test value-handles-test several-engines-test; do
+          for t in limit-timer-kept-test pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test; do
             scripts/engine/unit-fpc.sh testrunner "-obuild/$t${{ matrix.os != 'linux' && '.exe' || '' }}" \
               scripts/engine/$t.pas
           done
@@ -1118,6 +1130,7 @@ jobs:
             build/pending-steps-test*
             build/value-handles-test*
             build/several-engines-test*
+            build/sandbox-host-nesting-test*
             build/engine/goccia.exe
             build/library/*goccia.*
             build/library/faults/*goccia.*
@@ -1251,6 +1264,13 @@ jobs:
           chmod +x build/several-engines-test*
           if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 600; exec @ARGV or die' build/several-engines-test
           else timeout 600 build/several-engines-test; fi
+
+      # How much of the native stack an engine's set-up takes is each platform's own
+      - name: Nested sandbox runs end in an error on small stacks, and stops, limits and host exceptions reach them
+        run: |
+          chmod +x build/sandbox-host-nesting-test*
+          if [ "$RUNNER_OS" = macOS ]; then perl -e 'alarm 600; exec @ARGV or die' build/sandbox-host-nesting-test
+          else timeout 600 build/sandbox-host-nesting-test; fi
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through

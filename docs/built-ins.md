@@ -869,8 +869,10 @@ Anything else after a command stops `sed` with exit code 2 and no output: `sed 3
 | `"script-error"` | The child failed: it threw, left a promise rejected with no handler, failed to parse or link, or named a path the sandbox filesystem does not have — its own entry path, or a `copy` source |
 | `"resource-limit"` | A host-set ceiling refused the run: `--max-memory`, `--max-instructions`, the sandbox filesystem quota, or the `runScript` nesting depth |
 | `"timeout"` | The `--timeout` deadline elapsed |
-| `"host-error"` | The runner itself could not carry the run out. Nothing the child does produces this |
+| `"host-error"` | The host could not carry the run out, or stopped it. Nothing the child does produces this |
 | `"child-process-crash"` | Reserved for out-of-process execution; never produced in-process |
+
+A child runs on the native stack that is left. When it has no room for another, as at the end of a deep recursion, `runScript` throws a `RangeError` instead of returning a result.
 
 ```javascript
 const child = runScript("/child.js");

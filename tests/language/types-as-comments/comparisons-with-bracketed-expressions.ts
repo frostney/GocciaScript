@@ -1,5 +1,5 @@
 /*---
-description: In TypeScript files a list between '<' and '> (...)' that holds an expression is a comparison, whatever brackets it is in, unless it is a destructured parameter's computed key
+description: In TypeScript files a list between '<' and '> (...)' that holds an expression is a comparison, whatever brackets it is in, unless it is a computed key of an object type's member or of a destructured parameter
 features: [types-as-comments]
 ---*/
 
@@ -42,9 +42,9 @@ describe("a '<' after a name that stays relational", () => {
 
   test("with a call in brackets", () => {
     // prettier-ignore
-    const results = [a < (called()) > (v), a < [called()] > (v), a < { x: called() } > (v), a < { [called()]: 1 } > (v)];
+    const results = [a < (called()) > (v), a < [called()] > (v), a < { x: called() } > (v)];
 
-    expect(results).toEqual([false, false, false, false]);
+    expect(results).toEqual([false, false, false]);
   });
 
   test("with a call of a property named like a keyword", () => {
@@ -89,9 +89,18 @@ describe("a '<' after a name that stays relational", () => {
 
   test("with an object that has a computed key, in parentheses that no '=>' follows", () => {
     // prettier-ignore
-    const results = [a < ({ [b + 1]: u }) > (v), a < ({ [b + 1]: [u] }) > (v), a < ({ [b + 1]: u } ? 1 : 2) > (v), a < ({ [b + 1]: u }, b) > (v), a < ({ ["b" in {}]: u }, b) > (v)];
+    const results = [a < ({ [b + 1]: u } ? 1 : 2) > (v), a < ({ [b + 1]: u }, b) > (v), a < ({ ["b" in {}]: u }, b) > (v)];
 
-    expect(results).toEqual([false, false, false, false, false]);
+    expect(results).toEqual([false, false, false]);
+  });
+
+  test("with an object type whose computed key is an expression, which is a call", () => {
+    // TypeScript's parser reads a computed key as an expression, so each list
+    // holds a type and the '<' opens type arguments (#3598).
+    // prettier-ignore
+    const results = [a < { [called()]: 1 } > (v), a < ({ [b + 1]: u }) > (v), a < ({ [b + 1]: [u] }) > (v)];
+
+    expect(results).toEqual(["called", "called", "called"]);
   });
 
   test("with an arrow function that has a default for what it destructures by a computed key", () => {
