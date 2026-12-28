@@ -219,8 +219,9 @@ threadvar
   ThrowTrace: Boolean;
   GenYielded: Boolean;
   RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
-  { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid) }
-  RegExpValidateHook: function(const Pattern, Flags: UnicodeString): UnicodeString;
+  { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid). LimitIsError: a size, a
+    nesting depth or a memory limit that the literal's compile meets is an error too }
+  RegExpValidateHook: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
@@ -1059,7 +1060,7 @@ procedure InlinedFrame(I, J: Integer; out Closure: TValue; out Tpl: PFuncTemplat
 
 { calls of this unit's procedural threadvars through a local copy (see the implementation's note) }
 function CallLazyCompileHook(T: PFuncTemplate): Boolean;
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
 
 implementation
 
@@ -1078,11 +1079,11 @@ begin
   Result := H(T);
 end;
 
-function CallRegExpValidateHook(const Pattern, Flags: UnicodeString): UnicodeString;
-var H: function(const Pattern, Flags: UnicodeString): UnicodeString;
+function CallRegExpValidateHook(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
+var H: function(const Pattern, Flags: UnicodeString; LimitIsError: Boolean): UnicodeString;
 begin
   H := RegExpValidateHook;
-  Result := H(Pattern, Flags);
+  Result := H(Pattern, Flags, LimitIsError);
 end;
 
 function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
