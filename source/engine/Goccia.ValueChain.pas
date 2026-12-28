@@ -49,6 +49,8 @@ function ChainFirst(Chain: TValue; out At: TChainPos): Boolean;
 function ChainNext(var At: TChainPos): Boolean;
 function ChainLast(Chain: TValue; out At: TChainPos): Boolean;
 function ChainPrev(Chain: TValue; var At: TChainPos): Boolean;
+{ the last place that holds V, the same value bit for bit; False when none does }
+function ChainFindLast(Chain, V: TValue; out At: TChainPos): Boolean;
 function ChainAt(const At: TChainPos): TValue; inline;
 { the value at At replaced }
 procedure ChainPut(const At: TChainPos; V: TValue);
@@ -226,6 +228,29 @@ begin
   if not Result then Exit;
   At.Seg := SegOf(At.Seg^.Data[csPrev]);
   At.I := Integer(At.Seg^.Len) - 1;
+end;
+
+function ChainFindLast(Chain, V: TValue; out At: TChainPos): Boolean;
+var S: PValueArray; I, First: Integer;
+begin
+  At.Seg := nil;
+  At.I := 0;
+  if not IsPtr(Chain) then Exit(False);
+  S := SegOf(SegOf(Chain)^.Data[csPrev]);
+  while True do
+  begin
+    First := csFirst + S^.Hdr.Extra;
+    I := Integer(S^.Len) - 1;
+    while (I >= First) and (S^.Data[I] <> V) do Dec(I);
+    if I >= First then
+    begin
+      At.Seg := S;
+      At.I := I;
+      Exit(True);
+    end;
+    if S = SegOf(Chain) then Exit(False);
+    S := SegOf(S^.Data[csPrev]);
+  end;
 end;
 
 function ChainAt(const At: TChainPos): TValue; inline;

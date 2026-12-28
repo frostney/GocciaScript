@@ -221,14 +221,14 @@ written back. `scripts/engine/limits-test.sh` checks all of this but the look at
 names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the 10,000
 names its cases held now compile in about 20 ms, less than the smallest limit a case sets (50 ms).
 
-A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
-spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or
-call and may allocate nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends at
-the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so
-does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
-`defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
-String object's millions of characters are millions of keys, whose index atoms count against the memory limit for as
-long as the engine lives.
+A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a spread,
+an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or call and
+may allocate nothing the memory limit counts: `Array.prototype.join.call({ length: 2 ** 53 - 1 })` ends at the deadline
+instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so does each built-in
+that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`, `defineProperties`, `freeze`,
+`isFrozen`, spread, rest, `for-in`): a String object's millions of characters are millions of keys, whose index atoms
+count against the memory limit for as long as the engine lives. A spread array looks once per 1,024 values, for one unit
+each.
 
 `JSON.parse`, and with it a JSON module import, charges one step per value it reads, as `JSON.stringify` charges one per
 element or member it writes. It polls every 1,024 values, behind a countdown, and charges the rest when the text is

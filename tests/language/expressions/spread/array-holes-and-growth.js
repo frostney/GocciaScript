@@ -61,6 +61,11 @@ test("a getter read for a hole can shorten or lengthen the array being spread", 
   expect(during((a) => { a.length = 3; })).toEqual([0, 1, "hole"]);
   expect(during((a) => { a.push(...range(2000)); })).toEqual([0, 1, "hole", 3, 4, ...range(2000)]);
   expect(during((a) => { a[4] = "changed"; })).toEqual([0, 1, "hole", 3, "changed"]);
+  // an index so far past the end leaves the array sparse: its values past the elements are read too
+  expect(during((a) => { a[5000000] = "far"; a.length = 7; }))
+    .toEqual([0, 1, "hole", 3, 4, undefined, undefined]);
+  expect(during((a) => { a[5000000] = "far"; a.length = 6; a[5] = "near"; }))
+    .toEqual([0, 1, "hole", 3, 4, "near"]);
   expect(() => during(() => { throw new RangeError("from the getter"); })).toThrow(RangeError);
 });
 

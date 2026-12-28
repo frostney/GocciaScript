@@ -4313,7 +4313,7 @@ begin
     if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
     if IndexFromString(Key, Idx) then Continue;
     if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    if not ArrayPushChecked(ObjOf(RootAt(TempTop - 1)), MkPtr(Key)) then begin PopRoots(2); Exit(False); end;
     S := ObjOf(RootAt(TempTop - 2))^.Shape;
   end;
   Res := RootAt(TempTop - 1);

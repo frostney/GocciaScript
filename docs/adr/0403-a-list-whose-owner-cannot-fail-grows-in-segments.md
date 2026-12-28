@@ -32,7 +32,9 @@ array is sorted through. A spread of an array reserves and makes the room for al
 runs, instead of growing for each.
 
 **Considered for `then` and `await`:** keep the array, reserve its growth, and throw from `then` when it does not fit,
-with the promise as it was. Measured with a prototype against the chain, on one pending promise in a loop of `then`:
+with the promise as it was. Measured with a prototype against the chain, both release builds on x86_64 Linux, on one
+pending promise in a loop of `then` under `--max-memory` (`memory.gc.peakLiveBytes` for the peak, callgrind for the
+instructions of one round):
 
 | | Array, growth reserved | Chain |
 |---|---|---|
@@ -54,9 +56,11 @@ done. For a rejection with no handler and for a `WeakRef` target there is no cal
 - Taking the oldest value, which a rejection task and an async generator's queue did by moving all the others down, no
   longer depends on the list's length.
 - Reaching a value by its index walks the segments before it. Only the list of imports that wait for a module's source
-  is read that way; with 100,000 of them the walk is at most about 200 segments.
-- `Promise.reject(x).catch(f)` takes the promise off the list again, which costs about 8 % more instructions for that
-  pair than an array did.
+  is read that way, two values for each; with 100,000 of them the walk is at most about 400 segments.
+- `Promise.reject(x).catch(f)` takes the promise off the list again, which costs about 9 % more instructions for that
+  pair than an array did. Of many promises rejected together, the oldest and the newest leave the list without a
+  search, so handling them in the order they were made, as `Promise.allSettled` does, no longer takes a time that grows
+  with the square of their number; one from the middle is still searched for from the end.
 - Property slots and shapes still grow without a reservation
   ([#3748](https://github.com/frostney/GocciaScript/issues/3748)), and jobs with a built-in as their handler do not
   look at a pending refusal ([#3747](https://github.com/frostney/GocciaScript/issues/3747)).

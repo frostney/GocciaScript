@@ -659,7 +659,7 @@ jobs:
             -obuild/closure-capture-test scripts/engine/closure-capture-test.pas
           timeout 20 build/closure-capture-test
 
-      - name: A host's list of rejected promises skips what is no rejected promise
+      - name: A host's list of rejected promises skips the handled and the canceled
         run: |
           scripts/engine/unit-fpc.sh engine \
             -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas

@@ -9405,44 +9405,54 @@ end;
 
 { appends the elements of the array Src, which nothing iterates but the intact intrinsics, to the array Arr: the room
   for all of them is reserved and made once (#3655), then each run of values is copied in pieces, an instruction unit
-  for each value. A hole reads through the prototype chain, as the iterator's Get would, and that getter can change
-  Src, so its elements are looked at again after it }
+  for each value. A hole, or an index a getter left past the elements (a sparse array), reads as the iterator's Get
+  would, through the prototype chain, and that getter can change Src, so its elements are looked at again after it }
 function SpreadArray(Arr, Src: TValue): Boolean;
 const
   PIECE_VALUES = 1024;   { copied between two looks at the run's limits }
-var E, D: PValueArray; A: PObj; V: TValue; I, N, K, Rest: Integer;
+var E, D: PValueArray; A: PObj; V: TValue; I, Paid, Left: Int64; N, K: Integer;
 begin
   PushRoot(Arr); PushRoot(Src);
   I := 0;
+  Paid := 0;   { the values charged so far: a hole ends a piece early, and the next one starts among them }
   Result := False;
   while True do
   begin
-    E := ObjOf(RootAt(TempTop - 1))^.Elements;
-    if (E = nil) or (I >= Integer(E^.Len)) then Break;
-    N := Integer(E^.Len) - I;
-    Rest := N;
-    A := ObjOf(RootAt(TempTop - 2));
-    if (Int64(A^.Elements^.Len) + N > Int64(A^.Elements^.Cap)) and
-       not EnsureElementsCapChecked(A, A^.Elements^.Len + N) then begin PopRoots(2); Exit; end;
-    if N > PIECE_VALUES then N := PIECE_VALUES;
-    if not PollInstructionUnits(N) then begin PopRoots(2); Exit; end;
-    E := ObjOf(RootAt(TempTop - 1))^.Elements;
-    D := ObjOf(RootAt(TempTop - 2))^.Elements;
-    K := 0;
-    while K < N do
+    A := ObjOf(RootAt(TempTop - 1));
+    if (A^.Elements = nil) or (I >= ArrayLength(A)) then Break;
+    Left := Int64(A^.Elements^.Len) - I;
+    N := 1;
+    if Left > 0 then
     begin
-      V := E^.Data[I + K];
-      if V = VHole then Break;
-      D^.Data[Integer(D^.Len) + K] := V;
-      Inc(K);
+      A := ObjOf(RootAt(TempTop - 2));
+      if (Int64(A^.Elements^.Len) + Left > Int64(A^.Elements^.Cap)) and
+         not EnsureElementsCapChecked(A, Integer(A^.Elements^.Len) + Integer(Left)) then begin PopRoots(2); Exit; end;
+      N := Min(Left, PIECE_VALUES);
     end;
-    Inc(D^.Len, K);
-    Inc(I, K);
-    { (the values are not looked at one by one: an old array is scanned once at the next minor collection) }
-    if (D^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@D^.Hdr);
-    if K = Rest then Break;
+    if I + N > Paid then
+    begin
+      if not PollInstructionUnits(I + N - Paid) then begin PopRoots(2); Exit; end;
+      Paid := I + N;
+    end;
+    K := 0;
+    if Left > 0 then
+    begin
+      E := ObjOf(RootAt(TempTop - 1))^.Elements;
+      D := ObjOf(RootAt(TempTop - 2))^.Elements;
+      while K < N do
+      begin
+        V := E^.Data[I + K];
+        if V = VHole then Break;
+        D^.Data[Integer(D^.Len) + K] := V;
+        Inc(K);
+      end;
+      Inc(D^.Len, K);
+      Inc(I, K);
+      { (the values are not looked at one by one: an old array is scanned once at the next minor collection) }
+      if (D^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@D^.Hdr);
+    end;
     if K = N then Continue;
-    if not GetElemV(RootAt(TempTop - 1), MkInt(I), V) or not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then
+    if not GetElemV(RootAt(TempTop - 1), MkNumber(I), V) or not ArrayPushChecked(ObjOf(RootAt(TempTop - 2)), V) then
     begin
       PopRoots(2);
       Exit;

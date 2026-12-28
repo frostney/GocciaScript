@@ -372,26 +372,32 @@ begin
   PopRoots(1);
 end;
 
-{ P taken out of Chain, looked for from its end. The last value leaves the chain, with the undefined places before it,
-  down to the first Keep; another's place becomes undefined, so the values after it keep theirs }
-procedure ChainForget(Chain, P: TValue; Keep: Integer);
-var At: TChainPos; Found: Boolean; Left: Integer;
+{ P taken out of the chain at Root. The newest value leaves the chain, with the undefined places before it, down to the
+  first Keep; so does the oldest, with those after it, when no place is to be kept: rejections are handled mostly in
+  the order they were made, or each at once. Another's place becomes undefined, so the values after it keep theirs }
+procedure ChainForget(var Root: TValue; P: TValue; Keep: Integer);
+var At: TChainPos; Left: Integer; V: TValue;
 begin
-  Found := ChainLast(Chain, At);
-  if Found and (ChainAt(At) = P) then
+  if ChainLast(Root, At) and (ChainAt(At) = P) then
   begin
-    if Keep > 0 then Left := ChainCount(Chain) - Keep else Left := MaxInt;
+    if Keep > 0 then Left := ChainCount(Root) - Keep else Left := MaxInt;
     if Left > 0 then
     begin
       repeat
-        ChainDropLast(Chain);
+        ChainDropLast(Root);
         Dec(Left);
-      until (Left = 0) or not ChainLast(Chain, At) or (ChainAt(At) <> VUndefined);
+      until (Left = 0) or not ChainLast(Root, At) or (ChainAt(At) <> VUndefined);
       Exit;
     end;
   end;
-  while Found and (ChainAt(At) <> P) do Found := ChainPrev(Chain, At);
-  if Found then ChainPut(At, VUndefined);
+  if (Keep <= 0) and ChainFirst(Root, At) and (ChainAt(At) = P) then
+  begin
+    repeat
+      ChainTake(Root, V, Root);
+    until not ChainFirst(Root, At) or (ChainAt(At) <> VUndefined);
+    Exit;
+  end;
+  if ChainFindLast(Root, P, At) then ChainPut(At, VUndefined);
 end;
 
 { HTML 8.1.6.4 HostPromiseRejectionTracker(P, "handle"): a promise in the about-to-be-notified list leaves it, so the

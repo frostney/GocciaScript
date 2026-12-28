@@ -25002,6 +25002,36 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
   }
 });
 
+// A spread copies an array in pieces, and still charges one instruction unit
+// for each value and each hole, once (#3712): a hole ends its piece, and the
+// next piece must not pay again for the values the last one paid for.
+await section("Instruction budget: a spread charges each value and each hole of an array once (#3712)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const file = join(tmp, "spread.js");
+    const cases: [string, string, string][] = [
+      ["holes", "const a = Array(10000);", ""],
+      ["a value among holes", "const a = Array(10000); a[5000] = 1;", ""],
+      ["values", "const a = Array(10000).fill(7);", "--max-instructions=22000"],
+    ];
+    for (const [label, setup, enough] of cases) for (const jit of ["0", "1"]) {
+      writeFileSync(file, `${setup}\nconsole.log([...a].length);\n`);
+      const env = { ...process.env, GOCCIA_JIT: jit, GOCCIA_JIT_HOT: "1" };
+      for (const [limit, passes] of [[enough || "--max-instructions=11000", true], ["--max-instructions=9000", false]] as const) {
+        const run = spawnSync([RUNNER, limit, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
+        const json = JSON.parse(run.stdout.toString());
+        const got = json.ok ? json.stdout.trim() : json.error?.type;
+        if (got !== (passes ? "10000" : "InstructionLimitError"))
+          failures.push(`a spread of 10,000 ${label} with ${limit}, GOCCIA_JIT=${jit}: got ${JSON.stringify(got)}`);
+      }
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 // The lists the engine keeps for a script stay within the limit too (#3715,
 // #3712). Before, each was copied into twice its room with the old copy still
 // live, and a copy that did not fit after the collections was made all the
@@ -25015,8 +25045,8 @@ await section("Memory budget: the job queue's growth stays within the limit (#36
 // collects, the slots of a mapped arguments object, the two arrays a typed
 // array is sorted through, and what JSON.parse, split and a typed array's
 // filter and from collect.
-// Each case runs interpreted and compiled, and says after its refusal that
-// the list is whole: what was added before it is all there.
+// Each case runs interpreted and compiled. Where the script still has the list
+// after its refusal, it says that what was added before is all there.
 await section("Memory budget: the lists the engine grows for a script stay within the limit (#3715, #3712)...", async () => {
   const tmp = makeTmp();
   try {
@@ -25041,7 +25071,7 @@ await section("Memory budget: the lists the engine grows for a script stay withi
     const caught = /^RangeError$/;
     const allRan = /^RangeError\nall ran$/;
     // label, the script, what it should print, the limits, a module, the exit code, and more flags
-    const cases: { label: string; source: string; expected: RegExp; limits: string[]; module?: boolean; fails?: true | "either"; flags?: string[] }[] = [
+    const cases: { label: string; source: string; expected: RegExp; limits: string[]; module?: boolean; fails?: true | "either"; refused?: true; flags?: string[] }[] = [
       { label: "Object.defineProperty at the next index", source: define("Object.defineProperty(a, a.length, data);"), expected: refusedDefine, limits: ["10MiB", "16MiB"] },
       { label: "Object.defineProperties at the next index", source: define("Object.defineProperties(a, { [a.length]: data });"), expected: refusedDefine, limits: ["10MiB"] },
       { label: "Reflect.defineProperty past the next index", source: define("Reflect.defineProperty(a, a.length + 20, data);"), expected: refusedDefine, limits: ["10MiB"] },
@@ -25063,8 +25093,10 @@ await section("Memory budget: the lists the engine grows for a script stay withi
       {
         label: "an await of one pending promise in each async call",
         source: loop("const p = new Promise(() => {}); const f = async () => { await p; };", "f();", ""),
-        // a refusal inside f rejects its promise and the loop goes on, up to the refusal that ends the run
+        // a refusal inside f rejects its promise and the loop goes on, up to the refusal that ends the run or, at
+        // the loop's own step, one the script catches
         expected: /^(RangeError)?$/,
+        refused: true,
         limits: ["16MiB", "28MiB"],
         module: true,
         fails: "either",
@@ -25121,8 +25153,20 @@ await section("Memory budget: the lists the engine grows for a script stay withi
         expected: caught,
         limits: ["28MiB", "40MiB"],
       },
+      {
+        label: "split of a long string into its characters",
+        source: "const s = 'ab'.repeat(2000000); try { s.split(''); console.log('split'); } catch (e) { console.log(e.name + ' ' + s.length); }",
+        expected: /^RangeError 4000000$/,
+        limits: ["40MiB"],
+      },
+      {
+        label: "filter of a long typed array",
+        source: "const a = new Uint8Array(3000000); try { a.filter(() => true); console.log('filtered'); } catch (e) { console.log(e.name + ' ' + a.length); }",
+        expected: /^RangeError 3000000$/,
+        limits: ["28MiB", "40MiB"],
+      },
     ];
-    for (const { label, source, expected, limits, module, fails, flags = [] } of cases) for (const limit of limits) for (const jit of ["interpreted", "compiled"]) {
+    for (const { label, source, expected, limits, module, fails, refused, flags = [] } of cases) for (const limit of limits) for (const jit of ["interpreted", "compiled"]) {
       const at = `${label} at ${limit} (${jit})`;
       const file = join(tmp, module ? "lists.mjs" : "lists.js");
       writeFileSync(file, source + "\n");
@@ -25139,6 +25183,9 @@ await section("Memory budget: the lists the engine grows for a script stay withi
       const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
       if (!expected.test(said)) failures.push(`${at}: expected ${expected}, got ${JSON.stringify(json.stdout)} ${JSON.stringify(json.error)}`);
       if (fails !== "either" && (run.exitCode !== 0) !== (fails === true)) failures.push(`${at}: exit ${run.exitCode}, ${JSON.stringify(json.error)}`);
+      // the script or the run ended by the limit
+      if (refused && said !== "RangeError" && !/memory limit/.test(json.error?.message ?? ""))
+        failures.push(`${at}: expected a memory refusal, got exit ${run.exitCode}, ${JSON.stringify(json.error)}`);
       const gc = json.memory?.gc;
       if (typeof gc?.limitBytes !== "number") {
         failures.push(`${at}: the report has no memory.gc`);

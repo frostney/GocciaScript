@@ -1,7 +1,7 @@
 program ValueChainTest;
 
 { Goccia.ValueChain against a plain list of the same operations, chosen by a seeded generator: append, take, drop the
-  last, truncate, split, put, read by index, and both walks, on chains of none to a few thousand values. The heap
+  last, truncate, split, put, find, read by index, and both walks, on chains of none to a few thousand values. The heap
   collects at every allocation and verifies itself (GCStress, GCVerify), so a segment that moves while another is
   made, or an old segment that forgets a young value, is caught at the allocation it happens at. }
 
@@ -76,6 +76,7 @@ begin
     Exit;
   end;
   if ChainIsEmpty(C) <> (Length(M) = 0) then Fail(Seed, What + ': ChainIsEmpty');
+  if IsChain(C) <> IsPtr(C) then Fail(Seed, What + ': IsChain');
   I := 0;
   Found := ChainFirst(C, At);
   while Found do
@@ -101,13 +102,15 @@ begin
 end;
 
 procedure RunSeed(Seed: Integer);
-var M, Tail: TModel; Slot, I, N, Id: Integer; V, Rest: TValue; At: TChainPos;
+var M, Tail: TModel; Slot, I, N, Id: Integer; C, V, Rest: TValue; At: TChainPos;
 begin
   State := Seed;
   M := nil;
   Id := 0;
   Slot := TempTop;
-  PushRoot(VUndefined);
+  { a chain starts as nothing, or as a segment that holds nothing }
+  if Odd(Seed) then PushRoot(VUndefined) else PushRoot(EmptyChain);
+  Compare(Seed, Slot, M, 'the start');
   for I := 1 to OPERATIONS do
   begin
     Inc(Operations_);
@@ -119,7 +122,9 @@ begin
           while N > 0 do
           begin
             V := Mark(Id);
-            TempRoots[Slot] := ChainAppend(RootAt(Slot), V);
+            C := RootAt(Slot);
+            if Odd(N) then ChainAdd(C, V) else C := ChainAppend(C, V);
+            TempRoots[Slot] := C;
             SetLength(M, Length(M) + 1);
             M[High(M)] := Id;
             Inc(Id);
@@ -185,11 +190,24 @@ begin
           Compare(Seed, Slot, M, 'set');
         end;
     else
-      if (Length(M) > 0) and ChainLast(RootAt(Slot), At) then
+      if Length(M) > 0 then
       begin
-        ChainPut(At, VUndefined);
-        M[High(M)] := -1;
-        Compare(Seed, Slot, M, 'put');
+        { a value found again by itself, at its last place, and one in two times taken out, else replaced }
+        V := VUndefined;
+        if Below(2) = 0 then V := Mark(Id);
+        N := Below(Length(M));
+        Rest := ChainGet(RootAt(Slot), N);
+        N := High(M);
+        while M[N] <> IdOf(Rest) do Dec(N);
+        if not ChainFindLast(RootAt(Slot), Rest, At) or (ChainAt(At) <> Rest) then Fail(Seed, 'find: not found')
+        else
+        begin
+          ChainPut(At, V);
+          M[N] := IdOf(V);
+          Inc(Id);
+          Compare(Seed, Slot, M, 'put');
+          if ChainFindLast(RootAt(Slot), MkInt(-2), At) then Fail(Seed, 'find: a value it does not hold');
+        end;
       end;
     end;
     if Length(M) > Longest then Longest := Length(M);
