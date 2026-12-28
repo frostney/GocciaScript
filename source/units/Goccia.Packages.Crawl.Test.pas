@@ -25,6 +25,7 @@ type
     procedure TestExtractsDynamicImportsAndAttributes;
     procedure TestExtractsAssets;
     procedure TestIgnoresNonLiteralAndLookalikes;
+    procedure TestIgnoresPropertiesNamedLikeKeywords;
     procedure TestTypeScriptAndJSX;
     procedure TestJoinsRelativePaths;
     procedure TestCrawlFollowsModulesDataAndAssets;
@@ -52,6 +53,8 @@ begin
   Test('Extracts new URL and import.meta.resolve assets', TestExtractsAssets);
   Test('Ignores computed specifiers and lookalikes',
     TestIgnoresNonLiteralAndLookalikes);
+  Test('Ignores properties named import, export and new',
+    TestIgnoresPropertiesNamedLikeKeywords);
   Test('Reads TypeScript and JSX sources', TestTypeScriptAndJSX);
   Test('Joins relative paths inside the repository', TestJoinsRelativePaths);
   Test('Follows modules, data, and assets',
@@ -205,6 +208,53 @@ begin
     'const o = { import: 1 }; o.import;' + sLineBreak +
     'new URL("./computed", base);',
     'mod.js'))).ToBe('');
+end;
+
+{ Real imports between the properties are still found. }
+procedure TCrawlTests.TestIgnoresPropertiesNamedLikeKeywords;
+begin
+  Expect<string>(Describe(ExtractLiteralReferences(
+    'const o = { import: (p) => p, export: 1, new: 1, a: { b: 1 } };' +
+    sLineBreak +
+    'o.import("./dot.js");' + sLineBreak +
+    'o?.import("./optional.js"); import("./after-semicolon.js");' +
+    sLineBreak +
+    'o?.' + sLineBreak + '  /* the method */ import("./optional-lines.js");' +
+    sLineBreak +
+    'o' + sLineBreak + '  ?.import("./split.js")' + sLineBreak +
+    'import("./after-line.js");' + sLineBreak +
+    'o?.import(import("./argument.js"));' + sLineBreak +
+    'o?.import.meta.resolve("./meta.wasm");' + sLineBreak +
+    'o?.import.meta' + sLineBreak + '  .resolve("./meta-lines.wasm");' +
+    sLineBreak +
+    'o.a; import.meta.resolve("./after-chain.txt");' + sLineBreak +
+    'o.export' + sLineBreak + '* from' + sLineBreak + '"./dot-export.js";' +
+    sLineBreak +
+    'o?.export' + sLineBreak + '{}' + sLineBreak + 'from' + sLineBreak +
+    '"./optional-export.js";' + sLineBreak +
+    'o.a?.b;' + sLineBreak + 'export * from "./after-chain.js";' +
+    sLineBreak +
+    'o?.new' + sLineBreak + 'URL("./optional-new", import.meta.url);' +
+    sLineBreak +
+    'o.new' + sLineBreak + 'URL("./dot-new", import.meta.url);' +
+    sLineBreak +
+    'o?.a; const u = new URL("./after-chain.wasm", import.meta.url);' +
+    sLineBreak +
+    'class C {' + sLineBreak +
+    '  #import(p) { return p; }' + sLineBreak +
+    '  import(p) { return p; }' + sLineBreak +
+    '  export = "./field.js";' + sLineBreak +
+    '  m() {' + sLineBreak +
+    '    this.#import("./private.js");' + sLineBreak +
+    '    this?.#import("./optional-private.js");' + sLineBreak +
+    '    return this.export;' + sLineBreak +
+    '  }' + sLineBreak +
+    '}' + sLineBreak +
+    'const k = { import: "./key.js", export: "./key.js", new: "./key" };',
+    'mod.js'))).ToBe(
+    'module:./after-semicolon.js module:./after-line.js ' +
+    'module:./argument.js asset:./after-chain.txt module:./after-chain.js ' +
+    'asset:./after-chain.wasm');
 end;
 
 procedure TCrawlTests.TestTypeScriptAndJSX;

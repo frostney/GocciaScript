@@ -519,6 +519,12 @@ function AtomOf(const S: UnicodeString): PStr;
 { Atomize and AtomOf, which look at the limits as they hash, compare and copy the text. False: the run is to stop, and
   no atom was made }
 function TryAtomize(S: PStr; out Atom: PStr): Boolean;
+{ the atom of S's text, or nil when there is none: none is made (a read of a key no object holds, #3634). A found atom
+  is kept in S as Atomize keeps it }
+function FindAtom(S: PStr): PStr;
+{ FindAtom, which looks at the limits as it hashes and compares a long text. False: the run is to stop, and Atom is not
+  the answer }
+function TryFindAtom(S: PStr; out Atom: PStr): Boolean;
 function TryAtomOf(const S: UnicodeString; out Atom: PStr): Boolean;
 { the atom for Len characters at P (interned on first sight): the scanner's identifiers, straight from the source }
 function AtomOfChars(P: PWideChar; Len: Integer): PStr;
@@ -868,7 +874,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
   Goccia.EngineFault, Goccia.StringHash,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1265,10 +1271,7 @@ end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
 function DTrunc(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) then Exit(D);
-  Result := Int(D);
-  { a zero takes D's sign bit: trunc(-0.5) and trunc(-0) are -0 }
-  if Result = 0 then PQWord(@Result)^ := PQWord(@D)^ and QWord($8000000000000000);
+  Result := WholePart(D);
 end;
 
 function DFloor(D: Double): Double;
@@ -1292,7 +1295,7 @@ end;
 { 21.3.2.28 Math.round: ties toward +Infinity, -0 for -0.5 <= x < 0 }
 function DRound(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) or (Int(D) = D) then Exit(D);
+  if IsNan(D) or IsInfinite(D) or (WholePart(D) = D) then Exit(D);
   if (D < 0) and (D >= -0.5) then Exit(-0.0);
   Result := DFloor(D);
   if D - Result >= 0.5 then Result := Result + 1;
@@ -2748,6 +2751,22 @@ begin
   if Atom <> nil then Exit(True);
   Result := TryStrHash(S) and TryAtomOfCharsHashed(StrChars(S), S^.Len, S^.Hash, Atom);
   if Result then S^.Atom := Atom;
+end;
+
+function FindAtom(S: PStr): PStr;
+begin
+  Result := PStr(S^.Atom);
+  if Result <> nil then Exit;
+  Result := AtomFind(StrChars(S), S^.Len, StrHash(S));
+  if Result <> nil then S^.Atom := Result;
+end;
+
+function TryFindAtom(S: PStr; out Atom: PStr): Boolean;
+begin
+  Atom := PStr(S^.Atom);
+  if Atom <> nil then Exit(True);
+  Result := TryStrHash(S) and TryAtomFind(StrChars(S), S^.Len, S^.Hash, Atom);
+  if Result and (Atom <> nil) then S^.Atom := Atom;
 end;
 
 function AtomOfCharsHashed(P: PWideChar; Len: Integer; H: UInt32): PStr;
@@ -4599,8 +4618,11 @@ end;
 
 { a value array's next capacity past Cap that holds Need: twice Cap, or, when that would not fit under HeapCeiling,
   Need and a sixteenth more, so the last growth before the limit does not allocate twice what is used. Never less:
-  growth stays geometric, and a growth that does not fit is refused after it is made, as any old-space cell is (one
-  that grew by a single slot would copy the whole array, and collect, at every add) }
+  growth stays geometric (one that grew by a single slot would copy the whole array, and collect, at every add). The
+  growth of an array a script grows by an index, a push, a splice, an unshift, a spread or a longer length is reserved
+  before it is made (Goccia.VM's EnsureElementsCapChecked and ArrayPushChecked); other growth that does not fit, such as
+  Object.defineProperty's of an array or a pending promise's list of reactions, is refused after it is made, as any
+  old-space cell is }
 function GrowValueCap(Cap, Need, Least: Integer): Integer;
 var Snug: Int64;
 begin
@@ -4791,7 +4813,7 @@ begin
   if V < DOUBLE_LIMIT then
   begin
     D := PDouble(@V)^;
-    if (D >= 0) and (D < 4294967295.0) and (Frac(D) = 0) then begin Idx := Trunc(D); Exit(True); end;
+    if (D >= 0) and (D < 4294967295.0) and IsWhole(D) then begin Idx := Trunc(D); Exit(True); end;
     Exit(False);
   end;
   if IsString(V) then Exit(IndexFromString(StrOf(V), Idx));

@@ -59,7 +59,7 @@ implementation
 uses
   Generics.Collections, Math, Goccia.BigInteger, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.Builtins, Goccia.Builtins3, Goccia.Eval,
   Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths, Goccia.LazySetup,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 const
   SNAP_MAGIC = $32484732;   { '2GH2' }
@@ -907,7 +907,7 @@ var R: TSnapReader; Base, NB, NR, NT, NC, I, J, K, N, Ix, RootNo, Cnt: Integer; 
               if Ok then
               begin
                 if IsInt(O^.Aux2) then D := IntOf(O^.Aux2) else D := DoubleOf(O^.Aux2);
-                Ok := (D = Int(D)) and (D >= O^.Elements^.Len) and (D <= 4294967295.0);
+                Ok := (D = WholePart(D)) and (D >= O^.Elements^.Len) and (D <= 4294967295.0);
               end;
             end;
           end;

@@ -1322,8 +1322,10 @@ begin
     if not IsObject(ValueOf(AObject)) then
       Need(U, ThrowTypeError('Cannot look for a property in ' + ValueDisplayText(ValueOf(AObject))));
     U.Returned := False;
-    Ok := ToPropKey(RootAt(U.Base), K);
-    if Ok then
+    Ok := ToReadKey(ValueOf(AObject), RootAt(U.Base), ADelete, K);
+    { a key held nowhere: not there, and a delete of it succeeds }
+    if Ok and (K = nil) then Result := ADelete
+    else if Ok then
       if ADelete then Ok := DeletePropertyV(ValueOf(AObject), K, Result)
       else Ok := HasPropertyV(ValueOf(AObject), K, Result);
     Need(U, Ok);

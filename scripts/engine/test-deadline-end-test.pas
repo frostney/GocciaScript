@@ -22,9 +22,12 @@ program TestDeadlineEndTest;
   the lock, so the stores are made before the move and the clear that goes with the move takes them. Every timer
   thread keeps the lock, before its stores, until a move waits for it (LimitTimerKeepsLockMs), and the first test
   ends meanwhile, in a file with a deadline: the move that ends the test's deadline must be counted as one that
-  waited (LimitTimerMoveWaits). An engine whose move does not wait for the lock, or whose timer thread does not take
-  it, clears first and gets the fire in the next test. In every case the next test waits until the timer thread is
-  past its stores before it does anything, so a fire that is still to come lands in it.
+  waited (LimitTimerMoveWaits). It is the only move between the two reads of the count, the first in the body, once
+  the thread keeps the lock, and the second in the test's onTestFinished callback, which runs after the test's
+  deadline has ended and before the next test. Any other move can find the lock held too, for the moment the timer
+  thread reads its deadline. An engine whose move does not wait for the lock, or whose timer thread does not take
+  it, clears first and gets the fire later. In every case that callback waits until the timer thread is past its
+  stores, so a fire that is still to come lands there or in the next test.
 
   A fire of the file's deadline. When a test's deadline ends, the file's deadline is back in force, and its fire must
   not be lost to the clear that ends the test's. The system can suspend the engine's thread right after it has moved
@@ -68,7 +71,7 @@ const
   { how long a body waits for the timer thread to hold its fire: its deadline, and a wide margin for a busy machine }
   HOLD_WAIT_MS = 20000;
   { the longest a timer thread keeps the lock when no move comes to wait for it: half of that, so that with an engine
-    whose move never waits the stores are made while the next test still waits for them }
+    whose move never waits the stores are made while the first test's callback still waits for them }
   KEEP_LOCK_MAX_MS = HOLD_WAIT_MS div 2;
   { a file deadline that comes while the engine's thread waits after the move that ends the first test's deadline,
     and the test's own deadline, which is sooner: both long enough for the file to load and the first body to start
@@ -81,8 +84,10 @@ const
   { the describe callback's deadline, which it does not reach }
   DESCRIBE_TIMEOUT_MS = 60000;
   MEMORY_LIMIT = 8 * 1024 * 1024;
-  { what the describe callback keeps until it throws: arrays of empty objects. The heap passes the limit between the
-    30th array and the 35th, and the rest is margin }
+  { what the describe callback keeps until it throws: objects of empty objects, stored into an array made with room
+    for them all. An object's property slots grow unreserved, so the refusal waits; an array's growth, a long
+    literal's included, is reserved first and would throw it at once (#3655), where this case wants it waiting. The
+    heap passes the limit between the 30th object and the 35th, and the rest is margin }
   REFUSAL_ARRAYS = 60;
   REFUSAL_OBJECTS = 2000;
 
@@ -92,6 +97,8 @@ type
 var
   { the bodies that returned from untilTimerHolds with the timer thread holding its fire, and those that gave up }
   HeldCount, GaveUpCount: Integer;
+  { LimitTimerMoveWaits as the first test's body ended and once the timer thread was past its stores }
+  MoveWaitsAtHold, MoveWaitsAtLetGo: LongInt;
   { the bodies that asked for the wait after the next move, and the second tests that ran }
   AwaitCount, SecondRanCount: Integer;
   Failures: string;
@@ -108,6 +115,8 @@ begin
     Inc(GaveUpCount)
   else
     Inc(HeldCount);
+  MoveWaitsAtHold := LimitTimerMoveWaits;
+  MoveWaitsAtLetGo := MoveWaitsAtHold;
   AValue := VUndefined;
   Result := True;
 end;
@@ -123,6 +132,7 @@ begin
     Sleep(1);
   if LimitTimerHolding <> 0 then
     Inc(GaveUpCount);
+  MoveWaitsAtLetGo := LimitTimerMoveWaits;
   AValue := VUndefined;
   Result := True;
 end;
@@ -146,9 +156,9 @@ begin
 end;
 
 { One file on its own engine: a test whose body ends after its deadline came and before its timer fired, by
-  returning or (AThrows) by throwing, then a test that waits for the timer thread to be past its stores. The timer
-  thread holds its fire until it is stopped or moved, or (AKeepsLock) keeps the lock before its stores until a move
-  waits for it. What went wrong, or '' }
+  returning or (AThrows) by throwing, and whose onTestFinished callback waits for the timer thread to be past its
+  stores, then a test that must pass. The timer thread holds its fire until it is stopped or moved, or (AKeepsLock)
+  keeps the lock before its stores until a move waits for it. What went wrong, or '' }
 function LateFire(AThrows: Boolean; AFileTimeoutMs: Int64; AKeepsLock: Boolean): string;
 var
   Engine: TGocciaEngine;
@@ -156,11 +166,12 @@ var
   ErrorText, Json, Err, LateTest: UnicodeString;
   Aborted: TGocciaAbort;
   Got: string;
-  MoveWaits: LongInt;
 begin
   Result := '';
   HeldCount := 0;
   GaveUpCount := 0;
+  MoveWaitsAtHold := 0;
+  MoveWaitsAtLetGo := 0;
   Engine := nil;
   TestTimeoutMs := TEST_TIMEOUT_MS;
   { before the engine starts: what every timer thread of this process does at its fire }
@@ -169,7 +180,6 @@ begin
     LimitTimerKeepsLockMs := KEEP_LOCK_MAX_MS
   else
     LimitTimerKeepsLockMs := 0;
-  MoveWaits := LimitTimerMoveWaits;
   try
     Engine := TGocciaEngine.Create;
     Engine.TestMode := True;
@@ -181,12 +191,14 @@ begin
     { after its deadline came the body compiles nothing and calls nothing: the engine's own thread fires a passed
       deadline where it compiles, and that would be a timeout }
     if AThrows then
-      LateTest := 'test("throws after its deadline came", () => { untilTimerHolds(); throw thrown; });'
+      LateTest := 'test("throws after its deadline came", () => { onTestFinished(untilTimerLetsGo); ' +
+        'untilTimerHolds(); throw thrown; });'
     else
-      LateTest := 'test("returns after its deadline came", () => { untilTimerHolds(); });';
+      LateTest := 'test("returns after its deadline came", () => { onTestFinished(untilTimerLetsGo); ' +
+        'untilTimerHolds(); });';
     RunResult := Engine.Run('late-fire.test.js',
       'const thrown = new Error("' + THROWN + '");' + LateTest +
-      'test("the next test", () => { untilTimerLetsGo(); let n = 0; for (const i of [1, 2, 3, 4]) n += i; ' +
+      'test("the next test", () => { let n = 0; for (const i of [1, 2, 3, 4]) n += i; ' +
       'expect(n).toBe(10); });');
     if not RunResult.Ok then Exit('the test file did not load: ' + string(RunResult.ErrorMessage));
     Json := '';
@@ -194,15 +206,15 @@ begin
     Aborted := gaNone;
     Engine.RunTests(Json, Err, Aborted);
     Got := Format('aborted=%d, %d bodies saw the timer hold and %d gave up, %d moves waited for the lock, ' +
-      'results %s %s', [Ord(Aborted), HeldCount, GaveUpCount, LimitTimerMoveWaits - MoveWaits, string(Json),
+      'results %s %s', [Ord(Aborted), HeldCount, GaveUpCount, MoveWaitsAtLetGo - MoveWaitsAtHold, string(Json),
       string(Err)]);
     if Aborted <> gaNone then
       Result := 'a fire after the test''s body ended should not end the run: ' + Got
     else if (HeldCount <> 1) or (GaveUpCount <> 0) then
       Result := 'the timer thread should hold its fire in the first test (a build without threads has no timer ' +
         'thread): ' + Got
-    else if AKeepsLock and (LimitTimerMoveWaits - MoveWaits <> 1) then
-      Result := 'the move that ends the first test''s deadline, and no other, should wait for the lock: ' + Got
+    else if AKeepsLock and (MoveWaitsAtLetGo - MoveWaitsAtHold <> 1) then
+      Result := 'the move that ends the first test''s deadline should wait for the lock: ' + Got
     else if Pos('TIMEOUT after', Json) > 0 then
       Result := 'no test should fail as a timeout: ' + Got
     else if AThrows and ((Pos('"passed":1', Json) = 0) or (Pos('"failed":1', Json) = 0) or
@@ -298,10 +310,12 @@ begin
     Engine.MaxMemory := MEMORY_LIMIT;
     if not Engine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
     if not InstallTestingAPI(ErrorText) then Exit('testing API: ' + string(ErrorText));
-    Objects := '[{}';
-    for I := 2 to REFUSAL_OBJECTS do Objects := Objects + ',{}';
-    Objects := Objects + ']';
-    Source := 'describe("keeps more than the memory limit, then throws", () => { const keep = [];';
+    Objects := '{p1:{}';
+    for I := 2 to REFUSAL_OBJECTS do Objects := Objects + ',p' + UnicodeString(IntToStr(I)) + ':{}';
+    Objects := Objects + '}';
+    Source := 'describe("keeps more than the memory limit, then throws", () => { const keep = [0';
+    for I := 2 to REFUSAL_ARRAYS do Source := Source + ',0';
+    Source := Source + '];';
     for I := 0 to REFUSAL_ARRAYS - 1 do
       Source := Source + 'keep[' + UnicodeString(IntToStr(I)) + '] = ' + Objects + ';';
     Source := Source + 'throw 1; });';

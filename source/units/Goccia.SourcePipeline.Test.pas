@@ -10,7 +10,9 @@ uses
 
   Goccia.Error,
   Goccia.SourcePipeline,
-  Goccia.TestSetup;
+  Goccia.SourceSpan,
+  Goccia.TestSetup,
+  Goccia.TextSemantics;
 
 type
   TSourcePipelineTests = class(TTestSuite)
@@ -25,6 +27,7 @@ type
     procedure TestModuleImportDeclarationsParseInLinearTime;
     procedure TestModuleEarlyErrorNamesTheFirstImportInSourceOrder;
     procedure TestModuleEarlyErrorNamesTheFirstVarInSourceOrder;
+    procedure TestFileLinesAreTheLinesPositionsCount;
     procedure TestAwaitSourceGoal;
     procedure TestAwaitModuleError;
     procedure ExpectModuleErrorPreserved(const ASource: string;
@@ -106,6 +109,8 @@ begin
     TestModuleEarlyErrorNamesTheFirstImportInSourceOrder);
   Test('A module early error names the first conflicting var',
     TestModuleEarlyErrorNamesTheFirstVarInSourceOrder);
+  Test('A file''s lines are the lines its positions count',
+    TestFileLinesAreTheLinesPositionsCount);
   Test('Compatibility mode names map every compat flag and reject unknown names',
     TestCompatibilityModeNames);
   Test('Standard identifiers refuse a non-ASCII character that is not ID_Start',
@@ -703,9 +708,9 @@ begin
     'const a = 1;' + LineEnding +
     'const b = 2;', [], Line, Column))
     .ToBe('Identifier ''a'' has already been declared');
-  // At the declaration that repeats the name.
+  // At the name in the declaration that repeats it (#2769).
   Expect<Integer>(Line).ToBe(4);
-  Expect<Integer>(Column).ToBe(1);
+  Expect<Integer>(Column).ToBe(7);
 end;
 
 { Two vars conflict with lexical declarations: the error names the var
@@ -720,8 +725,69 @@ begin
     'var b = 3;' + LineEnding +
     'var a = 4;', [cfVar], Line, Column))
     .ToBe('Identifier ''b'' has already been declared');
+  // At the var's name (#2769).
   Expect<Integer>(Line).ToBe(3);
-  Expect<Integer>(Column).ToBe(1);
+  Expect<Integer>(Column).ToBe(5);
+end;
+
+{ #2949: the lines an error shows (CreateFileTextLines) are the lines its
+  position counts (TGocciaSourceCoordinates), for every text of up to five
+  characters made of a letter and the four line terminators. }
+procedure TSourcePipelineTests.TestFileLinesAreTheLinesPositionsCount;
+const
+  PIECES: array[0..4] of Char = ('a', #10, #13, #$2028, #$2029);
+var
+  Text, LineText: string;
+  Lines: TStringList;
+  Coordinates: IGocciaSourceCoordinates;
+  Size, Code, K, I, Offset, Mismatches, Texts: Integer;
+begin
+  Mismatches := 0;
+  Texts := 0;
+  for Size := 1 to 5 do
+  begin
+    Code := 0;
+    while True do
+    begin
+      Text := '';
+      K := Code;
+      for I := 1 to Size do
+      begin
+        Text := Text + PIECES[K mod 5];
+        K := K div 5;
+      end;
+      if K > 0 then
+        Break;
+      Inc(Texts);
+      Lines := CreateFileTextLines(Text);
+      try
+        Coordinates := TGocciaSourceCoordinates.Create(Text);
+        if (Coordinates.OffsetAtPosition(Lines.Count, 1) < 0) or
+          (Coordinates.OffsetAtPosition(Lines.Count + 1, 1) >= 0) then
+          Inc(Mismatches)
+        else
+          for I := 0 to Lines.Count - 1 do
+          begin
+            Offset := Coordinates.OffsetAtPosition(I + 1, 1);
+            LineText := SourceLineText(Lines, I);
+            if (Copy(Text, Offset + 1, Length(LineText)) <> LineText) or
+              ((Offset + Length(LineText) < Length(Text)) and
+               not CharInSet(Text[Offset + Length(LineText) + 1], [#10, #13]) and
+               (Text[Offset + Length(LineText) + 1] <> #$2028) and
+               (Text[Offset + Length(LineText) + 1] <> #$2029)) then
+            begin
+              Inc(Mismatches);
+              Break;
+            end;
+          end;
+      finally
+        Lines.Free;
+      end;
+      Inc(Code);
+    end;
+  end;
+  Expect<Integer>(Texts).ToBe(5 + 25 + 125 + 625 + 3125);
+  Expect<Integer>(Mismatches).ToBe(0);
 end;
 
 procedure TSourcePipelineTests.TestCompatibilityModeNames;

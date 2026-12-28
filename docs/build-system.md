@@ -297,7 +297,7 @@ When `--multifile` is set, each input — whether a file or stdin — is scanned
 - Stdin with three sections produces `<stdin>[part1]`, `<stdin>[part2]`, `<stdin>[part3]`. The suffix is appended (no extension to insert before).
 - Section names appear as the `fileName` field in JSON output, in error messages, in coverage reports, and in source maps.
 
-**Separator semantics.** A line is a separator iff its trimmed content equals `---` exactly. `----`, `--- comment`, and `---abc` are not separators. Empty leading and trailing sections are dropped silently (a file that starts or ends with `---` does not produce empty sections), as are sections between consecutive separators. A file with no separator is treated as a single section, so `--multifile` is safe to enable globally via `goccia.json`.
+**Separator semantics.** A line is a separator iff its trimmed content equals `---` exactly; a line ends at LF, CR, CR LF, U+2028 or U+2029, as it does for an error's position. `----`, `--- comment`, and `---abc` are not separators. Empty leading and trailing sections are dropped silently (a file that starts or ends with `---` does not produce empty sections), as are sections between consecutive separators. A file with no separator is treated as a single section, so `--multifile` is safe to enable globally via `goccia.json`.
 
 **Per-runner behaviour.**
 

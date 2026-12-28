@@ -42,6 +42,15 @@ function TakeHostError: TValue;
   Annex B globals escape and unescape (B.2.1.1, B.2.1.2) in this realm and every realm made after it }
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean = True; Bare: Boolean = False; AnnexB: Boolean = False): Boolean;
+{ after InstallHostGlobals, a further realm of the engine with the host's web globals of its own (console, URL, the
+  encoders, structuredClone, performance, EventTarget and its events, Blob, Headers, Response): R its index
+  (Goccia.VM SwitchRealm), the running realm unchanged. It has neither timers nor fetch, whose queues are the first
+  realm's, nor the Goccia object, and its imports load as the running realm's do. Rejected promises are the engine's:
+  the first realm's unhandledrejection has them all. False with the exception pending when it could not be made: the
+  host has no web globals to give it (a Bare one), there are too many realms, it does not fit under the memory limit,
+  or a limit or the host has ended the run already. Making it charges no other limit of the run, as no deferred set-up
+  does (Goccia.VM RunSetup). A realm lives as long as its engine does }
+function CreateHostRealm(var R: Integer): Boolean;
 { the heap limit when none is given: half the memory available to the process, at most 8 GB (700 MB on a 32-bit
   build) }
 function DefaultHeapCeiling: Int64;
@@ -303,7 +312,7 @@ uses
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, Goccia.SandboxVirtualFileSystem, Goccia.TimingUtils, Goccia.ThreadCleanupRegistry, Goccia.ConsoleStreams,
   Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV, Goccia.BigIntV,
-  Goccia.ThreadState, Goccia.Compiler;
+  Goccia.NumberBits, Goccia.ThreadState, Goccia.Compiler;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1323,7 +1332,7 @@ begin
   Result := False;
   if not IsNumber(V) then Exit;
   E := NumOf(V);
-  if (E < First) or (E > Last) or (Frac(E) <> 0) then Exit;
+  if (E < First) or (E > Last) or not IsWhole(E) then Exit;
   Enc := Trunc(E);
   Result := True;
 end;
@@ -1489,7 +1498,7 @@ begin
   Result := False;
   if not IsNumber(V) then Exit;
   D := NumOf(V);
-  if (D < 0) or (D > 2147483647) or (Frac(D) <> 0) then Exit;
+  if (D < 0) or (D > 2147483647) or not IsWhole(D) then Exit;
   P := Cardinal(Trunc(D));
   S.First := P and $FF;
   S.Second := (P shr 8) and $FF;
@@ -2851,8 +2860,12 @@ threadvar
   GuestLoadsOn: Boolean;   { (GuestLoads, which is declared further down) }
   { the realm the host's globals are in (InstallHostGlobals) }
   HostRealm: Integer;
-  { the host keeps escape and unescape (InstallHostGlobals' AnnexB) }
-  HostAnnexB: Boolean;
+  { the host keeps escape and unescape, and ShadowRealm (InstallHostGlobals) }
+  HostAnnexB, HostShadowRealm: Boolean;
+  { it has given its realm all its web globals (not a Bare one) }
+  HostIsWhole: Boolean;
+  { the room a further realm needs, by the last one that did not fit (CreateHostRealm), 0 before one was refused }
+  HostRealmBytes: Int64;
 
 { a module the host evaluates for itself, or for a config (GuestLoadsOn) in a realm of its own: what it leaves on its
   global object does not reach the script's }
@@ -2860,7 +2873,7 @@ function EvaluateHostModule(const Path: UnicodeString; var NS: TValue): Boolean;
 var R, Caller: Integer;
 begin
   if not GuestLoadsOn then Exit(EvaluateModuleNamespace(Path, NS));
-  if not CreateRealm(R) then Exit(False);
+  if not CreateRealmOrForget(R) then Exit(False);
   Caller := CurRealm;
   SwitchRealm(R);
   try
@@ -4860,10 +4873,10 @@ end;
 
 { the realm's PermissionDenied for its permission checks (Goccia.VM NewPermissionDenied): the constructor host.js left
   in shared, read before any script runs, so a script that replaces the global binding does not change it }
-procedure HostPermissionDenied;
+procedure HostPermissionDenied(Shared: TValue);
 var C: TValue;
 begin
-  if GetV(SharedV, AtomOf('PermissionDenied'), C) and IsCallable(C) then PermissionDeniedCtor := C
+  if GetV(Shared, AtomOf('PermissionDenied'), C) and IsCallable(C) then PermissionDeniedCtor := C
   else PermissionDeniedCtor := VUndefined;
 end;
 
@@ -4881,6 +4894,39 @@ begin
   end;
 end;
 
+{ the running realm's natives and shared internals for the host preludes, on the root stack from Base on: G, n, shared,
+  and host.js's infoJson, testMode, shadowRealm and configJson }
+procedure PushPreludeArgs(ShadowRealm, TestMode, AnnexB: Boolean; const ConfigJson: UnicodeString);
+var Base: Integer;
+begin
+  Base := TempTop;
+  PushRoot(GlobalObj);
+  PushRoot(HostNatives);
+  { the preludes' shared internals, runtimeGlobals the names they install }
+  PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
+  PushRoot(MkPtr(NewArray(0, 16)));
+  DefineOwn(RootAt(Base + 2), AtomOf('runtimeGlobals'), RootAt(TempTop - 1), pfHidden);
+  PopRoots(1);
+  { host.js keeps escape and unescape (compat-annex-b) }
+  if AnnexB then DefineOwn(RootAt(Base + 2), AtomOf('annexB'), VTrue, pfDefault);
+  PushRoot(StrFromUnicode(InfoJson));
+  PushRoot(MkBool(TestMode));
+  PushRoot(MkBool(ShadowRealm));
+  PushRoot(StrFromUnicode(ConfigJson));
+end;
+
+{ the preludes of the web globals, which every realm of the host's has, with the arguments from Base on }
+function CallWebPreludes(Base: Integer; var Err: UnicodeString): Boolean;
+var R: TValue;
+begin
+  Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:console>', ConsoleSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:url>', UrlSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:events>', EventsSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:fetch>', FetchSrc, pkBuiltins, Base, 3, R, Err);
+end;
+
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
 var Goccia, R: TValue; Base, Mark: Integer; T: PFuncTemplate;
@@ -4891,6 +4937,9 @@ begin
   RealmHostInit := @CLIRealmInit;
   HostRealm := CurRealm;
   HostAnnexB := AnnexB;
+  HostShadowRealm := ShadowRealm;
+  HostIsWhole := False;
+  HostRealmBytes := 0;
   if FirstInEngine(EventLoopRootedGen) then
   begin
     AddRoot(@FireNextV); AddRoot(@SharedV); AddRoot(@LoadHostModuleV); AddRoot(@FindHostModuleV);
@@ -4916,19 +4965,7 @@ begin
   FindHostModuleV := VUndefined;
   TestingInstallV := VUndefined;
   Base := TempTop;
-  PushRoot(GlobalObj);
-  PushRoot(HostNatives);
-  { the preludes' shared internals, runtimeGlobals the names they install }
-  PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
-  PushRoot(MkPtr(NewArray(0, 16)));
-  DefineOwn(RootAt(Base + 2), AtomOf('runtimeGlobals'), RootAt(TempTop - 1), pfHidden);
-  PopRoots(1);
-  { host.js keeps escape and unescape (compat-annex-b) }
-  if AnnexB then DefineOwn(RootAt(Base + 2), AtomOf('annexB'), VTrue, pfDefault);
-  PushRoot(StrFromUnicode(InfoJson));
-  PushRoot(MkBool(TestMode));
-  PushRoot(MkBool(ShadowRealm));
-  PushRoot(StrFromUnicode(ConfigJson));
+  PushPreludeArgs(ShadowRealm, TestMode, AnnexB, ConfigJson);
   { (G, n, shared), then host.js's (G, n, shared, infoJson, testMode, shadowRealm, configJson), in the order the
     CLIs' runtime extensions install (Goccia.runtimeGlobals lists their names in it) }
   if Bare then
@@ -4949,7 +4986,7 @@ begin
     if Result then
     begin
       SharedV := RootAt(Base + 2);
-      HostPermissionDenied;
+      HostPermissionDenied(SharedV);
       ImportMetaInitHook := @HostInitImportMeta;
       SetHostResolveHook(@HostResolveSpec);
     end;
@@ -4964,12 +5001,7 @@ begin
   end;
   { the timer globals and goccia:timers, or only the queue (ExposeTimers False): known to the host prelude too }
   if not ExposeTimers then DefineOwn(RootAt(Base + 2), AtomOf('exposeTimers'), VFalse, pfDefault);
-  Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:console>', ConsoleSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:url>', UrlSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:events>', EventsSrc, pkBuiltins, Base, 3, R, Err) and
-    CallPrelude('<goccia:fetch>', FetchSrc, pkBuiltins, Base, 3, R, Err) and
+  Result := CallWebPreludes(Base, Err) and
     CallPrelude('<goccia:json5>', Json5Src, pkLibrary, Base, 3, R, Err) and
     CallPrelude('<goccia:csv>', DelimitedSrc, pkLibrary, Base, 3, R, Err) and
     CallPrelude('<goccia:jsonl>', JsonlSrc, pkLibrary, Base, 3, R, Err) and
@@ -5012,7 +5044,7 @@ begin
       PopRoots(1);
     end;
     SharedV := RootAt(Base + 2);
-    if Result then HostPermissionDenied;
+    if Result then HostPermissionDenied(SharedV);
     { the global object's unhandledrejection and rejectionhandled events, from the events prelude }
     if Result then
     begin
@@ -5028,6 +5060,7 @@ begin
       JSONExportsHook := @HostJSONExports;
       ModuleSpecifierHook := @HostModuleSpecifier;
       SetHostResolveHook(@HostResolveSpec);
+      HostIsWhole := True;
     end;
   end;
   PopRoots(TempTop - Base);
@@ -5036,6 +5069,85 @@ begin
   DefineOwn(GlobalObj, AtomOf('Goccia'), Goccia, pfHidden);
   Result := ParseAndCompile('const Goccia = globalThis.Goccia;', '<goccia:host>', False, T, Err, 1) and RunScript(T);
   if not Result and (Err = '') then Err := 'Goccia binding failed';
+end;
+
+{ realm R, made last and after Mark (LazyMark), is not the running one and goes, with all that would keep it }
+procedure DropRealm(R, Mark: Integer);
+begin
+  AbandonRealm(CurRealm, R);
+  ForgetDroppedRealms(Mark);
+end;
+
+{ CreateHostRealm's part that runs as a set-up: the realm and the preludes its globals come from; Res its index }
+function Host_NewRealm(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Goccia, V: TValue; Base, First, Mark, Caller, R: Integer; Err: UnicodeString;
+begin
+  First := LazyMark;
+  if not CreateRealmOrForget(R) then Exit(False);
+  Mark := LazyMark;
+  Err := '';
+  Caller := CurRealm;
+  Base := TempTop;
+  Result := False;
+  SwitchRealm(R);
+  try
+    PushPreludeArgs(HostShadowRealm, False, HostAnnexB, '{}');
+    { fetch.js and events.js leave out what needs the engine's one queue of requests, and of rejected promises }
+    DefineOwn(RootAt(Base + 2), AtomOf('furtherRealm'), VTrue, pfDefault);
+    { AbortSignal.timeout waits in the first realm's timers, which only the preludes see }
+    if not GetV(SharedV, AtomOf('timers'), V) then V := VUndefined;
+    DefineOwn(RootAt(Base + 2), AtomOf('timers'), V, pfDefault);
+    Result := CallWebPreludes(Base, Err) and
+      CallPrelude('<goccia:host>', HostSrc, pkBuiltins, Base, 7, Goccia, Err) and
+      FinishHostInstall(Mark, Err);
+    if Result then
+    begin
+      HostPermissionDenied(RootAt(Base + 2));
+      { old before a script runs, as a new realm's intrinsics are }
+      CollectMinor;
+    end;
+  finally
+    PopRoots(TempTop - Base);
+    SwitchRealm(Caller);
+    { (an exception goes on to RunSetup's caller, without the realm) }
+    if not Result then DropRealm(R, First);
+  end;
+  if not Result then
+  begin
+    Exit(ThrowError('Error', 'the realm''s host globals could not be installed: ' + Err));
+  end;
+  Res := MkInt(R);
+end;
+
+const
+  { more than a set-up leaves behind when its realm is dropped (its literals): a script that frees as much as the drop
+    gave back has not made room for the next realm }
+  HOST_REALM_LEFT = 64 * 1024;
+
+function CreateHostRealm(var R: Integer): Boolean;
+var Res: TValue; Ran: Boolean; Mark: Integer; Held: Int64;
+begin
+  if not HostIsWhole or not IsObject(SharedV) then Exit(ThrowTypeError('the host has no globals to give another realm'));
+  { once one did not fit, the next is not tried without room for it: a set-up runs outside the limits, and leaves its
+    code behind when its realm is dropped }
+  if (HostRealmBytes > 0) and not HeapReserve(HostRealmBytes) then Exit(ThrowMemoryLimit);
+  Res := VUndefined;
+  Mark := LazyMark;
+  if not RunSetup(NewNativeFunction(Host_NewRealm, '', 0), Res, Ran, nil, 0) then Exit(False);
+  { the set-up held the memory limit back: a realm that does not fit is dropped again, before anything refers to it }
+  if not HeapReserve(0) then
+  begin
+    { (what this engine holds alone: other threads change HeapExternalBytes) }
+    Held := HeapUsedBytes + HeapNativeBytes;
+    DropRealm(IntOf(Res), Mark);
+    { the realm's heap goes now: what the caller makes next may fit }
+    CollectMinor;
+    CollectMajor;
+    HostRealmBytes := Max(HostRealmBytes, Held - HeapUsedBytes - HeapNativeBytes + HOST_REALM_LEFT);
+    Exit(ThrowMemoryLimit);
+  end;
+  R := IntOf(Res);
+  Result := True;
 end;
 
 threadvar
@@ -6062,7 +6174,7 @@ begin
       end;
       if (Work.OutsideMs > 0) and (Work.OutsideMs < Ms) then Ms := Work.OutsideMs;
       if not ClockStands and (Work.TimerMs > 0) and (Work.TimerMs < Ms) then Ms := Work.TimerMs;
-      Slice := Ceil(Ms);
+      Slice := Trunc(DCeil(Ms));
       try
         if EmbedderWorkPending then
         begin
