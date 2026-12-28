@@ -24597,10 +24597,9 @@ await section("Memory budget: a run of prepends writes in place, not a copy per 
 // a Set or Map of 400,000 at 24.5 MB, a Set or Map an endless iterator fills
 // a fifth past a 33 MiB limit (the entries and the index grow together), and
 // under 4 MiB Intl.ListFormat's parts of 20,000 items at 7.9 MB. Each now
-// peaks within a tenth past the limit. Left: Promise.race of more values
-// than these passes the limit by up to a third (#3669). A script's own loop that grows an array passes the limit by
-// a little too, on main as here (#3655): one that pushes pairs peaks at
-// 17.2 MB under 16 MiB.
+// peaks within a tenth past the limit. Promise.race of more values, and a
+// script's own loop that grows one array, are held to the limit itself in the
+// sections below (#3669, #3655).
 await section("Memory budget: a native loop that fills a list stays within the limit (#3580)...", async () => {
   const tmp = makeTmp();
   try {
@@ -24702,6 +24701,300 @@ await section("Memory budget: a native loop that fills a list stays within the l
       }
       if (gc.peakLiveBytes > 1.1 * gc.limitBytes)
         failures.push(`${label}: the live heap should stay within a tenth past the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A read whose key is a string no object holds keeps nothing (#3634). Every
+// key an object holds is an atom, a permanent string the heap is charged for,
+// and before, a read made one for its key even when it found nothing: a loop
+// that read 40 different keys of 1,000,000 characters stopped with a
+// RangeError at the 15th under 32 MiB, whatever the read. Each read here now
+// reads all 40, interpreted and compiled: [[Get]] with a computed key, an
+// optional chain and destructuring with one (with a rest element too), `in`, hasOwnProperty,
+// Object.hasOwn, propertyIsEnumerable, Object.getOwnPropertyDescriptor,
+// Reflect.get, has, getOwnPropertyDescriptor and deleteProperty, delete,
+// super[k], and [[Get]] of an array, a string, a function, a Map and an object with no
+// prototype; and import.meta.resolve, whose module registry is read by key.
+// The same key read 40 times read all 40 on main too. A negative integer key
+// is no array index either: 1,000,000 different ones are read under 32 MiB,
+// given as numbers or as objects that convert to them, where main kept the
+// text of each.
+await section("Memory budget: a read of a key no object holds keeps nothing (#3634)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const reads: [label: string, read: string, module?: boolean][] = [
+      ["o[k]", "o[k];"],
+      ["o?.[k]", "o?.[k];"],
+      ["destructuring with a computed key", "const { [k]: v } = o;"],
+      ["destructuring with a computed key and a rest element", "const { [k]: v, ...r } = o;"],
+      ["k in o", "k in o;"],
+      ["hasOwnProperty", "o.hasOwnProperty(k);"],
+      ["Object.hasOwn", "Object.hasOwn(o, k);"],
+      ["propertyIsEnumerable", "o.propertyIsEnumerable(k);"],
+      ["Object.getOwnPropertyDescriptor", "Object.getOwnPropertyDescriptor(o, k);"],
+      ["Reflect.get", "Reflect.get(o, k);"],
+      ["Reflect.has", "Reflect.has(o, k);"],
+      ["Reflect.getOwnPropertyDescriptor", "Reflect.getOwnPropertyDescriptor(o, k);"],
+      ["Reflect.deleteProperty", "Reflect.deleteProperty(o, k);"],
+      ["delete o[k]", "delete o[k];"],
+      ["super[k]", "({ m(key) { return super[key]; } }).m(k);"],
+      ["an array's [[Get]]", "[][k];"],
+      ["a string's [[Get]]", '"abc"[k];'],
+      ["a function's [[Get]]", "Math.max[k];"],
+      ["a Map's [[Get]]", "new Map()[k];"],
+      ["the [[Get]] of an object with no prototype", "Object.create(null)[k];"],
+      ["import.meta.resolve", 'import.meta.resolve("./" + k);', true],
+    ];
+    for (const [label, read, module] of reads) for (const jit of ["interpreted", "compiled"]) {
+      const file = join(tmp, module ? "reads.mjs" : "reads.js");
+      writeFileSync(file, [
+        "const o = {};",
+        "let n = 0;",
+        "try {",
+        `  for (const i of Array.from({ length: 40 }, (_, j) => j)) { const k = String(i).padStart(1000000, "x"); ${read} n++; }`,
+        '  console.log("read " + n);',
+        '} catch (e) { console.log("read " + n + ", then " + e.name); }',
+        "",
+      ].join("\n"));
+      const env = jit === "compiled" ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" } : { ...process.env, GOCCIA_JIT: "0" };
+      const run = spawnSync([RUNNER, "--max-memory=32MiB", "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label} (${jit}): expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      const said = (json.stdout ?? "").trim();
+      if (said !== "read 40")
+        failures.push(`${label} (${jit}): expected all 40 keys read under 32 MiB, got ${JSON.stringify(json.error ?? json.stdout)}`);
+    }
+    const negatives: [label: string, key: string][] = [
+      ["negative integer keys", "-n - 1"],
+      ["objects that convert to negative integer keys", "{ [Symbol.toPrimitive]: () => -n - 1 }"],
+    ];
+    for (const [label, key] of negatives) for (const jit of ["interpreted", "compiled"]) {
+      const file = join(tmp, "negative.js");
+      writeFileSync(file, [
+        "const o = {};",
+        "let n = 0;",
+        "try {",
+        `  while (n < 1000000) { o[${key}]; n++; }`,
+        '  console.log("read " + n);',
+        '} catch (e) { console.log("read " + n + ", then " + e.name); }',
+        "",
+      ].join("\n"));
+      const env = jit === "compiled" ? { ...process.env, GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" } : { ...process.env, GOCCIA_JIT: "0" };
+      const run = spawnSync([RUNNER, "--max-memory=32MiB", "--compat-while-loops", "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 60_000, env });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label} (${jit}): expected a JSON report, got exit ${run.exitCode}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      if ((json.stdout ?? "").trim() !== "read 1000000")
+        failures.push(`${label} (${jit}): expected 1,000,000 keys read under 32 MiB, got ${JSON.stringify(json.error ?? json.stdout)}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A script's loop that grows one array until the limit refuses it ends with
+// the live heap within the limit (#3655). The growth of an array's elements is
+// reserved before it is made, as a native list's is (#3580): the old elements
+// and the new ones are live together while they are copied, and before, the
+// last growth was made after the collections could not make room for it, so
+// that `a.push(n)` peaked 0.86 MB past 28 MiB and 2.3% past 56 MiB, and
+// `a.push([n, n])` 0.43 MB past 16 MiB; an index at the end, splice and
+// unshift of a chunk passed 16, 20 or 28 MiB by 0.15 to 0.87 MB. Each of
+// those, a spread into a new array and a longer length run until the limit
+// refuses a step: a longer length passed 56 MiB by 0.29 MB, and one spread of
+// an endless iterable into a literal 28 MiB by 0.86 MB. Each ends in the
+// script's catch block with a RangeError and the peak within the limit, or
+// within the 64 KiB of the nursery's used part that the collector's
+// documentation allows. A refused push of many values pushes none of them.
+await section("Memory budget: a script's loop that grows one array stays within the limit (#3655)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const NURSERY_SLACK = 64 * 1024;
+    // label, the loop's step, the limits, or a whole script that prints what the loop's catch block does
+    const loops: [label: string, step: string, limits: string[], source?: string][] = [
+      ["a.push(n)", "a.push(n);", ["20MiB", "28MiB", "56MiB"]],
+      ["a.push([n, n])", "a.push([n, n]);", ["16MiB", "32MiB"]],
+      ["a[a.length] = n", "a[a.length] = n;", ["20MiB", "28MiB"]],
+      ["a.splice(a.length, 0, ...chunk)", "a.splice(a.length, 0, ...chunk);", ["16MiB", "28MiB"]],
+      ["a.unshift(...chunk)", "a.unshift(...chunk);", ["16MiB", "28MiB"]],
+      // a copy of the whole array at every step: one limit, a second's work
+      ["a = [...a, ...chunk]", "a = [...a, ...chunk];", ["8MiB"]],
+      ["a.length += 100000", "a.length += 100000;", ["16MiB", "20MiB", "56MiB"]],
+      // one spread of an endless iterable, the literal's elements growing until refused
+      [
+        "[...endless]",
+        "",
+        ["28MiB"],
+        'try { const a = [...{ *[Symbol.iterator]() { while (true) { yield 0; } } }]; console.log("done " + a.length); } catch (e) { console.log(e.name + " true"); }',
+      ],
+    ];
+    for (const [label, step, limits, source] of loops) for (const limit of limits) {
+      const file = join(tmp, "grow.js");
+      writeFileSync(file, source !== undefined ? source + "\n" : [
+        "const chunk = new Array(1000).fill(0);",
+        "let a = [];",
+        "let n = 0;",
+        `try { while (true) { ${step} n++; } } catch (e) { console.log(e.name + " " + (a.length > 0)); }`,
+        "",
+      ].join("\n"));
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label} at ${limit}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      const said = (json.stdout ?? "").trim();
+      if (said !== "RangeError true")
+        failures.push(`${label} at ${limit}: the refusal should reach the script's catch block, got ${JSON.stringify(json.error ?? json.stdout)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label} at ${limit}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes + NURSERY_SLACK)
+        failures.push(`${label} at ${limit}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
+    }
+    // a refused push of many values pushes none of them: the length and the
+    // last element are the ones before it
+    for (const limit of ["16MiB", "28MiB"]) {
+      const file = join(tmp, "push-many.js");
+      writeFileSync(file, [
+        "const chunk = new Array(1000).fill(0);",
+        "let a = [];",
+        "let n = 0, len = 0;",
+        "try { while (true) { a.push(...chunk); n++; a[a.length - 1] = n; len = a.length; } } catch (e) { console.log(e.name + \" \" + (a.length === len) + \" \" + (a[a.length - 1] === n)); }",
+        "",
+      ].join("\n"));
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--compat-while-loops", "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`a refused push(...chunk) at ${limit}: expected a JSON report, got exit ${run.exitCode}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      if ((json.stdout ?? "").trim() !== "RangeError true true")
+        failures.push(`a refused push(...chunk) at ${limit}: the array should be as it was before the refused push, got ${JSON.stringify(json.error ?? json.stdout)}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+// The job queue grows by a small segment at a time, and never copies what it
+// holds (#3669). Before, it doubled into a new block with the old one live
+// while the jobs were copied, a block made in old space after the collections
+// could not make room for it: Promise.race of 650,000 values peaked a fifth
+// past 16 MiB, of a string's 1,000,000 characters a third past 43 MiB, and
+// Promise.all and Promise.any of 650,000 values and 600,000 queueMicrotask
+// calls passed it too, and Promise.allSettled under 32 MiB, `then` on a settled
+// promise under 24 MiB and an await in each async call under 32 MiB by
+// nearly a tenth. Every reaction, `then`, await and callback shares the
+// queue, so each of those runs until the limit refuses a step: within the
+// limit, or the nursery's 64 KiB past it, with the refusal reaching the script
+// as a RangeError, a rejection of the combinator's promise or its catch block.
+// A refusal leaves the queue whole: the jobs queued before it still run. A
+// promise settled with many reactions queues one entry for all of them, so the
+// settling allocates nothing in proportion: before, 150,000 reactions on one
+// promise peaked 1.17 times 28 MiB when it was resolved (0.83 now), and
+// Promise.race of 250,000 entries of one pending promise 1.04 times 43 MiB
+// when that promise settled (0.84 now). The entry lets go of each reaction as
+// it runs, so a reaction's result can be collected once its job is over, as
+// with one entry for each: 1,000 reactions that each return a string of
+// 100,000 characters run under 32 MiB.
+await section("Memory budget: the job queue's growth stays within the limit (#3669)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const failures: string[] = [];
+    const NURSERY_SLACK = 64 * 1024;
+    const combinator = (call: string) =>
+      `try { ${call}.then(() => console.log("resolved"), (e) => console.log("rejected " + e.name)); } catch (e) { console.log("caught " + e.name); }`;
+    // label, the script, what it should print, the limit, a module
+    const cases: [label: string, source: string, expected: RegExp, limit: string, module?: boolean][] = [
+      ["Promise.race of 650,000 values", combinator("Promise.race(new Array(650000).fill(0))"), /^(rejected|caught) RangeError$/, "16MiB"],
+      ["Promise.race of a string's characters", combinator('Promise.race("x".repeat(1000000))'), /^(rejected|caught) RangeError$/, "43MiB"],
+      ["Promise.all of 650,000 values", combinator("Promise.all(new Array(650000).fill(0))"), /^(rejected|caught) RangeError$/, "16MiB"],
+      ["Promise.allSettled of 650,000 values", combinator("Promise.allSettled(new Array(650000).fill(0))"), /^(rejected|caught) RangeError$/, "32MiB"],
+      ["Promise.any of 650,000 values", combinator("Promise.any(new Array(650000).fill(0))"), /^(rejected|caught) RangeError$/, "16MiB"],
+      [
+        "then on a settled promise, 600,000 times",
+        'const p = Promise.resolve(1); let n = 0, ran = 0; try { for (const _ of new Array(600000).fill(0)) { p.then(() => { ran++; }); n++; } console.log("queued"); } catch (e) { console.log("caught " + e.name); queueMicrotask(() => console.log(ran === n ? "all ran" : ran + " of " + n + " ran")); }',
+        /^caught RangeError\nall ran$/,
+        "24MiB",
+      ],
+      [
+        "queueMicrotask, 600,000 times",
+        'let n = 0, ran = 0; try { for (const _ of new Array(600000).fill(0)) { queueMicrotask(() => { ran++; }); n++; } console.log("queued"); } catch (e) { console.log("caught " + e.name); queueMicrotask(() => console.log(ran === n ? "all ran" : ran + " of " + n + " ran")); }',
+        /^caught RangeError\nall ran$/,
+        "16MiB",
+      ],
+      [
+        "150,000 reactions on a pending promise, then resolved",
+        'let resolve; const p = new Promise((r) => { resolve = r; }); let n = 0, ran = 0; const f = () => { ran++; }; for (const _ of new Array(150000).fill(0)) { p.then(f); n++; } resolve(1); p.then(() => console.log(ran === n ? "all ran" : ran + " of " + n + " ran"));',
+        /^all ran$/,
+        "28MiB",
+      ],
+      [
+        "1,000 reactions on a pending promise that each return a long string, then resolved",
+        'let resolve; const p = new Promise((r) => { resolve = r; }); let ran = 0; for (const i of Array.from({ length: 1000 }, (_, j) => j)) p.then(() => { ran++; return "x".repeat(100000 + i); }); resolve(1); p.then(() => console.log(ran === 1000 ? "all ran" : ran + " of 1000 ran"));',
+        /^all ran$/,
+        "32MiB",
+      ],
+      [
+        "Promise.race of 250,000 entries of one pending promise, then settled",
+        'let resolve; const p = new Promise((r) => { resolve = r; }); Promise.race(new Array(250000).fill(p)).then((v) => console.log("resolved " + v), (e) => console.log("rejected " + e.name)); resolve(1);',
+        /^resolved 1$/,
+        "43MiB",
+      ],
+      [
+        "an await in each of 600,000 async calls",
+        'let n = 0; try { for (const _ of new Array(600000).fill(0)) { (async () => { await 0; })(); n++; } console.log("started"); } catch (e) { console.log("caught " + e.name); }',
+        /^caught RangeError/,
+        "32MiB",
+        true,
+      ],
+    ];
+    for (const [label, source, expected, limit, module] of cases) {
+      const file = join(tmp, module ? "jobs.mjs" : "jobs.js");
+      writeFileSync(file, source + "\n");
+      const run = spawnSync([RUNNER, `--max-memory=${limit}`, "--output=json", file], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      let json: any = null;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}${run.signalCode ? ` (${run.signalCode})` : ""}:\n${run.stdout.toString()}${run.stderr.toString()}`);
+        continue;
+      }
+      // Windows ends console lines with \r\n
+      const said = (json.stdout ?? "").replace(/\r\n/g, "\n").trim();
+      if (!expected.test(said))
+        failures.push(`${label}: expected ${expected}, got ${JSON.stringify(json.error ?? json.stdout)}`);
+      const gc = json.memory?.gc;
+      if (typeof gc?.limitBytes !== "number") {
+        failures.push(`${label}: the report has no memory.gc`);
+        continue;
+      }
+      if (gc.peakLiveBytes > gc.limitBytes + NURSERY_SLACK)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc.peakLiveBytes} of ${gc.limitBytes}`);
     }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {

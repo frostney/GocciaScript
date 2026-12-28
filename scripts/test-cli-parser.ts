@@ -13301,29 +13301,22 @@ console.log("Invalid private member destructuring targets...");
   for (const { desc, source, messageIncludes, line } of rejected)
     assertSyntaxError(source, desc, [], { messageIncludes, line });
 
-  // Rest elements/properties with a member default are rejected by the
-  // compiler's early-error check (which emits a SyntaxError without a source
-  // position), matching public member rest targets such as [...o.x = 1] = [].
-  const compilerRejected = [
+  // Rest elements and rest properties with a private member default are
+  // rejected by the parser at the rest element (#2710), as public member rest
+  // targets such as [...o.x = 1] = [] are.
+  for (const { desc, source, column } of [
     {
       desc: "array rest element with private member default",
       source: "class C {\n  #x = 0;\n  m() {\n    [...this.#x = 1] = [];\n  }\n}\n",
-      messageIncludes: "Rest element may not have a default initializer",
+      column: 6,
     },
     {
       desc: "object rest property with private member default",
       source: "class C {\n  #x = 0;\n  m() {\n    ({ ...this.#x = 1 } = {});\n  }\n}\n",
-      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+      column: 8,
     },
-  ] as const;
-
-  for (const { desc, source, messageIncludes } of compilerRejected) {
-    const { exitCode, json } = runLoaderJson(source);
-    if (exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError")
-      throw new Error(`${desc} should fail with SyntaxError, got exit=${exitCode} error=${JSON.stringify(json.error)}`);
-    if (!String(json.error.message).includes(messageIncludes))
-      throw new Error(`${desc} should mention ${JSON.stringify(messageIncludes)}, got ${JSON.stringify(json.error.message)}`);
-  }
+  ] as const)
+    assertSyntaxError(source, desc, [], { message: "Rest element may not have a default initializer", line: 4, column });
 }
 
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
@@ -14075,18 +14068,20 @@ console.log("Comma after rest element in binding patterns...");
     });
 
   // The suggestion under the error names the fix, in a binding pattern and in
-  // an assignment pattern alike. A rest element with an initializer and a rest
-  // property whose target is a pattern are other mistakes under the same
-  // message and keep the general hint.
+  // an assignment pattern alike. A rest element with an initializer has a
+  // message and a hint of its own; a rest property whose target is a pattern
+  // is another mistake and keeps the general hint.
   const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove what comes after it";
   const TARGET_HINT = "Suggestion: Destructuring targets must be variables or properties, not expressions";
+  const DEFAULT_HINT = 'Suggestion: A rest element or rest property takes what is left and has no default: remove the "= value"';
   for (const [source, hint] of [
     ["const [...r,] = [1];", REST_HINT],
     ["const [...r, a] = [1];", REST_HINT],
     ["const {...r,} = { a: 1 };", REST_HINT],
     ["let r; [...r,] = [1];", REST_HINT],
     ["let r; ({...r,} = { a: 1 });", REST_HINT],
-    ["let r; [...r = 1] = [1];", TARGET_HINT],
+    ["let r; [...r = 1] = [1];", DEFAULT_HINT],
+    ["let r; ({...r = 1} = {});", DEFAULT_HINT],
     ["let a; ({...[a]} = { a: 1 });", TARGET_HINT],
   ] as const) {
     const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
@@ -16800,7 +16795,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     {
       desc: "object rest with default initializer in destructuring assignment",
       source: "let o = {};\n({ ...o.x = 1 } = {});\n",
-      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+      messageIncludes: "Rest element may not have a default initializer",
       line: 2,
       column: 4,
     },
@@ -18398,6 +18393,72 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
     }
   } finally {
     clean(tmp);
+  }
+}
+
+// -- Early errors that stop a file before it runs (#3700, #2710, #3122) ---------
+
+{
+  console.log("Early errors that stop a file before it runs: cover-initialized names, rest initializers and regular expressions...");
+  // A cover-initialized name in the object of an assignment target (#3700):
+  // the object literal is followed by a member, so it is never read again as
+  // a pattern (ES2026 13.2.5.1). The engine binary's pre-parse has its own
+  // checks, in scripts/engine/lazy-early-errors-test.sh.
+  const SHORTHAND = "Invalid shorthand property initializer";
+  // A rest element or rest property with an initializer (#2710): neither
+  // AssignmentRestElement nor AssignmentRestProperty has one (ES2026 13.15.5),
+  // whatever its target; reported at the rest element.
+  const REST = "Rest element may not have a default initializer";
+  // An invalid pattern is an early error whatever words it holds (#3122): the
+  // repetition-count limit is told apart by its kind, not by the message,
+  // which quotes the pattern.
+  const QUANTIFIER = (flags: string) =>
+    `Invalid regular expression: /(quantifier bound too large/${flags}: Unterminated capturing group`;
+  const cases: ReadonlyArray<readonly [string, string, string, number, number]> = [
+    ["a member of a cover-initialized object, assigned in an array", "[{y = 1}.x = 1];\n", SHORTHAND, 1, 3],
+    ["the same in an arrow function's body", "const f = () => {\n  [{y = 1}.x = 1];\n};\n", SHORTHAND, 2, 5],
+    ["a parenthesized cover-initialized object's member", "const f = () => {\n  ({ y = 1 }).x = 1;\n};\n", SHORTHAND, 2, 6],
+    ["a computed member in a parameter's default", "const f = (a = [{ b, y = 1 }[0] = 1]) => a;\n", SHORTHAND, 1, 22],
+    ["a member chain nested in arrays in a method", "class C {\n  m() {\n    [[{ y = 1 }.x.z = 1]];\n  }\n}\n", SHORTHAND, 3, 9],
+    ["a compound assignment", "const f = () => {\n  [{ y = 1 }.x += 1];\n};\n", SHORTHAND, 2, 6],
+    ["a rest element's computed member target", 'let o = {};\n[...o["x"] = 1] = [];\n', REST, 2, 2],
+    ["a rest element in a for-of head", "let o = {};\nfor ([...o.x = 1] of [[]]) {}\n", REST, 2, 7],
+    ["a rest property whose target is a name", "let r;\n({ ...r = 1 } = {});\n", REST, 2, 4],
+    ["a rest element whose target is a name", "let r;\n[...r = 1] = [];\n", REST, 2, 2],
+    ["a rest element whose target is a pattern", "let r;\n[...[r] = []] = [];\n", REST, 2, 2],
+    ["a rest element in an arrow function's body", "let o = {};\nconst f = () => {\n  [...o.x = 1] = [];\n};\n", REST, 3, 4],
+    ["the words in code that is never reached", "if (false) {\n  /(quantifier bound too large/;\n}\n", QUANTIFIER(""), 2, 3],
+    ["the words in an arrow function that is never called", "const f = () => /(quantifier bound too large/u;\n", QUANTIFIER("u"), 1, 17],
+    ["the words in a try block of a method", "class C {\n  m() {\n    try { /(quantifier bound too large/; } catch (e) {}\n  }\n}\n",
+      QUANTIFIER(""), 3, 11],
+    // A count past the limit does not hide a syntax error after it.
+    ["a count past the limit before a syntax error", "if (false) {\n  /a{99999999}(/;\n}\n",
+      "Invalid regular expression: /a{99999999}(/: Unterminated capturing group", 2, 3],
+    // A parenthesized assignment is not a rest element's initializer, and no
+    // simple target either.
+    ["a parenthesized assignment as a rest element's target", "let r;\n[...(r = 1)] = [];\n",
+      "Parenthesized destructuring target", 2, 8],
+  ];
+  for (const [desc, source, message, line, column] of cases)
+    assertSyntaxError(source, desc, [], { message, line, column });
+
+  // The neighbours run: a rest element without an initializer, a cover-initialized
+  // object read as a pattern, a spread of an assignment in an array or object
+  // literal that is no pattern, and a repetition count past the RegExp
+  // compiler's limit, which throws only when the literal is evaluated.
+  const runs: ReadonlyArray<readonly [string, string, string]> = [
+    ["a rest element whose target is a pattern with a default", "let a;\n[...[a = 1]] = [];\nconsole.log(a);\n", "1\n"],
+    ["a cover-initialized object read as a pattern", "let y;\n[{ y = 2 }] = [{}];\nconsole.log(y);\n", "2\n"],
+    ["a spread of an assignment in literals that are no pattern",
+      "let r;\nconst a = [...r = [8]];\nconst b = ({ ...r = { c: 9 } });\nconsole.log(a[0] + b.c);\n", "17\n"],
+    ["a repetition count past the limit, never evaluated", "if (false) {\n  /a{99999999}/;\n}\nconsole.log(\"ran\");\n", "ran\n"],
+    ["a repetition count past the limit, evaluated",
+      "let r;\ntry {\n  /a{99999999}/;\n  r = \"made\";\n} catch (e) {\n  r = e.name;\n}\nconsole.log(r);\n", "SyntaxError\n"],
+  ];
+  for (const [desc, source, output] of runs) {
+    const res = runLoaderJson(source);
+    if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== output)
+      throw new Error(`${desc} should print ${JSON.stringify(output)}, got exit=${res.exitCode} ${JSON.stringify(res.json)}`);
   }
 }
 

@@ -627,8 +627,8 @@ end;
 function ObjProto_HasOwnProperty(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: PObj; Idx: Int64; V: TValue; F: Byte;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
-  if not IsObject(Args[0]) then begin Res := VFalse; Exit(True); end;
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
+  if not IsObject(Args[0]) or (K = nil) then begin Res := VFalse; Exit(True); end;
   O := ObjOf(Args[0]);
   if (O^.Elements <> nil) and IndexFromString(K, Idx) then
     Res := MkBool((Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole))
