@@ -228,11 +228,12 @@ describe("a value a finished part of a statement made", () => {
 // Here the collecting call is another one on every turn, at the same place and depth, and the frame below it has run
 // in between and dropped a value.
 describe("a value the caller of the collecting call dropped", () => {
+  const TURNS = 2; // the second meets the frames as the first left them
   const collect = () => new ArrayBuffer(SIZE).byteLength;
   const refusals = (call) => {
     let refused = 0;
     let total = 0;
-    for (const _ of Array.from({ length: RUNS })) {
+    for (const _ of Array.from({ length: TURNS })) {
       try {
         const kept = new ArrayBuffer(SIZE);
         total += kept.byteLength;
@@ -241,10 +242,11 @@ describe("a value the caller of the collecting call dropped", () => {
     }
     return [refused, total];
   };
-  const none = [0, 2 * RUNS * SIZE];
+  const none = [0, 2 * TURNS * SIZE];
   class Made { constructor() { this.size = collect(); } }
   class Base { constructor(size) { this.size = size; } }
   class Derived extends Base { extra = collect(); constructor() { super(0); } }
+  const realmCall = new ShadowRealm().evaluate("(call) => 0 + call()");
   const holder = { get size() { return collect(); }, *steps() { yield collect(); } };
 
   test.each([
@@ -257,8 +259,37 @@ describe("a value the caller of the collecting call dropped", () => {
     ["a field initializer", () => new Derived().extra],
     ["a generator", () => { let sum = 0; for (const size of holder.steps()) sum += size; return sum; }],
     ["a native function's callback", () => [0].map(() => collect())[0]],
+    ["a throw through calls a collection cleared, caught below them", () => {
+      const fail = (depth) => { if (depth > 0) return 0 + fail(depth - 1); collect(); throw new Error("past the collection"); };
+      try { fail(5); } catch (error) { if (error.message !== "past the collection") throw error; }
+      return 0 + collect();
+    }],
+    ["a call that writes its waiting caller's variable", () => {
+      let held = null;
+      const inner = () => { held = new ArrayBuffer(SIZE); held = null; return 0 + collect(); };
+      return inner() + (held === null ? 0 : 1);
+    }],
+    ["a function of another realm", () => realmCall(collect)],
+    ["tail calls past the depth from which they reuse their frame", () => {
+      const down = (depth) => (depth === 0 ? collect() : down(depth - 1));
+      return down(2000);
+    }],
   ])("%s", (_, call) => {
     expect(refusals(call)).toEqual(none);
+  });
+
+  test("an async function resumed between the collections", async () => {
+    let refused = 0;
+    let total = 0;
+    for (const _ of Array.from({ length: TURNS })) {
+      await null;
+      try {
+        const kept = new ArrayBuffer(SIZE);
+        total += kept.byteLength;
+        total += [0].map(() => collect())[0];
+      } catch (error) { refused++; }
+    }
+    expect([refused, total]).toEqual(none);
   });
 
   test("below a thousand calls that wait", () => {

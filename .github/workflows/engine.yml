@@ -307,12 +307,16 @@ jobs:
         # Interpreted, in the baseline JIT alone, and compiled at once and run past the optimizing tier's threshold;
         # the script prints ok last. The test file checks what a native put past a callee's registers for its own
         # call, a structuredClone of a Blob and a File through the web prelude: --test reports, and exits 0 either way.
+        # The last script pushes a frame in each of the engine's ways where a collection left a marked one: heap
+        # verification stops the run when a push kept the mark, which would hide the frames below from a collection.
         run: |
           for tiers in "GOCCIA_JIT=0" "GOCCIA_JIT_HOT=1 GOCCIA_OPT=0" "GOCCIA_JIT_HOT=1"; do
             out=$(env $tiers build/engine/goccia --gc-stress scripts/engine/regress/live-registers-across-collections.js)
             test "$(printf '%s\n' "$out" | tail -1)" = ok
             out=$(env $tiers build/engine/goccia --test --gc-stress tests/built-ins/Goccia/gc/dropped-value/native-call-arguments.js)
             printf '%s\n' "$out" | grep -q '"passed":2,"failed":0,'
+            out=$(env $tiers GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/cleared-frame-marks.js)
+            test "$(printf '%s\n' "$out" | tail -1)" = ok
           done
 
       - name: Strings built in a buffer with room at both ends match a model under heap verification

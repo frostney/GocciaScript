@@ -1,1 +1,1 @@
-{ "max-memory": "64MiB", "compat-traditional-for-loop": true }
+{ "max-memory": "64MiB", "compat-traditional-for-loop": true, "unsafe-shadowrealm": true }

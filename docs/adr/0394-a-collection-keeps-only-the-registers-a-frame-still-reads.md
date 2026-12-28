@@ -68,6 +68,19 @@ liveness 0385 rejected and keeps 0385's clears.
   one-line `for…of` loops in one function took 3.1 s per first collection without it), or whose fixpoint visits
   more than 64 Mi row words, handlers' included (`GCLIVE_MAX_WORK`: its passes grow with loop nesting), keeps
   every register. A local a closure captures lives in its frame's register until the frame ends, past its block.
+- **A deep stack is cleared once, not at every collection.** `GCClearDead` marks each frame it has cleared
+  (`FRAME_CLEARED` in `TFrame.Argc`) and goes from the top of the stack down to the first frame an earlier collection
+  marked, that one included. A frame runs only once every frame above it is gone, and each way to push a frame, in
+  every tier, writes `Argc` whole, which takes the slot's mark away: a call, a tail call in its caller's slot, a
+  construction, a generator's or an async function's resumption, and the optimizing tier's fallback out of an inlined
+  callee. So a marked frame has not been popped since, and the frames below it have not run and are as that collection
+  left them. The marked frame itself can have run, by a return or a caught exception, so it is cleared again.
+  Nothing else gives a waiting frame's register a pointer a collection would clear: a return value is written once the
+  callee is popped, and an inner function writes only captured variables, whose registers always count as read. A
+  frame that keeps every register does so until it runs again: its template has a direct `eval` or is past the size
+  bounds, or it has an inlined callee running. A function whose body is not read yet
+  ([ADR 0404](0404-lazy-bytecode-bodies.md)) has no frame: the call reads the body before it pushes one. Heap verification (`GOCCIA_GC_VERIFY=1`) does walk every
+  frame, and stops the program when one below a marked frame has a register to clear.
 - **While an instruction calls, the call's registers are the callee's.** For a call, `new`, `super()` and their
   spread forms the frame's clearing stops at the instruction's A register, at the next frame's base and at the stack
   top. The caller's registers past the last one the callee reaches are not cleared either: once the callee has
@@ -115,7 +128,7 @@ liveness 0385 rejected and keeps 0385's clears.
 - **`GOCCIA_GC_LIVENESS=0` turns the clearing off,** to compare a run with and without it.
 
 Instruction counts (callgrind, production `GocciaRunner`, millions, for 1,000,000 loop turns at the top level unless
-noted; `await` 200,000), `main` → this change, both at `main`'s commit this change was last merged with. The columns
+noted; `await` 200,000), `main` → this change, both at the commit of `main` this change was last merged with. The columns
 are the default tiers, the baseline JIT alone (`GOCCIA_OPT=0`) and the interpreter and FastLoop alone
 (`GOCCIA_JIT=0`). The last two columns are this change with 0385's clears left out, against this change, in the
 default tiers and in the interpreter, measured against the change's first version (before review, on an older
@@ -123,36 +136,65 @@ default tiers and in the interpreter, measured against the change's first versio
 
 | Loop body | Default | `GOCCIA_OPT=0` | `GOCCIA_JIT=0` | Without 0385's clears | Without them, `GOCCIA_JIT=0` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `f(i); s++;` | 196.82 → 196.87 (0%) | 196.82 → 196.85 (0%) | 404.62 → 404.70 (0%) | −1.0% | −2.5% |
-| `f(i); s++;` in a function | 60.29 → 60.31 (0%) | 208.88 → 208.91 (0%) | 422.77 → 422.80 (0%) | −3.3% | −2.4% |
-| `[i, i]; s++;` | 115.47 → 115.52 (0%) | 115.49 → 115.52 (0%) | 587.28 → 589.46 (+0.4%) | −3.5% | −3.4% |
-| `new P(i); s++;` | 339.64 → 339.67 (0%) | 339.61 → 339.66 (0%) | 704.46 → 703.52 (−0.1%) | −1.8% | −4.3% |
-| `new P(i); s++;` in a function | 64.61 → 64.63 (0%) | 351.69 → 351.76 (0%) | 722.58 → 721.69 (−0.1%) | +54.9% | −4.2% |
-| `if (g(i)) s++; if (o.x) s++;` (500,000 turns) | 291.08 → 291.12 (0%) | 276.99 → 277.02 (0%) | 534.33 → 534.34 (0%) | 0% | 0% |
-| `const a = f(i); const b = [a, i].length;` (2,000,000) | 270.70 → 270.75 (0%) | 270.70 → 270.76 (0%) | 957.58 → 960.72 (+0.3%) | 0% | 0% |
-| `const o = { a: i, b: [i, i] };` (2,000,000) | 477.81 → 477.88 (0%) | 477.80 → 477.88 (0%) | 2504.31 → 2534.35 (+1.2%) | 0% | 0% |
-| recursion 200 deep, allocating at the bottom | 101.31 → 100.22 (−1.1%) | 129.68 → 128.60 (−0.8%) | 558.45 → 563.81 (+1.0%) | 0% | 0% |
-| `s += o.x + o.y;` | 135.85 → 135.90 (0%) | 135.85 → 135.88 (0%) | 285.68 → 287.68 (+0.7%) | 0% | 0% |
-| `[a, b] = pair; s += a;` | 849.44 → 849.48 (0%) | 849.44 → 849.55 (0%) | 1227.35 → 1237.42 (+0.8%) | 0% | 0% |
-| `f(x); s += x;` (`for…of`) | 227.62 → 227.65 (0%) | 227.64 → 227.66 (0%) | 430.00 → 430.97 (+0.2%) | −0.9% | −2.3% |
-| `await null; s++;` | 388.05 → 389.39 (+0.3%) | 388.07 → 389.29 (+0.3%) | 385.62 → 386.86 (+0.3%) | −0.5% | −0.5% |
+| `f(i); s++;` | 197.09 → 197.12 (0%) | 197.09 → 197.10 (0%) | 404.93 → 404.96 (0%) | −1.0% | −2.5% |
+| `f(i); s++;` in a function | 60.56 → 60.60 (+0.1%) | 209.16 → 209.19 (0%) | 423.03 → 422.97 (0%) | −3.3% | −2.4% |
+| `[i, i]; s++;` | 115.75 → 115.80 (0%) | 115.74 → 115.80 (0%) | 586.74 → 589.74 (+0.5%) | −3.5% | −3.4% |
+| `new P(i); s++;` | 339.89 → 339.95 (0%) | 339.89 → 339.94 (0%) | 704.73 → 703.79 (−0.1%) | −1.8% | −4.3% |
+| `new P(i); s++;` in a function | 64.88 → 64.91 (+0.1%) | 351.93 → 352.02 (0%) | 722.85 → 721.92 (−0.1%) | +54.9% | −4.2% |
+| `if (g(i)) s++; if (o.x) s++;` | 291.36 → 291.38 (0%) | 277.27 → 277.42 (+0.1%) | 534.60 → 534.62 (0%) | 0% | 0% |
+| `const a = f(i); const b = [a, i].length;` | 270.96 → 271.02 (0%) | 270.98 → 271.02 (0%) | 956.91 → 960.98 (+0.4%) | 0% | 0% |
+| `const o = { a: i, b: [i, i] };` (2,000,000) | 478.07 → 478.14 (0%) | 478.06 → 478.14 (0%) | 2502.59 → 2534.64 (+1.3%) | 0% | 0% |
+| recursion 200 deep, allocating at the bottom | 101.57 → 100.53 (−1.0%) | 129.94 → 128.89 (−0.8%) | 557.72 → 565.79 (+1.4%) | 0% | 0% |
+| `s += o.x + o.y;` | 136.12 → 136.13 (0%) | 136.10 → 136.13 (0%) | 285.93 → 287.96 (+0.7%) | 0% | 0% |
+| `[a, b] = pair; s += a;` | 849.72 → 849.80 (0%) | 849.74 → 849.82 (0%) | 1224.62 → 1236.69 (+1.0%) | 0% | 0% |
+| `f(x); s += x;` (`for…of`) | 227.89 → 227.94 (0%) | 227.89 → 227.91 (0%) | 430.25 → 431.28 (+0.2%) | −0.9% | −2.3% |
+| `await null; s++;` | 384.73 → 386.15 (+0.4%) | 384.72 → 386.14 (+0.4%) | 382.32 → 383.73 (+0.4%) | −0.5% | −0.5% |
 
-The cost is the interpreter's PC store at each dispatch: one instruction for each instruction the interpreter runs
-outside FastLoop. With the clearing turned off (`GOCCIA_GC_LIVENESS=0`) each row costs the same within 0.1%, but
-the deep recursion, which the clearing makes about 1% cheaper with the JIT: the liveness and the clearing at a
-collection cost no more than the values they let go save. FastLoop's store, three
-instructions before an allocating helper, shows in the array literal's 2 instructions a turn. Under either JIT the
-change costs at most 0.3%, a suspension's PC store in the `await` loop. The deep recursion gets cheaper with the JIT,
-since a collection no longer copies the dead registers' values. The object literal's and the recursion's rows were
-measured again once the clearing no longer went past a callee; two runs of the same `main` build differ by up to 1.1%
-in the interpreter column of the object literal, so a difference that small there is noise.
+On these programs, at most 200 calls deep, the cost is the interpreter's PC store at each dispatch: one instruction for
+each instruction the interpreter runs outside FastLoop. FastLoop's store, three instructions before an allocating
+helper, shows in the array literal's 3 instructions a turn. With the clearing turned off (`GOCCIA_GC_LIVENESS=0`) each
+row costs the same within 0.1%, but the recursion, which the clearing makes 1% cheaper with the JIT, as a collection no
+longer copies the dead registers' values. The interpreter column of the object literal and of the recursion
+varies between runs of one build, so eight runs each were taken: medians of 2,503 (`main`), 2,535 (this change) and 2,535
+(clearing off) million for the object literal, and 558 (558 to 569), 566 (563 to 581) and 565 (565 to 576) for the
+recursion. Under either JIT the change costs these programs at most 0.4%, a suspension's PC store in the `await` loop,
+and in the interpreter at most 1.4%, the recursion.
 
-Compared in one tier: in the interpreter this change costs at most 1.2%, while leaving 0385's clears out saves up to
-4.3% on the statements they touch (the `new P(i);` rows); under the JIT this change costs at most 0.3%, and leaving
+These counts say nothing of a deep stack, where walking the frames at each collection is work that grows with the depth
+while a minor collection's own does not. This change's first version walked every frame at every collection, and a stack
+100,000 calls deep took up to twice as long with a small nursery. Marking the cleared frames brings the cost back within
+what the runs vary by. CPU seconds of `GocciaTestRunner` on a script that allocates while that many calls wait, with the
+nursery size given, median and range of seven interleaved runs on a busy machine:
+
+| Calls that wait, nursery | `main` | This change | Clearing off |
+| --- | ---: | ---: | ---: |
+| 1,000, 8 MiB | 0.72 (0.71–0.76) | 0.75 (0.72–0.79) | 0.73 (0.70–0.77) |
+| 100,000, 8 MiB | 0.91 (0.85–0.94) | 0.93 (0.89–0.97) | 0.90 (0.87–0.97) |
+| 100,000, 1 MiB (WebAssembly's default) | 1.80 (1.73–1.89) | 1.89 (1.63–2.02) | 1.79 (1.74–1.98) |
+| 100,000, 256 KiB | 4.68 (4.67–4.99) | 4.61 (4.54–5.27) | 4.77 (4.68–4.94) |
+| `tests/built-ins/Goccia/expect/toEqual.js`, 16 KiB | 5.52 (5.46–5.65) | 5.38 (5.09–5.61) | 5.52 (5.32–5.60) |
+
+What is left is one walk of the whole stack, the first time a collection meets it, and after that the frames pushed
+since the last collection and one more. Two other ways to make the walk cheaper were measured, alone and with it: testing
+64 registers' liveness at once, and clearing a frame in the pass that scans the stack for roots rather than before it.
+Median CPU seconds of five runs, one build with a switch for each way, on the `main` before the last merge:
+
+| Calls that wait, nursery | Clearing off | Every frame | 64 registers at once | One pass | Marking | Marking and 64 at once |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000, 8 MiB | 0.70 | 0.71 | 0.69 | 0.70 | 0.70 | 0.70 |
+| 100,000, 8 MiB | 0.90 | 1.04 | 1.00 | 1.08 | 0.88 | 0.90 |
+| 100,000, 1 MiB | 1.88 | 2.99 | 2.64 | 3.09 | 1.74 | 1.76 |
+| 100,000, 256 KiB | 4.71 | 9.29 | 8.19 | 9.98 | 4.67 | 4.81 |
+| `toEqual.js`, 16 KiB | 5.45 | 10.61 | 11.10 | 10.95 | 5.32 | 5.25 |
+
+Only marking takes the depth out of the cost, and testing 64 registers at once adds nothing to it.
+
+Compared in one tier: in the interpreter this change costs at most 1.4%, while leaving 0385's clears out saves up to
+4.3% on the statements they touch (the `new P(i);` rows); under the JIT this change costs at most 0.4%, and leaving
 the clears out saves up to 3.5% (the array literal) where the optimizing tier does not need them. Clears at the new
 sites would add to each loop condition, initializer and return what 0385's add to a statement, and would still miss
-a value an allocation that is no call meets after a call returned. So
-the collector's liveness was chosen, and 0385's clears were kept for the optimizing tier.
+a value an allocation that is no call meets after a call returned. So the
+collector's liveness was chosen, and 0385's clears were kept for the optimizing tier.
 
 ## Consequences
 
@@ -163,6 +205,9 @@ the collector's liveness was chosen, and 0385's clears were kept for the optimiz
   in scope. A program that fills the heap to have a later allocation refused must read what it filled afterwards; the
   limit tests' programs now do. A script's top-level `let` and `const` are not registers and hold their values as
   before.
+- Code that pushes a frame writes `Argc` whole, and code that reads the number of arguments masks it with
+  `FRAME_ARGC`. A push that kept the mark would keep dropped values in the frames below; the regression script
+  `cleared-frame-marks.js` pushes a frame in each of these ways where a marked one was, and heap verification stops it.
 - An instruction that can collect must have its frame's PC stored first, in every tier. A new helper that
   allocates without it can have a live register cleared. A new instruction is described in `GCInsRegs`, and in
   `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts as
