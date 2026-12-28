@@ -245,7 +245,7 @@ var N, MR, Wd, PC, K, J, R, Tg: Integer; I: QWord; Op: TOp; G: TGCIns; Changed: 
     for X := 0 to Wd - 1 do Dst[X] := Dst[X] or Src[Row * Wd + X];
   end;
   { the handlers covering PC: what their targets read but their exception registers }
-  procedure Handlers(P: Integer; var Dst: array of QWord);
+  procedure OrTryRows(P: Integer; var Dst: array of QWord);
   var Hh, X, Tg2, E: Integer; M: QWord;
   begin
     Inc(Work, Length(HT));
@@ -360,7 +360,7 @@ begin
       Tg := Jmp[PC];
       if Tg <> Low(Integer) then OrRow(Cur, LiveIn, Tg);
       { a throw reaches a handler before the instruction's writes }
-      if Length(HT) > 0 then Handlers(PC, HCur);
+      if Length(HT) > 0 then OrTryRows(PC, HCur);
       for K := 0 to Wd - 1 do
       begin
         if All[PC] then Cur[K] := not QWord(0)
@@ -395,7 +395,7 @@ begin
         for K := 0 to Wd - 1 do Cur[K] := Cur[K] or Gen[J * Wd + K] or Wr[J * Wd + K] or Always[K];
         if Fall[J] then OrRow(Cur, LiveIn, J + 1);
         if Jmp[J] <> Low(Integer) then OrRow(Cur, LiveIn, Jmp[J]);
-        if Length(HT) > 0 then Handlers(J, Cur);
+        if Length(HT) > 0 then OrTryRows(J, Cur);
         if G.Kind = GCK_CALL then Stops[PC] := G.Stop;
       end;
     end;
