@@ -371,6 +371,8 @@ type
     EarlierEntry: Boolean;
     { the entry of a run that gave its code, and whether an import, by itself included, or anything else found it }
     OfRun, Found: Boolean;
+    { its code is a bytecode file's }
+    Bytecode: Boolean;
     { an exception of the host's ended its evaluation (SupersedeCutShortModules) }
     CutShort: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
@@ -1908,6 +1910,7 @@ begin
   M.Id := Mods.Count;
   M.HostOwned := HostLoading;
   M.HasModified := False;
+  M.Bytecode := True;
   { the file's own bytes identify its code, as a source module's text does (a heap snapshot's restore compares them) }
   M.Hash := BytesHashOf(B);
   AddRecord(M);
@@ -3525,17 +3528,46 @@ begin
   Result := True;
 end;
 
+{ M, under the address of an entry whose code the host gives, is this entry: no run had it as its entry yet, its code is
+  the one given, and either the host's set-up loaded it, a globals module's import say, or it has not started and
+  another module has it, such as one of a cycle that was preloaded. A second record would run the program twice }
+function IsEntryLoadedBefore(M: TModRec; const Entry: TModuleAddress): Boolean;
+var Other, D: TModRec; Imported: Boolean; Src: UnicodeString;
+begin
+  if M.OfRun or (M.Errored and (M.Status = msNew)) then Exit(False);
+  if M.Rules = lrEngine then
+  begin
+    if M.EvalStart <> 0 then Exit(False);
+    Imported := False;
+    for Other in Mods do
+      if (Other <> M) and not Other.Superseded then
+        for D in Other.Deps do Imported := Imported or (D = M);
+    if not Imported then Exit(False);
+  end;
+  { bytecode and a source say nothing of each other: the set-up's is then the program too }
+  if M.Bytecode <> (ProvidedArtifactPath = Entry.Path) then Exit(True);
+  if M.Bytecode then Exit(M.Hash = BytesHashOf(ProvidedArtifactBytes));
+  Result := ReadSource(Entry, Src) and (M.Hash = SourceHashOf(Src));
+end;
+
 { the record an earlier run or import left under the address of an entry whose code the host gives: it goes, so that the
-  entry is made from that code. What imported the record keeps it, and an evaluation that still waits goes on }
+  entry is made from that code, unless it is this entry already. What imported the record keeps it, and an evaluation
+  that still waits goes on }
 procedure SupersedeEarlierEntry(const Entry: TModuleAddress);
 var M: TModRec;
 begin
   M := FindModule(Entry);
   if M <> nil then
-  begin
-    Supersede(M);
-    M.EarlierEntry := True;
-  end;
+    if IsEntryLoadedBefore(M, Entry) then
+    begin
+      M.OfRun := True;
+      M.Found := True;
+    end
+    else
+    begin
+      Supersede(M);
+      M.EarlierEntry := True;
+    end;
   ReleaseEarlierEntries;
 end;
 

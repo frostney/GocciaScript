@@ -12,7 +12,7 @@ program ModuleAgainTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils,
-  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.HostAPI,
+  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.HostAPI, Goccia.VM,
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem;
 
@@ -390,11 +390,11 @@ begin
   Asks('await fromRealm;', 'a value', 'what the other realm imported');
 end;
 
-function Compiled(const Source: UnicodeString): RawByteString;
+function Compiled(const Name: string; const Source: UnicodeString): RawByteString;
 var
   Bytes: TBytes;
 begin
-  Check(Engine.CompileArtifact(Dir + 'main.mjs', Source, Bytes, R), 'compiling: ' + R.ErrorMessage);
+  Check(Engine.CompileArtifact(Dir + Name, Source, Bytes, R), 'compiling: ' + R.ErrorMessage);
   SetString(Result, PAnsiChar(Bytes), Length(Bytes));
 end;
 
@@ -402,8 +402,8 @@ procedure CheckArtifacts;
 var
   First, Second: RawByteString;
 begin
-  First := Compiled('"bytes one";');
-  Second := Compiled('"bytes two";');
+  First := Compiled('main.mjs', '"bytes one";');
+  Second := Compiled('main.mjs', '"bytes two";');
   R := Engine.RunArtifact(Dir + 'main.gbc', First);
   Gives('bytes one', 'a bytecode file');
   R := Engine.RunArtifact(Dir + 'main.gbc', Second);
@@ -412,6 +412,73 @@ begin
   Gives('source', 'the source after bytecode');
   R := Engine.RunArtifact(Dir + 'main.gbc', First);
   Gives('bytes one', 'the bytecode after source');
+end;
+
+{ preload(): TGocciaEngine.PreloadModule for preloaded.mjs }
+function PreloadNative(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
+begin
+  ARes := Engine.PreloadModule(UnicodeString(Dir + 'preloaded.mjs'));
+  Result := True;
+end;
+
+{ an entry that was loaded before any run had it: it is the program already, and its first run is not a second one }
+procedure CheckLoadedBefore;
+const
+  COUNTED = 'globalThis.runs = (globalThis.runs ?? 0) + 1; export const run = runs; run;';
+var
+  Err: UnicodeString;
+  Bytes: RawByteString;
+
+  { a globals module that imports the program of that name, which counts its runs }
+  procedure SetUp(const Name, Source: string);
+  begin
+    WriteFile(Name + '.mjs', Source);
+    WriteFile(Name + '-globals.mjs', 'import { run } from "./' + Name + '.mjs"; ' +
+      'export const ' + Name + 'AtSetUp = () => run;');
+    Check(Engine.InjectModuleGlobals(UnicodeString(Dir + Name + '-globals.mjs'), Err), 'the globals module: ' + Err);
+  end;
+
+begin
+  { WriteFile ends the file with a line break, and what the host gives is the file's text }
+  SetUp('program', COUNTED);
+  R := Engine.Run(Dir + 'program.mjs', COUNTED + UnicodeString(LineEnding));
+  Check(R.Ok, 'a program that the set-up imported: ' + R.ErrorMessage);
+  Asks('programAtSetUp() + ":" + runs;', '1:1', 'its first run');
+  R := Engine.Run(Dir + 'program.mjs', COUNTED + UnicodeString(LineEnding));
+  Gives('2', 'its second run');
+  R := Engine.Run(Dir + 'program.mjs', COUNTED);
+  Gives('3', 'its third run');
+  { the globals module keeps the one it imported }
+  Asks('Goccia.gc(); programAtSetUp() + ":" + (await import("./program.mjs")).run;', '1:3',
+    'the program of the set-up and the latest one');
+  { edited since: the source given has not run }
+  SetUp('edited', COUNTED);
+  R := Engine.Run(Dir + 'edited.mjs', 'export const run = "edited"; run;');
+  Gives('edited', 'an edited program that the set-up imported before');
+  Asks('editedAtSetUp() + ":" + runs;', '4:4', 'the one that the set-up imported');
+  { its bytecode }
+  Bytes := Compiled('compiled.mjs', COUNTED);
+  SetUp('compiled', COUNTED);
+  R := Engine.RunArtifact(Dir + 'compiled.gbc', Bytes);
+  Check(R.Ok, 'the bytecode of a program that the set-up imported: ' + R.ErrorMessage);
+  Asks('compiledAtSetUp() + ":" + runs;', '5:5', 'its first run');
+  R := Engine.RunArtifact(Dir + 'compiled.gbc', Bytes);
+  Gives('6', 'the second run of the bytecode');
+  { an entry of a cycle, preloaded: it has not run, and it and the module of the cycle are one program }
+  WriteFile('preloaded.mjs', 'import "./partner.mjs"; ' + COUNTED);
+  WriteFile('partner.mjs', 'import * as entry from "./preloaded.mjs"; globalThis.partner = () => entry.run;');
+  PushRoot(NewNativeFunction(PreloadNative, 'preload', 0));
+  Check(DefineOwn(GlobalObj, AtomOf('preload'), RootAt(TempTop - 1), pfDefault), 'the preload native');
+  PopRoots(1);
+  Asks('await preload(); runs;', '6', 'a preload');
+  R := Engine.Run(Dir + 'preloaded.mjs', 'import "./partner.mjs"; ' + COUNTED + UnicodeString(LineEnding));
+  Check(R.Ok, 'an entry that was preloaded: ' + R.ErrorMessage);
+  Asks('partner() + ":" + runs;', '7:7', 'its run');
+  { one that an earlier run imported is an earlier one }
+  WriteFile('imported.mjs', COUNTED);
+  Asks('import { run } from "./imported.mjs"; run;', '8', 'an import of a program');
+  R := Engine.Run(Dir + 'imported.mjs', COUNTED + UnicodeString(LineEnding));
+  Gives('9', 'a program that an earlier run imported');
 end;
 
 var
@@ -457,6 +524,7 @@ begin
       CheckVirtual;
       CheckOtherRealm;
       CheckArtifacts;
+      CheckLoadedBefore;
       if ExitCode = 0 then WriteLn('Module again: passed');
     finally
       Engine.Free;
