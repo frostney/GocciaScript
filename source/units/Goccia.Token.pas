@@ -151,6 +151,12 @@ type
     function AddTemplate(const AType: TGocciaTokenType;
       const ACooked, ARaw: string; const ACookedValid: Boolean;
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
+    // The value of the template token AToken for a reader that asks for some
+    // of the list's template tokens in source order. ANext, 0 at first, is
+    // where the search goes on, so all of them together cost one walk of the
+    // table; TGocciaTokenRec.TemplateValue searches from its end each time.
+    function TemplateValueInOrder(const AToken: TGocciaToken;
+      var ANext: Integer): TGocciaTemplateTokenValue;
     // Only the last token can be deleted.
     procedure Delete(const AIndex: Integer);
     procedure Clear;
@@ -371,6 +377,22 @@ begin
     if FTemplateTokens[I] = AToken then
       Exit(FTemplateValues[I]);
   Result := nil;
+end;
+
+function TGocciaTokenList.TemplateValueInOrder(const AToken: TGocciaToken;
+  var ANext: Integer): TGocciaTemplateTokenValue;
+begin
+  while (ANext <= High(FTemplateTokens)) and
+    (FTemplateTokens[ANext] <> AToken) do
+    Inc(ANext);
+  if ANext <= High(FTemplateTokens) then
+    Result := FTemplateValues[ANext]^
+  else
+  begin
+    Result.Cooked := '';
+    Result.Raw := '';
+    Result.CookedValid := False;
+  end;
 end;
 
 procedure TGocciaTokenList.ReleaseTemplate(const AToken: TGocciaToken);

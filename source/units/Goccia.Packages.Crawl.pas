@@ -15,9 +15,10 @@ unit Goccia.Packages.Crawl;
     assets such as native libraries, fetched but not parsed.
 
   In a call or a `new URL`, a template without substitutions names a file as
-  a string does. Inside a package only relative specifiers are allowed: a bare, absolute,
-  URL, or `github:` specifier is refused (no transitive provider packages),
-  and so is one that leaves the repository or names a `goccia.*` file.
+  a string does. Inside a package only relative specifiers are allowed: a
+  bare, absolute, URL, or `github:` specifier is refused (no transitive
+  provider packages), and so is one that leaves the repository or names a
+  `goccia.*` file.
   Computed specifiers are not followed; a package that needs a file only a
   computed specifier reaches must name it literally somewhere. Modules are
   tokenized by the engine's own parser, so a specifier inside a string,
@@ -250,29 +251,23 @@ begin
   AReferences[High(AReferences)].Kind := AKind;
 end;
 
-(* An attribute list with a type, `{ type: "json" }`, at AIndex: the import
-  is of data. An empty list leaves it a module. *)
-function IsTypeAttributeList(const ACursor: TTokenCursor;
-  const AIndex: Integer): Boolean;
-begin
-  Result := ACursor.IsType(AIndex, gttLeftBrace) and
-    (ACursor.IsIdentifier(AIndex + 1, KEYWORD_TYPE) or
-     (ACursor.IsType(AIndex + 1, gttString) and
-      (ACursor.Tokens[AIndex + 1].Lexeme = KEYWORD_TYPE)));
-end;
-
-(* `with { type: "json" }` (or `assert`) at AIndex, after a declaration's
-  specifier. *)
+(* `with { type: "json" }` (or `assert`) at AIndex: True when an attribute
+  list follows the specifier, so the import is of data. *)
 function HasImportAttributes(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
   Result := (ACursor.IsType(AIndex, gttWith) or
     ACursor.IsIdentifier(AIndex, KEYWORD_ASSERT)) and
-    IsTypeAttributeList(ACursor, AIndex + 1);
+    ACursor.IsType(AIndex + 1, gttLeftBrace) and
+    (ACursor.IsIdentifier(AIndex + 2, KEYWORD_TYPE) or
+     (ACursor.IsType(AIndex + 2, gttString) and
+      (ACursor.Tokens[AIndex + 2].Lexeme = KEYWORD_TYPE)));
 end;
 
-(* `{ with: { type: "json" } }` at AIndex, an import call's second
-  argument. *)
+(* `{ with: { type: "json" } }` at AIndex, an import call's second argument:
+  True when the import is of data. An empty attribute list leaves it a module,
+  and `type`, however its key is written, is the only attribute the engine
+  accepts. *)
 function HasImportOptions(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
@@ -282,7 +277,8 @@ begin
      (ACursor.IsType(AIndex + 1, gttString) and
       (ACursor.Tokens[AIndex + 1].Lexeme = KEYWORD_WITH))) and
     ACursor.IsType(AIndex + 2, gttColon) and
-    IsTypeAttributeList(ACursor, AIndex + 3);
+    ACursor.IsType(AIndex + 3, gttLeftBrace) and
+    not ACursor.IsType(AIndex + 4, gttRightBrace);
 end;
 
 { The index of the `from` that ends the clause starting at AIndex, at brace

@@ -203,11 +203,13 @@ begin
     'const f = import.defer("./f.js", { with: {} });' + sLineBreak +
     'const g = import("./g.js", { with: {} });' + sLineBreak +
     'const h = import("./h.js", options);' + sLineBreak +
+    'const i = import("./i.js", { with: { ["type"]: "text" } });' +
+    sLineBreak +
     'import.defer("./named.js").then((ns) => ns.value);',
     'mod.js'))).ToBe(
     'module:./defer.js module:./source.js module:./defer-comma.js ' +
     'data:./d.json data:./e.txt module:./f.js module:./g.js module:./h.js ' +
-    'module:./named.js');
+    'data:./i.js module:./named.js');
   Expect<string>(Describe(ExtractLiteralReferences(
     'await import(`./call.js`);' + sLineBreak +
     'await import.defer(`./defer\x2ejs`);' + sLineBreak +
@@ -226,6 +228,7 @@ begin
     'await import.defer(`./${name}.js`);' + sLineBreak +
     'await import(`./a` + `.js`);' + sLineBreak +
     'await import(tag`./tagged.js`);' + sLineBreak +
+    'import.meta.resolve("./computed.wasm", name);' + sLineBreak +
     'o.import.defer("./property.js");',
     'mod.js'))).ToBe('');
 end;

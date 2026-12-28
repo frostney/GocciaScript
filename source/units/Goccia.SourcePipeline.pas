@@ -700,6 +700,7 @@ var
   Parser: TGocciaParser;
   ParserOptions: TGocciaParserOptions;
   ParserWarning: TGocciaParserWarning;
+  NextTemplate: Integer;
   PreprocessorSourceMap: TGocciaSourceMap;
   PreprocessorOriginMap: TGocciaOriginMap;
   PreprocessorJSXTokens: TGocciaJSXTokenArray;
@@ -828,12 +829,13 @@ begin
           if AOptions.CollectTokens then
           begin
             SetLength(Result.FTokens, Lexer.Tokens.Count);
+            NextTemplate := 0;
             for I := 0 to Lexer.Tokens.Count - 1 do
             begin
               Result.FTokens[I].TokenType := Lexer.Tokens[I].TokenType;
               if Lexer.Tokens[I].TokenType = gttTemplate then
-                Result.FTokens[I].Lexeme :=
-                  Lexer.Tokens[I].TemplateValue.Cooked
+                Result.FTokens[I].Lexeme := Lexer.Tokens.TemplateValueInOrder(
+                  Lexer.Tokens[I], NextTemplate).Cooked
               else
                 Result.FTokens[I].Lexeme := Lexer.Tokens[I].Lexeme;
               Result.FTokens[I].StartOffset :=
