@@ -1082,8 +1082,14 @@ begin
     Skip := False;
     for J := 0 to ArrayLen(ObjOf(RootAt(TempTop - 4))) - 1 do
     begin
-      { an excluded key is a property key already (a string, a symbol, or an index as a number) }
-      if not ToPropKey(ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J], X) then begin PopRoots(4); Exit(False); end;
+      { an excluded key is a property key already (a string, a symbol, or an index as a number); one with no atom
+        is none of Src's own keys, which are atoms, and gets none (ToReadKey, ADR 0389) }
+      if not ToReadKey(RootAt(TempTop - 2), ObjOf(RootAt(TempTop - 4))^.Elements^.Data[J], True, X) then
+      begin
+        PopRoots(4);
+        Exit(False);
+      end;
+      if X = nil then Continue;
       K := KeyOf(ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I]);
       if (X = K) or (((X^.Hdr.Extra and kfSymbol) = 0) and ((K^.Hdr.Extra and kfSymbol) = 0) and
          (StrCompare(X, K) = 0)) then
@@ -1485,8 +1491,10 @@ var O: TValue; K: PStr; D: TPropDesc; Found: Boolean;
 begin
   if not ToObjectV(Arg(Args, Argc, 1), O) then Exit(False);
   PushRoot(O);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then begin PopRoots(1); Exit(False); end;
-  Result := GetOwnPropertyV(RootAt(TempTop - 1), K, D, Found);
+  if not ToReadKey(O, Arg(Args, Argc, 2), True, K) then begin PopRoots(1); Exit(False); end;
+  { a key held nowhere: no own property }
+  if K = nil then begin Found := False; EmptyDesc(D); Result := True; end
+  else Result := GetOwnPropertyV(RootAt(TempTop - 1), K, D, Found);
   PopRoots(1);
   if Result then Res := FromPropertyDescriptor(D, Found);
 end;
@@ -1574,7 +1582,9 @@ end;
 function ObjProto_HasOwn(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: TValue; D: TPropDesc; Found: Boolean;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
+  { a key held nowhere (never for undefined or null): no own property }
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if IsObject(Args[0]) and (ObjOf(Args[0])^.OKind = okPlain) and (ObjOf(Args[0])^.Elements = nil) then
   begin
     Res := MkBool(ShapeLookup(ObjOf(Args[0])^.Shape, K) >= 0);
@@ -1590,8 +1600,10 @@ end;
 function ObjProto_PropIsEnum(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; O: TValue; D: TPropDesc; Found: Boolean;
 begin
-  if not ToPropKey(Arg(Args, Argc, 1), K) then Exit(False);
+  if not ToReadKey(Args[0], Arg(Args, Argc, 1), True, K) then Exit(False);
   if not ToObjectV(Args[0], O) then Exit(False);
+  { a key held nowhere: no own property }
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if not GetOwnPropertyV(O, K, D, Found) then Exit(False);
   Res := MkBool(Found and D.Enumerable);
   Result := True;
@@ -1736,7 +1748,8 @@ function Reflect_Get2(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Rcv: TValue;
 begin
   if not NeedTarget(Args, Argc, 'get') then Exit(False);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), False, K) then Exit(False);
+  if K = nil then begin Res := VUndefined; Exit(True); end;
   if Argc >= 3 then Rcv := Args[3] else Rcv := Args[1];
   Result := GetFromObject(ObjOf(Args[1]), K, Rcv, Res);
 end;
@@ -1767,7 +1780,9 @@ function Reflect_DeleteProperty2(Args: TArgs; Argc: Integer; var Res: TValue): B
 var K: PStr; Ok: Boolean;
 begin
   if not NeedTarget(Args, Argc, 'deleteProperty') then Exit(False);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), True, K) then Exit(False);
+  { a key held nowhere: nothing to delete }
+  if K = nil then begin Res := VTrue; Exit(True); end;
   if not DeletePropertyV(Args[1], K, Ok) then Exit(False);
   Res := MkBool(Ok);
   Result := True;
@@ -1778,7 +1793,8 @@ function Reflect_Has2(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var K: PStr; Found: Boolean;
 begin
   if not NeedTarget(Args, Argc, 'has') then Exit(False);
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
+  if not ToReadKey(Args[1], Arg(Args, Argc, 2), False, K) then Exit(False);
+  if K = nil then begin Res := VFalse; Exit(True); end;
   if not HasPropertyV(Args[1], K, Found) then Exit(False);
   Res := MkBool(Found);
   Result := True;

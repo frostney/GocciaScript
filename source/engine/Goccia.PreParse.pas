@@ -377,7 +377,7 @@ function PreParseSource(const Src: UnicodeString; Goal: TParseGoal; Strict: Bool
 implementation
 
 uses
-  Goccia.RegExp.Engine, Goccia.EngineFault, Goccia.NestingLimit, Goccia.Error.Messages,
+  Goccia.RegExp.Engine, Goccia.RegExp.Compiler, Goccia.EngineFault, Goccia.NestingLimit, Goccia.Error.Messages,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -1396,7 +1396,12 @@ begin
             ParseAssignPattern;
             if S.Kind <> tkAssign then Unexpected;
           end
-          else CheckSimpleTarget(Result, tgAssign, Pos);
+          else
+          begin
+            (* a simple target is read once: a cover error in it, as {y = 1} in {y = 1}.x = 1, is its own *)
+            if FCoverErr >= 0 then Err(FCoverMsg, FCoverErr);
+            CheckSimpleTarget(Result, tgAssign, Pos);
+          end;
           FCoverErr := -1;
           S.Next(sgRegExp);
           ParseAssignment(Fl and afNoIn);
@@ -1785,7 +1790,8 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        if Pos('quantifier bound too large', E.Message) > 0 then Msg := '' else Msg := UnicodeString(E.Message);
+        { the repetition-count limit is no early error (Goccia.RegExpV, ValidateLiteral) }
+        if E is ERegExpQuantifierLimit then Msg := '' else Msg := UnicodeString(E.Message);
       end;
     end;
   if Msg <> '' then ErrHere('Invalid regular expression: ' + UTF8Encode(Msg));
@@ -2287,7 +2293,7 @@ begin
       begin
         S.Next(sgRegExp);
         ParseAssignTarget;
-        if S.Kind = tkAssign then ErrHere('Rest element may not have a default initializer');
+        if S.Kind = tkAssign then ErrHere(SErrorRestElementDefault);
         if S.Kind <> tkRBracket then ErrHere('Rest element must be last element');
         Break;
       end;
@@ -2316,6 +2322,7 @@ begin
       if (X.K in [xObject, xArray]) and not X.Paren then
         Err('`...` must be followed by an assignable reference in assignment contexts', Pos);
       CheckSimpleTarget(X, tgPattern, Pos);
+      if S.Kind = tkAssign then ErrHere(SErrorRestElementDefault);
       if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
       Break;
     end;

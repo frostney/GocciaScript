@@ -339,6 +339,10 @@ jobs:
       - name: HTML-like comments only under compat-annex-b
         run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
 
+      - name: Early errors in functions that are never called
+        # only the pre-parse reads such a body before the script runs (#3700, #2710, #3122)
+        run: bash scripts/engine/lazy-early-errors-test.sh build/engine/goccia
+
       - name: Engine binary command-line options
         run: bash scripts/engine/cli-options-test.sh build/engine/goccia
 

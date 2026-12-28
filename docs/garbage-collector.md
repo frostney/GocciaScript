@@ -259,14 +259,21 @@ refusal the run never reached a safe point for.
 
 ### Gated growth points
 
-The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and
-collected like any other, and the [refusal above](#refusal-at-the-next-safe-point) is what stops them. Their growth
-stops doubling near the limit: when twice the capacity would not fit, an array's elements and an object's overflow
-slots grow to what they need and a sixteenth more (`GrowValueCap`). A concatenation's string buffer is reserved first
-(below), and when twice the result does not fit, before any collection or after the one that reserving the result
-runs, it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the
-old buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a
-few times and is then refused, rather than copying the string, and collecting, at every append.
+The engine has no growth gate. Array elements and overflow property slots are ordinary heap cells, counted and collected
+like any other. Their growth stops doubling near the limit: when twice the capacity would not fit, an array's elements
+and an object's overflow slots grow to what they need and a sixteenth more (`GrowValueCap`). The old elements and the
+new ones are live together while they are copied, so the growth of an array a script grows by an index, a push, a
+splice, an unshift, a spread or a longer length is reserved before it is made (below); other growth is stopped by the
+[refusal above](#refusal-at-the-next-safe-point), among it `Object.defineProperty` of an array's next index, a pending
+promise's list of reactions and a job's `WeakRef` targets, which can pass the limit by more
+([#3715](https://github.com/frostney/GocciaScript/issues/3715)). The job queue never copies its jobs ([Synchronous
+Microtask Queue](architecture.md#synchronous-microtask-queue)), so queueing one adds at most a cell the nursery's bound
+holds, however many are queued, and settling a promise allocates nothing in proportion to its reactions
+([#3669](https://github.com/frostney/GocciaScript/issues/3669)). A concatenation's string buffer is reserved first
+(below), and when twice the result does not fit, before any collection or after the one that reserving the result runs,
+it is the result and half the room left beside it (`ConcatBufferCap`). Each regrowth copies the string while the old
+buffer is still alive, so no buffer past half the room can grow again: a run of appends near the limit regrows a few
+times and is then refused, rather than copying the string, and collecting, at every append.
 
 What the engine has instead are **explicit reservations**: before an allocation whose size the script chose and that the
 engine can refuse cleanly, a native calls `HeapReserve(Bytes)`, or `ReserveHeap(Bytes)` (`Goccia.VM`), which throws the
@@ -284,7 +291,10 @@ it leaves less than the last refusal's collection did
 ([ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). The callers are `ArrayBuffer` and typed array construction (the bytes, or a resizable
 buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response`'s body, URL, status text and headers
 (`Goccia.Fetch`), the sandbox's file reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once
-(`ArrayCreate`, `new Array(n)`, a longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
+(`ArrayCreate`, `new Array(n)`), the growth of an array a script grows, to the capacity `GrowValueCap` gives: `push`,
+an element stored at its end, `unshift`, `splice`, a spread into an array literal and a longer `length`
+(`EnsureElementsCapChecked` and `ArrayPushChecked` in `Goccia.VM`,
+[#3655](https://github.com/frostney/GocciaScript/issues/3655)), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
 strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap and `join`, `JSON.stringify` and
 `replace` copy from their buffers, a substring of 32 or more code units copied out of a string built by
@@ -427,5 +437,6 @@ The gate that runs this, and when to run it, is described in [Engine README — 
 - [Engine README](engine/README.md) — limits, reports and the gate
 - [ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md) — the memory limit's refusal at the next safe point
 - [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md) — a refused reservation counts toward the limit's end
+- [ADR 0389](adr/0389-a-read-of-a-key-no-object-holds-makes-no-atom.md) — a read of a key no object holds makes no atom
 - [Heap Snapshots](heap-snapshots.md) — writing what a value reaches and restoring it in a fresh engine
 - [Embedding](embedding.md) — `TGocciaEngine` and its limits

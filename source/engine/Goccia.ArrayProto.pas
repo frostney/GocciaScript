@@ -167,11 +167,7 @@ begin
       ValueArrayStore(E, K, V);
       Exit(True);
     end;
-    if K = E^.Len then
-    begin
-      ArrayPush(ObjOf(A), V);
-      Exit(True);
-    end;
+    if K = E^.Len then Exit(ArrayPushChecked(ObjOf(A), V));
   end;
   DataDesc(D, V, True, True, True);
   Result := DefinePropertyOrThrow(A, IdxKey(K), D);
@@ -785,7 +781,11 @@ var Len: Int64; I: Integer;
 begin
   if FastArr(Args[0]) and ((ObjOf(Args[0])^.OFlags and 8) = 0) then
   begin
-    for I := 1 to Argc do ArrayPush(ObjOf(Args[0]), Args[I]);
+    { the growth reserved before it is made (#3655): for several values all of it at once, so a refusal leaves the
+      array as it was }
+    if (Argc > 1) and not EnsureElementsCapChecked(ObjOf(Args[0]), ArrayLen(ObjOf(Args[0])) + Argc) then Exit(False);
+    for I := 1 to Argc do
+      if not ArrayPushChecked(ObjOf(Args[0]), Args[I]) then Exit(False);
     Res := MkInt(ObjOf(Args[0])^.Elements^.Len);
     Exit(True);
   end;
@@ -1054,7 +1054,7 @@ begin
       Exit(ThrowError('RangeError', 'Array length beyond the engine''s dense arrays (no sparse arrays yet)'));
     if Argc > 0 then
     begin
-      EnsureElementsCap(ObjOf(Args[0]), Len + Argc);
+      if not EnsureElementsCapChecked(ObjOf(Args[0]), Len + Argc) then Exit(False);
       E := ObjOf(Args[0])^.Elements;
       Move(E^.Data[0], E^.Data[Argc], Len * SizeOf(TValue));
       for I := 0 to Argc - 1 do E^.Data[I] := VHole;
@@ -1147,7 +1147,12 @@ begin
       Move(ObjOf(Args[0])^.Elements^.Data[Start], ObjOf(RootAt(TempTop - 1))^.Elements^.Data[0], Skip * SizeOf(TValue));
       WriteBarrierAll(ObjOf(RootAt(TempTop - 1))^.Elements);
     end;
-    if ItemCount > Skip then EnsureElementsCap(ObjOf(Args[0]), Len - Skip + ItemCount);
+    { the target's growth refused before it is made, with the target as it was (#3655) }
+    if (ItemCount > Skip) and not EnsureElementsCapChecked(ObjOf(Args[0]), Len - Skip + ItemCount) then
+    begin
+      PopRoots(1);
+      Exit(False);
+    end;
     E := ObjOf(Args[0])^.Elements;
     if (ItemCount <> Skip) and (Len - Start - Skip > 0) then
       Move(E^.Data[Start + Skip], E^.Data[Start + ItemCount], (Len - Start - Skip) * SizeOf(TValue));

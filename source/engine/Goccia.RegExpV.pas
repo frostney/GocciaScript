@@ -99,7 +99,7 @@ end;
 { the compiled pattern (cached), or False with the SyntaxError's message in Msg; Transient when that is want of memory
   or of native stack, not an error of the pattern }
 function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
-  out Transient: Boolean; Step: TRegExpCompileStep = nil): Boolean;
+  out Transient: Boolean; Step: TRegExpCompileStep = nil; Limit: PBoolean = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
   Transient := False;
@@ -127,6 +127,8 @@ begin
       begin
         if IsEngineFault(E) then raise;
         Transient := (E is EOutOfMemory) or (E.Message = SErrorRegExpNestingStack);
+        { the repetition-count limit is told apart by its kind (Goccia.RegExp.Compiler), not its message }
+        if Limit <> nil then Limit^ := E is ERegExpQuantifierLimit;
         Msg := 'Invalid regular expression: /' + Pattern + '/' + Flags + ': ' + UnicodeString(E.Message);
         Exit(False);
       end;
@@ -187,15 +189,16 @@ end;
 { 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message (Transient: see
   TryCompile) }
 function ValidateLiteral(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
-var C: PCompiled; Canon, Shown: UnicodeString;
+var C: PCompiled; Canon, Shown: UnicodeString; Limit: Boolean;
 begin
   Result := '';
+  Limit := False;
   { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
     and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
   Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
   if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Canon, C, Result, Transient, @CheckCompileLimitsNow) then
+  if not TryCompile(Pattern, Canon, C, Result, Transient, @CheckCompileLimitsNow, @Limit) then
   begin
     { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
       the order dgimsuvy: opRegExp keeps only which flags are set) }
@@ -204,7 +207,7 @@ begin
       Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
     { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
       the literal: it throws when the literal is evaluated }
-    if Pos('quantifier bound too large', Result) > 0 then Result := '';
+    if Limit then Result := '';
     Exit;
   end;
   Result := '';
