@@ -3086,6 +3086,16 @@ console.log("Code inside or beside a type...");
         { fileName: "t.ts" }),
       unit: "parameters",
     }, 6250, { bound: 2.8, timeout: 180_000 });
+    // A return type that is a function type is walked again, over tokens
+    // already lexed, to find its end. That walk steps over each group already
+    // read, so parameters whose defaults nest further function types are not
+    // walked once for each level around them. On x86_64 Linux one read of 200
+    // levels took 1.02 times as long as eight of 25; walking each group again
+    // took 3.44 times.
+    expectGrowsLinearly("function types in return types, nested through their parameter defaults", tmp,
+      parseWork({ before: "const f = ", open: `(p = (x): (y = [${"1, ".repeat(300)}`, inner: "0",
+        close: "]) => number => 1) => p", after: ";\n" }, { fileName: "t.ts" }),
+      25, { bound: 2, timeout: 180_000 });
   } finally {
     clean(tmp);
   }

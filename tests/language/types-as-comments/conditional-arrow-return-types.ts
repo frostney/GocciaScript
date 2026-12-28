@@ -518,3 +518,34 @@ describe("return types read once across a chain or a block (#2884, #3074)", () =
     expect(r).toBe(false);
   });
 });
+
+// The probe reads a type after the first `:`. Here that "type" is the
+// alternate's own conditional, whose arrow function has a parameter default
+// (#3786).
+describe("a conditional in another's alternate whose arrow function has a parameter default", () => {
+  const c: any = 1;
+
+  test("with a return type", () => {
+    const f: any = !c ? (c) : c ? (x = 2): number => x : 1;
+    const g: any = !c ? (c) : c ? ({ x = 2 }): number => x : 1;
+    const h: any = !c ? (c) : c as any ? (x = 2): number => x : 1;
+    const k: any = !c ? (c) : ((v: any) => v)(c) ? (x = 2): number => x : 1;
+
+    expect(f()).toBe(2);
+    expect(g({})).toBe(2);
+    expect(h()).toBe(2);
+    expect(k()).toBe(2);
+  });
+
+  test("of an async arrow function", async () => {
+    const f: any = !c ? (c) : c ? async (x = 2): Promise<number> => x : 1;
+
+    expect(await f()).toBe(2);
+  });
+
+  test("in a function type the arrow function returns (guard)", () => {
+    const f: any = c ? (x: any): (y = 2) => any => x : 1;
+
+    expect(f(Math.abs)).toBe(Math.abs);
+  });
+});
