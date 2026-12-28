@@ -9,6 +9,10 @@ cd "$(dirname "$0")/../../.."
 source scripts/engine/ci/step.sh
 export ENGINE_TARGET=$1
 
+step "The step runner fails a run, names the test that failed and leaves out the ones after it" <<'STEP'
+bash scripts/engine/ci/step-test.sh
+STEP
+
 # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
 # arguments in: a root read before an allocating argument went stale there (#2311).
 if [[ $ENGINE_TARGET == i386-win32 ]]; then
@@ -81,3 +85,5 @@ step "Run all JavaScript tests" <<'STEP'
 build/GocciaTestRunner -P tests --silent --no-progress --timeout=120s \
   --output=engine-test-results.json
 STEP
+
+finished=1

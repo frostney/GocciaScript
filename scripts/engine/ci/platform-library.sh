@@ -10,6 +10,10 @@ cd "$(dirname "$0")/../../.."
 source scripts/engine/ci/step.sh
 export ENGINE_TARGET=$1
 
+step "The step runner fails a run, names the test that failed and leaves out the ones after it" <<'STEP'
+bash scripts/engine/ci/step-test.sh
+STEP
+
 step "Use the shared library from C" <<'STEP'
 if [[ $ENGINE_TARGET == i386-win32 ]]; then
   CC=gcc scripts/library/library-test.sh build/engine/goccia.exe
@@ -17,3 +21,5 @@ else
   bash scripts/library/library-test.sh
 fi
 STEP
+
+finished=1

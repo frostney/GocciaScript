@@ -10,11 +10,15 @@
 #   timeout 60 build/some-test
 #   STEP
 #
+# A script ends with `finished=1`. Without it the run fails, since bash 3.2, macOS's, gives an exit trap the status 0
+# when an unset variable ends the script.
+#
 # The log has one group per test and the seconds it took. A failure is an error that names the test, and the tests
 # after it are left out, except those with --always. --timeout 30m ends a test that runs longer.
 
 failed=
-trap 'status=$?; if [[ $status == 0 && -n "$failed" ]]; then status=1; fi; exit "$status"' EXIT
+finished=
+trap 'status=$?; if [[ $status == 0 && ( -n "$failed" || -z "$finished" ) ]]; then status=1; fi; exit "$status"' EXIT
 
 step() {
   local always='' limit='' name body status=0 start=$SECONDS
@@ -25,8 +29,13 @@ step() {
       *) echo "step.sh: unknown option $1" >&2; exit 2 ;;
     esac
   done
+  if [[ $# != 1 ]]; then echo "step.sh: expected the options and then one name, got: $*" >&2; exit 2; fi
   name=$1
   body=$(cat)
+  if grep -q "<<'STEP'\$" <<< "$body"; then
+    echo "step.sh: the STEP line that ends this test is missing: $name" >&2
+    exit 2
+  fi
   if [[ -n "$failed" && -z "$always" ]]; then
     echo "Left out: $name"
     return
@@ -46,4 +55,6 @@ step() {
   fi
   failed=1
   echo "::error::Failed after $((SECONDS - start)) s (exit status $status${limit:+, limit $limit}): $name"
+  # a subshell or a pipe loses what `failed` says
+  [[ $BASH_SUBSHELL == 0 ]]
 }

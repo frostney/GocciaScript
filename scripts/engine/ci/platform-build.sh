@@ -10,6 +10,10 @@ cd "$(dirname "$0")/../../.."
 source scripts/engine/ci/step.sh
 export ENGINE_TARGET=$1
 
+step "The step runner fails a run, names the test that failed and leaves out the ones after it" <<'STEP'
+bash scripts/engine/ci/step-test.sh
+STEP
+
 step "Build GocciaTestRunner" <<'STEP'
 lwpt build --mode release testrunner
 STEP
@@ -29,28 +33,20 @@ STEP
 fi
 
 # The waits of a host that runs an engine in steps, its floating-point settings, its threads, the numbers a
-# handle is packed into and where its threadvars lie are each platform's own. platform-test.sh runs these tests
-if [[ $ENGINE_TARGET == *-darwin ]]; then
-step "Build the tests of an engine run in steps, of a host's handles, of several engines on a thread and of nested sandbox runs (macOS)" <<'STEP'
-set -euo pipefail
-for t in pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test; do
-  scripts/engine/unit-fpc.sh testrunner -obuild/$t scripts/engine/$t.pas
+# handle is packed into and where its threadvars lie are each platform's own. A deadline's timer thread waits for the
+# next run (ADR 0327) everywhere but on macOS.
+step "Build the tests that platform-test.sh runs" <<'STEP'
+tests=(pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test)
+exe=
+case "$ENGINE_TARGET" in
+  *-darwin) ;;
+  *-linux) tests+=(limit-timer-kept-test) ;;
+  *) tests+=(limit-timer-kept-test); exe=.exe ;;
+esac
+for t in "${tests[@]}"; do
+  scripts/engine/unit-fpc.sh testrunner "-obuild/$t$exe" "scripts/engine/$t.pas"
 done
 STEP
-fi
-
-# Where a deadline's timer thread waits for the next run (ADR 0327): not on macOS. platform-test.sh runs it
-if [[ $ENGINE_TARGET != *-darwin ]]; then
-step "Build the tests of a deadline's timer kept for the next run, of an engine run in steps, of handles, of several engines and of nested sandbox runs (Linux, Windows)" <<'STEP'
-set -euo pipefail
-exe=.exe
-if [[ $ENGINE_TARGET == *-linux ]]; then exe=; fi
-for t in limit-timer-kept-test pending-steps-test value-handles-test several-engines-test sandbox-host-nesting-test; do
-  scripts/engine/unit-fpc.sh testrunner "-obuild/$t$exe" \
-    scripts/engine/$t.pas
-done
-STEP
-fi
 
 # For platform-test.sh's heap-verification step: it runs with --gc-verify, which only the goccia host takes.
 if [[ $ENGINE_TARGET == i386-win32 ]]; then
@@ -70,3 +66,5 @@ STEP
 step "Miscompiles in the compiler's listings" <<'STEP'
 bash scripts/engine/listing-scan.sh
 STEP
+
+finished=1

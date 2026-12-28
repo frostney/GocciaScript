@@ -733,3 +733,5 @@ step "Generated programs agree between the interpreter and the JIT" <<'STEP'
 python3 scripts/engine/grammar-fuzz.py build/GocciaFuzzHarness 1000 --jobs 4 \
   --seed "${GITHUB_RUN_ID}" --findings engine-grammar-findings
 STEP
+
+finished=1

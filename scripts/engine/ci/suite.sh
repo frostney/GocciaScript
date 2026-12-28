@@ -76,3 +76,5 @@ STEP
 step --always "Bytecode files round-trip every test file" <<'STEP'
 python3 scripts/engine/artifact-roundtrip-tests.py build/GocciaTestRunner 4 tests
 STEP
+
+finished=1

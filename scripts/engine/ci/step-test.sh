@@ -10,9 +10,9 @@ trap 'rm -rf "$directory"' EXIT
 # check <exit status> <the lines of the output that are no command echo or group mark> < <script after step.sh>
 check() {
   local want="$1:$2" output status=0 got
-  { echo 'set -euo pipefail'; echo 'source ./step.sh'; cat; } > "$directory/script.sh"
+  { echo 'set -euo pipefail'; echo 'source ./step.sh'; cat; echo 'finished=1'; } > "$directory/script.sh"
   output=$(bash "$directory/script.sh" 2>&1) || status=$?
-  got="$status:$(grep -E '^(::error::|Left out: |Passed in |said )' <<< "$output" | sed -E 's/ (in|after) [0-9]+ s/ \1 N s/' | tr '\n' '|')"
+  got="$status:$({ grep -E '^(::error::|Left out: |Passed in |said )' <<< "$output" || true; } | sed -E 's/ (in|after) [0-9]+ s/ \1 N s/' | tr '\n' '|')"
   if [[ "$got" != "$want" ]]; then
     printf 'expected %s\ngot      %s\n' "$want" "$got" | sed 's/::/: :/g'
     sed 's/^/| /' <<< "$output"
@@ -66,7 +66,39 @@ STEP
 false
 SCRIPT
 
-# --timeout passes a test that ends in time, and what the test starts is ended with it
+# the same for an unset variable, whose status bash 3.2 hides from an exit trap
+check 1 "Passed in N s: one|" <<'SCRIPT'
+step "one" <<'STEP'
+true
+STEP
+[[ $MISSPELT == x ]]
+SCRIPT
+
+# a failure in a pipe or a subshell ends the run
+check 1 "::error::Failed after N s (exit status 1): one|" <<'SCRIPT'
+step "one" <<'STEP' | cat
+false
+STEP
+step "two" <<'STEP'
+true
+STEP
+SCRIPT
+
+# a test that lost its last line does not swallow the next one, and an option after the name is refused
+check 2 "" <<'SCRIPT'
+step "one" <<'STEP'
+exit 0
+step "two" <<'STEP'
+true
+STEP
+SCRIPT
+check 2 "" <<'SCRIPT'
+step "one" --always <<'STEP'
+true
+STEP
+SCRIPT
+
+# --timeout passes a test that ends in time and ends one that does not
 if command -v timeout > /dev/null; then
   check 0 "Passed in N s: in time|" <<'SCRIPT'
 step --timeout 1m "in time" <<'STEP'

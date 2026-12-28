@@ -156,7 +156,7 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 
 ### Adding an engine test
 
-The Engine workflow's tests stand in `scripts/engine/ci`, not in
+The Engine workflow's tests, except test262, stand in `scripts/engine/ci`, not in
 `.github/workflows/engine.yml`. The nightly can publish only a commit whose
 workflow files are `main`'s, so a test added to the workflow would rule out
 every commit before it
@@ -186,9 +186,11 @@ Its commands run in a bash of their own and stop at the first that fails. The
 error names the test, and the tests after it are left out, except those with
 `--always`. `scripts/engine/ci/step.sh` describes the options.
 
-To run a test on the other targets too, build it in `platform-build.sh` as
-`build/<name>-test` and run it in `platform-test.sh`: the job hands over every
-`build/*-test*`. `$ENGINE_TARGET` names the target. List the files the new
+To run a test on the other targets too, add its program to the list in
+`platform-build.sh`, which builds `build/<name>-test` (`.exe` on Windows), and
+run it in `platform-test.sh`: the job hands over every `build/*-test*`. macOS
+has no `timeout`, so the tests there use `perl -e 'alarm …'`.
+`$ENGINE_TARGET` names the target. List the files the new
 commands of `suite.sh` and the platform scripts read in
 [`.github/job-plan.yml`](../build-system.md#which-jobs-a-pull-request-runs);
 `engine` already reads all of `scripts/engine`.
