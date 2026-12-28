@@ -941,7 +941,9 @@ int32_t ffi_v2_xmm_halves_changed_by_callback(ffi_v2_f64_callback callback,
 #if defined(_WIN64) && defined(__x86_64__)
   static const int count = 160;
   unsigned char before[160], after[160];
+  // The callee may change rax and rcx, so both are read and written.
   ffi_v2_f64_callback target = callback;
+  const double *argument = &value;
   int32_t changed = 0;
   for (int i = 0; i < count; i++) before[i] = (unsigned char)(i * 7 + 1);
   __asm__ volatile(
@@ -955,7 +957,7 @@ int32_t ffi_v2_xmm_halves_changed_by_callback(ffi_v2_f64_callback callback,
       "movups 112(%[in]), %%xmm13\n\t"
       "movups 128(%[in]), %%xmm14\n\t"
       "movups 144(%[in]), %%xmm15\n\t"
-      "movsd (%[value]), %%xmm0\n\t"
+      "movsd (%[argument]), %%xmm0\n\t"
       "movq %%rsp, %%rbx\n\t"
       "andq $-16, %%rsp\n\t"
       "subq $32, %%rsp\n\t"
@@ -971,9 +973,8 @@ int32_t ffi_v2_xmm_halves_changed_by_callback(ffi_v2_f64_callback callback,
       "movups %%xmm13, 112(%[out])\n\t"
       "movups %%xmm14, 128(%[out])\n\t"
       "movups %%xmm15, 144(%[out])\n\t"
-      :
-      : [in] "S"(before), [out] "D"(after), [target] "a"(target),
-        [value] "c"(&value)
+      : [target] "+a"(target), [argument] "+c"(argument)
+      : [in] "S"(before), [out] "D"(after)
       : "rbx", "rdx", "r8", "r9", "r10", "r11", "cc", "memory", "xmm0", "xmm1",
         "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10",
         "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");

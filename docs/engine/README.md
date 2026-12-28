@@ -1,11 +1,10 @@
 <!-- doc-length-limit: 826 -->
 # Engine
 
-This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and
-provides everything after the AST: compiler, register bytecode, VM, object model, GC and built-ins
-(`source/engine`). It began as a spike to find out whether an FPC engine built for speed could match or beat
-QuickJS while passing test262; it replaced the old engine, whose units are gone, and every application in
-`source/app` runs on it.
+This is GocciaScript's engine. It keeps Goccia's lexer, parser and RegExp compiler (`source/units`) and provides
+everything after the AST: compiler, register bytecode, VM, object model, GC and built-ins (`source/engine`). It began as
+a spike to find out whether an FPC engine built for speed could match or beat QuickJS while passing test262; it replaced
+the old engine, whose units are gone, and every application in `source/app` runs on it.
 
 ## Status
 
@@ -31,13 +30,14 @@ the Web Tooling Benchmark.
 
 The engine builds with FPC 3.3.1 from fpc-toolchain (native TLS threadvars), build 3.3.1+5 or later; CI uses the build
 [`toolchain.lock`](../../toolchain.lock) pins, and lwpt compiles with the `fpc` on the `PATH` ([Build System —
-Prerequisites](../build-system.md#prerequisites)). Older builds hang on some units or drop part of a threadvar's address
-at -O1 (patches 0121 and 0123); 3.3.1+5 can fail an incremental compile (0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists
-an array load out of a loop into a copy it then indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can
-reuse the register of a variable's address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working
-rules](#working-rules)); up to 3.3.1+20, -O3 on x86 can test a field through an address it no longer loads (0233 in
-3.3.1+21); up to 3.3.1+21, a loop in a routine with labels can overwrite a register it still reads (0251 in 3.3.1+22);
-up to 3.3.1+22, a routine on Windows x64 can change `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23):
+Prerequisites](../build-system.md#prerequisites)). Older builds hang in the DFA pass on some units (before 3.3.1+4) or
+drop part of a threadvar's address at -O1 (patches 0121 and 0123, by 3.3.1+5); 3.3.1+5 can fail an incremental compile
+(0124 to 0128 in 3.3.1+6); 3.3.1+6 at -O4 hoists an array or record field load out of a loop into a copy it then
+indexes (0129 in 3.3.1+7); up to 3.3.1+16, -O2 on aarch64-darwin can reuse the register of a threadvar's or global's
+address that a loop still reads through (0163 and 0164 in 3.3.1+17, [Working rules](#working-rules)); up to 3.3.1+20,
+-O3 on x86 can test a field through an address it no longer loads (0233 in 3.3.1+21); up to 3.3.1+21, a loop in a
+routine with labels can overwrite a register it still reads (0251 in 3.3.1+22); up to 3.3.1+22, a routine on Windows x64
+can change the upper half of one of `xmm6` to `xmm15`, which its C caller needs (0296 in 3.3.1+23):
 
 ```sh
 lwpt build --mode release engine             # build/engine/goccia
