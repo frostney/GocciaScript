@@ -202,6 +202,20 @@ export function verifyModuleIdentity() {
         run(TESTRUNNER, "-P", "--no-progress", "mock-twin.test.js");
       }
     }
+    // a hard link whose name differs only in case shares the record, and so the mock
+    if (hardLinked) {
+      mockTest("mock-hard.test.js", "./real/hard.mjs", "./hard-importer.mjs", 2,
+        'vi.mock("./real/hard.mjs", () => ({ v: 3 }));', 'vi.mock("./linked/HARD.mjs", () => ({ v: 2 }));');
+      write("hard-importer.mjs", ['export { v as w } from "./real/HARD.mjs";']);
+      write("unmock-hard.test.js", [
+        'import { vi } from "vitest";',
+        'import * as hard from "./real/hard.mjs";',
+        'vi.mock("./real/hard.mjs", () => ({ v: 2 }));',
+        'vi.unmock("./real/HARD.mjs");',
+        'test("mock", () => { expect(Object.keys(hard)).toEqual(["identity"]); });',
+      ]);
+      for (const name of ["mock-hard", "unmock-hard"]) run(TESTRUNNER, "-P", "--no-progress", `${name}.test.js`);
+    }
     write("real/mock-throws.test.js", [
       'import { vi } from "vitest";',
       'import { v } from "./mocked.mjs";',

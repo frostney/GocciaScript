@@ -380,7 +380,8 @@ begin
 end;
 
 threadvar
-  { the vi.mock modules by MockKey of their address, and by the real path of their file (FindMock) }
+  { the vi.mock modules by MockKey of their address and of the real path of their file, and by that path as it is
+    (FindMock) }
   MockModules, MockFiles: TDictionary<UnicodeString, TMockModule>;
   { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
     too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
@@ -2376,12 +2377,18 @@ end;
   their records }
 function FindMock(const Key: UnicodeString; out Mock: TMockModule): Boolean;
 var RealPath: UnicodeString;
+
+  function Named(const Name: UnicodeString): Boolean;
+  begin
+    Result := MockModules.TryGetValue(MockKey(Name), Mock) and ((RealPath = '') or (Mock.RealPath = '') or
+      SameHostFileIdentity(string(RealPath), string(Mock.RealPath)));
+  end;
+
 begin
   if MockModules = nil then Exit(False);
   RealPath := HostRealFilePath(Key);
-  if (RealPath <> '') and MockFiles.TryGetValue(RealPath, Mock) then Exit(True);
-  Result := MockModules.TryGetValue(MockKey(Key), Mock) and ((RealPath = '') or (Mock.RealPath = '') or
-    SameHostFileIdentity(string(RealPath), string(Mock.RealPath)));
+  Result := ((RealPath <> '') and MockFiles.TryGetValue(RealPath, Mock)) or Named(Key) or
+    ((RealPath <> '') and Named(RealPath));
 end;
 
 { the module Key as its Provider, or without one the fallback, answers for it }
@@ -5828,6 +5835,9 @@ begin
     if not MockModules.ContainsKey(MockKey(Mock.Address)) then MockModules.Add(MockKey(Mock.Address), Mock);
     if Mock.RealPath <> '' then MockFiles.AddOrSetValue(Mock.RealPath, Mock);
   end;
+  for I := 0 to High(Mocks) do
+    if (Mocks[I].RealPath <> '') and MockFiles.TryGetValue(UnicodeString(Mocks[I].RealPath), Mock) and
+       not MockModules.ContainsKey(MockKey(Mock.RealPath)) then MockModules.Add(MockKey(Mock.RealPath), Mock);
 end;
 
 function PumpEmbedderWork(TimeoutMs: Cardinal): Boolean;

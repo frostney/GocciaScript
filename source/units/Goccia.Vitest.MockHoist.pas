@@ -54,6 +54,7 @@ uses
   Goccia.AST.Statements,
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
+  Goccia.FileUtils,
   Goccia.Keywords.Reserved,
   Goccia.NativeLimits,
   Goccia.TextSemantics;
@@ -298,7 +299,10 @@ begin
   for I := AIndex + 1 to FDirectiveCount - 1 do
     if (FDirectives[I].Address = FDirectives[AIndex].Address) or
        ((FDirectives[I].RealPath <> '') and
-        (FDirectives[I].RealPath = FDirectives[AIndex].RealPath)) then
+        SameText(FDirectives[I].RealPath, FDirectives[AIndex].RealPath) and
+        ((FDirectives[I].RealPath = FDirectives[AIndex].RealPath) or
+         SameHostFileIdentity(FDirectives[I].RealPath,
+           FDirectives[AIndex].RealPath))) then
       Exit(False);
   Result := True;
 end;
