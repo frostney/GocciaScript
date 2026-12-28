@@ -870,6 +870,13 @@ jobs:
             -obuild/module-read-default-test scripts/engine/module-read-default-test.pas
           timeout 60 build/module-read-default-test
 
+      - name: A module entry runs again under its file name, and each run evaluates what it is given
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/module-again-test scripts/engine/module-again-test.pas
+          timeout 120 build/module-again-test
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=64 timeout 300 build/module-again-test
+
       - name: An embedder's unrestricted profile runs and compiles the whole language without its switches set
         run: |
           scripts/engine/unit-fpc.sh engine \

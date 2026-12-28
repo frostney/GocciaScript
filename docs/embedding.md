@@ -263,6 +263,13 @@ Show(Engine.Run('session', 'x + limits.max'));               // 52
 
 (`Show` prints `ResultText`; `retries` and `limits` are injected in [Injecting Custom Globals](#injecting-custom-globals).) A Module's declarations stay in that module.
 
+<!-- search: run edited source again, hot reload, notebook, same file name -->
+A Module can run again under the same file name, with the same source or an edited one. Each run compiles and evaluates what it is given:
+
+- What it imports stays loaded and is not evaluated again. For its files, see [Module reload](engine/README.md#module-reload).
+- A later `import` of its own address gets the latest run's module. A module that imported an earlier one keeps that one, such as a module in a cycle with the entry.
+- Functions, timers and promises that an earlier run left go on as they were. What nothing uses any more is freed.
+
 ### Reading Return Values
 
 <!-- search: return an object or an array from JavaScript, result of a script as JSON or text, completion value -->

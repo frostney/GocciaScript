@@ -361,6 +361,8 @@ type
     HasModified: Boolean;
     Modified: TDateTime;
     Superseded: Boolean;
+    { another module's import declaration names it (LinkRequests) }
+    Imported: Boolean;
     { an exception of the host's ended its evaluation (SupersedeCutShortModules) }
     CutShort: Boolean;
     { the next record, in the order they were made, that RecordTable keeps under this one's key (NextByKey) or
@@ -1838,6 +1840,7 @@ begin
       Exit(False);
     end;
     M.Deps[I] := D;
+    if D <> M then D.Imported := True;
   end;
   if Waits then
   begin
@@ -3442,6 +3445,7 @@ begin
 end;
 
 function LoadBesideWaits(Root: TModRec): Boolean; forward;
+procedure ReleaseEvaluated(M: TModRec; KeepError: Boolean); forward;
 function WaitForEntry(M: TModRec): TValue; forward;
 
 { an entry's module (or the one of a Script's imports) loaded and linked. When one of its static imports comes later,
@@ -3466,6 +3470,18 @@ begin
   Result := True;
 end;
 
+{ the record an earlier run or import left under the address of an entry whose code the host gives: it goes, so that the
+  entry is made from that code. What imported the record keeps it, and an evaluation that still waits goes on; one that
+  ended, and that no module imports, lets go of what it held }
+procedure SupersedeEarlierEntry(const Entry: TModuleAddress);
+var M: TModRec;
+begin
+  M := FindModule(Entry);
+  if M = nil then Exit;
+  Supersede(M);
+  if (M.Status = msEvaluated) and not M.Imported then ReleaseEvaluated(M, RootInReach(M, rDNS) and IsObject(GetRoot(M, rDNS)));
+end;
+
 { the host's entry point: the module loaded, linked and evaluated, its evaluation's jobs run until it settles }
 function RunModuleFile(const Path: UnicodeString; var Phase: Integer): Boolean;
 var M: TModRec; P, R: TValue; Entry: TModuleAddress;
@@ -3476,6 +3492,7 @@ begin
   begin
     Entry := HostFileAddress(Path);
     if ProvidedArtifactPath = Path then Entry.RealPath := ProvidedArtifactRealPath;
+    SupersedeEarlierEntry(Entry);
   end
   else Entry := ResolvePath(Path, '');
   EntryEvalPromise := VUndefined;
@@ -4543,6 +4560,25 @@ begin
   for I := 0 to Mods.Count - 1 do Result[I] := Mods[I].Superseded;
 end;
 
+{ what a superseded record held that evaluated: it never runs again. One an abort ended returns its error
+  (InnerModuleEvaluation), and a cycle member that finished before its root went defers to that root. So its
+  environment, its generator, its namespaces and its promise go, and what nothing else references, such as the values
+  it exported, is collected. A namespace, a deferred namespace or a closure taken from it keeps the cells it reads; the
+  error stays while a deferred namespace may still read it (KeepError), and import.meta while a function of the module
+  may }
+procedure ReleaseEvaluated(M: TModRec; KeepError: Boolean);
+begin
+  if not KeepError then SetRoot(M, rError, VUndefined);
+  SetRoot(M, rTable, VUndefined);
+  SetRoot(M, rGen, VUndefined);
+  SetRoot(M, rNS, VUndefined);
+  SetRoot(M, rDNS, VUndefined);
+  SetRoot(M, rCap, VUndefined);
+  SetRoot(M, rBody, VUndefined);
+  { import.meta goes too, unless a function of the module may still read it and expects the same object }
+  if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
+end;
+
 { the records that go with those superseded since WasSuperseded, and what all of them held }
 procedure SupersedeWithThem(const WasSuperseded: TArray<Boolean>);
 var I: Integer; M, D: TModRec; Changed: Boolean; Fresh: TList<TModRec>; KeepError: array of Boolean;
@@ -4580,14 +4616,10 @@ begin
         end;
       end;
     until not Changed;
-    { an evaluated record never runs again: one the abort ended returns its error (InnerModuleEvaluation), and a
-      cycle member that finished before its root went defers to that root. So its environment, its generator, its
-      namespaces and its promise go, and what nothing else references, such as the values it exported, is collected.
-      A namespace, a deferred namespace or a closure taken from it keeps the cells it reads; the error stays while a
-      deferred namespace may still read it, and import.meta while a function of the module may. A record that never
-      started keeps all of it: a deferred namespace may still start it. }
-    { a deferred namespace may still be held and read: its record's evaluation, or its cycle root's, then rejects with
-      the error, so that error stays while a deferred namespace of the record or of a member deferring to it was made }
+    { an evaluated record lets go of what it held (ReleaseEvaluated). One that never started keeps all of it: a deferred
+      namespace may still start it. A deferred namespace may still be held and read: its record's evaluation, or its
+      cycle root's, then rejects with the error, so that error stays while a deferred namespace of the record or of a
+      member deferring to it was made }
     SetLength(KeepError, Mods.Count);
     for M in Mods do
       if RootInReach(M, rDNS) and IsObject(GetRoot(M, rDNS)) then
@@ -4596,18 +4628,7 @@ begin
         if M.CycleRoot <> nil then KeepError[M.CycleRoot.Id] := True;
       end;
     for M in Fresh do
-      if M.Status = msEvaluated then
-      begin
-        if not KeepError[M.Id] then SetRoot(M, rError, VUndefined);
-        SetRoot(M, rTable, VUndefined);
-        SetRoot(M, rGen, VUndefined);
-        SetRoot(M, rNS, VUndefined);
-        SetRoot(M, rDNS, VUndefined);
-        SetRoot(M, rCap, VUndefined);
-        SetRoot(M, rBody, VUndefined);
-        { import.meta goes too, unless a function of the module may still read it and expects the same object }
-        if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
-      end;
+      if M.Status = msEvaluated then ReleaseEvaluated(M, KeepError[M.Id]);
   finally
     Fresh.Free;
   end;
