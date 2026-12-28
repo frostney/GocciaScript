@@ -28,7 +28,8 @@ type
 const
   ofElemGuard = 64;     { element writes go through the checked path }
   ofLenReadOnly = 128;  { an array's length is not writable }
-  ENUMERATE_KEYS = 0;   { EnumerableOwn's Kind; 1 the values, 2 the entries }
+  ENUMERATE_KEYS = 0;   { EnumerableOwn's Kind; 1 the values }
+  ENUMERATE_ENTRIES = 2;   { each a [key, value] array }
 
 { 6.2.6.5 ToPropertyDescriptor; the descriptor's values are rooted by the caller }
 function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;

@@ -1,0 +1,271 @@
+program HostValuesTest;
+
+{ What a host sets up with values of its engine (docs/embedding.md): promises that it settles, pointers it ties to
+  objects, modules made of an object, a function that loads the others, one that answers fetch(), and being told of
+  unhandled rejections. Each is held by the engine alone while collections move and free what is around it, so CI also
+  runs it with a verified heap and a small nursery (GOCCIA_GC_VERIFY, GOCCIA_NURSERY_KB). Prints "Host values: passed". }
+
+{$mode delphiunicode}{$H+}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  SysUtils,
+  Goccia.Capabilities,
+  Goccia.CapabilityAudit,
+  Goccia.Embed,
+  Goccia.Handles;
+
+type
+  THost = class
+  public
+    Engine: TGocciaEngine;
+    V: IGocciaValues;
+    Rejected: string;
+    { a rejection or an audit ends the script }
+    Stops: Boolean;
+    constructor Create;
+    destructor Destroy; override;
+    { AInSteps: only what is ready runs }
+    function Run(const ASource: UnicodeString; AInSteps: Boolean = False): TGocciaRunResult;
+    { ASource's value as text, once the promise callbacks that are ready have run }
+    function Ask(const ASource: UnicodeString): string;
+    function Value(const ASource: UnicodeString): TGocciaHandle;
+    procedure Rejection(const AReason: TGocciaHandle);
+    procedure Audit(const AEvent: TGocciaCapabilityAuditEvent);
+  end;
+
+const
+  { garbage enough to collect the young and the old }
+  LITTER = 'for (let i = 0; i < 20000; i++) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
+
+var
+  CleanedUp: Integer;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then raise Exception.Create(AMessage);
+end;
+
+procedure Expect(const AActual, AExpected, AWhat: string);
+begin
+  Check(AActual = AExpected, AWhat + ': expected "' + AExpected + '", got "' + AActual + '"');
+end;
+
+constructor THost.Create;
+begin
+  inherited Create;
+  Engine := TGocciaEngine.Create;
+  Engine.ResultForm := grfValue;
+  Engine.Capabilities := TGocciaCapabilities.None.Allow(gcNet, 'api.example.com');
+  V := Engine.Values;
+end;
+
+destructor THost.Destroy;
+begin
+  Engine.Free;
+  inherited Destroy;
+end;
+
+function THost.Run(const ASource: UnicodeString; AInSteps: Boolean): TGocciaRunResult;
+begin
+  if AInSteps then Result := Engine.Start('host-values.js', ASource)
+  else Result := Engine.Run('host-values.js', ASource);
+end;
+
+function THost.Value(const ASource: UnicodeString): TGocciaHandle;
+var R: TGocciaRunResult;
+begin
+  R := Run(ASource, True);
+  Check(R.Ok, string(ASource) + ': ' + string(R.ErrorMessage));
+  Result := R.Value;
+end;
+
+function THost.Ask(const ASource: UnicodeString): string;
+var H: TGocciaHandle;
+begin
+  H := Value(ASource);
+  Result := string(V.ToText(H));
+  V.Release(H);
+end;
+
+procedure THost.Rejection(const AReason: TGocciaHandle);
+begin
+  Rejected := Rejected + string(V.ToText(AReason)) + ';';
+  if Stops then raise EGocciaHostStop.Create('told');
+end;
+
+procedure THost.Audit(const AEvent: TGocciaCapabilityAuditEvent);
+begin
+  if Stops then raise EGocciaHostStop.Create('no room for the audit');
+end;
+
+procedure CountCleanUp(AData: Pointer);
+begin
+  Inc(CleanedUp, PtrInt(AData));
+end;
+
+procedure CheckPromises(AHost: THost);
+var Settlers: array[0..9] of TGocciaHandle; List, P, H: TGocciaHandle; I: Integer; State: TGocciaPromiseState;
+begin
+  List := AHost.Value('globalThis.log = []; globalThis.list = []');
+  for I := 0 to High(Settlers) do
+  begin
+    P := AHost.V.NewPromise(Settlers[I]);
+    AHost.V.SetElement(List, I, P);
+    AHost.V.Release(P);
+  end;
+  AHost.V.Release(List);
+  Expect(AHost.Ask('list.forEach((p, i) => p.then((x) => log.push(i + "=" + x), (e) => log.push(i + "!" + e))); ' + LITTER +
+    'log.length'), '0', 'nothing settled');
+  for I := 0 to High(Settlers) do
+  begin
+    H := AHost.V.NewNumber(I * I);
+    AHost.V.SettlePromise(Settlers[I], H, Odd(I));
+    { a second time does nothing }
+    AHost.V.SettlePromise(Settlers[I], H, not Odd(I));
+    AHost.V.Release(H);
+    AHost.V.Release(Settlers[I]);
+  end;
+  Expect(AHost.Ask('log.join()'), '0=0,1!1,2=4,3!9,4=16,5!25,6=36,7!49,8=64,9!81', 'the settled promises');
+  P := AHost.Value('Promise.reject(4)');
+  H := AHost.V.PromiseResult(P, State);
+  Check((State = gpsRejected) and (AHost.V.ToNumber(H) = 4), 'a rejected promise');
+  AHost.V.Release(H);
+  AHost.V.Release(P);
+end;
+
+procedure CheckPointers(AHost: THost);
+var List, H: TGocciaHandle; I: Integer; TagA, TagB: Byte;
+const COUNT = 300;
+begin
+  CleanedUp := 0;
+  List := AHost.Value('globalThis.objects = Array.from({ length: 300 }, (_, i) => ({ i }))');
+  for I := 1 to COUNT do
+  begin
+    H := AHost.V.GetElement(List, I - 1);
+    AHost.V.Attach(H, @TagA, Pointer(PtrInt(I)), CountCleanUp);
+    if Odd(I) then AHost.V.Attach(H, @TagB, Pointer(PtrInt(1000 + I)));
+    AHost.V.Release(H);
+  end;
+  AHost.Ask(LITTER);
+  for I := 1 to COUNT do
+  begin
+    H := AHost.V.GetElement(List, I - 1);
+    Check(AHost.V.Attached(H, @TagA) = Pointer(PtrInt(I)), 'object ' + IntToStr(I) + ' lost its pointer');
+    if Odd(I) then Check(AHost.V.Attached(H, @TagB) = Pointer(PtrInt(1000 + I)), 'the second pointer')
+    else Check(AHost.V.Attached(H, @TagB) = nil, 'a pointer nobody attached');
+    AHost.V.Release(H);
+  end;
+  AHost.V.Release(List);
+  Check(CleanedUp = 0, 'a pointer in use was cleaned up');
+  { the first half goes with its objects }
+  AHost.Ask('objects = objects.slice(150); ' + LITTER + 'for (let i = 0; i < 40; i++) new ArrayBuffer(8 << 20);');
+  AHost.Ask('1');
+  Expect(IntToStr(CleanedUp), IntToStr(150 * 151 div 2), 'the pointers of the objects that are gone');
+  List := AHost.Value('objects');
+  H := AHost.V.GetElement(List, 0);
+  AHost.V.Attach(H, @TagA, nil);
+  Expect(IntToStr(CleanedUp), IntToStr(150 * 151 div 2 + 151), 'a pointer taken away');
+  AHost.V.Release(H);
+  AHost.V.Release(List);
+end;
+
+procedure CheckModules(AHost: THost);
+var H: TGocciaHandle; I: Integer; R: TGocciaRunResult;
+begin
+  for I := 1 to 20 do
+  begin
+    H := AHost.Value(UnicodeString(Format('({ name: "m%d", get twice() { return %d }, f: () => %d })', [I, I * 2, I])));
+    AHost.Engine.DefineModule(UnicodeString('app:m' + IntToStr(I)), H);
+    AHost.V.Release(H);
+  end;
+  AHost.Ask(LITTER);
+  R := AHost.Run('import * as a from "app:m1"; import { name, twice, f } from "app:m20"; ' +
+    'globalThis.modules = [Object.keys(a), name, twice, f()].join();');
+  Check(R.Ok, 'importing the host''s modules: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('modules'), 'f,name,twice,m20,40,20', 'the modules of objects');
+  { a getter that throws fails the import and nothing else }
+  H := AHost.Value('({ get bad() { throw new RangeError("not now") } })');
+  AHost.Engine.DefineModule('app:bad', H);
+  AHost.V.Release(H);
+  R := AHost.Run('import("app:bad").catch((e) => { modules = e.name + ": " + e.message })');
+  Expect(AHost.Ask('modules'), 'RangeError: not now', 'exports that throw');
+  H := AHost.Value('((name) => { ' + LITTER + 'if (name === "app:/late.js") return new Promise((r) => { globalThis.give = r }); ' +
+    'if (name === "app:/no.js") return Promise.reject(new TypeError("none")); return `export default "${name}"`; })');
+  AHost.Engine.SetModuleLoader(H);
+  AHost.V.Release(H);
+  R := AHost.Run('import a from "app:/a.js"; import b from "app:/late.js"; globalThis.modules = a + b;', True);
+  Check(R.Ok and R.Waiting, 'an entry waits for the loader''s promise');
+  AHost.Ask(LITTER + 'give("export default 1")');
+  R := AHost.Engine.RunPending(-1);
+  Check(R.Ok, 'the module that came: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('modules'), 'app:/a.js1', 'a module that came later');
+  AHost.Run('import("app:/no.js").catch((e) => { modules = e.name + ": " + e.message })');
+  Expect(AHost.Ask('modules'), 'TypeError: none', 'a loader''s promise that is rejected');
+  AHost.Engine.SetModuleLoader(Default(TGocciaHandle));
+end;
+
+procedure CheckFetch(AHost: THost);
+var H: TGocciaHandle; R: TGocciaRunResult;
+begin
+  H := AHost.Value('(async ({ url, headers }) => { ' + LITTER + 'await null; return { headers, body: url.slice(-2) }; })');
+  AHost.Engine.SetFetchHandler(H);
+  AHost.V.Release(H);
+  { more than are asked at a time }
+  R := AHost.Run('globalThis.got = []; for (let i = 10; i < 50; i++) fetch("https://api.example.com/" + i, { headers: { n: i } })' +
+    '.then(async (r) => { got.push(r.headers.get("n") + await r.text()) });');
+  Check(R.Ok, 'the fetches: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('got.sort(); got.length + got[0] + got[39]'), '4010104949', 'the answers');
+end;
+
+procedure CheckWhatEndsAScript(AHost: THost);
+var R: TGocciaRunResult; Ended: string;
+begin
+  AHost.Engine.OnUnhandledRejection := AHost.Rejection;
+  R := AHost.Run('Promise.reject("a"); const p = Promise.reject("b"); Promise.resolve().then(() => p.catch(() => {}));');
+  Check(R.Ok, 'a rejection that the host is told of: ' + string(R.ErrorMessage));
+  Expect(AHost.Rejected, 'a;', 'the rejections');
+  AHost.Stops := True;
+  Ended := '';
+  try
+    AHost.Run('Promise.reject("c")');
+  except on E: EGocciaHostStop do Ended := string(E.Message) end;
+  Expect(Ended, 'told', 'a host that ends the script over a rejection');
+  Ended := '';
+  try
+    AHost.Run('try { fetch("https://elsewhere.example/") } catch { globalThis.caught = 1 }');
+  except on E: EGocciaHostStop do Ended := string(E.Message) end;
+  Expect(Ended, 'no room for the audit', 'an audit that fails');
+  AHost.Stops := False;
+  Expect(AHost.Ask('typeof caught'), 'undefined', 'past every catch');
+end;
+
+var Host: THost;
+begin
+  try
+    Host := THost.Create;
+    try
+      Host.Engine.AuditSink := Host.Audit;
+      CheckPromises(Host);
+      CheckPointers(Host);
+      CheckModules(Host);
+      CheckWhatEndsAScript(Host);
+    finally
+      Host.Free;
+    end;
+    { the handler is set before the first run }
+    Host := THost.Create;
+    try
+      CheckFetch(Host);
+    finally
+      Host.Free;
+    end;
+    WriteLn('Host values: passed');
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, 'Host values: FAILED: ', E.ClassName, ': ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

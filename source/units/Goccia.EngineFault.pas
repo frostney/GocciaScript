@@ -107,6 +107,11 @@ uses
   two. }
 function IsEngineFault(const AException: Exception): Boolean;
 
+type
+  { Told of the fault that ends the process: AMessage is the diagnostic's first
+    line without its prefix. }
+  TGocciaEngineFaultHook = procedure(const AMessage: string);
+
 const
   { The exit status of a process that stopped on an engine fault: sysexits'
     EX_SOFTWARE, "an internal software error has been detected". Distinct from
@@ -144,6 +149,14 @@ const
   pipe nobody reads) cannot hold the process past the bound, because a
   watchdog ends it then (BeginEngineCheckReport describes both). }
 procedure AbortOnEngineFault(const ASite: string; const AException: Exception);
+
+{ AHook is called once, on the thread that reports the process's first fault,
+  before the diagnostic is written; nil for none. The process waits for it
+  without a bound: neither the watchdog nor a later fault on another thread ends
+  the process while it runs. It must not call the engine, whose state the fault
+  calls into question. A fault on its own thread ends the process at once. Set it
+  while no engine runs. }
+procedure SetEngineFaultHook(const AHook: TGocciaEngineFaultHook);
 
 { The same stop for one of the engine's own integrity checks, which has
   already written what it found (a heap cell, a shape, a root count) to
@@ -244,6 +257,8 @@ const
   { The watchdog's bound, in whole seconds (alarm(2)'s unit): past the losers'
     wait, so it ends only a process whose writes have blocked. }
   WATCHDOG_SECONDS = 3;
+  { How often a thread looks again at what another one is doing. }
+  DIAGNOSTIC_POLL_MS = 1;
 
 var
   { Claimed, with an interlocked exchange, by the first thread to report a
@@ -253,6 +268,10 @@ var
   GDiagnosticWritten: LongInt = 0;
   { Claimed by the first thread to arm the exit's protections. }
   GReportArmed: LongInt = 0;
+  GFaultHook: TGocciaEngineFaultHook = nil;
+  { The hook is running, on GHookThread. }
+  GHookRunning: LongInt = 0;
+  GHookThread: TThreadID;
 
 threadvar
   { True on the thread whose integrity check claimed the report
@@ -269,7 +288,12 @@ end;
 {$ELSEIF DEFINED(MSWINDOWS)}
 function WatchdogThread(AParameter: Pointer): PtrInt;
 begin
-  Sleep(WATCHDOG_SECONDS * 1000);
+  { a hook has as long as it takes, and what follows it the whole bound }
+  repeat
+    while GHookRunning <> 0 do
+      Sleep(DIAGNOSTIC_POLL_MS);
+    Sleep(WATCHDOG_SECONDS * 1000);
+  until GHookRunning = 0;
   TerminateProcessNow(EXIT_CODE_ENGINE_FAULT);
   Result := 0;
 end;
@@ -331,7 +355,11 @@ var
 begin
   Deadline := GetTickCount64 + DIAGNOSTIC_WAIT_MS;
   while (GDiagnosticWritten = 0) and (GetTickCount64 < Deadline) do
-    Sleep(1);
+  begin
+    Sleep(DIAGNOSTIC_POLL_MS);
+    if GHookRunning <> 0 then
+      Deadline := GetTickCount64 + DIAGNOSTIC_WAIT_MS;
+  end;
   TerminateProcessNow(EXIT_CODE_ENGINE_FAULT);
 end;
 
@@ -341,11 +369,41 @@ begin
     WaitAndTerminate;
 end;
 
+procedure SetEngineFaultHook(const AHook: TGocciaEngineFaultHook);
+begin
+  GFaultHook := AHook;
+end;
+
+procedure RunFaultHook(const AMessage: string);
+begin
+  if not Assigned(GFaultHook) then
+    Exit;
+  GHookThread := GetCurrentThreadId;
+  InterlockedExchange(GHookRunning, 1);
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  { a check's report has armed it already }
+  fpAlarm(0);
+  {$IFEND}
+  try
+    GFaultHook(AMessage);
+  except
+    { fault-guard: the process is already ending on a fault }
+  end;
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  fpAlarm(WATCHDOG_SECONDS);
+  {$IFEND}
+  InterlockedExchange(GHookRunning, 0);
+end;
+
 procedure ReportAndTerminate(const AFirstLine: string);
 begin
+  { the hook's own thread: nothing would ever end its wait }
+  if (GHookRunning <> 0) and (GHookThread = GetCurrentThreadId) then
+    TerminateProcessNow(EXIT_CODE_ENGINE_FAULT);
   if GOwnsReport or (InterlockedExchange(GFaultReported, 1) = 0) then
   begin
     ArmEngineFaultExit;
+    RunFaultHook(AFirstLine);
     { any thread may report (a fetch worker, an agent): its writes take the streams' locks (Goccia.ConsoleStreams) }
     SerializeStandardStreams;
     { a failed write before this one (a check's finding, written with I/O

@@ -18,7 +18,11 @@ unit Goccia.Fetch;
   comes through the request's exchange, its IGocciaFetchResponder, from any thread, and joins the workers' finished
   requests, so it settles at the next pump as theirs do. A transport's request holds its slot until it leaves the
   pending set: settled, aborted or discarded. FetchOverNetwork performs a request as a worker does, for a transport
-  that forwards it. }
+  that forwards it.
+
+  An engine with a fetch handler (Goccia.FetchHandler, ADR 0411) has a function of its own answer in the same way. That
+  function may need the engine's timers and promise callbacks to answer, so its requests are no work outside the engine:
+  the event loop never stands still for them (FetchWaitsOutside). }
 {$mode delphiunicode}{$H+}
 {$I Goccia.Checks.inc}
 {$MINFPCONSTPREC 64}
@@ -37,6 +41,10 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
+{ whether one of them waits for something outside the engine, as all do but those a fetch handler answers }
+function FetchWaitsOutside: Boolean;
+{ whether a request is in flight that a fetch handler answers }
+function FetchWaitsInside: Boolean;
 { whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
   network, a data: URL's, which the event loop delivers before it waits on any host work }
 function FetchTaskPending: Boolean;
@@ -65,8 +73,8 @@ function FetchPump(Block: Boolean; Until_: QWord = 0): Boolean;
 { settles every request whose answer is there or whose signal's deadline passed, and waits for nothing. False with an
   exception pending }
 function FetchSettleReady: Boolean;
-{ whether FetchPump would do something without waiting (a request that finished, one that waits for its turn and has a
-  slot since others were cancelled, a signal deadline that passed); otherwise Due is the tick of the next signal deadline, High(QWord) for none }
+{ whether FetchPump would do something without waiting (a request that finished, a fetch handler to call, one that waits
+  for its turn and has a slot since others were cancelled, a signal deadline that passed); otherwise Due is the tick of the next signal deadline, High(QWord) for none }
 function FetchReady(out Due: QWord): Boolean;
 { while a host that runs pending work in steps waits for every kind of work at once, a request that finishes sets its
   event E too; nil once it waits no longer }
@@ -98,7 +106,7 @@ uses
   Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
-  Goccia.ThreadState;
+  Goccia.FetchHandler, Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -236,6 +244,8 @@ type
     Worker: TFetchWorker;
     { the transport's exchange, with the entry's reference to it (nil: none) }
     Exchange: TFetchExchange;
+    { the exchange is the fetch handler's to answer }
+    Inside: Boolean;
     { the request, kept for its worker until it starts }
     URL, Method: string;
     Headers: THTTPHeaders;
@@ -928,8 +938,8 @@ begin
   if OutlivesCall then Result := 0 else Result := LimitRemainingMs;
 end;
 
-{ the waiting request P handed to the engine's transport ATransport, with an exchange for its answer: the time left
-  before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
+{ the waiting request P handed to the engine's transport ATransport, or without one to its fetch handler, with an
+  exchange for its answer: the time left before the run's deadline or the signal's, whichever is sooner. A request the built-in client would refuse to send
   fails with its error without reaching the transport; a transport that raises cancels the request, which fails with
   that error }
 procedure StartExchange(var P: TPendingFetch; const ATransport: IGocciaFetchTransport);
@@ -940,6 +950,7 @@ begin
   { the entry's reference }
   X.Hold;
   P.Exchange := X;
+  P.Inside := ATransport = nil;
   Request.Method := P.Method;
   Request.URL := P.URL;
   Request.Headers := P.Headers;
@@ -970,6 +981,11 @@ begin
     if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := SignalMs;
   end;
   Request.TimeoutMilliseconds := Integer(Min(Max(Timeout, 0), High(Integer)));
+  if P.Inside then
+  begin
+    AskFetchHandler(P.Id, Request, X);
+    Exit;
+  end;
   try
     ATransport.Fetch(Request, X);
   except
@@ -991,8 +1007,8 @@ end;
 procedure StartWorker(var P: TPendingFetch);
 var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
 begin
-  T := Transport;
-  if T <> nil then
+  if FetchHandlerSet then T := nil else T := Transport;
+  if (T <> nil) or FetchHandlerSet then
   begin
     StartExchange(P, T);
     Exit;
@@ -1172,6 +1188,7 @@ begin
   Pendings[N].Id := Id;
   Pendings[N].Worker := nil;
   Pendings[N].Exchange := nil;
+  Pendings[N].Inside := False;
   Pendings[N].URL := URL;
   Pendings[N].Method := Method;
   Pendings[N].Headers := Headers;
@@ -1248,6 +1265,7 @@ begin
   X := Pendings[I].Exchange;
   if X <> nil then
   begin
+    if Pendings[I].Inside then DropFetchQuestion(Pendings[I].Id, True);
     { the transport sees IsCancelled, an answer it gives later is refused, and one it gave is taken off the list:
       the entry leaves the pending set now, and its slot with it }
     X.Cancel;
@@ -1267,7 +1285,7 @@ begin
     RemovePending(I);
     Exit;
   end;
-  if Transport = nil then
+  if (Transport = nil) and not FetchHandlerSet then
     Result := AuditAbandoned(Pendings[I]);
   if Pendings[I].Worker = nil then
   begin
@@ -1296,6 +1314,8 @@ begin
   Result := True;
   I := PendingIndex(Trunc(NumOf(ArgOf(Args, Argc, 1))));
   if I < 0 then Exit;
+  { the prelude aborts the fetch handler's signal itself, with the script's reason }
+  if Pendings[I].Inside then DropFetchQuestion(Pendings[I].Id, False);
   Result := CancelRequest(I);
 end;
 
@@ -1353,7 +1373,8 @@ end;
 
 { fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
   response (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
-  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends). tasks:
+  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends); 4 and 5 are
+  the fetch handler's (Goccia.FetchHandler RunFetchHandler). tasks:
   the fetch tasks waiting, an array of functions RunFetchTask takes from the front }
 function Fetch_Register(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -1365,8 +1386,10 @@ begin
 end;
 
 procedure DefineFetchNatives(N: TValue);
+var First: Boolean;
 begin
-  if FirstInEngine(RootedGen) then
+  First := FirstInEngine(RootedGen);
+  if First then
   begin
     AddRoot(@SettleFn);
     AddRoot(@PendingCompletions);
@@ -1383,6 +1406,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'fetchStart', Fetch_Start, 5);
   DefineNative(RootAt(TempTop - 1), 'fetchCancel', Fetch_Cancel, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 3);
+  DefineFetchHandlerNatives(TempTop - 1, First);
   PopRoots(1);
 end;
 
@@ -1393,6 +1417,22 @@ var I: Integer;
 begin
   for I := 0 to High(Pendings) do
     if not Pendings[I].Cancelled then Exit(True);
+  Result := False;
+end;
+
+function FetchWaitsOutside: Boolean;
+var I: Integer;
+begin
+  for I := 0 to High(Pendings) do
+    if not Pendings[I].Cancelled and not Pendings[I].Inside then Exit(True);
+  Result := False;
+end;
+
+function FetchWaitsInside: Boolean;
+var I: Integer;
+begin
+  for I := 0 to High(Pendings) do
+    if Pendings[I].Inside then Exit(True);
   Result := False;
 end;
 
@@ -1580,7 +1620,7 @@ var I: Integer;
 begin
   Due := High(QWord);
   if Owner = nil then Exit(False);
-  Result := AnswersThere;
+  Result := AnswersThere or FetchHandlerDue;
   for I := 0 to High(Pendings) do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
   if Due <= GetTickCount64 then Result := True;
@@ -1624,6 +1664,8 @@ begin
   if Owner = nil then Exit;
   { a slot a failed pump left free }
   if not StartWaiting then Exit(False);
+  { the caller runs the promise callbacks that this queues before it waits for the answers }
+  if FetchHandlerDue then Exit(RunFetchHandler(SettleFn));
   if Block then
     while True do
     begin
@@ -1794,6 +1836,7 @@ begin
   FetchTasks := VUndefined;
   { the transport goes with its engine: a pooled thread's next engine installs its own }
   Transport := nil;
+  FetchHandlerDone;
   OutlivesCall := False;
   { so does a URL fetchCheck kept for a fetch() that never started }
   CheckedURL := '';

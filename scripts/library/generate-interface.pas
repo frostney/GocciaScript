@@ -105,8 +105,8 @@ var
   Items: TList;
   About: TStringList;
   Version, Level: string;
-  { the functions the library has so far, or nil when it has them all }
-  Built: TStringList;
+  { the functions the library does not have yet, or nil when it has them all }
+  Unbuilt: TStringList;
 
 constructor TItem.Create(const AKind: TItemKind; const AName: string);
 begin
@@ -292,11 +292,11 @@ begin
     Level := Rest
   else if ALine = 'about' then
     ANotes := About
-  else if Head = 'built' then
+  else if Head = 'unbuilt' then
   begin
-    if Built = nil then
-      Built := TStringList.Create;
-    Built.AddStrings(SplitString(Rest, ' '));
+    if Unbuilt = nil then
+      Unbuilt := TStringList.Create;
+    Unbuilt.AddStrings(SplitString(Rest, ' '));
   end
   else
   begin
@@ -397,10 +397,10 @@ begin
         for K := 0 to High(ItemAt(I).Members) do
           Take(ItemAt(I).Prefix + ItemAt(I).Members[K].Name);
       end;
-    if Built <> nil then
-      for I := 0 to Built.Count - 1 do
-        if FindItem(Built[I], [ikFunction]) = nil then
-          raise EDefinition.Create(DEFINITION + ' Error: built names ' + Built[I] + ', which is no function');
+    if Unbuilt <> nil then
+      for I := 0 to Unbuilt.Count - 1 do
+        if FindItem(Unbuilt[I], [ikFunction]) = nil then
+          raise EDefinition.Create(DEFINITION + ' Error: unbuilt names ' + Unbuilt[I] + ', which is no function');
   finally
     Names.Free;
   end;
@@ -526,7 +526,7 @@ end;
 
 function IsBuilt(const AItem: TItem): Boolean;
 begin
-  Result := (Built = nil) or (Built.IndexOf(AItem.Name) >= 0);
+  Result := (Unbuilt = nil) or (Unbuilt.IndexOf(AItem.Name) < 0);
 end;
 
 function HeaderText: string;
@@ -543,7 +543,7 @@ begin
     Output.Add('');
     AddComment(Output, About);
     Output.Add('');
-    if Built <> nil then
+    if Unbuilt <> nil then
     begin
       Output.Add('/* This library is not finished. It has the functions that GOCCIA_FUNCTIONS lists at the end of this file, and a');
       Output.Add('   program that calls another one does not link. Its file has no number in its name yet. */');
@@ -1014,6 +1014,6 @@ begin
       ItemAt(I).Free;
     Items.Free;
     About.Free;
-    Built.Free;
+    Unbuilt.Free;
   end;
 end.

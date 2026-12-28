@@ -241,6 +241,18 @@ flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibui
 prebuild = { snapshot = { command = "instantfpc", args = ["scripts/hooks/prelude-snapshot.pas", "build/recorders/runner", "build/snapshots/runner", "--sandbox", "--require=<goccia:sandbox>", "--require=<goccia:vitest>"] } }
 postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--engine"], link-files = true } }
 
+# The shared library with Goccia.FaultInjection's hook, for library-test.sh --faults, which engine.yml runs. Its name does
+# not end in -faults, so the jobs that build the programs of that name leave it out. The file is called as the shipped
+# library is, because that name is in the source too.
+[build.goccia-fault-injection]
+source = "source/library/GocciaLibrary.dpr"
+output = "build/library/faults/goccia"
+kind = "library"
+default = false
+flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibuild/generated", "-dGOCCIA_FAULT_INJECTION"]
+prebuild = { interface = { command = "instantfpc", args = ["scripts/library/generate-interface.pas"] } }
+postbuild = { finish = { command = "instantfpc", args = ["-Fusource/shared", "-Fisource/shared", "scripts/hooks/finish-program.pas", "--library"], link-files = true } }
+
 [build.testrunner-faults]
 source = "source/app/GocciaTestRunner.dpr"
 output = "build/GocciaTestRunnerFaultInjection"

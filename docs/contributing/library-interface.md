@@ -38,8 +38,8 @@ The three that take an engine or a value on any thread, `goccia_unref`, `goccia_
 thread variable, a `try` included, and no memory of the engine's, so that a thread that only calls these leaves nothing
 behind.
 
-While [#865](https://github.com/frostney/GocciaScript/issues/865) is open, `built` lines name the functions the library
-has. The others are declared in the header, and a program that calls one does not link.
+While [#865](https://github.com/frostney/GocciaScript/issues/865) is open, an `unbuilt` line names the functions that the
+library does not have yet. They are declared in the header, and a program that calls one does not link.
 
 ## The Format
 

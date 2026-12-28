@@ -280,6 +280,11 @@ jobs:
           lwpt build --mode release goccia
           scripts/library/library-test.sh build/engine/goccia
 
+      - name: What a program that uses the shared library is told of an engine fault
+        run: |
+          lwpt build --mode release goccia-fault-injection
+          scripts/library/library-test.sh --faults
+
       # FPC 3.3.1 before 3.3.1+10 drops the test in `Inc(N); if (N and 255) = 0`
       # when N is in memory (frostney/fpc-toolchain#23), and returns a function
       # result from a register it moved to after an early Exit (#2232,
@@ -932,6 +937,14 @@ jobs:
           timeout 60 build/late-modules-test
           GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/late-modules-test
 
+      - name: What a host sets up with values, such as promises, modules and a fetch handler, is held over collections
+        # the second run checks the heap at every collection of a small nursery
+        run: |
+          scripts/engine/unit-fpc.sh engine \
+            -obuild/host-values-test scripts/engine/host-values-test.pas
+          timeout 60 build/host-values-test
+          GOCCIA_GC_VERIFY=1 GOCCIA_NURSERY_KB=16 timeout 120 build/host-values-test
+
       - name: A provider package's download ends at the run's deadline
         run: |
           fixture=$(mktemp -d build/provider-deadline.XXXXXX)
@@ -1083,9 +1096,9 @@ jobs:
         if: matrix.target == 'i386-win32'
         run: lwpt build --mode release engine
 
-      # platform-test below uses it from C
+      # platform-test below uses both from C: the second causes engine faults
       - name: Build the shared library
-        run: lwpt build --mode release goccia
+        run: lwpt build --mode release goccia goccia-fault-injection
 
       # As the engine job's step, for this target. The masked-test scanner
       # finds nothing to report in aarch64 code (it has no je or jne); the
@@ -1107,6 +1120,7 @@ jobs:
             build/several-engines-test*
             build/engine/goccia.exe
             build/library/*goccia.*
+            build/library/faults/*goccia.*
 
   platform-test:
     name: JavaScript suite (${{ matrix.target }})
@@ -1179,12 +1193,16 @@ jobs:
 
       - name: Use the shared library from C
         if: matrix.target != 'i386-win32'
-        run: bash scripts/library/library-test.sh
+        run: |
+          bash scripts/library/library-test.sh
+          bash scripts/library/library-test.sh --faults
 
       - name: Use the shared library from C (Windows 32-bit)
         if: matrix.target == 'i386-win32'
         shell: msys2 {0}
-        run: CC=gcc scripts/library/library-test.sh build/engine/goccia.exe
+        run: |
+          CC=gcc scripts/library/library-test.sh build/engine/goccia.exe
+          CC=gcc scripts/library/library-test.sh --faults
 
       - name: Regress scripts under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
