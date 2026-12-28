@@ -220,6 +220,7 @@ type
       const AType: TGocciaTokenType): Boolean;
     function IsIdentifier(const AIndex: Integer;
       const AName: string): Boolean;
+    function IsKey(const AIndex: Integer; const AName: string): Boolean;
     function IsLiteralText(const AIndex: Integer): Boolean;
     function IsPropertyName(const AIndex: Integer): Boolean;
   end;
@@ -235,6 +236,14 @@ function TTokenCursor.IsIdentifier(const AIndex: Integer;
   const AName: string): Boolean;
 begin
   Result := IsType(AIndex, gttIdentifier) and (Tokens[AIndex].Lexeme = AName);
+end;
+
+{ A property's key that is written as a name or as a string. }
+function TTokenCursor.IsKey(const AIndex: Integer;
+  const AName: string): Boolean;
+begin
+  Result := IsIdentifier(AIndex, AName) or
+    (IsType(AIndex, gttString) and (Tokens[AIndex].Lexeme = AName));
 end;
 
 { A string, or a template without substitutions: its token's lexeme is the
@@ -274,21 +283,65 @@ begin
       (ACursor.Tokens[AIndex + 2].Lexeme = KEYWORD_TYPE)));
 end;
 
+{ The index of the `,` or the closing bracket that ends the property value
+  starting at AIndex, or past the last token when nothing does. The brace that
+  closes a template's substitution is a token of its own, before the part of
+  the template that follows it. }
+function FindValueEnd(const ACursor: TTokenCursor;
+  const AIndex: Integer): Integer;
+var
+  Depth: Integer;
+begin
+  Depth := 0;
+  Result := AIndex;
+  while Result <= High(ACursor.Tokens) do
+  begin
+    case ACursor.Tokens[Result].TokenType of
+      gttLeftParen, gttLeftBrace, gttLeftBracket, gttTemplateHead,
+      gttTemplateMiddle:
+        Inc(Depth);
+      gttRightParen, gttRightBrace, gttRightBracket:
+        begin
+          if Depth = 0 then
+            Exit;
+          Dec(Depth);
+        end;
+      gttComma:
+        if Depth = 0 then
+          Exit;
+    end;
+    Inc(Result);
+  end;
+end;
+
 (* Whether AIndex, an import call's second argument, starts with a literal
-  `with` key and a list that is not empty, `{ with: { type: "json" } }`: the
+  `with` key and a list that names something, `{ with: { type: "json" } }`: the
   import is then taken to be of data, because `type` is the only attribute the
-  engine accepts. Options written another way are not read. *)
+  engine accepts. `__proto__: value` sets the list's prototype and names
+  nothing, so a list with only that is as empty as `{}`. Options written
+  another way are not read. *)
 function HasImportOptions(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
+var
+  First: Integer;
 begin
-  Result := ACursor.IsType(AIndex, gttLeftBrace) and
-    (ACursor.IsType(AIndex + 1, gttWith) or
-     ACursor.IsIdentifier(AIndex + 1, KEYWORD_WITH) or
-     (ACursor.IsType(AIndex + 1, gttString) and
-      (ACursor.Tokens[AIndex + 1].Lexeme = KEYWORD_WITH))) and
-    ACursor.IsType(AIndex + 2, gttColon) and
-    ACursor.IsType(AIndex + 3, gttLeftBrace) and
-    not ACursor.IsType(AIndex + 4, gttRightBrace);
+  Result := False;
+  if not (ACursor.IsType(AIndex, gttLeftBrace) and
+     (ACursor.IsType(AIndex + 1, gttWith) or
+      ACursor.IsKey(AIndex + 1, KEYWORD_WITH)) and
+     ACursor.IsType(AIndex + 2, gttColon) and
+     ACursor.IsType(AIndex + 3, gttLeftBrace)) then
+    Exit;
+  First := AIndex + 4;
+  { A second `__proto__: value` is a SyntaxError. }
+  if ACursor.IsKey(First, PROP_PROTO) and
+     ACursor.IsType(First + 1, gttColon) then
+  begin
+    First := FindValueEnd(ACursor, First + 2);
+    if ACursor.IsType(First, gttComma) then
+      Inc(First);
+  end;
+  Result := not ACursor.IsType(First, gttRightBrace);
 end;
 
 { The index of the `from` that ends the clause starting at AIndex, at brace

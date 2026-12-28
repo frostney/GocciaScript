@@ -214,6 +214,21 @@ begin
     'data:./d.json data:./e.txt module:./f.js module:./g.js module:./h.js ' +
     'data:./i.js module:./named.js');
   Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.js", { "with": { __proto__: null } });' + sLineBreak +
+    'import("./b.js", { with: { "__proto__": null, } });' + sLineBreak +
+    'import.defer("./c.js", { with: { __proto__:' + sLineBreak +
+    '  f(`a${{ b, c }}d${b}e`, [e, { type: "json" }]) } });' + sLineBreak +
+    'import("./d.json", { with: { __proto__: null, type: "json" } });' +
+    sLineBreak +
+    'import("./e.json", { with: { __proto__: { a, b }, "type": "json", } });' +
+    sLineBreak +
+    'import("./f.txt", { with: { type: "text", __proto__: null } });' +
+    sLineBreak +
+    'import("./g.txt", { with: { ["type"]: "text" } });',
+    'mod.js'))).ToBe(
+    'module:./a.js module:./b.js module:./c.js data:./d.json data:./e.json ' +
+    'data:./f.txt data:./g.txt');
+  Expect<string>(Describe(ExtractLiteralReferences(
     'const t = `a${`b`}c${1}d`;' + sLineBreak +
     'await import(`./call.js`);' + sLineBreak +
     'await import.defer(`./defer\x2ejs`);' + sLineBreak +
@@ -369,13 +384,17 @@ procedure TCrawlTests.TestCrawlFollowsImportCallPhases;
 begin
   FFiles.Values['m.js'] := 'export const later = () =>' +
     ' import.defer("./later.js");' +
-    ' export const source = () => import.source(`./source.js`);';
+    ' export const source = () => import.source(`./source.js`);' +
+    ' import("./plain.js", { "with": { __proto__: null } });';
   FFiles.Values['later.js'] := 'import "./later-dep.js";';
   FFiles.Values['later-dep.js'] := 'export {};';
+  FFiles.Values['plain.js'] := 'import "./plain-dep.js";';
+  FFiles.Values['plain-dep.js'] := 'export {};';
   FFiles.Values['source.js'] := 'import "./source-dep.js";';
   FFiles.Values['source-dep.js'] := 'export {};';
   Expect<string>(Crawl(['m.js'])).ToBe(
-    'later-dep.js later.js m.js source-dep.js source.js');
+    'later-dep.js later.js m.js plain-dep.js plain.js source-dep.js ' +
+    'source.js');
 end;
 
 procedure TCrawlTests.TestCrawlProbesExtensionsAndIndex;
