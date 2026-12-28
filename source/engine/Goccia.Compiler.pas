@@ -10632,10 +10632,11 @@ begin
     CompilePrivateGet(TGocciaPrivateMemberExpression(E), Dest)
   else if E is TGocciaRegexLiteralExpression then
   begin
-    { 13.2.7.2: the pattern and flags are early errors }
+    { 13.2.7.2: the pattern and flags are early errors; a limit that the pattern meets is none while Checking }
     if Assigned(RegExpValidateHook) then
     begin
-      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags);
+      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags,
+        not Checking);
       if Msg <> '' then RaiseEarlyError(Msg, E);
     end;
     Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),

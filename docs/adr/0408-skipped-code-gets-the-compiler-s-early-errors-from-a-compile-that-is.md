@@ -37,9 +37,11 @@ compiler then report it, and they ran the program instead.
   (`CheckUnrunCode`). That compile raises the first early error it meets, in that code or around it, and everything it
   made is freed. The compile that is kept steps over that code.
 - **A limit that the first compile meets is no error**, such as more than 65535 names in a function or arguments in a
-  call, since the program without that code may be within it. What comes after the limit is not looked at, so an early
-  error there is not given; the options refuse such a program for the limit. That compile makes no atom and no BigInt
-  constant, which live as long as the engine, so the code takes nothing from `--max-memory` either.
+  call, how large a regular expression's program is or how deep it nests, since the program without that code may be
+  within it. After a limit of the bytecode or of the native stack the rest is not looked at, so an early error there is
+  not given; the options refuse such a program for the limit. That compile makes no atom and no BigInt constant, which
+  live as long as the engine, and goes on after a regular expression that `--max-memory` has no room to compile, so the
+  code takes nothing from that limit either.
 
 The alternative was to generate the code where it stands, behind a jump. It needs one compile, but the code stays in
 the program: in the bytecode file, in the registers and captured variables of the function around it, and in the count

@@ -1157,6 +1157,23 @@ console.log("A skipped statement is read as the parser reads it...");
     if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
       throw new Error(`20,000 skipped vars should run within 4 MiB, got exit=${exitCode} json=${JSON.stringify(json.error)}`);
   }
+  // Nor does a regular expression's own limit, how large its program is or how
+  // deep it nests, or the memory its compile takes.
+  for (const [desc, pattern] of [
+    ["nested past the limit", `${"(".repeat(1100)}a${")".repeat(1100)}`],
+    ["too large", "(?:(?:a{1,1000}){1,1000}){1,1000}"],
+    ["larger than 4 MiB", "(?:(?:a{1,900}){1,900}){1,2}"],
+  ] as const)
+    for (const [statement, option] of [
+      [`if (false) g() = /${pattern}/;`, "--compat-non-strict-mode"],
+      [`var v = /${pattern}/;`, "--warning-unsupported-features"],
+    ] as const)
+      for (const memory of [[], ["--max-memory=4194304"]]) {
+        const { exitCode, json } = runLoaderJson(`${statement}\nconsole.log("after");\n`,
+          ["--source-type=script", option, ...memory]);
+        if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+          throw new Error(`a regular expression ${desc} that never runs should be no error with ${mode([option, ...memory])}, got exit=${exitCode} json=${JSON.stringify(json.error)?.slice(0, 500)}`);
+      }
   // The function that the Function constructor makes has no binding for its
   // name `anonymous` (ES2026 20.2.1.1.1), whatever its body skips.
   for (const [body, args] of [
