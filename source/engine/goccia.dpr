@@ -23,6 +23,7 @@ var
   SampleTpl: array of Pointer;
   SampleCount: array of Integer;
   SampleN, SampleTotal, SampleHit: Integer;
+  Sampler: TSampler;
 
 procedure TSampler.Execute;
 var T: Pointer; I, F: Integer;
@@ -308,9 +309,13 @@ begin
   ReportTests(Engine, R, Limits);
 end;
 
+{ ends the sampler, whose arrays it reads, and prints what it counted }
 procedure ReportSamples;
 var I, J, Best: Integer; T: PFuncTemplate; Nm: UnicodeString;
 begin
+  Sampler.Terminate;
+  Sampler.WaitFor;
+  FreeAndNil(Sampler);
   WriteLn(ErrOutput, 'samples ', SampleTotal, ', ', SampleHit, ' in a function');
   for J := 1 to 30 do
   begin
@@ -972,14 +977,13 @@ begin
   VMInit;
   RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then
-    with TSampler.Create(True) do
-    begin
-      { this thread's frame count and frames, which the sampler's thread reads }
-      TopAt := @FrameTop;
-      Base := FrameAt(0);
-      FreeOnTerminate := True;
-      Start;
-    end;
+  begin
+    Sampler := TSampler.Create(True);
+    { this thread's frame count and frames, which the sampler's thread reads }
+    Sampler.TopAt := @FrameTop;
+    Sampler.Base := FrameAt(0);
+    Sampler.Start;
+  end;
   if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then StartWatchdog(GetEnvironmentVariable('GOCCIA_WATCHDOG'));
   try
     InitIntrinsics;

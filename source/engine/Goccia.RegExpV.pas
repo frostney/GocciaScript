@@ -96,11 +96,13 @@ begin
   end;
 end;
 
-{ the compiled pattern (cached), or False with the SyntaxError's message in Msg }
+{ the compiled pattern (cached), or False with the SyntaxError's message in Msg; Transient when that is want of memory
+  or of native stack, not an error of the pattern }
 function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
-  Step: TRegExpCompileStep = nil): Boolean;
+  out Transient: Boolean; Step: TRegExpCompileStep = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
+  Transient := False;
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
   CheckRegExpWorkspace(TextBytes + SizeOf(WideChar));
   Key := Flags + '/' + Pattern;
@@ -124,6 +126,7 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        Transient := (E is EOutOfMemory) or (E.Message = SErrorRegExpNestingStack);
         Msg := 'Invalid regular expression: /' + Pattern + '/' + Flags + ': ' + UnicodeString(E.Message);
         Exit(False);
       end;
@@ -155,10 +158,10 @@ begin
 end;
 
 function GetCompiled(const Pattern, Flags: UnicodeString; var C: PCompiled): Boolean;
-var Msg: UnicodeString;
+var Msg: UnicodeString; Transient: Boolean;
 begin
   try
-    Result := TryCompile(Pattern, Flags, C, Msg);
+    Result := TryCompile(Pattern, Flags, C, Msg, Transient);
   except
     on EHeapExternalMemoryLimit do Exit(ThrowMemoryLimit);
   end;
@@ -181,8 +184,9 @@ begin
   Result := MkPtr(O);
 end;
 
-{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message }
-function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
+{ 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message (Transient: see
+  TryCompile) }
+function ValidateLiteral(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
 var C: PCompiled; Canon, Shown: UnicodeString;
 begin
   Result := '';
@@ -191,7 +195,7 @@ begin
   Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
   if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow) then
+  if not TryCompile(Pattern, Canon, C, Result, Transient, @CheckCompileLimitsNow) then
   begin
     { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
       the order dgimsuvy: opRegExp keeps only which flags are set) }

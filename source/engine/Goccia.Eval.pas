@@ -1030,7 +1030,8 @@ begin
         { the source's own error, which every later compile meets again: the parser's or the compiler's, not one the
           run's limits, a memory refusal or the native stack left (a later call, a later run, may compile) }
         if ((Ex is ECompileError) or (Ex is TGocciaError)) and not Stopped and
-           (Ex.Message <> SErrorNestingStackExhausted) then
+           (Ex.Message <> SErrorNestingStackExhausted) and
+           not ((Ex is EEarlySyntaxError) and EEarlySyntaxError(Ex).Transient) then
         begin
           St^.Failed := True;
           St^.FailName := ErrorName;

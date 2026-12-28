@@ -29,6 +29,8 @@ uses
   Goccia.Eval,
   Goccia.Instructions,
   Goccia.Lazy,
+  Goccia.NativeLimits,
+  Goccia.NativeStackBounds,
   Goccia.VM;
 
 const
@@ -310,7 +312,7 @@ var
   { what the last compileAfterLimit saw: the compile was attempted, and failed }
   Attempted, CompileFailed, StubKept: Boolean;
   RegExpFault: Integer;
-  PrevRegExpValidate: function(const Pattern, Flags: UnicodeString): UnicodeString;
+  PrevRegExpValidate: function(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
 
 const
   STAGE_ABORT = 1;
@@ -347,22 +349,51 @@ begin
   end;
 end;
 
+{ CompileLimitHook while a pattern compiles: its first look finds no memory }
+function OutOfMemoryAtStep: Boolean;
+begin
+  Result := False;
+  raise EOutOfMemory.Create('Out of memory');
+end;
+
 { the compiler's check of a regular expression literal, failing as RegExpFault says once: 1 a memory refusal,
   2 an out-of-memory error, 3 the native stack running short for the parser's or the compiler's nesting, 4 an
-  engine fault, 5 a stack overflow (an engine fault too) }
-function FaultingRegExpValidate(const Pattern, Flags: UnicodeString): UnicodeString;
-var F: Integer;
+  engine fault, 5 a stack overflow (an engine fault too), 6 and 7 what 2 and 3 are, met inside a pattern's compile }
+function FaultingRegExpValidate(const Pattern, Flags: UnicodeString; out Transient: Boolean): UnicodeString;
+var F: Integer; PrevHook: TCompileLimitHook; PrevLimit: NativeUInt; PrevSmall: Boolean;
 begin
   F := RegExpFault;
   RegExpFault := 0;
+  Transient := False;
   case F of
     1: raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
     2: raise EOutOfMemory.Create('Out of memory');
     3: raise ECompileError.Create(SErrorNestingStackExhausted);
     4: raise EInvalidPointer.Create('Invalid pointer operation (planted engine fault)');
     5: raise EStackOverflow.Create('Stack overflow (planted)');
+    6:
+      begin
+        PrevHook := CompileLimitHook;
+        CompileLimitHook := OutOfMemoryAtStep;
+        try
+          Exit(PrevRegExpValidate(UnicodeString(StringOfChar('a', 20000)), Flags, Transient));
+        finally
+          CompileLimitHook := PrevHook;
+        end;
+      end;
+    7:
+      begin
+        PrevLimit := NativeStackLimit;
+        PrevSmall := NativeStackIsSmall;
+        SetNativeStackLimit(High(NativeUInt), PrevSmall);
+        try
+          Exit(PrevRegExpValidate(UnicodeString(StringOfChar('(', 100) + 'x' + StringOfChar(')', 100)), Flags, Transient));
+        finally
+          SetNativeStackLimit(PrevLimit, PrevSmall);
+        end;
+      end;
   end;
-  Result := PrevRegExpValidate(Pattern, Flags);
+  Result := PrevRegExpValidate(Pattern, Flags, Transient);
 end;
 
 procedure RunOk(const What, Source: UnicodeString);
@@ -430,7 +461,7 @@ begin
 end;
 
 procedure TestNotRemembered;
-var Err: UnicodeString; Body, Src: UnicodeString; I: Integer; FnV: TValue; T: PFuncTemplate;
+var Err: UnicodeString; Body, Src: UnicodeString; I: Integer; FnV: TValue; T: PFuncTemplate; Transient: Boolean;
 begin
   Host := TGocciaEngine.Create;
   try
@@ -448,7 +479,7 @@ begin
     end;
     Body := BuildLongValidBody(5000);
     Src := '';
-    for I := 1 to 9 do
+    for I := 1 to 10 do
       Src := Src + 'globalThis.valid' + IntToStr(I) + ' = () => { const re = /x+/; const inner = () => re; ' + Body + ' };' + #10;
     { a host's entry compiles whole (TGocciaEngine.Run): the functions come from a script compiled as a lazy one is
       (ParseAndCompile) and run on the host's engine }
@@ -459,7 +490,7 @@ begin
     Check(RunScript(T), 'install did not run');
     { the helper runs before any stage, so that each stage compiles only its own function }
     RunOk('helper', 'compileAfterLimit(() => {}, () => 1);');
-    for I := 1 to 9 do
+    for I := 1 to 10 do
       Check(TemplateOf(GetGlobalVal('valid' + IntToStr(I)))^.Lazy <> nil, 'valid' + IntToStr(I) + ' is not lazy');
 
     CheckStoppedCompile('the host''s cancel', 'valid1', STAGE_ABORT, gaHostAbort);
@@ -474,6 +505,11 @@ begin
       CheckTransientFailure('a memory refusal', 'valid4', 1, 'RangeError');
       CheckTransientFailure('the native stack', 'valid5', 3, 'Error');
       CheckTransientFailure('out of memory', 'valid6', 2, 'Error');
+      { the same two met inside the pattern's compile, which reports them as text (Goccia.RegExpV TryCompile) }
+      CheckTransientFailure('out of memory in a pattern', 'valid9', 6, 'SyntaxError');
+      CheckTransientFailure('the native stack in a pattern', 'valid10', 7, 'SyntaxError');
+      Check(PrevRegExpValidate('(', '', Transient) <> '', 'an invalid pattern passed');
+      Check(not Transient, 'an invalid pattern''s error is called transient');
       { an engine fault, a stack overflow among them, is not the script's to catch: it reaches the host }
       CheckFaultPropagates('an engine fault', 'valid7', 4);
       CheckFaultPropagates('a stack overflow', 'valid8', 5);

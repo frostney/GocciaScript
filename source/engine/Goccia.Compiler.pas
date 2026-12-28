@@ -24,6 +24,9 @@ type
   EEarlySyntaxError = class(ECompileError)
   public
     Line, Column: Integer;
+    { want of memory or of native stack while a regular expression literal was checked, not an error of the source: a
+      later compile may pass }
+    Transient: Boolean;
     constructor CreateAt(const Msg: UnicodeString; LineNo, ColumnNo: Integer);
   end;
 
@@ -2277,6 +2280,18 @@ begin
     raise EEarlySyntaxError.CreateAt(Msg, Node.Line, Node.Column)
   else
     raise EEarlySyntaxError.CreateAt(Msg, 0, 0);
+end;
+
+{ 13.2.7.2: a regular expression literal's pattern and flags are early errors }
+procedure CheckRegExpLiteral(E: TGocciaRegexLiteralExpression); noinline;
+var Msg: UnicodeString; Transient: Boolean; Error: EEarlySyntaxError;
+begin
+  if not Assigned(RegExpValidateHook) then Exit;
+  Msg := CallRegExpValidateHook(E.Pattern, E.Flags, Transient);
+  if Msg = '' then Exit;
+  Error := EEarlySyntaxError.CreateAt(Msg, E.Line, E.Column);
+  Error.Transient := Transient;
+  raise Error;
 end;
 
 procedure RaiseOffsetEarlyError(const Msg: UnicodeString; Coords: TGocciaSourceCoordinates;
@@ -10442,7 +10457,7 @@ end;
 
 procedure TCompiler.ExprTo(E: TGocciaExpression; Dest: Integer);
 var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
-  I: Integer; F: TFuncState; Msg: UnicodeString; Here: Byte;
+  I: Integer; F: TFuncState; Here: Byte;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
   if PtrUInt(@Here) < StackFloor then RaiseStackExhausted(E);
@@ -10522,12 +10537,7 @@ begin
     CompilePrivateGet(TGocciaPrivateMemberExpression(E), Dest)
   else if E is TGocciaRegexLiteralExpression then
   begin
-    { 13.2.7.2: the pattern and flags are early errors }
-    if Assigned(RegExpValidateHook) then
-    begin
-      Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags);
-      if Msg <> '' then RaiseEarlyError(Msg, E);
-    end;
+    CheckRegExpLiteral(TGocciaRegexLiteralExpression(E));
     Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
       AtomConst(TGocciaRegexLiteralExpression(E).Pattern)));
   end
