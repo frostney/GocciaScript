@@ -2,7 +2,7 @@
 
    One source, built twice by library-test.sh: with LINKED the system loads the library as the program starts, without
    it the program loads it with dlopen or LoadLibrary, and then unloads it too. Each case in CASES runs in both
-   builds, except the one that unloads the library. A failed check ends the program at once with status 1 and a message
+   builds, except the one that unloads the library and, on Linux, the one that loads it in a thread that ends. A failed check ends the program at once with status 1 and a message
    that names the case and says what was expected and what came instead.
 
    To add a case: write a `static void name(void)` that uses `lib` and the helpers below, and put it in CASES. */

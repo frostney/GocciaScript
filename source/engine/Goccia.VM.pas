@@ -185,7 +185,7 @@ threadvar
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
   { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
-    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+    JIT, has its variables where compiled code does not find them, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
     does not keep. The baseline's code keeps every limit: while
     InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
     and checks FrameLimit at calls }
