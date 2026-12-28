@@ -691,6 +691,111 @@ console.log("Nothing beyond the project's module graph is granted by default..."
   }
 }
 
+console.log("import.meta.resolve is judged as an import is, and tells nothing of a file it may not read...");
+{
+  const tmp = makeTmp();
+  try {
+    const project = join(tmp, "project");
+    mkdirSync(join(project, "lib"), { recursive: true });
+    mkdirSync(join(tmp, "secret"));
+    writeFileSync(join(project, "goccia.json"), '{"imports": {"@/": "./", "named": "./lib/x", "./x.js": "./lib/x.js"}}');
+    writeFileSync(join(project, "lib", "x.js"), "export default import.meta.url;\n");
+    writeFileSync(join(tmp, "secret", "there.js"), "export default import.meta.url;\n");
+    const entry = join(project, "main.mjs");
+    const answers = (specifiers: string[], ...flags: string[]): string[] => {
+      writeFileSync(entry, `for (const s of ${JSON.stringify(specifiers)}) console.log(import.meta.resolve(s).split("/").slice(-2).join("/"));\n`);
+      const result = run(RUNNER, [...flags, entry], { cwd: tmp });
+      expectExit(result, 0, `import.meta.resolve ${flags.join(" ")}`);
+      return result.stdout.trim().split(/\r?\n/).slice(0, specifiers.length);
+    };
+    const same = (actual: string[], expected: string[], label: string) => {
+      if (actual.join("|") !== expected.join("|")) throw new Error(`${label}: got ${actual.join("|")}, expected ${expected.join("|")}`);
+    };
+
+    // There and gone alike: the mapped path, without the extension that only a look at the host would find.
+    const outside = ["@/../secret/there", "@/../secret/gone"];
+    same(answers(outside), ["secret/there", "secret/gone"], "a mapped path outside the project");
+    same(answers(outside, "--allow-read", "--deny-read=secret"), ["secret/there", "secret/gone"], "a mapped path under a deny scope");
+    same(answers(outside, "--allow-read=secret"), ["secret/there.js", "secret/gone"], "a mapped path under a read grant");
+    same(answers(["named", "./x.js", "@/lib/x"]), ["lib/x.js", "lib/x.js", "lib/x.js"], "mapped project files");
+    same(answers(["named", "./x.js", "@/lib/x"], "--deny-read=project/lib"), ["lib/x", "lib/x.js", "lib/x"], "mapped project files under a deny scope");
+
+    // A refused answer is no read, and no refusal to report.
+    answers(outside, "--audit-log=resolve.jsonl");
+    expectExcludes(readFileSync(join(tmp, "resolve.jsonl"), "utf8"), "secret", "import.meta.resolve of a refused path emits no event");
+
+    // A sandbox's files are its own: the same answers, by its own paths.
+    writeFileSync(entry, 'import at from "./x.js";\nconsole.log(at, ["./x.js", "named", "@/lib/gone"].map((s) => import.meta.resolve(s)).join(" "));\n');
+    const sandboxed = run(RUNNER, ["--sandbox", "--copy=lib", `--import-map=${join(project, "goccia.json")}`, "main.mjs"], { cwd: project });
+    expectExit(sandboxed, 0, "import.meta.resolve in a sandbox");
+    expectIncludes(sandboxed.stdout, "file:///lib/x.js file:///lib/x.js file:///lib/x.js file:///lib/gone", "import.meta.resolve in a sandbox");
+  } finally {
+    clean(tmp);
+  }
+}
+
+console.log("A package a granted node_modules scope finds outside the project is part of the module graph...");
+{
+  const tmp = makeTmp();
+  try {
+    const project = join(tmp, "app");
+    const modules = join(tmp, "node_modules");
+    const add = (directory: string, files: Record<string, string>) => {
+      for (const [path, text] of Object.entries(files)) {
+        const full = join(directory, ...path.split("/"));
+        mkdirSync(join(full, ".."), { recursive: true });
+        writeFileSync(full, text);
+      }
+    };
+    add(project, { "goccia.json": "{}" });
+    add(tmp, { "outside.js": 'export default "outside";\n' });
+    add(join(modules, "pkg"), {
+      "package.json": '{"name": "pkg", "exports": {".": "./index.js", "./escape": "./escape.js"}}',
+      "index.js": 'import inner from "./lib/inner.js";\nimport dep from "dep";\nexport default `${inner} ${dep}`;\nexport const url = import.meta.url;\nexport const later = () => import("./lib/later.js");\n',
+      "lib/inner.js": 'export default "inner";\n',
+      "lib/later.js": 'export default "later";\n',
+      "escape.js": 'export { default } from "../../outside.js";\n',
+    });
+    add(join(modules, "dep"), { "package.json": '{"name": "dep", "main": "index.js"}', "index.js": 'export { default } from "./value.js";\n', "value.js": 'export default "dep";\n' });
+    const imports = (source: string, ...flags: string[]) => {
+      writeFileSync(join(project, "main.mjs"), source);
+      return run(RUNNER, ["--allow-import=node_modules", ...flags, join(project, "main.mjs")], { cwd: tmp });
+    };
+
+    const uses = 'import p, { url, later } from "pkg";\nconsole.log(p, (await later()).default, import.meta.resolve("pkg") === url);\n';
+    const loaded = imports(uses, "--audit-log=packages.jsonl");
+    expectExit(loaded, 0, "a package above the project");
+    expectIncludes(loaded.stdout, "inner dep later true", "a package above the project");
+    expectExcludes(readFileSync(join(tmp, "packages.jsonl"), "utf8"), '"read.file"', "a package above the project emits no read event");
+
+    // The exemption is the package's: not its neighbours', not a path into it, not a computed import's.
+    const refusals: Array<[string, string, string[], string]> = [
+      ["a package file that leaves the package", 'import p from "pkg/escape";\n', [], "PermissionDenied: read: ../../outside.js"],
+      ["a path into the package", 'import "pkg";\nimport "../node_modules/pkg/index.js";\n', [], "PermissionDenied: read: ../node_modules/pkg/index.js"],
+      ["a computed import of the package", 'await import(["pkg"].join());\n', [], "PermissionDenied: read: pkg"],
+      ["a package under a deny scope", 'import "pkg";\n', ["--deny-read=node_modules/pkg"], "PermissionDenied: read: pkg"],
+      ["a package's file under a deny scope", 'import "pkg";\n', ["--deny-read=node_modules/pkg/lib"], "PermissionDenied: read: ./lib/inner.js"],
+    ];
+    for (const [label, source, flags, message] of refusals) {
+      const refused = imports(source, ...flags);
+      expectExit(refused, 1, label);
+      expectIncludes(refused.combined, message, label);
+    }
+
+    // A linked workspace package counts where it really lives.
+    if (!isWindows) {
+      add(join(tmp, "packages", "linked"), { "package.json": '{"name": "linked", "main": "index.js"}', "index.js": 'export { default } from "./value.js";\n', "value.js": 'export default "linked";\n' });
+      mkdirSync(join(project, "node_modules"));
+      symlinkSync(join(tmp, "packages", "linked"), join(project, "node_modules", "linked"));
+      const linked = imports('import l from "linked";\nconsole.log(l);\n');
+      expectExit(linked, 0, "a linked workspace package");
+      expectIncludes(linked.stdout, "linked", "a linked workspace package");
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 console.log("Private network ranges need an explicit address or private...");
 {
   const tmp = makeTmp();

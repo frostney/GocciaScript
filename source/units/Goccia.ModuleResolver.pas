@@ -5,6 +5,7 @@ unit Goccia.ModuleResolver;
 interface
 
 uses
+  Classes,
   SysUtils,
 
   Goccia.OrderedStringMap;
@@ -60,11 +61,13 @@ type
     FProbeGuard: TModuleResolverProbeGuard;
     FLastPackageDirectory: string;
     FProbePackageDirectory: string;
+    FPackageRoots: TStringList;
     FPreferBytecodeCompanions: Boolean;
     FLastCompanionSourcePath: string;
     FLastCompanionSourceExists: Boolean;
     FLastCompanionPackageName: string;
     FRunDeadline: QWord;
+    function GetHasPackageRoots: Boolean;
   protected
     function ProbeHostFile(const APath: string): Boolean;
     function TryResolveFileCandidate(const APath: string;
@@ -109,11 +112,17 @@ type
     function HasAlias(const AModulePath: string): Boolean;
     procedure SetExtensions(const AExtensions: array of string);
     function Resolve(const AModulePath, AImportingFilePath: string): string; virtual;
-    { The external target (a provider address) an alias maps AModulePath to,
-      which names the module without resolving it: nothing is granted,
-      fetched or probed. False when no alias maps it to one. }
-    function TryExternalAliasTarget(const AModulePath,
-      AImportingFilePath: string; out ATarget: string): Boolean; virtual;
+    { The target an alias maps AModulePath to, without resolving it: nothing
+      is granted, fetched or probed. AIsExternal is True for one that names no
+      path (a provider address). False when no alias maps AModulePath. }
+    function TryAliasTarget(const AModulePath, AImportingFilePath: string;
+      out ATarget: string; out AIsExternal: Boolean): Boolean; virtual;
+    { Remembers a package whose files may import each other because a granted
+      node_modules walk reached it, by its canonical directory. }
+    procedure NotePackageRoot(const ACanonicalDirectory: string);
+    { The nearest directory above ACanonicalPath that NotePackageRoot was
+      given; empty when there is none. }
+    function PackageRootOf(const ACanonicalPath: string): string;
     procedure ValidateCompanionSourcePath(const ASourcePath: string);
 
     property Aliases: TStringStringMap read FAliases;
@@ -129,6 +138,8 @@ type
     { The package directory whose files a bare-specifier resolution is
       probing right now, for ProbeGuard; empty otherwise. }
     property ProbePackageDirectory: string read FProbePackageDirectory;
+    { Whether NotePackageRoot was given any directory. }
+    property HasPackageRoots: Boolean read GetHasPackageRoots;
     property PreferBytecodeCompanions: Boolean read FPreferBytecodeCompanions
       write FPreferBytecodeCompanions;
     { The GetTickCount64 tick a resolution may not wait for the network past
@@ -316,8 +327,45 @@ end;
 
 destructor TModuleResolver.Destroy;
 begin
+  FPackageRoots.Free;
   FAliases.Free;
   inherited;
+end;
+
+function TModuleResolver.GetHasPackageRoots: Boolean;
+begin
+  Result := Assigned(FPackageRoots);
+end;
+
+procedure TModuleResolver.NotePackageRoot(const ACanonicalDirectory: string);
+begin
+  if ACanonicalDirectory = '' then
+    Exit;
+  if not Assigned(FPackageRoots) then
+  begin
+    FPackageRoots := TStringList.Create;
+    FPackageRoots.CaseSensitive := True;
+    FPackageRoots.UseLocale := False;
+    FPackageRoots.Sorted := True;
+    FPackageRoots.Duplicates := dupIgnore;
+  end;
+  FPackageRoots.Add(ACanonicalDirectory);
+end;
+
+function TModuleResolver.PackageRootOf(const ACanonicalPath: string): string;
+var
+  Index: Integer;
+  Parent: string;
+begin
+  if not Assigned(FPackageRoots) then
+    Exit('');
+  Result := ACanonicalPath;
+  repeat
+    Parent := ExtractFileDir(Result);
+    if (Parent = '') or (Parent = Result) then
+      Exit('');
+    Result := Parent;
+  until FPackageRoots.Find(Result, Index);
 end;
 
 procedure TModuleResolver.AddAlias(const APattern, AReplacement: string);
@@ -611,12 +659,16 @@ begin
   Result := True;
 end;
 
-function TModuleResolver.TryExternalAliasTarget(const AModulePath,
-  AImportingFilePath: string; out ATarget: string): Boolean;
+function TModuleResolver.TryAliasTarget(const AModulePath,
+  AImportingFilePath: string; out ATarget: string;
+  out AIsExternal: Boolean): Boolean;
 begin
+  AIsExternal := False;
   ATarget := ApplyAliases(AModulePath, AImportingFilePath);
-  Result := (ATarget <> AModulePath) and IsExternalAliasTarget(ATarget);
-  if not Result then
+  Result := ATarget <> AModulePath;
+  if Result then
+    AIsExternal := IsExternalAliasTarget(ATarget)
+  else
     ATarget := '';
 end;
 

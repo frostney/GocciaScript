@@ -247,9 +247,9 @@ but refuses the extensionless computed `import("/x/mod")`, whose first candidate
 `/x/mod` it does not cover. Grant the directory, or write the extension.
 
 The path a request finally resolves to is judged again before any cache serves
-it. `import.meta.resolve` runs the same judgment and, when a candidate is
-refused, answers with the unprobed URL instead — for an aliased specifier, the
-path the alias maps it to.
+it. `import.meta.resolve` runs the same judgment, always as for a literal
+import, and when a candidate is refused answers with the unprobed URL instead:
+for an aliased specifier, the path the alias maps it to. It emits no `read` event.
 
 ## PermissionDenied
 
