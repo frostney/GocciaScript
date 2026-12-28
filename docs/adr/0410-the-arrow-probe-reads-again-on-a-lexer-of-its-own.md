@@ -112,3 +112,5 @@ every token after it.
 - Over generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, the verdict at every probe, the tree and
   the error were compared with those of `main`, at the nesting limit and at a limit of 40, where nests that meet the
   limit are short enough to compare many of them. No program was accepted by one and refused by the other.
+  How many tokens the parse held after each probe was compared too. Of 35 million probes one left another number, in
+  source that is refused at a type parameter list nothing closes.
