@@ -872,9 +872,9 @@ console.log("A skipped statement is read as the parser reads it...");
     ["a skipped function whose parameter list does not close",
       'function f(a = () => { if (a) {} /)/.test("x"); ) {}\n', [], "Expected expression", 1, 49],
     ["a name declared twice in a skipped function", "function f() { let a; let a; }\n", [],
-      "Identifier 'a' has already been declared", 1, 23],
+      "Identifier 'a' has already been declared", 1, 27],
     ["a duplicate parameter in a skipped strict function", 'function f(a, a) { "use strict"; }\n', [],
-      "Duplicate parameter name not allowed", 1, 1],
+      "Duplicate parameter name not allowed", 1, 15],
     ["a return outside a function in a skipped with statement", "with ({}) { return; }\n",
       ["--compat-non-strict-mode"], "Illegal return statement", 1, 13],
     ["an undeclared private name in a skipped function",
@@ -8424,6 +8424,62 @@ console.log("Arrow in a ternary consequent under ASI...");
     "const r = 1 ? (x): number => x : 2 : 3;\n",
     "return-typed arrow consequent with a surplus ':' is rejected",
   );
+}
+
+// -- The arrow probe's read of a return type is read once -------------------------
+
+console.log("The arrow probe's read of a return type in a conditional...");
+{
+  // In a conditional's consequent the probe at `(a)` reads what follows its ':'
+  // as a return type: to the end of the statement in a chain of conditionals,
+  // and to the end of the block or file inside a '<' that a comparison opened
+  // and nothing closes. A later read goes on from where an earlier one ended
+  // (ADR 0390); tests/language/types-as-comments/conditional-arrow-return-types.ts
+  // holds the results. goccia:ast's parse of each shape is the work here. A
+  // chain's levels sit around an array of 20 numbers per level, so that each
+  // read on main, which went on to the end of the statement, is long. On
+  // x86_64 Linux one read of the larger size took 0.9 to 1.4 times as long as
+  // eight of the smaller; on main it took 6.3 to 8.7 times. Neither was
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-return-type-read-");
+  try {
+    const comparisons = `"let r, c = 1, a = 2, d = 3, e = 4;\\n" + "r = c ? (a) : d < e;\\n".repeat(size)`;
+    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string }> = [
+      { label: "a chain of conditionals with parenthesized consequents (#2884)", unit: "levels", size: 60,
+        fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + array + ";\\n"` },
+      { label: "the same with each alternate in parentheses (#2884)", unit: "levels", size: 40, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : (".repeat(size) + array + ")".repeat(size) + ";\\n"` },
+      { label: "a chain ending in an arrow with a default (#2884)", unit: "levels", size: 60, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + "((x = 1) => " + array + ");\\n"` },
+      { label: "both mixed with return-typed arrows in consequents", unit: "levels", size: 20, fileName: "t.ts",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : c ? (a) : (c ? (a): T => (".repeat(size) + array +
+          ") : a)".repeat(size) + ";\\n"` },
+      { label: "statements with a comparison after a conditional's ':' (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: comparisons },
+      { label: "the same in a .ts file (#3074)", unit: "statements", size: 150, fileName: "t.ts", text: comparisons },
+      { label: "the same before a block with an assignment and a shift (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: `${comparisons} + "if (c) { r = d << e; }\\n"` },
+      { label: "case clauses with a comparison after a parenthesized label", unit: "clauses", size: 150,
+        fileName: "t.js",
+        text: `"let r, v = 1, a = 2, x = 3, y = 4;\\nswitch (v) {\\n" + "case (a): r = x < y; break;\\n".repeat(size) + "}\\n"` },
+    ];
+    for (const { label, text, unit, size, fileName } of shapes)
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => {
+  const array = "[" + "1, ".repeat(size * 20) + "1]";
+  return ${text};
+};
+const work = (text) => parse(text, { fileName: ${JSON.stringify(fileName)} });`,
+        unit,
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
 }
 
 // -- Arrow return types that are function or constructor types ------------------
@@ -17418,7 +17474,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     assertSyntaxError("", "early error after an element inside an attribute", [jsxEarlyPath], {
       messageIncludes: "Identifier 'f' has already been declared",
       line: 1,
-      column: 47,
+      column: 53,
       fileName: jsxEarlyPath,
     });
 
@@ -17516,8 +17572,8 @@ console.log("Namespaces...");
     ["export default in a namespace", "namespace N { export default 1; }\n", exportForm, 2, 15, []],
     ["an export list in a namespace", "namespace N { const x = 1; export { x }; }\n", exportForm, 2, 28, []],
     ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15, ["--source-type=module"]],
-    ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
-    ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 1, []],
+    ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11, []],
+    ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 5, []],
     ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
     ["a namespace after an enum of its name", "enum N { A }\nnamespace N { export const x = 1; }\n",
       "Namespace 'N' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 1, []],
@@ -17538,10 +17594,10 @@ console.log("Namespaces...");
     ["export type of a list in a namespace", "namespace N { export type { }; }\n", exportForm, 2, 15, []],
     ["an import in a namespace", 'namespace N { import x from "./a.ts"; }\n',
       "An import declaration may only appear at the top level of a module", 2, 15, []],
-    ["a const before a namespace of its name", "const N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
-    ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1,
+    ["a const before a namespace of its name", "const N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11, []],
+    ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 11,
       ["--compat-var"]],
-    ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 1, []],
+    ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 6, []],
     ["an exported enum in a second block of a namespace",
       "namespace N { export enum E { A } }\nnamespace N { export enum E { B = 1 } }\n",
       "Enum 'E' is already exported by another block of this namespace, and an enum is frozen when its declaration ends",
@@ -18517,6 +18573,128 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
   } finally {
     clean(tmp);
   }
+}
+
+// -- An error points at the text that is wrong (#2769, #2932, #2949) ----------
+
+console.log("An error points at the text that is wrong: duplicate names, enum members, U+2028 and U+2029...");
+{
+  // A duplicate parameter or declared name is reported where the name
+  // repeats, the later of the two; a class or function declaration that
+  // repeats a name at its start (#2769).
+  const PARAM = "Duplicate parameter name not allowed";
+  const FOR_HEAD = "Duplicate lexical binding in for-loop initializer";
+  const declared = (name: string) => `Identifier '${name}' has already been declared`;
+  const duplicates: ReadonlyArray<readonly [string, string, string[], string, number, number]> = [
+    ["an arrow function's parameters", "const f = (x,\n  y,\n  x) => 1;\n", [], PARAM, 3, 3],
+    ["an async arrow function's parameters", "const f = async (x,\n  x) => 1;\n", [], PARAM, 2, 3],
+    ["a method's parameters", "const o = { m(a,\n  b,\n  a) {} };\n", [], PARAM, 3, 3],
+    ["a strict function's parameters", 'function f(a,\n  b,\n  a) { "use strict"; }\n', ["--compat-function"], PARAM, 3, 3],
+    ["a name in a parameter pattern", "const f = ([a,\n  b],\n  {c: a}) => 1;\n", [], PARAM, 3, 7],
+    ["a class method's parameters", "class C {\n  m(a,\n    a) {}\n}\n", [], PARAM, 3, 5],
+    ["parameters on one line", "const f = (a, b, a) => 1;\n", [], PARAM, 1, 18],
+    ["a rest parameter, at its name", "const f = (b, ...\n  b) => 1;\n", [], PARAM, 2, 3],
+    ["a rest parameter on one line", "const f = (a, ...a) => 1;\n", [], PARAM, 1, 18],
+    ["a for head's let list", "for (let a = 0,\n  b = 1,\n  a = 2; a < 1; a++) {}\n",
+      ["--compat-traditional-for-loop"], FOR_HEAD, 3, 3],
+    ["a for head's let pattern", "for (let [a,\n  a] = []; ; ) {}\n", ["--compat-traditional-for-loop"], FOR_HEAD, 2, 3],
+    ["a let list", "let y = 2,\n  z = 1,\n  y = 3;\n", [], declared("y"), 3, 3],
+    ["a let after a const", "const q = 1;\nlet r = 2,\n  q = 3;\n", [], declared("q"), 3, 3],
+    ["a var after a let in a function", "function g() {\n  let v;\n  var w,\n    v;\n}\n",
+      ["--compat-function", "--compat-var"], declared("v"), 4, 5],
+    ["a let of a catch parameter's name", "try {} catch (e) {\n  let d,\n    e;\n}\n", [], declared("e"), 3, 5],
+    ["a catch parameter pattern", "try {} catch ([e,\n  e]) {}\n", [], declared("e"), 2, 3],
+    ["a for-of head", "for (let [a,\n  a] of []) {}\n", [], declared("a"), 2, 3],
+    ["a for-in head", "for (const {a,\n  b: a} in {}) {}\n", ["--compat-for-in-loop"], declared("a"), 2, 6],
+    ["a let pattern", "let [a,\n  a] = [];\n", [], declared("a"), 2, 3],
+    ["a let of a class's name", "class K {}\nlet x = 1,\n  K = 2;\n", [], declared("K"), 3, 3],
+    ["a class after a let, at the class", "let K = 1;\nclass K {}\n", [], declared("K"), 2, 1],
+    ["a let in a switch", "switch (1) {\n  case 1: let a;\n  case 2: let a;\n}\n", [], declared("a"), 3, 15],
+    ["a const in an arrow function's body", "const f = () => {\n  let a = 1;\n  const b = 2,\n    a = 3;\n};\n", [],
+      declared("a"), 4, 5],
+    ["a let of a parameter's name", "const f = (a) => {\n  let b,\n    a;\n};\n", [], declared("a"), 3, 5],
+    ["a var of a for-of head's name in its body", "for (let a of []) {\n  var b,\n    a;\n}\n", ["--compat-var"],
+      declared("a"), 3, 5],
+    ["a var of a for head's name in its body", "for (let a = 0; a < 1; a++) {\n  var b, a;\n}\n",
+      ["--compat-var", "--compat-traditional-for-loop"], declared("a"), 2, 10],
+    ["a var of a catch pattern's name", "try {} catch ([e]) {\n  var e;\n}\n", ["--compat-var"], declared("e"), 2, 7],
+    ["a var in an inner block of a let's name", "{\n  let a;\n  {\n    var a;\n  }\n}\n", ["--compat-var"],
+      declared("a"), 4, 9],
+    ["named imports", 'import { a,\n  b,\n  a } from "./m.js";\n', ["--source-type=module"], declared("a"), 3, 3],
+    ["a default and a named import", 'import a, {\n  a } from "./m.js";\n', ["--source-type=module"], declared("a"), 2, 3],
+    ["a let of an imported name", 'import { a } from "./m.js";\nlet b,\n  a;\n', ["--source-type=module"],
+      declared("a"), 3, 3],
+  ];
+  for (const [desc, source, args, message, line, column] of duplicates)
+    assertSyntaxError(source, `a duplicate name in ${desc}`, args, { message, line, column });
+
+  // An enum member whose value is not allowed is reported at its initializer,
+  // still once every initializer has run (#2932).
+  const member = (name: string) => `Enum member '${name}' must be a number, string, symbol, or bigint`;
+  const members: ReadonlyArray<readonly [string, string, string, number, number]> = [
+    ["the first member, on one line", "enum E { A = {}, B = 1, C = 2 }\n", "A", 1, 14],
+    ["the first member, across lines", "enum E {\n  A = {},\n  B = 1,\n  C = 2\n}\n", "A", 2, 7],
+    ["a middle member, across lines", "enum E {\n  A = 1,\n  B = null,\n  C = 3\n}\n", "B", 3, 7],
+    ["a middle member, on one line", "enum E { A = 1, B = [], C = 3 }\n", "B", 1, 21],
+    ["the last member, on one line", "enum E { A = 1, B = 2, C = [] }\n", "C", 1, 28],
+    ["the last member, across lines", "enum E {\n  A = 1,\n  B = 2,\n  C = undefined\n}\n", "C", 4, 7],
+    ["a member in a function", "const f = () => {\n  enum E {\n    A = [],\n    B = 1 + 1\n  }\n};\nf();\n", "A", 3, 9],
+    ["a member access across lines, at its start", "enum E {\n  A = 1,\n  B = globalThis\n    .nothing\n}\n", "B", 3, 7],
+    ["an operator's operands, at their start", "enum E { A = 0 || {} }\n", "A", 1, 14],
+  ];
+  for (const [desc, source, name, line, column] of members) {
+    const { exitCode, json } = runLoaderJson(source);
+    if (exitCode !== 1 || json.error?.type !== "TypeError" || json.error?.message !== member(name) ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be TypeError "${member(name)}" at ${line}:${column}, got exit=${exitCode} ` +
+        JSON.stringify(json.error));
+  }
+  const late = runLoaderJson('enum E {\n  A = {},\n  B = (console.log("B ran"), 1)\n}\n');
+  if (normalizeLineEndings(late.json.output) !== "B ran\n" || late.json.error?.line !== 2 || late.json.error?.column !== 7)
+    throw new Error(`an enum's members should all run before the check, got ${JSON.stringify(late.json)}`);
+
+  // U+2028 and U+2029 end a line wherever they stand: a lexer error after a
+  // string that holds one is on the line a parser error there gets, and the
+  // line an error shows is the line its position names (#2949).
+  const LS = "\u2028";
+  const PS = "\u2029";
+  const lexed: ReadonlyArray<readonly [string, string, string, number, number]> = [
+    ["a character after a string with U+2028", `let x = "a${LS}b"; #\n`, "Unexpected character", 2, 5],
+    ["a character after a string with U+2029", `let x = "a${PS}b"; #\n`, "Unexpected character", 2, 5],
+    ["a numeric separator after a string with U+2028", `let x = "a${LS}b"; let n = 1__0;\n`,
+      "Numeric separator", 2, 15],
+    ["a character two lines after a string with U+2028", `let x = "a${LS}b";\nlet y = 1;\n#\n`,
+      "Unexpected character", 4, 1],
+    ["a character after a template with U+2028", `let x = \`a${LS}b\`; #\n`, "Unexpected character", 2, 5],
+    ["a character after a comment with U+2028", `/* a${LS}b */ #\n`, "Unexpected character", 2, 6],
+  ];
+  for (const [desc, source, messageIncludes, line, column] of lexed)
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+  // The display: the line numbered as the position's line is that line of the
+  // source, and the caret is under the position's column.
+  const shows = (desc: string, source: string, line: number, column: number, text: string) => {
+    const { text: out } = runLoaderText(source);
+    const lines = out.split("\n");
+    const at = lines.findIndex((l) => new RegExp(`^\\s*${line} \\| `).test(l));
+    const shown = at < 0 ? undefined : lines[at].replace(/^\s*\d+ \| /, "");
+    const caret = at < 0 ? undefined : lines[at + 1];
+    const bar = caret?.indexOf("| ") ?? -1;
+    if (shown !== text || caret == null || bar < 0 || caret.indexOf("^") - (bar + 2) !== column - 1)
+      throw new Error(`${desc} should show line ${line} as ${JSON.stringify(text)} with the caret at column ${column}, ` +
+        `got: ${out}`);
+  };
+  shows("a lexer error after a string with U+2028", `let x = "a${LS}b"; #\n`, 2, 5, 'b"; #');
+  shows("a parser error after a string with U+2028", `let x = "a${LS}b";\nlet y = ;\nlet z = 3;\n`, 3, 9, "let y = ;");
+  shows("a parser error after a comment with U+2029", `// note${PS}more\nlet y = ;\nlet z = 3;\n`, 3, 9, "let y = ;");
+  // A --multifile input is split at the lines a position counts, so a
+  // separator between two U+2028 is one, as it is between two LF.
+  const multifile = runLoaderJson(`null.y;${LS}---${LS}null.x;\n`, ["--multifile", "--output=compact-json"]);
+  const parts = multifile.json.files?.map((file: { error?: { fileName: string; line: number; column: number } }) =>
+    file.error && `${file.error.fileName}:${file.error.line}:${file.error.column}`);
+  if (JSON.stringify(parts) !== JSON.stringify(["<stdin>[part1]:1:6", "<stdin>[part2]:1:6"]))
+    throw new Error(`--multifile should split at a separator between two U+2028, got ${JSON.stringify(multifile.json)}`);
+  shows("a run-time error after a string with U+2028", `let x = "a${LS}b";\nthrow new Error("boom");\nlet z = 3;\n`,
+    3, 7, 'throw new Error("boom");');
 }
 
 // -- Early errors that stop a file before it runs (#3700, #2710, #3122) ---------
