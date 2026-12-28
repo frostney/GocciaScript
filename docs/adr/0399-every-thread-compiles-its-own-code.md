@@ -77,12 +77,13 @@ of the medians against the program as it was:
 
 ## Consequences
 
-- **Equal blocks of code a multiple of 16 bytes apart can be slow on an AMD EPYC 7763.** Before the last decision above,
-  the benchmark `with defaults` of `destructuring.js`, which reads three missing properties, was 14% slower there than
-  with accesses one byte longer, at each of 32 places of the function and with the same number of instructions. Its
-  three blocks lay 176 bytes apart. Moved apart by 1 to 80 bytes more, they were slow at 16, 32, 48, 64 and 80 and fast
-  at each other distance measured. What in the processor does it is not known. A change of an instruction's length can
-  bring it about or end it, so compare such a loss at other distances before looking for more work.
+- **Equal blocks of code a multiple of 16 bytes apart can be slow on an AMD EPYC 7763.** Without the last decision above,
+  the benchmark `with defaults` of `destructuring.js`, which reads three missing properties, was 13 to 15% slower there
+  than with accesses one byte longer, on three machines, over 32 places of the function each and with the same number of
+  instructions. How it compared with the program as it was varied from run to run. Its three blocks lay 176 bytes apart.
+  Moved apart by 1 to 33, 48, 64 and 80 bytes more, they were slow at 16, 32, 48, 64 and 80, in between at 15 and 17, and
+  fast at the others. What in the processor does it is not known. A change of an instruction's length can bring it about
+  or end it, so compare such a loss at other distances before looking for more work.
 - A program's compiled code runs as fast as before.
 - A library runs scripts compiled, at 0.84 to 0.88 of the program's speed on the 438 benchmarks, depending on the
   processor. Compiled code is not what differs. The engine's own Pascal code asks the system for the address of its

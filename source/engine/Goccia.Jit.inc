@@ -541,7 +541,8 @@ begin
   JB($0F); JB($85); AddFix(-1 - PC);                                         { jne: the exit at PC }
 end;
 
-{ cmp InstrCounted, 0: ZF clear in an instruction-counted run }
+{ cmp InstrCounted, 0: ZF clear in an instruction-counted run. With a constant, not with r13 as JitCharge: the call stubs
+  use this, where r13 is &R[A] }
 procedure JitCmpInstrCounted;
 begin
   CmpVar8I(JitVarInstrCounted, 0);
