@@ -255,8 +255,6 @@ typedef int32_t goccia_source;
    ends in .mjs, or when it has an import or export declaration, or an `await` outside every function. Otherwise it is a
    script, and always when its name ends in .cjs. `result` is the value of its last expression statement, or
    NULL when you do not want it. A module that waits at a top-level await has none, and goes on in goccia_run_pending.
-   A module under the name of an earlier one is a new module: later imports of the name get it, and what imported the
-   earlier one keeps that.
 
    `name` is a file's path, which need not exist, and is what errors say. The source's relative imports are files next
    to it, which the config has to allow. To run a program that is not in files, set a loader with

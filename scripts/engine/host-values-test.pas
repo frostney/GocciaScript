@@ -35,9 +35,9 @@ type
   end;
 
 const
-  { garbage enough to collect the young and the old }
-  { enough for a collection now and then, and at each use with a small nursery }
+  { garbage enough for a collection now and then, and at each use with a small nursery }
   SOME_LITTER = 'for (const i of Array(2000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
+  { and enough to collect the young and the old }
   LITTER = 'for (const i of Array(20000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
 
 var
