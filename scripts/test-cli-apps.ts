@@ -21372,6 +21372,46 @@ await section("Runner sandbox mode: --max-fs-bytes and --max-fs-nodes take units
   }
 });
 
+await section("Runner sandbox mode: files hold no more memory than --max-fs-bytes, and a refused write changes nothing...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    // Each of the 40 rounds writes 8 of the quota's 9 MiB (the script is a file too) and takes them back. Files that
+    // kept their memory after that would hold 320 MiB in each of the two loops, none of it counted.
+    writeFileSync(join(tmp, "hold.js"), [
+      'import fs from "fs";',
+      'import { $ } from "goccia";',
+      'const full = "x".repeat(8 * 1024 * 1024);',
+      'for (const i of Array.from({ length: 40 }, (_, k) => k)) {',
+      '  fs.writeFileSync("/emptied" + i, full);',
+      '  await $`printf "" > /emptied${i}`;',
+      '}',
+      'let kept = 0;',
+      'for (const i of Array.from({ length: 40 }, (_, k) => k)) {',
+      '  try { fs.writeFileSync("/refused" + i, full); } catch (error) { if (error.code !== "ENOSPC") throw error; }',
+      '  try { fs.writeFileSync("/refused" + i, full + full); } catch (error) { if (error.code !== "ENOSPC") throw error; }',
+      '  if (fs.existsSync("/refused" + i)) kept += fs.statSync("/refused" + i).size;',
+      '}',
+      'console.log("kept " + kept);',
+    ].join("\n"));
+    const run = await runWithPeakRss([resolve(RUNNER), join(tmp, "hold.js"), "--sandbox", "--source-type=module", "--max-fs-bytes=9MiB"]);
+    if (run.exitCode !== 0 || !containsLine(run.output, "kept 8388608"))
+      throw new Error(`the first file should keep its 8 MiB and the others should not be made (exit ${run.exitCode}):\n${run.output}`);
+    assertPeakRssBelow(run, "files emptied again under --max-fs-bytes=9MiB", 200 * 1024 * 1024);
+
+    writeFileSync(join(tmp, "long.js"), [
+      'import fs from "fs";',
+      'fs.writeFileSync("/" + "n".repeat(255), "x");',
+      'try { fs.writeFileSync("/" + "n".repeat(256), "x"); } catch (error) { console.log(error.code + " " + error.message.slice(0, 32)); }',
+      'console.log(fs.readdirSync("/").filter((name) => name.startsWith("n")).length);',
+    ].join("\n"));
+    const names = runSandboxCli(["long.js", "--sandbox", "--source-type=module"], { cwd: tmp });
+    if (names.exitCode !== 0 || normalizeLineEndings(names.stdout).trim() !== "ENAMETOOLONG ENAMETOOLONG: name too long, wri\n1")
+      throw new Error(`a name of 256 characters should be refused (exit ${names.exitCode}):\n${names.stdout}${names.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a discovered config's limits apply...", async () => {
   const tmp = makeNativeTmp();
   try {

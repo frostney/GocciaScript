@@ -774,6 +774,14 @@ begin
       'catch (e) { console.log(e.code); }'));
     R := Host.Run('/main.js');
     Check(R.Ok and (TrimRight(R.Output) = 'ENOSPC'), 'the byte quota: ' + R.Output + R.ErrorMessage);
+    { and for the host's own, which leaves nothing behind when it is refused }
+    Got := '';
+    try
+      Host.Context.StoreFile('/new/dir/big', TEncoding.UTF8.GetBytes(UnicodeString(StringOfChar('x', 5000))));
+    except
+      on E: ESandboxFsQuotaExceeded do Got := 'refused';
+    end;
+    Check((Got = 'refused') and not Host.Context.Fs.Exists('/new'), 'a file of the host''s past the quota: ' + Got);
   finally
     Host.Free;
   end;

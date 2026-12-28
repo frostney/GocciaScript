@@ -9,12 +9,17 @@
     - a name is the UTF-16 text it was given, in every locale: names are
       kept and compared as UTF-16, never converted to the process code
       page, so two names that differ in any code unit are two entries
-    - files are TBytes: a whole-file write holds exactly its bytes, and
-      writes through a handle grow the buffer by doubling; directories are
-      children sorted by name (deterministic listings in code point order,
+    - files are TBytes: a whole-file write holds exactly its bytes, writes
+      through a handle grow the buffer by doubling, and a file made shorter
+      gives its buffer back, so a buffer is never more than 64 bytes or
+      twice its file's size, whichever is larger; directories are children
+      sorted by name (deterministic listings in code point order,
       CompareSandboxNames)
     - streaming handles (TSandboxFsFile) with seek / truncate / append
-    - a byte quota so a sandboxed workload cannot balloon host memory
+    - a byte quota and a limit on the number of files and directories, so a
+      sandboxed workload cannot balloon host memory; a name is at most
+      MAX_SANDBOX_NAME_LENGTH long, because it counts towards neither. A
+      write that a quota refuses changes nothing
     - Fork - deep-clone the whole tree for run-and-discard execution
       (copy-on-write is the optimisation path once the semantics are
       proven; a deep copy keeps the baseline semantics simple)
@@ -36,6 +41,11 @@ uses
   Classes,
   Generics.Collections,
   SysUtils;
+
+const
+  { The longest name of a file or directory, in UTF-16 code units: what
+    macOS and Windows allow, and at least what Linux does. }
+  MAX_SANDBOX_NAME_LENGTH = 255;
 
 type
   TStringArray = array of string;
@@ -66,6 +76,8 @@ type
 
   ESandboxFsError = class(Exception);
   ESandboxFsInvalidPath = class(ESandboxFsError);
+  { A new name longer than MAX_SANDBOX_NAME_LENGTH. }
+  ESandboxFsNameTooLong = class(ESandboxFsError);
   ESandboxFsNotFound = class(ESandboxFsError);
   ESandboxFsExists = class(ESandboxFsError);
   ESandboxFsNotADirectory = class(ESandboxFsError);
@@ -147,7 +159,14 @@ type
     procedure EnsureNodeGrowth(const ADelta: Integer);
     procedure GrowFile(const ANode: TSandboxFsNode; const ANewSize: Int64);
     procedure ValidateLeafName(const AName: string);
-    function CreateFileNode(const ACanonicalPath: string): TSandboxFsNode;
+    { ABytes is what the caller goes on to write, which the byte quota has
+      to allow before the file is made. }
+    function CreateFileNode(const ACanonicalPath: string;
+      const ABytes: Int64): TSandboxFsNode;
+    { Open for a caller that goes on to write ABytes: when the byte quota
+      refuses them, no file is made and none is emptied. }
+    function OpenToWrite(const APath: string;
+      const AMode: TSandboxFsOpenMode; const ABytes: Int64): TSandboxFsFile;
     function IsReadOnlyCanonical(const ACanonicalPath: string): Boolean;
     function HoldsReadOnlyCanonical(const ACanonicalPath: string): Boolean;
     procedure EnsureWritable(const ACanonicalPath: string);
@@ -203,8 +222,8 @@ type
     function SnapshotReadAllBytes(const APath: string): TBytes;
     function SnapshotReadAllText(const APath: string): string;
     { The bytes the file APath's buffer holds: its size after WriteAllBytes
-      or WriteAllText, more while it grows through a handle, whose writes
-      double the buffer. }
+      or WriteAllText, up to 64 bytes or twice its size, whichever is larger,
+      after writes through a handle, which double the buffer. }
     function SnapshotAllocatedBytes(const APath: string): Int64;
     { Whether the file APath and the file AOtherPath in AOther hold the same
       bytes, compared in place a machine word at a time without copying
@@ -313,6 +332,8 @@ const
   PathSeparator = '/';
   AlternatePathSeparator = '\';
   MillisecondsPerDay = 24 * 60 * 60 * 1000;
+  { how much of a name that is too long its error shows }
+  SHOWN_NAME_LENGTH = 32;
 
 function NormalizeSandboxPathSeparators(const APath: string): string;
 var
@@ -868,6 +889,11 @@ begin
   if (AName = '') or (AName = '.') or (AName = '..') or
     (Pos(PathSeparator, AName) > 0) or (Pos(#0, AName) > 0) then
     raise ESandboxFsInvalidPath.CreateFmt('%s: invalid name', [AName]);
+  if Length(AName) > MAX_SANDBOX_NAME_LENGTH then
+    raise ESandboxFsNameTooLong.CreateFmt(
+      '%s...: name too long: %d characters, at most %d are allowed',
+      [Copy(AName, 1, SHOWN_NAME_LENGTH), Length(AName),
+      MAX_SANDBOX_NAME_LENGTH]);
 end;
 
 procedure TSandboxVirtualFileSystem.EnsureGrowth(const ADelta: Int64);
@@ -980,7 +1006,7 @@ begin
 end;
 
 function TSandboxVirtualFileSystem.CreateFileNode(
-  const ACanonicalPath: string): TSandboxFsNode;
+  const ACanonicalPath: string; const ABytes: Int64): TSandboxFsNode;
 var
   Parent: TSandboxFsNode;
   LeafName: string;
@@ -990,6 +1016,7 @@ begin
   EnsureNodeGrowth(1);
   Parent := ResolveParent(ACanonicalPath, LeafName);
   ValidateLeafName(LeafName);
+  EnsureGrowth(ABytes);
   Time := CurrentTime;
   Result := TSandboxFsNode.Create(LeafName, nkFile, Time);
   Parent.AttachChild(Result, Time);
@@ -1096,6 +1123,10 @@ begin
   if MissingCount > 0 then
     EnsureWritable(Canonical);
   EnsureNodeGrowth(MissingCount);
+  { every new name before the first directory is made }
+  if ARecursive then
+    for Index := Length(Segments) - MissingCount to High(Segments) do
+      ValidateLeafName(Segments[Index]);
 
   Current := FRoot;
   for Index := 0 to High(Segments) do
@@ -1406,28 +1437,19 @@ begin
     Node.FChangedAt := Time;
   end
   else
-    CreateFileNode(Canonical);
+    CreateFileNode(Canonical, 0);
 end;
 
 procedure TSandboxVirtualFileSystem.WriteAllBytes(const APath: string;
   const AData: TBytes);
 var
   Handle: TSandboxFsFile;
-  Node: TSandboxFsNode;
 begin
-  Handle := Open(APath, omWrite);
+  Handle := OpenToWrite(APath, omWrite, Length(AData));
   try
     { The whole content is known, so the buffer holds exactly its bytes
-      rather than the power of two GrowFile rounds a growing file up to.
-      The quota is checked before the buffer is allocated, and the old
-      buffer is released first rather than copied into the new one. }
-    Node := Handle.FNode;
-    EnsureGrowth(Length(AData) - Node.FSize);
-    if Length(Node.FData) <> Length(AData) then
-    begin
-      Node.FData := nil;
-      SetLength(Node.FData, Length(AData));
-    end;
+      rather than the power of two GrowFile rounds a growing file up to. }
+    SetLength(Handle.FNode.FData, Length(AData));
     if Length(AData) > 0 then
       Handle.Write(AData[0], Length(AData));
   finally
@@ -1445,10 +1467,13 @@ procedure TSandboxVirtualFileSystem.AppendAllText(const APath: string;
   const AText: string);
 var
   Handle: TSandboxFsFile;
+  Bytes: TBytes;
 begin
-  Handle := Open(APath, omAppend);
+  Bytes := EncodeUTF8WithReplacement(AText);
+  Handle := OpenToWrite(APath, omAppend, Length(Bytes));
   try
-    Handle.WriteText(AText);
+    if Length(Bytes) > 0 then
+      Handle.Write(Bytes[0], Length(Bytes));
   finally
     Handle.Free;
   end;
@@ -1556,6 +1581,12 @@ end;
 
 function TSandboxVirtualFileSystem.Open(const APath: string;
   const AMode: TSandboxFsOpenMode): TSandboxFsFile;
+begin
+  Result := OpenToWrite(APath, AMode, 0);
+end;
+
+function TSandboxVirtualFileSystem.OpenToWrite(const APath: string;
+  const AMode: TSandboxFsOpenMode; const ABytes: Int64): TSandboxFsFile;
 var
   Canonical: string;
   Node: TSandboxFsNode;
@@ -1574,8 +1605,12 @@ begin
     if AMode = omRead then
       raise ESandboxFsNotFound.CreateFmt('%s: no such file or directory',
         [Canonical]);
-    Node := CreateFileNode(Canonical);
-  end;
+    Node := CreateFileNode(Canonical, ABytes);
+  end
+  else if AMode = omWrite then
+    EnsureGrowth(ABytes - Node.FSize)
+  else
+    EnsureGrowth(ABytes);
 
   Result := TSandboxFsFile.Create(Self, Node, AMode);
 end;
@@ -1600,6 +1635,8 @@ begin
     begin
       FFs.FUsedBytes := FFs.FUsedBytes - FNode.FSize;
       FNode.FSize := 0;
+      { the quota counts the bytes no longer, so they are not kept either }
+      FNode.FData := nil;
       FNode.FModifiedAt := FFs.CurrentTime;
       FNode.FChangedAt := FNode.FModifiedAt;
       FPosition := 0;
@@ -1706,6 +1743,10 @@ begin
   begin
     FFs.FUsedBytes := FFs.FUsedBytes - (FNode.FSize - ASize);
     FNode.FSize := ASize;
+    { at a half and not at every cut, so that cutting a large file shorter
+      step by step does not move it each time }
+    if ASize <= Length(FNode.FData) div 2 then
+      SetLength(FNode.FData, ASize);
   end;
   if FPosition > FNode.FSize then
     FPosition := FNode.FSize;
