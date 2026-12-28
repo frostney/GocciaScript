@@ -37,8 +37,6 @@ import { normalizeLineEndings, runLoaderJson } from "./assertions";
 export const GROWTH_FACTOR = 8;
 /** Rounds of one stretch of each size, alternating which goes first. */
 export const GROWTH_ROUNDS = 9;
-/** Processes a check may start: a ratio over the bound is measured again. */
-export const GROWTH_PROCESSES = 3;
 
 /** The work a growth check times, as the text of a module. */
 export interface GrowthWork {
@@ -118,10 +116,6 @@ console.log(JSON.stringify(rounds));
  * against gave, near the middle of the two as a ratio, both measured on the
  * macOS Intel runner (for the parse checks they were closer there than on an
  * arm64 Mac).
- * A ratio over the bound is measured again in another process, up to
- * GROWTH_PROCESSES in all, and judged by the fastest of all rounds: a machine
- * busy through every round of one process can hold up each larger run, while
- * a regression is as slow in the next.
  * `timeout` only guards against a hang: it should let the regression finish
  * its rounds, so that it fails on its ratio. `bin` names another loader
  * binary.
@@ -136,31 +130,26 @@ export function expectGrowsLinearly(
   const sizes = [smallSize, smallSize * GROWTH_FACTOR];
   const path = join(tmp, "growth.js");
   writeFileSync(path, growthProgram(work, smallSize));
-  const rounds: [number, number][] = [];
-  let small = 0;
-  let large = 0;
-  for (let run = 0; run < GROWTH_PROCESSES; run++) {
+  let rounds: [number, number][];
+  try {
+    const res = runLoaderJson("", [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
+    if (res.exitCode !== 0 || res.json.ok !== true)
+      throw new Error(`the timed ${work.runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
+        `stderr ${JSON.stringify(res.stderr)}`);
     try {
-      const res = runLoaderJson("", [...(work.args ?? []), path], { timeout: opts.timeout, bin: opts.bin });
-      if (res.exitCode !== 0 || res.json.ok !== true)
-        throw new Error(`the timed ${work.runs} should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
-          `stderr ${JSON.stringify(res.stderr)}`);
-      try {
-        rounds.push(...JSON.parse(normalizeLineEndings(res.json.output)));
-      } catch (error) {
-        throw new Error(`the timed ${work.runs} should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
-          { cause: error });
-      }
+      rounds = JSON.parse(normalizeLineEndings(res.json.output));
     } catch (error) {
-      // Work that grows with the square of its size may not finish its rounds
-      // before the timeout.
-      throw new Error(`${label} (${sizes[0]} and ${sizes[1]} ${work.unit} in ${GROWTH_ROUNDS} rounds): ` +
-        `${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      throw new Error(`the timed ${work.runs} should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
+        { cause: error });
     }
-    small = Math.min(...rounds.map((round) => round[0]));
-    large = Math.min(...rounds.map((round) => round[1]));
-    if (!(large / small > opts.bound)) break;
+  } catch (error) {
+    // Work that grows with the square of its size may not finish its rounds
+    // before the timeout.
+    throw new Error(`${label} (${sizes[0]} and ${sizes[1]} ${work.unit} in ${GROWTH_ROUNDS} rounds): ` +
+      `${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
+  const small = Math.min(...rounds.map((round) => round[0]));
+  const large = Math.min(...rounds.map((round) => round[1]));
   const ratio = large / small;
   const smaller = `${GROWTH_FACTOR} ${work.runs} of ${sizes[0]} ${work.unit}`;
   const larger = `one of ${sizes[1]} ${work.unit}`;

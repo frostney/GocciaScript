@@ -7,8 +7,8 @@
 
 ## Context
 
-`TBigInteger` wrote a value's digits by dividing the whole value once for each group of them, and read a text by
-multiplying the value so far once for each digit. Both take time with the square of the length: 80,000 decimal digits
+`TBigInteger` wrote a value's digits by dividing the whole value once for each of them, and read a text by multiplying
+the value so far once for each digit. Both take time with the square of the length: 80,000 decimal digits
 took about three seconds in each direction.
 
 ## Decision
@@ -22,7 +22,8 @@ directions:
 - Products of 32 limbs or more use Karatsuba's method, for any base up to 2^32. `BigInt` multiplication shares it.
 - A power-of-two radix reads or writes the bits, without `ConvertBase`.
 
-Measured for a decimal text, in milliseconds of processor time:
+Three designs, measured for a decimal text in milliseconds of processor time. The first divides the whole value once
+for each group of nine digits instead of each digit:
 
 | Digits | A division of the whole for each group | Halves by long division | Halves in the target base |
 |---|---|---|---|
@@ -39,6 +40,6 @@ multiplication to keep.
 
 - A conversion takes time that grows as about n^1.58 for long texts, not as n².
 - `DivModMagnitudes` is no part of a conversion, so its speed does not bound one.
-- A product of long factors needs scratch memory of twice the shorter one's length. It is outside the heap and not
-  counted against the memory limit, as the other rows of a `TBigInteger` operation are not.
+- A product of long factors needs scratch memory of about four times the shorter one's length. It is outside the heap
+  and not counted against the memory limit, as the other rows of a `TBigInteger` operation are not.
 - Conversions and products look at the run's limits after `LOOK_WORK` limb steps, however the number is split.

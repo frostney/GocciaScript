@@ -904,6 +904,7 @@ type
   end;
   TICUFieldSpanArray = array of TICUFieldSpan;
   TIndexArray = array of Integer;
+  TSortKeyArray = array of Int64;
   TICUFieldTypeMapper = function(AField: Integer): string;
 
 var
@@ -1351,7 +1352,7 @@ end;
 
 { ASpans grows ahead of ACount: whoever collects the spans cuts it to ACount }
 procedure AppendFieldSpan(var ASpans: TICUFieldSpanArray; var ACount: Integer;
-  ACategory, AField, AStartIndex, AEndIndex: Integer);
+  const ACategory, AField, AStartIndex, AEndIndex: Integer);
 begin
   if AEndIndex <= AStartIndex then
     Exit;
@@ -1428,66 +1429,107 @@ begin
   end;
 end;
 
-{ Where the spans cut a text of ALength characters: the start of each segment,
-  then ALength. AFirstAt gives, for each position, the first segment that
-  starts there or later }
-function SegmentStarts(const ASpans: TICUFieldSpanArray; ALength: Integer;
-  out AFirstAt: TIndexArray): TIndexArray;
+{ Heap sort, whose time the order of the keys cannot raise }
+procedure SortKeys(var AKeys: TSortKeyArray);
 var
-  Cuts: array of Boolean;
-  I, Count: Integer;
+  Key: Int64;
+  Count, Root, Parent, Child: Integer;
 begin
-  SetLength(Cuts, ALength + 1);
-  Cuts[0] := True;
-  Cuts[ALength] := True;
+  Count := Length(AKeys);
+  Root := Count div 2;
+  while Count > 1 do
+  begin
+    if Root > 0 then
+    begin
+      Dec(Root);
+      Key := AKeys[Root];
+    end
+    else
+    begin
+      Dec(Count);
+      Key := AKeys[Count];
+      AKeys[Count] := AKeys[0];
+    end;
+    Parent := Root;
+    Child := 2 * Parent + 1;
+    while Child < Count do
+    begin
+      if (Child + 1 < Count) and (AKeys[Child + 1] > AKeys[Child]) then
+        Inc(Child);
+      if AKeys[Child] <= Key then
+        Break;
+      AKeys[Parent] := AKeys[Child];
+      Parent := Child;
+      Child := 2 * Parent + 1;
+    end;
+    AKeys[Parent] := Key;
+  end;
+end;
+
+{ Where the spans cut a text of ALength characters: the start of each segment,
+  then ALength }
+function SegmentStarts(const ASpans: TICUFieldSpanArray;
+  const ALength: Integer): TIndexArray;
+var
+  Cuts: TSortKeyArray;
+  I, CutCount, Count: Integer;
+begin
+  SetLength(Cuts, 2 * Length(ASpans) + 2);
+  Cuts[0] := 0;
+  Cuts[1] := ALength;
+  CutCount := 2;
   for I := 0 to High(ASpans) do
     if (ASpans[I].StartIndex >= 0) and (ASpans[I].EndIndex <= ALength) then
     begin
-      Cuts[ASpans[I].StartIndex] := True;
-      Cuts[ASpans[I].EndIndex] := True;
+      Cuts[CutCount] := ASpans[I].StartIndex;
+      Cuts[CutCount + 1] := ASpans[I].EndIndex;
+      Inc(CutCount, 2);
     end;
+  SetLength(Cuts, CutCount);
+  SortKeys(Cuts);
 
-  SetLength(AFirstAt, ALength + 1);
-  SetLength(Result, Min(2 * Length(ASpans), ALength - 1) + 2);
+  SetLength(Result, CutCount);
   Count := 0;
-  for I := 0 to ALength do
-  begin
-    AFirstAt[I] := Count;
-    if Cuts[I] then
+  for I := 0 to High(Cuts) do
+    if (Count = 0) or (Cuts[I] <> Result[Count - 1]) then
     begin
-      Result[Count] := I;
+      Result[Count] := Cuts[I];
       Inc(Count);
     end;
-  end;
   SetLength(Result, Count);
+end;
+
+{ The first segment that starts at APosition or later }
+function SegmentAt(const AStarts: TIndexArray;
+  const APosition: Integer): Integer;
+var
+  After, Middle: Integer;
+begin
+  Result := 0;
+  After := Length(AStarts);
+  while Result < After do
+  begin
+    Middle := (Result + After) div 2;
+    if AStarts[Middle] < APosition then
+      Result := Middle + 1
+    else
+      After := Middle;
+  end;
 end;
 
 { The spans' indexes, the shortest span first and equal ones in their order }
 function SpansByLength(const ASpans: TICUFieldSpanArray): TIndexArray;
 var
-  Places: TIndexArray;
-  I, Longest, SpanLength, Place, Count: Integer;
+  Keys: TSortKeyArray;
+  I: Integer;
 begin
-  Longest := 0;
+  SetLength(Keys, Length(ASpans));
   for I := 0 to High(ASpans) do
-    Longest := Max(Longest, ASpans[I].EndIndex - ASpans[I].StartIndex);
-  SetLength(Places, Longest + 1);
-  for I := 0 to High(ASpans) do
-    Inc(Places[ASpans[I].EndIndex - ASpans[I].StartIndex]);
-  Place := 0;
-  for I := 0 to Longest do
-  begin
-    Count := Places[I];
-    Places[I] := Place;
-    Inc(Place, Count);
-  end;
+    Keys[I] := (Int64(ASpans[I].EndIndex - ASpans[I].StartIndex) shl 32) or I;
+  SortKeys(Keys);
   SetLength(Result, Length(ASpans));
-  for I := 0 to High(ASpans) do
-  begin
-    SpanLength := ASpans[I].EndIndex - ASpans[I].StartIndex;
-    Result[Places[SpanLength]] := I;
-    Inc(Places[SpanLength]);
-  end;
+  for I := 0 to High(Keys) do
+    Result[I] := Integer(Keys[I] and $FFFFFFFF);
 end;
 
 { For each segment the index of the span of ACategory, and of AField unless it
@@ -1495,8 +1537,8 @@ end;
   ASpans when AOrder is nil: each span takes the segments no earlier one took,
   and Next leads past those, so no segment is looked at for every span }
 function ContainingSpans(const ASpans: TICUFieldSpanArray;
-  const AOrder: TIndexArray; ACategory, AField: Integer;
-  const AStarts, AFirstAt: TIndexArray): TIndexArray;
+  const AOrder: TIndexArray; const ACategory, AField: Integer;
+  const AStarts: TIndexArray): TIndexArray;
 var
   Next: TIndexArray;
   SegmentCount, I, SpanIndex, Segment: Integer;
@@ -1528,9 +1570,9 @@ begin
       SpanIndex := AOrder[I];
     if (ASpans[SpanIndex].Category <> ACategory) or
        ((AField >= 0) and (ASpans[SpanIndex].Field <> AField)) or
-       (ASpans[SpanIndex].StartIndex > High(AFirstAt)) then
+       (ASpans[SpanIndex].StartIndex > AStarts[SegmentCount]) then
       Continue;
-    Segment := NextFree(AFirstAt[Max(ASpans[SpanIndex].StartIndex, 0)]);
+    Segment := NextFree(SegmentAt(AStarts, ASpans[SpanIndex].StartIndex));
     while (Segment < SegmentCount) and
       (AStarts[Segment + 1] <= ASpans[SpanIndex].EndIndex) do
     begin
@@ -1541,8 +1583,9 @@ begin
   end;
 end;
 
-function SegmentPartType(const ASpans: TICUFieldSpanArray; ASpanIndex: Integer;
-  const AValue: string; AMapper: TICUFieldTypeMapper): string;
+function SegmentPartType(const ASpans: TICUFieldSpanArray;
+  const ASpanIndex: Integer; const AValue: string;
+  const AMapper: TICUFieldTypeMapper): string;
 begin
   if (ASpanIndex < 0) or (ASpans[ASpanIndex].Field < 0) then
     Exit('literal');
@@ -1559,16 +1602,15 @@ function BuildPartsFromFieldSpans(const AFormatted: string;
   const ASpans: TICUFieldSpanArray; AFieldCategory, ARangeSpanCategory: Integer;
   AMapper: TICUFieldTypeMapper; out AParts: TIntlFormatPartArray): Boolean;
 var
-  Starts, FirstAt, FieldSpans, RangeSpans: TIndexArray;
+  Starts, FieldSpans, RangeSpans: TIndexArray;
   I, Count: Integer;
   Value, Source: string;
 begin
-  Starts := SegmentStarts(ASpans, Length(AFormatted), FirstAt);
+  Starts := SegmentStarts(ASpans, Length(AFormatted));
   FieldSpans := ContainingSpans(ASpans, SpansByLength(ASpans), AFieldCategory,
-    -1, Starts, FirstAt);
+    -1, Starts);
   if ARangeSpanCategory <> 0 then
-    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, -1, Starts,
-      FirstAt);
+    RangeSpans := ContainingSpans(ASpans, nil, ARangeSpanCategory, -1, Starts);
 
   SetLength(AParts, Length(FieldSpans));
   Count := 0;
@@ -1597,7 +1639,7 @@ function BuildRelativeTimePartsFromFieldSpans(const AFormatted: string;
   out AParts: TIntlFormatPartArray): Boolean;
 var
   Spans: TICUFieldSpanArray;
-  Starts, FirstAt, NumberSpans, NumericSpans: TIndexArray;
+  Starts, NumberSpans, NumericSpans: TIndexArray;
   I, SpanCount, Count: Integer;
   PartType, Value: string;
 begin
@@ -1614,11 +1656,11 @@ begin
     end;
   SetLength(Spans, SpanCount);
 
-  Starts := SegmentStarts(Spans, Length(AFormatted), FirstAt);
+  Starts := SegmentStarts(Spans, Length(AFormatted));
   NumberSpans := ContainingSpans(Spans, SpansByLength(Spans),
-    UFIELD_CATEGORY_NUMBER, -1, Starts, FirstAt);
+    UFIELD_CATEGORY_NUMBER, -1, Starts);
   NumericSpans := ContainingSpans(Spans, nil, UFIELD_CATEGORY_RELATIVE_DATETIME,
-    UDAT_REL_NUMERIC_FIELD, Starts, FirstAt);
+    UDAT_REL_NUMERIC_FIELD, Starts);
 
   SetLength(AParts, Length(NumberSpans));
   Count := 0;

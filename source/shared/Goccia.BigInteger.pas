@@ -424,13 +424,13 @@ begin
     LookAtLimits(ALook);
 end;
 
-function NewLimitLook(const AStep: TBigIntegerStep;
-  const AAsksAbort: Boolean): TLimitLook;
+procedure StartLimitLook(out ALook: TLimitLook; const AStep: TBigIntegerStep;
+  const AAsksAbort: Boolean); {$IFDEF FPC}inline;{$ENDIF}
 begin
-  Result.Step := AStep;
-  Result.AsksAbort := AAsksAbort;
-  Result.Stopped := False;
-  Result.Work := 0;
+  ALook.Step := AStep;
+  ALook.AsksAbort := AAsksAbort;
+  ALook.Stopped := False;
+  ALook.Work := 0;
 end;
 
 procedure TrimLimbs(var ALimbs: TLimbArray);
@@ -445,15 +445,26 @@ begin
 end;
 
 {$Q-}{$R-}
-{ ADest := AX * AY in base 2^32, ADest a buffer of AXCount + AYCount limbs }
+{ ADest := AX * AY in base 2^32, ADest a buffer of AXCount + AYCount limbs
+  and neither factor empty }
 procedure MultiplyRowsBinary(const ADest, AX: PLimb; const AXCount: Integer;
   const AY: PLimb; const AYCount: Integer; var ALook: TLimitLook);
 var
   I, J: Integer;
   Factor, Product, Carry: UInt64;
 begin
-  FillChar(ADest^, (AXCount + AYCount) * SizeOf(Cardinal), 0);
-  for I := 0 to AXCount - 1 do
+  { the first row starts the product and the others are added to it }
+  SpendWork(ALook, AYCount);
+  Factor := AX[0];
+  Carry := 0;
+  for J := 0 to AYCount - 1 do
+  begin
+    Product := Factor * AY[J] + Carry;
+    ADest[J] := Cardinal(Product);
+    Carry := Product shr LIMB_BITS;
+  end;
+  ADest[AYCount] := Cardinal(Carry);
+  for I := 1 to AXCount - 1 do
   begin
     SpendWork(ALook, AYCount);
     if ALook.Stopped then
@@ -1067,7 +1078,7 @@ begin
   AValue := Zero;
   if ACount <= 0 then
     Exit(False);
-  Look := NewLimitLook(nil, True);
+  StartLimitLook(Look, nil, True);
   AValue.FLimbs := LimbsOfDigits(ADigits, ACount, ARadix, Look, Result);
   Result := Result and not Look.Stopped;
   AValue.Normalize;
@@ -1091,7 +1102,7 @@ begin
   Valid := Start <= Length(AText);
   if Valid then
   begin
-    Look := NewLimitLook(AStep, False);
+    StartLimitLook(Look, AStep, False);
     Result.FLimbs := LimbsOfDigits(@AText[Start], Length(AText) - Start + 1,
       ARadix, Look, Valid);
   end;
@@ -1276,7 +1287,7 @@ begin
     raise Exception.Create('Invalid radix');
 
   { the digits fill a buffer from its end }
-  Look := NewLimitLook(nil, True);
+  StartLimitLook(Look, nil, True);
   Bits := BitsPerDigit(ARadix);
   {$Q-}{$R-}
   if Bits > 0 then
@@ -1425,6 +1436,14 @@ begin
   Result := Add(AOther.Negate);
 end;
 
+{ Apart from Multiply, which would otherwise clean up a temporary array after
+  every short product }
+procedure MultiplyLongFactors(var AProduct: TLimbArray;
+  const AX, AY: TLimbArray; var ALook: TLimitLook);
+begin
+  AProduct := MultiplyLimbs(AX, AY, LIMB_BASE, ALook);
+end;
+
 function TBigInteger.Multiply(const AOther: TBigInteger): TBigInteger;
 var
   Count, OtherCount: Integer;
@@ -1447,9 +1466,9 @@ begin
     Exit;
   end;
 
-  Look := NewLimitLook(nil, True);
+  StartLimitLook(Look, nil, True);
   if Min(Count, OtherCount) >= KARATSUBA_LIMBS then
-    Result.FLimbs := MultiplyLimbs(FLimbs, AOther.FLimbs, LIMB_BASE, Look)
+    MultiplyLongFactors(Result.FLimbs, FLimbs, AOther.FLimbs, Look)
   else
   begin
     { what MultiplyLimbs does, without the arrays it may need }

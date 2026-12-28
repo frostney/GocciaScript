@@ -2215,8 +2215,8 @@ console.log("BigInt texts, nested joins and formatToParts (time that follows the
   // long numbers; one of 16 limbs, about 154 digits, or fewer is not split.
   // On x86-64 Linux most runs give 3.6 to 4.2 for toString(10) and 4.1 to 4.6
   // for BigInt(text); dividing or multiplying the whole number for each digit
-  // gave 9.3 and 9.4 or more. The nested join gives 1.1 to 2.3, and mostly
-  // gave 5.6 or more.
+  // gave 9.3 and 8.0 or more. The nested join gives 1.1 to 2.6, and gave 5.4
+  // or more.
   const tmp = mkdtemp("goccia-native-growth-");
   try {
     const timeout = 120_000;
