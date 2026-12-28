@@ -12066,7 +12066,7 @@ await section("TestRunner: --output=json reports compile, load, and limit error 
         ].join("\n"),
         expectedType: "SyntaxError",
         expectedLine: 2,
-        expectedColumn: 11,
+        expectedColumn: 15,
         expectedErrorMessage: "Duplicate parameter name not allowed",
       },
       {

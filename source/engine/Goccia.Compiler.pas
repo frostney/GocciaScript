@@ -5789,12 +5789,18 @@ begin
 end;
 
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, PrevReg, Names, I, T, S, J: Integer;
+var Save, Obj, Reg, PrevReg, Names, I, T, S, J, K: Integer;
   { the previous member's value is a Number the compiler knows (a numeric literal, or an auto-initialized member
     counted from one), and which }
   PrevKnown: Boolean; PrevValue: Double;
   Lit: TGocciaLiteralExpression;
+  { whether each member's value is one the compiler cannot see is a Number or a String }
+  Unknown: array of Boolean;
+  Allowed: array[0..2] of Integer;
+const
+  AllowedTypes: array[0..3] of UnicodeString = ('number', 'string', 'symbol', 'bigint');
 begin
+  SetLength(Unknown, Length(D.Members));
   Save := FS.FreeReg;
   Obj := AllocReg;
   Emit(Ins(opNewObj, Obj, 0, Min(Length(D.Members), 60)));
@@ -5813,13 +5819,16 @@ begin
   begin
     if D.Members[I].IsBinding then Reg := DeclareLocalInternal(D.Members[I].Name, True)
     else Reg := AllocReg;
+    Unknown[I] := False;
     if Assigned(D.Members[I].Initializer) then
     begin
       ExprTo(D.Members[I].Initializer, Reg);
       PrevKnown := False;
+      Unknown[I] := True;
       if D.Members[I].Initializer is TGocciaLiteralExpression then
       begin
         Lit := TGocciaLiteralExpression(D.Members[I].Initializer);
+        Unknown[I] := not (Lit.Kind in [lkNumber, lkString]);
         if Lit.Kind = lkNumber then
         begin
           PrevKnown := True;
@@ -5861,6 +5870,35 @@ begin
     Emit(Ins(opDefEnumMember, Obj, Reg, NewIC(D.Members[I].Name)));
     PrevReg := Reg;
   end;
+  { Each member must be a Number, String, Symbol or BigInt (TC39 proposal-enum, as GocciaScript has it), looked at
+    once every initializer has run, in declaration order: a member whose value the compiler cannot see is a Number
+    or a String is read from the enum, as enumFinalize (builtins5.js) reads it, and its TypeError is at its
+    initializer (#2932). A member is neither writable nor configurable, so in compiled code its own register holds
+    the same value, but in a file whose definitions were pointed elsewhere only the enum's property is what the enum
+    holds. enumFinalize checks the values again, which only bytecode compiled before this check can fail. }
+  for I := 0 to High(D.Members) do
+    if Unknown[I] then
+    begin
+      T := AllocReg;
+      S := AllocReg;
+      Emit(Ins(opGetProp, T, Obj, NewIC(D.Members[I].Name)));
+      Emit(Ins(opTypeof, T, T, 0));
+      for K := 0 to High(Allowed) do
+      begin
+        LoadString(AllowedTypes[K], S);
+        Allowed[K] := EmitJ(opJSEq, T, S);
+      end;
+      LoadString(AllowedTypes[High(AllowedTypes)], S);
+      J := EmitJ(opJSEq, T, S);
+      if D.Members[I].InitializerOffset > 0 then
+        NoteOffset(D.Span, D.Members[I].InitializerOffset)
+      else
+        NoteOffset(D.Span, D.Members[I].Initializer.Span.StartOffset);
+      Emit(Ins(opThrowConst, 0, 4, AtomConst(UnicodeString(Format(SErrorEnumMemberType, [D.Members[I].Name])))));
+      for K := 0 to High(Allowed) do PatchHere(Allowed[K]);
+      PatchHere(J);
+      FreeTo(T);
+    end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
   LoadString(D.Name, Reg);

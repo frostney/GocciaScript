@@ -51,6 +51,28 @@ describe("the forms a return type is enforced for", () => {
       expect(() => f(undefined)).toThrow(TypeError);
     }
   });
+
+  test("a function, tuple or array type whose first name is `is` makes no predicate and refuses a primitive", () => {
+    const fn = () => 0;
+    const one = (value): (is: number) => number => value;
+    const defaulted = (value): (is = a > b) => number => value;
+    const optional = (value): (is?: number) => number => value;
+    const generic = (value): <is>(x: is) => is => value;
+    const tuple = (value): [is: number] => value;
+    const list = (value): (is)[] => value;
+    for (const f of [one, defaulted, optional, generic]) {
+      expect(() => f(5)).toThrow(TypeError);
+      expect(f(fn)).toBe(fn);
+    }
+    for (const f of [tuple, list]) {
+      expect(() => f(5)).toThrow(TypeError);
+      expect(f([1])).toEqual([1]);
+    }
+    class Box {
+      m(): (is: number) => number { return 5; }
+    }
+    expect(() => new Box().m()).toThrow(TypeError);
+  });
 });
 
 describe("return types that stay unenforced", () => {
