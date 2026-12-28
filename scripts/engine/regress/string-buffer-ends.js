@@ -64,9 +64,9 @@ for (let step = 0; step < STEPS && bad === 0; step++) {
     vs[i] = prepend(pieces[p], vs[j]); ms[i] = pieceUnits[p].concat(ms[j]);
     vs[j] = append(vs[j], pieces[q]); ms[j] = ms[j].concat(pieceUnits[q]);
   }
-  // keep the strings short enough to check every step
-  for (let v = 0; v < N; v++) if (ms[v].length > CAP) { vs[v] = pieces[p]; ms[v] = pieceUnits[p]; }
   for (let v = 0; v < N; v++) same(v, 'step ' + step);
+  // keep the strings short enough to check every step (after the check, so a step's result is always compared)
+  for (let v = 0; v < N; v++) if (ms[v].length > CAP) { vs[v] = pieces[p]; ms[v] = pieceUnits[p]; }
   if (step % 50 === 49) {
     // compares and keys as the same text made flat
     const flat = String.fromCharCode.apply(null, ms[i]);
