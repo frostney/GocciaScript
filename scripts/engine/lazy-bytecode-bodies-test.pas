@@ -5,7 +5,8 @@ program LazyBytecodeBodiesTest;
   what; only the called functions' bodies are read, so the load takes far less memory; a class is read with its field
   initializers; aloWithoutSource leaves the source texts out, and Function.prototype.toString answers as for a built-in.
   A damaged body is a SyntaxError at each call of its function, nothing of it runs or stays, and the rest of the program
-  does run. A damage to what a closure is made from is refused by the load.
+  does run. A damage to what a closure is made from is refused by the load. The run's limits stop the reading of a body,
+  and a later call reads it.
   Prints "Lazy bytecode bodies: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -45,6 +46,12 @@ const
     'globalThis.source = () => twice.toString();' + #10 +
     'function damaged() { const inner = () => order; inner().push("damaged body ran"); return "ran"; }' + #10 +
     'globalThis.damaged = damaged;' + #10 +
+    { functions of other kinds, each with a constant of its own to damage: MARKS }
+    'globalThis.inAsync = async () => 90071992547409931n;' + #10 +
+    'globalThis.inGenerator = () => [...(function* () { yield 90071992547409932n; })()];' + #10 +
+    'globalThis.inGetter = () => ({ get it() { return 90071992547409933n; } }).it;' + #10 +
+    'globalThis.inField = () => new (class { first = 1; value = 90071992547409934n; })().value;' + #10 +
+    'globalThis.inFieldFunction = () => new (class { value = (() => 90071992547409935n)(); })().value;' + #10 +
     'globalThis.log = () => order.join();' + #10;
   ANSWERS = '[42,2,6,[0,1,2],8,"base!",[9,10],1,"a|b|c1,2","thrown",["static","finally"],2,"unused","function"]';
 
@@ -111,14 +118,14 @@ begin
   end;
 end;
 
-{ whether a load takes ABytes }
-function Loads(const ABytes: TBytes; AOptions: TGocciaArtifactLoadOptions): Boolean;
+{ why a load refuses ABytes, '' when it takes them }
+function Refusal(const ABytes: TBytes; AOptions: TGocciaArtifactLoadOptions): UnicodeString;
 var
   A: TGocciaArtifact;
-  Err: UnicodeString;
 begin
-  Err := '';
-  Result := LoadArtifact(PByte(ABytes), Length(ABytes), '/program.js', 0, A, Err, AOptions);
+  Result := '';
+  if LoadArtifact(PByte(ABytes), Length(ABytes), '/program.js', 0, A, Result, AOptions) then Exit('');
+  Check(Result <> '', 'a load refused without a reason');
 end;
 
 function Run(AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
@@ -160,6 +167,30 @@ begin
   raise Exception.Create('no function ' + AName);
 end;
 
+{ where the only text AText of the file is }
+function TextAt(const ABytes: TBytes; const AText: UnicodeString): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to Length(ABytes) - 4 - Length(AText) * SizeOf(WideChar) do
+    if (PInteger(@ABytes[I])^ = Length(AText)) and
+      CompareMem(@ABytes[I + 4], PWideChar(AText), Length(AText) * SizeOf(WideChar)) then
+    begin
+      Check(Result < 0, 'the file has more than one text ' + AText);
+      Result := I;
+    end;
+  Check(Result >= 0, 'the file has no text ' + AText);
+end;
+
+{ the functions a run of ASource leaves in the engine }
+function Left(AEngine: TGocciaEngine; const ASource: UnicodeString; out AAnswer: UnicodeString): Integer;
+begin
+  Result := TemplateMark;
+  AAnswer := Run(AEngine, ASource);
+  Result := TemplateMark - Result;
+end;
+
 { what the call ASource throws }
 function Thrown(AEngine: TGocciaEngine; const ASource: UnicodeString): UnicodeString;
 begin
@@ -171,16 +202,24 @@ const
     'the length of its body');
   { the ways to a call, each twice in one script: a refused function must not run at the second }
   CALLS: array[0..2] of UnicodeString = ('damaged()', 'damaged.call(null)', 'new damaged()');
+  { the functions of other kinds and the constants to damage in them }
+  MARKED: array[0..4] of UnicodeString = ('inAsync', 'inGenerator', 'inGetter', 'inField', 'inFieldFunction');
+  MARKS: array[0..4] of UnicodeString = ('90071992547409931', '90071992547409932', '90071992547409933',
+    '90071992547409934', '90071992547409935');
+  { a BigInt that takes far longer to read than SHORT_MS }
+  LONG_DIGITS = 150000;
+  SHORT_MS = 30;
 
 var
   E: TGocciaEngine;
   Bytes, Damaged: TBytes;
   Compiled: TGocciaRunResult;
-  Err, Answer: UnicodeString;
+  Err, Answer, Reason, Script: UnicodeString;
+  R: TGocciaRunResult;
   Profile: TLangProfile;
   Whole, Later, Inner: PFuncTemplate;
   Before, WholeKept, LaterKept: PtrInt;
-  Waiting, WaitingAfter, WereRead, All, I, At, BodyEnd, N, Mark: Integer;
+  Waiting, WaitingAfter, WereRead, All, I, At, BodyEnd, N, Mark, Expected: Integer;
 begin
   E := TGocciaEngine.Create;
   try
@@ -254,34 +293,70 @@ begin
         Damaged := Resized(Damaged, BodyEnd, 0, 4);
         PInteger(@Damaged[At - 4])^ := BodyEnd + 4 - At;
       end;
-      Check(not Loads(Damaged, []), 'a whole load accepts a function damaged in ' + DAMAGE[I]);
+      Reason := Refusal(Damaged, []);
+      Check(Reason <> '', 'a whole load accepts a function damaged in ' + DAMAGE[I]);
       for N := 0 to High(CALLS) do
       begin
         Later := LoadAndRun(Damaged, [aloLazyBodies]);
-        Answer := Run(E, '(() => { let said = ""; for (let i = 0; i < 2; i++) { try { ' + CALLS[N] +
-          '; said += "ran "; } catch (e) { said += e.name + " "; } } return said; })()');
-        Check(Answer = 'SyntaxError SyntaxError ', CALLS[N] + ' of a function damaged in ' + DAMAGE[I] + ': ' + Answer);
+        Script := '(() => { let said = ""; for (let i = 0; i < 2; i++) { try { ' + CALLS[N] +
+          '; said += "ran "; } catch (e) { said += e.name + ": " + e.message + "; "; } } return said; })()';
+        { the calling script's own functions, as when it throws for another reason }
+        Expected := Left(E, StringReplace(Script, 'damaged', 'nothing', []), Answer);
+        Mark := Left(E, Script, Answer);
+        Check(Answer = 'SyntaxError: ' + Reason + '; SyntaxError: ' + Reason + '; ', CALLS[N] +
+          ' of a function damaged in ' + DAMAGE[I] + ': ' + Answer);
+        Check(Mark = Expected, 'a call of a function damaged in ' + DAMAGE[I] + ' leaves functions: ' +
+          IntToStr(Mark - Expected));
         Inner := ChildNamed(Later, 'damaged');
         Check((Inner^.Lazy <> nil) and not Inner^.FastCall and (Inner^.Code = nil) and (Inner^.Children = nil),
           'something stays of a function damaged in ' + DAMAGE[I]);
-        Mark := TemplateMark;
-        Answer := Run(E, '(() => { let last; for (let i = 0; i < 1000; i++) try { damaged(); } catch (e) { last = e.message; }' +
-          ' return last; })()');
-        Check(TemplateMark - Mark < 10, 'calls of a function damaged in ' + DAMAGE[I] + ' leave functions: ' +
-          IntToStr(TemplateMark - Mark));
-        Check(Thrown(E, 'damaged()') = 'SyntaxError: ' + Answer, 'another message at a later call: ' + Answer);
+        Check(Thrown(E, 'damaged()') = 'SyntaxError: ' + Reason, 'another message at a later call');
       end;
       Check(Run(E, 'log()') = 'static', 'a damaged function ran: ' + Run(E, 'log()'));
       Answer := Run(E, 'answers()');
       Check(Answer = ANSWERS, 'the rest of a program with a damaged function: ' + Answer);
     end;
 
+    { the same in functions of other kinds, whose bodies are read with the function around them or on their own }
+    for I := 0 to High(MARKED) do
+    begin
+      LoadAndRun(Bytes, [aloLazyBodies]);
+      Script := MARKED[I] + '()';
+      if I = 0 then Script := 'typeof ' + Script;
+      Answer := Run(E, 'String(' + Script + ')');
+      if I = 0 then Check(Answer = 'object', MARKED[I] + ' answers ' + Answer)
+      else Check(Answer = MARKS[I], MARKED[I] + ' answers ' + Answer);
+      Damaged := Copy(Bytes, 0, Length(Bytes));
+      PWideChar(@Damaged[TextAt(Damaged, MARKS[I]) + 4])^ := 'x';
+      Reason := Refusal(Damaged, []);
+      Check(Reason <> '', 'a whole load accepts a damaged constant ' + MARKED[I]);
+      LoadAndRun(Damaged, [aloLazyBodies]);
+      { an async function's refusal is thrown by the call: there is no promise yet }
+      for N := 1 to 2 do
+        Check(Thrown(E, Script) = 'SyntaxError: ' + Reason, MARKED[I] + ' with a damaged constant: ' + Thrown(E, Script));
+      Answer := Run(E, 'answers()');
+      Check(Answer = ANSWERS, 'the rest of a program with a damaged constant ' + MARKED[I] + ': ' + Answer);
+    end;
+
     { a function without a name, which its closure would hold: both loads refuse it }
     At := HeadAt(Bytes, 'damaged', At);
     Damaged := Resized(Bytes, At + 4, Length('damaged') * SizeOf(WideChar), 0);
     PInteger(@Damaged[At])^ := -1;
-    Check(not Loads(Damaged, []), 'a whole load accepts a function without a name');
-    Check(not Loads(Damaged, [aloLazyBodies]), 'a load that leaves the bodies accepts a function without a name');
+    Check(Refusal(Damaged, []) <> '', 'a whole load accepts a function without a name');
+    Check(Refusal(Damaged, [aloLazyBodies]) <> '', 'a load that leaves the bodies accepts a function without a name');
+
+    { a body that takes long to read: the run's deadline stops it, and a call without one reads it }
+    if not E.CompileArtifact('/program.js', 'globalThis.long = () => typeof 1' + StringOfChar(WideChar('7'), LONG_DIGITS) +
+      'n;', Bytes, Compiled) then raise Exception.Create('compile: ' + Compiled.ErrorMessage);
+    Later := LoadAndRun(Bytes, [aloLazyBodies]);
+    E.TimeoutMs := SHORT_MS;
+    R := E.Run('/caller.js', 'long()');
+    E.TimeoutMs := 0;
+    Check(not R.Ok and (R.Aborted = gaTimeout), 'a body that takes long to read, with a deadline: ' + R.ResultText +
+      R.ErrorMessage);
+    Check(Later^.Children[0]^.Lazy <> nil, 'the deadline came only after the body was read');
+    Answer := Run(E, 'long()');
+    Check(Answer = 'bigint', 'a body whose reading a deadline stopped: ' + Answer);
   finally
     E.Free;
   end;

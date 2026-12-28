@@ -66,9 +66,11 @@ type
     aloKeepSuspensionLiveness,
     { Data stays where it is, unchanged, until this thread's engine is done with (a host's own bytecode, linked into
       its program): a function in it is read and verified on its first call, a class constructor and a field initializer
-      with what holds it. A body the reader or the verifier refuses is that call's SyntaxError. }
+      with what holds it. A body the reader or the verifier refuses is that call's SyntaxError. The run's limits stop
+      the reading of a body as they stop the compile of one. }
     aloLazyBodies,
-    { the functions' source texts are left out: Function.prototype.toString answers as for a built-in }
+    { the functions' source texts are left out: they count as built-ins wherever a function's text tells the two
+      apart (Function.prototype.toString, a pattern's constructor, a class in the console) }
     aloWithoutSource);
   TGocciaArtifactLoadOptions = set of TGocciaArtifactLoadOption;
 
@@ -99,7 +101,7 @@ implementation
 
 uses
   TypInfo, Goccia.BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
-  Goccia.Lazy, Goccia.ThreadState, Goccia.TextSemantics, Goccia.StringHash;
+  Goccia.Lazy, Goccia.NativeLimits, Goccia.ThreadState, Goccia.TextSemantics, Goccia.StringHash;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -509,6 +511,8 @@ type
     function U64: QWord;
     { a count of items at least MinBytes each, checked against what is left }
     function Count(MinBytes: Integer): Integer;
+    { the length of a text in UTF-16 units, 0 for none; all of it is there }
+    function TextLen: Integer;
     function Text: UnicodeString;
     { past a text, unread }
     procedure SkipText;
@@ -518,16 +522,6 @@ type
 procedure Fail(const Msg: string);
 begin
   raise EGocciaArtifact.Create(Msg);
-end;
-
-procedure TReader.SkipText;
-var N: Integer;
-begin
-  N := I32;
-  if N < -1 then Fail('invalid string length in bytecode file');
-  if N <= 0 then Exit;
-  Need(Int64(N) * 2);
-  Inc(P, N * 2);
 end;
 
 procedure TReader.Need(N: Int64);
@@ -547,16 +541,24 @@ begin
   Need(Int64(Result) * MinBytes);
 end;
 
+function TReader.TextLen: Integer;
+begin
+  Result := I32;
+  if Result < -1 then Fail('invalid string length in bytecode file');
+  if Result < 0 then Exit(0);
+  Need(Int64(Result) * 2);
+end;
+
+procedure TReader.SkipText;
+begin
+  Inc(P, TextLen * 2);
+end;
+
 function TReader.Text: UnicodeString;
 var N: Integer;
 begin
-  N := I32;
-  if N <= 0 then
-  begin
-    if N < -1 then Fail('invalid string length in bytecode file');
-    Exit('');
-  end;
-  Need(Int64(N) * 2);
+  N := TextLen;
+  if N = 0 then Exit('');
   SetLength(Result, N);
   Move(P^, Result[1], N * 2);
   Inc(P, N * 2);
@@ -662,9 +664,8 @@ begin
   FieldInitIdx := R.I32;
   if FieldInitIdx < -1 then Fail('invalid field initializer in bytecode file');
   if (FieldInitIdx >= 0) and (Depth = 1) then Fail('field initializer on a top level in bytecode file');
-  Rest := R.P + SizeOf(Integer);
   Len := R.Count(1);
-  Inc(Rest, Len);
+  Rest := R.P + Len;
   if (aloLazyBodies in St.Options) and (Depth > 1) and not T^.IsClassCtor then
   begin
     New(Stub);
@@ -685,7 +686,7 @@ end;
 { what a function's head leaves: its code, tables and functions. T cannot be called before VerifyTree finishes it }
 procedure ReadBody(var R: TReader; St: TLoadState; T: PFuncTemplate; Depth: Integer);
 var I, N, Site: Integer; Ins_, Bits: QWord; Kind, B: Byte; BigText: UnicodeString; P: PStr; FI: array of Integer;
-  Init: PFuncTemplate;
+  Init: PFuncTemplate; Step: TBigIntegerStep;
 begin
   T^.CodeLen := R.Count(8);
   T^.EntryPC := R.I32;
@@ -742,7 +743,9 @@ begin
         begin
           BigText := R.Text;
           if not ValidBigIntText(BigText) then Fail('invalid BigInt constant in bytecode file');
-          T^.Consts[I] := BigToValue(TBigInteger.FromDecimalString(string(BigText)), True);
+          { a long one takes a while, and a body is read while its caller runs }
+          if aloLazyBodies in St.Options then Step := @CheckCompileLimitsNow else Step := nil;
+          T^.Consts[I] := BigToValue(TBigInteger.FromDecimalString(string(BigText), Step), True);
         end;
     else
       Fail('unknown constant kind in bytecode file');
@@ -1439,20 +1442,29 @@ begin
   try
     try
       ReadStubBody(T);
+      { it waits for nothing now, which VerifyTree finishes it as; a refusal puts the stub back }
+      T^.Lazy := nil;
       VerifyTree(T, False);
-      DropStub(T);
-      { finished again as a function that waits for nothing (a simple getter's cache) }
-      FinishTemplate(T);
+      Dispose(Stub);
     except
       on E: Exception do
       begin
-        { nothing of what was read stays: the function is again the head that waits, and each later call is refused with
-          the same message }
+        { nothing of what was read stays: the function is again the head that waits }
         T^ := Head;
         FreeTemplatesFrom(Mark);
         if IsEngineFault(E) then raise;
-        Stub^.Refusal := UnicodeString(E.Message);
-        Result := ThrowError('SyntaxError', Stub^.Refusal);
+        { the run's limits stopped the reading, or it failed after they were spent: the error is the abort's, as for a
+          first call's compile (Goccia.Eval LazyCompileIn) }
+        if (E is ECompileStopped) or CompileStopDue(True) then
+          Result := ThrowError(AbortErrorName, AbortErrorMessage)
+        else if E is EGocciaArtifact then
+        begin
+          { the bytes do not change: each later call is refused with the same message }
+          Stub^.Refusal := UnicodeString(E.Message);
+          Result := ThrowError('SyntaxError', Stub^.Refusal);
+        end
+        { no memory for it now: a later call may find some }
+        else Result := ThrowError('RangeError', UnicodeString(E.Message));
       end;
     end;
   finally

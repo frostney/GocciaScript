@@ -36,12 +36,15 @@ bytecode that is part of the program.
 **A body is still untrusted input.** Nothing of a body runs before it is
 verified. A body the reader or the verifier refuses is a `SyntaxError` at every
 call of its function, always the same one, and leaves nothing of itself behind.
+The run's limits stop the reading of a body, as they stop the compile of a
+function at its first call; that refusal is the run's, and a later call reads
+the body again.
 A whole load would have refused the file; with the option, the functions around
 the damaged one run.
 
 **The format says how long each body is.** Version 212 writes a function as a
 head, the length of the rest, and the rest, so that a load can step over it.
-Every load checks that a body is as long as the file says. A class constructor
+Every load checks that a body it reads is as long as the file says. A class constructor
 and the initializers of the class's fields are read with the function that makes
 the class, because the class is made from them.
 
@@ -61,4 +64,5 @@ the class, because the class is made from them.
 - With the option, a damaged file is found when the damaged function is called,
   not when the file is loaded.
 - A host that frees or changes the bytes while the engine lives breaks the
-  engine. The option is off by default and named in the embedding guide.
+  engine. The option is off by default and described where hosts load bytecode
+  ([Bytecode loading § Embedding](../bytecode-loading.md#embedding)).
