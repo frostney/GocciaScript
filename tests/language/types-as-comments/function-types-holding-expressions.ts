@@ -690,6 +690,14 @@ describe("a computed key that starts with a name and `in` is an expression in a 
     { const h: (...[{ [a in b < c]: z }]) => number = fn; expect(h).toBe(fn); }
     expect(() => { const h: (...[{ [a in b >= c]: z }]) => number = null as any; }).toThrow(TypeError);
     { const h: (...[{ [a in b >= c]: z }]) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (...{ [a in b < c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: (...{ [a in b < c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (...{ [a in b >= c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: (...{ [a in b >= c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (public { [a in b < c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: (public { [a in b < c]: z }) => number = fn; expect(h).toBe(fn); }
+    expect(() => { const h: (private readonly { [a in b >= c]: z }) => number = null as any; }).toThrow(TypeError);
+    { const h: (private readonly { [a in b >= c]: z }) => number = fn; expect(h).toBe(fn); }
     expect(() => { const h: (x: number, { [a in b < c]: z }: object) => number = null as any; }).toThrow(TypeError);
     { const h: (x: number, { [a in b < c]: z }: object) => number = fn; expect(h).toBe(fn); }
     expect(() => { const h: (x: number, { [a in b >= c]: z }: object) => number = null as any; }).toThrow(TypeError);
@@ -719,11 +727,25 @@ describe("a computed key that starts with a name and `in` is an expression in a 
     { const h: (({ [a in (b as Array<number>) >= c]: z }) => number) | string = "s"; expect(h).toBe("s"); }
   });
 
+  test("so does one inside a mapped type's key", () => {
+    { const h: ({ [K in (({ [a in b < c]: z }) => number) | keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+    { const h: ({ [K in (({ [a in b >= c]: z }) => number) | keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
+  });
+
+  test("a function type in an arrow function's return type is read whole", () => {
+    const less = (): (({ [a in b < c]: z }) => number) => fn;
+    expect(less()).toBe(fn);
+    const greater = (): (({ [a in b >= c]: z }) => number) => fn;
+    expect(greater()).toBe(fn);
+  });
+
   test("a key without its last operand is no expression", async () => {
     await expect(import("./helpers/key-ending-in-greater.ts")).rejects.toThrow(SyntaxError);
     await expect(import("./helpers/key-ending-in-slash.ts")).rejects.toThrow(SyntaxError);
   });
 
+  // The next two tests guard what stays as it was: a mapped type, and an arrow
+  // function's own return type.
   test("a mapped type in parentheses is still read as one", () => {
     { const h: ({ [K in string]: number }) = { a: 1 }; expect(h.a).toBe(1); }
     { const h: ({ [K in keyof T]: number }) = { a: 1 }; expect(h.a).toBe(1); }
@@ -736,5 +758,13 @@ describe("a computed key that starts with a name and `in` is an expression in a 
   test("an arrow function's return type that holds a mapped type is not its parameter list", () => {
     const make = (): ({ [K in string]: number }) => ({ a: 1 });
     expect(make().a).toBe(1);
+  });
+});
+
+describe("a property named `void` in a parameter's default", () => {
+  test("is a whole operand", async () => {
+    { const h: (x = b.void) => number = fn; expect(h).toBe(fn); }
+    { const h: (x = b.void / c) => number = fn; expect(h).toBe(fn); }
+    await expect(import("./helpers/operand-after-a-property-named-void.ts")).rejects.toThrow(SyntaxError);
   });
 });
