@@ -18,6 +18,7 @@ that do not pair both lexers use;
 [#2882](https://github.com/frostney/GocciaScript/issues/2882),
 [#2885](https://github.com/frostney/GocciaScript/issues/2885),
 [#3728](https://github.com/frostney/GocciaScript/issues/3728),
+[#3826](https://github.com/frostney/GocciaScript/issues/3826),
 [Type annotations](../type-annotations.md)
 
 ## Context
@@ -49,10 +50,13 @@ a token that does not scan kept nothing (#3728).
   ADR 0079's rule, and the error in broken code the one it was.
 - **That lexer parks tokens where another would delete them.** Going back moves the end of its list. The next scan is
   given a parked token again if the goal it asks under reads that token the same, and else scans from there. It answers
-  each call as a `TGocciaLexer` over the same source would. A `>` split for a type is whole again for a scan of an
-  expression, with the tokens after it still parked. The probe's scan keeps such an operator as two tokens, marked as
-  one. The mark goes when a type reads the `>`, and a computed key that holds a marked operator is read on the parse's
-  own lexer instead.
+  each call as a `TGocciaLexer` over the same source would.
+- **An operator such as `>=` stays one operator to every reader until one steps past it.** The probe reads some of the
+  same operators as the end of a parameter's type and the `=` of its default. So once a scan has stepped past one, the
+  list holds it as two tokens, the first marked, and the tokens after it stay for the next probe. A reader that looks at
+  a marked `>` sees the whole operator; one that reads a type may take the `>` alone, and the mark goes. In `a >=> b`
+  the second token is a `=>`, read as a `>`. An operator whose second part would read as another token, as in `a >== b`,
+  is not split, and a computed key that holds a marked one is read on the parse's own lexer instead.
 - **A group is recorded with how it was read.** Next to where it closes, the record says which kind of group the scan
   took the bracket to open, whether the scan had met what the parse refuses before the group and by its end, whether a
   bracket in it pairs with none, whether it holds a template, and how many levels of nesting the scan went down in it.
@@ -75,6 +79,12 @@ a token that does not scan kept nothing (#3728).
   template around the token is read twice there, by the scan and by the skip. What the abandoned run noted by source
   offset (`TGocciaProbeMemo`) is taken back first, so the second run finds what a probe that runs once finds. The same
   holds for a probe that goes back from the second lexer to the parse's own.
+- **The nesting limit's error ends the probe, and a level it refuses is not counted as open.** The parse reads the same
+  source at least as deep, so the program is refused with that error either way. A scan used to catch it and read on,
+  with the refused level still counted. The count then passed the end of the table it indexes, and the parser hung, met
+  an access violation or named the wrong place (#3826). With the count put right alone, each level around such a
+  template would read the rest twice, in time that doubles with each level. A type argument list still catches it,
+  since `a < b` can be a comparison instead.
 
 Keeping the tokens for the parse and changing their goal in place was not chosen. The parse would have to know for each
 kept token whether the probe's goal was its own, and a regular expression read as a division, or the reverse, changes
@@ -84,17 +94,19 @@ every token after it.
 
 - Nests around a division, a regular expression, a template or a split `>`, nests around a bracket that pairs with none,
   inside a template too, and the three shapes of #3728 parse in time proportional to their size. 300 defaults around
-  `x / 2` cost 7,183 probe tokens. `scripts/test-cli-parser.ts` compares one parse of each of 22 shapes with eight of an
+  `x / 2` cost 7,183 probe tokens. `scripts/test-cli-parser.ts` compares one parse of each of 25 shapes with eight of an
   eighth of its size, and `verifyArrowProbeBound` counts the probe tokens of nests with a division.
 - A nest whose heads fail still costs the square of its depth, up to the nesting limit, as it did: `class A<T {` in
   5,000 defaults takes about as long as before.
 - The second lexer's tokens and records grow with the source and are freed with the parser. A file in which no probe
   gives back 256 characters or more never creates it.
-- Every probe's verdict and every error are unchanged but for one. A nesting level that a probe could not enter, or
-  that a token that does not scan left open, was still counted as open afterwards. So a string left open in 40 templates
-  inside 40 defaults was reported as nesting past the limit, and templates nested past the limit in defaults were
-  reported at a place before the limit was reached. Both are now reported as what they are, where they are. To get there
-  the parser reads such templates once for each level down to the limit, which takes up to about half a second.
+- A template in the key of an asserted type, nested, around brackets that do not pair or a comment left open still costs
+  the square of its depth, up to the nesting limit, as it did: the two readings of such a template end at different
+  places.
+- Every probe's verdict and every error are unchanged but for the errors of source that nests past the limit in a
+  template or a type, or that leaves a string open in nested templates. A string left open in 40 templates inside 40
+  defaults was reported as nesting past the limit, and templates nested past the limit in defaults were reported at a
+  place before the limit was reached. Both are now reported as what they are, where they are.
 - Over generated `.js`, `.ts`, `.jsx` and `.tsx` programs, whole and broken, the verdict at every probe, the tree and
-  the error were compared with those of `main` with the count of levels fixed, at the nesting limit and at a limit of 40,
-  where nests that meet the limit are short enough to compare many of them.
+  the error were compared with those of `main`, at the nesting limit and at a limit of 40, where nests that meet the
+  limit are short enough to compare many of them. No program was accepted by one and refused by the other.

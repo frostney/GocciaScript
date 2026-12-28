@@ -167,6 +167,8 @@ type
   private
     FItems: array of Integer;
     FCount: Integer;
+    // Where the first index after AIndex stands, or would stand.
+    function PlaceAfter(const AIndex: Integer): Integer;
   public
     procedure Add(const AIndex: Integer);
     // Takes AIndex off when it is the last one.
@@ -878,10 +880,8 @@ procedure TGocciaTokenIndices.Add(const AIndex: Integer);
 var
   Place, I: Integer;
 begin
-  Place := FCount;
-  while (Place > 0) and (FItems[Place - 1] >= AIndex) do
-    Dec(Place);
-  if (Place < FCount) and (FItems[Place] = AIndex) then
+  Place := PlaceAfter(AIndex);
+  if (Place > 0) and (FItems[Place - 1] = AIndex) then
     Exit;
   if FCount = Length(FItems) then
     SetLength(FItems, FCount * 2 + 8);
@@ -902,22 +902,29 @@ begin
   FCount := 0;
 end;
 
-function TGocciaTokenIndices.FirstAfter(const AIndex: Integer): Integer;
+function TGocciaTokenIndices.PlaceAfter(const AIndex: Integer): Integer;
 var
-  Low, High, Middle: Integer;
+  High, Middle: Integer;
 begin
-  Low := 0;
+  Result := 0;
   High := FCount;
-  while Low < High do
+  while Result < High do
   begin
-    Middle := (Low + High) div 2;
+    Middle := (Result + High) div 2;
     if FItems[Middle] > AIndex then
       High := Middle
     else
-      Low := Middle + 1;
+      Result := Middle + 1;
   end;
-  if Low < FCount then
-    Result := FItems[Low]
+end;
+
+function TGocciaTokenIndices.FirstAfter(const AIndex: Integer): Integer;
+var
+  Place: Integer;
+begin
+  Place := PlaceAfter(AIndex);
+  if Place < FCount then
+    Result := FItems[Place]
   else
     Result := -1;
 end;

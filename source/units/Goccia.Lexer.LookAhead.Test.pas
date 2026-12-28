@@ -29,6 +29,7 @@ type
     procedure TestGivesParkedTokensBackInOneStep;
     procedure TestReadsASlashUnderAnotherGoalAgain;
     procedure TestSplitOperatorKeepsWhatFollows;
+    procedure TestSplitOperatorSaysWhereTheOperatorEnds;
     procedure TestErrorAfterATokenIsRaisedAgain;
     procedure TestEndTokensAtFindsParkedTokens;
     procedure TestSaysWhichTokensTheParseWouldHave;
@@ -47,6 +48,8 @@ begin
     TestReadsASlashUnderAnotherGoalAgain);
   Test('A split operator is whole for another scan',
     TestSplitOperatorKeepsWhatFollows);
+  Test('Says where a split operator ends',
+    TestSplitOperatorSaysWhereTheOperatorEnds);
   Test('An error after a token is raised again',
     TestErrorAfterATokenIsRaisedAgain);
   Test('EndTokensAt finds a parked token', TestEndTokensAtFindsParkedTokens);
@@ -254,6 +257,7 @@ var
   LookAhead: TGocciaLookAheadLexer;
   Checkpoint: TGocciaLexerCheckpoint;
   Greater: TGocciaToken;
+  EndOffset: Integer;
 begin
   Lexer := TGocciaLexer.Create('a >= b', '<test>');
   LookAhead := TGocciaLookAheadLexer.Create(Lexer);
@@ -261,10 +265,13 @@ begin
     Checkpoint := LookAhead.CreateCheckpoint;
     LookAhead.ScanNextToken(glgInputElementDiv);
     LookAhead.ScanNextToken(glgInputElementDiv);
-    LookAhead.SplitOperator(1);
+    Expect<Boolean>(LookAhead.SplitOperator(1, EndOffset)).ToBe(True);
+    Expect<Integer>(EndOffset).ToBe(4);
     Greater := LookAhead.Tokens.At(1);
     Expect<TGocciaTokenType>(Greater.TokenType).ToBe(gttGreater);
     Expect<Boolean>(Greater.SplitOperator).ToBe(True);
+    Expect<TGocciaTokenType>(LookAhead.SplitOperatorType(1)).ToBe(
+      gttGreaterEqual);
     Expect<TGocciaTokenType>(LookAhead.ScanNextToken(
       glgInputElementDiv).TokenType).ToBe(gttAssign);
     Expect<TGocciaTokenType>(LookAhead.ScanNextToken(
@@ -293,6 +300,58 @@ begin
     LookAhead.Free;
     Lexer.Free;
   end;
+end;
+
+// The operator a scan steps past in one go: where its last token ends, and which
+// ones stay whole.
+procedure TLookAheadLexerTests.TestSplitOperatorSaysWhereTheOperatorEnds;
+
+  // The source 'a', AOperator and 'b', after a scan that read the first two.
+  procedure AssertSplit(const AOperator: string; const ASplits: Boolean;
+    const AType: TGocciaTokenType; const AEnd: Integer);
+  var
+    Lexer: TGocciaLexer;
+    LookAhead: TGocciaLookAheadLexer;
+    EndOffset: Integer;
+  begin
+    Lexer := TGocciaLexer.Create('a ' + AOperator + ' b', '<test>');
+    LookAhead := TGocciaLookAheadLexer.Create(Lexer);
+    try
+      LookAhead.ScanNextToken(glgInputElementDiv);
+      LookAhead.ScanNextToken(glgInputElementDiv);
+      Expect<Boolean>(LookAhead.SplitOperator(1, EndOffset)).ToBe(ASplits);
+      Expect<Boolean>(LookAhead.Tokens.At(1).SplitOperator).ToBe(ASplits);
+      if not ASplits then
+      begin
+        Expect<TGocciaTokenType>(LookAhead.Tokens.At(1).TokenType).ToBe(AType);
+        Exit;
+      end;
+      Expect<TGocciaTokenType>(LookAhead.SplitOperatorType(1)).ToBe(AType);
+      Expect<Integer>(EndOffset).ToBe(AEnd);
+      // It answers the same where the operator is split already.
+      EndOffset := 0;
+      Expect<Boolean>(LookAhead.SplitOperator(1, EndOffset)).ToBe(True);
+      Expect<Integer>(EndOffset).ToBe(AEnd);
+    finally
+      LookAhead.Free;
+      Lexer.Free;
+    end;
+  end;
+
+begin
+  AssertSplit('>=', True, gttGreaterEqual, 4);
+  AssertSplit('>>=', True, gttRightShiftAssign, 5);
+  AssertSplit('>>>=', True, gttUnsignedRightShiftAssign, 6);
+  // The '=' is read with the '>' after it, as a '=>'.
+  AssertSplit('>=>', True, gttGreaterEqual, 3);
+  // The rest would be read as '==', '=>=' or '=>>'.
+  AssertSplit('>==', False, gttGreaterEqual, 0);
+  AssertSplit('>=>=', False, gttGreaterEqual, 0);
+  AssertSplit('>=>>', False, gttGreaterEqual, 0);
+  // No '=' ends these.
+  AssertSplit('>', False, gttGreater, 0);
+  AssertSplit('>>', False, gttRightShift, 0);
+  AssertSplit('+=', False, gttPlusAssign, 0);
 end;
 
 procedure TLookAheadLexerTests.TestErrorAfterATokenIsRaisedAgain;
@@ -350,6 +409,7 @@ procedure TLookAheadLexerTests.TestSaysWhichTokensTheParseWouldHave;
 var
   Lexer: TGocciaLexer;
   LookAhead: TGocciaLookAheadLexer;
+  EndOffset: Integer;
 
   procedure Start(const ASource: string);
   begin
@@ -403,7 +463,7 @@ begin
     // until a type reads its '>'.
     Start('a > b >= c d');
     ReadTo(3);
-    LookAhead.SplitOperator(3);
+    LookAhead.SplitOperator(3, EndOffset);
     ReadTo(5);
     Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(True);
     Expect<Boolean>(LookAhead.HasSplitOperator(0, 3)).ToBe(False);
@@ -411,6 +471,7 @@ begin
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(True);
     Expect<Integer>(LookAhead.KeptTo).ToBe(9);
     LookAhead.NoteReadByType(3);
+    Expect<Boolean>(LookAhead.HasSplitOperator(0, 6)).ToBe(False);
     Expect<Boolean>(LookAhead.NoteKept(0, 0, False)).ToBe(False);
     Expect<Integer>(LookAhead.KeptTo).ToBe(4);
 

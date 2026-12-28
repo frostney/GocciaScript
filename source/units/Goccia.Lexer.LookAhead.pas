@@ -81,6 +81,7 @@ type
     // The first stored token that starts at or after AOffset, or the last
     // one.
     function FirstTokenFrom(const AOffset: Integer): Integer;
+    function CharAt(const AOffset: Integer): Char;
     // The first of FSplits at or after ATokenIndex.
     function FirstSplitFrom(const ATokenIndex: Integer): Integer;
     // How many of FSplits are tokens of Tokens now, as a '>'.
@@ -113,15 +114,24 @@ type
     // expression: the type the operator goal reads there, and the token.
     function ParkedSlash(out AType: TGocciaTokenType;
       out AToken: TGocciaToken): Boolean;
-    // Splits the operator at ATokenIndex as SplitGreater does, for a scan over
-    // an expression that reads the parts as it reads the whole. The arrow
-    // probe reads some of the same operators as the end of a parameter's type
-    // and a default's '=' (`(a: Array<number>= 1) => a`): kept as two tokens,
-    // both find them, and the tokens after them, where they are.
-    procedure SplitOperator(const ATokenIndex: Integer);
-    // Says that a type reads the '>' at ATokenIndex. When SplitOperator split
-    // it, it counts from here on as one that SplitGreater split, as it would
-    // be on the parse's own lexer.
+    // Splits the '>' off the operator '>=', '>>=' or '>>>=' at ATokenIndex as
+    // SplitGreater does, for a reader that stepped over the whole operator. The
+    // arrow probe reads some of the same operators as the end of a parameter's
+    // type and a default's '=' (`(a: Array<number>= 1) => a`): kept as two
+    // tokens, both find them, and the tokens after them, where they are.
+    // AEndOffset is where the last token that holds nothing but the operator
+    // ends: in `a >=> b` its '>', which a '=>' follows. False when the token
+    // there is no such operator or stays whole, since tokens after it are in
+    // Tokens or its second part would be read as another token, as in
+    // `a >== b`.
+    function SplitOperator(const ATokenIndex: Integer;
+      out AEndOffset: Integer): Boolean;
+    // The type of the operator whose first token is at ATokenIndex, one that
+    // SplitOperator split.
+    function SplitOperatorType(const ATokenIndex: Integer): TGocciaTokenType;
+    // Says that a type reads the '>' at ATokenIndex, which SplitOperator split
+    // off: from here on it counts as one that SplitGreater did, as it would be
+    // on the parse's own lexer.
     procedure NoteReadByType(const ATokenIndex: Integer);
     // Whether SplitOperator split one of the tokens from AFrom up to ATo.
     function HasSplitOperator(const AFrom, ATo: Integer): Boolean;
@@ -624,18 +634,54 @@ begin
   EOFEmitted := False;
 end;
 
-procedure TGocciaLookAheadLexer.SplitOperator(const ATokenIndex: Integer);
+function TGocciaLookAheadLexer.SplitOperator(const ATokenIndex: Integer;
+  out AEndOffset: Integer): Boolean;
 var
   Token: TGocciaToken;
   FirstSplitAt: Integer;
+  After: Char;
 begin
-  FirstSplitAt := FFirstSplitAt;
-  if not SplitGreater(ATokenIndex) then
+  AEndOffset := 0;
+  Token := Tokens.At(ATokenIndex);
+  if Token.SplitOperator then
+    AEndOffset := FSplits[FirstSplitFrom(ATokenIndex)].JoinedEnd
+  else if Token.TokenType in SPLIT_TOKENS - [gttRightShift,
+     gttUnsignedRightShift] then
+    AEndOffset := Token.EndOffset
+  else
+    Exit(False);
+  After := CharAt(AEndOffset);
+  if After = '>' then
+  begin
+    if CharAt(AEndOffset + 1) in ['=', '>'] then
+      Exit(False);
+    Dec(AEndOffset);
+  end
+  else if After = '=' then
+    Exit(False);
+  Result := Token.SplitOperator;
+  if Result or (ATokenIndex + 1 < Tokens.Count) then
     Exit;
+  FirstSplitAt := FFirstSplitAt;
+  Result := SplitGreater(ATokenIndex);
   // The parse's own lexer splits none here.
   FFirstSplitAt := FirstSplitAt;
-  Token := Tokens.At(ATokenIndex);
   Tokens.Reshape(ATokenIndex, gttGreater, Token.Lexeme, Token.EndOffset, True);
+end;
+
+function TGocciaLookAheadLexer.SplitOperatorType(
+  const ATokenIndex: Integer): TGocciaTokenType;
+begin
+  Result := FSplits[FirstSplitFrom(ATokenIndex)].JoinedType;
+end;
+
+// The character at AOffset in the source, or #0 past its end.
+function TGocciaLookAheadLexer.CharAt(const AOffset: Integer): Char;
+begin
+  if AOffset < Length(Source) then
+    Result := Source[AOffset + 1]
+  else
+    Result := #0;
 end;
 
 procedure TGocciaLookAheadLexer.NoteReadByType(const ATokenIndex: Integer);
@@ -643,8 +689,6 @@ var
   Token: TGocciaToken;
 begin
   Token := Tokens.At(ATokenIndex);
-  if not Token.SplitOperator then
-    Exit;
   Tokens.Reshape(ATokenIndex, gttGreater, Token.Lexeme, Token.EndOffset);
   FFirstSplitAt := Min(FFirstSplitAt, Token.StartOffset);
 end;

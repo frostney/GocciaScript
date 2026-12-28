@@ -8497,6 +8497,12 @@ console.log("Nests of arrow probes whose tokens are given back...");
         text: nest("(a: A<A<B>>= ", ") => 1", "") },
       { label: "defaults after a type that ends in '>>>=' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
         text: nest("(a: A<A<A<B>>>= ", ") => 1", "") },
+      { label: "defaults after a comparison, around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = a >= (", ")) => 1", " / 2") },
+      { label: "comparisons after a conditional, around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
+        text: nest("(a = c ? (a) : d >= (", ")) => 1", " / 2") },
+      { label: "arrows after a return type that ends in '>=>' (#2882)", unit: "levels", size: 30, fileName: "t.ts",
+        text: nest("(a = (x): A<B>=> (", ")) => 1", " / 2") },
       { label: "pattern defaults around a division (#2882)", unit: "levels", size: 30, fileName: "t.js",
         text: nest("({ a = ", " }) => 1", " / 2") },
       { label: "function bodies in defaults, each with a regular expression (#2882)", unit: "levels", size: 20, fileName: "t.js",
@@ -8581,11 +8587,13 @@ console.log("What a look ahead on the second lexer leaves to the parse...");
   // makes them read enough to run on the second lexer.
   const comment = `/*${".".repeat(300)}*/`;
   const broken: Array<[label: string, before: string, after: string, message: string]> = [
-    ["a template in the key of an asserted type", `(a=${comment}([(\`\${b as{[\`\${}\``, "}`)}", "Expected expression"],
-    ["an assertion that ends in brackets of a template", `(a=${comment}b as(=){(({{((={{((\`\${b as[}\`))}`, "}))}}))}", `Unexpected "}" in type syntax`],
+    ["a template in the key of an asserted type", `(a=${comment}([(\`\${b as{[\`\${`, "}`}`)}", "Expected expression"],
+    ["an assertion that ends in brackets of a template", `(a=${comment}b as(=){(({{((={{((\`\${b as[`, "}`))}}))}}))}", `Unexpected "}" in type syntax`],
     ["a template whose tail follows a '>='", `c?(a):${comment}({`, "`${f<>=}`", "Expected property name"],
+    // A scan for a bracket's end reads the '>=' before the type does.
+    ["a type before a '>=' that a scan read first", `(a=${comment}(p:{[(e/[`, "):>=[]=>", `Unexpected ")" in type syntax`],
     // These two start on the parse's lexer, and again on the other.
-    ["a look ahead that starts again", "(a:", "=(class<{[`${(}`}``", "Expected a type annotation"],
+    ["a look ahead that starts again", "(a", ":=(class<{[`${(}`}``", `Expected ")" after expression`],
     ["a scan that goes on past a comment left open", "({", "`${b<{[1/*", "Expected property name"],
   ];
   for (const [label, before, after, message] of broken)
@@ -8599,12 +8607,27 @@ console.log("A nest of look aheads that meets the nesting limit...");
   // The look ahead at each "(" steps over the groups inside it that an earlier
   // one read. One read at a smaller depth may pass the limit from here, and is
   // read again: the template is refused where it stands, not a "(" before it.
-  for (const before of ["(a = ".repeat(1024), "c ? (a) : (r = ".repeat(513)])
+  // Of the defaults, the parse itself gets no further than the 512th.
+  const nests: Array<[before: string, column: number]> = [
+    ["(a = ".repeat(1024), "(a = ".length * 511 + 1],
+    ["c ? (a) : (r = ".repeat(513), "c ? (a) : (r = ".length * 513 + "[1] + ".length + 1],
+  ];
+  for (const [before, column] of nests)
     refused("a template past the nesting limit", `r = ${before}[1] + \`\${{ ( }}\``, [], {
       message: "Nesting exceeds the supported limit of 1024 levels",
       line: 1,
-      column: "r = ".length + before.length + "[1] + ".length + 1,
+      column: "r = ".length + column,
     });
+
+  // Past the limit, the scan of a template in a type ends the look ahead. Were
+  // it left to each level around the template to read the rest a second time,
+  // this would not end: the time would double with each level.
+  const typed = "(a = `${b as { [";
+  refused("templates in types past the nesting limit", `r = ${typed.repeat(1030)}1${"]: 1 }}`) => 1".repeat(1030)};`, [], {
+    message: "Nesting exceeds the supported limit of 1024 levels",
+    line: 1,
+    column: "r = ".length + typed.length * 1024 + "(a = `${".length + 1,
+  });
 }
 
 // -- Arrow return types that are function or constructor types ------------------

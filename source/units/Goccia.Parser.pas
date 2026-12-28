@@ -870,6 +870,8 @@ type
       ASavedActiveIterationLabels: TUnicodeStringList;
       const ASavedDirectLabelStart: Integer);
     procedure RewindTo(const AIndex: Integer);
+    function OperatorTypeAt(const AIndex: Integer): TGocciaTokenType;
+    function StepOverOperator(const AIndex: Integer): Integer;
     function SplitGreaterInTypeSyntax(const AOpenAngles: Integer;
       const ASplitExcess: Boolean = False): Boolean;
     procedure EnsureToken(const AIndex: Integer;
@@ -1379,6 +1381,7 @@ type
     function KeyIsBroken(const AStart: Integer): Boolean;
     procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint);
     function EndsOutermostList(const AError: TObject): Boolean;
+    function EndsProbe(const AError: TObject): Boolean;
     function SkipPatternKeyExpression(const ADepth: Integer): Boolean;
     function KeyExpressionHolds(const AOffset, AStart, AClose: Integer): Boolean;
     function SkipTypeArgumentList(
@@ -3027,6 +3030,45 @@ begin
     FLexer.UnsplitFrom(AIndex);
 end;
 
+// The type of the token at AIndex as it is on the parse's own lexer. The
+// look-ahead lexer keeps an operator such as '>=' that a scan stepped over as
+// two tokens (TGocciaLookAheadLexer.SplitOperator): the first is that operator
+// here, and in `a >=> b`, where the second is a '=>', that one is the '>'
+// after it. No reader stands at any other second token (StepOverOperator).
+function TGocciaParser.OperatorTypeAt(const AIndex: Integer): TGocciaTokenType;
+begin
+  Result := FTokens.At(AIndex).TokenType;
+  if FLookAheadActive then
+    if Result = gttGreater then
+    begin
+      if FTokens.At(AIndex).SplitOperator then
+        Result := FLookAhead.SplitOperatorType(AIndex);
+    end
+    else if (Result = gttArrow) and (AIndex > 0) and
+       FTokens.At(AIndex - 1).SplitOperator then
+      Result := gttGreater;
+end;
+
+// The index of the last token of the operator at AIndex, or AIndex, for a
+// reader that is done with that token and goes on after it. The look-ahead
+// lexer keeps the operator as two tokens from here on, so that a type can read
+// its '>' without a scan of what follows again.
+function TGocciaParser.StepOverOperator(const AIndex: Integer): Integer;
+var
+  EndOffset, PartEndOffset: Integer;
+begin
+  Result := AIndex;
+  if not FLookAheadActive or
+     not FLookAhead.SplitOperator(AIndex, EndOffset) then
+    Exit;
+  while FTokens.At(Result).EndOffset < EndOffset do
+  begin
+    Inc(Result);
+    EnsureToken(Result, glgInputElementDiv);
+    FLookAhead.SplitOperator(Result, PartEndOffset);
+  end;
+end;
+
 { In type syntax a '>' closes a type argument list whatever follows it:
 
     const xs: Array<number>=[];
@@ -3074,13 +3116,8 @@ begin
   // A '>>' or '>>>' that only closes lists stays whole: the collectors count
   // its '>' themselves.
   ClosesOnly := False;
-  case Peek.TokenType of
-    gttGreater:
-      begin
-        if FLookAheadActive then
-          FLookAhead.NoteReadByType(FCurrent);
-        Exit;
-      end;
+  Peek;
+  case OperatorTypeAt(FCurrent) of
     gttGreaterEqual: Closers := 1;
     gttRightShiftAssign: Closers := 2;
     gttUnsignedRightShiftAssign: Closers := 3;
@@ -3104,7 +3141,13 @@ begin
   end
   else if ClosesOnly then
     Exit;
-  Result := FLexer.SplitGreater(FCurrent);
+  if FTokens.At(FCurrent).SplitOperator then
+  begin
+    FLookAhead.NoteReadByType(FCurrent);
+    Result := True;
+  end
+  else
+    Result := FLexer.SplitGreater(FCurrent);
 end;
 
 procedure TGocciaParser.EnsureToken(const AIndex: Integer;
@@ -17947,7 +17990,8 @@ begin
           TypeEnd := CollectArrowReturnType;
           HasReturnType := True;
         end;
-        Result := CheckWithLexicalGoal(gttArrow, glgInputElementDiv);
+        Result := CheckWithLexicalGoal(gttArrow, glgInputElementDiv) and
+          (OperatorTypeAt(FCurrent) = gttArrow);
         if Result and HasReturnType and (FConditionalConsequentDepth > 0) then
           Result := ReturnTypedArrowClosesConsequents(TypeStart, TypeEnd);
         Exit;
@@ -18055,7 +18099,8 @@ begin
         HasReturnType := True;
       end;
 
-      Result := CheckWithLexicalGoal(gttArrow, glgInputElementDiv);
+      Result := CheckWithLexicalGoal(gttArrow, glgInputElementDiv) and
+        (OperatorTypeAt(FCurrent) = gttArrow);
       if Result and HasReturnType and (FConditionalConsequentDepth > 0) then
         Result := ReturnTypedArrowClosesConsequents(TypeStart, TypeEnd);
     except
@@ -18883,7 +18928,7 @@ var
         raise;
       on E: TGocciaSyntaxError do
       begin
-        if EndsOutermostList(E) then
+        if EndsProbe(E) then
           raise;
         Result := False;
       end;
@@ -19035,7 +19080,7 @@ var
         end;
         on E: TGocciaSyntaxError do
         begin
-          if EndsOutermostList(E) then
+          if EndsProbe(E) then
             raise;
           Result := False;
         end;
@@ -19231,7 +19276,7 @@ var
         end;
         on E: TGocciaSyntaxError do
         begin
-          if EndsOutermostList(E) then
+          if EndsProbe(E) then
             raise;
           Result := False;
         end;
@@ -19498,7 +19543,7 @@ var
         end;
         on E: TGocciaSyntaxError do
         begin
-          if EndsOutermostList(E) then
+          if EndsProbe(E) then
             raise;
           Result := False;
         end;
@@ -19545,15 +19590,7 @@ begin
           Token := PeekWithLexicalGoal(glgInputElementRegExp)
         else
           Token := PeekWithLexicalGoal(glgInputElementDiv);
-        CurrentType := Token.TokenType;
-        // To this scan `>=` is the `>` and the `=` it is made of.
-        if FLookAheadActive and (CurrentType in [gttGreaterEqual,
-           gttRightShiftAssign, gttUnsignedRightShiftAssign]) then
-        begin
-          FLookAhead.SplitOperator(FCurrent);
-          Token := FTokens.At(FCurrent);
-          CurrentType := gttGreater;
-        end;
+        CurrentType := OperatorTypeAt(FCurrent);
         if CurrentType = gttEOF then
         begin
           NoteUnclosedGroups(ScanState);
@@ -19742,6 +19779,7 @@ begin
             Dec(Depth);
         end;
         AdvanceScanLexicalState(ScanState, CurrentType);
+        FCurrent := StepOverOperator(FCurrent);
         Advance;
         if AGroup and (Depth = 0) then
           Exit;
@@ -21042,20 +21080,18 @@ type
 
 procedure StepFunctionTypeStage(var AStage: TGocciaFunctionTypeStage;
   var AParenthesizedGroupStart, AParenthesizedGroupEnd: Integer;
-  const AToken: TGocciaToken; const ATokenIndex: Integer;
+  const AToken: TGocciaToken; const ATokenType: TGocciaTokenType;
+  const ATokenIndex: Integer;
   const AWasAtTopLevel, ANowAtTopLevel, AIsMemberName,
   AHasLineTerminatorBefore, AOpenedConditionalQuestion,
   AClosedConditionalColon: Boolean);
-var
-  TokenType: TGocciaTokenType;
 begin
-  TokenType := AToken.TokenType;
   if AWasAtTopLevel then
   begin
     if AIsMemberName then
       AStage := ftsNone
     else
-      case TokenType of
+      case ATokenType of
         gttLeftParen:
           if AStage = ftsExpectType then
           begin
@@ -21136,17 +21172,17 @@ begin
   begin
     case AStage of
       ftsInTypeParameters:
-        if TokenType in [gttGreater, gttRightShift, gttUnsignedRightShift] then
+        if ATokenType in [gttGreater, gttRightShift, gttUnsignedRightShift] then
           AStage := ftsAfterTypeParameters
         else
           AStage := ftsNone;
       ftsInFunctionParameters:
-        if TokenType = gttRightParen then
+        if ATokenType = gttRightParen then
           AStage := ftsExpectArrow
         else
           AStage := ftsNone;
       ftsInParenthesizedOrFunctionParameters:
-        if TokenType = gttRightParen then
+        if ATokenType = gttRightParen then
         begin
           AParenthesizedGroupEnd := ATokenIndex;
           AStage := ftsMaybeExpectArrow;
@@ -21352,7 +21388,7 @@ var
               Break;
             ProbeToken := FTokens[ScanIndex];
           end;
-          ProbeType := ProbeToken.TokenType;
+          ProbeType := OperatorTypeAt(ScanIndex);
           CloseIndex := -1;
           if AUseLexer and (ProbeType in [gttLeftParen, gttLeftBracket,
              gttLeftBrace, gttTemplateHead]) then
@@ -21394,7 +21430,10 @@ var
                 Break;
           end;
           if AUseLexer then
+          begin
             AdvanceScanLexicalState(ProbeState, ProbeType);
+            ScanIndex := StepOverOperator(ScanIndex);
+          end;
           Inc(ScanIndex);
           // The brackets in the group pair up, so its closer comes next.
           if CloseIndex >= 0 then
@@ -21447,7 +21486,7 @@ var
     UnmatchedColons, ClosestArrow, ArrowColons: Integer;
     TypeConditionalColons, TypeConditionalQuestions, TypeCloseAngles: Integer;
     OpeningAngles, ClosingAngles: Integer;
-    UnitIndex: Integer;
+    UnitIndex, NextIndex: Integer;
     CloseIndex, ProbeScannedUntil: Integer;
     SavedLexer: TGocciaLexerCheckpoint;
     ProbeToken, NextProbeToken, PreviousProbeToken: TGocciaToken;
@@ -21613,7 +21652,7 @@ var
               Break;
             ProbeToken := FTokens[ScanIndex];
           end;
-          ProbeType := ProbeToken.TokenType;
+          ProbeType := OperatorTypeAt(ScanIndex);
           if AArrowProbe then
             CountArrowProbeToken;
 
@@ -21688,10 +21727,13 @@ var
                 end;
             end;
             if AUseLexer then
+            begin
               AdvanceScanLexicalState(ProbeState, ProbeType);
+              ScanIndex := StepOverOperator(ScanIndex);
+            end;
             if Depth = 0 then
               ProbeNeedsOperand := False;
-            PreviousProbeToken := ProbeToken;
+            PreviousProbeToken := FTokens[ScanIndex];
             PreviousProbeType := ProbeType;
             Inc(ScanIndex);
             if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
@@ -21893,13 +21935,15 @@ var
                 if AUseLexer and InPotentialReturnType and
                    (OpenReturnAngles = ClosingAngles) then
                 begin
-                  EnsureToken(ScanIndex + 1, glgInputElementDiv);
-                  if ScanIndex + 1 < FTokens.Count then
-                    NextProbeToken := FTokens[ScanIndex + 1];
+                  NextIndex := StepOverOperator(ScanIndex) + 1;
+                  EnsureToken(NextIndex, glgInputElementDiv);
+                  if (NextIndex < FTokens.Count) and
+                     (OperatorTypeAt(NextIndex) = gttGreater) then
+                    NextProbeToken := FTokens[NextIndex];
                 end;
                 if Assigned(NextProbeToken) and
-                   (NextProbeToken.TokenType = gttGreater) and
-                   (NextProbeToken.Span.StartOffset = ProbeToken.Span.EndOffset) then
+                   (NextProbeToken.StartOffset =
+                    FTokens[NextIndex - 1].EndOffset) then
                 begin
                   AppendUnit(csukGreater, ProbeToken.Span.StartOffset,
                     ClosingAngles);
@@ -21920,15 +21964,14 @@ var
                   if AUseLexer then
                   begin
                     AdvanceScanLexicalState(ProbeState, ProbeType);
-                    FCurrent := ScanIndex + 1;
+                    FCurrent := NextIndex;
                     AdvanceScanLexicalState(ProbeState, gttGreater);
                   end;
                   PreviousProbeToken := NextProbeToken;
                   PreviousProbeType := gttArrow;
                   PreviousProbeWasInfer := False;
                   ProbeNeedsOperand := True;
-                  Inc(ScanIndex);
-                  Inc(ScanIndex);
+                  ScanIndex := NextIndex + 1;
                   Continue;
                 end;
                 AppendUnit(csukDisallowedInType, ProbeToken.Span.StartOffset);
@@ -22030,7 +22073,9 @@ var
             (FTokens[ScanIndex - 1].TokenType = gttIdentifier) and
             (FTokens[ScanIndex - 1].Lexeme = KEYWORD_INFER) and
             (ProbeType = gttIdentifier);
-          PreviousProbeToken := ProbeToken;
+          if AUseLexer then
+            ScanIndex := StepOverOperator(ScanIndex);
+          PreviousProbeToken := FTokens[ScanIndex];
           PreviousProbeType := ProbeType;
           Inc(ScanIndex);
           if ProbeType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
@@ -22232,7 +22277,7 @@ begin
       if AArrowProbe then
         CountArrowProbeToken;
 
-      TokenType := Token.TokenType;
+      TokenType := OperatorTypeAt(AIndex);
       if LocalStack.Count = 0 then
       begin
         // In a class expression's head, from `class` to its body's '{', a ','
@@ -22690,7 +22735,7 @@ begin
 
       if WasInReturnType and InReturnType then
         StepFunctionTypeStage(ReturnTypeStage, ReturnParenStart, ReturnParenEnd,
-          Token, AIndex, WasAtTopLevel, LocalStack.Count = 0, PreviousWasDot,
+          Token, TokenType, AIndex, WasAtTopLevel, LocalStack.Count = 0, PreviousWasDot,
           Assigned(PreviousToken) and
             HasLineTerminatorBetween(PreviousToken, Token),
           OpenedReturnConditionalQuestion, ClosedReturnConditionalColon);
@@ -22776,7 +22821,9 @@ begin
       end;
 
       BeforePreviousToken := PreviousToken;
-      PreviousToken := Token;
+      if AUseLexer then
+        AIndex := StepOverOperator(AIndex);
+      PreviousToken := FTokens[AIndex];
       Inc(AIndex);
     end;
   finally
@@ -22867,7 +22914,7 @@ begin
     else
       Result := tssrBracketError;
   end
-  else if (not AtEnd) and (not (StopToken.TokenType in AStopTokens)) then
+  else if (not AtEnd) and not (OperatorTypeAt(AIndex) in AStopTokens) then
   begin
     if ARaiseOnBracketError then
       RaiseUnexpectedTypeBracket(StopToken)
@@ -23246,7 +23293,7 @@ begin
     Exit(tssrBracketError);
   end;
   CurrentToken := Peek;
-  TokenType := CurrentToken.TokenType;
+  TokenType := OperatorTypeAt(FCurrent);
 
   if TokenType in [gttTemplate, gttTemplateHead] then
   begin
@@ -24254,6 +24301,10 @@ begin
     Exit(True);
   if (AStartIndex < 0) or (AEndIndex >= FTokens.Count) then
     Exit(False);
+  // This reads the tokens as they are, an operator such as '>=' whole.
+  if FLookAheadActive and
+     FLookAhead.HasSplitOperator(AStartIndex, AEndIndex + 1) then
+    raise EGocciaLookAheadUnsuited.Create('');
 
   I := AStartIndex;
   while I <= AEndIndex do
@@ -24571,9 +24622,10 @@ begin
       end;
     end;
     if AInExpression then
-      TokenType := PeekWithLexicalGoal(glgInputElementDiv).TokenType
+      PeekWithLexicalGoal(glgInputElementDiv)
     else
-      TokenType := Peek.TokenType;
+      Peek;
+    TokenType := OperatorTypeAt(FCurrent);
     if KeepsStretches then
     begin
       // Back at the bracket a stretch is after, at a token that can close it:
@@ -24603,7 +24655,7 @@ begin
       end;
     end;
     if SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun, AInExpression) then
-      TokenType := Peek.TokenType;
+      TokenType := OperatorTypeAt(FCurrent);
     if TokenType = gttEOF then
     begin
       // `v as Foo < 5` opens type arguments that nothing closes. An assertion
@@ -24816,7 +24868,7 @@ begin
     end;
 
     StepFunctionTypeStage(FunctionTypeStage, ParenthesizedGroupStart,
-      ParenthesizedGroupEnd, Peek, FCurrent, WasAtTopLevel,
+      ParenthesizedGroupEnd, Peek, TokenType, FCurrent, WasAtTopLevel,
       BracketStack.Count = 0, IsMemberName, HasLineTerminatorBeforePeek,
       OpenedConditionalQuestion, ClosedConditionalColon);
 
@@ -24830,6 +24882,7 @@ begin
       AppendLexeme(LiteralTypeText(Peek, Peek))
     else
       AppendLexeme(Peek.Lexeme);
+    FCurrent := StepOverOperator(FCurrent);
     Advance;
 
     if KeepsStretches and
@@ -25242,6 +25295,18 @@ begin
   Result := (AError is TGocciaBrokenKeyError) and (FKeysScanned > 0);
 end;
 
+// Whether an error met in a type, a head or a template that a probe's scan of
+// an expression reads (SkipAssignmentExpressionForProbe) ends the probe as
+// well, and is not the scan's to step past: a broken key's (EndsOutermostList),
+// and the nesting limit's, since the parse reads the same source at least as
+// deep. A scan that stepped past that one would have each level around it read
+// the rest twice, in time that doubles with each level.
+function TGocciaParser.EndsProbe(const AError: TObject): Boolean;
+begin
+  Result := EndsOutermostList(AError) or
+    ((AError as TGocciaSyntaxError).Suggestion = SSuggestNestingLimitExceeded);
+end;
+
 // Steps over a computed key in a type argument list, a destructuring
 // pattern's or an object type's, `[a + b]`, from its '[' past its ']'. False
 // when the brackets do not hold one expression, as TypeScript's parser reads
@@ -25448,7 +25513,10 @@ var
     else if OwedAssign then
       Result := gttAssign
     else
-      Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+    begin
+      PeekWithLexicalGoal(glgInputElementDiv);
+      Result := OperatorTypeAt(FCurrent);
+    end;
   end;
 
   function PeekIsContextualKeyword(const AKeyword: string): Boolean;
@@ -25545,6 +25613,7 @@ var
       if Assigned(FCompileProfile) then
         FCompileProfile.Count(ccTypeArgumentProbeTokens);
       PeekWithLexicalGoal(glgInputElementDiv);
+      FCurrent := StepOverOperator(FCurrent);
       Advance;
     end;
   end;

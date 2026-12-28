@@ -157,6 +157,21 @@ begin
     Tokens.Reshape(1, gttGreater, '>', 2);
     Counts.Query(0, 10, PairUp, Assigns);
     Expect<Boolean>(Assigns = taAssign).ToBe(True);
+
+    // The second part of the operator in `a >=> b` is a '=>'.
+    Tokens.Truncate(0);
+    AddTokens(Tokens, 'a>');
+    Tokens.Reshape(1, gttGreater, '>', 2, True);
+    Tokens.Add(gttArrow, '=>', 2, 4);
+    AddTokens(Tokens, 'b');
+    Counts.Query(0, 4, PairUp, Assigns);
+    Expect<Boolean>(Assigns = taOperator).ToBe(True);
+    Counts.Query(3, 4, PairUp, Assigns);
+    Expect<Boolean>(Assigns = taNone).ToBe(True);
+    // After a '>' that a type reads for itself it is an arrow, and no '='.
+    Tokens.Reshape(1, gttGreater, '>', 2);
+    Counts.Query(0, 4, PairUp, Assigns);
+    Expect<Boolean>(Assigns = taNone).ToBe(True);
   finally
     Counts.Free;
     Tokens.Free;

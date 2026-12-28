@@ -30,8 +30,9 @@ type
   end;
 
   // The '=' tokens a type holds: none; only the second token of operators
-  // such as '>=' that are kept as two (TGocciaToken.SplitOperator), each in
-  // square brackets or a template, or not; or an '=' of its own.
+  // such as '>=' that are kept as two (TGocciaToken.SplitOperator), which is a
+  // '=>' in `a >=> b`, each in square brackets or a template, or not; or an '='
+  // of its own.
   TGocciaTypeAssigns = (taNone, taOperatorInKey, taOperator, taAssign);
 
   // Answers what the arrow probe asks of a return type it read
@@ -140,7 +141,9 @@ begin
         AddMark(I, 1);
       gttColon:
         AddMark(I, -1);
-      gttAssign:
+      gttAssign, gttArrow:
+        if (FTokens.At(I).TokenType = gttAssign) or
+           ((I > FFrom) and FTokens.At(I - 1).SplitOperator) then
         begin
           if FAssignCount = Length(FAssigns) then
             SetLength(FAssigns, FAssignCount * 2 + INITIAL_CAPACITY);
@@ -238,6 +241,12 @@ begin
     if (FAssigns[Low] = AStart) or
        not FTokens.At(FAssigns[Low] - 1).SplitOperator then
     begin
+      // A '=>' whose '>' a type has read since is one.
+      if FTokens.At(FAssigns[Low]).TokenType = gttArrow then
+      begin
+        Inc(Low);
+        Continue;
+      end;
       AAssigns := taAssign;
       Exit;
     end;
