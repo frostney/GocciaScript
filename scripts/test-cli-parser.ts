@@ -1025,17 +1025,107 @@ console.log("A skipped statement is read as the parser reads it...");
         compatible.exitCode !== 0 || normalizeLineEndings(compatible.json.output) !== "after\n")
       throw new Error(`an overload signature as ${desc} should run on as with --compat-function, got ${JSON.stringify(warned.json.error)} and ${JSON.stringify(compatible.json.error)}`);
   }
-  // A skipped statement is not compiled and declares nothing, so these
-  // exceptions to the options' result are skipped (ADR 0373).
-  for (const [desc, source] of [
-    ["new.target in a skipped loop", 'while (0) { new.target; }\nconsole.log("after");\n'],
-    ["super in a skipped var initializer", 'var f = () => super.x;\nconsole.log("after");\n'],
-    ["a var that a let around it declares too", 'let x; var x = 1;\nconsole.log("after");\n'],
-  ] as const) {
-    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
-    if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
-      throw new Error(`${desc} should be skipped, got exit=${exitCode} json=${JSON.stringify(json)}`);
+  // The early errors that the compiler finds, not the parser, are given for
+  // what warning recovery skips as its options give them (#3724, ADR 0408):
+  // each error in each kind of statement or expression that is skipped.
+  {
+    const errors = [
+      ["super.x outside a method", "() => super.x"],
+      ["a cover initialized name", "[{ y = 1 }]"],
+      ["new import()", 'new import("x")'],
+      ["a second constructor", "class { constructor() {} constructor() {} }"],
+      ["arguments in a class field", "class { x = arguments; }"],
+      ["a reserved word as a name", "() => { yield; }"],
+    ] as const;
+    const skipped = [
+      ["a var", (e: string) => `var v = ${e};\n`, "--compat-var"],
+      ["a function", (e: string) => `function f() { return ${e}; }\n`, "--compat-function"],
+      ["a function's parameter", (e: string) => `function f(p = ${e}) {}\n`, "--compat-function"],
+      ["an async function", (e: string) => `async function f() { await (${e}); }\n`, "--compat-function"],
+      ["a function expression", (e: string) => `const f = function () { return ${e}; };\n`, "--compat-function"],
+      ["a while loop", (e: string) => `while (false) { const v = ${e}; }\n`, "--compat-while-loops"],
+      ["a do loop", (e: string) => `do { const v = ${e}; } while (false);\n`, "--compat-while-loops"],
+      ["a for loop's body", (e: string) => `for (;false;) { const v = ${e}; }\n`, "--compat-traditional-for-loop"],
+      ["a for loop's head", (e: string) => `for (let v = ${e}; false;) {}\n`, "--compat-traditional-for-loop"],
+      ["a for-in loop", (e: string) => `for (const k in {}) { const v = ${e}; }\n`, "--compat-for-in-loop"],
+      ["an operand of ==", (e: string) => `const v = 1 == (${e});\n`, "--compat-loose-equality"],
+      ["an operand of !=", (e: string) => `const v = (${e}) != 1;\n`, "--compat-loose-equality"],
+    ] as const;
+    const shown = (r: ReturnType<typeof runLoaderJson>) =>
+      JSON.stringify([r.exitCode, r.json.output, r.json.error?.message, r.json.error?.line, r.json.error?.column]);
+    for (const [place, wrap, option] of skipped)
+      for (const [error, expression] of errors) {
+        const source = `console.log("before");\n${wrap(expression)}`;
+        const warned = runLoaderJson(source, ["--warning-unsupported-features"]);
+        const compatible = runLoaderJson(source, [option]);
+        if (compatible.exitCode !== 1 || shown(compatible).includes("before") || shown(warned) !== shown(compatible))
+          throw new Error(`${error} in ${place} under warning recovery should be the SyntaxError ${option} gives, got ${shown(warned)} and ${shown(compatible)}`);
+      }
+    // A `with` statement is read as non-strict code, as its option reads it:
+    // the names strict code reserves are skipped in it, but not in strict
+    // code inside it.
+    for (const [source, message] of [
+      ["with ({}) { var yield = 1; (() => { var let = yield; })(); }\n", ""],
+      ["with ({}) { new.target; }\n", "new.target expression is not allowed here"],
+      ["with ({}) { class C { m() { yield; } } }\n", "Unexpected reserved word 'yield'"],
+      ["var yield = 1;\n", "Unexpected reserved word 'yield'"],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(`${source}console.log("after");\n`,
+        ["--source-type=script", "--warning-unsupported-features"]);
+      if (message === "" ? exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n"
+        : exitCode !== 1 || json.error?.message !== message || json.error?.line !== 1)
+        throw new Error(`${JSON.stringify(source)} under warning recovery should ${message === "" ? "be skipped" : `be ${message}`}, got exit=${exitCode} json=${JSON.stringify(json)}`);
+    }
   }
+  // What a skipped statement holds leaves nothing in the program: it declares
+  // no name, and it counts toward no limit of the bytecode, which refuses more
+  // than 65535 names in a function and arguments in a call.
+  {
+    const names = Array.from({ length: 65_600 }, (_, i) => `a${i}`);
+    for (const [desc, source] of [
+      ["a var that a let around it declares too", "let x; var x = 1;\n"],
+      ["a var whose name nothing else declares", 'var x = 1;\nif (typeof x !== "undefined") throw new Error("declared");\n'],
+      ["a function with more names than a function may have",
+        `function f() { let ${names.map((n) => `${n} = 0`).join(", ")}; }\n`],
+      ["a call with more arguments than a call may have", `var v = f(${names.join(", ")});\n`],
+    ] as const) {
+      const { exitCode, json } = runLoaderJson(`${source}console.log("after");\n`, ["--warning-unsupported-features"]);
+      if (exitCode !== 0 || normalizeLineEndings(json.output) !== "after\n")
+        throw new Error(`${desc} should be skipped, got exit=${exitCode} json=${JSON.stringify(json).slice(0, 2000)}`);
+    }
+  }
+  // Without a flag, what a TypeScript signature or a class member without a
+  // body holds never runs either and has its early errors, at the same place
+  // as where it runs (#3724). Each pair of sources differs in the body alone.
+  for (const [desc, signature, implementation, args] of [
+    ["an overload signature's default value", "function f(a = @): void;\nfunction f(a) {}\n", "function f(a = @) {}\n",
+      ["--compat-function"]],
+    ["an overload signature's computed key", "function f({ [@]: a }): void;\nfunction f(a) {}\n",
+      "function f({ [@]: a }) {}\n", ["--compat-function"]],
+    ["an exported overload signature", "export function f(a = @): void;\nexport function f(a) {}\n",
+      "export function f(a = @) {}\n", ["--compat-function"]],
+    ["a method signature's default value", "class C { m(a = @): void; m(a) {} }\n", "class C { m(a = @) {} }\n", []],
+    ["a method signature's name", "class C { [@](): void; m() {} }\n", "class C { [@]() {} }\n", []],
+    ["a constructor signature", "class C { constructor(a = @); constructor(a) {} }\n",
+      "class C { constructor(a = @) {} }\n", []],
+    ["an abstract field's name", "abstract class C { abstract [@]: number; }\n",
+      "abstract class C {          [@] = 1; }\n", []],
+    ["an abstract method", "abstract class C { abstract m({ a = @ }): void; }\n",
+      "abstract class C {          m({ a = @ }) {} }\n", []],
+    ["an abstract getter's name", "abstract class C { abstract get [@](): void; }\n",
+      "abstract class C {          get [@]() {} }\n", []],
+    ["an abstract setter", "abstract class C { abstract set v(a = @); }\n",
+      "abstract class C {          set v(a = @) {} }\n", []],
+  ] as const)
+    for (const expression of ['new import("x")', "[{ y = 1 }]", "class { #constructor; }", "() => { break; }"]) {
+      const place = (template: string) => template.replace("@", () => expression);
+      const erased = runLoaderJson(place(signature), [...args]);
+      const kept = runLoaderJson(place(implementation), [...args]);
+      const shown = (r: typeof erased) =>
+        JSON.stringify([r.exitCode, r.json.error?.message, r.json.error?.line, r.json.error?.column]);
+      if (kept.exitCode !== 1 || shown(erased) !== shown(kept))
+        throw new Error(`${expression} in ${desc} should be the SyntaxError it is where it runs, got ${shown(erased)} and ${shown(kept)}`);
+    }
   // A skipped `for` loop's head is read before the loop is known to be
   // skipped, as warning recovery reads code that runs (ADR 0373): a label in
   // a function there is stripped, and a `var` there is skipped.
