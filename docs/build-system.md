@@ -846,7 +846,7 @@ The rest of `.github/` (the other workflows, the templates, the settings) is rea
 
 The changed files are those between the merge base of the pull request's base and head commits and its head (`git diff --name-only --no-renames`). A renamed file counts under both names, and a deleted file counts too.
 
-`main`'s newer commits are not in that range. A branch that is behind `main` runs the jobs its own changes need. After a merge of `main` into the branch, the merge base moves up to it, so none of `main`'s changes count, only what the merge itself changed, such as a resolved conflict. A stacked pull request compares with the branch below it.
+`main`'s newer commits are not in that range. A branch that is behind `main` runs the jobs its own changes need. After a merge of `main` into the branch, the merge base moves up to it, so none of `main`'s changes count, only what the merge itself changed, such as a resolved conflict. If the run's `github.event.pull_request.base.sha` is older than the merged `main`, what `main` changed in between counts too, which normally only adds jobs. A stacked pull request compares with the branch below it.
 
 The planning job reads the names from git, from the whole history fetched without file contents. It has no file-count limit, where GitHub's API lists at most 3,000 files of a pull request. It needs no token, so a pull request from a fork plans the same way.
 

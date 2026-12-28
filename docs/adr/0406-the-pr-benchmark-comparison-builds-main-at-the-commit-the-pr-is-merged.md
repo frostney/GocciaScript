@@ -33,8 +33,10 @@ since `actions/checkout` takes no `<commit>^1` as its `ref`. A checkout without
 the parents fails the job rather than building another commit.
 
 The `plan` job keeps `base.sha`. It lists the files between the merge base with
-the head and the head, and a newer `main` does not change that merge base. In all
-35 runs both commits gave the same list.
+the head and the head. A newer `main` moves that merge base only when the branch
+has merged a `main` newer than `base.sha`. The list then also holds what `main`
+changed in between, so the job normally plans more jobs than needed, not fewer.
+In all 35 runs both commits gave the same list.
 
 ## Consequences
 
@@ -42,5 +44,6 @@ the head and the head, and a newer `main` does not change that merge base. In al
   same `GITHUB_SHA`, even when `main` has moved since.
 - In a stacked pull request, `main` in the comparison is the branch below it, as
   before.
-- A change of `main` that slows a benchmark no longer shows on a pull request;
-  the benchmark runs on `main` show it.
+- A change that slows a micro-benchmark shows on the pull request that makes it
+  and no longer on others. No run on `main` compares the micro-benchmarks'
+  timings.

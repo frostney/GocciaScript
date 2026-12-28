@@ -477,10 +477,12 @@ const MAIN_SIDE_CHECKOUT = 'git checkout --detach "$GITHUB_SHA^1"';
 test('jobs that build main check out the commit the pull request is merged into', () => {
   const pr = loadWorkflows().get('pr.yml');
   const dir = mkdtempSync(join(tmpdir(), 'goccia-main-side-'));
+  // Without GIT_DIR and its like, which name another repository and win over cwd.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
   try {
     const git = (...args) => {
       const run = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false',
-        '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8' });
+        '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, encoding: 'utf8', env });
       assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`);
       return run.stdout.trim();
     };
@@ -504,7 +506,7 @@ test('jobs that build main check out the commit the pull request is merged into'
       assert.equal(steps[1].if, condition, `${jobId} does so for main only`);
       git('checkout', '-q', '--detach', GITHUB_SHA);
       const run = spawnSync('bash', ['-eo', 'pipefail', '-c', steps[1].run], {
-        cwd: dir, encoding: 'utf8', env: { ...process.env, GITHUB_SHA },
+        cwd: dir, encoding: 'utf8', env: { ...env, GITHUB_SHA },
       });
       assert.equal(run.status, 0, run.stderr);
       assert.equal(git('rev-parse', 'HEAD'), main, `${jobId} builds the main the pull request is merged into`);
