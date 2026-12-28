@@ -77,7 +77,7 @@ of the medians against the program as it was:
 
 ## Consequences
 
-- **Equal blocks of code a multiple of 16 bytes apart can be slow on an AMD EPYC 7763.** Without the last decision above,
+- **Equal blocks of code a multiple of 16 bytes apart can be slow on an AMD EPYC 7763.** While `ICGetMiss` was called,
   the benchmark `with defaults` of `destructuring.js`, which reads three missing properties, was 13 to 15% slower there
   than with accesses one byte longer, on three machines, over 32 places of the function each and with the same number of
   instructions. How it compared with the program as it was varied from run to run. Its three blocks lay 176 bytes apart.
