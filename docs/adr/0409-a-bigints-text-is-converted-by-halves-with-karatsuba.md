@@ -9,7 +9,7 @@
 
 `TBigInteger` wrote a value's digits by dividing the whole value once for each of them, and read a text by multiplying
 the value so far once for each digit. Both take time with the square of the length: 80,000 decimal digits
-took about three seconds in each direction.
+took between one and two seconds in each direction.
 
 ## Decision
 
