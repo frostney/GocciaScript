@@ -1,6 +1,8 @@
-/** The download of the module, from a server that breaks it. */
+/** The download of the module, from a server that breaks it. The stall limit
+ *  runs on fake timers, so only the time a test lets pass counts against it:
+ *  how fast the machine connects and answers decides nothing. */
 
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, expect, jest, test } from "bun:test";
 import { loadModule, ModuleNotLoaded } from "../src/load-module";
 import { WASM_EXNREF_PROBE } from "../src/wasm-capabilities";
 
@@ -9,6 +11,8 @@ const [start, end] = [
   WASM_EXNREF_PROBE.slice(20),
 ];
 const stallMs = 100;
+/** Lets the slow download send its next byte. */
+let sendNext = () => {};
 
 const body = (pull: (stream: ReadableStreamDefaultController) => unknown) =>
   new Response(new ReadableStream({ start: pull }), {
@@ -21,7 +25,9 @@ const answers: Record<string, () => Response | Promise<Response>> = {
     body(async (stream) => {
       for (const byte of WASM_EXNREF_PROBE) {
         stream.enqueue(new Uint8Array([byte]));
-        await Bun.sleep(stallMs / 10);
+        await new Promise<void>((send) => {
+          sendNext = send;
+        });
       }
       stream.close();
     }),
@@ -43,6 +49,8 @@ const server = Bun.serve({
     new Response("no", { status: 404 }),
 });
 afterAll(() => server.stop(true));
+beforeEach(() => jest.useFakeTimers());
+afterEach(() => jest.useRealTimers());
 
 const load = (path: string, onProgress?: () => void) =>
   loadModule(new URL(path, server.url).href, { stallMs, onProgress });
@@ -55,10 +63,17 @@ test("the module loads, and the caller hears that it arrives", async () => {
 });
 
 test.each([
-  "/silent",
-  "/stops",
-])("%s: a download that brings nothing more ends", async (path) => {
-  const error = await load(path).catch((error) => error);
+  // what arrives before the download stops: nothing, or the answer and a
+  // piece of the module
+  ["/silent", 0],
+  ["/stops", 2],
+])("%s: a download that brings nothing more ends", async (path, arrivals) => {
+  let arrived = 0;
+  const { promise: allArrived, resolve } = Promise.withResolvers<void>();
+  const loading = load(path, () => ++arrived === arrivals && resolve());
+  if (arrivals > 0) await allArrived;
+  jest.advanceTimersByTime(stallMs);
+  const error = await loading.catch((error) => error);
   expect(error).toBeInstanceOf(ModuleNotLoaded);
   expect(error.message).toBe(
     "the download stopped, with nothing received for 0.1 s",
@@ -66,9 +81,15 @@ test.each([
 });
 
 test("a download that takes longer than the limit goes on while it brings something", async () => {
-  const started = performance.now();
-  expect(await load("/slow")).toBeInstanceOf(WebAssembly.Module);
-  expect(performance.now() - started).toBeGreaterThan(2 * stallMs);
+  // each byte comes just inside the limit after the one before it
+  let waited = 0;
+  const module = await load("/slow", () => {
+    jest.advanceTimersByTime(stallMs - 1);
+    waited += stallMs - 1;
+    sendNext();
+  });
+  expect(module).toBeInstanceOf(WebAssembly.Module);
+  expect(waited).toBeGreaterThan(2 * stallMs);
 });
 
 test("a download that fails says so in the same words everywhere", async () => {

@@ -2,6 +2,91 @@
 
 All notable changes to GocciaScript are documented in this file.
 
+## [0.23.0] - 2026-12-28
+
+### Highlights
+
+#### GocciaScript as a dependency
+
+- A Free Pascal project can now depend on the engine's source by version, with [lwpt](https://github.com/frostney/lwpt) 1.0 or later. Its `lwpt.toml` names `gocciascript`, and `lwpt install` and `lwpt build` do the rest. The [embedding guide](https://www.gocciascript.dev/docs/embedding) has a complete `lwpt.toml` to copy (#3671).
+- lwpt also builds, tests and formats GocciaScript itself, in place of `build.pas` and `format.pas`. Its packages replace GocciaScript's own copies of the version, command-line, testing and HTTP client code (#3671).
+- The programs are smaller, because unused code is left out: `GocciaRunner` for macOS arm64 is 16.2 MB, where it was 23.9 MB (#3671).
+
+#### Several engines on one thread
+
+- A Pascal host can make any number of engines on one thread, each apart from the others, and a host function of one may call another ([guide](https://www.gocciascript.dev/docs/several-engines)). A second engine used to overwrite the first without an error (#3706).
+- One engine can also have further realms, each with a global object and web globals of its own, such as `URL`, `console` and events, for documents that run beside each other. `CreateHostRealm` makes one ([guide](https://www.gocciascript.dev/docs/raw-values#further-realms)) (#3726).
+
+#### Fixed
+
+- `goccia:semver` gives node-semver's answers for ranges it got wrong. `> 1.2.3` matched only `1.2.3`, `^1.2.3-beta.2` missed `1.2.3-beta.3`, and `-2.3.4` meant any version. `inc` makes a prerelease without an identifier, where it returned `null`, and follows its last argument, `identifierBase`. `subset` and `ltr` no longer give wrong answers, such as `subset("*", ">=1")` being `true` (#3671).
+- `--` ends the options of `GocciaRunner`, `GocciaTestRunner`, `GocciaBenchmarkRunner` and `GocciaBundler`, so `GocciaRunner -- --app.js` runs the file `--app.js` (#3671).
+- TypeScript files can give an optional call type arguments, as in `f?.<string>(x)` (#3716).
+- In TypeScript files, more types are read: modifiers such as `{ public a: T }`, and in `.tsx` a generic function type as a value's type argument (#3716), members separated by `;` in an object type inside a default value or a computed key (#3698), and a division after `new C<X>` in a type alias, an interface or a `declare` declaration (#3685).
+- An import or export name written as the string `"*namespace*"`, `"*defernamespace*"` or `"*source*"` is an ordinary name. Modules and `Map`s whose names are chosen to collide no longer take quadratic time (#3705).
+- `--max-memory` holds where it could be passed by up to 36%: a loop that grows one array, many waiting promise jobs, and a promise with many reactions. Looking up keys that no object has no longer uses up memory for good (#3717).
+
+#### Upgrade notes
+
+Code that worked in 0.22.0 can behave differently. Bytecode files keep their format: the few that import the name `"*defernamespace*"` as a string must be compiled again. One that imports `"*namespace*"` still loads, but gets its fix only when it is compiled again (#3705).
+
+**`fetch` and network permissions** (#3671)
+
+- **Public addresses:** a `net` grant for every host, or for a host name, no longer reaches addresses for documentation, benchmarking or 6to4, such as `192.0.2.1`. Name the address or its range as well, or allow `private`, which also opens loopback and the local network.
+- **Scopes:** a host that ends in a number has to be a full IP address without leading zeros, so `--allow-net=010.0.0.1` and `--deny-net=8.8.8` are errors. An IPv6 address with a zone, such as `fe80::1%eth0`, is also an error.
+- **Redirects** that turn a request into a `GET` also drop `Content-Digest`, `Content-Disposition`, `Content-MD5`, `Content-Range`, `Digest`, `Last-Modified` and `Repr-Digest`.
+- **Messages** of some failed connections, and of bodies that are cut off or malformed, have new wording. They are still `TypeError`s.
+- **HTTPS on Linux:** a new connection takes about 10 ms longer, because each one reads the system's certificates. A request that reuses an open connection takes no longer. A replaced certificate file now takes effect without a restart.
+
+**JavaScript syntax**
+
+- No property access, call or template can follow `x++` or `x--` directly: `x++.y`, `x++[0]`, `x++()`, ``x++`t` `` and `x++?.y` are `SyntaxError`s, as in other engines. Write `(x++).y`. A `[`, a `(` or a template on the next line starts a new statement, where it used to continue the `x++`. After a declaration such as `const z = x++`, it is a `SyntaxError` unless `--compat-asi` is on. A `.` or `?.` on the next line always is (#3710).
+- An arrow function used as a condition needs parentheses: `(() => {}) ? a : b` (#3710).
+- An invalid regular expression that also repeats something too often, such as `/a{99999999}(/`, is a `SyntaxError` even in code that never runs (#3730).
+
+**`goccia:semver`** (#3671)
+
+- **Versions:** `=1.2.3` and `V1.2.3` are no longer versions. `valid` returns `null` for them and `satisfies` returns `false`, while `major`, `sort` and comparisons such as `gt` throw a `TypeError`. `clean` still turns `=1.2.3` into `1.2.3`.
+- **Ranges:** `V1.2.3`, `==1.2.3`, `1.x.3` and `1.2-beta` are no longer ranges, so `validRange` returns `null`.
+- **`{ loose: true }`** still accepts `=1.2.3` and `==1.2.3`, and now also `01.2.3`, but none of the others.
+- **`sort` and `rsort`** sort the array they are given, where they returned a new one. Pass a copy to keep the order. `simplifyRange` sorts its array too.
+- **Wrong types:** `clean` throws a `TypeError` for a value that is not a string, and `satisfies` for a number as the version, where they returned `null` and `false`. A range has to be a string, a `Range` or a `Comparator`: for a number such as `18`, `satisfies` returns `false` and `validRange` returns `null`, while `minVersion` and `intersects` throw a `TypeError`. The `intersects` method of a `Range` takes a `Range` and that of a `Comparator` a `Comparator`, no longer a string.
+- **Prereleases:** with `{ includePrerelease: true }`, `^1.2.3` and `~1.2.3` no longer match `1.2.3-alpha`, and `coerce` keeps the prerelease.
+- **Others:** the range `>*` matches nothing, where it matched everything. `coerce` with `{ rtl: true }` reads `1.2.3.4` as `2.3.4`, where it gave `4.0.0`.
+
+**TypeScript**
+
+- `let v: (x = n > { a: 1; b: 2 }) => void` is a `SyntaxError`, as in TypeScript (#3698).
+- `n++! / 2` is also a `SyntaxError`; write `(n++)! / 2`. So is `import type yield = require("./m.js")`, because `yield` is a reserved word in modules (#3710).
+- These are `SyntaxError`s too, as in TypeScript: a keyword of a type written with an escape, such as `\u0061ny`, `debugger` as a tuple element or type argument, such as `[debugger]`, and an arrow function's type parameter list that starts with `in`, such as `<in T,>(x: T) => x`. In JSX, so is an element after a `.`, such as `h.<div />` (#3716).
+
+**Pascal hosts and builds from source**
+
+- **Building:** install lwpt 1.0 or later and run `lwpt build --mode release` instead of `./build.pas --prod` ([guide](https://www.gocciascript.dev/docs/build-system)) (#3671).
+- **Your own compile command** needs `-dCLI_UNICODE_STRINGS` and `-dHTTPCLIENT_UNICODE_STRINGS`, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS`, and the source folders of lwpt's `semver`, `cli` and `httpclient` packages on its unit path (#3671).
+- **Shared connections:** `CreateHTTPConnections` is gone. Pass `FetchOverNetwork` a `THTTPConnectionPool` from `HTTPClient.Connections`. Without one, each redirect opens a connection of its own. Most types of `HTTPTypes`, such as `THTTPExchangeEvent`, are now in `HTTPClient.Types`, and `TNetworkCancellation` is in `HTTPClient.Cancellation`. `THTTPRequestOptions` replaces `THTTPRequestPolicy` (#3671).
+- **Several engines:** `SetSandbox` is refused on a thread that has an engine; use `Engine.Sandbox`. Where a thread has several engines, a hook such as `SetFileReadHook`, set before `Create`, reaches only the first; set it after each `Create` (#3706).
+
+
+### 🐛 Fixed
+
+- fix(engine): a read of a key no object holds keeps nothing, and array and job-queue growth stay within the memory limit (#3634, #3655, #3669) (#3717)
+- fix(engine): early errors for a cover-initialized name in an assignment target, a rest element's initializer and a pattern beside the RegExp count limit (#3700, #2710, #3122) (#3730)
+- fix(parser): read type keywords however written, and an optional call's type arguments (#3680) (#3716)
+- fix(parser): report an error deep in nested loop heads in linear time, and refuse an arrow before `?`, a chain after `x++` and `let` in an erased import (#3642) (#3710)
+- fix(ci): let the clean-up after a merge remove a worktree that was built with lwpt (#3734)
+- fix(ci): start each PR benchmark run's stack at another place (#3727)
+- fix(parser): a `;` ends a member of an object type anywhere in an expression inside a type, not only right after `as`, `satisfies`, `<` or `=>` (#3698)
+- fix(engine): read a string module name as a name whatever its text, and load names built to collide in linear time (#3660, #3661) (#3705)
+- fix(engine): pre-parse nested cover grammars once, exit 1 for a script that does not parse, and start test scripts off a 50 ms limit (#2857, #2858, #3683) (#3703) — the exit status is that of the `goccia` engine binary, which is in no release archive; the faster pre-parse also reaches `GocciaTest262Runner` and Pascal hosts with an unrestricted profile
+- fix(parser): a `/` after `new C<X>` or an asserted type divides in type aliases, interfaces and `declare` declarations (#3685)
+
+### 🚀 Added
+
+- feat(embedding): an engine can have further realms with the host's web globals of their own (#3726)
+- feat: build, test and format with lwpt instead of build.pas and format.pas, and fetch through its HTTP client (#3671)
+- feat(engine): let one thread hold several engines, each apart from the others (#3706)
+
 ## [0.22.0] - 2026-12-27
 
 ### Highlights
