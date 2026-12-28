@@ -3717,13 +3717,10 @@ begin
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
     if FallbackMaySupply(Candidate) then Exit(ResolvedByFallback(Candidate, Spec, Referrer, Resolved));
-    { an address with a malformed name in it, the referrer's own included, names no module but one registered as it is;
-      the specifier alone would name a file of the working directory (ADR 0372) }
-    if IsFallbackName(Referrer) or HostPathIsMalformed(Candidate) then
-    begin
-      Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
-      Exit(-1);
-    end;
+    { no module has the address, and an address is in no directory: the specifier names no file, nor an import map's entry
+      for one, whose relative key is a path (ADR 0094) }
+    Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
+    Exit(-1);
   end;
   { a specifier with an unpaired surrogate names no host file: a missing module, named as written (ADR 0360). Only a
     registered key with the same code units, looked up above, names a module }
@@ -3733,8 +3730,7 @@ begin
     Exit(-1);
   end;
   { a registered relative address can name a module even when no file is there }
-  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
-     not SandboxActive then
+  if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not SandboxActive then
   begin
     Candidate := UnicodeString(ExpandHostFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandHostFileName(Referrer))) + Spec));
