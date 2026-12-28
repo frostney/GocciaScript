@@ -6,7 +6,8 @@ program LazyBytecodeBodiesTest;
   initializers; aloWithoutSource leaves the source texts out, and Function.prototype.toString answers as for a built-in.
   A damaged body is a SyntaxError at each call of its function, nothing of it runs or stays, and the rest of the program
   does run. A damage to what a closure is made from is refused by the load. The run's limits stop the reading of a body,
-  and a later call reads it. A loaded constructor of a class with fields is one the inliner takes, as a compiled one is.
+  and a later call reads it. A collection frees what a function dropped before the call that waits, whose callee's body
+  was read by that call. A loaded constructor of a class with fields is one the inliner takes, as a compiled one is.
   Prints "Lazy bytecode bodies: passed". }
 
 {$mode delphiunicode}{$H+}
@@ -413,6 +414,23 @@ begin
       Check(Answer = '1,3,2,4', 'classes with a field: ' + Answer);
       CheckConstructor(Later);
       CheckConstructor(ChildNamed(Later, 'make'));
+    end;
+
+    { a value a function dropped while it waits for a call is freed by a collection in the callee (ADR 0394), whose body
+      that call read: under a limit that holds one of the buffers no allocation is refused }
+    if not E.CompileArtifact('/program.js', '{ const size = 36 * 1024 * 1024;' +
+      ' const collect = () => new ArrayBuffer(size).byteLength;' +
+      ' globalThis.refusals = () => { let refused = 0; for (let i = 0; i < 3; i++) { try {' +
+      ' const kept = new ArrayBuffer(size); if (kept.byteLength + collect() !== 2 * size) return -1; }' +
+      ' catch (e) { refused++; } } return refused; }; }', Bytes, Compiled) then
+      raise Exception.Create('compile: ' + Compiled.ErrorMessage);
+    for I := 0 to 1 do
+    begin
+      if I = 0 then LoadAndRun(Bytes, []) else LoadAndRun(Bytes, [aloLazyBodies]);
+      E.MaxMemory := 64 * 1024 * 1024;
+      Answer := Run(E, 'refusals()');
+      E.MaxMemory := 0;
+      Check(Answer = '0', 'allocations refused after a dropped value: ' + Answer);
     end;
   finally
     E.Free;
