@@ -12,7 +12,7 @@ program ModuleAgainTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes, SysUtils,
-  Goccia.Core, Goccia.Embed, Goccia.HostAPI,
+  Goccia.Capabilities, Goccia.Core, Goccia.Embed, Goccia.HostAPI,
   TestingPascalLibrary,
   TestingPascalLibrary.FileSystem;
 
@@ -292,6 +292,8 @@ end;
 { a ShadowRealm runs the entry's code as a module of its own: its result is not the run's }
 procedure CheckOtherRealm;
 begin
+  { importValue() needs a read grant for a file of the project too }
+  Engine.Capabilities := TGocciaCapabilities.None.Allow(gcRead, Dir);
   RunMain('if (globalThis.inner === undefined) { ' +
     'const realm = new ShadowRealm(); realm.evaluate("globalThis.inner = 1"); ' +
     'globalThis.fromRealm = realm.importValue("./main.mjs", "v"); } ' +
