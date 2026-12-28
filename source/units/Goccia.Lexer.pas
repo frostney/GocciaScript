@@ -479,8 +479,7 @@ end;
 
 procedure TGocciaLexer.SkipTo(const AOffset, AKeepTokens: Integer);
 begin
-  while FTokens.Count > AKeepTokens do
-    FTokens.Delete(FTokens.Count - 1);
+  FTokens.Truncate(AKeepTokens);
   while (FSplitCount > 0) and
         (FSplits[FSplitCount - 1].TokenIndex >= AKeepTokens) do
     Dec(FSplitCount);
@@ -530,8 +529,7 @@ begin
   FHashbangSkipped := ACheckpoint.HashbangSkipped;
   FEOFEmitted := ACheckpoint.EOFEmitted;
 
-  while FTokens.Count > ACheckpoint.TokenCount do
-    FTokens.Delete(FTokens.Count - 1);
+  FTokens.Truncate(ACheckpoint.TokenCount);
 end;
 
 function TGocciaLexer.SplitGreater(const ATokenIndex: Integer): Boolean;

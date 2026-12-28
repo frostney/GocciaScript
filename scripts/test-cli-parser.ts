@@ -8401,6 +8401,62 @@ console.log("Arrow in a ternary consequent under ASI...");
   );
 }
 
+// -- The arrow probe's read of a return type is read once -------------------------
+
+console.log("The arrow probe's read of a return type in a conditional...");
+{
+  // In a conditional's consequent the probe at `(a)` reads what follows its ':'
+  // as a return type: to the end of the statement in a chain of conditionals,
+  // and to the end of the block or file inside a '<' that a comparison opened
+  // and nothing closes. A later read goes on from where an earlier one ended
+  // (ADR 0390); tests/language/types-as-comments/conditional-arrow-return-types.ts
+  // holds the results. goccia:ast's parse of each shape is the work here. A
+  // chain's levels sit around an array of 20 numbers per level, so that each
+  // read on main, which went on to the end of the statement, is long. On
+  // x86_64 Linux one read of the larger size took 0.9 to 1.4 times as long as
+  // eight of the smaller; on main it took 6.3 to 8.7 times. Neither was
+  // measured on the macOS Intel runner.
+  const tmp = mkdtemp("goccia-return-type-read-");
+  try {
+    const comparisons = `"let r, c = 1, a = 2, d = 3, e = 4;\\n" + "r = c ? (a) : d < e;\\n".repeat(size)`;
+    const shapes: Array<{ label: string; text: string; unit: string; size: number; fileName: string }> = [
+      { label: "a chain of conditionals with parenthesized consequents (#2884)", unit: "levels", size: 60,
+        fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + array + ";\\n"` },
+      { label: "the same with each alternate in parentheses (#2884)", unit: "levels", size: 40, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : (".repeat(size) + array + ")".repeat(size) + ";\\n"` },
+      { label: "a chain ending in an arrow with a default (#2884)", unit: "levels", size: 60, fileName: "t.js",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : ".repeat(size) + "((x = 1) => " + array + ");\\n"` },
+      { label: "both mixed with return-typed arrows in consequents", unit: "levels", size: 20, fileName: "t.ts",
+        text: `"const c = false, a = 1;\\nconst v = " + "c ? (a) : c ? (a) : (c ? (a): T => (".repeat(size) + array +
+          ") : a)".repeat(size) + ";\\n"` },
+      { label: "statements with a comparison after a conditional's ':' (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: comparisons },
+      { label: "the same in a .ts file (#3074)", unit: "statements", size: 150, fileName: "t.ts", text: comparisons },
+      { label: "the same before a block with an assignment and a shift (#3074)", unit: "statements", size: 150,
+        fileName: "t.js", text: `${comparisons} + "if (c) { r = d << e; }\\n"` },
+      { label: "case clauses with a comparison after a parenthesized label", unit: "clauses", size: 150,
+        fileName: "t.js",
+        text: `"let r, v = 1, a = 2, x = 3, y = 4;\\nswitch (v) {\\n" + "case (a): r = x < y; break;\\n".repeat(size) + "}\\n"` },
+    ];
+    for (const { label, text, unit, size, fileName } of shapes)
+      expectGrowsLinearly(label, tmp, {
+        source: `import { parse } from "goccia:ast";
+const prepare = (size) => {
+  const array = "[" + "1, ".repeat(size * 20) + "1]";
+  return ${text};
+};
+const work = (text) => parse(text, { fileName: ${JSON.stringify(fileName)} });`,
+        unit,
+        run: "read",
+        runs: "reads",
+        args: ["--experimental-ast"],
+      }, size, { bound: 2.5, timeout: 180_000 });
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Arrow return types that are function or constructor types ------------------
 
 console.log("Arrow return types that are function or constructor types...");
