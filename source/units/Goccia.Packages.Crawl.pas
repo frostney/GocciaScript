@@ -285,7 +285,8 @@ begin
 end;
 
 (* `with { type: "json" }` (or `assert`) at AIndex: True when an attribute
-  list with a type follows the specifier, so the import is of data. *)
+  list whose type is not empty follows the specifier, so the import is of
+  data. *)
 function HasImportAttributes(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
@@ -347,9 +348,10 @@ begin
 end;
 
 { The index of the `,` or the closing bracket that ends the property value
-  starting at AIndex in an attribute list, or past the last token when nothing
-  does. After a `<` a comma may stand between type arguments, and then ends the
-  value only when an attribute follows it. }
+  starting at AIndex in an attribute list or in an import call's options, or
+  past the last token when nothing does. After a `<`, or the `<<` of `f<<T>() => T, U>()`, a comma may stand
+  between type arguments, and then ends the value only when an attribute follows
+  it. }
 function FindValueEnd(const ACursor: TTokenCursor;
   const AIndex: Integer): Integer;
 var
@@ -368,7 +370,7 @@ begin
         end;
       gttRightParen, gttRightBrace, gttRightBracket:
         Exit;
-      gttLess:
+      gttLess, gttLeftShift:
         HasLess := True;
       gttComma:
         if not HasLess or StartsAttribute(ACursor, Result + 1) then
@@ -378,12 +380,41 @@ begin
   end;
 end;
 
+{ Whether the operand before AIndex is a whole argument or property value there,
+  with or without a cast after it. }
+function EndsOperand(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+begin
+  Result := ACursor.IsType(AIndex, gttComma) or
+    ACursor.IsType(AIndex, gttRightBrace) or
+    ACursor.IsType(AIndex, gttRightParen) or
+    ACursor.IsType(AIndex, gttAs) or
+    ACursor.IsIdentifier(AIndex, KEYWORD_SATISFIES);
+end;
+
+(* Whether the attribute list whose `}` is at AIndex is all that an import
+  call's options hold, so that nothing after it can give another list. *)
+function IsWholeOptions(const ACursor: TTokenCursor;
+  const AIndex: Integer): Boolean;
+var
+  Last: Integer;
+begin
+  if not EndsOperand(ACursor, AIndex + 1) then
+    Exit(False);
+  Last := FindValueEnd(ACursor, AIndex + 1);
+  if ACursor.IsType(Last, gttComma) then
+    Inc(Last);
+  Result := ACursor.IsType(Last, gttRightBrace) and
+    EndsOperand(ACursor, Last + 1);
+end;
+
 (* Whether AIndex, an import call's second argument, starts with a literal
   `with` key and a list that names something, `{ with: { type: "json" } }`: the
   import is then taken to be of data, because `type` is the only attribute the
   engine accepts. `__proto__: value` sets the list's prototype and names
   nothing, and neither does `type: ""`, so a list with only those is as empty as
-  `{}`. Options written another way are not read. *)
+  `{}`, unless the options hold more than the list. Options written another way
+  are not read. *)
 function HasImportOptions(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 var
@@ -405,7 +436,8 @@ begin
     if ACursor.IsType(First, gttComma) then
       Inc(First);
   end;
-  Result := not ACursor.IsType(First, gttRightBrace);
+  Result := not ACursor.IsType(First, gttRightBrace) or
+    ((First > AIndex + 4) and not IsWholeOptions(ACursor, First));
 end;
 
 { The index of the `from` that ends the clause starting at AIndex, at brace

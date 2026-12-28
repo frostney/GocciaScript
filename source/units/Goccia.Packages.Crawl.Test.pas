@@ -282,15 +282,26 @@ begin
     'mod.js'))).ToBe(
     'module:./a.js module:./b.js module:./c.js module:./d.js module:./e.js');
   Expect<string>(Describe(ExtractLiteralReferences(
+    'import("./a.js", { with: { type: "" } as Attributes, });' + sLineBreak +
+    'import("./b.js", { with: { type: "" } } as Options);' + sLineBreak +
+    'import("./c.js", { with: { type: "" } } satisfies Options,);',
+    'mod.ts'))).ToBe('module:./a.js module:./b.js module:./c.js');
+  Expect<string>(Describe(ExtractLiteralReferences(
     'import("./a.txt", { with: { type: "" + "text" } });' + sLineBreak +
     'import("./b.txt", { with: { type: "", ["type"]: "text" } });' +
     sLineBreak +
     'import("./c.txt", { with: { type: "", ...{ type: "text" } } });' +
     sLineBreak +
     'import("./d.txt", { with: { type: "", type: "text" } });' + sLineBreak +
-    'import("./e.txt", { with: { type } });',
+    'import("./e.txt", { with: { type } });' + sLineBreak +
+    'import("./f.txt", { with: { type: "" }, ...options });' + sLineBreak +
+    'import("./g.txt", { with: { type: "" }, with: { type: "text" } });' +
+    sLineBreak +
+    'import("./h.txt", { with: { type: "" } && attributes });' + sLineBreak +
+    'import("./i.txt", { with: { type: "" } } && options);',
     'mod.js'))).ToBe(
-    'data:./a.txt data:./b.txt data:./c.txt data:./d.txt data:./e.txt');
+    'data:./a.txt data:./b.txt data:./c.txt data:./d.txt data:./e.txt ' +
+    'data:./f.txt data:./g.txt data:./h.txt data:./i.txt');
 end;
 
 { A comma between type arguments does not end a `__proto__` value, and one
@@ -308,10 +319,12 @@ begin
     sLineBreak +
     'import("./e.js", { with: { __proto__: <A, B>(x: A) => x } });' +
     sLineBreak +
-    'import("./f.js", { with: { __proto__: f<A, B>(), type: "" } });',
+    'import("./f.js", { with: { __proto__: f<A, B>(), type: "" } });' +
+    sLineBreak +
+    'import("./g.js", { with: { __proto__: f<<T>(x: T) => T, A>() } });',
     'mod.ts'))).ToBe(
     'module:./a.js module:./b.js module:./c.js module:./d.js module:./e.js ' +
-    'module:./f.js');
+    'module:./f.js module:./g.js');
   Expect<string>(Describe(ExtractLiteralReferences(
     'import("./a.txt", { with: { __proto__: f<A, B>(), type: "text" } });' +
     sLineBreak +
@@ -325,10 +338,16 @@ begin
     sLineBreak +
     'import("./f.txt", { with: { __proto__: f<A, B>(), ' +
     'get type() { return "text"; } } });' + sLineBreak +
-    'import("./g.txt", { with: { __proto__: a < b, type: "text" } });',
+    'import("./g.txt", { with: { __proto__: a < b, type: "text" } });' +
+    sLineBreak +
+    'import("./h.txt", { with: { __proto__: a << b, type: "text" } });' +
+    sLineBreak +
+    'import("./i.txt", { with: { __proto__: f<A, B>(), ' +
+    'get ["type"]() { return "text"; } } });' + sLineBreak +
+    'import("./j.txt", { with: { __proto__: a < b, type, ...options } });',
     'mod.ts'))).ToBe(
     'data:./a.txt data:./b.txt data:./c.txt data:./d.txt data:./e.txt ' +
-    'data:./f.txt data:./g.txt');
+    'data:./f.txt data:./g.txt data:./h.txt data:./i.txt data:./j.txt');
 end;
 
 procedure TCrawlTests.TestExtractsAssets;
