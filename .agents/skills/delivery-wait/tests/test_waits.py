@@ -1393,6 +1393,7 @@ class WaitCommandsTest(unittest.TestCase):
                     self.assertIn("do not merge it while this says so", output["reason"])
                     self.assertNotIn("landed", output["observation"])
                     self.assertEqual(output["observation"]["testMergeStale"]["commit"], "squash-sha")
+                    self.assertIn("the current directory is not in a checkout of ", output["reason"])
         # A conflicting pull request gets no test merge at all: the reason says to resolve the conflict.
         conflicting = {**unknown, "mergeable": "CONFLICTING"}
         shutil.rmtree(self.directory / ".agent", ignore_errors=True)
@@ -1402,6 +1403,149 @@ class WaitCommandsTest(unittest.TestCase):
         self.assertIn("conflicts with its base", output["reason"])
         self.assertIn("resolve the conflict by merging the base into its branch", output["reason"])
         self.assertIn("do not merge it", output["reason"])
+
+    def stale_merge(
+        self, main: list[dict[str, str | None]], topic: dict[str, str | None] | None = None, cloned: str = "full",
+        config: str = "", attributes: str = "", before: Callable[[Callable[..., str], Path], object] | None = None,
+    ) -> tuple[dict, dict[str, bool]]:
+        """`inspect pr-merged` in a checkout of example-org/repo, for a pull request #7 whose test merge GitHub left stale.
+
+        The first commit has `a`, `b` and `d/x`. TOPIC, the pull request, changes `a` unless
+        given; each entry of MAIN is a commit on main since, and None deletes a file.
+        CLONED says what the checkout has: `full` history, `before` it only the first
+        commit, or a `shallow` clone. CONFIG is the user's Git configuration, ATTRIBUTES
+        the checkout's info/attributes, and BEFORE changes the repositories first.
+        Returns the output and whether the checkout had main's tip and the head before.
+        """
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            upstream, checkout = root / "upstream", root / "checkout"
+            environment = {k: v for k, v in self.environment.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+            environment.update({
+                "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": str(root / "gitconfig"),
+                "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            })
+
+            def git(*args: str, cwd: Path = upstream, env: dict[str, str] | None = None) -> str:
+                return subprocess.run(["git", *args], cwd=cwd, env={**environment, **(env or {})}, check=True,
+                                      capture_output=True, text=True, timeout=PROCESS_GUARD).stdout.strip()
+
+            def commit(files: dict[str, str | None], message: str) -> str:
+                for name, text in files.items():
+                    path = upstream / name
+                    if text is None:
+                        path.unlink()
+                    else:
+                        path.parent.mkdir(exist_ok=True)
+                        path.write_text(text)
+                git("add", "-A")
+                # The fixture's own commits start no background maintenance; the helper's fetch must not either.
+                git("-c", "maintenance.auto=false", "commit", "-q", "-m", message)
+                return git("rev-parse", "HEAD")
+
+            # The checkout names GitHub, as a real one does; only the transport goes to the local upstream.
+            (root / "gitconfig").write_text(
+                f'[url "file://{upstream}"]\n\tinsteadOf = https://github.com/example-org/repo.git\n'
+                f"[init]\n\tdefaultBranch = main\n{config}")
+            upstream.mkdir()
+            git("init", "-q")
+            old = commit({"a": "1\n", "b": "1\n", "d/x": "x\n"}, "first")
+
+            def clone(*options: str) -> None:
+                git("clone", "-q", *options, "https://github.com/example-org/repo.git", str(checkout), cwd=root)
+
+            if cloned == "before":
+                clone()
+            git("switch", "-q", "-c", "topic")
+            head = commit(topic or {"a": "2\n"}, "fix: the change")
+            git("update-ref", "refs/pull/7/head", head)
+            git("switch", "-q", "main")
+            for files in main:
+                tip = commit(files, "fix: the change (#7)")
+            if cloned != "before":
+                clone(*(("--depth", "1", "--no-single-branch") if cloned == "shallow" else ()))
+            if attributes:
+                (checkout / ".git" / "info").mkdir(exist_ok=True)
+                (checkout / ".git" / "info" / "attributes").write_text(attributes)
+            if before:
+                before(git, root)
+            had = {commit: subprocess.run(["git", "cat-file", "-e", commit], cwd=checkout, env=environment,
+                                          capture_output=True).returncode == 0 for commit in (tip, head)}
+            self.write_scenario(pull={
+                **pull(head, []), "mergeable": "MERGEABLE", "baseRefName": "main",
+                "potentialMergeCommit": {"oid": "test-merge", "tree": {"oid": "tree-merged"},
+                                         "parents": {"nodes": [{"oid": old}, {"oid": head}]}},
+                "baseRef": {"target": {"oid": tip, "tree": {"oid": git("rev-parse", f"{tip}^{{tree}}")},
+                                       "history": {"nodes": [{"oid": tip, "messageHeadline": "fix: the change (#7)"}]}}}})
+
+            def files() -> dict[str, bytes]:
+                """Every file of the checkout but Git's objects, which a look may add."""
+                return {str(path.relative_to(checkout)): path.read_bytes() for path in checkout.rglob("*")
+                        if path.is_file() and not path.is_relative_to(checkout / ".git" / "objects")}
+
+            kept, trace = files(), root / "trace"
+            result = subprocess.run(
+                [sys.executable, str(DELIVERY), "inspect", "pr-merged", "--repo", "example-org/repo", "--pr", "7", "--head", head, "--json"],
+                text=True, capture_output=True, cwd=checkout, env={**environment, "GIT_TRACE2_EVENT": str(trace)}, timeout=PROCESS_GUARD)
+            self.assertTrue(result.stdout, result.stderr)
+            self.assertEqual(files(), kept, "looking changed the checkout")
+            self.assertNotIn('"maintenance"', trace.read_text(), "looking started Git's background maintenance")
+            return json.loads(result.stdout), had
+
+    def test_pr_merged_computes_the_test_merge_github_left_stale(self) -> None:
+        for label, case, had, state in (
+            ("not on the base", {"main": [{"b": "2\n"}]}, True, "waiting"),
+            ("not on the base, commits fetched", {"main": [{"b": "2\n"}], "cloned": "before"}, False, "waiting"),
+            ("on the base", {"main": [{"a": "2\n"}, {"b": "2\n"}]}, True, "landed"),
+            ("on the base, commits fetched", {"main": [{"a": "2\n"}, {"b": "2\n"}], "cloned": "before"}, False, "landed"),
+        ):
+            with self.subTest(label):
+                output, present = self.stale_merge(**case)
+                self.assertEqual(set(present.values()), {had}, "the fixture's checkout")
+                self.assertEqual(output["state"], state, output["reason"])
+                if state == "waiting":
+                    self.assertEqual(output["reason"], "pull request remains open")
+                else:
+                    self.assertIn("Do not merge it again", output["reason"])
+                self.assertNotIn("testMergeStale", output["observation"])
+
+    def test_pr_merged_stays_unknown_when_no_test_merge_can_be_computed(self) -> None:
+        def lose_the_pull_request(git: Callable[..., str], root: Path) -> None:
+            git("update-ref", "-d", "refs/pull/7/head")
+
+        def point_elsewhere(git: Callable[..., str], root: Path) -> None:
+            git("remote", "set-url", "origin", "https://github.com/example-org/other.git", cwd=root / "checkout")
+
+        def old_git(git: Callable[..., str], root: Path) -> None:
+            # Git before 2.38 reads --write-tree as a revision.
+            fake = self.directory / "git"
+            fake.write_text('#!/bin/sh\ncase " $* " in *" merge-tree "*) echo "fatal: unknown rev --write-tree" >&2; exit 128;; esac\n'
+                            f'exec "{shutil.which("git")}" "$@"\n')
+            fake.chmod(0o755)
+            self.addCleanup(lambda: fake.unlink(missing_ok=True))
+
+        renamed = {"d/x": None, "d/new": None, "e/x": "x\n", "e/new": "new\n"}
+        for label, case, why in (
+            ("a conflict", {"main": [{"a": "3\n"}]}, "it conflicts"),
+            # A driver that keeps main's side would make a change main lacks look landed.
+            ("a conflict an attribute hides", {"main": [{"a": "3\n"}], "attributes": "a merge=ours\n",
+                                              "config": '[merge "ours"]\n\tdriver = true\n'}, "it conflicts"),
+            # The change is on main, in a directory renamed since; the setting would make it look missing.
+            ("a renamed directory a setting hides", {"topic": {"d/new": "new\n"}, "main": [{"d/new": "new\n"}, renamed],
+                                                     "config": "[merge]\n\tdirectoryRenames = false\n"}, "it conflicts"),
+            ("a shallow clone", {"main": [{"b": "2\n"}], "cloned": "shallow"}, "this checkout is a shallow clone"),
+            ("a head that cannot be fetched", {"main": [{"b": "2\n"}], "cloned": "before", "before": lose_the_pull_request},
+             "could not be fetched from origin (fatal: couldn't find remote ref refs/pull/7/head)"),
+            ("another repository", {"main": [{"b": "2\n"}], "cloned": "before", "before": point_elsewhere}, "not in a checkout of example-org/repo"),
+            ("an old Git", {"main": [{"b": "2\n"}], "before": old_git}, "git merge-tree failed (fatal: unknown rev --write-tree); it needs Git 2.38 or newer"),
+        ):
+            with self.subTest(label):
+                output, _ = self.stale_merge(**case)
+                self.assertEqual(output["state"], "waiting", output["reason"])
+                self.assertIn(why, output["reason"])
+                self.assertIn("do not merge it while this says so", output["reason"])
+                self.assertIn("testMergeStale", output["observation"])
 
     def test_pr_merged_rest_fallback_tells_closed_from_merged(self) -> None:
         # REST gives an unmerged pull request its test merge commit.
@@ -5608,9 +5752,11 @@ class MissingGhTests(unittest.TestCase):
         return kgr_github.Gh(kgr_github.Metrics(time.monotonic()))
 
     def test_gh_relinked_during_the_call_is_used(self):
-        with unittest.mock.patch.object(kgr_github.time, "sleep", side_effect=self.link_gh) as sleep:
+        # Only the helper's own sleep: subprocess sleeps too while it reaps gh.
+        with unittest.mock.patch.object(kgr_github, "time", wraps=time) as clock:
+            clock.sleep.side_effect = self.link_gh
             self.assertEqual(self.gh().run(["api", "rate_limit"]), {"ok": True})
-        sleep.assert_called_once_with(kgr_github.MISSING_POLL)
+        clock.sleep.assert_called_once_with(kgr_github.MISSING_POLL)
 
     def test_absent_gh_fails_after_the_grace(self):
         with unittest.mock.patch.multiple(kgr_github, MISSING_GRACE=0.3, MISSING_POLL=0.05):

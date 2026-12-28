@@ -456,9 +456,11 @@ class RewriteTests(unittest.TestCase):
                 gh.write_text("#!/bin/sh\necho '[]'\n")
                 gh.chmod(0o755)
 
-            with mock.patch.object(guard.time, "sleep", side_effect=link_gh) as sleep:
+            # Only the guard's own sleep: subprocess sleeps too while it reaps gh.
+            with mock.patch.object(guard, "time", wraps=time) as clock:
+                clock.sleep.side_effect = link_gh
                 self.assertEqual(guard.gh_api("github.com", "repos/example-org/app/pulls").stdout.strip(), b"[]")
-            sleep.assert_called_once_with(guard.MISSING_POLL)
+            clock.sleep.assert_called_once_with(guard.MISSING_POLL)
 
     def test_new_or_unchanged_branches_need_no_lookup(self):
         admission = guard.validate_admission({**self.admission, "url": "/not/github", "refs": [

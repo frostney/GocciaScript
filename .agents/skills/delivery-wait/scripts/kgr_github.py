@@ -675,15 +675,24 @@ def stable_digest(value: Any) -> str:
 NO_WORK_TREE = ("not a git repository", "must be run in a work tree")
 
 
+def git_environment() -> dict[str, str]:
+    """The environment for a Git command on the current directory's repository, not one a caller such as a hook names.
+
+    Git and ssh ask nobody for a credential: not on a terminal, and not in a dialog.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_WORK_TREE")}
+    env.update({"LC_ALL": "C", "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "", "SSH_ASKPASS_REQUIRE": "never"})
+    return env
+
+
 def checkout_top() -> Path:
     """The top of the working tree the current directory is in, or the current directory outside one.
 
     Raises WaitError when Git cannot tell, so a retry never picks another checkpoint than the one it wrote.
     """
-    env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_WORK_TREE")}
-    env["LC_ALL"] = "C"
     try:
-        found = run_present(["git", "rev-parse", "--show-toplevel"], capture_output=True, env=env, timeout=30)
+        found = run_present(
+            ["git", "rev-parse", "--show-toplevel"], capture_output=True, env=git_environment(), timeout=30)
     except (OSError, subprocess.SubprocessError) as error:
         raise WaitError(f"cannot find the checkout's top for the default --state path: {error}") from error
     if found.returncode != 0:
