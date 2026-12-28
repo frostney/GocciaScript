@@ -93,8 +93,10 @@ begin
   { the entry's own address, by the entry and by another module }
   RunMain('import * as self from "./main.mjs"; export const v = "own"; self.v;');
   Gives('own', 'an entry that imports itself');
-  RunMain('export const v = "newer"; (await import("./main.mjs")).v;');
+  RunMain('export const v = "newer"; globalThis.later = import("./main.mjs"); v;');
   Gives('newer', 'an entry that imports itself later');
+  R := Engine.Run(Dir + 'other.mjs', '(await later).v;');
+  Gives('newer', 'what the entry imported of itself');
   R := Engine.Run(Dir + 'other.mjs', 'import { v } from "./main.mjs"; v;');
   Gives('newer', 'the entry imported by another one');
   RunMain('export const v = "newest"; v;');
