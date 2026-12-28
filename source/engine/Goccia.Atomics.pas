@@ -56,7 +56,7 @@ implementation
 
 uses
   Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.TimingUtils, Goccia.ThreadState;
 
 threadvar
   SharedBufferProto: TValue;
@@ -635,7 +635,7 @@ begin
     { a host's cancellation before the poll's charge: a budget spent by the entry is not the limit that ended it }
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if Next <= Now_ then Wait := 0
     else if Next - Now_ > 1000 then Wait := 1000
     else Wait := Next - Now_;
@@ -646,7 +646,7 @@ begin
     if (Interrupt <> 0) and RunAbortRequested then Exit(AbortInterrupted);
     if (Interrupt <> 0) and not PollInterrupt then Exit(False);
     for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     for I := 0 to AsyncCount - 1 do
       if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
     if Assigned(HostCheckpoint) then
@@ -685,7 +685,7 @@ begin
   Due := High(QWord);
   if AsyncPending <= 0 then Exit(False);
   Due := NextAsyncDeadline;
-  Result := SharedAsyncNotified or (Due <= GetTickCount64);
+  Result := SharedAsyncNotified or (Due <= GetTickMilliseconds);
 end;
 
 procedure PumpAsyncWaits;
@@ -695,7 +695,7 @@ begin
   DropUnreachableWaits;
   Done := SharedAsyncPoll(0, @WaitForRunEvent);
   for I := 0 to High(Done) do SettleAsync(Done[I], 'ok');
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   for I := 0 to AsyncCount - 1 do
     if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
 end;

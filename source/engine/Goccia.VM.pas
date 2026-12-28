@@ -543,7 +543,7 @@ function NewPermissionDenied(const Capability, Scope, Suggestion: UnicodeString;
 function IsPermissionDenied(E: TValue): Boolean;
 { the milliseconds left before the run's timeout (LimitsArm), at least 1; 0 when the run has none }
 function LimitRemainingMs: Int64;
-{ the tick (GetTickCount64) the run's deadline falls at, 0 when it has none }
+{ the tick (GetTickMilliseconds) the run's deadline falls at, 0 when it has none }
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
@@ -1063,7 +1063,7 @@ uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, Goccia.NumericText, Goccia.NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
   Goccia.LazySetup, Goccia.NumberExponentiation, Goccia.NumberRemainder,
-  Goccia.ThreadState;
+  Goccia.TimingUtils, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1520,7 +1520,7 @@ begin
   RaiseFrameBound(fbwMemoryRefusal);
   if Interrupt <> 0 then Exit(False);
   { the timer's stores: Interrupt is set after the deadline passes, so a deadline past now set it, or is about to }
-  if (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline) then
+  if (LimitTimer <> nil) and (GetTickMilliseconds >= LimitTimer.Deadline) then
   begin
     InterLockedExchange(Interrupt, 1);
     FrameLimit := 0;
@@ -1671,7 +1671,7 @@ begin
       Nap(0);
       Continue;
     end;
-    Now := GetTickCount64;
+    Now := GetTickMilliseconds;
     if Now >= Due then
     begin
       { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
@@ -1691,9 +1691,9 @@ begin
         if LimitTimerKeepsLockMs <> 0 then
         begin
           InterLockedExchange(LimitTimerHolding, 2);
-          Since := GetTickCount64;
+          Since := GetTickMilliseconds;
           while not Stopping and (LimitTimerMoveWaits = Waits) and
-            (GetTickCount64 - Since < LimitTimerKeepsLockMs) do Sleep(1);
+            (GetTickMilliseconds - Since < LimitTimerKeepsLockMs) do Sleep(1);
         end;
         { Interrupt first, and a barrier before the frame bound: a call that sees the frame bound at 0 must see
           Interrupt set, or it throws an ordinary RangeError that the script can catch. The exchange alone orders
@@ -1733,7 +1733,7 @@ begin
   T := LimitTimer;
   if T = nil then Exit;
   D := T.Deadline;
-  if (D = T.Fired) or (GetTickCount64 < D) then Exit;
+  if (D = T.Fired) or (GetTickMilliseconds < D) then Exit;
   InterLockedExchange(T.PInterrupt^, 1);
   T.PFrameLimit^ := 0;
   T.Fired := D;
@@ -1793,7 +1793,7 @@ begin
   T.PInterrupt := @Interrupt;
   T.PFrameLimit := @FrameLimit;
   {$IFNDEF GOCCIA_NO_THREADS}T.Lag := LimitTimerHoldBackMs;{$ENDIF}
-  T.Deadline := GetTickCount64 + QWord(Ms);
+  T.Deadline := GetTickMilliseconds + QWord(Ms);
 end;
 
 {$IFDEF GOCCIA_KEEPS_LIMIT_TIMERS}
@@ -1926,8 +1926,8 @@ begin
     deadline }
   if LimitTimerMoveAwaitsFireMs <> 0 then
   begin
-    Since := GetTickCount64;
-    while (LimitTimer.Fired <> NewDeadline) and (GetTickCount64 - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
+    Since := GetTickMilliseconds;
+    while (LimitTimer.Fired <> NewDeadline) and (GetTickMilliseconds - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
     if LimitTimer.Fired = NewDeadline then Inc(LimitTimerMoveSawFire) else Inc(LimitTimerMoveGaveUp);
   end;
   {$ENDIF}
@@ -2585,7 +2585,7 @@ var Now_: QWord;
 begin
   if LimitTimer = nil then Exit(0);
   PollLimitTimer;
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if LimitTimer.Deadline <= Now_ then Exit(1);
   Result := LimitTimer.Deadline - Now_;
 end;
@@ -2599,7 +2599,7 @@ end;
 function LimitDeadlinePassed: Boolean;
 begin
   PollLimitTimer;
-  Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
+  Result := (LimitTimer <> nil) and (GetTickMilliseconds >= LimitTimer.Deadline);
 end;
 
 function CompileStopDue(ReadClock: Boolean): Boolean;
@@ -2628,13 +2628,13 @@ begin
   if LimitTimer = nil then Exit;
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
-  MoveLimitTimer(GetTickCount64 + 86400000, False);
+  MoveLimitTimer(GetTickMilliseconds + 86400000, False);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
-  MoveLimitTimer(GetTickCount64 + QWord(Ms), False);
+  MoveLimitTimer(GetTickMilliseconds + QWord(Ms), False);
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -2806,7 +2806,7 @@ begin
   LimitTimeoutMs := Ms;
   if LimitTimer <> nil then
   begin
-    MoveLimitTimer(GetTickCount64 + QWord(Ms), EndsAbort);
+    MoveLimitTimer(GetTickMilliseconds + QWord(Ms), EndsAbort);
     Exit;
   end;
   { no timer yet: none that could fire into the clear }
@@ -3302,7 +3302,7 @@ begin
     InterLockedExchange(Interrupt, 0);
     Stop := False;
   end;
-  if not Stop and (LimitTimer <> nil) then Stop := GetTickCount64 >= OldDeadline;
+  if not Stop and (LimitTimer <> nil) then Stop := GetTickMilliseconds >= OldDeadline;
   if Stop or Ended then
   begin
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
