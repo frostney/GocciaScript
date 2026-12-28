@@ -109,6 +109,7 @@ type
   TGocciaTypeArgumentUses = set of TGocciaTypeArgumentUse;
   // The same by the source offset of the '<'.
   TGocciaTypeArgumentStarts = THashMap<Integer, TGocciaTypeArgumentUses>;
+  TGocciaFunctionTypeGroups = THashMap<Integer, Boolean>;
   // A destructuring pattern's computed key that a type argument list has read
   // (SkipPatternKeyExpression).
   TGocciaPatternKey = record
@@ -682,6 +683,10 @@ type
     // By its source offset, what a '<' that a type argument probe has read
     // from can open (SkipTypeArgumentList).
     FTypeArgumentStarts: TGocciaTypeArgumentStarts;
+    // By the source offset of its '(', whether a group a scan passed before a
+    // `=>` reads as a function type's parameters, for the scans that pass it
+    // again (ScanGroupIsTypeParameters).
+    FFunctionTypeGroups: TGocciaFunctionTypeGroups;
     // The first operand of the expression the next Unary reads, already
     // read: the target of a for head that no `of` or `in` followed, which
     // ReadTraditionalForHead goes on with as the first operand of the head's
@@ -1254,6 +1259,7 @@ type
       const AStart: Integer);
     procedure ScanEntersSignatureEnd(var AState: TScanLexicalState;
       const AStart: Integer);
+    function ScanGroupIsTypeParameters(const AOpenIndex: Integer): Boolean;
     function ScanLevelIndex(var AState: TScanLexicalState): Integer;
     procedure PushScanArrow(var AState: TScanLexicalState;
       const AQuestions: Integer; const AIsAsync: Boolean);
@@ -2231,6 +2237,7 @@ end;
 destructor TGocciaParser.Destroy;
 begin
   FTypeArgumentStarts.Free;
+  FFunctionTypeGroups.Free;
   FProbeEnds.Free;
   FTypeReadStretches.Free;
   FHeadFailures.Free;
@@ -29192,6 +29199,27 @@ begin
   AState.Levels[I].ClauseOpen := True;
 end;
 
+// Whether the group from the opening bracket at AOpenIndex to the closing one
+// before the cursor reads as a function type's parameters. Each group is read
+// once: scans that start inside one another pass the same groups, and one whose
+// brackets do not pair up holds no group to step over. After a gap in the token
+// list (FHeadSearchGapped) the tokens of the group may be missing, so what they
+// say is not kept.
+function TGocciaParser.ScanGroupIsTypeParameters(
+  const AOpenIndex: Integer): Boolean;
+begin
+  if Assigned(FFunctionTypeGroups) and
+     FFunctionTypeGroups.TryGetValue(FTokens[AOpenIndex].StartOffset,
+       Result) then
+    Exit;
+  Result := IsFunctionTypeParameterList(AOpenIndex + 1, FCurrent - 2);
+  if FHeadSearchGapped then
+    Exit;
+  if not Assigned(FFunctionTypeGroups) then
+    FFunctionTypeGroups := TGocciaFunctionTypeGroups.Create;
+  FFunctionTypeGroups.AddOrSetValue(FTokens[AOpenIndex].StartOffset, Result);
+end;
+
 // The place in AState.Levels of what the scan knows at the depth of the cursor
 // (TScanLevel), made when the scan has not been as deep before, which moves
 // the array: a caller takes the place first and then reads it. The levels
@@ -30170,7 +30198,7 @@ var
       (ScanTypeAt(AState.ClosedGroupStart - 1) in [gttColon, gttArrow, gttNew,
         gttExtends, gttQuestion, gttGreater, gttRightShift,
         gttUnsignedRightShift]) and
-      IsFunctionTypeParameterList(AState.ClosedGroupStart + 1, FCurrent - 2);
+      ScanGroupIsTypeParameters(AState.ClosedGroupStart);
   end;
 
   // A `=>` begins an arrow function's body, except in a type, where it is a

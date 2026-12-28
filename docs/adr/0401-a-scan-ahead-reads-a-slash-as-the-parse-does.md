@@ -132,5 +132,6 @@ Four designs were compared:
   reads otherwise.
 - The reader does a constant amount of work per token, but for two reads: a return type once per `:` before it (#3608),
   and the group before a `=>` that may be a function type's, once. Those reads step over each group already read inside
-  what they read, so function types nested through their parameters' defaults cost one read each. What it keeps is
+  what they read, so function types nested through their parameters' defaults cost one read each. What such a group is
+  read as is kept, so that scans that pass it again do not read it again where its brackets do not pair up. What it keeps is
   bounded by the scans' bracket stack, the class heads and the arrow functions whose concise bodies are open.

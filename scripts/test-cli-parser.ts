@@ -3096,6 +3096,20 @@ console.log("Code inside or beside a type...");
       parseWork({ before: "const f = ", open: `(p = (x): (y = [${"1, ".repeat(300)}`, inner: "0",
         close: "]) => number => 1) => p", after: ";\n" }, { fileName: "t.ts" }),
       25, { bound: 2, timeout: 180_000 });
+    // Where no level closes its `[`, each arrow is read ahead once for every
+    // level around it, so one read of 200 levels takes about 7 times as long
+    // as eight of 25, as the square of the depth gives. A group before a `=>`
+    // that may be a function type's parameters is read once however many of
+    // those scans pass it: read by each, it made that 16 times on x86_64 Linux.
+    expectGrowsLinearly("an unclosed nest of arrow functions in conditionals and parameter defaults", tmp, {
+      source: `const prepare = (depth) =>
+  "const f = " + "[c ? (x) : (y = ".repeat(depth) + "0 0" + ") => 1".repeat(depth) + ";\\n";
+const work = (text) => { try { Function(text); } catch (error) { if (!(error instanceof SyntaxError)) throw error; } };`,
+      unit: "levels",
+      run: "parse",
+      runs: "parses",
+      args: ["--unsafe-function-constructor"],
+    }, 25, { bound: 12, timeout: 180_000 });
   } finally {
     clean(tmp);
   }
