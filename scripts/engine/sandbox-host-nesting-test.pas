@@ -568,6 +568,25 @@ const
   DEEP = NEST + 'let how = ""; try { const r = runScript("/deep.js"); how = r.ok ? r.stdout.trim() : r.failureKind; } ' +
     'catch (e) { how = e.name; } console.log(how);';
 
+{ a stack too small for a nested run refuses each, and the program goes on. Whether it is depends on what the C library
+  keeps on a thread's stack, so both ends are right }
+procedure CheckLeastStack;
+var
+  Box: TBox;
+  R: TGocciaSandboxRunResult;
+begin
+  Box := TBox.Create;
+  try
+    R := Box.Run(DIG);
+    Check(R.Ok and ((TrimRight(R.Output) = 'ran RangeError') or (TrimRight(R.Output) = 'low RangeError')),
+      'nested runs on the least stack: ' + R.Output + R.ErrorMessage);
+    Box.Released('nested runs on the least stack');
+    Expect(Box, 'console.log(1 + 1);', '2', 'a run after the least stack was out');
+  finally
+    Box.Free;
+  end;
+end;
+
 procedure CheckStack;
 var
   Box: TBox;
@@ -790,7 +809,7 @@ end;
 
 procedure SmallStacks;
 begin
-  OnThread(CheckStack, 256 * 1024, '256 KB');
+  OnThread(CheckLeastStack, 256 * 1024, '256 KB');
   OnThread(CheckStack, 512 * 1024, '512 KB');
   OnThread(CheckStack, 1024 * 1024, '1 MB');
   OnThread(CheckStack, 2 * 1024 * 1024, '2 MB');

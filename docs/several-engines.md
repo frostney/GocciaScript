@@ -55,4 +55,4 @@ The native stack is the thread's, so engines that call each other without end ge
 
 ## The End
 
-Free every engine on its thread before the thread ends. The memory of one that is left stays until the process ends.
+Free every engine on its thread before the thread ends. The memory of one that is left stays until the process ends. A thread that the host made then calls `RunThreadvarCleanups` (`Goccia.ThreadCleanupRegistry`) as its last act, which gives back what the engine's units keep for the thread, such as the memory of its last engine from a template.
