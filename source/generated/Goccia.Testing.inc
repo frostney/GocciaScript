@@ -438,7 +438,9 @@ const
     '            endCollect(saved, mark, true);'#10 +
     '            return s.aborted || collectionError !== null ? undefined : collectSuites(s, 0);'#10 +
     '          })();'#10 +
-    '        endCollect(saved, mark, !timedOut);'#10 +
+    '        // (no timer ran while a synchronous callback did, outside --describe-timeout, so none threw)'#10 +
+    '        if (describeTimeoutMs === 0 && (!work || work.mark() === mark)) current = saved;'#10 +
+    '        else endCollect(saved, mark, !timedOut);'#10 +
     '        return s.aborted || collectionError !== null || s.children.length === 0 ? undefined : collectSuites(s, 0);'#10 +
     '      }'#10 +
     '      return (async () => {'#10 +

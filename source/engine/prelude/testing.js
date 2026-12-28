@@ -435,7 +435,9 @@
             endCollect(saved, mark, true);
             return s.aborted || collectionError !== null ? undefined : collectSuites(s, 0);
           })();
-        endCollect(saved, mark, !timedOut);
+        // (no timer ran while a synchronous callback did, outside --describe-timeout, so none threw)
+        if (describeTimeoutMs === 0 && (!work || work.mark() === mark)) current = saved;
+        else endCollect(saved, mark, !timedOut);
         return s.aborted || collectionError !== null || s.children.length === 0 ? undefined : collectSuites(s, 0);
       }
       return (async () => {
