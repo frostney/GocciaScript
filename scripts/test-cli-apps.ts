@@ -1723,6 +1723,49 @@ await section("test262 runner: every run and its agents take UTC as the local zo
   }
 });
 
+await section("test262 runner: an agent's report comes back code unit for code unit, an unpaired surrogate included...", async () => {
+  const tmp = makeTmp();
+  try {
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(join(suite, "test", "built-ins"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    const sent = '"a\\uD800b\\uDC00c\\u00E9\\uD83D\\uDE00\\uFFFE\\uFFFD\\u0000z"';
+    writeFileSync(join(suite, "test", "built-ins", "report.js"), [
+      "/*---",
+      "features: [SharedArrayBuffer]",
+      "---*/",
+      "$262.agent.start(`",
+      "  $262.agent.receiveBroadcast(() => {",
+      `    $262.agent.report(${sent.replaceAll("\\", "\\\\")});`,
+      "    $262.agent.leaving();",
+      "  });",
+      "`);",
+      "$262.agent.broadcast(new SharedArrayBuffer(4));",
+      "let report = null;",
+      "for (const _ of Array.from({ length: 60000 })) {",
+      "  report = $262.agent.getReport();",
+      "  if (report !== null) break;",
+      "  $262.agent.sleep(1);",
+      "}",
+      `const sent = ${sent};`,
+      "if (report !== sent) throw new Error('report ' + JSON.stringify(report) + ', sent ' + JSON.stringify(sent));",
+      "",
+    ].join("\n"));
+    const out = join(tmp, "report.json");
+    const proc = spawnSync([TEST262RUNNER, "--suite-dir", suite, "--jobs=1", "--isolation=process", "--output", out], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const report = JSON.parse(readFileSync(out, "utf8"));
+    if (proc.exitCode !== 0 || report.summary.passed !== report.summary.totalRun || report.summary.totalRun === 0)
+      throw new Error(`an agent's report should come back as it was sent, got exit ${proc.exitCode}: ` +
+        `${JSON.stringify(report.results)} ${proc.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("test262 runner: engine timeout is classified as TIMEOUT...", async () => {
   const tmp = makeTmp();
   try {
@@ -6557,7 +6600,10 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
         throw new Error(`engine text ${label} failed checks: ${res.json.files?.[0]?.result}`);
     }
 
-    // Lone surrogates in import specifiers and config module manifests must not get around read permissions under an ASCII locale
+    // A lone surrogate in an import specifier or a config module manifest names no file: the import fails as a
+    // missing module does (ADR 0360; a guard here), and the manifest is refused as the config is read, naming the
+    // entry (ADR 0372), under a read deny on the file named without it and outside the project alike, and never
+    // reads that file, under an ASCII locale too
     if (process.platform !== "win32") {
       const cEnv = { ...process.env, LC_ALL: "C" };
       const permRoot = join(tmp, "surrogate-read-perms");
@@ -6671,7 +6717,7 @@ for (const specifier of [dir + "/plain.js", dir + "/plain\\ud800.js", dir + "/\\
           { cwd: cfgDenyDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
         );
         const cfgDenyOut = cfgDenyRes.stdout.toString("utf8") + cfgDenyRes.stderr.toString("utf8");
-        if (cfgDenyRes.exitCode === 0 || !cfgDenyOut.includes("PermissionDenied"))
+        if (cfgDenyRes.exitCode === 0 || !cfgDenyOut.includes('"modules" names ./man-') || cfgDenyOut.includes("read 7"))
           throw new Error(
             `a lone surrogate in a config .${ext} modules path does not get around a read deny under an ASCII locale: got exit=${cfgDenyRes.exitCode} output=${cfgDenyOut}`,
           );
@@ -6685,7 +6731,7 @@ for (const specifier of [dir + "/plain.js", dir + "/plain\\ud800.js", dir + "/\\
           { cwd: cfgOutDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
         );
         const cfgOutOut = cfgOutRes.stdout.toString("utf8") + cfgOutRes.stderr.toString("utf8");
-        if (cfgOutRes.exitCode === 0 || !cfgOutOut.includes("PermissionDenied"))
+        if (cfgOutRes.exitCode === 0 || !cfgOutOut.includes('"modules" names ./.') || cfgOutOut.includes("outside 99"))
           throw new Error(
             `a lone surrogate in a config .${ext} modules path does not escape the project root under an ASCII locale: got exit=${cfgOutRes.exitCode} output=${cfgOutOut}`,
           );
@@ -11716,21 +11762,22 @@ await section("TestRunner: a file that fails with work still queued does not rea
       throw new Error(`TestRunner should drop only the failed hook's timer, got exit ${keptProc.exitCode}: ${keptOutput.slice(-600)}`);
 
     // A describe body whose queued job throws fails the file, and the tests
-    // still run. The first of them pumps timers, and must not be handed the
-    // one the describe body left.
+    // still run. The body runs when the suites are collected (ADR 0392), and
+    // what it left runs then too, as under Vitest 4.1.10: all of it before
+    // the first test starts, so that test, which pumps timers, is handed none.
     const collection = join(tmp, "collection.test.js");
     writeFileSync(
       collection,
       [
         'describe("collection", () => {',
-        '  setTimeout(() => console.log("leaked " + "timer ran"), 0);',
-        '  fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
+        '  setTimeout(() => console.log("collected " + "timer ran"), 0);',
+        '  fetch("data:,a").then(() => console.log("collected " + "fetch ran"));',
         '  queueMicrotask(() => { throw new Error("job from a describe body"); });',
-        '  queueMicrotask(() => console.log("leaked " + "job ran"));',
+        '  queueMicrotask(() => console.log("collected " + "job ran"));',
         '  test("runs", async () => {',
+        '    console.log("first " + "test started");',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
         '    expect(await (await fetch("data:,b")).text()).toBe("b");',
-        '    console.log("first " + "test ran");',
         "  });",
         "});",
         "",
@@ -11741,8 +11788,13 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const collectionOutput = collectionProc.stdout.toString() + collectionProc.stderr.toString();
-    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job|fetch) ran/.test(collectionOutput))
-      throw new Error(`TestRunner should drop what a describe body left pending when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
+    const firstTest = collectionOutput.indexOf("first test started");
+    const beforeFirstTest = ["job", "fetch", "timer"].every((what) => {
+      const at = collectionOutput.indexOf(`collected ${what} ran`);
+      return at >= 0 && at < firstTest;
+    });
+    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || firstTest < 0 || !beforeFirstTest)
+      throw new Error(`TestRunner should run what a describe body left before the first test when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
   } finally {
     clean(tmp);
   }
@@ -13680,11 +13732,11 @@ await section("TestRunner: a test that spends the budget of virtual timers fails
       `test("waits", async () => { ${endless} await new Promise(() => {}); });`,
       'test("has its own budget", async () => { await new Promise((resolve) => setTimeout(resolve, 1)); console.log("SECOND " + "TEST"); });',
     ];
-    // Without a deadline of its own the test ends the file; with one, only
-    // the test fails and the next one runs.
+    // With a deadline of its own or without one, only the test fails and the
+    // next one runs (ADR 0393).
     const file = run("waits.test.js", waiting);
-    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers"))
-      throw new Error(`TestRunner should name the timer limit, got exit ${file.exitCode}:\n${file.out}`);
+    if (file.exitCode !== 1 || !file.out.includes("Timer limit reached: 10000 timers") || !containsLine(file.out, "SECOND TEST"))
+      throw new Error(`TestRunner should name the timer limit and run the next test, got exit ${file.exitCode}:\n${file.out}`);
     const single = run("deadline.test.js", waiting, "--test-timeout=60000");
     if (single.exitCode !== 1 || !single.out.includes("Timer limit reached: 10000 timers") || !containsLine(single.out, "SECOND TEST"))
       throw new Error(`TestRunner should fail only the test that spent its timers, got exit ${single.exitCode}:\n${single.out}`);
@@ -13810,9 +13862,12 @@ test("next", async () => {
   }
 });
 
-await section("TestRunner: a timer callback whose describe --describe-timeout ends goes on, and its interval ticks once a period...", async () => {
+await section("TestRunner: a describe a timer callback registers is collected after the load, and a describe's timer callback --describe-timeout ends leaves the timers working...", async () => {
   const tmp = makeTmp();
   try {
+    // The describe registered in the interval's callback is collected once
+    // the load has run (ADR 0392), where its deadline aborts it; the load's
+    // timers ran in order.
     const file = join(tmp, "described.test.js");
     writeFileSync(
       file,
@@ -13838,6 +13893,25 @@ setTimeout(() => console.log("ORDER " + ran.join(" ")), 100);
     const failures: string[] = JSON.parse(readFileSync(reportFile, "utf8")).files[0].failedTests;
     if (failures.length !== 1 || !failures[0].includes("describe timed out after 60ms") || !output.includes("ORDER tick 5 15 tick 25 tick 35 45"))
       throw new Error(`TestRunner should end the describe and go on with the timers in order: ${JSON.stringify(failures)}\n${output}`);
+    // A deadline that ends a describe's own timer callback mid-run puts the
+    // timers right (timers.interrupted): the next test's timer fires.
+    const inTimer = join(tmp, "in-timer.test.js");
+    writeFileSync(
+      inTimer,
+      [
+        'describe("hangs in a timer", async () => {',
+        "  await new Promise(() => setTimeout(() => { for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: false }) }) }) {} }, 0));",
+        "});",
+        'test("after", async () => { await new Promise((resolve) => setTimeout(resolve, 5)); console.log("AFTER " + "RAN"); });',
+        "",
+      ].join("\n"),
+    );
+    const inTimerProc = spawnSync([resolve(TESTRUNNER), "-P", inTimer, "--no-progress", "--describe-timeout=60"], {
+      stdout: "pipe", stderr: "pipe", timeout: 60_000,
+    });
+    const inTimerOutput = inTimerProc.stdout.toString() + inTimerProc.stderr.toString();
+    if (inTimerProc.exitCode !== 1 || !inTimerOutput.includes('Describe "hangs in a timer": describe timed out after 60ms') || !containsLine(inTimerOutput, "AFTER RAN"))
+      throw new Error(`TestRunner should abort the describe its timer callback hung and run the next test: ${inTimerOutput}`);
   } finally {
     clean(tmp);
   }
@@ -23155,6 +23229,168 @@ await section("Loader: attributed virtual modules reinterpret their stored conte
     throw new Error(`Attributed virtual module failed: ${proc.stderr.toString()}`);
   if (!containsLine(proc.stdout.toString(), "65"))
     throw new Error(`Attributed virtual module should expose source bytes: ${proc.stdout.toString()}`);
+});
+
+await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF BF BD, as TextEncoder encodes it...", async () => {
+  const tmp = makeTmp();
+  try {
+    const manifest = join(tmp, "modules.mjs");
+    writeFileSync(manifest, 'export default {"host:lone": {content: "a\\uD800b"}};\n');
+    const proc = spawnSync(
+      [RUNNER, "-", "--source-type=module", "--print", "--modules", manifest],
+      {
+        stdin: new TextEncoder().encode(
+          'import bytes from "host:lone" with { type: "bytes" };\n' +
+            'import text from "host:lone" with { type: "text" };\n' +
+            '[Array.from(bytes).join(","), text === "a\\uD800b", ' +
+            'Array.from(new TextEncoder().encode(text)).join(",")].join(" ");',
+        ),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 0 || !containsLine(proc.stdout.toString(), "97,239,191,189,98 true 97,239,191,189,98"))
+      throw new Error(`A virtual module's bytes should encode an unpaired surrogate as EF BF BD: ${output}`);
+    // a config's "module" definition is read from the config as UTF-16, so its
+    // name and source keep an unpaired surrogate (ADR 0372)
+    const cfgDir = join(tmp, "config-module");
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(join(cfgDir, "goccia.json"), '{"module": ["v:a\\ud800b=export default \\"a\\ud800b\\";"]}\n');
+    writeFileSync(join(cfgDir, "app.mjs"), 'import v from "v:a\\uD800b";\nconsole.log(v === "a\\uD800b" ? "KEPT" : "LOST");\n');
+    const cfg = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: cfgDir, stdout: "pipe", stderr: "pipe" });
+    if (cfg.exitCode !== 0 || !containsLine(cfg.stdout.toString(), "KEPT"))
+      throw new Error(`A config's module with an unpaired surrogate should load whole: ${cfg.stdout.toString()}${cfg.stderr.toString()}`);
+    // a `..` after the segment with the surrogate is kept, so the definition
+    // shadows no file: ./real.js beside the config is still the file
+    const shadowDir = join(tmp, "config-module-shadow");
+    mkdirSync(shadowDir, { recursive: true });
+    writeFileSync(join(shadowDir, "goccia.json"), '{"module": ["./x\\ud800/../real.js=export default \\"SHADOW\\";"]}\n');
+    writeFileSync(join(shadowDir, "real.js"), 'export default "REAL";\n');
+    writeFileSync(join(shadowDir, "app.mjs"), 'import v from "./real.js";\nconsole.log("GOT " + v);\n');
+    const shadow = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: shadowDir, stdout: "pipe", stderr: "pipe" });
+    if (shadow.exitCode !== 0 || !containsLine(shadow.stdout.toString(), "GOT REAL"))
+      throw new Error(`A config module with a surrogate and .. should shadow no file: ${shadow.stdout.toString()}${shadow.stderr.toString()}`);
+    // a relative import in a virtual module keeps that `..` too, so it names
+    // no other module: mem:/y.js is not loaded in its place (ADR 0372). A
+    // one-letter scheme would be a drive on Windows.
+    const virtDir = join(tmp, "config-module-virtual-referrer");
+    mkdirSync(virtDir, { recursive: true });
+    writeFileSync(
+      join(virtDir, "goccia.json"),
+      '{"module": ["mem:/a.js=export const r = import.meta.resolve(\'./dir\\ud800/../y.js\'); ' +
+        "export const p = import('./dir\\ud800/../y.js').then(m => 'LOADED ' + m.default, e => 'REFUSED ' + e.message);\", " +
+        '"mem:/y.js=export default \'Y\';"]}\n',
+    );
+    writeFileSync(join(virtDir, "app.mjs"), 'import { r, p } from "mem:/a.js";\nconsole.log(r === "mem:/dir\\uD800/../y.js" ? "KEPT" : "RESOLVED " + r);\nconsole.log(await p);\n');
+    const virt = spawnSync([resolve(RUNNER), "app.mjs"], { cwd: virtDir, stdout: "pipe", stderr: "pipe" });
+    const virtOut = virt.stdout.toString();
+    if (virt.exitCode !== 0 || !containsLine(virtOut, "KEPT") || !virtOut.includes("REFUSED Module not found"))
+      throw new Error(`A virtual module's import with a surrogate and .. should name no other module: ${virtOut}${virt.stderr.toString()}`);
+    // nor does a well-formed import in a module whose own address has the
+    // surrogate reach the working directory's file of that name
+    const virtFrom = join(tmp, "config-module-virtual-malformed-referrer");
+    mkdirSync(join(virtFrom, "sub"), { recursive: true });
+    writeFileSync(join(virtFrom, "y.js"), 'export default "HOST";\n');
+    writeFileSync(
+      join(virtFrom, "sub", "goccia.json"),
+      '{"module": ["mem:/dir\\ud800/a.js=export const r = import.meta.resolve(\'../y.js\'); ' +
+        "export const p = import('../y.js').then(m => 'LOADED ' + m.default, e => 'REFUSED ' + e.message);\", " +
+        '"mem:/y.js=export default \'Y\';"]}\n',
+    );
+    writeFileSync(join(virtFrom, "sub", "app.mjs"), 'import { r, p } from "mem:/dir\\uD800/a.js";\nconsole.log(r === "mem:/dir\\uD800/../y.js" ? "KEPT" : "RESOLVED " + r);\nconsole.log(await p);\n');
+    const from = spawnSync([resolve(RUNNER), "app.mjs", "--allow-read=.."], { cwd: join(virtFrom, "sub"), stdout: "pipe", stderr: "pipe" });
+    const fromOut = from.stdout.toString();
+    if (from.exitCode !== 0 || !containsLine(fromOut, "KEPT") || !fromOut.includes('REFUSED Module not found: "../y.js"'))
+      throw new Error(`An import in a virtual module whose address has a surrogate should load no host file: ${fromOut}${from.stderr.toString()}`);
+    // in sandbox mode import.meta.resolve keeps the surrogate's place as
+    // %EF%BF%BD and the `..` after it, as outside the sandbox (ADR 0372)
+    const sbxDir = join(tmp, "sandbox-resolve-surrogate");
+    mkdirSync(sbxDir, { recursive: true });
+    writeFileSync(join(sbxDir, "app.mjs"), 'console.log(import.meta.resolve("./dir\\uD800/../y.js"));\nconsole.log(import.meta.resolve("./dir/../y.js"));\n');
+    const sbx = spawnSync([resolve(RUNNER), "--sandbox", "app.mjs"], { cwd: sbxDir, stdout: "pipe", stderr: "pipe" });
+    const sbxOut = sbx.stdout.toString();
+    if (sbx.exitCode !== 0 || !containsLine(sbxOut, "file:///dir%EF%BF%BD/../y.js") || !containsLine(sbxOut, "file:///y.js"))
+      throw new Error(`A sandboxed import.meta.resolve should keep a surrogate's segment and the .. after it: ${sbxOut}${sbx.stderr.toString()}`);
+    // vi.mock finds such a module by its exact address, and leaves the one
+    // named without the surrogate alone
+    const mockDir = join(tmp, "mock-module");
+    mkdirSync(mockDir, { recursive: true });
+    writeFileSync(
+      join(mockDir, "goccia.json"),
+      '{"module": ["v:a\\ud800b=export default \\"a\\";", "v:ab=export default \\"ab\\";"]}\n',
+    );
+    writeFileSync(
+      join(mockDir, "mock.test.js"),
+      [
+        'import { test, expect, vi } from "vitest";',
+        'import a from "v:a\\uD800b";',
+        'import b from "v:ab";',
+        'vi.mock("v:a\\uD800b", () => ({ default: "MOCKED" }));',
+        'test("mocks only the module with the surrogate", () => {',
+        '  expect(a).toBe("MOCKED");',
+        '  expect(b).toBe("ab");',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const mock = spawnSync([resolve(TESTRUNNER), "mock.test.js", "--no-progress", "--output=compact-json"], {
+      cwd: mockDir, stdout: "pipe", stderr: "pipe",
+    });
+    const mockReport = JSON.parse(mock.stdout.toString());
+    if (mock.exitCode !== 0 || mockReport.passed !== 1 || mockReport.totalTests !== 1)
+      throw new Error(`vi.mock should mock the virtual module with an unpaired surrogate only: ${mock.stdout.toString()}${mock.stderr.toString()}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("goccia:ast returns the text it was given and ranges that read it, under every locale (#2758)...", async () => {
+  // The suite runs under one locale; the report was once built in the process
+  // code page, so under C or Latin-1 an accented letter became "?" and an
+  // astral character was dropped, shifting every range after it. The probe
+  // prints only ASCII, so the console's own conversion does not matter.
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "probe.mjs"), [
+      'import { parse } from "goccia:ast";',
+      // each case: the text, then the statements, comments and identifier
+      // tokens it holds, written out, all of them after an astral character
+      // or a lone surrogate
+      "const cases = [",
+      '  [\'x = "\\u{1F600}"; y;\', [\'x = "\\u{1F600}";\', "y;"], [], ["x", "y"]],',
+      '  [\'x = "\\uD800"; y;\', [\'x = "\\uD800";\', "y;"], [], ["x", "y"]],',
+      '  [\'x = "\\u00E9\\u4E2D\\uFFFE\\uFFFF"; y;\', [\'x = "\\u00E9\\u4E2D\\uFFFE\\uFFFF";\', "y;"], [], ["x", "y"]],',
+      '  [\'"\\u{1F600}"; abc; // c\\u00E9\\n/* \\uDC00 */ d;\', [\'"\\u{1F600}";\', "abc;", "d;"], ["// c\\u00E9", "/* \\uDC00 */"], ["abc", "d"]],',
+      "];",
+      "let bad = 0;",
+      "const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);",
+      "for (const [text, statements, comments, names] of cases) {",
+      "  const r = parse(text, { expressions: true, tokens: true });",
+      "  if (r.source !== text) bad++;",
+      "  const slice = (n) => text.slice(n.start, n.end);",
+      "  if (!same(r.root.children.map(slice), statements)) bad++;",
+      "  if (!same(r.comments.map(slice), comments)) bad++;",
+      "  if (!same(r.tokens.filter((t) => t.type === \"Identifier\").map(slice), names)) bad++;",
+      "}",
+      'console.log("AST-BAD " + bad);',
+      "",
+    ].join("\n"));
+    const locales = process.platform === "win32" ? [undefined] : [ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL, UTF8_LOCALE.LC_ALL];
+    for (const locale of locales) {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.LANG;
+      delete env.LC_CTYPE;
+      delete env.LC_ALL;
+      if (locale) env.LC_ALL = locale;
+      const proc = spawnSync([resolve(RUNNER), "probe.mjs", "--experimental-ast"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      if (proc.exitCode !== 0 || !containsLine(proc.stdout.toString(), "AST-BAD 0"))
+        throw new Error(`goccia:ast under ${locale ?? "the default locale"} should return its text whole: ` +
+          `${proc.stdout.toString()}${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
 });
 
 await section("Loader: virtual definitions validate eagerly but JavaScript parses lazily...", async () => {

@@ -215,6 +215,8 @@ type
     procedure TestRadixTextOfGeneratedValues;
     procedure TestLongProductEqualsItsRowsSum;
     procedure TestLongConversionsAskTheirLimits;
+    procedure TestDivModAgreesForLongDivisors;
+    procedure TestDivModOfALongDivisorEqualsKnownValues;
     procedure TestRoundtripFromDoubleToInt64;
   public
     procedure SetupTests; override;
@@ -424,6 +426,9 @@ begin
   Test('Texts of generated values in every radix, and back', TestRadixTextOfGeneratedValues);
   Test('A product of long factors equals the sum of its rows', TestLongProductEqualsItsRowsSum);
   Test('Long conversions and products ask their limits', TestLongConversionsAskTheirLimits);
+  Test('Roundtrip a = (a/b)*b + (a mod b) for divisors of 2 to 9 limbs', TestDivModAgreesForLongDivisors);
+  Test('Division by a divisor of three and four limbs gives the known values',
+    TestDivModOfALongDivisorEqualsKnownValues);
   Test('Roundtrip FromDouble -> ToInt64 for large values', TestRoundtripFromDoubleToInt64);
 end;
 
@@ -1663,6 +1668,83 @@ begin
   finally
     BigIntegerAbortCheck := nil;
   end;
+end;
+
+// The multiply-and-subtract step borrows across limbs and its trial quotient
+// is corrected only for some operands, so the pairs are generated, with the
+// limbs that reach those cases mixed in. The rarer add-back has a pair of its
+// own among the known values below.
+procedure TBigIntegerTests.TestDivModAgreesForLongDivisors;
+const
+  EDGE_LIMBS: array[0..4] of Cardinal =
+    (0, 1, $80000000, $FFFFFFFE, $FFFFFFFF);
+  ROUNDS = 40;
+var
+  State: UInt64;
+  DivisorLimbs, QuotientLimbs, Round, Wrong: Integer;
+  A, B, Q, R: TBigInteger;
+
+  function NextWord: Cardinal;
+  begin
+    State := (State * 1103515245 + 12345) and $FFFFFFFF;
+    Result := Cardinal(State shr 16);
+  end;
+
+  function Generated(const ALimbCount: Integer): TBigInteger;
+  var
+    Limbs: TLimbArray;
+    I: Integer;
+  begin
+    SetLength(Limbs, ALimbCount);
+    for I := 0 to ALimbCount - 1 do
+      if NextWord mod 3 = 0 then
+        Limbs[I] := EDGE_LIMBS[NextWord mod Cardinal(Length(EDGE_LIMBS))]
+      else
+        Limbs[I] := NextWord * 65536 + NextWord;
+    if Limbs[ALimbCount - 1] = 0 then
+      Limbs[ALimbCount - 1] := 1;
+    Result := TBigInteger.FromLimbs(Limbs, NextWord mod 2 = 1);
+  end;
+
+begin
+  State := 3778;
+  Wrong := 0;
+  for DivisorLimbs := 2 to 9 do
+    for QuotientLimbs := 0 to 8 do
+      for Round := 1 to ROUNDS do
+      begin
+        B := Generated(DivisorLimbs);
+        A := Generated(DivisorLimbs + QuotientLimbs);
+        Q := A.Divide(B);
+        R := A.Modulo(B);
+        if not A.Equal(Q.Multiply(B).Add(R)) or
+          (R.AbsValue.Compare(B.AbsValue) >= 0) or
+          (not R.IsZero and (R.IsNegative <> A.IsNegative)) then
+          Inc(Wrong);
+      end;
+  Expect<Integer>(Wrong).ToBe(0);
+end;
+
+procedure TBigIntegerTests.TestDivModOfALongDivisorEqualsKnownValues;
+var
+  A, B: TBigInteger;
+begin
+  A := TBigInteger.FromHexString('d2c663d797ff0f600ff0b3f951f9837dd32d6d7');
+  B := TBigInteger.FromHexString('439986571864522ae12d7b6f');
+  Expect<String>(A.Divide(B).ToString).ToBe('3594793514452865456');
+  Expect<String>(A.Modulo(B).ToString).ToBe('6905273531386253776385399687');
+
+  A := TBigInteger.FromHexString(
+    'a14e736a54794f0c7cc79e232a578d748a253ac4bab71295bed9ee87d13c3f');
+  B := TBigInteger.FromHexString('4e25abbbb03f87a3ff8a8a42afc81463');
+  Expect<String>(A.Divide(B).ToString).ToBe('2743709050692289985336075173425292156');
+  Expect<String>(A.Modulo(B).ToString).ToBe('48217202920371253320500644384064885579');
+
+  { the trial quotient passes its check one too large: added back }
+  A := TBigInteger.FromHexString('800000000000000000000003');
+  B := TBigInteger.FromHexString('200000000000000000000001');
+  Expect<String>(A.Divide(B).ToString).ToBe('3');
+  Expect<String>(A.Modulo(B).ToString).ToBe('9903520314283042199192993792');
 end;
 
 procedure TBigIntegerTests.TestRoundtripFromDoubleToInt64;

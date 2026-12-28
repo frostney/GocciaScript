@@ -51,6 +51,11 @@ const
     '    ''primitive: await is a synchronous drain, and the virtual timer queue only moves when a test moves it, so a '' +'#10 +
     '    ''poll loop would spin without anything being able to change the condition.'';'#10 +
     '  const CONFIG = ''GocciaScript has no runtime-mutable test configuration.'';'#10 +
+    '  const AUTOMOCK = ''vi.fn and vi.spyOn are supported, but this member builds a deep automock of an object (each '' +'#10 +
+    '    ''method replaced, classes and prototype chains walked), which the shim does not implement. Replace the methods '' +'#10 +
+    '    ''a test needs with vi.fn or vi.spyOn instead.'';'#10 +
+    '  const IMPORTS_IN_FLIGHT = ''the engine keeps no list of the dynamic imports still loading that this member could '' +'#10 +
+    '    ''wait for. Await the promise import() returns instead.'';'#10 +
     ''#10 +
     '  const makeShim = () => {'#10 +
     '    // the test runner''s InstallTestingAPI, or goccia:test''s first import, makes the library'#10 +
@@ -58,6 +63,7 @@ const
     '    if (makeTesting === undefined) throw new Error(''vitest needs goccia:test, which this host has not installed'');'#10 +
     '    const { describe, test, it, expect, beforeAll, beforeEach, afterEach, afterAll, onTestFinished, mock, spyOn } ='#10 +
     '      makeTesting();'#10 +
+    '    const isMock = shared.isMockFunction;'#10 +
     '    // the virtual timer queue: goccia:timers speaks in epoch milliseconds; wrapping those in Date and returning `vi`'#10 +
     '    // for chaining is this shim'#10 +
     '    const timers = makeTimers();'#10 +
@@ -180,6 +186,18 @@ const
     '      spyOn: registerSpy,'#10 +
     '      // a TypeScript type helper: at runtime it is the identity function, and Vitest defines it that way too'#10 +
     '      mocked: (value) => value,'#10 +
+    '      // whether fn is a mock or a spy (vi.fn, vi.spyOn, the engine''s mock and spyOn), as Vitest 4.1.10''s is'#10 +
+    '      isMockFunction: (fn) => isMock(fn),'#10 +
+    '      // Vitest 4.1.10''s: fn called with the helper''s this and arguments, a thenable it returns awaited in a promise of'#10 +
+    '      // the helper''s own. Vitest''s names the frame so a failure points at the helper''s caller; GocciaScript''s stack is'#10 +
+    '      // left as it is'#10 +
+    '      defineHelper: (fn) => function (...args) {'#10 +
+    '        const result = apply(fn, this, args);'#10 +
+    '        if (result && typeof result === ''object'' && typeof result.then === ''function'') return (async () => await result)();'#10 +
+    '        return result;'#10 +
+    '      },'#10 +
+    '      mockObject: unsupported(''mockObject'', AUTOMOCK),'#10 +
+    '      dynamicImportSettled: unsupported(''dynamicImportSettled'', IMPORTS_IN_FLIGHT),'#10 +
     ''#10 +
     '      mock: MODULE_ONLY ? unsupported(''mock'', NOT_HOISTED) : hoistedDirective,'#10 +
     '      unmock: MODULE_ONLY ? unsupported(''unmock'', NOT_HOISTED) : hoistedDirective,'#10 +
