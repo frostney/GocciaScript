@@ -35,6 +35,10 @@ const
   MAX_ARGUMENTS_LIST_LENGTH = 1048576;
   okAsyncGen = 26;  { an async generator: Aux1 closure, Aux2 state, as okGenerator }
   STACK_MAX = 4 * 1024 * 1024;
+  { TFrame.Argc: the arguments' number, and the mark GCClearDead sets once a collection cleared the frame's dead
+    registers }
+  FRAME_ARGC = $3FFFFFFF;
+  FRAME_CLEARED = $40000000;
   { the registers past STACK_MAX that deferred set-up code may take (StackLimit), as SETUP_FRAMES }
   SETUP_SLOTS = 65536;
   STACK_CAP = STACK_MAX + SETUP_SLOTS;
@@ -63,6 +67,8 @@ type
     Base: Integer;
     PC: Integer;
     RetIdx: Integer;
+    { the number of arguments (FRAME_ARGC), and FRAME_CLEARED. Every push writes it whole, which unmarks the slot:
+      GCClearDead relies on that }
     Argc: Integer;
     Kind: Byte;          { 0 call, 1 construct (object result or this), 2 discard result }
     { FastLoop's entries counted toward JitHot in this call while its template was not tried, the PC of the last
@@ -13726,7 +13732,7 @@ LReload:
           begin Result := True; goto LDone; end;
         end;
       opLoadCallee: R[A] := Fr^.Closure;
-      opArgCount: R[A] := MkInt(Fr^.Argc);
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opSuperCallUp:
         begin
           Fr^.PC := PC;

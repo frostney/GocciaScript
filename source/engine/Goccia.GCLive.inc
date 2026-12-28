@@ -407,46 +407,75 @@ end;
 var
   GCLiveOn: Integer = -1;   { GOCCIA_GC_LIVENESS=0 turns the clearing off (a measurement aid) }
 
-{ before a collection scans the stack: each frame's registers its PC's row does not name, undefined. A frame of the
+{ frame Fr's registers its PC's row does not name, undefined; Result: whether one held a pointer. A frame of the
   optimizing tier's inlined callee (Inl), or with no row for its PC, keeps them all. Only below its PC's Stop (A,
   while an instruction calls): the registers from there are the call's, and so are the caller's past the callee's
   last register, where a native puts the arguments of a call it makes once the callee lowered the stack top to its
-  own end (Construct's, for the callee's super()) }
+  own end (Construct's, for the callee's super()). VS: the stack; Top: the next frame's base, or the stack top }
+function GCClearFrame(Fr: PFrame; VS: PValue; Top: Integer): Boolean;
+var R, P, N: Integer; T: PFuncTemplate; L: Pointer; Row: PQWord;
+begin
+  Result := False;
+  T := Fr^.Tpl;
+  if (T = nil) or (Fr^.Inl <> nil) or (T^.Lazy <> nil) then Exit;
+  P := Fr^.PC;
+  if (P < 0) or (P > T^.CodeLen) then Exit;
+  L := T^.GCLive;
+  if L = nil then
+  begin
+    L := GCLiveCompute(T);
+    T^.GCLive := L;
+  end;
+  if L = GCLIVE_NONE then Exit;
+  N := GCLiveStops(L)[P];
+  if Top - Fr^.Base < N then N := Top - Fr^.Base;
+  VS := @VS[Fr^.Base];
+  Row := GCLiveRows(L, PInteger(L)[1]) + P * GCLiveW(L);
+  for R := 0 to N - 1 do
+    if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
+      if IsPtr(VS[R]) then
+      begin
+        VS[R] := VUndefined;
+        Result := True;
+      end;
+end;
+
+{ before a collection scans the stack: each frame's registers no instruction reads again, undefined. From the top
+  down to the first frame an earlier collection marked (FRAME_CLEARED), that one included: it has not been popped
+  since, as the push of another frame in its place would have written Argc without the mark, so the frames below it
+  have not run and hold what that collection left them. A stack 100,000 deep is then walked once, not at every
+  collection. Heap verification walks them all, and stops when a frame below the mark has a register to clear }
 procedure GCClearDead;
-var F, Hi, Lo, R, Stop, Wd, P: Integer; Fr: PFrame; T: PFuncTemplate; L: Pointer; Row: PQWord;
+var F, Top: Integer; Fr: PFrame; VS: PValue; Marked, Below: Boolean;
 begin
   if GCLiveOn < 0 then
   begin
     if GetEnvironmentVariable('GOCCIA_GC_LIVENESS') = '0' then GCLiveOn := 0 else GCLiveOn := 1;
   end;
   if GCLiveOn = 0 then Exit;
+  VS := @VStack[0];
+  Top := StackTop;
+  Below := False;
   for F := FrameTop - 1 downto 0 do
   begin
     Fr := FrameAt(F);
-    T := Fr^.Tpl;
-    if (T = nil) or (Fr^.Inl <> nil) or (T^.Lazy <> nil) then Continue;
-    P := Fr^.PC;
-    if (P < 0) or (P > T^.CodeLen) then Continue;
-    L := T^.GCLive;
-    if L = nil then
+    Marked := Fr^.Argc and FRAME_CLEARED <> 0;
+    Fr^.Argc := Fr^.Argc or FRAME_CLEARED;
+    if GCClearFrame(Fr, VS, Top) and Below then
     begin
-      L := GCLiveCompute(T);
-      T^.GCLive := L;
+      {$PUSH}{$I-}   { the finding is written with I/O checks off: a failed write cannot raise }
+      BeginEngineCheckReport;
+      WriteLn(ErrOutput, 'frame ', F, ' of ', FrameTop, ' ran since the collection that marked a frame above it: ',
+        UTF8Encode(StrToUnicode(Fr^.Tpl^.Name)), ' pc ', Fr^.PC, ' minor ', GCMinorCount, ' major ', GCMajorCount);
+      StopOnEngineCheck('cleared frame');
+      {$POP}
     end;
-    if L = GCLIVE_NONE then Continue;
-    Wd := GCLiveW(L);
-    Stop := GCLiveStops(L)[P];
-    Lo := Fr^.Base;
-    Hi := Lo + Stop;
-    if F < FrameTop - 1 then
+    if Marked then
     begin
-      if FrameAt(F + 1)^.Base < Hi then Hi := FrameAt(F + 1)^.Base;
+      if not GCVerify then Exit;
+      Below := True;
     end;
-    if StackTop < Hi then Hi := StackTop;
-    Row := GCLiveRows(L, PInteger(L)[1]) + P * Wd;
-    for R := 0 to Hi - Lo - 1 do
-      if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
-        if IsPtr(VStack[Lo + R]) then VStack[Lo + R] := VUndefined;
+    Top := Min(StackTop, Fr^.Base);
   end;
 end;
 

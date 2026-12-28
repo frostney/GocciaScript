@@ -82,7 +82,7 @@ begin
       opLoadTrue: R[A] := VTrue;
       opLoadFalse: R[A] := VFalse;
       opLoadHole: R[A] := VHole;
-      opArgCount: R[A] := MkInt(Fr^.Argc);
+      opArgCount: R[A] := MkInt(Fr^.Argc and FRAME_ARGC);
       opGetUpv:
         begin
           U := PUpval(PtrOf(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[PWord(PByte(IP) - 5)^]));

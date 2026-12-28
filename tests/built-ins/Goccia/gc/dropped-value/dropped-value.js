@@ -224,6 +224,49 @@ describe("a value a finished part of a statement made", () => {
   });
 });
 
+// A collection does not look again at the frames below one that has stayed on the stack since the collection before.
+// Here the collecting call is another one on every turn, at the same place and depth, and the frame below it has run
+// in between and dropped a value.
+describe("a value the caller of the collecting call dropped", () => {
+  const collect = () => new ArrayBuffer(SIZE).byteLength;
+  const refusals = (call) => {
+    let refused = 0;
+    let total = 0;
+    for (const _ of Array.from({ length: RUNS })) {
+      try {
+        const kept = new ArrayBuffer(SIZE);
+        total += kept.byteLength;
+        total += call();
+      } catch (error) { refused++; }
+    }
+    return [refused, total];
+  };
+  const none = [0, 2 * RUNS * SIZE];
+  class Made { constructor() { this.size = collect(); } }
+  class Base { constructor(size) { this.size = size; } }
+  class Derived extends Base { extra = collect(); constructor() { super(0); } }
+  const holder = { get size() { return collect(); }, *steps() { yield collect(); } };
+
+  test.each([
+    ["a function", collect],
+    ["a function that calls another", () => 0 + collect()],
+    ["a function with a rest parameter", () => ((...rest) => collect())(1, 2, 3)],
+    ["a spread call", () => ((a, b) => collect())(...[1, 2])],
+    ["a getter", () => holder.size],
+    ["a constructor", () => new Made().size],
+    ["a field initializer", () => new Derived().extra],
+    ["a generator", () => { let sum = 0; for (const size of holder.steps()) sum += size; return sum; }],
+    ["a native function's callback", () => [0].map(() => collect())[0]],
+  ])("%s", (_, call) => {
+    expect(refusals(call)).toEqual(none);
+  });
+
+  test("below a thousand calls that wait", () => {
+    const down = (depth) => (depth === 0 ? refusals(collect) : [...down(depth - 1)]);
+    expect(down(1000)).toEqual(none);
+  });
+});
+
 describe("a kept value", () => {
   test("is still refused", () => {
     const held = [];

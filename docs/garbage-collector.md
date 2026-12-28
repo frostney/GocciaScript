@@ -96,6 +96,10 @@ compute in a collection (past 16 MiB of rows, `try` blocks times code length pas
 past `GCLIVE_MAX_WORK` row words) keeps every register. Every tier stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop
 and the baseline JIT before each helper that allocates, a generator's suspension before it saves the frame. The frame
 of a function into which the optimizing tier inlined a callee keeps every register while that callee runs.
+The walk goes from the top of the stack down to the first frame an earlier collection cleared, that one included, so
+a deep stack is walked once and not at every collection: the frames below have not run since, as the one above has not
+been popped. A cleared frame carries a mark in `TFrame.Argc` (`FRAME_CLEARED`), which the push of another frame in its
+place overwrites.
 `GOCCIA_GC_LIVENESS=0` turns the clearing off
 ([ADR 0394](adr/0394-a-collection-keeps-only-the-registers-a-frame-still-reads.md)).
 
@@ -211,6 +215,10 @@ These hold for every native, built-in and host routine in `source/engine` and fo
   and in `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts
   as reading every register. Compiled code that reads a register where its instruction does not (the optimizing
   tier's element receiver) asks `GCKeepsReg` whether a collection keeps it there.
+- **Write `Argc` whole when you push a frame, and read it through `FRAME_ARGC`.** Its `FRAME_CLEARED` bit tells a
+  collection that the frames below have not run since an earlier one cleared them. A push that left the bit would leave
+  a dropped value in the caller's registers. Heap verification checks it: it walks every frame and stops when one
+  below a marked frame still has a register to clear.
 - **Stress covers compiled code too.** Under `--gc-stress` the baseline JIT builds array literals through its helper
   and the optimizing tier does not allocate objects inline, so those allocations go through `AllocCell` and its
   collection as well.

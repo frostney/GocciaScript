@@ -4560,6 +4560,7 @@ begin
     opArgCount:
       begin
         Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Argc));
+        AluRI(4, jAX, FRAME_ARGC, False);
         StoreInt(A);
       end;
     opTry:
