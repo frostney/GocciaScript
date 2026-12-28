@@ -1,5 +1,5 @@
 unit Goccia.FetchHandler;
-{ A function of the engine's that answers fetch() in place of the network (TGocciaEngine.SetFetchHandler, ADR 0411).
+{ A function of the engine's that answers fetch() in place of the network (TGocciaEngine.SetFetchFunction, ADR 0411).
   Goccia.Fetch gives it a request where it would start a worker, after every check that comes before one, as it gives
   one to a transport (Goccia.FetchTransport); the difference is that the function is script, or a host's function behind
   a script value, so it runs on the engine's thread, when the engine's pending work does and never inside fetch().
@@ -18,26 +18,26 @@ uses
 
 { the function that answers this engine's requests from here on, undefined for none. On the engine's thread, with its
   fetch natives defined }
-procedure SetFetchHandlerFunction(AFunction: TValue);
-function FetchHandlerSet: Boolean;
+procedure SetHostFetchFunction(AFunction: TValue);
+function HostFetchSet: Boolean;
 { the request AId is the function's to answer through AResponder }
-procedure AskFetchHandler(AId: Integer; const ARequest: TGocciaFetchTransportRequest;
+procedure AskHostFetch(AId: Integer; const ARequest: TGocciaFetchTransportRequest;
   const AResponder: IGocciaFetchResponder);
 { the script stopped waiting for AId. AAborts: the function's signal for it is aborted when the engine's pending work
   runs next; without it the caller has done that }
 procedure DropFetchQuestion(AId: Integer; AAborts: Boolean);
 { whether the function is to be called for a request, or a signal of one to be aborted }
-function FetchHandlerDue: Boolean;
-{ does what FetchHandlerDue says, through ASettle, the prelude's settle function (Goccia.Fetch, fetchRegister), as
+function HostFetchDue: Boolean;
+{ does what HostFetchDue says, through ASettle, the prelude's settle function (Goccia.Fetch, fetchRegister), as
   settle(id, 4, function, [method, url, headers, body, redirect, timeoutMs, maxResponseBytes]) and, for a signal,
   settle(id, 5). False with an exception pending }
-function RunFetchHandler(const ASettle: TValue): Boolean;
+function RunHostFetch(const ASettle: TValue): Boolean;
 { fetchAnswer(id, status, statusText, headers, body, url), fetchFail(id, reason) and fetchFollow(answer, fulfilled,
   rejected) on the host's natives object at the
   root ANatives, and the unit's roots }
-procedure DefineFetchHandlerNatives(ANatives: Integer; AFirstInEngine: Boolean);
+procedure DefineHostFetchNatives(ANatives: Integer; AFirstInEngine: Boolean);
 { the engine is torn down }
-procedure FetchHandlerDone;
+procedure HostFetchDone;
 
 implementation
 
@@ -65,17 +65,17 @@ threadvar
   { the dropped requests whose signals are to be aborted }
   Unwanted: array of Integer;
 
-function FetchHandlerSet: Boolean;
+function HostFetchSet: Boolean;
 begin
   Result := IsCallable(Handler);
 end;
 
-procedure SetFetchHandlerFunction(AFunction: TValue);
+procedure SetHostFetchFunction(AFunction: TValue);
 begin
   Handler := AFunction;
 end;
 
-function FetchHandlerDue: Boolean;
+function HostFetchDue: Boolean;
 var I: Integer;
 begin
   Result := Length(Unwanted) > 0;
@@ -83,7 +83,7 @@ begin
     if not Questions[I].Asked then Exit(True);
 end;
 
-procedure AskFetchHandler(AId: Integer; const ARequest: TGocciaFetchTransportRequest;
+procedure AskHostFetch(AId: Integer; const ARequest: TGocciaFetchTransportRequest;
   const AResponder: IGocciaFetchResponder);
 var N: Integer; Scope, Reason: string;
 begin
@@ -213,7 +213,7 @@ begin
   end;
 end;
 
-{ RunFetchHandler, with the settle function in the root ASettle, because each call may move it }
+{ RunHostFetch, with the settle function in the root ASettle, because each call may move it }
 function RunQuestions(ASettle: Integer): Boolean;
 var I, Limit, Id: Integer;
 begin
@@ -241,7 +241,7 @@ begin
     end;
 end;
 
-function RunFetchHandler(const ASettle: TValue): Boolean;
+function RunHostFetch(const ASettle: TValue): Boolean;
 begin
   if not IsCallable(ASettle) then Exit(True);
   PushRoot(ASettle);
@@ -355,7 +355,7 @@ begin
   Result := True;
 end;
 
-procedure DefineFetchHandlerNatives(ANatives: Integer; AFirstInEngine: Boolean);
+procedure DefineHostFetchNatives(ANatives: Integer; AFirstInEngine: Boolean);
 begin
   if AFirstInEngine then
   begin
@@ -367,7 +367,7 @@ begin
   DefineNative(RootAt(ANatives), 'fetchFollow', FetchFollowNative, 3);
 end;
 
-procedure FetchHandlerDone;
+procedure HostFetchDone;
 begin
   Handler := VUndefined;
   Questions := nil;
@@ -376,5 +376,5 @@ end;
 
 initialization
   {$I Goccia.FetchHandler.ThreadState.inc}
-  RegisterThreadvarCleanup(@FetchHandlerDone);
+  RegisterThreadvarCleanup(@HostFetchDone);
 end.

@@ -608,7 +608,7 @@ type
     procedure SetModuleLoader(const ALoader: TGocciaHandle);
     { The function AHandler answers the script's fetch() in place of the network and of FetchTransport
       (Goccia.FetchHandler, docs/embedding.md): set it before the first run. An unset handle takes it away }
-    procedure SetFetchHandler(const AHandler: TGocciaHandle);
+    procedure SetFetchFunction(const AHandler: TGocciaHandle);
     { Whether Capabilities let a fetch handler that opens connections itself send AMethod to AURL, before it looks the
       name up (AAddress ''), and to the address AAddress that the name resolved to (Goccia.FetchDevice.Protocol
       FetchDeviceDestinationAllowed). Without an address, True is about the name alone }
@@ -1387,13 +1387,13 @@ begin
   end;
 end;
 
-procedure TGocciaEngine.SetFetchHandler(const AHandler: TGocciaHandle);
+procedure TGocciaEngine.SetFetchFunction(const AHandler: TGocciaHandle);
 var Use: TEngineUse; V: TValue;
 begin
   V := BeginHostValue(Use, AHandler);
   try
     if (V <> VUndefined) and not IsCallable(V) then raise ValueError(gvsRefused, 'A fetch handler is a function');
-    SetFetchHandlerFunction(V);
+    SetHostFetchFunction(V);
   finally
     FState.EndUse(Use);
   end;

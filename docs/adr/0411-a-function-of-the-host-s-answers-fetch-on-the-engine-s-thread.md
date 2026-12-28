@@ -24,7 +24,7 @@ the script then gets an answer from a place that its `net` capability refuses.
 ## Decision
 
 **The function is asked when the engine's pending work runs**
-(`TGocciaEngine.SetFetchHandler`, unit `Goccia.FetchHandler`). `fetch()` makes
+(`TGocciaEngine.SetFetchFunction`, unit `Goccia.FetchHandler`). `fetch()` makes
 every check it makes for a transport and queues the request. The next turn calls
 the function with the request as an object, and its answer or its promise goes to
 the request's responder. What a transport's answer has to meet, this one has to

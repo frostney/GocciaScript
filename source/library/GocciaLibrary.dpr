@@ -1139,7 +1139,7 @@ end;
 
 procedure DoSetFetch(const AEngine: TGocciaEngineObject; const AHandler: TGocciaLibraryValue);
 begin
-  AEngine.Engine.SetFetchHandler(AHandler);
+  AEngine.Engine.SetFetchFunction(AHandler);
 end;
 
 procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl, AMethod, AAddress: UnicodeString;

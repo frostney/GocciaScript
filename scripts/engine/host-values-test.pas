@@ -280,7 +280,7 @@ var H: TGocciaHandle; R: TGocciaRunResult;
 begin
   H := AHost.Value('(async ({ url, headers }) => { ' + SOME_LITTER +
     'await new Promise((r) => setTimeout(r, 1)); return { headers, body: url.slice(-2) }; })');
-  AHost.Engine.SetFetchHandler(H);
+  AHost.Engine.SetFetchFunction(H);
   AHost.V.Release(H);
   { more than are asked at a time, each answered after a timer }
   R := AHost.Run('globalThis.got = []; for (const i of [...Array(50).keys()].slice(10)) fetch("https://api.example.com/" + i, { headers: { n: i } })' +
@@ -294,7 +294,7 @@ procedure CheckFetchSignals(AHost: THost);
 var H: TGocciaHandle; R: TGocciaRunResult;
 begin
   H := AHost.Value('(({ signal }) => { globalThis.asked = signal; globalThis.signals?.push(signal); return new Promise(() => {}); })');
-  AHost.Engine.SetFetchHandler(H);
+  AHost.Engine.SetFetchFunction(H);
   AHost.V.Release(H);
   { a run that fails drops its requests, and the next one tells the handler }
   R := AHost.Run('fetch("https://api.example.com/1").catch(() => {}); setTimeout(() => { throw new RangeError("over") }, 1);');
