@@ -140,7 +140,7 @@ begin
             V := R[A];
             { a store the write barrier has to remember: an old container gets a nursery pointer }
             if ((U^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@U^.Hdr);
+               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@U^.Hdr, V);
             U^.Value := V;
           end;
         end;
@@ -314,7 +314,7 @@ LGetProp:
               O^.Shape := IC^.NewShape;
             end;
             if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
+               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@E^.Hdr, V);
             E^.Data[IC^.Slot - O^.InlineCap] := V;
             Continue;
           end;
@@ -326,7 +326,7 @@ LGetProp:
             O^.Shape := IC^.NewShape;
           end;
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-             (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
+             (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@O^.Hdr, V);
           O^.Slots[IC^.Slot] := V;
           Continue;
 LSetPropSlow:
@@ -352,7 +352,7 @@ LSetPropSlow:
           if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
           V := R[PWord(PByte(IP) - 5)^];
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-             (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
+             (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@O^.Hdr, V);
           O^.Shape := IC^.NewShape;
           O^.Slots[IC^.Slot] := V;
         end;
@@ -377,7 +377,7 @@ LSetPropSlow:
             begin
               V := R[PWord(PByte(IP) - 5)^];
               if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-                 (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
+                 (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@E^.Hdr, V);
               E^.Data[CI] := V;
               if CI = Integer(E^.Len) then E^.Len := CI + 1;
               Continue;
@@ -453,7 +453,7 @@ LSetPropSlow:
           begin
             { a store the write barrier has to remember: an old container gets a nursery pointer }
             if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
+               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@E^.Hdr, V);
             E^.Data[CI] := V;
             if CI = Integer(E^.Len) then E^.Len := CI + 1;
             Continue;
@@ -465,7 +465,7 @@ LSetPropSlow:
              ElemMissUndefined(O, CI) then
           begin
             if ((E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
-               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@E^.Hdr);
+               (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then RememberStored(@E^.Hdr, V);
             E^.Data[CI] := V;
             Continue;
           end;

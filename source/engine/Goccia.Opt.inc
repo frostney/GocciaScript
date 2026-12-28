@@ -5265,7 +5265,7 @@ begin
   AluRI(5, jSP, 112, True);
   for K := 0 to 13 do OSseM($F2, $11, 2 + K, jSP, K * 8);
   MovRR(jDI, jDX);
-  CallAbs(@Remember);
+  CallRemember(jAX);
   for K := 0 to 13 do OSseM($F2, $10, 2 + K, jSP, K * 8);
   AluRI(0, jSP, 112, True);
   JB($41); JB($5B); JB($41); JB($5A); JB($41); JB($59); JB($41); JB($58); JB($5F); JB($5E);

@@ -14,6 +14,10 @@ program GcVerifyStaleTest;
     barrier  an old object's slot, stored through the write barrier right after the collection, while the nursery
              is empty
     copied   a young object's slot, which the next collection copies
+    script   a store a script makes right after the collection, with no collection after it. The second argument
+             names the store (SCRIPT_STORES). The same store runs 5,000 times before, so where the target has the JIT
+             the machine code of the baseline compiler makes it, and of the optimizing tier for the hot- stores;
+             GOCCIA_OPT=0 turns that tier off and GOCCIA_JIT=0 leaves every store to the interpreter
     control  each store above with a live value instead: the run ends normally
 
   The verifier ends the process with exit status 70 and its report; scripts/engine/gc-verify-stale-test.sh runs
@@ -78,6 +82,104 @@ begin
   end;
 end;
 
+const
+  WARM_STORES = 5000;   { past the baseline compiler's and the optimizing tier's thresholds }
+
+var
+  StaleRun: Boolean;    { whether the script's last store gets a stale value; a live one otherwise }
+  LastReached: Boolean;   { next returned the last store's value }
+
+{ the natives of the script case. next(i) returns the value of the script's store i: a new object, and for the last
+  store a stale or a live one right after a collection that left the container old and the nursery empty }
+function NextValue(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Args[1] = MkInt(WARM_STORES) then   { (Args[0] is the receiver) }
+  begin
+    LastReached := True;
+    if StaleRun then
+    begin
+      Res := MovedAddress(False);
+      Exit(True);
+    end
+    else
+    begin
+      CollectMinor;
+      CollectMinor;
+    end;
+  end;
+  Res := MkPtr(NewPlainObject(VNull, 0));
+  Result := True;
+end;
+
+{ stored() ends a run that stored a stale value, so no later collection finds it }
+function Stored(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if StaleRun and LastReached then
+  begin
+    WriteLn(ErrOutput, 'FAIL script: the write barrier let the stale pointer through');
+    Halt(1);
+  end;
+  Result := True;
+end;
+
+type
+  TScriptStore = record
+    Name: string;
+    Make, Store: UnicodeString;   { the container (box), and the function that makes store i into it }
+  end;
+
+const
+  SCRIPT_STORES: array[0..11] of TScriptStore = (
+    (Name: 'property'; Make: '({ a: null })'; Store: '(box, i) => { box.a = next(i); }'),
+    (Name: 'overflow';
+     Make: '{ const o = {}; for (const k of Array.from({ length: 40 }, (_, n) => n)) o["p" + k] = null; return o; }';
+     Store: '(box, i) => { box.p39 = next(i); }'),
+    (Name: 'element'; Make: '[null, null]'; Store: '(box, i) => { box[0] = next(i); }'),
+    (Name: 'hole'; Make: 'new Array(5001)'; Store: '(box, i) => { box[i] = next(i); }'),
+    (Name: 'captured'; Make: '{ let kept = null; return { set: (i) => { kept = next(i); }, get: () => kept }; }';
+     Store: '(box, i) => { box.set(i); }'),
+    (Name: 'push'; Make: '[]'; Store: '(box, i) => { box.push(next(i)); }'),
+    { the container of these three is made before next collects }
+    (Name: 'field'; Make: 'class { a = next(this.constructor.i); }';
+     Store: '(box, i) => { box.i = i; return new box(); }'),
+    (Name: 'object-literal'; Make: 'null'; Store: '(box, i) => ({ a: 1, b: next(i) })'),
+    (Name: 'array-literal'; Make: '[0]'; Store: '(box, i) => [...box, next(i)]'),
+    { functions whose arithmetic makes the optimizing tier compile them, their store included }
+    (Name: 'hot-property'; Make: '({ to: { a: null }, put: (to, k, v) => { to.a = v; return k * 2 + 1; } })';
+     Store: '(box, i) => box.put(box.to, i % 2, next(i))'),
+    (Name: 'hot-element'; Make: '({ to: [null, null], put: (to, k, v) => { to[k] = v; return k * 2 + 1; } })';
+     Store: '(box, i) => box.put(box.to, i % 2, next(i))'),
+    (Name: 'hot-captured';
+     Make: '{ let kept = null; return { put: (k, v) => { kept = v; return k * 2 + 1; }, get: () => kept }; }';
+     Store: '(box, i) => box.put(i % 2, next(i))')
+  );
+
+{ runs the named script store WARM_STORES times with a new object and once more with a value from right after a
+  collection }
+procedure RunScript(Engine: TGocciaEngine; const Which: string; Stale: Boolean);
+var I: Integer; R: TGocciaRunResult;
+begin
+  StaleRun := Stale;
+  LastReached := False;
+  for I := Low(SCRIPT_STORES) to High(SCRIPT_STORES) do
+    if SCRIPT_STORES[I].Name = Which then
+    begin
+      R := Engine.Run('/' + UnicodeString(Which) + '.js',
+        '{ const make = () => ' + SCRIPT_STORES[I].Make + ';' + #10 +
+        'const store = ' + SCRIPT_STORES[I].Store + ';' + #10 +
+        'const run = (box) => {' + #10 +
+        '  for (const i of Array.from({ length: ' + IntToStr(WARM_STORES) + ' }, (_, n) => n)) store(box, i);' + #10 +
+        '  store(box, ' + IntToStr(WARM_STORES) + ');' + #10 +
+        '  stored();' + #10 +
+        '};' + #10 +
+        'run(make()); }' + #10);
+      if not R.Ok then raise Exception.Create('the script failed: ' + string(R.ErrorMessage));
+      if not LastReached then raise Exception.Create('the script did not make its last store');
+      Exit;
+    end;
+  raise Exception.Create('unknown script store ' + Which);
+end;
+
 procedure Plant(const Which: string; Stale: Boolean);
 var O, A, Z: PObj; V: TValue;
 begin
@@ -132,10 +234,12 @@ end;
 var
   Engine: TGocciaEngine;
   Which: string;
+  Err: UnicodeString;
+  I: Integer;
 begin
-  if ParamCount <> 1 then
+  if (ParamCount < 1) or ((ParamStr(1) = 'script') <> (ParamCount = 2)) then
   begin
-    WriteLn(ErrOutput, 'usage: gc-verify-stale-test slot|element|temp|barrier|copied|control');
+    WriteLn(ErrOutput, 'usage: gc-verify-stale-test slot|element|temp|barrier|copied|script <store>|control');
     Halt(2);
   end;
   Which := ParamStr(1);
@@ -144,6 +248,9 @@ begin
   try
     AddRoot(@MovedKeep);
     GCVerify := True;
+    if not Engine.PrepareHost(Err) then raise Exception.Create('the host set-up failed: ' + string(Err));
+    DefineNative(GlobalObj, 'next', @NextValue, 1);
+    DefineNative(GlobalObj, 'stored', @Stored, 0);
     if Which = 'control' then
     begin
       Plant('slot', False);
@@ -151,9 +258,12 @@ begin
       Plant('temp', False);
       Plant('barrier', False);
       Plant('copied', False);
+      for I := Low(SCRIPT_STORES) to High(SCRIPT_STORES) do RunScript(Engine, SCRIPT_STORES[I].Name, False);
+      CollectMinor;   { a major collection starts with an empty nursery }
       CollectMajor;
       WriteLn('control: no report');
     end
+    else if Which = 'script' then RunScript(Engine, ParamStr(2), True)
     else
     begin
       Plant(Which, True);

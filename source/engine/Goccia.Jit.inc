@@ -986,6 +986,19 @@ begin
   JccExit(ccE, PC);
 end;
 
+{ the barrier's call for the container in rdi: Remember, or under heap verification RememberStored, which first tests
+  the stored value (in Val, tagged or its bare address). Chosen as the code is emitted, so that code emitted without
+  verification carries no test of it }
+procedure CallRemember(Val: Integer);
+begin
+  if GCVerify then
+  begin
+    MovRR(jSI, Val);
+    CallAbs(@RememberStored);
+  end
+  else CallAbs(@Remember);
+end;
+
 { the write barrier after a store of V (in Val) into the container cell in Cell (rdi-safe registers): an old cell
   not yet remembered that now points into the nursery is remembered }
 procedure Barrier(Cell, Val: Integer);
@@ -1007,7 +1020,7 @@ begin
   AluRR($39, jDX, jR8, True);
   L4 := JccFwd(ccAE);
   MovRR(jDI, Cell);
-  CallAbs(@Remember);
+  CallRemember(Val);
   PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
 end;
 
@@ -6208,7 +6221,7 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     MovRFs(jAX, JitFsNurseryLimit);
     AluRR($39, jR9, jAX, True); L4 := JccFwd(ccAE);
     MovRR(jDI, jDX);
-    CallAbs(@Remember);
+    CallRemember(jR9);
     PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
     AluRR($31, jAX, jAX, False);
     AddD(JmpFwd);
