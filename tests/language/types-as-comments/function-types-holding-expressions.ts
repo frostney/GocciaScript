@@ -780,9 +780,10 @@ describe("an asserted type `void` in a parameter's default or key", () => {
 });
 
 describe("a property named `void` in a parameter's default", () => {
-  test("is a whole operand", async () => {
+  test("is a whole operand", () => {
     { const h: (x = b.void) => number = fn; expect(h).toBe(fn); }
     { const h: (x = b.void / c) => number = fn; expect(h).toBe(fn); }
-    await expect(import("./helpers/operand-after-a-property-named-void.ts")).rejects.toThrow(SyntaxError);
+    { const h: (x = b.void < c) => number = fn; expect(h).toBe(fn); }
+    { const h: (x = b.void as number) => number = fn; expect(h).toBe(fn); }
   });
 });

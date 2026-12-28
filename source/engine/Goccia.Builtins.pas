@@ -40,7 +40,7 @@ implementation
 uses
   Goccia.NumericText, Goccia.ObjModel, Goccia.BigInteger, Goccia.BigIntV, Goccia.UnicodeNormalization, Goccia.Error.Messages
   {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.FdLibm, Goccia.NumberExponentiation,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -937,7 +937,7 @@ begin
   if (Argc = 1) and IsNumber(Args[1]) then
   begin
     D := NumOf(Args[1]);
-    if (D < 0) or (D > 4294967295.0) or (Frac(D) <> 0) then Exit(ThrowError('RangeError', 'Invalid array length'));
+    if (D < 0) or (D > 4294967295.0) or not IsWhole(D) then Exit(ThrowError('RangeError', 'Invalid array length'));
     if D > ArrayDenseMax then
     begin
       A := NewArray(0, 0);
@@ -1059,7 +1059,7 @@ begin
     if not ToObjectV(Args[0], O) then Exit(False);
     PushRoot(O);
     if not GetV(O, AtomLength, LenV) or not ToNumberV(LenV, L) then begin PopRoots(1); Exit(False); end;
-    if IsNaN(L) or (L < 0) then L := 0 else L := Int(Min(L, 9007199254740991.0));
+    if IsNaN(L) or (L < 0) then L := 0 else L := WholePart(Min(L, 9007199254740991.0));
     if L + Argc > 9007199254740991.0 then begin PopRoots(1); Exit(ThrowTypeError('Pushing would exceed the maximum array length')); end;
     for I := 1 to Argc do
       if not SetElemVT(RootAt(TempTop - 1), MkNumber(L + I - 1), Args[I]) then begin PopRoots(1); Exit(False); end;
@@ -2438,7 +2438,7 @@ begin
   else if not NumArg(Args, Argc, 1, D) then Exit(False);
   if IsNaN(D) then D := 0;
   if (D <= -1) or IsInfinite(D) then Exit(ThrowError('RangeError', 'Invalid count value: ' + FloatToStr(D)));
-  D := Int(D);
+  D := WholePart(D);
   S := StrOf(Args[0]);
   L := S^.Len;
   if (D = 0) or (L = 0) then begin Res := MkPtr(AtomOf('')); Exit(True); end;
@@ -2865,7 +2865,7 @@ begin
   V := Arg(Args, Argc, 1);
   if not IsNumber(V) then begin Res := VFalse; Exit(True); end;
   D := NumOf(V);
-  Res := MkBool(not IsNaN(D) and not IsInfinite(D) and (Frac(D) = 0));
+  Res := MkBool(not IsNaN(D) and not IsInfinite(D) and IsWhole(D));
   Result := True;
 end;
 
@@ -2881,7 +2881,7 @@ var D: Double; Radix: Int64; N: Int64; Neg: Boolean; S: UnicodeString; Dg: Integ
 begin
   if not ThisNum(Args, D) then Exit(False);
   if not IntArg(Args, Argc, 1, 10, Radix) then Exit(False);
-  if (Radix = 10) or IsNaN(D) or IsInfinite(D) or (Frac(D) <> 0) then begin Res := NumberToStr(D); Exit(True); end;
+  if (Radix = 10) or IsNaN(D) or IsInfinite(D) or not IsWhole(D) then begin Res := NumberToStr(D); Exit(True); end;
   N := Trunc(D); Neg := N < 0; if Neg then N := -N;
   S := '';
   repeat

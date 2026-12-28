@@ -14,7 +14,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -119,7 +119,7 @@ begin
   if IsNumber(V) then
   begin
     D := NumOf(V);
-    if IsNaN(D) or IsInfinite(D) or (Frac(D) <> 0) then Exit(ThrowError('RangeError', 'The number cannot be converted to a BigInt because it is not an integer'));
+    if IsNaN(D) or IsInfinite(D) or not IsWhole(D) then Exit(ThrowError('RangeError', 'The number cannot be converted to a BigInt because it is not an integer'));
     Res := BigToValue(TBigInteger.FromDouble(D));
     Exit(True);
   end;

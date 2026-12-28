@@ -638,7 +638,7 @@ var
     made in, as its proof that no setter or read-only property on the chain applies. Shared by the agents'
     threads (a global loads cheaper than a threadvar): another agent's bump only costs a cache miss. }
   ProtoEpoch: Integer;
-  { Goccia.VM's: forgets the cached add transitions of this agent's code (a bump is rare: the walk is cheap enough) }
+  { Goccia.VM's: forgets the cached add transitions of this agent's code (those CacheAddTransition listed) }
   ProtoChangeHook: procedure = nil;
 threadvar
   { Goccia.VM's megamorphic get cache: (shape, key) entries for sites whose inline cache is full (nil until one is) }
@@ -870,7 +870,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} Goccia.NumericText, Goccia.TimingUtils, Goccia.NativeStackBounds, Goccia.ThreadCleanupRegistry,
   Goccia.EngineFault, Goccia.StringHash,
-  Goccia.ThreadState;
+  Goccia.NumberBits, Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1255,10 +1255,7 @@ end;
 function DoubleOf(V: TValue): Double; inline; begin Result := PDouble(@V)^; end;
 function DTrunc(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) then Exit(D);
-  Result := Int(D);
-  { a zero takes D's sign bit: trunc(-0.5) and trunc(-0) are -0 }
-  if Result = 0 then PQWord(@Result)^ := PQWord(@D)^ and QWord($8000000000000000);
+  Result := WholePart(D);
 end;
 
 function DFloor(D: Double): Double;
@@ -1282,7 +1279,7 @@ end;
 { 21.3.2.28 Math.round: ties toward +Infinity, -0 for -0.5 <= x < 0 }
 function DRound(D: Double): Double;
 begin
-  if IsNan(D) or IsInfinite(D) or (Int(D) = D) then Exit(D);
+  if IsNan(D) or IsInfinite(D) or (WholePart(D) = D) then Exit(D);
   if (D < 0) and (D >= -0.5) then Exit(-0.0);
   Result := DFloor(D);
   if D - Result >= 0.5 then Result := Result + 1;
@@ -4800,7 +4797,7 @@ begin
   if V < DOUBLE_LIMIT then
   begin
     D := PDouble(@V)^;
-    if (D >= 0) and (D < 4294967295.0) and (Frac(D) = 0) then begin Idx := Trunc(D); Exit(True); end;
+    if (D >= 0) and (D < 4294967295.0) and IsWhole(D) then begin Idx := Trunc(D); Exit(True); end;
     Exit(False);
   end;
   if IsString(V) then Exit(IndexFromString(StrOf(V), Idx));

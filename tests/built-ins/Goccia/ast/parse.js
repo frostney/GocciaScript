@@ -527,6 +527,36 @@ describe("ast.parse", () => {
     const src = 'const x = "\uFFFF\uFFFE";';
     expect(parse(src).source).toBe(src);
   });
+
+  // Every kind of character at the start, the middle and the end of a string
+  // literal, a template, a line and a block comment: the text handed back is
+  // the text given, code unit for code unit, and each statement, comment and
+  // token covers the text written out for it.
+  test("returns every code unit it was given, astral characters and lone surrogates included", () => {
+    const characters = ["\u00E9", "\u4E2D", "\u{1F600}", "\uD800", "\uDBFF", "\uDC00", "\uDFFF", "\uFFFD", "\uFFFE", "\uFFFF", "\uFDD0", "\u0000"];
+    for (const c of characters) {
+      for (const text of [c + "ab", "a" + c + "b", "ab" + c]) {
+        const src = `const s = "${text}";\nconst t = \`${text}\`;\n// ${text}\n/* ${text} */\n`;
+        const result = parse(src, { tokens: true });
+        const label = JSON.stringify(src);
+        expect(`${label}: ${result.source === src}`).toBe(`${label}: true`);
+        // each range against the text it should cover, written out: the
+        // ranges after the character count it as the code units it takes
+        const statements = result.root.children.map((node) => src.slice(node.start, node.end));
+        expect(statements).toEqual([`const s = "${text}";`, `const t = \`${text}\`;`]);
+        const comments = result.comments.map((comment) => src.slice(comment.start, comment.end));
+        expect(comments).toEqual([`// ${text}`, `/* ${text} */`]);
+        const literal = result.tokens.find((token) => token.type === "StringLiteral");
+        expect(src.slice(literal.start, literal.end)).toBe(`"${text}"`);
+        const template = result.tokens.find((token) => token.type === "NoSubstitutionTemplate");
+        expect(src.slice(template.start, template.end)).toBe(`\`${text}\``);
+        const names = result.tokens
+          .filter((token) => token.type === "Identifier")
+          .map((token) => src.slice(token.start, token.end));
+        expect(names).toEqual(["s", "t"]);
+      }
+    }
+  });
 });
 
 // ES2027 §16.1.1 ScriptBody and §8.6.6 ContainsUsing.

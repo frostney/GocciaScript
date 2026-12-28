@@ -17,6 +17,7 @@
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith), StringPrototypeIncludes = uncurryThis(String.prototype.includes);
   const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
+  const StringPrototypeIsWellFormed = uncurryThis(String.prototype.isWellFormed);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypePop = uncurryThis(Array.prototype.pop);
   // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
   const RegExpPrototypeExec = n.regexpExec;
@@ -259,17 +260,24 @@
   const virtualKeys = Object.create(null);
   const isRelative = (a) => StringPrototypeStartsWith(a, './') || StringPrototypeStartsWith(a, '../');
   const joinPath = (dir, rel) => {
+    // a segment with a NUL or an unpaired surrogate names no file, and folding a '..' after it would name the file
+    // after it: each '..' that follows such a segment is kept, so the address shadows no file (ADR 0372)
+    const malformed = StringPrototypeIncludes(rel, '\0') || !StringPrototypeIsWellFormed(rel);
     // a Windows directory (C:\dir, \\server\share): joined as the host's resolver spells the paths it resolves,
     // so that an import of the file meets this key
-    if (StringPrototypeIncludes(dir, '\\') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null) {
+    if (!malformed && (StringPrototypeIncludes(dir, '\\') || RegExpPrototypeExec(/^[A-Za-z]:/, dir) !== null)) {
       const expanded = n.expandPath(dir, rel);
       if (expanded !== '') return expanded;
     }
     const parts = StringPrototypeSplit(dir, '/'), segs = StringPrototypeSplit(rel, '/');
+    let afterMalformed = false;
     for (let i = 0; i < segs.length; i++) {
       const seg = segs[i];
-      if (seg === '..') ArrayPrototypePop(parts);
-      else if (seg !== '.' && seg !== '') append(parts, seg);
+      if (seg === '..' && !afterMalformed) ArrayPrototypePop(parts);
+      else if (seg !== '.' && seg !== '') {
+        append(parts, seg);
+        if (StringPrototypeIncludes(seg, '\0') || !StringPrototypeIsWellFormed(seg)) afterMalformed = true;
+      }
     }
     return ArrayPrototypeJoin(parts, '/') || '/';
   };
