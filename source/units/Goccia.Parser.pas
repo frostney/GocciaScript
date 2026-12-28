@@ -674,6 +674,8 @@ type
     FInGeneratorFunction: Integer;
     FFunctionDepth: Integer;
     FHasTopLevelAwait: Boolean;
+    // TGocciaProgram.HoldsUnrunCode, but for what a pre-parse has checked.
+    FHoldsUnrunCode: Boolean;
     FTopLevelAwaitExpression: Boolean;
     FTopLevelAwaitStatement: Boolean;
     FPrivateClassContexts: TObjectList<TGocciaPrivateClassContext>;
@@ -742,6 +744,8 @@ type
     // statement that erases it.
     FSignatureParameters: TGocciaParameterArray;
     FSignatureTypeRanges: TGocciaTypeRangeArray;
+    // The last signature's, a class member's included (SignatureHeader).
+    FSignatureHeader: TGocciaFunctionExpression;
     FModuleSyntaxDetected: Boolean;
     FModuleDeclarationStart: TGocciaModuleDeclarationStart;
     FDeferredImportMetaLine: Integer;
@@ -1097,6 +1101,9 @@ type
     function ParseSetterExpressionImpl(
       const AAllowSignature: Boolean): TGocciaSetterExpression;
     function ClassMemberSignatureEnds: Boolean;
+    function SignatureHeader(const AParameters: TGocciaParameterArray;
+      const ALine, AColumn: Integer;
+      const AIsAsync, AIsGenerator: Boolean): TGocciaFunctionExpression;
     function ClassIndexSignatureAhead: Boolean;
     procedure SkipClassIndexSignature;
 
@@ -5037,7 +5044,6 @@ end;
 
 function TGocciaParser.Equality: TGocciaExpression;
 var
-  DiscardedLeft: TGocciaExpression;
   Op: TGocciaToken;
   Right: TGocciaExpression;
 begin
@@ -5048,26 +5054,20 @@ begin
     Right := Comparison;
     if Op.TokenType in [gttLooseEqual, gttLooseNotEqual] then
     begin
-      if FLooseEqualityEnabled then
-        Result := MakeBinary(
-          Result, Op.TokenType, Right, Op.Span)
-      else
+      if not FLooseEqualityEnabled then
+        if Op.TokenType = gttLooseEqual then
+          AddUnsupportedFeatureWarning('''=='' (loose equality) is not supported in GocciaScript',
+            'Use ''==='' (strict equality), or enable --compat-loose-equality',
+            Op.StartLine, Op.Column)
+        else
+          AddUnsupportedFeatureWarning('''!='' (loose inequality) is not supported in GocciaScript',
+            'Use ''!=='' (strict inequality), or enable --compat-loose-equality',
+            Op.StartLine, Op.Column);
+      Result := MakeBinary(Result, Op.TokenType, Right, Op.Span);
+      if not FLooseEqualityEnabled then
       begin
-        DiscardedLeft := Result;
-        try
-          if Op.TokenType = gttLooseEqual then
-            AddUnsupportedFeatureWarning('''=='' (loose equality) is not supported in GocciaScript',
-              'Use ''==='' (strict equality), or enable --compat-loose-equality',
-              Op.StartLine, Op.Column)
-          else
-            AddUnsupportedFeatureWarning('''!='' (loose inequality) is not supported in GocciaScript',
-              'Use ''!=='' (strict inequality), or enable --compat-loose-equality',
-              Op.StartLine, Op.Column);
-          Result := TGocciaLiteralExpression.CreateUndefined(Op.Span);
-        finally
-          DiscardedLeft.Free;
-          Right.Free;
-        end;
+        Result := TGocciaSkippedExpression.Create(Result, Op.Span);
+        FHoldsUnrunCode := True;
       end;
     end
     else
@@ -5470,7 +5470,8 @@ begin
 
         // ES2026 B.3.9: ++f() calls, then throws a ReferenceError
         if IsWebCompatCallTarget(Right) then
-          Exit(TGocciaCallAssignmentTargetExpression.Create(Right, Operator.Span));
+          Exit(TGocciaCallAssignmentTargetExpression.Create(Right, nil,
+            Operator.Span));
         // Only allow on identifiers and member expressions
         if not ((Right is TGocciaIdentifierExpression) or
                 (Right is TGocciaMemberExpression) or
@@ -5765,7 +5766,8 @@ begin
 
           // ES2026 B.3.9: f()++ calls, then throws a ReferenceError
           if IsWebCompatCallTarget(Result) then
-            Result := TGocciaCallAssignmentTargetExpression.Create(Result, Token.Span)
+            Result := TGocciaCallAssignmentTargetExpression.Create(Result, nil,
+              Token.Span)
           else
           begin
             // Only allow on identifiers and member expressions
@@ -6609,11 +6611,11 @@ begin
               FCurrent := FCurrent - 2;
               BeginSkippedRead(SkippedRead);
               try
-                PrimarySlow().Free;
+                Result := PrimarySlow();
               finally
                 EndSkippedRead(SkippedRead);
               end;
-              Result := TGocciaLiteralExpression.CreateUndefined(Token.Span);
+              Result := TGocciaSkippedExpression.Create(Result, Token.Span);
             end;
             afcReady:
             begin
@@ -6709,11 +6711,11 @@ begin
           FCurrent := FCurrent - 1;
           BeginSkippedRead(SkippedRead);
           try
-            PrimarySlow().Free;
+            Result := PrimarySlow();
           finally
             EndSkippedRead(SkippedRead);
           end;
-          Result := TGocciaLiteralExpression.CreateUndefined(Token.Span);
+          Result := TGocciaSkippedExpression.Create(Result, Token.Span);
         end
         else if CheckWithLexicalGoal(gttStar, glgInputElementDiv) then
         begin
@@ -8322,6 +8324,64 @@ begin
     Match(gttSemicolon);
 end;
 
+// Whether a pattern holds a default value or a computed key.
+function PatternHoldsExpression(
+  const APattern: TGocciaDestructuringPattern): Boolean;
+var
+  I: Integer;
+  Elements: TObjectList<TGocciaDestructuringPattern>;
+  Properties: TObjectList<TGocciaDestructuringProperty>;
+begin
+  Result := APattern is TGocciaAssignmentDestructuringPattern;
+  if APattern is TGocciaRestDestructuringPattern then
+    Result := PatternHoldsExpression(
+      TGocciaRestDestructuringPattern(APattern).Argument)
+  else if APattern is TGocciaArrayDestructuringPattern then
+  begin
+    Elements := TGocciaArrayDestructuringPattern(APattern).Elements;
+    for I := 0 to Elements.Count - 1 do
+      if PatternHoldsExpression(Elements[I]) then
+        Exit(True);
+  end
+  else if APattern is TGocciaObjectDestructuringPattern then
+  begin
+    Properties := TGocciaObjectDestructuringPattern(APattern).Properties;
+    for I := 0 to Properties.Count - 1 do
+      if Properties[I].Computed or
+         PatternHoldsExpression(Properties[I].Pattern) then
+        Exit(True);
+  end;
+end;
+
+// What a signature's parameters hold as expressions, a default value or a
+// computed key of a pattern, never runs. They are kept as the parameters of a
+// function with an empty body, for the early errors that the compiler finds
+// in them; nil when no parameter holds one.
+function TGocciaParser.SignatureHeader(const AParameters: TGocciaParameterArray;
+  const ALine, AColumn: Integer;
+  const AIsAsync, AIsGenerator: Boolean): TGocciaFunctionExpression;
+var
+  I: Integer;
+  Span: TGocciaSourceSpan;
+begin
+  Result := nil;
+  for I := 0 to High(AParameters) do
+    if Assigned(AParameters[I].DefaultValue) or (AParameters[I].IsPattern and
+       PatternHoldsExpression(AParameters[I].Pattern)) then
+    begin
+      Span := SourceSpanAtPosition(ALine, AColumn);
+      Result := TGocciaFunctionExpression.Create(AParameters,
+        TGocciaBlockStatement.Create(TObjectList<TGocciaASTNode>.Create(True),
+        Span), Span);
+      Result.IsAsync := AIsAsync;
+      Result.IsGenerator := AIsGenerator;
+      Result.ParsedInStrictMode := FStrictModeActive;
+      Result.DirectEvalUsage := FDirectEvalUsage;
+      FHoldsUnrunCode := True;
+      Exit;
+    end;
+end;
+
 // TypeScript's parseClassElement reads an index signature where the member's
 // modifiers (parseModifiers, `const` among them) are followed by a '[' that
 // isUnambiguouslyIndexSignature takes: `[key: string]: T`,
@@ -8552,7 +8612,10 @@ begin
         True, ReturnType);
   end;
   if AAllowSignature and ClassMemberSignatureEnds then
+  begin
+    FSignatureHeader := nil;
     Exit(nil);
+  end;
   Consume(gttLeftBrace, 'Expected "{" before getter body',
     SSuggestOpenBraceGetterBody);
   SavedInAsyncFunction := FInAsyncFunction;
@@ -8709,7 +8772,10 @@ begin
           ReturnType);
     end;
     if AAllowSignature and ClassMemberSignatureEnds then
+    begin
+      FSignatureHeader := SignatureHeader(Params, Line, Column, False, False);
       Exit(nil);
+    end;
     Consume(gttLeftBrace, 'Expected "{" before setter body',
       SSuggestOpenBraceSetterBody);
     EnterFunctionLabelScope(SavedActiveLabels, SavedActiveIterationLabels,
@@ -8809,6 +8875,8 @@ begin
     begin
       Match(gttSemicolon);
       FSignatureParameters := Parameters;
+      FSignatureHeader := SignatureHeader(Parameters, ALine, AColumn, AIsAsync,
+        AIsGenerator);
       FSignatureTypeRanges := ThisParameter;
       AppendTypeRanges(FSignatureTypeRanges, ReturnType);
       Exit(nil);
@@ -9316,9 +9384,10 @@ begin
             not (Operator in [gttLogicalAndAssign, gttLogicalOrAssign, gttNullishCoalescingAssign]) then
     begin
       // ES2026 B.3.9: the call runs, then a ReferenceError; the value is
-      // never evaluated
-      Right.Free;
-      Result := TGocciaCallAssignmentTargetExpression.Create(Left, SourceSpanAtPosition(Line, Column));
+      // never evaluated, and is kept for its early errors
+      Result := TGocciaCallAssignmentTargetExpression.Create(Left, Right,
+        SourceSpanAtPosition(Line, Column));
+      FHoldsUnrunCode := True;
     end
     else
       raise TGocciaSyntaxError.Create('Invalid assignment target', Left.Line, Left.Column, FFileName, FSourceLines,
@@ -9636,11 +9705,11 @@ begin
           SkippedFunction := FunctionStatement(True,
             CheckWithLexicalGoal(gttStar, glgInputElementDiv), Line, Column);
           SkippedIsDeclaration := SkippedFunction is TGocciaFunctionDeclaration;
-          SkippedFunction.Free;
         finally
           EndSkippedRead(SkippedRead);
         end;
-        Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+        Result := TGocciaSkippedStatement.Create(SkippedFunction,
+          SourceSpanAtPosition(Line, Column));
         // An overload signature, which has no body, declares no function.
         if SkippedIsDeclaration then
         begin
@@ -11459,11 +11528,12 @@ begin
       Line, Column);
     BeginSkippedRead(SkippedRead);
     try
-      VarStatement().Free;
+      Result := VarStatement();
     finally
       EndSkippedRead(SkippedRead);
     end;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+    Result := TGocciaSkippedStatement.Create(Result,
+      SourceSpanAtPosition(Line, Column));
     Exit;
   end;
 
@@ -11536,9 +11606,9 @@ end;
 
 // ES2026 §14.7.5 ForIn/OfStatement
 // A for loop. One that warning recovery skips (SkipLoopReadWhole) is read
-// whole as it is with the loop options on, and dropped once its tree has had
-// the checks the statement around it would give it, so that an empty
-// statement stands for it.
+// whole as it is with the loop options on, and skipped once its tree has had
+// the checks the statement around it would give it, so that a statement that
+// runs nothing stands for it.
 function TGocciaParser.ForStatement: TGocciaStatement;
 var
   SavedSkippedLoop: TSkippedLoop;
@@ -11554,8 +11624,7 @@ begin
       if not FEarlyErrorsChecked then
         ValidateScopedStatementBindings(Result, FFileName,
           GetSourceLinesLazily);
-      Result.Free;
-      Result := TGocciaEmptyStatement.Create(
+      Result := TGocciaSkippedStatement.Create(Result,
         SourceSpanAtPosition(FSkippedLoop.Line, FSkippedLoop.Column));
     end;
   finally
@@ -12356,7 +12425,7 @@ end;
 // since there were AWarningsBefore are dropped, so that the loop is reported
 // once; then come its kind's warning, at `for`, and the `var` warning. Its
 // body and the loop are then read on as they are with the options on
-// (BeginSkippedRead), and ForStatement drops the loop that was read.
+// (BeginSkippedRead), and ForStatement skips the loop that was read.
 procedure TGocciaParser.SkipLoopReadWhole(const AKindEnabled: Boolean;
   const AKindMessage, AKindSuggestion: string;
   const ALine, AColumn, AVarLine, AVarColumn, AWarningsBefore: Integer);
@@ -12383,9 +12452,12 @@ end;
 
 // Warning recovery reads a statement of a kind that is off as the parser reads
 // it with the options of every kind it skips on, so that the statement ends
-// where it ends then and is the SyntaxError it is then, and drops what it
-// read: the warnings added from here on, and the tree. The statement's own
-// warning comes first. A `with` statement is read in non-strict code
+// where it ends then and is the SyntaxError it is then, and drops the warnings
+// added from here on and runs nothing of what it read. The statement's own
+// warning comes first. The tree stays under the node that stands for the
+// statement (TGocciaSkippedStatement, TGocciaSkippedExpression), where the
+// compiler finds the early errors that are its to find; it never runs.
+// A `with` statement is read in non-strict code
 // (ANonStrict), which is its option. What the parse records for the code that
 // runs goes back as it was: a direct eval or a top-level `await` in it, which
 // do not run. No function body is left to a lazy compile (FBodySkipper), so
@@ -12442,6 +12514,7 @@ begin
   FBodySkipperData := AState.BodySkipperData;
   FWarningCount := AState.WarningCount;
   SetLength(FWarnings, FWarningCount);
+  FHoldsUnrunCode := True;
 end;
 
 // A head search is a scan over a failed for head that a for head's error
@@ -13931,11 +14004,12 @@ begin
 
     BeginSkippedRead(SkippedRead);
     try
-      WhileStatement().Free;
+      Result := WhileStatement();
     finally
       EndSkippedRead(SkippedRead);
     end;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+    Result := TGocciaSkippedStatement.Create(Result,
+      SourceSpanAtPosition(Line, Column));
     Exit;
   end;
 
@@ -13970,11 +14044,12 @@ begin
 
     BeginSkippedRead(SkippedRead);
     try
-      DoWhileStatement().Free;
+      Result := DoWhileStatement();
     finally
       EndSkippedRead(SkippedRead);
     end;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+    Result := TGocciaSkippedStatement.Create(Result,
+      SourceSpanAtPosition(Line, Column));
     Exit;
   end;
 
@@ -14043,7 +14118,7 @@ begin
     BeginSkippedRead(SkippedRead, True);
     try
       try
-        WithStatement().Free;
+        Result := WithStatement();
         if not FWarningUnsupportedFeatures then
         begin
           FTopLevelAwaitExpression := SavedTopLevelAwaitExpression;
@@ -14077,7 +14152,8 @@ begin
     finally
       EndSkippedRead(SkippedRead);
     end;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+    Result := TGocciaSkippedStatement.Create(Result,
+      SourceSpanAtPosition(Line, Column), True);
     Exit;
   end;
 
@@ -14128,11 +14204,11 @@ begin
       SkippedFunction := FunctionStatement(AIsAsync, AIsGenerator, AStartLine,
         AStartColumn);
       SkippedIsDeclaration := SkippedFunction is TGocciaFunctionDeclaration;
-      SkippedFunction.Free;
     finally
       EndSkippedRead(SkippedRead);
     end;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+    Result := TGocciaSkippedStatement.Create(SkippedFunction,
+      SourceSpanAtPosition(Line, Column));
     // An overload signature, which has no body, declares no function.
     if SkippedIsDeclaration then
     begin
@@ -14163,6 +14239,7 @@ begin
     AppendTypeRanges(TypeParameters, FSignatureTypeRanges);
     TGocciaEmptyStatement(Result).SetSignature(FSignatureParameters,
       TypeParameters);
+    TGocciaEmptyStatement(Result).SignatureHeader := FSignatureHeader;
     Exit;
   end;
   FunctionExpr.AddTypeRanges(TypeParameters);
@@ -14386,9 +14463,13 @@ begin
     end;
 
     // A method header with no body is a TypeScript overload signature: type
-    // syntax for the implementation that follows, so nothing of it is kept.
+    // syntax for the implementation that follows, so nothing of it runs.
     if ClassMemberSignatureEnds then
+    begin
+      FSignatureHeader := SignatureHeader(Parameters, Line, Column, AIsAsync,
+        AIsGenerator);
       Exit(nil);
+    end;
 
     Consume(gttLeftBrace, 'Expected "{" before method body',
       SSuggestOpenBraceMethodBody);
@@ -15623,13 +15704,14 @@ begin
       begin
         BeginSkippedRead(SkippedRead);
         try
-          FunctionStatement(True,
+          Result := FunctionStatement(True,
             CheckWithLexicalGoal(gttStar, glgInputElementDiv), AsyncLine,
-            AsyncColumn).Free;
+            AsyncColumn);
         finally
           EndSkippedRead(SkippedRead);
         end;
-        Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+        Result := TGocciaSkippedStatement.Create(Result,
+          SourceSpanAtPosition(Line, Column));
         Exit;
       end;
       afcReady:
@@ -15661,12 +15743,13 @@ begin
       Advance;
       BeginSkippedRead(SkippedRead);
       try
-        FunctionStatement(False,
-          CheckWithLexicalGoal(gttStar, glgInputElementDiv)).Free;
+        Result := FunctionStatement(False,
+          CheckWithLexicalGoal(gttStar, glgInputElementDiv));
       finally
         EndSkippedRead(SkippedRead);
       end;
-      Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column));
+      Result := TGocciaSkippedStatement.Create(Result,
+        SourceSpanAtPosition(Line, Column));
       Exit;
     end;
     Advance; // consume 'function'
@@ -16118,6 +16201,7 @@ var
   MemberDecorators: TGocciaDecoratorList;
   Elements: TGocciaClassElementArray;
   FieldOrder: TGocciaFieldOrderEntryArray;
+  ErasedMembers: TGocciaErasedClassMemberArray;
   IsAbstract, IsAccessor, IsDeclare: Boolean;
   IsAsync: Boolean;
   IsGenerator: Boolean;
@@ -16212,6 +16296,9 @@ var
   // (`[Symbol.iterator]`, `[s?.k]`).
   function IsInertComputedName(const AExpression: TGocciaExpression): Boolean;
   begin
+    // A skipped operator is no literal, as it is none with its option on.
+    if AExpression is TGocciaSkippedExpression then
+      Exit(False);
     if (AExpression is TGocciaLiteralExpression) or
        (AExpression is TGocciaTemplateLiteralExpression) or
        (AExpression is TGocciaIdentifierExpression) then
@@ -16219,10 +16306,30 @@ var
     if AExpression is TGocciaUnaryExpression then
       Exit((TGocciaUnaryExpression(AExpression).Operator = gttMinus) and
         (TGocciaUnaryExpression(AExpression).Operand is
-         TGocciaLiteralExpression));
+         TGocciaLiteralExpression) and
+        not (TGocciaUnaryExpression(AExpression).Operand is
+         TGocciaSkippedExpression));
     Result := (AExpression is TGocciaMemberExpression) and
       not TGocciaMemberExpression(AExpression).Computed and
       IsInertComputedName(TGocciaMemberExpression(AExpression).ObjectExpr);
+  end;
+
+  // The member just read defines nothing (TGocciaErasedClassMember).
+  procedure KeepErasedMember(const AHeader: TGocciaFunctionExpression);
+  begin
+    if (Length(MemberDecorators) = 0) and not Assigned(AHeader) and
+       (not IsComputed or
+        ((ComputedKeyExpression is TGocciaLiteralExpression) and
+         not (ComputedKeyExpression is TGocciaSkippedExpression))) then
+      Exit;
+    FHoldsUnrunCode := True;
+    SetLength(ErasedMembers, Length(ErasedMembers) + 1);
+    ErasedMembers[High(ErasedMembers)].Decorators := MemberDecorators;
+    if IsComputed then
+      ErasedMembers[High(ErasedMembers)].Key := ComputedKeyExpression;
+    ErasedMembers[High(ErasedMembers)].Header := AHeader;
+    ErasedMembers[High(ErasedMembers)].IsConstructor := not IsStatic and
+      not IsPrivate and not IsComputed and (MemberName = PROP_CONSTRUCTOR);
   end;
 begin
   SetLength(Elements, 0);
@@ -16769,13 +16876,14 @@ begin
 
       // An abstract member without a body or an initializer is a
       // declaration for subclasses to implement: like an interface member it
-      // has no run-time presence, so nothing of it is kept.
+      // has no run-time presence, so nothing of it runs.
       if IsAbstract and not IsGetter and not IsSetter and
          not CheckWithLexicalGoal(gttAssign, glgInputElementDiv) and
          (HasFieldType or (not Check(gttLeftParen) and not Check(gttLess))) and
          CheckSemicolonOrASI then
       begin
         Match(gttSemicolon);
+        KeepErasedMember(nil);
         Continue;
       end;
 
@@ -16991,7 +17099,10 @@ begin
 
         Getter := ParseGetterExpression(IsAbstract);
         if not Assigned(Getter) then
+        begin
+          KeepErasedMember(FSignatureHeader);
           Continue;
+        end;
         Getter.SourceRange := ExtractSourceRangeLazy(MemberSourceLine, MemberSourceColumn);
 
         SetLength(Elements, Length(Elements) + 1);
@@ -17036,7 +17147,10 @@ begin
 
         Setter := ParseSetterExpression(IsAbstract);
         if not Assigned(Setter) then
+        begin
+          KeepErasedMember(FSignatureHeader);
           Continue;
+        end;
         Setter.SourceRange := ExtractSourceRangeLazy(MemberSourceLine, MemberSourceColumn);
 
         SetLength(Elements, Length(Elements) + 1);
@@ -17079,7 +17193,10 @@ begin
         // An overload signature: the implementation is the member to keep,
         // and the only one to claim a private name.
         if not Assigned(Method) then
+        begin
+          KeepErasedMember(FSignatureHeader);
           Continue;
+        end;
         if IsPrivate and not IsComputed and (MemberName <> '') then
           DeclarePrivateName(MemberName, pndMethod, IsStatic);
         Method.Name := MemberName;
@@ -17162,6 +17279,7 @@ begin
   Result.FComputedInstanceSetters := ComputedInstanceSetters;
   Result.FElements := Elements;
   Result.FFieldOrder := FieldOrder;
+  Result.FErasedMembers := ErasedMembers;
 
   InstancePropertyTypes.Free;
 end;
@@ -17537,6 +17655,7 @@ begin
           False, nil, FFileName, GetSourceLinesLazily);
       Result := TGocciaProgram.Create(Statements);
       Result.HasTopLevelAwait := FHasTopLevelAwait;
+      Result.HoldsUnrunCode := FHoldsUnrunCode and not FEarlyErrorsChecked;
       Result.DirectEvalUsage := FDirectEvalUsage;
     except
       { The statements belong to the arena; only the list is this method's. }
@@ -28677,6 +28796,8 @@ begin
     TGocciaEmptyStatement(Result).SetSignature(
       TGocciaEmptyStatement(AStatement).SignatureParameters,
       TGocciaEmptyStatement(AStatement).SignatureTypeRanges);
+    TGocciaEmptyStatement(Result).SignatureHeader :=
+      TGocciaEmptyStatement(AStatement).SignatureHeader;
   end
   else
     Result := AStatement;
@@ -29816,7 +29937,7 @@ begin
   if not IsWebCompatCallTarget(AExpr) then
     Exit(ConvertToPattern(AExpr));
   Member := TGocciaMemberExpression.Create(
-    TGocciaCallAssignmentTargetExpression.Create(AExpr, AExpr.Span),
+    TGocciaCallAssignmentTargetExpression.Create(AExpr, nil, AExpr.Span),
     'value', False, AExpr.Span);
   Result := TGocciaMemberExpressionDestructuringPattern.Create(Member, AExpr.Span);
 end;

@@ -213,7 +213,9 @@ class Box<T> implements Container {
 // so `new Shape()` is not refused at run time; that check is TypeScript's.
 // An abstract member without a body or initializer (method, field, accessor)
 // is erased whole, like an interface member; one with a body or an
-// initializer keeps it.
+// initializer keeps it. The expressions in an erased member or an overload
+// signature (a computed name, a default value, a decorator) never run, but a
+// SyntaxError in one is still reported: `m(a = new import("x")): void;`.
 export abstract class Shape {
   abstract area(): number;
   abstract name: string;
