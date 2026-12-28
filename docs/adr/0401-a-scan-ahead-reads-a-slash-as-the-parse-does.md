@@ -30,12 +30,15 @@ step over a function body in an ambient class's `extends` clause, already read b
 and class heads to their bodies, told an expression from a declaration, and read `await` and `yield` with the kind of
 function around them.
 
-Three designs were compared:
+Four designs were compared:
 
 - **Ask the parse.** The parse could read an arrow's parameters as a parenthesized expression first and reinterpret
   them, as the specification's cover grammar does. That removes the arrow scan only; the scans of conditionals,
   templates, `for` heads and erased declarations stay, and the parse's trees, scopes and early errors would all have to
   be built twice or rebuilt.
+- **Parse on trial.** Parse the arrow function, and go back when that fails. The parse creates scopes, trees and names,
+  and raises early errors, which a failed trial would have to undo; and a trial inside a trial reads its source again,
+  so the time grows as a power of two with the nesting of defaults.
 - **Ask the record of what the parse read.** The token list records groups a scan passed (ADR 0375), and a head search
   keeps what an earlier search passed (ADR 0388). Both record what was already read. A scan ahead reads tokens the parse
   has not reached, so there is no record of how the parse reads them yet.
@@ -50,18 +53,24 @@ Three designs were compared:
   [Language — Regular expressions](../language.md#regular-expressions) lists, and starts a regular expression
   everywhere else, the places of ADR 0332 included. A closing bracket of another kind than its opening one, which the
   parse refuses there, ends an operand as a closing bracket does.
-- **The reader follows heads to their bodies.** It follows a `function` head (its `*`, name, type parameters,
-  parameters and return type), a class head (its name, type parameters and heritage) and an interface to the `{` of the
-  body, and tells an expression from a declaration by the token before the head. The `}` of a declaration's body ends
-  no operand; the `}` of an expression's does.
+- **The reader follows heads to their bodies.** It follows a `function` or method head (its `*`, name, type parameters,
+  parameters and return type), a class head (its name, type parameters and heritage), an interface's (its name, type
+  parameters and `extends` list) and a `match` head to the `{` of the body, and tells an expression from a declaration
+  by the token before the head. The `}` of a declaration's body ends no operand; the `}` of an expression's does.
+- **What it follows is kept per bracket depth.** Each depth has its own head, its own declaration (the binding, its type
+  and its initializer), its own count of open conditionals and its own body. So a bracket inside a head, such as a
+  parameter's default, changes nothing for the head around it; a comma inside type arguments, or a `{` inside a return
+  type, ends nothing; and a `:` after a `)` starts a return type only where no conditional is waiting for its `:`. A
+  line break that ends a statement ends its declaration as a `;` does.
 - **The reader follows the kind of function.** A scan starts with the parse's own (`FInAsyncFunction`,
   `FInGeneratorFunction`, `FFunctionDepth`) and keeps its own copy, which the bracket stack puts back at each closing
-  bracket. A function body takes its head's kind; an arrow function's body, block or concise, is async only after
-  `async`, as `ArrowFunction` sets it, and so is every bracket in a concise body; a method's body, a block right in an object literal or a class body, is async
-  after `async` and a generator after `*`. So `await` and `yield` are operators, after which a `/` starts a regular
-  expression and a `{` opens an object literal, exactly where the parse takes them for operators. A scan never changes
-  the parse's own state, so an error that ends a scan leaves nothing to restore. A scan nested in another, over a
-  template substitution or a group, starts with the outer scan's kind and the head it follows.
+  bracket. A function or method body takes its head's kind, async after `async` and a generator after `*`. An arrow
+  function's body, block or concise, is async only after `async`, as `ArrowFunction` sets it, and so is every bracket in
+  a concise body. A concise body ends at the `:` of a conditional that began before its arrow, at a comma outside type
+  arguments, at the end of its statement, or at the bracket that closes its group. So `await` and `yield` are operators,
+  after which a `/` starts a regular expression and a `{` opens an object literal, where the parse takes them for
+  operators. A scan never changes the parse's own state, so an error that ends a scan leaves nothing to restore. A scan
+  nested in another, over a template substitution or a group, starts with the outer scan's kind and the head it follows.
 - **A head search steps over a group only in the context it was read in.** ADR 0388 lets a head search step over a
   group an earlier search passed, because what a search finds in a group depends only on the group's kind and its
   tokens. With this reader it also depends on the kind of function around the group, which the two searches come to
@@ -73,20 +82,24 @@ Three designs were compared:
   object literal, except where it opens a body; after `>`, `>>`, `>>>` or `void` only when no return type is open,
   whose last token may be one of these.
 - **A type operator at a line end in a return type (#3608).** In the scan for an arrow's body, a line break after
-  `keyof`, `unique`, `readonly`, `infer`, `asserts` or `is` that follows a `):` ends nothing when a return type read
-  from that `:` reaches a `=>`, as the parse reads it. Where it does not, the word is a name, as `keyof` is in
-  JavaScript, and the line break may end the expression.
+  `keyof`, `unique`, `readonly`, `infer` or `is` that follows a `):` ends nothing when a return type read from that `:`
+  reaches a `=>`, as the parse reads it. Where it does not, the word is a name, as `keyof` is in JavaScript, and the
+  line break may end the expression. The return type is read once for each such `:`, not once for each line.
 - **An assertion on a `for` head's target** is read token by token, so that the reader finds the `of` after its type.
 
 ## Consequences
 
-- The forms in #2700, #2747, #2783 and #3608 parse and run as Node and TypeScript 5.9.3 read them. 56,000 generated
+- The forms in #2700, #2747, #2783 and #3608 parse and run as Node and TypeScript 5.9.3 read them. 84,000 generated
   programs that put a regular expression after each kind of statement end, and a division after each kind of operand,
-  inside each kind of scan, run as Node runs them, or as TypeScript emits them for the `.ts` ones; on `main` 14,486 of
-  them were a `SyntaxError`.
+  inside each kind of scan, and that nest heads, arrow functions and type syntax in one another, run as Node runs them,
+  or as TypeScript emits them for the `.ts` ones; on `main` 28,756 of them were a `SyntaxError`.
+- **The grammar is now read twice.** The reader is a second, smaller reading of where a statement, a head and an operand
+  end, kept by hand beside the parse. A change to the grammar that adds a head, a body in braces, an operator word or a
+  way to end a statement has to be made in both, with a test inside an arrow function's parameter default, where only
+  the reader's answer finds the parameters' end.
 - The list of exceptions in [Language — Regular expressions](../language.md#regular-expressions), where a scan read a
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- The reader does a constant amount of work per token, and keeps the declarations it follows by bracket depth, which
-  the scans' bracket stack bounds.
+- The reader does a constant amount of work per token, and what it keeps is bounded by the scans' bracket stack and the
+  arrow functions whose concise bodies are open.

@@ -3,7 +3,7 @@ description: A scan ahead of the parse reads a regular expression after the ) of
 features: [regexp, arrow-function, default-parameters, async-functions]
 ---*/
 
-describe("a for(;;) head inside a scan", () => {
+describe("a for(;;) head inside an arrow function's parameter default", () => {
   test("a regular expression after the head's )", () => {
     const f = (a = () => {
       let n = 0;

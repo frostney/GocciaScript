@@ -1807,6 +1807,21 @@ console.log("Unsupported/default-disabled syntax errors by default...");
       `a nested return type ending its line with asserts (${flags.join(" ") || "no options"})`, flags, { line: 3 });
   }
 
+  // The return type after a `:` is read once for the type operators that end
+  // its lines, not once for each (#3608): one read of 4,000 such lines takes
+  // about as long as eight reads of 500 (scripts/test-cli/growth.ts), 0.8 to 1.1
+  // times in five checks on Linux x86_64. A read at each line would take about
+  // eight times as long.
+  const returnTypeTmp = mkdtemp("goccia-return-type-growth-");
+  try {
+    expectGrowsLinearly("a nested return type with a type operator at the end of each line", returnTypeTmp,
+      parseWork({ before: "const v = c ? (p): unknown => c ? (q): ", open: "keyof\n", inner: "T", close: "", after: " => a : 1 : 2;\n" },
+        { fileName: "t.ts" }),
+      500, { bound: 3, timeout: 180_000 });
+  } finally {
+    clean(returnTypeTmp);
+  }
+
   const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
     "--warning-unsupported-features",
     "--compat-asi",

@@ -3,7 +3,7 @@ description: A scan ahead of the parse reads await and yield with the kind of fu
 features: [arrow-function, default-parameters, async-functions, generators]
 ---*/
 
-describe("await and yield by the kind of function around them inside a scan", () => {
+describe("await and yield by the kind of function around them, inside an arrow function's parameter default", () => {
   test("await is a name in a method of an object inside an async function", async () => {
     const g = async () => {
       const f = (a = { m() { let await = 8; return await / 2; } }.m()) => a;
@@ -89,5 +89,14 @@ describe("await and yield by the kind of function around them inside a scan", ()
   test("await is a name in a function nested in an async arrow function", async () => {
     const f = (a = async () => { function h() { let await = 8; return await / 2; } return h(); }) => a;
     expect(await f()()).toBe(4);
+  });
+
+  test("await is a name in a method named async and after a conditional's async arrow function", () => {
+    let await = 8;
+    const c = 0;
+    const f = (a = { async() { return await / 2; } }) => a;
+    const g = (a = c ? async (x) => x : await / 2) => a;
+    expect(f().async()).toBe(4);
+    expect(g()).toBe(4);
   });
 });

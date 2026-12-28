@@ -53,8 +53,8 @@ describe("a type operator at the end of a line in a nested return-typed arrow", 
   });
 });
 
-describe("a word at the end of a line that is no type operator in a scan (guard)", () => {
-  test("keyof as a name ends its statement at the line break", () => {
+describe("keyof at the end of a line where it is a name (guard)", () => {
+  test("the line break ends the statement", () => {
     const keyof = 5, c = 1;
     const f = (a = () => {
       const v = c ? (c) : keyof

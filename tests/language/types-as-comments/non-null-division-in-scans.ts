@@ -661,7 +661,7 @@ describe("logical not followed by a regular expression in TypeScript scans (guar
   });
 });
 
-describe("division after a non-null assertion on an operand that ends with a brace, inside a scan", () => {
+describe("division after a non-null assertion on an operand that ends with a brace, inside an arrow function's parameter default", () => {
   test("after the body of a class expression", () => {
     const f = (a: any = class { static valueOf() { return 8; } }! / 2) => a;
 
@@ -702,7 +702,7 @@ describe("division after a non-null assertion on an operand that ends with a bra
   });
 });
 
-describe("a regular expression after a logical not that follows a declaration's body, inside a scan", () => {
+describe("a regular expression after a logical not that follows a declaration's body, inside an arrow function's parameter default", () => {
   test("after an interface's body", () => {
     const f = (a = () => {
       interface I { a: number }

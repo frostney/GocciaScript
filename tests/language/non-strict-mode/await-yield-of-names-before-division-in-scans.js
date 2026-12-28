@@ -3,7 +3,7 @@ description: In a scan ahead of the parse, await and yield used as names and a v
 features: [arrow-function, default-parameters]
 ---*/
 
-describe("await, yield and of as names inside a scan", () => {
+describe("await, yield and of as names inside an arrow function's parameter default", () => {
   test("await as a name in a parameter default", () => {
     let await = 8;
     const f = (a = await / 2) => a;

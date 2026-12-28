@@ -478,7 +478,8 @@ type
         // The `:` at the cursor is a conditional's, or a `match` clause's: an
         // expression follows it.
         ColonBeforeExpression: Boolean;
-        // What the scan knows at each bracket depth (FScanBracketTop).
+        // What the scan knows at each bracket depth, from the one it began at
+        // (ScanLevelIndex).
         Levels: array of TScanLevel;
         // The arrow functions whose concise bodies the scan reads, the
         // innermost last.
@@ -1071,8 +1072,7 @@ type
       const AStart: Integer);
     procedure ScanExpectClassBody(var AState: TScanLexicalState;
       const AStart: Integer);
-    procedure EnsureScanLevel(var AState: TScanLexicalState;
-      const ALevel: Integer);
+    function ScanLevelIndex(var AState: TScanLexicalState): Integer;
     procedure ScanEntersArrowBody(var AState: TScanLexicalState;
       const AIsAsync: Boolean);
     procedure ScanContinuesLevel(var AState: TScanLexicalState;
@@ -17234,11 +17234,11 @@ var
   // operator whose operand is on the next line, in the return type of an
   // arrow whose ':' is the last one at this depth: `(q): keyof` / `T => a`
   // (#3608). In a type a line break after `keyof`, `unique`, `readonly`,
-  // `infer`, `asserts` or `is` ends nothing, so the scan reads on, as it does
-  // when the type is on one line. Where no return type read from that ':'
-  // reaches a '=>', the word is a name, as `keyof` is in JavaScript, and the
-  // line break may end the expression. The cursor and the lexer are left as
-  // they were.
+  // `infer` or `is` ends nothing, so the scan reads on, as it does when the
+  // type is on one line; after `asserts` it does, as in TypeScript. Where no
+  // return type read from that ':' reaches a '=>', the word is a name, as
+  // `keyof` is in JavaScript, and the line break may end the expression. The
+  // cursor and the lexer are left as they were.
   function ReturnTypeGoesOn: Boolean;
   var
     Word: TGocciaToken;
@@ -17250,7 +17250,6 @@ var
        not ((Word.Lexeme = KEYWORD_KEYOF) or (Word.Lexeme = KEYWORD_UNIQUE) or
             (Word.Lexeme = KEYWORD_READONLY) or
             (Word.Lexeme = KEYWORD_INFER) or
-            (Word.Lexeme = KEYWORD_ASSERTS) or
             (Word.Lexeme = KEYWORD_IS)) then
       Exit(False);
     if not Levels[Depth].ReturnTypeRead then
@@ -28306,14 +28305,19 @@ end;
 // function, class or interface head opens.
 procedure TGocciaParser.ScanContinuesLevel(var AState: TScanLexicalState;
   const AOuter: PScanLexicalState);
+var
+  LevelIndex, OuterIndex: Integer;
 begin
   AState.BodyAhead := AOuter^.BodyAhead;
   AState.BodyAsync := AOuter^.BodyAsync;
   AState.BodyGenerator := AOuter^.BodyGenerator;
   AState.BodyExpression := AOuter^.BodyExpression;
-  EnsureScanLevel(AState, FScanBracketTop);
-  if FScanBracketTop < Length(AOuter^.Levels) then
-    AState.Levels[FScanBracketTop] := AOuter^.Levels[FScanBracketTop];
+  OuterIndex := FScanBracketTop - AOuter^.StackBase;
+  if OuterIndex < Length(AOuter^.Levels) then
+  begin
+    LevelIndex := ScanLevelIndex(AState);
+    AState.Levels[LevelIndex] := AOuter^.Levels[OuterIndex];
+  end;
   if (AOuter^.ClassCount > 0) and
      (AOuter^.Classes[AOuter^.ClassCount - 1].Level = FScanBracketTop) then
   begin
@@ -28335,15 +28339,22 @@ begin
   AState.ArrowCount := 1;
 end;
 
-procedure TGocciaParser.EnsureScanLevel(var AState: TScanLexicalState;
-  const ALevel: Integer);
+// The place in AState.Levels of what the scan knows at the depth of the cursor
+// (TScanLevel), made when the scan has not been as deep before, which moves
+// the array: a caller takes the place first and then reads it. The levels
+// count from the depth the scan began at: a scan of a group deep in other
+// brackets makes none for the depths around it, which would take time that
+// grows with the square of the nesting where scans nest.
+function TGocciaParser.ScanLevelIndex(
+  var AState: TScanLexicalState): Integer;
 var
   Index: Integer;
 begin
-  if ALevel < Length(AState.Levels) then
+  Result := FScanBracketTop - AState.StackBase;
+  if Result < Length(AState.Levels) then
     Exit;
   Index := Length(AState.Levels);
-  SetLength(AState.Levels, ALevel * 2 + 4);
+  SetLength(AState.Levels, Result * 2 + 4);
   while Index < Length(AState.Levels) do
   begin
     AState.Levels[Index] := Default(TScanLevel);
@@ -28596,8 +28607,8 @@ function TGocciaParser.ScanGoal(
 begin
   if AState.NeedsOperand or not AState.PreviousWasCompleteOperand then
     Exit(glgInputElementRegExp);
-  if (FScanBracketTop < Length(AState.Levels)) and
-     (AState.Levels[FScanBracketTop].Place in
+  if (FScanBracketTop - AState.StackBase < Length(AState.Levels)) and
+     (AState.Levels[FScanBracketTop - AState.StackBase].Place in
       [sdpAfterBinding, sdpType]) then
     Exit(glgInputElementRegExp);
   if (ScanIsWordAt(FCurrent - 1, KEYWORD_DEBUGGER) and
@@ -28696,7 +28707,8 @@ end;
 procedure TGocciaParser.ScanReaderBefore(var AState: TScanLexicalState;
   const AType: TGocciaTokenType);
 var
-  Level: Integer;
+  // The bracket depth of the token, and its place in AState.Levels.
+  Level, LevelIndex: Integer;
   Before: TGocciaTokenType;
   // The token is a property's or a private name (`a.async`, `#async`).
   IsMemberName: Boolean;
@@ -28724,7 +28736,7 @@ var
   // ends nothing.
   function InTypeAngles: Boolean;
   begin
-    with AState.Levels[Level] do
+    with AState.Levels[LevelIndex] do
       Result := (Head = sfhTypeParameters) or
         ((Head = sfhReturnType) and (HeadAngleDepth > 0)) or
         ((SplitColon = sscColon) and (SplitAngleDepth > 0)) or
@@ -28757,7 +28769,7 @@ var
       Exit(False);
     // The body of a head on the line before.
     if (AType = gttLeftBrace) and
-       ((AState.Levels[Level].Head <> sfhNone) or
+       ((AState.Levels[LevelIndex].Head <> sfhNone) or
         ((AState.ClassCount > 0) and
          (AState.Classes[AState.ClassCount - 1].Level = Level))) then
       Exit(False);
@@ -28769,10 +28781,10 @@ var
   procedure EndStatement;
   begin
     EndArrows(-1);
-    if AState.Levels[Level].Place = sdpInitializer then
-      AState.Levels[Level].Place := sdpNone;
-    AState.Levels[Level].SplitColon := sscNone;
-    AState.Levels[Level].Questions := 0;
+    if AState.Levels[LevelIndex].Place = sdpInitializer then
+      AState.Levels[LevelIndex].Place := sdpNone;
+    AState.Levels[LevelIndex].SplitColon := sscNone;
+    AState.Levels[LevelIndex].Questions := 0;
   end;
 
   // Whether a line break before the token ends the type that began at
@@ -28796,7 +28808,7 @@ var
   begin
     if (AType in [gttLet, gttConst, gttVar]) and not IsMemberName then
     begin
-      AState.Levels[Level].Place := sdpBinding;
+      AState.Levels[LevelIndex].Place := sdpBinding;
       Exit;
     end;
     // `type T = ...` and `interface T {}` where a statement starts
@@ -28804,108 +28816,108 @@ var
        (StartsStatement or
         (FAutomaticSemicolonInsertion and ScanLineBreakBeforeCurrent)) then
     begin
-      AState.Levels[Level].Place := sdpAliasName;
+      AState.Levels[LevelIndex].Place := sdpAliasName;
       Exit;
     end;
     if ScanIsWordAt(FCurrent, KEYWORD_INTERFACE) and
        (StartsStatement or ScanLineBreakBeforeCurrent) then
     begin
-      AState.Levels[Level].Place := sdpInterfaceName;
+      AState.Levels[LevelIndex].Place := sdpInterfaceName;
       Exit;
     end;
-    case AState.Levels[Level].Place of
+    case AState.Levels[LevelIndex].Place of
       sdpNone:
         // A class field's initializer
         if (AType = gttAssign) and (Level > 0) and
            FScanBracketStack[Level - 1].ClassBody then
-          AState.Levels[Level].Place := sdpInitializer;
+          AState.Levels[LevelIndex].Place := sdpInitializer;
       sdpBinding:
         if IsIdentifierBindingToken(AType) or
            (AType in [gttLeftBrace, gttLeftBracket]) then
-          AState.Levels[Level].Place := sdpAfterBinding
+          AState.Levels[LevelIndex].Place := sdpAfterBinding
         else
-          AState.Levels[Level].Place := sdpNone;
+          AState.Levels[LevelIndex].Place := sdpNone;
       sdpAfterBinding:
         case AType of
           gttColon:
             begin
-              AState.Levels[Level].Place := sdpType;
-              AState.Levels[Level].TypeStart := FCurrent + 1;
-              AState.Levels[Level].AngleDepth := 0;
+              AState.Levels[LevelIndex].Place := sdpType;
+              AState.Levels[LevelIndex].TypeStart := FCurrent + 1;
+              AState.Levels[LevelIndex].AngleDepth := 0;
             end;
           gttAssign:
-            AState.Levels[Level].Place := sdpInitializer;
+            AState.Levels[LevelIndex].Place := sdpInitializer;
           gttComma:
-            AState.Levels[Level].Place := sdpBinding;
+            AState.Levels[LevelIndex].Place := sdpBinding;
           gttNot:
             ; // `let a!: T`
         else
-          AState.Levels[Level].Place := sdpNone;
+          AState.Levels[LevelIndex].Place := sdpNone;
         end;
       sdpType, sdpAnnotation:
         if AType = gttSemicolon then
-          AState.Levels[Level].Place := sdpNone
-        else if AState.Levels[Level].AngleDepth > 0 then
-          CountAngle(AState.Levels[Level].AngleDepth)
-        else if LineBreakEndsType(AState.Levels[Level].TypeStart) then
-          AState.Levels[Level].Place := sdpNone
+          AState.Levels[LevelIndex].Place := sdpNone
+        else if AState.Levels[LevelIndex].AngleDepth > 0 then
+          CountAngle(AState.Levels[LevelIndex].AngleDepth)
+        else if LineBreakEndsType(AState.Levels[LevelIndex].TypeStart) then
+          AState.Levels[LevelIndex].Place := sdpNone
         else if AType = gttAssign then
         begin
-          if (AState.Levels[Level].Place = sdpType) or
+          if (AState.Levels[LevelIndex].Place = sdpType) or
              ((Level > 0) and FScanBracketStack[Level - 1].ClassBody) then
-            AState.Levels[Level].Place := sdpInitializer
+            AState.Levels[LevelIndex].Place := sdpInitializer
           else
-            AState.Levels[Level].Place := sdpNone;
+            AState.Levels[LevelIndex].Place := sdpNone;
         end
         else if AType = gttComma then
         begin
-          if AState.Levels[Level].Place = sdpType then
-            AState.Levels[Level].Place := sdpBinding
+          if AState.Levels[LevelIndex].Place = sdpType then
+            AState.Levels[LevelIndex].Place := sdpBinding
           else
-            AState.Levels[Level].Place := sdpNone;
+            AState.Levels[LevelIndex].Place := sdpNone;
         end
         else
-          CountAngle(AState.Levels[Level].AngleDepth);
+          CountAngle(AState.Levels[LevelIndex].AngleDepth);
       sdpInitializer:
         if AType = gttSemicolon then
-          AState.Levels[Level].Place := sdpNone
+          AState.Levels[LevelIndex].Place := sdpNone
         else if (AType = gttComma) and not InTypeAngles then
-          AState.Levels[Level].Place := sdpBinding;
+          AState.Levels[LevelIndex].Place := sdpBinding;
       sdpAliasName, sdpInterfaceName:
         if IsIdentifierBindingToken(AType) and
            not ScanLineBreakBeforeCurrent then
         begin
-          if AState.Levels[Level].Place = sdpAliasName then
-            AState.Levels[Level].Place := sdpAfterAliasName
+          if AState.Levels[LevelIndex].Place = sdpAliasName then
+            AState.Levels[LevelIndex].Place := sdpAfterAliasName
           else
-            AState.Levels[Level].Place := sdpInterfaceHead;
-          AState.Levels[Level].AngleDepth := 0;
+            AState.Levels[LevelIndex].Place := sdpInterfaceHead;
+          AState.Levels[LevelIndex].AngleDepth := 0;
         end
         else
-          AState.Levels[Level].Place := sdpNone;
+          AState.Levels[LevelIndex].Place := sdpNone;
       sdpAfterAliasName:
-        if (AState.Levels[Level].AngleDepth = 0) and (AType = gttAssign) then
+        if (AState.Levels[LevelIndex].AngleDepth = 0) and (AType = gttAssign) then
         begin
-          AState.Levels[Level].Place := sdpType;
-          AState.Levels[Level].TypeStart := FCurrent + 1;
+          AState.Levels[LevelIndex].Place := sdpType;
+          AState.Levels[LevelIndex].TypeStart := FCurrent + 1;
         end
-        else if (AState.Levels[Level].AngleDepth > 0) or
+        else if (AState.Levels[LevelIndex].AngleDepth > 0) or
                 (AType = gttLess) then
-          CountAngle(AState.Levels[Level].AngleDepth)
+          CountAngle(AState.Levels[LevelIndex].AngleDepth)
         else
-          AState.Levels[Level].Place := sdpNone;
+          AState.Levels[LevelIndex].Place := sdpNone;
       sdpInterfaceHead:
-        if AState.Levels[Level].AngleDepth > 0 then
-          CountAngle(AState.Levels[Level].AngleDepth)
+        if AState.Levels[LevelIndex].AngleDepth > 0 then
+          CountAngle(AState.Levels[LevelIndex].AngleDepth)
         else if AType = gttLeftBrace then
         begin
           AState.BodyAhead := sbaInterface;
-          AState.Levels[Level].Place := sdpNone;
+          AState.Levels[LevelIndex].Place := sdpNone;
         end
         else if AType in [gttSemicolon, gttAssign] then
-          AState.Levels[Level].Place := sdpNone
+          AState.Levels[LevelIndex].Place := sdpNone
         else
-          CountAngle(AState.Levels[Level].AngleDepth);
+          CountAngle(AState.Levels[LevelIndex].AngleDepth);
     end;
   end;
 
@@ -28913,7 +28925,7 @@ var
   // body: a method's body stands right in an object literal or a class body.
   procedure OpenHeadBody;
   begin
-    with AState.Levels[Level] do
+    with AState.Levels[LevelIndex] do
     begin
       case HeadKind of
         shkFunction:
@@ -28934,7 +28946,7 @@ var
   procedure StartHead(const AKind: TScanHeadKind; const AAsync, AGenerator,
     AExpression: Boolean);
   begin
-    with AState.Levels[Level] do
+    with AState.Levels[LevelIndex] do
     begin
       Head := sfhStart;
       HeadKind := AKind;
@@ -28948,9 +28960,9 @@ var
 
   procedure StartReturnType;
   begin
-    AState.Levels[Level].Head := sfhReturnType;
-    AState.Levels[Level].HeadTypeStart := FCurrent + 1;
-    AState.Levels[Level].HeadAngleDepth := 0;
+    AState.Levels[LevelIndex].Head := sfhReturnType;
+    AState.Levels[LevelIndex].HeadTypeStart := FCurrent + 1;
+    AState.Levels[LevelIndex].HeadAngleDepth := 0;
   end;
 
   // Follows the head at this depth up to its body. A head that goes another
@@ -28958,7 +28970,7 @@ var
   // `=>` of an arrow function FollowArrow's.
   procedure FollowHead;
   begin
-    with AState.Levels[Level] do
+    with AState.Levels[LevelIndex] do
       case Head of
         sfhStart:
           if (HeadKind = shkMatch) and (AType <> gttLeftParen) then
@@ -29040,28 +29052,28 @@ var
     IsAsync: Boolean;
     Questions: Integer;
   begin
-    if (AState.Levels[Level].Place in [sdpType, sdpAnnotation, sdpAliasName,
+    if (AState.Levels[LevelIndex].Place in [sdpType, sdpAnnotation, sdpAliasName,
          sdpAfterAliasName, sdpInterfaceHead]) or InTypeAngles or
-       ((AState.Levels[Level].Head = sfhReturnType) and
-        ((AState.Levels[Level].HeadKind = shkFunction) or
+       ((AState.Levels[LevelIndex].Head = sfhReturnType) and
+        ((AState.Levels[LevelIndex].HeadKind = shkFunction) or
          (Before = gttRightParen))) then
       Exit;
-    Questions := AState.Levels[Level].Questions;
-    IsAsync := (AState.Levels[Level].Head in [sfhName, sfhParameters,
+    Questions := AState.Levels[LevelIndex].Questions;
+    IsAsync := (AState.Levels[LevelIndex].Head in [sfhName, sfhParameters,
         sfhReturnType]) and
-      (AState.Levels[Level].HeadKind = shkMethodOrArrow) and
-      AState.Levels[Level].HeadAsync;
+      (AState.Levels[LevelIndex].HeadKind = shkMethodOrArrow) and
+      AState.Levels[LevelIndex].HeadAsync;
     // `c ? async (x): T => x : 0`: the `:` before the type began it after all
-    if (AState.Levels[Level].SplitColon = sscColon) and
-       (AState.Levels[Level].Head = sfhNone) and (Before <> gttRightParen) then
+    if (AState.Levels[LevelIndex].SplitColon = sscColon) and
+       (AState.Levels[LevelIndex].Head = sfhNone) and (Before <> gttRightParen) then
     begin
-      IsAsync := AState.Levels[Level].SplitAsync;
-      AState.Levels[Level].SplitColon := sscArrow;
+      IsAsync := AState.Levels[LevelIndex].SplitAsync;
+      AState.Levels[LevelIndex].SplitColon := sscArrow;
       Inc(Questions);
     end
     else
-      AState.Levels[Level].SplitColon := sscNone;
-    AState.Levels[Level].Head := sfhNone;
+      AState.Levels[LevelIndex].SplitColon := sscNone;
+    AState.Levels[LevelIndex].Head := sfhNone;
     if AState.ArrowCount >= Length(AState.Arrows) then
       SetLength(AState.Arrows, AState.ArrowCount * 2 + 4);
     AState.Arrows[AState.ArrowCount].Level := Level;
@@ -29075,7 +29087,7 @@ var
   // return type after a `)`, or that of a parameter's or class field's type.
   procedure FollowColon;
   begin
-    with AState.Levels[Level] do
+    with AState.Levels[LevelIndex] do
     begin
       if (Head = sfhParameters) and (HeadKind = shkFunction) then
       begin
@@ -29144,7 +29156,7 @@ var
   // A `,` or a `;` ends the arrow functions and conditionals before it.
   procedure FollowSeparator;
   begin
-    with AState.Levels[Level] do
+    with AState.Levels[LevelIndex] do
     begin
       if (AType = gttComma) and InTypeAngles then
         Exit;
@@ -29239,7 +29251,7 @@ var
   Async: Boolean;
 begin
   Level := FScanBracketTop;
-  EnsureScanLevel(AState, Level);
+  LevelIndex := ScanLevelIndex(AState);
   Before := ScanTypeAt(FCurrent - 1);
   IsMemberName := Before in [gttDot, gttOptionalChaining, gttHash];
   IsHeadName := False;
@@ -29248,31 +29260,31 @@ begin
   if LineBreakEndsStatement then
     EndStatement;
   FollowDeclaration;
-  if (AState.Levels[Level].SplitColon = sscColon) and
+  if (AState.Levels[LevelIndex].SplitColon = sscColon) and
      (AType in [gttLess, gttGreater, gttRightShift, gttUnsignedRightShift]) then
-    CountAngle(AState.Levels[Level].SplitAngleDepth);
+    CountAngle(AState.Levels[LevelIndex].SplitAngleDepth);
   if AType = gttArrow then
     FollowArrow
-  else if AState.Levels[Level].Head <> sfhNone then
+  else if AState.Levels[LevelIndex].Head <> sfhNone then
     FollowHead;
   case AType of
     gttQuestion:
-      Inc(AState.Levels[Level].Questions);
+      Inc(AState.Levels[LevelIndex].Questions);
     gttColon:
       FollowColon;
     gttComma, gttSemicolon:
       FollowSeparator;
     gttCase:
-      AState.Levels[Level].ClauseOpen := not IsMemberName and (Level > 0) and
+      AState.Levels[LevelIndex].ClauseOpen := not IsMemberName and (Level > 0) and
         (FScanBracketStack[Level - 1].Kind = sbkBlockBrace) and
         not FScanBracketStack[Level - 1].ClassBody;
     gttLeftParen:
       // An optional method of a class, `m?(): void {}`
       if (Before = gttQuestion) and (Level > 0) and
          FScanBracketStack[Level - 1].ClassBody and
-         (AState.Levels[Level].Place = sdpNone) and
-         (AState.Levels[Level].Questions > 0) then
-        Dec(AState.Levels[Level].Questions);
+         (AState.Levels[LevelIndex].Place = sdpNone) and
+         (AState.Levels[LevelIndex].Questions > 0) then
+        Dec(AState.Levels[LevelIndex].Questions);
   end;
   if (AState.ClassCount > 0) and
      (Level = AState.Classes[AState.ClassCount - 1].Level) then
@@ -29291,7 +29303,7 @@ begin
           ScanFunctionIsOperand(AState, FCurrent - Ord(Async)));
       end;
     gttIdentifier:
-      if not IsHeadName and (AState.Levels[Level].Head = sfhNone) then
+      if not IsHeadName and (AState.Levels[LevelIndex].Head = sfhNone) then
       begin
         if ScanIsWordAt(FCurrent, KEYWORD_ASYNC) then
           StartHead(shkMethodOrArrow, True, False, False)
@@ -29301,15 +29313,15 @@ begin
       end;
     gttStar:
       // A generator method's, which only its `{` tells from a product
-      if (AState.Levels[Level].Head = sfhNone) and ScanInMemberList(Level) then
+      if (AState.Levels[LevelIndex].Head = sfhNone) and ScanInMemberList(Level) then
         StartHead(shkMethodOrArrow, False, True, False);
     gttLess:
       // The type parameters of an arrow function
-      if (AState.Levels[Level].Head = sfhNone) and AState.NeedsOperand then
+      if (AState.Levels[LevelIndex].Head = sfhNone) and AState.NeedsOperand then
       begin
         StartHead(shkMethodOrArrow, False, False, False);
-        AState.Levels[Level].Head := sfhTypeParameters;
-        AState.Levels[Level].HeadAngleDepth := 1;
+        AState.Levels[LevelIndex].Head := sfhTypeParameters;
+        AState.Levels[LevelIndex].HeadAngleDepth := 1;
       end;
   end;
 end;
@@ -29325,7 +29337,7 @@ end;
 procedure TGocciaParser.ScanReaderAfter(var AState: TScanLexicalState;
   const AType: TGocciaTokenType);
 var
-  Top: Integer;
+  Top, LevelIndex: Integer;
   AfterArrow: Boolean;
 
   procedure EnterFunction(const AAsync, AGenerator: Boolean);
@@ -29346,8 +29358,8 @@ var
 begin
   if AType in [gttLeftBrace, gttLeftParen, gttLeftBracket] then
   begin
-    EnsureScanLevel(AState, FScanBracketTop);
-    AState.Levels[FScanBracketTop] := Default(TScanLevel);
+    LevelIndex := ScanLevelIndex(AState);
+    AState.Levels[LevelIndex] := Default(TScanLevel);
     Top := FScanBracketTop - 1;
     AfterArrow := (AType = gttLeftBrace) and
       (ScanTypeAt(FCurrent - 1) = gttArrow);
@@ -29381,7 +29393,7 @@ begin
         begin
           MarkBody(True);
           FScanBracketStack[Top].MatchBody := True;
-          AState.Levels[FScanBracketTop].ClauseOpen := True;
+          AState.Levels[LevelIndex].ClauseOpen := True;
         end;
     else
       if (AType = gttLeftBrace) and not AfterArrow and
@@ -29407,11 +29419,12 @@ procedure TGocciaParser.ScanExpectFunctionBody(var AState: TScanLexicalState;
   const AStart: Integer);
 var
   Async: Boolean;
+  LevelIndex: Integer;
 begin
   Async := ScanIsWordAt(AStart - 1, KEYWORD_ASYNC) and
     not HasLineTerminatorBetween(FTokens[AStart - 1], FTokens[AStart]);
-  EnsureScanLevel(AState, FScanBracketTop);
-  AState.Levels[FScanBracketTop].Head := sfhNone;
+  LevelIndex := ScanLevelIndex(AState);
+  AState.Levels[LevelIndex].Head := sfhNone;
   AState.BodyAhead := sbaFunction;
   AState.BodyAsync := Async;
   AState.BodyGenerator := ScanTypeAt(AStart + 1) = gttStar;
@@ -29493,7 +29506,9 @@ begin
         else if IsOperatorWord then
           ForPhase := fhpBody
         else if ACurrentType in [gttIdentifier, gttFrom, gttAs, gttStatic,
-                 gttThis, gttSuper] then
+                 gttThis, gttSuper, gttString, gttNumber, gttBigInt, gttRegex,
+                 gttTrue, gttFalse, gttNull, gttClass, gttFunction,
+                 gttImport] then
           ForPhase := fhpTarget
         else
           ForPhase := fhpBody;
@@ -29504,8 +29519,11 @@ begin
         else
           ForPhase := fhpBody;
       fhpTarget:
+        // An `of` after no operand names a function or a superclass.
         if (ACurrentType = gttIdentifier) and not Token.ContainsEscape and
-           (Token.Lexeme = KEYWORD_OF) then
+           (Token.Lexeme = KEYWORD_OF) and
+           not (APreviousType in [gttClass, gttFunction, gttStar,
+                gttExtends]) then
         begin
           IsForOfOperator := True;
           ForPhase := fhpBody;
@@ -29516,7 +29534,9 @@ begin
                   (Token.Lexeme = KEYWORD_IS))) then
           ForPhase := fhpTargetAssertionStart
         else if not (ACurrentType in [gttDot, gttOptionalChaining, gttHash,
-                 gttIdentifier]) then
+                 gttIdentifier, gttExtends]) and
+                not ((ACurrentType = gttStar) and
+                     (APreviousType = gttFunction)) then
           ForPhase := fhpBody;
       fhpTargetAssertionStart:
         if ACurrentType in [gttSemicolon, gttIn] then
