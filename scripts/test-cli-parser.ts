@@ -3005,11 +3005,11 @@ console.log("Code inside or beside a type...");
       { desc: "a ';' in an object literal joined to an asserted type by '^'", source: "let a: (x = n as Foo ^ { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 30 },
       { desc: "a ';' in an object literal searched for an asserted type", source: "let a: (x = n as Foo in { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
       { desc: "a ';' in an object literal after an asserted type and instanceof", source: "let a: (x = n as Foo instanceof { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 39 },
-      { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
-      { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 31 },
+      { desc: "a ';' in an object literal subtracted inside an asserted type's parentheses", source: "let a: (x = n as (Foo - { a: 1; b: n++ })) => void = null;", message: 'Unexpected "-" after the type "Foo"', column: 23 },
+      { desc: "a ';' in an object literal added inside an asserted tuple", source: "let a: (x = n as [Foo + { a: 1; b: n++ }]) => void = null;", message: 'Unexpected "+" after the type "Foo"', column: 23 },
       { desc: "a ';' in an object literal at the end of a chain of comparisons", source: "let a: (x = n < 1 > { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 27 },
-      { desc: "a ';' in braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 33 },
-      { desc: "a ';' in braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 28 },
+      { desc: "a ';' in braces after an asserted type's type arguments", source: "let a: (x = n as Foo<Bar> { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 27 },
+      { desc: "a ';' in braces after an asserted type's name", source: "let a: (x = n as Foo { a: 1; b: n++ }) => void = null;", message: 'Unexpected "{" in expression', column: 22 },
       { desc: "a ';' in an object literal between two shifts", source: "let a: (x = n << { a: 1; b: n++ } >> 2) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 24 },
       { desc: "a ';' in an object literal compared in a class's property", source: "let a: (x = [{ class: n < 1 > { a: 1; b: n++ } }]) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 37 },
       { desc: "a ';' in an object literal in a default inside an asserted function type", source: "let a: (x = n as (y = { a: 1; b: n++ }) => void) => void = null;", message: 'Unexpected ";" in an expression inside a type', column: 29 },
@@ -4913,9 +4913,9 @@ console.log("A type alias's type parameter list across line breaks...");
       {
         desc: "a '>' left out after a default's type arguments",
         source: `export type M<K = Map<string, number> = Record<string, K>;\nexport ${slip}`,
-        message: 'Unexpected ";" in type syntax',
+        message: 'Unexpected "=" after a type',
         line: 1,
-        column: 58,
+        column: 39,
       },
       {
         desc: "statements without ';' after a list that never closes",
@@ -4927,7 +4927,7 @@ console.log("A type alias's type parameter list across line breaks...");
       { desc: "a call in a default", source: "type T<A = f()> = A;\n", message: 'Unexpected "(" after the type "f"', line: 1, column: 13 },
       { desc: "a '}' that closes nothing", source: "{ type T<U }\n", message: 'Unexpected "}" in type syntax', line: 1, column: 12 },
       // `const` is a modifier only before a name on its line, in TypeScript too.
-      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Unexpected "A" after the type "const"', line: 2, column: 1 },
+      { desc: "a const modifier before a line break", source: "type T<const\nA> = A;\n", message: 'Expected a type parameter\'s name here, found "const"', line: 1, column: 8 },
       { desc: "a comparison in parentheses in a default", source: "type F<X = (a > b)> = X;\n", message: 'Unexpected ">" in type syntax', line: 1, column: 15 },
       { desc: "a comparison in brackets in a default", source: "type F<X = [a<b]> = X;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 16 },
       { desc: "a '<<' that opens no head", source: "type F<X extends Array<<T>>> = X;\n", message: '"<<" is not valid type syntax', line: 1, column: 23 },
@@ -18553,6 +18553,13 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       ["a second '/' after a list with no operand", "let v: { [a<void>/x/]: 1 };", "Expected expression", 21],
       ["a member after a second '/'", "let v: { [a<b>/x/.test(c)]: 1 };", "Expected expression", 18],
       ["a default after a class with type parameters", "let v: (p = class<T> {}, q = a.) => void;", 'Expected property name after "."', 32],
+      ["a character that starts no token in a group in an asserted key", "let v: { [a as { [(a#)]: 1 }]: 1 };", "Unexpected character: #", 21],
+      ["an assignment to a shift", "let v: (p = a <<b>>= a, q = 1) => void;", 'Unexpected ">>=" in expression', 19],
+      ["a member after a type argument list", "let v: (p = a<b, c>.d) => void;", 'Unexpected "." in expression', 20],
+      // A body in the expression is stepped over, but its brackets have to
+      // match (TS1128), in a declaration erased whole too.
+      ["a bracket in an arrow function's body closed by another kind", "type V = { [() => { )]: 1 };", 'Unexpected ")" in type syntax', 21],
+      ["a bracket in a class's body closed by another kind", "interface I { [class { ]]: 1 }", 'Unexpected "]" in type syntax', 24],
       ["'>>=' after two lists", "let v: { [a<b<c>>=c]: 1 };", 'Unexpected ">>=" in expression', 16],
       // The types inside an expression keep the grammar's rules, as
       // TypeScript's parser does: an escaped keyword (TS1260) and `in` as a
@@ -18585,6 +18592,9 @@ console.log("Type keywords are keywords however written (#3681, #3689, #3686, #3
       // time grew exponentially with the depth.
       ["asserted keys 100 levels deep that nothing closes", "let v: " + "{ [a as ".repeat(100) + "a;", 'Unclosed "[" in type syntax'],
       ["asserted keys 100 levels deep around a stray ')'", "let v: " + "{ [(a as ".repeat(100) + "a)" + ")]: 1 }".repeat(100) + ";", 'Unexpected ")" in type syntax'],
+      // A '/' after a '}' could start a regular expression, so each level looks
+      // for the bracket that closes its own (#3773).
+      ["120 levels of arrow functions, templates and asserted keys after a '}' and a '/' that nothing closes", "let v: { [" + "{} / a ? (x): { [`${a as { [".repeat(40) + "a;", 'Unclosed "[" in type syntax'],
       ["a key past the depth limit in a call's list", `f<{ [${parentheses(12_000)} +]: 1 }>(1);`, "Nesting exceeds the supported limit of 1024 levels"],
     ] as const) {
       writeFileSync(path, `${header}${source}\nconsole.log("ran");\n`);
@@ -18638,6 +18648,21 @@ const work = (text) => {
       ["type arguments around a private name in a key", 100, true, { before: `${names}let v: { [a<`, open: "T<", inner: "typeof b.#c", close: "> ", after: "> c]: 1 };\n" }],
       ["keys in the lists of templates that nothing closes", 30, true, { ...inKey, open: "`${f<{ [", inner: "a", close: "" }],
       ["defaults in a call's type arguments that end in an error", 100, true, { before: names, open: "f<(p: ", inner: "{ [a.]: 1 }", close: ") => 1>(1)", after: ";\n" }],
+      // #3773: a nest that a bracket, a string or nothing ends is given up at
+      // the innermost level for all of them, and what a look ahead read of a
+      // group stays. The first two took time that grew exponentially.
+      ["templates and asserted keys in conditional arrow functions", 8, false, { ...inKey, open: "a ? (x): { [`${a as { [", inner: "a", close: "]: 1 }}`]: 1 } => 1 : 2" }],
+      ["templates and asserted keys in conditional arrow functions, around a stray ')'", 8, true, { ...inKey, open: "a ? (x): { [`${a as A<B<{ [", inner: "a)", close: "]: 1 }>>}`]: 1 } => 1 : 2" }],
+      ["asserted keys that nothing closes", 60, true, { ...inKey, open: "a as { [", inner: "a", close: "" }],
+      ["asserted keys around a stray ')'", 60, true, { ...inKey, open: "a as { [", inner: "a)", close: "]: 1 }" }],
+      ["asserted keys around a string that is not closed", 60, true, { ...inKey, open: "a as { [", inner: "a'", close: "]: 1 }" }],
+      ["templates and asserted keys in conditional arrow functions after divisions by a group, that nothing closes", 8, true, { ...inKey, open: "(c) / a ? (x): { [`${a as { [", inner: "a", close: "" }],
+      ["asserted keys after divisions that nothing closes", 60, true, { ...inKey, open: "a / b as { [", inner: "a", close: "" }],
+      ["asserted keys in type arguments that nothing closes", 60, true, { before: `${names}let v: `, open: "{ [a as b<", inner: "a", close: "", after: ";\n" }],
+      ["keys in the bounds of generic arrow functions around a stray ')'", 60, true, { ...inKey, open: "(<T extends { [", inner: "a)", close: "]: 1 }>(x: T) => 1)" }],
+      ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
+      ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
+      ["classes with type arguments in their superclass in templates", 60, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
     ] as [string, number, boolean, NestedText][])
       expectGrowsLinearly(`nested ${label}`, tmp, growth(shape, refused), size, { bound: 1.8, timeout: 180_000 });
   } finally {

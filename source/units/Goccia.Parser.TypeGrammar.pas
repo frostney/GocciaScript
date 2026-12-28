@@ -55,8 +55,7 @@ unit Goccia.Parser.TypeGrammar;
 // any annotation rather than only a return type's.
 //
 // A computed property name and a parameter's default, `(x = a / b) => T`, hold
-// an expression in TypeScript too. The parser's token-level check
-// (ValidateTypeSyntaxTokens) has read its tokens first; this reads it as
+// an expression in TypeScript too. No other check reads it: this reads it as
 // TypeScript's parser does (ReadExpressionInType), so an unfinished one,
 // `{ [a.]: T }` or `(x = a +) => T`, is refused, with the types inside it, at
 // every depth. A body of a function or a class in it holds statements and is
@@ -124,9 +123,8 @@ type
     tgcAmbientFunction
   );
 
-  // A parameter's or a binding element's default, an expression the parser's
-  // token-level check (ValidateTypeSyntaxTokens) has read: from its '=' up to,
-  // not including, the token after it.
+  // A parameter's or a binding element's default that the reader has read:
+  // from its '=' up to, not including, the token after it.
   TGocciaTypeExpressionSpan = record
     StartIndex: Integer;
     EndIndex: Integer;
@@ -173,6 +171,11 @@ type
     // 0 for none.
     FindingAt: array of Integer;
     Findings: array of TGocciaTypeGrammarFinding;
+    // The defaults the last run read that stand in no other expression, in
+    // order of their '=': where each ends is this reader's to say, and the
+    // parser's token-level check steps over them.
+    Defaults: TGocciaTypeExpressionSpans;
+    DefaultCount: Integer;
   end;
 
   TGocciaTypeGrammarError = record
@@ -254,15 +257,11 @@ function TokenCanFollowModifier(const AModifier: TGocciaTokenType;
   const AThird: TGocciaToken = nil): Boolean;
 
 // Whether ATokens[AStartIndex] up to, not including, ATokens[AEndIndex] read
-// as one type. ADefaults holds the first ADefaultCount defaults in the run,
-// in order of their '='. A negative ADefaultCount marks a run of a
-// declaration that is erased whole, which no token-level check has read
-// (ADR 0356): it holds no default, and a computed property name in it is a
-// literal or a name and its members.
+// as one type. AScratch.Defaults then holds where the defaults in the run end;
+// after a run that is no type, those before the token it stops at.
 function TypeGrammarAccepts(const ATokens: TGocciaTokenList;
   const AContext: TGocciaTypeGrammarContext;
   const AStartIndex, AEndIndex: Integer;
-  const ADefaults: TGocciaTypeExpressionSpans; const ADefaultCount: Integer;
   var AScratch: TGocciaTypeGrammarScratch): Boolean;
 
 // TypeGrammarAccepts, and when the run is not a type, AError says where and
@@ -270,7 +269,6 @@ function TypeGrammarAccepts(const ATokens: TGocciaTokenList;
 function ReadTypeGrammar(const ATokens: TGocciaTokenList;
   const AContext: TGocciaTypeGrammarContext;
   const AStartIndex, AEndIndex: Integer;
-  const ADefaults: TGocciaTypeExpressionSpans; const ADefaultCount: Integer;
   var AScratch: TGocciaTypeGrammarScratch;
   out AError: TGocciaTypeGrammarError): Boolean;
 
@@ -294,6 +292,7 @@ function FindStatementEnd(const ATokens: TGocciaTokenList;
 implementation
 
 uses
+  Math,
   SysUtils,
 
   Goccia.Error.Messages,
@@ -334,6 +333,10 @@ const
   {$ELSE}
   READER_NESTING_DEPTH = MAX_NESTING_DEPTH * 8;
   {$ENDIF}
+
+  // The runs of an ambient declaration, which runs nothing.
+  AMBIENT_CONTEXTS = [tgcAmbientClassBody, tgcAmbientFunction,
+    tgcAmbientVariables];
 
   // What ArrowState answers.
   ARROW_NO = 0;
@@ -432,9 +435,6 @@ type
     tgpTypeArguments
   );
 
-  TGocciaTypeExpressionSpanArray = array[0..MaxInt div
-    SizeOf(TGocciaTypeExpressionSpan) - 1] of TGocciaTypeExpressionSpan;
-  PGocciaTypeExpressionSpanArray = ^TGocciaTypeExpressionSpanArray;
   PGocciaTypeGrammarScratch = ^TGocciaTypeGrammarScratch;
 
   // A record with no managed field, so a run's reader takes no allocation,
@@ -475,12 +475,13 @@ type
     // first time a group is stepped over, so each step is one look up.
     FScratch: PGocciaTypeGrammarScratch;
     FGroupEndsKnown: Boolean;
-    FDefaults: PGocciaTypeExpressionSpanArray;
-    FDefaultCount: Integer;
-    // The token-level check has gone over the run's expressions, so any
-    // expression may stand in a computed property name. Otherwise the run is a
-    // declaration erased whole, whose names ReadComputedName limits.
-    FExpressionsRead: Boolean;
+    // The first closer in the run that is not of the kind of the bracket it
+    // would close, or -1; computed with the group ends.
+    FMismatchedCloser: Integer;
+    // The run is an ambient declaration's (ADR 0356), which runs nothing: a
+    // parameter in it takes no default, and ReadComputedName limits its
+    // computed property names. Any expression may stand in another run's.
+    FAmbient: Boolean;
     // The run's top took `x is` as a type predicate's start.
     FTookPredicate: Boolean;
     // The token index after the last `infer V` read with no constraint.
@@ -528,6 +529,7 @@ type
     procedure Leave; inline;
     procedure ComputeGroupEnds;
     procedure SkipGroup;
+    procedure SkipBody;
 
     function Describe(const AIndex: Integer): string;
     function DescribeUnexpected(const AIndex: Integer): string;
@@ -606,6 +608,7 @@ type
     procedure ReadBindingPattern;
     procedure RefuseInitializer;
     procedure ReadDefault;
+    procedure RecordDefault(const AStart: Integer);
     procedure ReadClassMember;
     procedure ReadClassMemberEnd(const AName: Integer);
     procedure RefuseImplementation;
@@ -643,7 +646,7 @@ type
     function TryReadArrow(const AAllowReturnType: Boolean): Boolean;
     function ArrowState(const AOpen: Integer): Integer;
     procedure ReadArrow(const AAsync, AAllowAmbiguity,
-      AAllowReturnType: Boolean);
+      AAllowReturnType: Boolean; out ASettled: Boolean);
     procedure ReadArrowBody(const AAsync, AAllowReturnType: Boolean);
     function ReadBinary: Boolean;
     function AtRegexDivision: Boolean;
@@ -1201,9 +1204,7 @@ begin
   FAmbientBindings := False;
   FDepth := 0;
   FGroupEndsKnown := False;
-  FDefaultCount := 0;
   FScratch := nil;
-  FDefaults := nil;
   FTookPredicate := False;
   FBareInferEnd := -1;
   FMemberRunFrom := -1;
@@ -1550,14 +1551,27 @@ begin
   Dec(FDepth);
 end;
 
+function CloserOf(const AOpener: TGocciaTokenType): TGocciaTokenType;
+begin
+  case AOpener of
+    gttLeftParen:
+      Result := gttRightParen;
+    gttLeftBracket:
+      Result := gttRightBracket;
+  else
+    Result := gttRightBrace;
+  end;
+end;
+
 // Pairs every '(', '[' and '{' in the run with its closer, and each of a
 // template's substitutions with the '}' that ends it, before the template's
-// middle or tail token. An unpaired
-// closer pairs with nothing; the token-level check has refused the run before
-// this reads it if its brackets do not pair.
+// middle or tail token. An unpaired closer pairs with nothing, and one of
+// another kind than its opener is a fault where the group is stepped over
+// (SkipBody).
 procedure TTypeGrammarReader.ComputeGroupEnds;
 var
   Top, I: Integer;
+  Opener: TGocciaTokenType;
 begin
   if Length(FScratch^.GroupEnds) < FEnd - FStart then
   begin
@@ -1565,6 +1579,7 @@ begin
     SetLength(FScratch^.Stack, FEnd - FStart);
   end;
   Top := 0;
+  FMismatchedCloser := -1;
   for I := FStart to FEnd - 1 do
   begin
     FScratch^.GroupEnds[I - FStart] := 0;
@@ -1580,6 +1595,10 @@ begin
         begin
           Dec(Top);
           FScratch^.GroupEnds[FScratch^.Stack[Top] - FStart] := I + 1;
+          Opener := FTokens.At(FScratch^.Stack[Top]).TokenType;
+          if (FMismatchedCloser < 0) and
+             (FTokens.At(I).TokenType <> CloserOf(Opener)) then
+            FMismatchedCloser := I;
         end;
     else
       ;
@@ -1602,6 +1621,22 @@ begin
   else
     FPosition := GroupEnd;
   Sync;
+end;
+
+// SkipGroup for a body in an expression, which nothing reads: a bracket in it
+// that another kind closes is refused at the closer.
+procedure TTypeGrammarReader.SkipBody;
+var
+  Start: Integer;
+begin
+  Start := FPosition;
+  SkipGroup;
+  if (FMismatchedCloser <= Start) or (FMismatchedCloser >= FPosition) then
+    Exit;
+  FPosition := FMismatchedCloser;
+  Sync;
+  Fail(Format('Unexpected %s in type syntax', [Describe(FPosition)]),
+    SSuggestMatchTypeBrackets);
 end;
 
 // The token as `Unexpected %s` names it: `Unexpected end of the input`.
@@ -3061,7 +3096,7 @@ var
   Offset, After: Integer;
   Holds: Boolean;
 begin
-  if not FExpressionsRead then
+  if FAmbient then
   begin
     ReadComputedName;
     Exit;
@@ -3456,52 +3491,53 @@ begin
     SSuggestInitializerInType);
 end;
 
-// A parameter's default, `(x = a / b) => T`, and the expression in it. A '='
-// that the parser's token-level check did not read as a default is refused.
+// A parameter's default, `(x = a / b) => T`, and the expression in it.
 procedure TTypeGrammarReader.ReadDefault;
 var
-  Low, High, Middle, Index, EndIndex: Integer;
+  Start: Integer;
 begin
-  Index := CurrentIndex;
-  // A default inside an expression, an arrow function's parameter's, which
-  // the token-level check read as part of that expression; or one whose '='
-  // touches the '>' before it in a declaration erased whole, `(x: T<A>=d) =>
-  // B`, where that check saw a '>='.
-  if FExpressionsRead and ((FExpressionDepth > 0) or FOwedAssign) and
-     (TypeAt = gttAssign) then
+  // An ambient declaration's parameter: TypeScript's checker refuses the
+  // default (TS2371).
+  if FAmbient then
+    Fail('A parameter of an ambient declaration takes no default',
+      SSuggestAmbientParameterDefault);
+  // A default inside an expression, an arrow function's parameter's, is
+  // checked for a ';' with that expression.
+  if FExpressionDepth > 0 then
   begin
     ReadExpressionInType(tgpDefault);
     Exit;
   end;
-  Low := 0;
-  High := FDefaultCount - 1;
-  while Low <= High do
-  begin
-    Middle := (Low + High) div 2;
-    if FDefaults^[Middle].StartIndex = Index then
+  Start := CurrentIndex;
+  try
+    ReadExpressionInType(tgpDefault);
+  except
+    on E: ETypeGrammarFault do
     begin
-      if (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
-         (FDefaults^[Middle].EndIndex <= Index) or
-         (FDefaults^[Middle].EndIndex > FEnd) then
-        Break;
-      EndIndex := FDefaults^[Middle].EndIndex;
-      RefuseStatementEnd(Index + 1, EndIndex, '","', 'after a default');
-      ReadExpressionInType(tgpDefault);
-      if FPosition < EndIndex then
-        FailInExpression;
-      Exit;
+      RefuseStatementEnd(Start + 1, Min(E.TokenIndex + 1, FEnd), '","',
+        'after a default');
+      raise;
     end;
-    if FDefaults^[Middle].StartIndex < Index then
-      Low := Middle + 1
-    else
-      High := Middle - 1;
   end;
-  // An ambient declaration's parameter, which the token-level check never
-  // read (a default count of -1).
-  if not FExpressionsRead then
-    Fail('A parameter of an ambient declaration takes no default',
-      SSuggestAmbientParameterDefault);
-  RefuseInitializer;
+  RefuseStatementEnd(Start + 1, Min(FPosition + 1, FEnd), '","',
+    'after a default');
+  if not AtEnd and not (TypeAt in [gttComma, gttRightParen, gttRightBracket,
+     gttRightBrace]) then
+    FailInExpression;
+  RecordDefault(Start);
+end;
+
+// Keeps where the default whose '=' is the token at AStart ends.
+procedure TTypeGrammarReader.RecordDefault(const AStart: Integer);
+var
+  Index: Integer;
+begin
+  Index := FScratch^.DefaultCount;
+  if Index >= Length(FScratch^.Defaults) then
+    SetLength(FScratch^.Defaults, Index * 2 + 8);
+  FScratch^.Defaults[Index].StartIndex := AStart;
+  FScratch^.Defaults[Index].EndIndex := CurrentIndex;
+  Inc(FScratch^.DefaultCount);
 end;
 
 // parseClassElement in an ambient class, which runs no code: a property, a
@@ -3900,18 +3936,12 @@ end;
 
 procedure InitReader(out AReader: TTypeGrammarReader;
   const ATokens: TGocciaTokenList; const AStartIndex, AEndIndex: Integer;
-  const ADefaults: TGocciaTypeExpressionSpans; const ADefaultCount: Integer;
-  var AScratch: TGocciaTypeGrammarScratch);
+  const AAmbient: Boolean; var AScratch: TGocciaTypeGrammarScratch);
 begin
   AReader.Init(ATokens, AStartIndex, AEndIndex);
   AReader.FScratch := @AScratch;
-  AReader.FDefaults := PGocciaTypeExpressionSpanArray(Pointer(ADefaults));
-  AReader.FExpressionsRead := ADefaultCount >= 0;
-  AReader.FDefaultCount := ADefaultCount;
-  if AReader.FDefaultCount < 0 then
-    AReader.FDefaultCount := 0;
-  if AReader.FDefaultCount > Length(ADefaults) then
-    AReader.FDefaultCount := Length(ADefaults);
+  AReader.FAmbient := AAmbient;
+  AScratch.DefaultCount := 0;
 end;
 
 { The expression reader }
@@ -4373,7 +4403,7 @@ function TTypeGrammarReader.TryReadArrow(
   const AAllowReturnType: Boolean): Boolean;
 var
   Open, State, After: Integer;
-  Async: Boolean;
+  Async, Settled: Boolean;
   Saved: TTypeGrammarState;
 begin
   Result := False;
@@ -4415,7 +4445,7 @@ begin
     Exit;
   if State = ARROW_YES then
   begin
-    ReadArrow(Async, True, True);
+    ReadArrow(Async, True, True, Settled);
     Exit(True);
   end;
   if HasFound(Open, FOUND_NO_ARROW) then
@@ -4433,12 +4463,17 @@ begin
     end;
   end;
   Saved := SaveState;
+  Settled := False;
   try
-    ReadArrow(Async, False, AAllowReturnType);
+    ReadArrow(Async, False, AAllowReturnType, Settled);
     Result := True;
   except
     on ETypeGrammarFault do
+    begin
+      if Settled then
+        raise;
       Result := False;
+    end;
   end;
   if not Result then
   begin
@@ -4449,12 +4484,15 @@ end;
 
 // parseParenthesizedArrowFunctionExpression, from its `async`, its '<' or
 // its '('. Without AAllowAmbiguity it is a look ahead, which fails where the
-// body of a conditional's true branch has no ':' after it.
+// body of a conditional's true branch has no ':' after it. ASettled: nothing
+// but an arrow function goes on from here, so a fault in its body is the
+// expression's own, reported where it is.
 procedure TTypeGrammarReader.ReadArrow(const AAsync, AAllowAmbiguity,
-  AAllowReturnType: Boolean);
+  AAllowReturnType: Boolean; out ASettled: Boolean);
 var
   HasReturnColon, SavedAwait, SavedYield: Boolean;
 begin
+  ASettled := AAllowAmbiguity;
   if AAsync then
     Next;
   if TypeAt = gttLess then
@@ -4477,6 +4515,7 @@ begin
   if TypeAt <> gttArrow then
     FailInExpression;
   Next;
+  ASettled := AAllowAmbiguity or AAllowReturnType or not HasReturnColon;
   ReadArrowBody(AAsync, AAllowReturnType);
   if not AAllowAmbiguity and not AAllowReturnType and HasReturnColon and
      (TypeAt <> gttColon) then
@@ -4494,7 +4533,7 @@ var
 begin
   if TypeAt = gttLeftBrace then
   begin
-    SkipGroup;
+    SkipBody;
     Exit;
   end;
   if TypeAt = gttAt then
@@ -5133,7 +5172,7 @@ begin
     ReadTypeOrTypePredicate;
   end;
   if TypeAt = gttLeftBrace then
-    SkipGroup
+    SkipBody
   else if TypeAt = gttSemicolon then
     Next
   else if not ((TypeAt in [gttRightBrace, gttEOF]) or BreakBefore) then
@@ -5179,7 +5218,7 @@ begin
   end;
   if TypeAt <> gttLeftBrace then
     FailInExpression;
-  SkipGroup;
+  SkipBody;
 end;
 
 // Whether the current `implements` starts a clause: an expression starts
@@ -5262,7 +5301,7 @@ begin
   end;
   if TypeAt <> gttLeftBrace then
     FailInExpression;
-  SkipGroup;
+  SkipBody;
 end;
 
 // The decorators before a class expression.
@@ -5329,7 +5368,7 @@ begin
   ATooDeep := False;
   if AStartIndex >= AEndIndex then
     Exit(False);
-  InitReader(Reader, ATokens, AStartIndex, AEndIndex, nil, 0, AScratch);
+  InitReader(Reader, ATokens, AStartIndex, AEndIndex, False, AScratch);
   try
     Reader.ReadExpressionInType(tgpExpression);
     Result := Reader.AtEnd;
@@ -5347,7 +5386,6 @@ end;
 function TypeGrammarAccepts(const ATokens: TGocciaTokenList;
   const AContext: TGocciaTypeGrammarContext;
   const AStartIndex, AEndIndex: Integer;
-  const ADefaults: TGocciaTypeExpressionSpans; const ADefaultCount: Integer;
   var AScratch: TGocciaTypeGrammarScratch): Boolean;
 var
   Reader: TTypeGrammarReader;
@@ -5355,8 +5393,8 @@ begin
   Result := True;
   if AStartIndex >= AEndIndex then
     Exit;
-  InitReader(Reader, ATokens, AStartIndex, AEndIndex, ADefaults,
-    ADefaultCount, AScratch);
+  InitReader(Reader, ATokens, AStartIndex, AEndIndex,
+    AContext in AMBIENT_CONTEXTS, AScratch);
   try
     Reader.ReadRun(AContext);
   except
@@ -5370,7 +5408,6 @@ end;
 function ReadTypeGrammar(const ATokens: TGocciaTokenList;
   const AContext: TGocciaTypeGrammarContext;
   const AStartIndex, AEndIndex: Integer;
-  const ADefaults: TGocciaTypeExpressionSpans; const ADefaultCount: Integer;
   var AScratch: TGocciaTypeGrammarScratch;
   out AError: TGocciaTypeGrammarError): Boolean;
 var
@@ -5382,8 +5419,8 @@ begin
   AError.Suggestion := '';
   if AStartIndex >= AEndIndex then
     Exit;
-  InitReader(Reader, ATokens, AStartIndex, AEndIndex, ADefaults,
-    ADefaultCount, AScratch);
+  InitReader(Reader, ATokens, AStartIndex, AEndIndex,
+    AContext in AMBIENT_CONTEXTS, AScratch);
   try
     Reader.ReadRun(AContext);
   except
