@@ -1,6 +1,6 @@
-// Eight integers fill the argument registers of every platform, so the byte before the aggregate, the aggregate and
-// the byte after it go on the stack. On ARM macOS a byte there takes one byte, and the aggregate after it still starts
-// at a multiple of eight.
+// On ARM64, eight integers fill the argument registers, so the byte before the aggregate, the aggregate and the byte
+// after it go on the stack. On ARM macOS a byte there takes one byte, and the aggregate after it still starts at a
+// multiple of eight.
 describe("FFI structs and unions of up to 16 bytes on the stack", () => {
   const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
   const Bytes3 = FFI.struct({ first: "u8", second: "u8", third: "u8" });

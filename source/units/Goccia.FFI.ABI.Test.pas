@@ -23,6 +23,7 @@ type
     procedure TestDarwinARM64SpilledSmallAggregates;
     procedure TestOtherARM64SpilledSmallAggregates;
     procedure TestDarwinARM64VariadicTailPlacement;
+    procedure TestDarwinARM64VariadicTailAfterFixedStackArgument;
     procedure TestWinARM64VariadicUsesIntegerRegisters;
     procedure TestWinARM64VariadicSplitsAcrossX7;
     procedure TestWinARM64VariadicSplitsPartialSlot;
@@ -45,6 +46,8 @@ begin
     TestOtherARM64SpilledSmallAggregates);
   Test('Darwin ARM64 variadic tails use stack slots',
     TestDarwinARM64VariadicTailPlacement);
+  Test('Darwin ARM64 variadic tails start at an eight-byte stack slot',
+    TestDarwinARM64VariadicTailAfterFixedStackArgument);
   Test('Windows ARM64 variadic calls pass every argument in integer registers',
     TestWinARM64VariadicUsesIntegerRegisters);
   Test('Windows ARM64 variadic aggregates split between x7 and the stack',
@@ -309,6 +312,54 @@ begin
     ReturnType.ReleaseReference;
     for I := 0 to High(Arguments) do
       Arguments[I].ReleaseReference;
+  end;
+end;
+
+procedure TFFIABITests.TestDarwinARM64VariadicTailAfterFixedStackArgument;
+var
+  Arguments: array[0..10] of TGocciaFFITypeDescriptor;
+  Tails: array[0..3] of TGocciaFFITypeDescriptor;
+  U8, I32, F32, ReturnType: TGocciaFFITypeDescriptor;
+  Plan: TGocciaFFICompiledSignature;
+  I, TailSlot: Integer;
+begin
+  U8 := TGocciaFFITypeDescriptor.CreateScalar(fftU8);
+  I32 := TGocciaFFITypeDescriptor.CreateScalar(fftI32);
+  F32 := TGocciaFFITypeDescriptor.CreateScalar(fftF32);
+  Tails[0] := I32;
+  I32.AddReference;
+  Tails[1] := TGocciaFFITypeDescriptor.CreateArray(U8, 3);
+  Tails[2] := TGocciaFFITypeDescriptor.CreateArray(F32, 2);
+  Tails[3] := TGocciaFFITypeDescriptor.CreateArray(I32, 3);
+  ReturnType := TGocciaFFITypeDescriptor.CreateScalar(fftVoid);
+  try
+    // Nine fixed i32: the ninth takes the first four bytes of the stack.
+    for I := 0 to High(Arguments) do
+      Arguments[I] := I32;
+    for I := 0 to High(Tails) do
+    begin
+      Arguments[9] := Tails[I];
+      TailSlot := 8;
+      if Tails[I].Size > 8 then
+        TailSlot := 16;
+      Plan := TGocciaFFICompiledSignature.Create(fabiDarwinARM64, Arguments,
+        ReturnType, 9);
+      try
+        ExpectPlacement(Plan, 8, 0, fpkStack, -1, 0);
+        Expect<Integer>(Length(Plan.Arguments[9].Placements)).ToBe(1);
+        ExpectPlacement(Plan, 9, 0, fpkStack, -1, 8);
+        ExpectPlacement(Plan, 10, 0, fpkStack, -1, 8 + TailSlot);
+      finally
+        Plan.Free;
+      end;
+    end;
+  finally
+    ReturnType.ReleaseReference;
+    for I := 0 to High(Tails) do
+      Tails[I].ReleaseReference;
+    F32.ReleaseReference;
+    I32.ReleaseReference;
+    U8.ReleaseReference;
   end;
 end;
 

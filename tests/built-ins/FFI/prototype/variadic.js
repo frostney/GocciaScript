@@ -100,6 +100,25 @@ describe("FFILibrary.prototype.bind (variadic signatures)", () => {
     ).toThrow(TypeError);
   });
 
+  // On ARM64 the ninth fixed integer is on the stack. On ARM macOS it takes four bytes there, and the variadic tail
+  // starts at the next multiple of eight.
+  test("passes a variadic tail after a fixed argument on the stack", () => {
+    const Bytes3 = FFI.struct({ first: "u8", second: "u8", third: "u8" });
+    const Int3 = FFI.struct({ first: "i32", second: "i32", third: "i32" });
+    const Float2 = FFI.struct({ first: "f32", second: "f32" });
+    const spilled = lib.bind("ffi_variadic_spilled", {
+      args: ["i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32", "i32"],
+      variadic: true,
+      returns: "f64",
+    });
+    const call = (kind, type, value) => spilled(1, 2, 3, 4, 5, 6, 7, 8, kind, FFI.varargs([type, "i32"], [value, 14]));
+
+    expect(call(0, "i32", 111213)).toBe(11121314);
+    expect(call(1, Bytes3, Bytes3.create({ first: 11, second: 12, third: 13 }))).toBe(11121314);
+    expect(call(2, Int3, Int3.create({ first: 11, second: 12, third: 13 }))).toBe(11121314);
+    expect(call(3, Float2, Float2.create({ first: 11, second: 1213 }))).toBe(11121314);
+  });
+
   test("validates the explicit variadic marker before native entry", () => {
     const sum = lib.bind("ffi_variadic_sum_i32", {
       args: ["i32"],

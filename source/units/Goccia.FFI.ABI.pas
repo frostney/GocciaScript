@@ -636,7 +636,8 @@ begin
     AGPRCount := 8;
     { On Darwin a scalar can leave the offset at any byte, and clang passes such an aggregate as eight-byte integers,
       whatever its own alignment. Elsewhere the offset is a multiple of eight already. }
-    StackOffset := StackAppend(AStackOffset, APlan.TypeDescriptor.Size, 8, 8);
+    StackOffset := StackAppend(AStackOffset, APlan.TypeDescriptor.Size,
+      SlotAlignment, SlotAlignment);
     AppendPlacement(APlan.Placements, fpkStack, -1, StackOffset, 0,
       APlan.TypeDescriptor.Size);
   end;
@@ -706,9 +707,13 @@ begin
   Inc(APosition);
 end;
 
+{ Every value of the variadic tail starts at a multiple of eight, whatever its own alignment. The fixed arguments
+  before it can end at any byte. }
 procedure CompileDarwinARM64VariadicArgument(
   var APlan: TGocciaFFIArgumentPlan;
   var AStackOffset, AScratchOffset: Integer);
+const
+  SLOT_SIZE = 8;
 var
   Placement: TGocciaFFIPlacement;
 begin
@@ -722,15 +727,11 @@ begin
     APlan.IndirectCopyOffset := ScratchAppend(AScratchOffset,
       APlan.TypeDescriptor.Size, 16);
     Placement.Size := SizeOf(Pointer);
-    Placement.StackOffset := StackAppend(AStackOffset, SizeOf(Pointer),
-      SizeOf(Pointer), 8);
   end
   else
-  begin
     Placement.Size := APlan.TypeDescriptor.Size;
-    Placement.StackOffset := StackAppend(AStackOffset,
-      APlan.TypeDescriptor.Size, APlan.TypeDescriptor.Alignment, 8);
-  end;
+  Placement.StackOffset := StackAppend(AStackOffset, Placement.Size, SLOT_SIZE,
+    SLOT_SIZE);
   SetLength(APlan.Placements, 1);
   APlan.Placements[0] := Placement;
 end;
