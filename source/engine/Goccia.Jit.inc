@@ -57,7 +57,7 @@ threadvar { thread-scratch: the compiler's, for the template it compiles }
   JitNative: array of Integer;     { each PC's code offset }
   JitExitOf: array of Integer;     { each PC's exit stub offset (-1 none yet) }
   JitTakenAt: array of Boolean;    { each PC: compiled (an entry), or only its exit }
-  JitLoopHead: array of Boolean;   { each PC: a back edge's target in a template the optimizing tier may compile }
+  JitLoopHead: array of Boolean;   { each PC: a back edge's target }
   JitHeadEntry: array of Integer;  { each loop header: its entry through the optimized table (code offset, -1 none) }
   JitTaken: Boolean;               { JitInstr compiled the instruction (False: its code is only its exit) }
   { the instruction count (JitCompile): the baseline code charges a block of instructions at its first (its leader)
@@ -151,6 +151,7 @@ threadvar
 
 const
   JIT_HOT = 20;                    { a template's entries before it is compiled (GOCCIA_JIT_HOT overrides) }
+  JIT_LOOP_ALIGN = 32;             { a compiled loop's header starts at a multiple of it (JitAlignLoop) }
   JIT_MAX_DEPTH = 256;             { code activations nested on the native stack where its bounds are unknown }
   JIT_STACK_MARGIN = 256 * 1024;   { native stack kept free below compiled code, above NativeStackLimit; less on a
                                      small stack (NativeStackShare) }
@@ -439,6 +440,27 @@ var
 function JitVarBase: PtrUInt; inline;
 begin
   Result := PtrUInt(@VStack);
+end;
+
+{ no-ops up to the next multiple of JIT_LOOP_ALIGN bytes, where a loop header goes: the code is mapped from a page's
+  start (JitMapNear), so that is its place in memory too. A short loop's speed depends on where its instructions fall
+  in the blocks the processor fetches, and without this any change to the code before a loop could move it (ADR 0399) }
+procedure JitAlignLoop;
+const
+  Nops: array[1..9, 0..8] of Byte = (
+    ($90, 0, 0, 0, 0, 0, 0, 0, 0), ($66, $90, 0, 0, 0, 0, 0, 0, 0), ($0F, $1F, $00, 0, 0, 0, 0, 0, 0),
+    ($0F, $1F, $40, 0, 0, 0, 0, 0, 0), ($0F, $1F, $44, 0, 0, 0, 0, 0, 0), ($66, $0F, $1F, $44, 0, 0, 0, 0, 0),
+    ($0F, $1F, $80, 0, 0, 0, 0, 0, 0), ($0F, $1F, $84, 0, 0, 0, 0, 0, 0), ($66, $0F, $1F, $84, 0, 0, 0, 0, 0));
+var Left, Len, K: Integer;
+begin
+  Left := (-JitLen) and (JIT_LOOP_ALIGN - 1);
+  while Left > 0 do
+  begin
+    Len := Left;
+    if Len > High(Nops) then Len := High(Nops);
+    for K := 0 to Len - 1 do JB(Nops[Len, K]);
+    Dec(Left, Len);
+  end;
 end;
 
 { opcode Op with the threadvar at Disp as its memory operand and Reg (or the opcode's extension) as its register;
@@ -9294,20 +9316,23 @@ LCompile:
   if T^.IsGenerator then ResumeOff := JitEmitResume(T) else ResumeOff := -1;
   if ResumeOff < 0 then JitDYCount := 0;
   SetLength(JitTakenAt, T^.CodeLen);
-  { the loop headers (back edges' targets): entered from before the loop, the code goes into an optimized region
-    there through the template's optimized table, so a loop's region runs on each call, not only once a count
-    down ends (a back edge goes to the header's own code) }
+  { the loop headers (back edges' targets), each aligned (JitAlignLoop). One that can have an optimized region
+    (JitHeadEntry): entered from before the loop, the code goes into the region there through the template's
+    optimized table, so it runs on each call, not only once a count-down ends (a back edge goes to the header's own
+    code) }
   SetLength(JitLoopHead, T^.CodeLen + 1);
   SetLength(JitHeadEntry, T^.CodeLen + 1);
   for PC := 0 to T^.CodeLen do begin JitLoopHead[PC] := False; JitHeadEntry[PC] := -1; end;
-  if Info <> nil then
-    for PC := 0 to T^.CodeLen - 1 do
-      if (InsOp(T^.Code[PC]) = opJmp) and (Integer(SarInt64(Int64(T^.Code[PC]), 40)) < 0) and
-         (PC + 1 + Integer(SarInt64(Int64(T^.Code[PC]), 40)) > 0) then
-        JitLoopHead[PC + 1 + Integer(SarInt64(Int64(T^.Code[PC]), 40))] := True;
+  for PC := 0 to T^.CodeLen - 1 do
+    if JitBackJump(T^.Code[PC]) then
+    begin
+      Target := PC + 1 + Integer(SarInt64(Int64(T^.Code[PC]), 40));
+      JitLoopHead[Target] := True;
+      if (Info <> nil) and (Target > 0) and (InsOp(T^.Code[PC]) = opJmp) then JitHeadEntry[Target] := 0;
+    end;
   for PC := 0 to T^.CodeLen - 1 do
   begin
-    if JitLoopHead[PC] then
+    if JitHeadEntry[PC] >= 0 then
     begin
       JitHeadEntry[PC] := JitLen;
       MovRI(jAX, QWord(PtrUInt(@Info^.Table)));
@@ -9325,6 +9350,7 @@ LCompile:
       JB($FF); JB($E0);                          { jmp rax (the baseline's own entry: the code right below) }
       PatchHere(L1); PatchHere(L2); PatchHere(L3);
     end;
+    if JitLoopHead[PC] then JitAlignLoop;
     JitNative[PC] := JitLen;
     JitTaken := True;
     { a block's leader charges the block (every way into compiled code enters at a leader: JitTable holds no other

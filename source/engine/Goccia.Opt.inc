@@ -7865,6 +7865,13 @@ begin
   for K := 0 to OOrderCount - 1 do
   begin
     B := OOrder[K];
+    { a loop header: a way in comes from the block itself or a later one }
+    for J := 0 to High(OB[B].Preds) do
+      if OB[OB[B].Preds[J]].RPO >= K then
+      begin
+        JitAlignLoop;
+        Break;
+      end;
     Labels[B] := JitLen;
     OTagRaxOk := False;
     OEpochOk := False;
