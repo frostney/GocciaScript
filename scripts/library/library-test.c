@@ -1388,7 +1388,9 @@ static void *let_go_once(void *unused) {
       lib.goccia_stop(shared.engine, shared.ticket))
     fail("a function for any thread failed");
   after = taken();
-  if (after != before) fail("letting go, waking and stopping took %lld bytes", after - before);
+  /* less than before is right: on macOS the thread of the round before can give its stack back after its
+     pthread_join returned */
+  if (after > before) fail("letting go, waking and stopping took %lld bytes", after - before);
   return NULL;
 }
 
