@@ -5,8 +5,8 @@
     ./scripts/generate-preludes.pas            writes the ones that changed
     ./scripts/generate-preludes.pas --check    fails when one is out of date
 
-  Run it from the repository root. build.pas also writes them whenever it
-  compiles an engine program. docs/build-system.md (Prerequisites) explains the
+  Run it from the repository root. lwpt runs it before every build and test run
+  (lwpt.toml). docs/build-system.md (Prerequisites) explains the
   quoted cache name in the first line. }
 
 {$mode delphi}

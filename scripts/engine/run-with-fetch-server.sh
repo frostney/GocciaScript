@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds an embedding test program against an engine target's unit cache and runs it with the fetch test server
+# Builds an embedding test program with an engine program's flags (unit-fpc.sh) and runs it with the fetch test server
 # (scripts/fetch_test_server.py) started for it. Each argument after the time limit has {base} replaced by the
 # server's base URL (http://127.0.0.1:<port>).
-# Usage: run-with-fetch-server.sh <unit dir> <program.pas> <timeout seconds> [argument...]
+# Usage: run-with-fetch-server.sh <name in [build]> <program.pas> <timeout seconds> [argument...]
 set -euo pipefail
 
-unit_dir=$1
+entry=$1
 source_file=$2
 seconds=$3
 shift 3
@@ -18,7 +18,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-scripts/engine/unit-fpc.sh "$unit_dir" -vw-n-h-i-l-d-u-t-p-c-x- "-Fu$unit_dir" "-FU$fixture_dir" "-o$fixture_dir/$name" "$source_file"
+scripts/engine/unit-fpc.sh "$entry" "-o$fixture_dir/$name" "$source_file"
 python3 scripts/fetch_test_server.py "$fixture_dir/port" &
 server_pid=$!
 for _ in $(seq 1 300); do

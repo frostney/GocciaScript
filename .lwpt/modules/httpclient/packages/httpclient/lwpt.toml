@@ -1,0 +1,14 @@
+# HTTPClient — HTTP/TLS transport built on raw sockets.
+#
+# One client for LWPT and GocciaScript (docs/adr/0085-one-http-client.md);
+# docs/user/http-client.md describes what a request can be told. An
+# in-monorepo LWPT package per ADR-0014, LWPT-canonical per ADR-0017.
+#
+# Bundles FileUtils (ADR-0014's "bundled shared utils" decision), which has
+# since diverged from GocciaScript's copy (see docs/contributor/packages.md).
+# The tests and their servers live here too, so the package is self-testable.
+
+[package]
+name    = "httpclient"
+version = "0.15.3"
+units   = ["source"]

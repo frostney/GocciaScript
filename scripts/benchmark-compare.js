@@ -260,8 +260,8 @@ function buildBenchmarkComparison(options) {
       const rule = `A change is marked only when every PR run sits outside every \`main\` run and the medians differ by more than that floor; anything else reads \`~\` as noise, with its floor in brackets.`;
       const docs = '([docs](https://github.com/frostney/GocciaScript/blob/main/docs/code-placement.md))';
       body += layouts > 1
-        ? `Noise floor: each benchmark's own range over its runs, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A build's runs cycle through its code layouts, the same code linked at other addresses, so each range includes how far the layouts moved the benchmark in this run (#1917), and a change within it is not marked. ${rule} ${docs}\n\n`
-        : `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). ${rule} A mark is a consistent difference between the two builds; without code layouts to run, a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917) ${docs}.\n\n`;
+        ? `Noise floor: each benchmark's own range over its runs, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). A build's runs cycle through its code layouts, the same code linked at other addresses, and each starts its stack at another place, so each range includes how far both moved the benchmark in this run (#1917, #3723), and a change within it is not marked. ${rule} ${docs}\n\n`
+        : `Noise floor: each benchmark's own run-to-run range, the wider of \`main\`'s and the PR's (median ±${noise.toFixed(1)}%). Each run starts its stack at another place (#3723). ${rule} A mark is a consistent difference between the two builds; without code layouts to run, a change to compiled code can also move unrelated benchmarks by several percent through where the linker places code (#1917) ${docs}.\n\n`;
     }
   } else {
     body += `**${totalBenchmarks}** benchmarks (no same-runner \`main\` build to compare)\n\n`;
@@ -289,7 +289,7 @@ function buildBenchmarkComparison(options) {
   };
 
   const foot = hasMain
-    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076, docs/adr/0240 and docs/adr/0243.</sub>`
+    ? `<sub>Measured on ${runnerLabel}. Each PR run also builds the \`main\` base and benchmarks both on the same runner, one file at a time in a process of its own, alternating the two builds over the runs. Each cell is the median run with its slowest and fastest run in brackets. See docs/adr/0076, docs/adr/0240, docs/adr/0243 and docs/adr/0397.</sub>`
     : `<sub>Measured on ${runnerLabel}. No \`main\` build was available to compare against, so these are raw PR-run numbers. See docs/adr/0076 and docs/adr/0240.</sub>`;
 
   // GitHub refuses a comment body over 65,536 characters: leave out the

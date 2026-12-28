@@ -49,18 +49,24 @@ read-by-none:
   - vitest.config.js
 
 groups:
-  # What the programs are built from: the sources, the build script and its compiler settings,
-  # the scripts build.pas runs (the listing scanners, the TLS scan), the test262 corrections the
-  # test262 runner embeds, the FFI fixture build.pas builds for the Pascal tests, and the Win32
-  # SafeSEH manifest and post-link tool.
+  # What the programs are built from: the sources, the manifest with its lock and packages, the
+  # hooks it runs and what they read (the preludes' generator, the TLS scan, the test262
+  # corrections, the Win32 SafeSEH manifest), the SafeSEH check, the listing scanners, and the FFI
+  # fixture the Pascal tests open.
   engine:
     - source/**
-    - build.pas
-    - config.cfg
+    - lwpt.toml
+    - lwpt.lock
+    - lwpt.cfg
+    - .lwpt/**
+    - scripts/hooks/**
+    - scripts/generate-preludes.pas
     - toolchain.lock
     - safeseh.pas
     - config/win32-safeseh/**
     - scripts/engine/tlsscan.py
+    - scripts/engine/listing-scan.sh
+    - scripts/lwpt-flags.py
     - scripts/engine/flagscan.py
     - scripts/engine/resultscan.py
     - scripts/test262-patches/**
@@ -84,12 +90,9 @@ workflows:
     build:
       reads: ["@engine"]
       checks:
-        - format.pas
         - scripts/generate-preludes.pas
-        - scripts/test-build-system.py
-        - scripts/test-format.py
+        - scripts/test-build-hooks.py
         - scripts/test-yaml-compliance-runner.py
-        - scripts/run-unit-tests.sh
         - tests/compliance/yaml-test-suite.pin
     # The pull request's base commit, built with the pull request's toolchain.lock.
     build-main:
@@ -100,6 +103,8 @@ workflows:
       reads: ["@engine"]
     win32-link:
       reads: ["@engine"]
+    win32-tests:
+      reads: ["@engine", scripts/lib/net-capability-vectors.tsv]
     # The Markdown, the sources the doc checks read (doc symbols, conformance claims over the
     # scripts and the site) and every tree a doc links into.
     docs:
@@ -146,8 +151,8 @@ workflows:
         - packages/gocciascript/tsconfig.json
         # the fetch device's protocol, which the site's tests hold to the engine's
         - source/engine/Goccia.Fetch.pas
-        - source/shared/ContentCoding.pas
-        - source/shared/HTTPClient.pas
+        - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.ContentCodings.pas
+        - .lwpt/modules/httpclient/packages/httpclient/source/HTTPClient.Types.pas
         - source/units/Goccia.FetchDevice.Protocol.pas
     wasm:
       reads:
@@ -189,7 +194,7 @@ workflows:
         - LICENSE
     test:
       # the Pascal unit tests read the network capability vectors (Goccia.Capabilities.Test)
-      reads: ["@suite", scripts/run-unit-tests.sh, scripts/lib/net-capability-vectors.tsv]
+      reads: ["@suite", "@engine", scripts/lib/net-capability-vectors.tsv]
     benchmark:
       reads: [benchmarks/**, scripts/benchmark-ab.js, scripts/cross-engine-report.js, scripts/lib/**]
     awfy-report:
@@ -260,9 +265,9 @@ workflows:
       # embedding-examples-test.py compiles and runs the guides' programs
       checks: [docs/embedding.md, docs/late-modules.md]
     platform-build:
-      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test and the shared library's C
-      # test, which use what this job builds
-      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/unit-fpc.sh]
+      # platform-test runs limit-timer-kept-test, pending-steps-test, value-handles-test, several-engines-test and the
+      # shared library's C test, which use what this job builds
+      reads: ["@engine", "@library", scripts/engine/limit-timer-kept-test.pas, scripts/engine/pending-steps-test.pas, scripts/engine/value-handles-test.pas, scripts/engine/several-engines-test.pas, scripts/engine/unit-fpc.sh]
       checks: [scripts/engine/limit-timer-on-time-test.pas, scripts/engine/test-deadline-end-test.pas]
     platform-test:
       reads: ["@suite", scripts/fetch-windows-icu.sh, scripts/engine/regress/**]

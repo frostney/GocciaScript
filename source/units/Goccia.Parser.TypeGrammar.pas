@@ -29,11 +29,14 @@ unit Goccia.Parser.TypeGrammar;
 // a function type, a `{` a mapped type, a `[` an index signature), and its
 // line break rules: no postfix `[`, `!`, type argument list or conditional
 // `extends` after a line break, and a line break ends an object type's member.
-// It is stricter in six places, each one where TypeScript's parser takes text
-// that holds code, JSDoc syntax or nothing at all. In the first five its
+// It is stricter in seven places, each one where TypeScript's parser takes
+// text that holds code, JSDoc syntax or nothing at all. In the first six its
 // checker then reports the text, unless a `// @ts-nocheck` or `// @ts-ignore`
 // comment silences it:
 //
+// - a type parameter's constraint that starts with `class`, `delete`, `in`,
+// `instanceof` or `super`, `<T extends super.a>`, which the parser reads as an
+// expression (TS1110);
 // - a property's initializer in an object type, `{ a: T = 1 }`: code that
 // would be erased (TS1247);
 // - an accessor's body in an object type, `{ get a(): T { ... } }` (TS1183);
@@ -55,9 +58,9 @@ unit Goccia.Parser.TypeGrammar;
 // A computed property name and a parameter's default, `(x = a / b) => T`, hold
 // an expression in TypeScript too; the parser's token-level check
 // (ValidateTypeSyntaxTokens) has read it, and this steps over it. A ';' in it
-// outside a function's or a class's body is refused, as TypeScript's parser
-// refuses it: the token-level check steps over it, and it would end one
-// statement and erase the next, `(x = 1; n++) => void`.
+// outside a function's or a class's body and outside an object type is refused,
+// as TypeScript's parser refuses it: the token-level check steps over it, and
+// it would end one statement and erase the next, `(x = 1; n++) => void`.
 //
 // The tokens are already lexed and the reader lexes nothing. It reads a '>>'
 // or '>>>' that closes type argument lists as that many '>', and a '<<' where a
@@ -135,6 +138,76 @@ type
     Message: string;
     Suggestion: string;
   end;
+
+  // How TypeScript reads a word that the lexer gives an identifier token,
+  // where a type starts. TypeScript's scanner reads a keyword written with an
+  // escape as the keyword itself, and its parser refuses a keyword written so
+  // wherever it takes it as one (TS1260). The type grammar and the parser's
+  // scan of an expression's type arguments (SkipTypeArgumentList) read a
+  // type's first word by this one table, so that they take the same lists.
+  TGocciaTypeStartWord = (
+    // A name, or a keyword written with an escape that TypeScript reads as a
+    // name there: a type reference
+    tswName,
+    // A predefined type written with an escape, `\u0061ny`: refused, but
+    // before a '.', where it is a qualified name's first part
+    // (parseKeywordAndNoDot)
+    tswEscapedPredefinedType,
+    // A reserved word that starts a type (`this`, `void`, `typeof`,
+    // `import`, `null`, `true`, `false`) or a type operator (`keyof`,
+    // `unique`, `readonly`, `infer`), written with an escape: refused
+    tswEscapedTypeKeyword,
+    // `new` written with an escape: refused where a constructor type may
+    // start, a type's start or a union's or an intersection's member, and a
+    // name in a type operator's operand, where TypeScript looks for no
+    // constructor type
+    tswEscapedNew,
+    // `function` written with an escape: a bare name, as `function` written
+    // plainly is, which takes no '.' and no type arguments
+    // (parseJSDocFunctionType)
+    tswEscapedFunction,
+    // `debugger`, however written, or another reserved word written with an
+    // escape: no type starts at it (isStartOfType), so neither a tuple's
+    // element nor a type argument is one, where an annotation reads it as a
+    // name
+    tswNoTypeStart
+  );
+
+// How a type that starts at AToken reads its first word.
+function ClassifyTypeStartWord(const AToken: TGocciaToken): TGocciaTypeStartWord;
+
+// Whether a word may start a tuple's element or a type argument
+// (isStartOfType): a name, or a reserved word that starts a type. A token
+// that is no word is left to the reader and answers True.
+function WordStartsType(const AToken: TGocciaToken): Boolean;
+
+// Whether a type parameter's constraint that starts at AToken is read by
+// TypeScript as an expression, which it then refuses as a type
+// (parseTypeParameter): `class`, `delete`, `in`, `instanceof` and `super`,
+// however written, start an expression and no type.
+function StartsExpressionConstraint(const AToken: TGocciaToken): Boolean;
+
+// Whether a token is a modifier word, as TypeScript's isModifierKind reads
+// it, however written: `const`, `default`, `export`, `in` and `static`, and
+// the contextual words such as `readonly`, `public` and `out`.
+function IsTypeModifierToken(const AToken: TGocciaToken): Boolean;
+
+// The token type a modifier word has to TypeScript's scanner: that of the
+// keyword for `const`, `default`, `export`, `in` and `static` written with an
+// escape, which lex as identifiers here; else the token's own.
+function TypeModifierKind(const AToken: TGocciaToken): TGocciaTokenType;
+
+// nextTokenCanFollowModifier: whether ANext, the token after a modifier word
+// of type AModifier (TypeModifierKind), lets that word act as a modifier.
+// ABreakBefore says a line break comes between them; APermitConst, as in a
+// type parameter list, takes `const` on the terms every other modifier is.
+// AAfterNext and AThird, the two tokens after ANext or nil, are read after
+// `export` and `default` only: `export default`, `export type` and
+// `default abstract class` are read as TypeScript reads them.
+function TokenCanFollowModifier(const AModifier: TGocciaTokenType;
+  const ANext: TGocciaToken; const ABreakBefore, APermitConst: Boolean;
+  const AAfterNext: TGocciaToken = nil;
+  const AThird: TGocciaToken = nil): Boolean;
 
 // Whether ATokens[AStartIndex] up to, not including, ATokens[AEndIndex] read
 // as one type. ADefaults holds the first ADefaultCount defaults in the run,
@@ -278,6 +351,11 @@ type
     FExpressionsRead: Boolean;
     // The run's top took `x is` as a type predicate's start.
     FTookPredicate: Boolean;
+    // The token index after the last `infer V` read with no constraint.
+    FBareInferEnd: Integer;
+    // The run of modifier words whose members RefuseNoTypeMemberStart has
+    // found start, from the first word to the token after the run.
+    FMemberRunFrom, FMemberRunEnd: Integer;
 
     function TypeAt: TGocciaTokenType; inline;
     function TypeAfter: TGocciaTokenType; inline;
@@ -290,6 +368,8 @@ type
     function Mark: TTypeGrammarMark; inline;
     procedure Reset(const AMark: TTypeGrammarMark); inline;
     procedure Next; inline;
+    procedure NextKeyword;
+    procedure FailEscapedKeyword;
     procedure Enter; inline;
     procedure Leave; inline;
     procedure ComputeGroupEnds;
@@ -314,7 +394,6 @@ type
       Boolean;
     function NextCanFollowModifierAhead(const APermitConst: Boolean):
       Boolean;
-    function CanFollowModifier: Boolean;
     function StartsMappedType: Boolean;
     function StartsMappedTypeAhead: Boolean;
     function IsUnambiguouslyIndexSignature: Boolean;
@@ -322,8 +401,13 @@ type
     function IsTupleElementName: Boolean;
     function IsTupleElementNameAhead: Boolean;
     function IsStartOfType: Boolean;
+    procedure ExpectStartOfType;
+    procedure RefuseExpressionConstraint;
     function IsLiteralPropertyName(const ATokenType: TGocciaTokenType): Boolean;
-    procedure SkipModifiers;
+    procedure SkipModifiers(const ARefuseEscaped: Boolean = True;
+      const APermitConst: Boolean = False);
+    procedure RefuseNoTypeMemberStart;
+    function StartsParenthesizedOrFunctionType: Boolean;
     procedure RefuseReservedName;
     procedure NextName;
     function IsEscapedWord(const AWord: string): Boolean;
@@ -400,17 +484,81 @@ end;
 // not including, ATo, is one expression: a ';' in it, which the token-level
 // check steps over, would end a statement and start another,
 // `(x = 1; n++) => void` or `(x = (1; n++)) => void`, that erasing the type
-// would never run. Only a function's or a class's body holds statements: a
-// '{' after `=>`, `class`, a closing bracket, a name or the end of a return
-// type (a literal, `this`, or `void` after its ':') opens one, as no object
-// literal follows those, and a ';' anywhere inside it is its own. A '{' after
-// `as` or `satisfies`, or after a '<' that its '}' shows to open type
-// arguments, opens an object type, where a ';' ends a member. Any other '{' is
-// taken for an object literal.
+// would never run. Two kinds of '{' hold a ';' of their own:
+//
+// - A function's or a class's body. A '{' after `=>`, a ')', a class's head or
+//   a return type opens one, and a ';' anywhere inside it is its own.
+// - An object type, wherever it stands in a type (#3679), where a ';' right
+//   inside it ends a member. A type starts after `as` or `satisfies`, after
+//   the ':' of a parameter or a return type, and after a '<' that a '>' closes.
+//   It ends at an operator, as in `x as Foo - {}`. A bracket that opens in a
+//   type holds types too, apart from its defaults and computed keys.
+//
+// Any other '{' is taken for an object literal.
 function FindStatementEnd(const ATokens: TGocciaTokenList;
   const AFrom, ATo: Integer; out ADepth: Integer): Integer;
+const
+  // Operators that end the type before them, whatever stands before or after
+  // them.
+  EXPRESSION_OPERATORS = [gttAnd, gttOr, gttNullishCoalescing, gttStar,
+    gttSlash, gttPercent, gttPower, gttEqual, gttNotEqual, gttLooseEqual,
+    gttLooseNotEqual, gttLessEqual, gttBitwiseXor, gttPlusAssign,
+    gttMinusAssign, gttStarAssign, gttSlashAssign, gttPercentAssign,
+    gttPowerAssign, gttNullishCoalescingAssign, gttLogicalAndAssign,
+    gttLogicalOrAssign, gttBitwiseAndAssign, gttBitwiseOrAssign,
+    gttBitwiseXorAssign, gttLeftShiftAssign];
+  // Tokens a type can start after, where a '-' is a negative literal type's.
+  BEFORE_TYPE_TOKENS = [gttAs, gttBitwiseOr, gttBitwiseAnd, gttQuestion,
+    gttColon, gttExtends, gttAssign, gttComma, gttLess, gttLeftShift, gttArrow,
+    gttIn, gttLeftParen, gttLeftBracket, gttTemplateHead, gttTemplateMiddle];
+type
+  // What was read of the tokens right inside one open bracket, or of those
+  // outside every bracket.
+  TLevel = record
+    Opener: TGocciaTokenType;
+    // The bracket stands in a type, so what it holds are types: each parameter,
+    // element or member, up to its default's '='.
+    InType: Boolean;
+    // A type is being read here: with OwnType, one the bracket holds, else one
+    // that an expression here started. Its own `extends`, whose '?' and ':'
+    // belong to it, and how many of its '<' are open.
+    TypeOpen, OwnType, HasExtends: Boolean;
+    TypeAngles: Integer;
+    // The type an expression started is a return type, which a body can follow.
+    ReturnType: Boolean;
+    // Of the expression here: each '<' that no '>' followed yet, and each '?'
+    // that waits for its ':'.
+    Angles, Questions: Integer;
+    // A `class` or a `function` here has not come to its body yet.
+    ClassHead, FunctionHead: Boolean;
+  end;
 var
+  Levels: array of TLevel;
   BodyDepth, I, TypeEnd: Integer;
+
+  function AngleCount(const AType: TGocciaTokenType): Integer;
+  begin
+    case AType of
+      gttGreater, gttGreaterEqual:
+        Result := 1;
+      gttRightShift, gttRightShiftAssign:
+        Result := 2;
+      gttUnsignedRightShift, gttUnsignedRightShiftAssign:
+        Result := 3;
+    else
+      Result := 0;
+    end;
+  end;
+
+  function HasSemicolon: Boolean;
+  var
+    Index: Integer;
+  begin
+    for Index := AFrom to ATo - 1 do
+      if ATokens.At(Index).TokenType = gttSemicolon then
+        Exit(True);
+    Result := False;
+  end;
 
   // Whether the token at AIndex is an `as` or `satisfies` that asserts a type
   // and is no name, `class as {}`.
@@ -424,71 +572,333 @@ var
         gttColon, gttDot, gttBitwiseOr, gttBitwiseAnd]);
   end;
 
-  // Where the '}' of the object type at AOpen is, or -1 when AOpen opens none:
-  // a ';' in it stands in brackets that hold no members, or what follows it
-  // goes on after no type argument.
-  function ObjectTypeClose(const AOpen: Integer): Integer;
-  var
-    Brackets: array of TGocciaTokenType;
-    Depth: Integer;
+  // Whether the word at AIndex takes the type after it, `keyof {}` or
+  // `x is {}`, and is no name, `typeof keyof`.
+  function TakesType(const AIndex: Integer): Boolean;
   begin
-    Result := AOpen;
-    Depth := 0;
-    Brackets := nil;
-    repeat
-      case ATokens.At(Result).TokenType of
+    if (ATokens.At(AIndex).TokenType <> gttIdentifier) or (AIndex <= AFrom) then
+      Exit(False);
+    if ATokens.At(AIndex).Lexeme = KEYWORD_IS then
+      Exit(ATokens.At(AIndex - 1).TokenType in BINDING_TOKENS + [gttThis]);
+    Result := ((ATokens.At(AIndex).Lexeme = KEYWORD_KEYOF) or
+      (ATokens.At(AIndex).Lexeme = KEYWORD_READONLY) or
+      (ATokens.At(AIndex).Lexeme = KEYWORD_UNIQUE)) and
+      not (ATokens.At(AIndex - 1).TokenType in [gttTypeof, gttDot]);
+  end;
+
+  // Whether a type, or the name of a class, can be complete with the token at
+  // AIndex: no object type follows it.
+  function CompletesType(const AIndex: Integer): Boolean;
+  begin
+    Result := (ATokens.At(AIndex).TokenType in BINDING_TOKENS +
+      [gttRightBracket, gttRightBrace, gttGreater, gttRightShift,
+      gttUnsignedRightShift, gttString, gttNumber, gttBigInt, gttTrue,
+      gttFalse, gttNull, gttThis, gttVoid, gttTemplate, gttTemplateTail]) and
+      not Asserts(AIndex) and
+      not ((ADepth >= 0) and
+        (Levels[ADepth].TypeOpen or (Levels[ADepth].Angles > 0)) and
+        TakesType(AIndex));
+  end;
+
+  // Whether the '{' at AIndex opens a function's or a class's body: after '=>'
+  // or a ')', or where a class's head or a return type is complete.
+  function OpensBody(const AIndex: Integer): Boolean;
+  begin
+    if AIndex <= AFrom then
+      Exit(False);
+    if ATokens.At(AIndex - 1).TokenType in [gttArrow, gttRightParen, gttClass] then
+      Exit(True);
+    Result := CompletesType(AIndex - 1) and ((ADepth < 0) or
+      Levels[ADepth].ClassHead or
+      (Levels[ADepth].TypeOpen and Levels[ADepth].ReturnType));
+  end;
+
+  // Starts reading the types a bracket that stands in a type holds.
+  procedure StartOwnType(var ALevel: TLevel);
+  begin
+    ALevel.TypeOpen := True;
+    ALevel.OwnType := True;
+    ALevel.HasExtends := False;
+    ALevel.TypeAngles := 0;
+    ALevel.Questions := 0;
+  end;
+
+  // Whether the '[' at AIndex, right inside the '{' of a type, opens a computed
+  // key's expression: not an indexed access, `T["a"]`, an index signature,
+  // `[k: string]`, or a mapped type's key, `[K in T]`.
+  function OpensComputedKey(const AIndex: Integer): Boolean;
+  begin
+    Result := (Levels[ADepth].Opener = gttLeftBrace) and
+      ((ATokens.At(AIndex - 1).TokenType in [gttLeftBrace, gttSemicolon,
+        gttComma]) or
+       LineTerminatorBetween(ATokens.At(AIndex - 1), ATokens.At(AIndex))) and
+      not ((AIndex + 2 < ATo) and
+        (ATokens.At(AIndex + 1).TokenType in BINDING_TOKENS) and
+        (ATokens.At(AIndex + 2).TokenType in [gttColon, gttIn]));
+  end;
+
+  procedure OpenLevel(const AIndex: Integer);
+  var
+    InType: Boolean;
+  begin
+    InType := (ADepth >= 0) and Levels[ADepth].TypeOpen and
+      not ((ATokens.At(AIndex).TokenType = gttLeftBracket) and
+        Levels[ADepth].OwnType and OpensComputedKey(AIndex)) and
+      not ((ATokens.At(AIndex).TokenType = gttLeftBrace) and
+        (AIndex > AFrom) and CompletesType(AIndex - 1));
+    Inc(ADepth);
+    // More brackets closed than were opened: another check reports them.
+    if ADepth <= 0 then
+      Exit;
+    if ADepth = Length(Levels) then
+      SetLength(Levels, ADepth * 2);
+    Levels[ADepth] := Default(TLevel);
+    Levels[ADepth].Opener := ATokens.At(AIndex).TokenType;
+    Levels[ADepth].InType := InType;
+    if InType then
+      StartOwnType(Levels[ADepth]);
+  end;
+
+  // Whether the token at AIndex, in a type, is an operator that ends it: any of
+  // EXPRESSION_OPERATORS, and a '+', '-', `in` or `instanceof` that is no part
+  // of the type.
+  function EndsType(const AIndex: Integer; const ALevel: TLevel): Boolean;
+  var
+    InObjectType: Boolean;
+    Following, Previous: TGocciaTokenType;
+  begin
+    if not (ATokens.At(AIndex).TokenType in [gttPlus, gttMinus, gttIn,
+       gttInstanceof]) then
+      Exit(ATokens.At(AIndex).TokenType in EXPRESSION_OPERATORS);
+    InObjectType := ALevel.OwnType and (ALevel.Opener = gttLeftBrace);
+    Previous := ATokens.At(AIndex - 1).TokenType;
+    Following := gttEOF;
+    if AIndex + 1 < ATo then
+      Following := ATokens.At(AIndex + 1).TokenType;
+    if ATokens.At(AIndex).TokenType in [gttPlus, gttMinus] then
+    begin
+      // A mapped type's modifiers, `{ -readonly [K in T]+?: U }`.
+      if InObjectType and ((Following = gttQuestion) or
+         ((Following = gttIdentifier) and
+          (ATokens.At(AIndex + 1).Lexeme = KEYWORD_READONLY))) then
+        Exit(False);
+      Exit((ATokens.At(AIndex).TokenType = gttPlus) or
+        not ((Previous in BEFORE_TYPE_TOKENS) or
+          ((Previous = gttIdentifier) and
+           (ATokens.At(AIndex - 1).Lexeme = KEYWORD_SATISFIES))));
+    end;
+    // A name, `Shapes.in`, `[in: T]` or `{ in(): T }`, a type parameter's
+    // modifier, `<in T>`, or a mapped type's, `[K in T]`.
+    Result := (ALevel.TypeAngles = 0) and
+      not (Previous in [gttDot, gttLeftBrace, gttLeftBracket, gttLeftParen,
+        gttComma, gttSemicolon]) and
+      not (Following in [gttColon, gttQuestion]) and
+      not (InObjectType and (Following in [gttLeftParen, gttLess])) and
+      not (ALevel.OwnType and (ALevel.Opener = gttLeftBracket) and
+        (ATokens.At(AIndex - 2).TokenType = gttLeftBracket));
+  end;
+
+  // Whether the reserved word at AIndex names a property, `a.class` or
+  // `{ class: 1 }`.
+  function IsName(const AIndex: Integer): Boolean;
+  begin
+    Result := ((AIndex > AFrom) and (ATokens.At(AIndex - 1).TokenType in
+      [gttDot, gttOptionalChaining])) or
+      ((AIndex + 1 < ATo) and
+       (ATokens.At(AIndex + 1).TokenType = gttColon));
+  end;
+
+  // Reads what the token at AIndex, no bracket, says of where a type starts
+  // and ends at the level it stands at.
+  procedure ReadAtLevel(const AIndex: Integer; var ALevel: TLevel);
+  var
+    CurrentType: TGocciaTokenType;
+    AfterParameters: Boolean;
+
+    procedure StartType(const AReturnType: Boolean);
+    begin
+      ALevel.TypeOpen := True;
+      ALevel.OwnType := False;
+      ALevel.ReturnType := AReturnType;
+      ALevel.HasExtends := False;
+      ALevel.TypeAngles := 0;
+    end;
+
+  begin
+    CurrentType := ATokens.At(AIndex).TokenType;
+    if ALevel.TypeOpen then
+    begin
+      case CurrentType of
+        gttLess:
+          Inc(ALevel.TypeAngles);
+        gttLeftShift:
+          Inc(ALevel.TypeAngles, 2);
+        gttGreater, gttRightShift, gttUnsignedRightShift:
+          begin
+            Dec(ALevel.TypeAngles, AngleCount(CurrentType));
+            ALevel.TypeOpen := ALevel.TypeAngles >= 0;
+          end;
+        // Its '>'s close lists and its '=' starts a default.
+        gttGreaterEqual, gttRightShiftAssign, gttUnsignedRightShiftAssign:
+          begin
+            Dec(ALevel.TypeAngles, AngleCount(CurrentType));
+            ALevel.TypeOpen := ALevel.TypeAngles > 0;
+          end;
+        gttExtends:
+          ALevel.HasExtends := True;
+        gttComma, gttAssign:
+          ALevel.TypeOpen := ALevel.TypeAngles > 0;
+        gttQuestion, gttColon:
+          ALevel.TypeOpen := ALevel.OwnType or ALevel.HasExtends or
+            (ALevel.TypeAngles > 0);
+        // Past a function type's parameters the type goes on; any other '=>'
+        // starts the body of the arrow function whose return type it was.
+        gttArrow:
+          ALevel.TypeOpen := (ALevel.TypeAngles > 0) or
+            (ATokens.At(AIndex - 1).TokenType = gttRightParen);
+      else
+        ALevel.TypeOpen := not EndsType(AIndex, ALevel);
+      end;
+      if ALevel.TypeOpen then
+        Exit;
+    end;
+    case CurrentType of
+      gttComma:
+        if ALevel.InType then
+          StartOwnType(ALevel);
+      gttLess:
+        Inc(ALevel.Angles);
+      gttGreater, gttRightShift, gttUnsignedRightShift:
+        begin
+          Dec(ALevel.Angles, AngleCount(CurrentType));
+          if ALevel.Angles < 0 then
+            ALevel.Angles := 0;
+        end;
+      // Not the '?' of an optional parameter, `(a?: T, b?) => a`.
+      gttQuestion:
+        if (AIndex + 1 < ATo) and not (ATokens.At(AIndex + 1).TokenType in
+           [gttColon, gttComma, gttRightParen]) then
+          Inc(ALevel.Questions);
+      gttColon:
+        begin
+          AfterParameters := (AIndex > AFrom) and
+            (ATokens.At(AIndex - 1).TokenType = gttRightParen);
+          if (ALevel.Questions > 0) and
+             not (ALevel.FunctionHead and AfterParameters) then
+            Dec(ALevel.Questions)
+          // A property's value follows its ':' in an object literal.
+          else if (ALevel.Opener <> gttLeftBrace) or AfterParameters then
+            StartType(AfterParameters);
+        end;
+      gttClass:
+        ALevel.ClassHead := not IsName(AIndex);
+      gttFunction:
+        ALevel.FunctionHead := not IsName(AIndex);
+    else
+      if Asserts(AIndex) then
+        StartType(False);
+    end;
+  end;
+
+  // Whether what follows the ';' at AIndex shows that the '{' around it stands
+  // in a type: a '>' closes a '<' that was open where one of the brackets
+  // around it opened, or a '=>' follows one of them that no parameters end
+  // with, as in `c ? (a): { b: T; c: T } => a : d`. TypeEnd is then where the
+  // type ends at the earliest.
+  function TypeEndsAfter(const AIndex: Integer): Boolean;
+  var
+    Angles, Depth, Index, Outer: Integer;
+    CurrentType: TGocciaTokenType;
+    MayClose: Boolean;
+  begin
+    Depth := ADepth;
+    Outer := ADepth;
+    Angles := 0;
+    // The brackets inside the '{' itself say nothing about it.
+    MayClose := False;
+    for Index := AIndex to ATo - 1 do
+    begin
+      CurrentType := ATokens.At(Index).TokenType;
+      case CurrentType of
         gttLeftBrace, gttLeftParen, gttLeftBracket, gttTemplateHead,
         gttTemplateMiddle:
-          begin
-            if Depth = Length(Brackets) then
-              SetLength(Brackets, Depth * 2 + 8);
-            Brackets[Depth] := ATokens.At(Result).TokenType;
-            Inc(Depth);
-          end;
+          Inc(Depth);
         gttRightBrace, gttRightParen, gttRightBracket:
-          Dec(Depth);
-        gttSemicolon:
-          if Brackets[Depth - 1] <> gttLeftBrace then
-            Exit(-1);
+          begin
+            Dec(Depth);
+            if Depth < 0 then
+              Exit(False);
+            if Depth < Outer then
+            begin
+              if (CurrentType <> gttRightParen) and (Index + 1 < ATo) and
+                 (ATokens.At(Index + 1).TokenType = gttArrow) then
+              begin
+                TypeEnd := Index;
+                Exit(True);
+              end;
+              Outer := Depth;
+              Angles := Levels[Depth].Angles;
+              MayClose := Angles > 0;
+            end;
+          end;
+      else
+        if (Depth = Outer) and MayClose then
+        begin
+          if CurrentType = gttLess then
+            Inc(Angles)
+          else if (CurrentType in [gttSemicolon, gttGreaterEqual,
+             gttRightShiftAssign, gttUnsignedRightShiftAssign]) or
+             EndsType(Index, Levels[Depth]) then
+            MayClose := False
+          else if AngleCount(CurrentType) > 0 then
+          begin
+            Dec(Angles, AngleCount(CurrentType));
+            if Angles < Levels[Depth].Angles then
+            begin
+              TypeEnd := Index;
+              Exit(True);
+            end;
+          end;
+        end;
       end;
-      Inc(Result);
-    until (Depth = 0) or (Result >= ATo);
-    if (Depth > 0) or ((ATokens.At(AOpen - 1).TokenType = gttLess) and
-       ((Result >= ATo) or not (ATokens.At(Result).TokenType in [gttGreater,
-         gttRightShift, gttUnsignedRightShift, gttComma, gttBitwiseOr,
-         gttBitwiseAnd, gttLeftBracket, gttExtends]))) then
-      Exit(-1);
-    Dec(Result);
+    end;
+    Result := False;
   end;
 
 begin
   Result := -1;
   ADepth := 0;
+  if not HasSemicolon then
+    Exit;
   TypeEnd := -1;
   // The depth inside the outermost body, or -1 outside every body.
   BodyDepth := -1;
+  Levels := nil;
+  SetLength(Levels, 8);
+  Levels[0] := Default(TLevel);
+  Levels[0].Opener := gttEOF;
   for I := AFrom to ATo - 1 do
     case ATokens.At(I).TokenType of
       gttLeftBrace:
         begin
-          if (BodyDepth < 0) and (I > AFrom) and
-             (((ATokens.At(I - 1).TokenType in BINDING_TOKENS +
-               [gttArrow, gttRightParen, gttClass, gttRightBracket,
-               gttRightBrace, gttGreater, gttRightShift, gttUnsignedRightShift,
-               gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull,
-               gttThis, gttTemplate, gttTemplateTail]) and not Asserts(I - 1)) or
-              ((ATokens.At(I - 1).TokenType = gttVoid) and (I - 1 > AFrom) and
-               (ATokens.At(I - 2).TokenType = gttColon))) then
-            BodyDepth := ADepth
-          else if (BodyDepth < 0) and (I > AFrom) and (I > TypeEnd) and
-             ((ATokens.At(I - 1).TokenType = gttLess) or Asserts(I - 1)) then
-            TypeEnd := ObjectTypeClose(I);
-          Inc(ADepth);
+          if (BodyDepth < 0) and OpensBody(I) then
+          begin
+            BodyDepth := ADepth;
+            // The type before it was the function's return type.
+            if ADepth >= 0 then
+            begin
+              if not Levels[ADepth].OwnType then
+                Levels[ADepth].TypeOpen := False;
+              Levels[ADepth].ClassHead := False;
+              Levels[ADepth].FunctionHead := False;
+            end;
+          end;
+          OpenLevel(I);
         end;
       // A '}' that closes a template substitution is a gttRightBrace; the
       // span after it is the gttTemplateMiddle or gttTemplateTail.
       gttLeftParen, gttLeftBracket, gttTemplateHead, gttTemplateMiddle:
-        Inc(ADepth);
+        OpenLevel(I);
       gttRightParen, gttRightBracket, gttRightBrace:
         begin
           Dec(ADepth);
@@ -496,10 +906,18 @@ begin
             BodyDepth := -1;
         end;
       gttSemicolon:
-        if (BodyDepth < 0) and (I > TypeEnd) then
-          Exit(I);
+        if BodyDepth < 0 then
+        begin
+          if (ADepth <= 0) or (Levels[ADepth].Opener <> gttLeftBrace) or
+             not (Levels[ADepth].InType or (I < TypeEnd) or
+             TypeEndsAfter(I)) then
+            Exit(I);
+          if Levels[ADepth].InType then
+            StartOwnType(Levels[ADepth]);
+        end;
     else
-      ;
+      if (BodyDepth < 0) and (ADepth >= 0) then
+        ReadAtLevel(I, Levels[ADepth]);
     end;
 end;
 
@@ -552,6 +970,9 @@ begin
   FScratch := nil;
   FDefaults := nil;
   FTookPredicate := False;
+  FBareInferEnd := -1;
+  FMemberRunFrom := -1;
+  FMemberRunEnd := -1;
   FStart := AStartIndex;
   FEnd := AEndIndex;
   if FEnd > FTokens.Count then
@@ -677,16 +1098,156 @@ begin
   end;
 end;
 
-function TTypeGrammarReader.IsModifierWord: Boolean;
+function ClassifyTypeStartWord(const AToken: TGocciaToken): TGocciaTypeStartWord;
+var
+  Lexeme: string;
 begin
-  case TypeAt of
-    gttConst, gttDefault, gttExport, gttIn, gttStatic:
+  Result := tswName;
+  if AToken.TokenType <> gttIdentifier then
+    Exit;
+  Lexeme := AToken.Lexeme;
+  if Lexeme = KEYWORD_DEBUGGER then
+    Exit(tswNoTypeStart);
+  if not AToken.ContainsEscape then
+    Exit;
+  if IsPredefinedTypeLexeme(Lexeme) then
+    Result := tswEscapedPredefinedType
+  else if Lexeme = KEYWORD_FUNCTION then
+    Result := tswEscapedFunction
+  else if Lexeme = KEYWORD_NEW then
+    Result := tswEscapedNew
+  else if (Lexeme = KEYWORD_THIS) or (Lexeme = KEYWORD_VOID) or
+     (Lexeme = KEYWORD_TYPEOF) or (Lexeme = KEYWORD_IMPORT) or (Lexeme = KEYWORD_NULL) or
+     (Lexeme = KEYWORD_TRUE) or (Lexeme = KEYWORD_FALSE) or
+     ((Lexeme <> KEYWORD_ASSERTS) and IsOperatorLexeme(Lexeme)) then
+    Result := tswEscapedTypeKeyword
+  // `await` and `yield` are names in a type, however written.
+  else if IsReservedWord(Lexeme) and (Lexeme <> KEYWORD_AWAIT) and
+     (Lexeme <> KEYWORD_YIELD) then
+    Result := tswNoTypeStart;
+end;
+
+function WordStartsType(const AToken: TGocciaToken): Boolean;
+begin
+  case AToken.TokenType of
+    gttIdentifier:
+      Result := ClassifyTypeStartWord(AToken) <> tswNoTypeStart;
+    gttTrue, gttFalse, gttNull, gttThis, gttTypeof, gttVoid, gttNew,
+    gttImport, gttFunction, gttAs, gttFrom, gttStatic, gttLet:
+      Result := True;
+  else
+    Result := not (AToken.TokenType in WORD_TOKENS);
+  end;
+end;
+
+function StartsExpressionConstraint(const AToken: TGocciaToken): Boolean;
+begin
+  case AToken.TokenType of
+    gttClass, gttDelete, gttIn, gttInstanceof, gttSuper:
       Result := True;
     gttIdentifier:
-      Result := IsModifierLexeme(FTokens.At(FPosition).Lexeme);
+      Result := AToken.ContainsEscape and ((AToken.Lexeme = KEYWORD_CLASS) or
+        (AToken.Lexeme = KEYWORD_DELETE) or (AToken.Lexeme = KEYWORD_IN) or
+        (AToken.Lexeme = KEYWORD_INSTANCEOF) or
+        (AToken.Lexeme = KEYWORD_SUPER));
   else
     Result := False;
   end;
+end;
+
+function IsTypeModifierToken(const AToken: TGocciaToken): Boolean;
+begin
+  case TypeModifierKind(AToken) of
+    gttConst, gttDefault, gttExport, gttIn, gttStatic:
+      Result := True;
+    gttIdentifier:
+      Result := IsModifierLexeme(AToken.Lexeme);
+  else
+    Result := False;
+  end;
+end;
+
+function TypeModifierKind(const AToken: TGocciaToken): TGocciaTokenType;
+begin
+  Result := AToken.TokenType;
+  if (Result <> gttIdentifier) or not AToken.ContainsEscape then
+    Exit;
+  if AToken.Lexeme = KEYWORD_CONST then
+    Result := gttConst
+  else if AToken.Lexeme = KEYWORD_DEFAULT then
+    Result := gttDefault
+  else if AToken.Lexeme = KEYWORD_EXPORT then
+    Result := gttExport
+  else if AToken.Lexeme = KEYWORD_IN then
+    Result := gttIn
+  else if AToken.Lexeme = KEYWORD_STATIC then
+    Result := gttStatic;
+end;
+
+// canFollowModifier, for the token after a modifier.
+function CanFollowModifierToken(const ATokenType: TGocciaTokenType): Boolean;
+begin
+  Result := (ATokenType in [gttLeftBracket, gttLeftBrace, gttStar, gttSpread,
+    gttHash, gttString, gttNumber, gttBigInt]) or (ATokenType in WORD_TOKENS);
+end;
+
+function IsContextualWordToken(const AToken: TGocciaToken;
+  const AWord: string): Boolean;
+begin
+  Result := Assigned(AToken) and (AToken.TokenType = gttIdentifier) and
+    (AToken.Lexeme = AWord);
+end;
+
+// nextTokenCanFollowDefaultKeyword, from the token after `default`.
+function CanFollowDefaultModifier(const ANext, AAfterNext: TGocciaToken): Boolean;
+begin
+  Result := Assigned(ANext) and
+    ((ANext.TokenType in [gttClass, gttFunction, gttAt]) or
+     IsContextualWordToken(ANext, KEYWORD_INTERFACE) or
+     (Assigned(AAfterNext) and not LineTerminatorBetween(ANext, AAfterNext) and
+      ((IsContextualWordToken(ANext, KEYWORD_ABSTRACT) and
+        (AAfterNext.TokenType = gttClass)) or
+       (IsContextualWordToken(ANext, KEYWORD_ASYNC) and
+        (AAfterNext.TokenType = gttFunction)))));
+end;
+
+// canFollowExportModifier.
+function CanFollowExportModifier(const ANext: TGocciaToken): Boolean;
+begin
+  Result := Assigned(ANext) and ((ANext.TokenType = gttAt) or
+    (not (ANext.TokenType in [gttStar, gttAs, gttLeftBrace]) and
+     CanFollowModifierToken(ANext.TokenType)));
+end;
+
+function TokenCanFollowModifier(const AModifier: TGocciaTokenType;
+  const ANext: TGocciaToken; const ABreakBefore, APermitConst: Boolean;
+  const AAfterNext: TGocciaToken; const AThird: TGocciaToken): Boolean;
+begin
+  if APermitConst and (AModifier = gttConst) then
+    Exit(not ABreakBefore and CanFollowModifierToken(ANext.TokenType));
+  case AModifier of
+    gttConst:
+      Result := ANext.TokenType = gttEnum;
+    gttDefault:
+      Result := CanFollowDefaultModifier(ANext, AAfterNext);
+    gttExport:
+      if TypeModifierKind(ANext) = gttDefault then
+        Result := CanFollowDefaultModifier(AAfterNext, AThird)
+      else if IsContextualWordToken(ANext, KEYWORD_TYPE) then
+        Result := CanFollowExportModifier(AAfterNext)
+      else
+        Result := CanFollowExportModifier(ANext);
+    gttStatic:
+      Result := CanFollowModifierToken(ANext.TokenType);
+  else
+    Result := not ABreakBefore and CanFollowModifierToken(ANext.TokenType);
+  end;
+end;
+
+function TTypeGrammarReader.IsModifierWord: Boolean;
+begin
+  Result := (TypeAt in [gttConst, gttDefault, gttExport, gttIn, gttStatic,
+    gttIdentifier]) and IsTypeModifierToken(FTokens.At(FPosition));
 end;
 
 // Whether a line break comes before the current token. None comes before an
@@ -713,6 +1274,22 @@ begin
   else if FPosition < FEnd then
     Inc(FPosition);
   Sync;
+end;
+
+// Steps past a word taken as a keyword: a modifier, a type operator, or the
+// `is` of a type predicate. TypeScript's scanner reads a keyword written with
+// an escape as the keyword, and its parser refuses it (TS1260), so this does
+// too.
+procedure TTypeGrammarReader.NextKeyword;
+begin
+  if (TypeAt = gttIdentifier) and FTokens.At(CurrentIndex).ContainsEscape then
+    FailEscapedKeyword;
+  Next;
+end;
+
+procedure TTypeGrammarReader.FailEscapedKeyword;
+begin
+  Fail('Keyword must not contain escaped characters', '');
 end;
 
 procedure TTypeGrammarReader.Enter;
@@ -935,8 +1512,12 @@ begin
   end;
 end;
 
-// isStartOfFunctionTypeOrConstructorType.
+// isStartOfFunctionTypeOrConstructorType. A `new` written with an escape is
+// the keyword to TypeScript's scanner, after `abstract` too, and then refused
+// (TS1260) by ReadFunctionOrConstructorType.
 function TTypeGrammarReader.StartsFunctionOrConstructorType: Boolean;
+var
+  After: TGocciaToken;
 begin
   case TypeAt of
     gttLess, gttNew:
@@ -944,7 +1525,14 @@ begin
     gttLeftParen:
       Result := IsUnambiguouslyStartOfFunctionType;
   else
-    Result := IsWord(KEYWORD_ABSTRACT) and (TypeAfter = gttNew);
+    if IsWord(KEYWORD_ABSTRACT) and (TypeAfter in [gttNew, gttIdentifier]) then
+    begin
+      After := FTokens.At(FPosition + 1);
+      Result := (After.TokenType = gttNew) or
+        (After.ContainsEscape and (After.Lexeme = KEYWORD_NEW));
+    end
+    else
+      Result := IsEscapedWord(KEYWORD_NEW);
   end;
 end;
 
@@ -985,7 +1573,7 @@ end;
 // for every source where the parameter list is a type.
 function TTypeGrammarReader.SkipParameterStart: Boolean;
 begin
-  SkipModifiers;
+  SkipModifiers(False);
   if (TypeAt in BINDING_TOKENS) or (TypeAt = gttThis) then
   begin
     Next;
@@ -1004,13 +1592,6 @@ function TTypeGrammarReader.IsLiteralPropertyName(
 begin
   Result := (ATokenType in WORD_TOKENS) or
     (ATokenType in [gttString, gttNumber, gttBigInt]);
-end;
-
-// canFollowModifier, for the current token.
-function TTypeGrammarReader.CanFollowModifier: Boolean;
-begin
-  Result := (TypeAt in [gttLeftBracket, gttLeftBrace, gttStar, gttSpread,
-    gttHash]) or IsLiteralPropertyName(TypeAt);
 end;
 
 // nextTokenCanFollowModifier, from a modifier at the current token. With
@@ -1032,32 +1613,48 @@ function TTypeGrammarReader.NextCanFollowModifierAhead(
   const APermitConst: Boolean): Boolean;
 var
   Modifier: TGocciaTokenType;
+  AfterNext, Third: TGocciaToken;
 begin
-  Modifier := TypeAt;
+  Modifier := TypeModifierKind(FTokens.At(FPosition));
   Next;
-  if APermitConst and (Modifier = gttConst) then
-    Exit(not BreakBefore and CanFollowModifier);
-  case Modifier of
-    gttConst:
-      Result := TypeAt = gttEnum;
-    gttDefault:
-      Result := (TypeAt in [gttClass, gttFunction, gttAt]) or
-        IsWord(KEYWORD_INTERFACE);
-    gttExport:
-      Result := not (TypeAt in [gttStar, gttAs, gttLeftBrace]) and
-        CanFollowModifier;
-    gttStatic:
-      Result := CanFollowModifier;
-  else
-    Result := not BreakBefore and CanFollowModifier;
+  if AtEnd then
+    Exit(False);
+  AfterNext := nil;
+  Third := nil;
+  if Modifier in [gttDefault, gttExport] then
+  begin
+    if FPosition + 1 < FEnd then
+      AfterNext := FTokens.At(FPosition + 1);
+    if FPosition + 2 < FEnd then
+      Third := FTokens.At(FPosition + 2);
   end;
+  Result := TokenCanFollowModifier(Modifier, FTokens.At(FPosition),
+    BreakBefore, APermitConst, AfterNext, Third);
 end;
 
-// parseModifiers without decorators.
-procedure TTypeGrammarReader.SkipModifiers;
+// parseModifiers without decorators. A look ahead steps over a modifier
+// written with an escape, as TypeScript's does, and reports nothing. A
+// `static` after one is no modifier (tryParseModifier): `{ static static: T }`
+// is a member named `static`. APermitConst as for NextCanFollowModifier.
+procedure TTypeGrammarReader.SkipModifiers(const ARefuseEscaped: Boolean;
+  const APermitConst: Boolean);
+var
+  SeenStatic: Boolean;
 begin
-  while IsModifierWord and NextCanFollowModifier do
-    Next;
+  SeenStatic := False;
+  while IsModifierWord and NextCanFollowModifier(APermitConst) do
+  begin
+    if TypeModifierKind(FTokens.At(FPosition)) = gttStatic then
+    begin
+      if SeenStatic then
+        Exit;
+      SeenStatic := True;
+    end;
+    if ARefuseEscaped then
+      NextKeyword
+    else
+      Next;
+  end;
 end;
 
 // A name the run takes as a binding or a reference, which lexes as an
@@ -1291,28 +1888,68 @@ begin
 end;
 
 // isStartOfType: what may start an element of a tuple or of a type argument
-// list, `Foo<if>` and `[if: T]` being neither. A '(' is taken without its
-// lookahead, which only a ')' or a parameter or type after it passes.
+// list, `Foo<if>`, `[if: T]` and `Foo<debugger>` being none, nor
+// `Foo<(debugger)>` (StartsParenthesizedOrFunctionType).
 function TTypeGrammarReader.IsStartOfType: Boolean;
 begin
   case TypeAt of
+    gttLeftParen:
+      Result := StartsParenthesizedOrFunctionType;
     gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttThis,
     gttTypeof, gttVoid, gttNew, gttImport, gttFunction, gttLeftBrace,
-    gttLeftBracket, gttLeftParen, gttLess, gttLeftShift, gttBitwiseOr,
+    gttLeftBracket, gttLess, gttLeftShift, gttBitwiseOr,
     gttBitwiseAnd, gttStar, gttQuestion, gttNot, gttSpread, gttTemplate,
     gttTemplateHead:
       Result := True;
     gttMinus:
       Result := TypeAfter in [gttNumber, gttBigInt];
   else
-    Result := TypeAt in BINDING_TOKENS;
+    // A word, which no bracket owed stands for.
+    Result := (TypeAt in WORD_TOKENS) and
+      WordStartsType(FTokens.At(FPosition));
   end;
+end;
+
+// isStartOfParenthesizedOrFunctionType, from a '(': a ')', a parameter's
+// start or a type's start follows it. A parameter starts with `...`, `@`, a
+// private name, a binding name or a modifier word, so `(const)` starts a type
+// though `(debugger)` and `(if)` do not. A '(' after it starts one when the
+// one after that does, so this reads a run of them as one.
+function TTypeGrammarReader.StartsParenthesizedOrFunctionType: Boolean;
+var
+  Start: TTypeGrammarMark;
+begin
+  Start := Mark;
+  repeat
+    Next;
+  until AtEnd or (TypeAt <> gttLeftParen);
+  case TypeAt of
+    gttRightParen, gttSpread, gttAt, gttHash:
+      Result := True;
+  else
+    if TypeAt in WORD_TOKENS then
+      Result := WordStartsType(FTokens.At(FPosition)) or
+        IsTypeModifierToken(FTokens.At(FPosition))
+    else
+      Result := IsStartOfType;
+  end;
+  Reset(Start);
+end;
+
+// Refuses a tuple's element or a type argument that starts no type, a word
+// that names no binding with the message RefuseReservedName gives it.
+procedure TTypeGrammarReader.ExpectStartOfType;
+begin
+  if IsStartOfType then
+    Exit;
+  RefuseReservedName;
+  FailNotType;
 end;
 
 // parseType.
 procedure TTypeGrammarReader.ReadType;
 var
-  SavedDisallow: Boolean;
+  SavedDisallow, NoPostfix: Boolean;
 begin
   // A type that is one name or literal before what closes or separates it,
   // as each argument of `Map<string, number>`: every level below would step
@@ -1326,8 +1963,12 @@ begin
           Next;
           Exit;
         end;
+      // A keyword written with an escape that is refused reads on, to be
+      // refused where its type is read.
       gttIdentifier:
-        if not IsOperatorLexeme(FTokens.At(FPosition).Lexeme) then
+        if not IsOperatorLexeme(FTokens.At(FPosition).Lexeme) and
+           (ClassifyTypeStartWord(FTokens.At(FPosition)) in [tswName,
+            tswEscapedFunction, tswNoTypeStart]) then
         begin
           Next;
           Exit;
@@ -1349,7 +1990,15 @@ begin
       FDisallowConditional := True;
       ReadType;
       FDisallowConditional := False;
+      // The true branch starts a type, else TypeScript reads the '?' as a
+      // postfix of the extends clause's type, and then misses its '?'. No
+      // postfix follows an `infer V` (parseInferType), and none follows a
+      // line break (parsePostfixTypeOrHigher), so either takes any.
+      NoPostfix := (FBareInferEnd = CurrentIndex) or
+        ((TypeAt = gttQuestion) and BreakBefore);
       Expect(gttQuestion, '"?"', 'after a conditional type''s extends clause');
+      if not NoPostfix then
+        ExpectStartOfType;
       ReadType;
       Expect(gttColon, '":"', 'after a conditional type''s true branch');
       ReadType;
@@ -1384,9 +2033,13 @@ begin
       begin
         Taken := Mark;
         Reset(Start);
-        RefuseReservedName;
-        Reset(Taken);
+        // Set before the refusals below, so an annotation that fails as a
+        // predicate is read again as a type: `keyof \u0069s.B` names `is`.
         FTookPredicate := FDepth = 0;
+        RefuseReservedName;
+        Next;
+        NextKeyword;
+        Reset(Taken);
       end;
     end
     else
@@ -1401,9 +2054,11 @@ var
   SavedDisallow: Boolean;
 begin
   if IsWord(KEYWORD_ABSTRACT) then
-    Next;
+    NextKeyword;
   if TypeAt = gttNew then
-    Next;
+    Next
+  else if IsEscapedWord(KEYWORD_NEW) then
+    FailEscapedKeyword;
   if TypeAt = gttLess then
     ReadTypeParameters;
   if TypeAt <> gttLeftParen then
@@ -1476,7 +2131,7 @@ begin
        SameWord(Token.Lexeme, KEYWORD_READONLY) then
     begin
       Enter;
-      Next;
+      NextKeyword;
       ReadTypeOperator;
       Leave;
       Exit;
@@ -1501,12 +2156,15 @@ var
   BeforeExtends: TTypeGrammarMark;
   SavedDisallow: Boolean;
 begin
-  Next;
+  NextKeyword;
   if not (TypeAt in BINDING_TOKENS) then
     FailExpected('a name', 'after "infer"');
   NextName;
   if TypeAt <> gttExtends then
+  begin
+    FBareInferEnd := CurrentIndex;
     Exit;
+  end;
   BeforeExtends := Mark;
   Next;
   SavedDisallow := FDisallowConditional;
@@ -1514,7 +2172,10 @@ begin
   ReadType;
   FDisallowConditional := SavedDisallow;
   if not FDisallowConditional and (TypeAt = gttQuestion) then
+  begin
     Reset(BeforeExtends);
+    FBareInferEnd := CurrentIndex;
+  end;
 end;
 
 // parsePostfixTypeOrHigher. A postfix '?' is a JSDoc type, refused, except
@@ -1529,8 +2190,13 @@ begin
       gttLeftBracket:
         begin
           Next;
+          // An index starts a type, else the brackets make an array type
+          // (parsePostfixTypeOrHigher), which then needs its ']'.
           if TypeAt <> gttRightBracket then
+          begin
+            ExpectStartOfType;
             ReadType;
+          end;
           Expect(gttRightBracket, '"]"',
             'to close an indexed access type');
         end;
@@ -1560,7 +2226,7 @@ begin
         Next;
         if IsWord(KEYWORD_IS) and not BreakBefore then
         begin
-          Next;
+          NextKeyword;
           ReadType;
         end;
       end;
@@ -1582,14 +2248,31 @@ begin
       ReadImportType;
     gttTemplateHead:
       ReadTemplateType;
+    // Without a '(' after it, `function` is a name alone, with no '.' and no
+    // type arguments after it (parseJSDocFunctionType).
     gttFunction:
       if TypeAfter = gttLeftParen then
         FailNotType(SSuggestJSDocType)
       else
-        ReadTypeReference;
+        Next;
     gttStar, gttStarAssign, gttQuestion, gttNullishCoalescing, gttNot:
       FailNotType(SSuggestJSDocType);
   else
+    if TypeAt = gttIdentifier then
+      case ClassifyTypeStartWord(FTokens.At(FPosition)) of
+        tswEscapedPredefinedType:
+          if TypeAfter <> gttDot then
+            FailEscapedKeyword;
+        tswEscapedTypeKeyword:
+          FailEscapedKeyword;
+        tswEscapedFunction:
+          begin
+            Next;
+            Exit;
+          end;
+      else
+        ;
+      end;
     if IsWord(KEYWORD_ASSERTS) then
     begin
       Start := Mark;
@@ -1597,6 +2280,8 @@ begin
       if (TypeAt in WORD_TOKENS) and not BreakBefore then
       begin
         // parseAssertsTypePredicate
+        Reset(Start);
+        NextKeyword;
         if TypeAt = gttThis then
           Next
         else if TypeAt in BINDING_TOKENS then
@@ -1605,7 +2290,7 @@ begin
           FailExpected('a parameter name', 'after "asserts"');
         if IsWord(KEYWORD_IS) then
         begin
-          Next;
+          NextKeyword;
           ReadType;
         end;
         Exit;
@@ -1671,8 +2356,7 @@ procedure TTypeGrammarReader.ReadTypeArguments;
 begin
   ExpectLess;
   repeat
-    if not IsStartOfType then
-      FailNotType;
+    ExpectStartOfType;
     ReadType;
     if TypeAt <> gttComma then
       Break;
@@ -1689,6 +2373,9 @@ end;
 procedure TTypeGrammarReader.ReadTypeQuery;
 begin
   Next;
+  // `typeof import` is an import type, however `import` is written.
+  if IsEscapedWord(KEYWORD_IMPORT) then
+    FailEscapedKeyword;
   if not (TypeAt in WORD_TOKENS) then
     FailExpected('a name', 'after "typeof"');
   Next;
@@ -1710,8 +2397,11 @@ begin
   begin
     Next;
     Expect(gttLeftBrace, '"{"', 'to open an import type''s attributes');
-    if (TypeAt = gttWith) or IsWord(KEYWORD_ASSERT) then
-      Next
+    // An escaped `with` lexes as a name; NextKeyword refuses it as it
+    // refuses an escaped `assert`.
+    if (TypeAt = gttWith) or IsEscapedWord(KEYWORD_WITH) or
+       IsWord(KEYWORD_ASSERT) then
+      NextKeyword
     else
       FailExpected('"with"', 'in an import type''s attributes');
     Expect(gttColon, '":"', 'after "with"');
@@ -1778,8 +2468,7 @@ begin
   Next;
   while TypeAt <> gttRightBracket do
   begin
-    if not IsStartOfType then
-      FailNotType;
+    ExpectStartOfType;
     if IsTupleElementName then
     begin
       // After a `...` a label is any word, however written, as the `...`
@@ -1850,7 +2539,7 @@ begin
   if Signed then
     Next;
   if IsWord(KEYWORD_READONLY) then
-    Next;
+    NextKeyword;
   Expect(gttLeftBracket, '"["', 'to open a mapped type''s key');
   if Signed and (TypeAt in WORD_TOKENS) then
     Next
@@ -1908,13 +2597,16 @@ begin
     ReadMemberEnd(-1);
     Exit;
   end;
-  if (TypeAt = gttNew) and (TypeAfter in [gttLeftParen, gttLess]) then
+  if ((TypeAt = gttNew) or IsEscapedWord(KEYWORD_NEW)) and
+     (TypeAfter in [gttLeftParen, gttLess]) then
   begin
-    Next;
+    NextKeyword;
     ReadSignature(True);
     ReadMemberEnd(-1);
     Exit;
   end;
+  if IsModifierWord then
+    RefuseNoTypeMemberStart;
   SkipModifiers;
   // An accessor, when what follows `get` or `set` can name it.
   if IsWord(KEYWORD_GET) or IsWord(KEYWORD_SET) then
@@ -1923,6 +2615,8 @@ begin
     Next;
     if (TypeAt = gttLeftBracket) or IsLiteralPropertyName(TypeAt) then
     begin
+      Reset(Start);
+      NextKeyword;
       Name := CurrentIndex;
       ReadPropertyName;
       ReadSignature(False);
@@ -1957,6 +2651,50 @@ begin
       RefuseInitializer;
   end;
   ReadMemberEnd(Name);
+end;
+
+// isTypeMemberStart, for a member that starts with a modifier word.
+// TypeScript steps over every modifier word there, whatever follows it, and
+// over one name, and reads a member only where a '(', '<', '?', ':', ',' or
+// the member's end follows: `{ public get a(): T }` is no member, though
+// `{ get a(): T }` and `{ public get(): T }` are. A member that starts inside
+// a run already read reaches the same end and the same answer, so words on
+// lines of their own, each a member, are read once.
+procedure TTypeGrammarReader.RefuseNoTypeMemberStart;
+var
+  Start: TTypeGrammarMark;
+  From, RunEnd: Integer;
+begin
+  From := CurrentIndex;
+  if (From >= FMemberRunFrom) and (From < FMemberRunEnd) then
+    Exit;
+  Start := Mark;
+  while not AtEnd and IsModifierWord do
+    Next;
+  RunEnd := CurrentIndex;
+  // isLiteralPropertyName takes a private name too: `{ public #a: T }`.
+  if (TypeAt = gttHash) and (TypeAfter in WORD_TOKENS) then
+    Next;
+  if not AtEnd and IsLiteralPropertyName(TypeAt) then
+    Next
+  else if TypeAt = gttLeftBracket then
+  begin
+    Reset(Start);
+    FMemberRunFrom := From;
+    FMemberRunEnd := RunEnd;
+    Exit;
+  end;
+  if AtEnd or BreakBefore or (TypeAt in [gttLeftParen, gttLess, gttQuestion,
+     gttColon, gttComma, gttSemicolon, gttRightBrace]) then
+  begin
+    Reset(Start);
+    FMemberRunFrom := From;
+    FMemberRunEnd := RunEnd;
+    Exit;
+  end;
+  Fail(Format('Unexpected %s after the member "%s"',
+    [DescribeUnexpected(CurrentIndex), FTokens[CurrentIndex - 1].Lexeme]),
+    SSuggestCodeAfterType);
 end;
 
 // A signature's type parameters, parameters and return type: a call or
@@ -2110,6 +2848,19 @@ begin
   FailAfterType;
 end;
 
+// A type parameter's constraint that TypeScript reads as an expression
+// (StartsExpressionConstraint). In every other place a type reference's name
+// may be any word.
+procedure TTypeGrammarReader.RefuseExpressionConstraint;
+begin
+  if AtEnd or (FOwedGreater > 0) or (FOwedLess > 0) or FOwedAssign or
+     not StartsExpressionConstraint(FTokens.At(FPosition)) then
+    Exit;
+  if TypeAt = gttIdentifier then
+    FailEscapedKeyword;
+  FailExpected('a type', 'after "extends"');
+end;
+
 // parseTypeParameters: `<const T extends U = V, in out W>`.
 procedure TTypeGrammarReader.ReadTypeParameters(const AAllowEmpty: Boolean);
 begin
@@ -2123,14 +2874,18 @@ begin
       Fail('A type parameter list cannot be empty',
         SSuggestEmptyTypeParameterList);
     end;
-    while IsModifierWord and NextCanFollowModifier(True) do
-      Next;
+    // A type parameter starts with `in`, `const` or a name (isListElement),
+    // so another reserved word is no modifier here: `<export T>` is refused.
+    if not (TypeAt in [gttIn, gttConst] + BINDING_TOKENS) then
+      FailExpected('a type parameter''s name', 'here');
+    SkipModifiers(True, True);
     if not (TypeAt in BINDING_TOKENS) then
       FailExpected('a type parameter''s name', 'here');
     NextName;
     if TypeAt = gttExtends then
     begin
       Next;
+      RefuseExpressionConstraint;
       ReadType;
     end;
     if TypeAt = gttAssign then
@@ -2426,6 +3181,8 @@ begin
     if (TypeAt in [gttLeftBracket, gttHash]) or
        IsLiteralPropertyName(TypeAt) then
     begin
+      Reset(Start);
+      NextKeyword;
       Name := CurrentIndex;
       ReadPropertyName;
       ReadSignature(False);
@@ -2634,7 +3391,8 @@ begin
   // The commonest type, one word or literal as in `x: number`, reads as
   // below, without the descent through every level of the grammar: a type
   // reference or a literal type. Of the words, only the type operators take
-  // an operand, which a run of one token lacks.
+  // an operand, which a run of one token lacks, and a keyword written with an
+  // escape that is refused reads on, to be refused where its type is read.
   if (FEnd - FStart = 1) and (AContext in [tgcAnnotation, tgcType]) then
     case FCurrentType of
       gttString, gttNumber, gttBigInt, gttTrue, gttFalse, gttNull, gttVoid,
@@ -2643,7 +3401,9 @@ begin
       gttIdentifier:
         begin
           Token := FTokens.At(FPosition);
-          if not IsOperatorLexeme(Token.Lexeme) then
+          if not IsOperatorLexeme(Token.Lexeme) and
+             (ClassifyTypeStartWord(Token) in [tswName, tswEscapedFunction,
+              tswNoTypeStart]) then
             Exit;
         end;
     else
@@ -2743,7 +3503,7 @@ begin
       begin
         // parseClassElement's modifiers, where `const` is one too.
         while IsModifierWord and NextCanFollowModifier(True) do
-          Next;
+          NextKeyword;
         if TypeAt <> gttLeftBracket then
           FailExpected('"["', 'to open an index signature');
         ReadParameters(gttRightBracket);

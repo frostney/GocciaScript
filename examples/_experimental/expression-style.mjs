@@ -37,7 +37,7 @@
 // the result, and otherwise it is discarded when the run ends.
 //
 // Run:
-//   ./build.pas runner
+//   lwpt build runner
 //   ./build/GocciaRunner examples/_experimental/expression-style.mjs \
 //     --experimental-ast --copy <your-source-dir>=/src
 //
