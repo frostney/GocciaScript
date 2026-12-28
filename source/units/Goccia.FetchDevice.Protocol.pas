@@ -94,9 +94,9 @@ function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
   to AURL, as given in a request or a redirect: before it looks the name up,
   with AAddress empty, and for an address the name resolved to. The checks
   are the client's of the engine, and FetchDeviceDestinationRefused's of a
-  name that only the private scope allows. False for an AURL no request can
-  go to, an AAddress that is no address, and a method fetch() does not have,
-  the empty one included. Raises ENativeWorkStopped, as
+  name that only the private scope allows. False for an AURL that fetch()
+  refuses, an AAddress that is no address or not the one AURL names, and a
+  method fetch() does not have, the empty one included. Raises ENativeWorkStopped, as
   NormalizeHTTPRequestURL does. }
 function FetchDeviceDestinationAllowed(
   const ACapabilities: TGocciaCapabilities;
@@ -107,9 +107,12 @@ implementation
 uses
   Math,
 
+  HTTPClient.NetworkAddress,
+
   Goccia.HTTP,
   Goccia.JSON.Utils,
-  Goccia.JSONParser;
+  Goccia.JSONParser,
+  Goccia.URL.Parser;
 
 const
   LINE_FEED = 10;
@@ -541,8 +544,11 @@ function FetchDeviceDestinationAllowed(
   const AURL, AMethod, AAddress: string): Boolean;
 var
   Parsed: THTTPParsedURL;
+  HostAddress, Address: TNetworkAddress;
 begin
-  if not IsNetMethod(AMethod) then
+  { ParseHTTPRequestURL reads a port such as $1F90, which fetch() and a
+    redirect refuse }
+  if not IsFetchMethod(AMethod) or not ParseURL(AURL).IsValid then
     Exit(False);
   try
     Parsed := ParseHTTPRequestURL(NormalizeHTTPRequestURL(AURL));
@@ -550,10 +556,17 @@ begin
     on EHTTPError do
       Exit(False);
   end;
-  Result := (HTTPHostRefusal(Parsed.Host) = '') and
-    ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port, AMethod) and
-    ((AAddress = '') or ACapabilities.AllowsNetAddress(Parsed.Host,
-    Parsed.Port, AAddress, AMethod));
+  Result := ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port,
+    AMethod);
+  if not Result or (AAddress = '') then
+    Exit;
+  { a host that is an address has no other }
+  if TryParseIPAddress(Parsed.Host, HostAddress) then
+    Result := TryParseIPAddress(AAddress, Address) and
+      AddressesEqual(HostAddress, Address)
+  else
+    Result := ACapabilities.AllowsNetAddress(Parsed.Host, Parsed.Port,
+      AAddress, AMethod);
 end;
 
 end.

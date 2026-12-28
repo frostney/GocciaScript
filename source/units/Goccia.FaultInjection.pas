@@ -4,7 +4,8 @@ unit Goccia.FaultInjection;
   on one (scripts/test-engine-faults.ts, docs/adr/0201-every-application-stops-on-an-engine-fault.md).
 
   Only a build with -dGOCCIA_FAULT_INJECTION has any of this: the CI's fault
-  build sets it with the entries of lwpt.toml whose names end in -faults,
+  build sets it with the entries of lwpt.toml whose names end in -faults
+  and with goccia-fault-injection, the shared library,
 
       lwpt build --mode release runner-faults ...
 
@@ -27,7 +28,9 @@ unit Goccia.FaultInjection;
                                  a failure to compile a script's entry its
                                  SyntaxError (Goccia.Eval); "thread-cleanup", as
                                  a worker thread releases its engine state;
-                                 "engine-free", as a host frees an engine; or
+                                 "engine-free", as a host frees an engine;
+                                 "fetch-worker", as a thread of the engine's
+                                 begins a request; or
                                  "shutdown", as an application ends
 
   The kinds, each a real fault raised the way the engine's own bugs raise it:

@@ -397,7 +397,8 @@ begin
   InterlockedExchange(GHookRunning, 0);
 end;
 
-procedure ReportAndTerminate(const AFirstLine: string);
+{ AElsewhere ends the line on standard error alone }
+procedure ReportAndTerminate(const AFirstLine: string; const AElsewhere: string = '');
 begin
   { the hook's own thread: nothing would ever end its wait }
   if (GHookRunning <> 0) and (GHookThread = GetCurrentThreadId) then
@@ -419,7 +420,7 @@ begin
       { fault-guard: see above }
     end;
     try
-      WriteLn(ErrOutput, ENGINE_FAULT_PREFIX + AFirstLine + LineEnding + ENGINE_FAULT_PREFIX +
+      WriteLn(ErrOutput, ENGINE_FAULT_PREFIX + AFirstLine + AElsewhere + LineEnding + ENGINE_FAULT_PREFIX +
         'the run was stopped because the engine can no longer vouch for its own state; no result of this run can ' +
         'be trusted.');
       Flush(ErrOutput);
@@ -438,7 +439,7 @@ end;
 
 procedure StopOnEngineCheck(const ACheck: string);
 begin
-  ReportAndTerminate('the engine''s ' + ACheck + ' check failed (see above)');
+  ReportAndTerminate('the engine''s ' + ACheck + ' check failed', ' (see above)');
 end;
 
 initialization

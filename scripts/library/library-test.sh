@@ -55,8 +55,35 @@ if [[ "$engine" == --faults ]]; then
   message='EInvalidPointer in <libgoccia>: Invalid pointer operation'
   fault invalid-pointer "first engine: $message"$'\n'"second engine: $message"
   # its callback takes longer than a write of the engine's own report may
-  message="the engine's injected check failed (see above)"
+  message="the engine's injected check failed"
   fault engine-check "first engine: $message"$'\n'"second engine: $message"
+  # What the processor refuses is the program's own, on Windows an exception that its handlers get and elsewhere a signal,
+  # whether the engine causes it, a callback of the program's or a thread of the library's. No callback is told. The
+  # shell has 139 for a process that ends with an access violation's code on Windows, or with SIGSEGV; macOS can send
+  # SIGBUS, 138.
+  ends_with_fault() {
+    local status=0 output wanted=
+    [[ -z "$suffix" ]] || wanted="the program's last handler gets c0000005 at 1"
+    output=$("$directory/library-test-loaded$suffix" "$directory/$library" --fault "$@" 2>&1 | tr -d '\r'; exit "${PIPESTATUS[0]}") || status=$?
+    if [[ $status -ne 139 && ( $status -ne 138 || "$(uname -s)" != Darwin ) || "$output" != "$wanted" ]]; then
+      printf 'library-test.sh: the fault %s ended with status %s and\n%s\n' "$1" "$status" "$output" >&2
+      exit 1
+    fi
+    echo "a fault of the processor's ($1) ends the program as its own"
+  }
+  ends_with_fault access-violation
+  ends_with_fault of-the-program
+  GOCCIA_FAULT_INJECTION=access-violation@fetch-worker ends_with_fault of-a-thread
+  if [[ -n "$suffix" ]]; then
+    for kind in access-violation of-the-program; do
+      output=$("$directory/library-test-loaded$suffix" "$directory/$library" --fault $kind guarded 2>&1 | tr -d '\r')
+      if [[ "${output%%$'\n'*}" != "the program's handler around the call gets c0000005" ]]; then
+        printf 'library-test.sh: the handler around the call got\n%s\n' "$output" >&2
+        exit 1
+      fi
+      echo "a handler around the call gets a fault of the processor's ($kind)"
+    done
+  fi
   exit
 fi
 "${compile[@]}" -DLINKED -o "$directory/library-test-linked$suffix" scripts/library/library-test.c "${link[@]}" "${system[@]}"

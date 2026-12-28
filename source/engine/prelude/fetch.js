@@ -1248,10 +1248,7 @@
         return;
       }
       if (kind === 4) { askHandler(id, a, b); return; }
-      if (kind === 5) {
-        for (let i = 0; i < a.length; i++) abortHandlerSignal(a[i], undefined);
-        return;
-      }
+      if (kind === 5) { abortHandlerSignal(id, undefined); return; }
       const p = apply(getPending, pendingFetches, [id]);
       if (p === undefined) return;
       apply(forgetPending, pendingFetches, [id]);

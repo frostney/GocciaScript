@@ -12,7 +12,8 @@ library goccia;
   - It runs under the engine's floating-point settings and gives the host its own back, whichever way it returns
     (Goccia.FloatingPoint), and a host's callback runs under the host's.
   - No exception leaves the library: each becomes a status and an error. An engine fault, after which the engine's
-    memory cannot be trusted, ends the process with its diagnostic as in every application (ADR 0201).
+    memory cannot be trusted, ends the process with its diagnostic as in every application (ADR 0201). What the
+    processor refuses, such as a bad memory access, is the program's to handle (LeaveToProgram).
   - A thread without an engine keeps nothing of the library's: neither what the engine's units hold for a thread nor
     what Free Pascal's runtime does. A host's thread can live on without calling the library again, and the library can
     only give its memory back when it is unloaded if no thread holds any.
@@ -158,7 +159,7 @@ var
 threadvar
   { the engine this thread used last, or nil }
   ThreadEngine: TGocciaEngineObject;
-  { the host's settings around the innermost call into the library, CallDepth of them }
+  { the host's settings around the innermost call into the library, CallDepth of them: 0 on the library's own threads }
   HostSettings: TGocciaFloatingPointState;
   CallDepth: Integer;
 
@@ -182,6 +183,51 @@ end;
 {$ELSE}
 function SystemAllocate(ASize: PtrUInt): Pointer; cdecl; external 'c' name 'malloc';
 procedure SystemFree(AMemory: Pointer); cdecl; external 'c' name 'free';
+{$ENDIF}
+
+{ ---- faults of the processor's ---- }
+
+{$IFDEF MSWINDOWS}
+{ On Unix such a fault is a signal, and the library handles none. On Windows it is an exception that passes every frame of
+  the thread's, and Free Pascal's runtime asks ExceptObjProc for an object of it wherever Pascal code has a handler. With
+  this function there is none, so the runtime passes the fault on to the frames of the program's. }
+
+type
+  TFaultPointers = record
+    { the EXCEPTION_RECORD, which begins with the exception's code, and the CONTEXT }
+    ExceptionRecord: PUInt32;
+    Context: Pointer;
+  end;
+
+function UnhandledExceptionFilter(var APointers: TFaultPointers): Int32; stdcall; external 'kernel32';
+procedure RtlCaptureContext(AContext: Pointer); stdcall; external 'kernel32';
+function GetCurrentProcess: THandle; stdcall; external 'kernel32';
+function TerminateProcess(AProcess: THandle; AExitCode: UInt32): LongBool; stdcall; external 'kernel32';
+
+const
+  CONTEXT_ALIGNMENT = 16;
+  { of a CONTEXT, 1232 bytes on x64 }
+  CONTEXT_ROOM = 4096;
+
+var
+  FaultContext: array[0..CONTEXT_ROOM - 1] of Byte;
+
+{ On a thread of the library's own no frame is the program's, and the runtime's outermost handler would print an error of
+  its own and run the program's exit code. So this does what the system does with an exception that nobody handles: the
+  program's unhandled exception filter gets it, and the process ends with its code. }
+function LeaveToProgram(ACode: Int32; ARecord: Pointer): TObject;
+var
+  Pointers: TFaultPointers;
+begin
+  Result := nil;
+  if CallDepth > 0 then
+    Exit;
+  Pointers.ExceptionRecord := ARecord;
+  Pointers.Context := Align(@FaultContext[0], CONTEXT_ALIGNMENT);
+  RtlCaptureContext(Pointers.Context);
+  UnhandledExceptionFilter(Pointers);
+  TerminateProcess(GetCurrentProcess, Pointers.ExceptionRecord^);
+end;
 {$ENDIF}
 
 { ---- the engines by number ---- }
@@ -378,21 +424,26 @@ end;
 
 { Gives back all that the engine's units and Free Pascal's runtime keep for the calling thread, which has no engine.
   Detaching does not finalize thread variables, so the units let go of theirs first. The variables' own place, 82 KiB on
-  Linux x64, is the system's and stays until the thread ends. }
+  Linux x64, is the system's and stays until the thread ends. It is the end of the thread's outermost call. }
 procedure ReleaseThread;
+var
+  Cleaned: Boolean;
 begin
+  Cleaned := False;
   try
     RunThreadvarCleanups;
+    Cleaned := True;
   except
     on E: Exception do
     begin
       if IsEngineFault(E) then
         AbortOnEngineFault(FAULT_SITE, E);
       { what the thread still holds stays until it ends }
-      Exit;
     end;
   end;
-  DetachThread;
+  Dec(CallDepth);
+  if Cleaned then
+    DetachThread;
 end;
 
 { every exported function that returns a status, but the three for any thread }
@@ -425,9 +476,10 @@ begin
     end;
   end;
   HostSettings := Outer;
-  Dec(CallDepth);
   if EnginesOnThread = 0 then
-    ReleaseThread;
+    ReleaseThread
+  else
+    Dec(CallDepth);
   LeaveGocciaFloatingPointScope(Host);
 end;
 
@@ -1058,7 +1110,7 @@ end;
 procedure DoNetAllows(const AEngine: TGocciaEngineObject; const AUrl, AMethod, AAddress: UnicodeString;
   out AAllowed: Boolean);
 begin
-  if not IsNetMethod(string(AMethod)) then
+  if not IsFetchMethod(string(AMethod)) then
     Invalid('method', 'is none that fetch has');
   AAllowed := AEngine.Engine.NetAllows(string(AUrl), string(AMethod), string(AAddress));
 end;
@@ -1814,6 +1866,9 @@ begin
     InitCriticalSection(EngineLocks[I]);
   AddExitProc(ForgetEngines);
   SetEngineFaultHook(TellFault);
+  {$IFDEF MSWINDOWS}
+  ExceptObjProc := @LeaveToProgram;
+  {$ENDIF}
 end;
 
 begin

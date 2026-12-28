@@ -1210,6 +1210,8 @@ static goccia_status log_rejection(goccia_engine engine, void *data, const gocci
   return ((struct log *)data)->answer;
 }
 
+static void log_fault(void *data, const char *message, size_t length) { add_line(data, "fault", message, length); }
+
 static void expect_log(struct log *log, const char *wanted) {
   if (strcmp(log->text, wanted)) fail("expected the log %s\n  and got %s", wanted, log->text);
   log->text[0] = 0;
@@ -1233,7 +1235,7 @@ static goccia_status reject_once(goccia_engine engine, void *data, const goccia_
 }
 
 static void what_a_program_is_told(void) {
-  struct log console = {0}, once = {0}, audit = {0}, rejection = {0};
+  struct log console = {0}, once = {0}, audit = {0}, rejection = {0}, fault = {0};
   int told = 0;
   goccia_engine engine = create();
   WORKS(goccia_on_audit, engine, log_audit, &audit, clean_log);
@@ -1252,6 +1254,12 @@ static void what_a_program_is_told(void) {
   expect(engine, GOCCIA_OK, "console.log('five'); console.log('six'); 1", "1");
   expect_log(&once, "log:five;");
   if (once.cleaned != 1) fail("a callback that took itself away was cleaned up %d times", once.cleaned);
+  /* a listener of the script's that cancels the event has handled the rejection */
+  WORKS(goccia_on_unhandled_rejection, engine, log_rejection, &rejection, NULL);
+  expect(engine, GOCCIA_OK, "globalThis.own = (e) => e.preventDefault(); addEventListener('unhandledrejection', own);"
+                            "Promise.reject(new Error('hidden')); 1", "1");
+  expect_log(&rejection, "");
+  expect(engine, GOCCIA_OK, "removeEventListener('unhandledrejection', own); 1", "1");
   /* a rejection is told once the ready callbacks have run and left it alone */
   WORKS(goccia_on_unhandled_rejection, engine, log_rejection, &rejection, clean_log);
   expect(engine, GOCCIA_OK, "const saved = Promise.reject(new Error('saved')); Promise.resolve().then(() => saved.catch(() => {}));"
@@ -1272,11 +1280,13 @@ static void what_a_program_is_told(void) {
     fail("the audit of a fetch is: %s", audit.text);
   expect(engine, GOCCIA_OK, "name.length > 0", "true");
   audit.answer = 1002;
-  expect(engine, 1002, "try { fetch('https://example.com/b') } catch { name = 'caught' }", "");
+  expect(engine, 1002, "fetch('https://example.com/b').catch(() => { name = 'caught' }); 1", "");
   expect(engine, GOCCIA_OK, "name === 'caught'", "false");
+  WORKS(goccia_on_fault, engine, log_fault, &fault, clean_log);
   destroy(engine);
-  if (audit.cleaned != 1 || console.cleaned != 1 || once.cleaned != 1 || rejection.cleaned != 1)
-    fail("%d, %d, %d and %d clean-ups", audit.cleaned, console.cleaned, once.cleaned, rejection.cleaned);
+  if (audit.cleaned != 1 || console.cleaned != 1 || once.cleaned != 1 || rejection.cleaned != 1 || fault.cleaned != 1)
+    fail("%d, %d, %d, %d and %d clean-ups", audit.cleaned, console.cleaned, once.cleaned, rejection.cleaned, fault.cleaned);
+  expect_log(&fault, "");
 }
 
 static void settings_of_an_engine(void) {
@@ -1294,6 +1304,7 @@ static void settings_of_an_engine(void) {
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_config_allow_all, config, 4);
   WORKS(goccia_config_set_instruction_limit, config, 1000000);
   WORKS(goccia_config_set_memory_limit, config, 64 << 20);
+  WORKS(goccia_config_set_console, config, 0);
   engine = create_with(config);
   expect(engine, GOCCIA_INSTRUCTION_LIMIT, "try { for (;;) {} } catch {}", "Execution exceeded instruction limit of 1000000");
   expect(engine, GOCCIA_OK, "1 + 1", "2");
@@ -1383,7 +1394,12 @@ static void connections_of_the_program(void) {
       {0, "https://api.example.com/", "GET", "8.8.4.4"},
       {0, "https://api.example.com/", "GET", "api.example.com"},
       {1, "http://10.1.2.3/", "GET", ""},
+      {1, "http://10.1.2.3/", "GET", "10.1.2.3"},
+      {0, "http://10.1.2.3/", "GET", "8.8.8.8"},
       {0, "http://127.0.0.1/", "GET", ""},
+      {0, "https://api.example.com:$1F90/", "GET", ""},
+      {0, "https://a|b.example.com/", "GET", ""},
+      {0, "https://elsewhere.example\\@api.example.com/", "GET", ""},
       {0, "ftp://api.example.com/", "GET", ""},
       {0, "//api.example.com/", "GET", ""},
       {0, "", "GET", ""},
@@ -1405,6 +1421,7 @@ static void connections_of_the_program(void) {
            QUESTIONS[i].allowed ? "not " : "");
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_net_allows, engine, SIZED("https://api.example.com/"), SIZED(""), SIZED(""), &allowed);
   FAILS(GOCCIA_INVALID_ARGUMENT, goccia_net_allows, engine, SIZED("https://api.example.com/"), SIZED("TRACE"), SIZED(""), &allowed);
+  FAILS(GOCCIA_INVALID_ARGUMENT, goccia_net_allows, engine, SIZED("https://api.example.com/"), SIZED("patch"), SIZED(""), &allowed);
   destroy(engine);
   engine = create();
   if (net_allows(engine, "https://api.example.com/", "GET", "")) fail("an engine that may reach nothing reaches a host");
@@ -2449,15 +2466,92 @@ static void tell_fault(void *data, const char *message, size_t length) {
   printf("%s: %s\n", (const char *)data, message);
 }
 
-/* never returns: the engine ends the process (library-test.sh has what is to come) */
-static void cause_fault(const char *kind) {
+static goccia_status write_nowhere(goccia_engine engine, void *data, const goccia_value *self, const goccia_value *arguments,
+                                   size_t count, goccia_value *result, goccia_error **error) {
+  static int *volatile nowhere;
+  (void)engine, (void)data, (void)self, (void)arguments, (void)count, (void)result, (void)error;
+  *nowhere = 1;
+  return GOCCIA_OK;
+}
+
+#ifdef _WIN32
+#include <excpt.h>
+
+/* the crash reporter that a program can have: Windows calls it for an exception that no frame handles */
+static LONG WINAPI last_handler(EXCEPTION_POINTERS *fault) {
+  printf("the program's last handler gets %lx at %d\n", (unsigned long)fault->ExceptionRecord->ExceptionCode,
+         fault->ExceptionRecord->ExceptionAddress != NULL);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* what `__try` around a call has: gcc has no such word. On x64 only the assembly of __try1 names the function; on x86 the
+   frame links a record of its own, as __try1 pushes one where the compiler writes the arguments of the call */
+#ifdef _WIN64
+__attribute__((used)) static long CALLBACK handler_of_the_frame(EXCEPTION_POINTERS *fault, void *frame) {
+  (void)frame;
+  printf("the program's handler around the call gets %lx\n", (unsigned long)fault->ExceptionRecord->ExceptionCode);
+  return EXCEPTION_EXECUTE_HANDLER;
+}
+#else
+static EXCEPTION_DISPOSITION handler_of_the_frame(struct _EXCEPTION_RECORD *fault, void *frame, struct _CONTEXT *context,
+                                                  void *dispatcher) {
+  (void)frame, (void)context, (void)dispatcher;
+  printf("the program's handler around the call gets %lx\n", (unsigned long)fault->ExceptionCode);
+  _exit(0);
+}
+#endif
+
+__attribute__((noinline)) static void evaluate_guarded(goccia_engine engine, const char *source) {
+#ifdef _WIN64
+  __try1(handler_of_the_frame);
+  evaluate(engine, source);
+  __except1;
+#else
+  volatile struct {
+    unsigned long previous;
+    void *handler;
+  } record = {__readfsdword(0), (void *)handler_of_the_frame};
+  __writefsdword(0, (unsigned long)&record);
+  evaluate(engine, source);
+  __writefsdword(0, record.previous);
+#endif
+}
+#endif
+
+/* never returns: the process ends, or the program's own handler gets what `kind` is (library-test.sh has what is to come) */
+static void cause_fault(const char *kind, int guarded) {
   static char first[] = "first engine", second[] = "second engine";
   char source[100];
-  goccia_engine engine = create(), other = create();
+  goccia_config *config;
+  goccia_engine engine, other;
+  WORKS(goccia_config_new, &config);
+  WORKS(goccia_config_allow, config, GOCCIA_CAPABILITY_NET, SIZED("127.0.0.1"));
+  engine = create_with(config);
+  other = create();
   WORKS(goccia_on_fault, engine, tell_fault, first, NULL);
   WORKS(goccia_on_fault, other, tell_fault, second, NULL);
-  snprintf(source, sizeof source, "try { __gocciaInjectFault('%s') } catch {}", kind);
+  if (!strcmp(kind, "of-the-program")) {
+    define(engine, "write_nowhere", write_nowhere, NULL);
+    snprintf(source, sizeof source, "try { write_nowhere() } catch {}");
+  } else if (!strcmp(kind, "of-a-thread")) {
+    /* GOCCIA_FAULT_INJECTION has the thread that makes the request cause it */
+    snprintf(source, sizeof source, "fetch('http://127.0.0.1:9/').catch(() => {})");
+  } else {
+    snprintf(source, sizeof source, "try { __gocciaInjectFault('%s') } catch {}", kind);
+  }
+#ifdef _WIN32
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+  SetUnhandledExceptionFilter(last_handler);
+  if (guarded) {
+    evaluate_guarded(engine, source);
+    printf("the program goes on\n");
+    _exit(0);
+  }
+#else
+  (void)guarded;
+#endif
   lib.goccia_unref(evaluate(engine, source));
+  if (!strcmp(kind, "of-a-thread")) nap(5000);
   fail("the engine went on after the fault %s", kind);
 }
 
@@ -2505,7 +2599,7 @@ int main(int argc, char **argv) {
     write_console();
     return 0;
   }
-  if (bytecode_path && strcmp(bytecode_path, "--fault") == 0) cause_fault(argc > 3 ? argv[3] : "");
+  if (bytecode_path && strcmp(bytecode_path, "--fault") == 0) cause_fault(argc > 3 ? argv[3] : "", argc > 4);
 #ifdef LINKED
   printf("loaded at program start; ");
 #else

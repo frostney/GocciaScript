@@ -1251,10 +1251,7 @@ const
     '        return;'#10 +
     '      }'#10 +
     '      if (kind === 4) { askHandler(id, a, b); return; }'#10 +
-    '      if (kind === 5) {'#10 +
-    '        for (let i = 0; i < a.length; i++) abortHandlerSignal(a[i], undefined);'#10 +
-    '        return;'#10 +
-    '      }'#10 +
+    '      if (kind === 5) { abortHandlerSignal(id, undefined); return; }'#10 +
     '      const p = apply(getPending, pendingFetches, [id]);'#10 +
     '      if (p === undefined) return;'#10 +
     '      apply(forgetPending, pendingFetches, [id]);'#10 +

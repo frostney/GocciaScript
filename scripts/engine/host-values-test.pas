@@ -23,6 +23,8 @@ type
     Rejected: string;
     { a rejection or an audit ends the script }
     Stops: Boolean;
+    { an audit whose reason starts so ends it }
+    StopsAt: string;
     constructor Create;
     destructor Destroy; override;
     { AInSteps: only what is ready runs }
@@ -39,6 +41,8 @@ const
   SOME_LITTER = 'for (const i of Array(2000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
   { and enough to collect the young and the old }
   LITTER = 'for (const i of Array(20000).keys()) globalThis.litter = { a: [i], b: "x" + i }; litter = null; ';
+  { until something stops it }
+  ENDLESS = 'for (const _ of { [Symbol.iterator]: () => ({ next: () => ({}) }) }) {}';
 
 var
   CleanedUp: Integer;
@@ -104,7 +108,8 @@ end;
 
 procedure THost.Audit(const AEvent: TGocciaCapabilityAuditEvent);
 begin
-  if Stops then raise EGocciaHostStop.Create('no room for the audit');
+  if Stops or ((StopsAt <> '') and AEvent.Reason.StartsWith(StopsAt)) then
+    raise EGocciaHostStop.Create('no room for the audit');
 end;
 
 procedure CountCleanUp(AData: Pointer);
@@ -198,7 +203,8 @@ begin
   AHost.V.Release(H);
   R := AHost.Run('import("app:bad").catch((e) => { modules = e.name + ": " + e.message })');
   Expect(AHost.Ask('modules'), 'RangeError: not now', 'exports that throw');
-  H := AHost.Value('((name) => { ' + LITTER + 'if (name === "app:/late.js") return new Promise((r) => { globalThis.give = r }); ' +
+  H := AHost.Value('((name) => { if (name.startsWith("app:/later")) return new Promise((_, r) => { globalThis.refuse = r }); ' +
+    LITTER + 'if (name === "app:/late.js") return new Promise((r) => { globalThis.give = r }); ' +
     'if (name === "app:/no.js") return Promise.reject(new TypeError("none")); return `export default "${name}"`; })');
   AHost.Engine.SetModuleLoader(H);
   AHost.V.Release(H);
@@ -210,6 +216,21 @@ begin
   Expect(AHost.Ask('modules'), 'app:/a.js1', 'a module that came later');
   AHost.Run('import("app:/no.js").catch((e) => { modules = e.name + ": " + e.message })');
   Expect(AHost.Ask('modules'), 'TypeError: none', 'a loader''s promise that is rejected');
+  { reasons that are no errors: the text of one with 480 digits, just small enough to start in a nursery of 16 KB,
+    collects it now and then, while the import that it is for is still young. Garbage that differs from one import to
+    the next moves where in the nursery the text comes }
+  AHost.Ask('globalThis.refused = 0; (async () => { for (const i of Array(200).keys()) { globalThis.refuse = null; ' +
+    'for (const j of Array(i).keys()) globalThis.litter = [j]; ' +
+    'const p = import("app:/later" + i + ".js"), reason = 10n ** 479n + BigInt(i); ' +
+    'for (const _ of Array(100).keys()) if (!refuse) await null; refuse?.(reason); ' +
+    'await p.catch((e) => { if (e.message === String(reason)) refused++ }) } })(); 0');
+  I := 0;
+  repeat
+    R := AHost.Engine.RunPending(0);
+    Check(R.Ok, 'the refused imports: ' + string(R.ErrorMessage));
+    Inc(I);
+  until not R.HasPending or (I = 2000);
+  Expect(AHost.Ask('refused'), '200', 'promises rejected later with numbers');
   AHost.Engine.SetModuleLoader(Default(TGocciaHandle));
 end;
 
@@ -231,7 +252,7 @@ end;
 procedure CheckFetchSignals(AHost: THost);
 var H: TGocciaHandle; R: TGocciaRunResult;
 begin
-  H := AHost.Value('(({ signal }) => { globalThis.asked = signal; return new Promise(() => {}); })');
+  H := AHost.Value('(({ signal }) => { globalThis.asked = signal; globalThis.signals?.push(signal); return new Promise(() => {}); })');
   AHost.Engine.SetFetchHandler(H);
   AHost.V.Release(H);
   { a run that fails drops its requests, and the next one tells the handler }
@@ -240,6 +261,17 @@ begin
   R := AHost.Run('0');
   Check(R.Ok, 'the run after it: ' + string(R.ErrorMessage));
   Expect(AHost.Ask('String(asked.aborted)'), 'true', 'the signal of a request that a failed run dropped');
+  { a script that is stopped in a listener of one signal leaves the others to the run after it }
+  R := AHost.Run('globalThis.signals = []; for (const i of [4, 5]) fetch("https://api.example.com/" + i).catch(() => {}); ' +
+    'setTimeout(() => { signals[0].addEventListener("abort", () => { ' + ENDLESS + ' }); throw new RangeError("over") }, 1);');
+  Expect(string(R.ErrorName), 'RangeError', 'a timer''s error ends the run of two requests');
+  AHost.Engine.TimeoutMs := 100;
+  R := AHost.Run('0');
+  AHost.Engine.TimeoutMs := 0;
+  Check(R.Aborted = gaTimeout, 'a listener that never ends is stopped: ' + string(R.ErrorMessage));
+  R := AHost.Run('0');
+  Check(R.Ok, 'the run after a listener was stopped: ' + string(R.ErrorMessage));
+  Expect(AHost.Ask('signals.map((s) => s.aborted).join()'), 'true,true', 'the signals of two requests');
   { a wait with a timeout does not hold up the time of a request's signal }
   R := AHost.Run('globalThis.cell = new Int32Array(new SharedArrayBuffer(4)); globalThis.order = [];' +
     'Atomics.waitAsync(cell, 0, 0, 1500).value.then(() => { order.push("wait") });' +
@@ -265,11 +297,18 @@ begin
   Expect(Ended, 'told', 'a host that ends the script over a rejection');
   Ended := '';
   try
-    AHost.Run('try { fetch("https://elsewhere.example/") } catch { globalThis.caught = 1 }');
+    AHost.Run('fetch("https://elsewhere.example/").catch(() => { globalThis.caught = 1 })');
   except on E: EGocciaHostStop do Ended := string(E.Message) end;
   Expect(Ended, 'no room for the audit', 'an audit that fails');
   AHost.Stops := False;
   Expect(AHost.Ask('typeof caught'), 'undefined', 'past every catch');
+  { the audit of what a stop drops is not what stopped the script }
+  AHost.StopsAt := 'abandoned';
+  AHost.Engine.TimeoutMs := 100;
+  R := AHost.Run('fetch("https://api.example.com/"); ' + ENDLESS);
+  AHost.Engine.TimeoutMs := 0;
+  AHost.StopsAt := '';
+  Check(R.Aborted = gaTimeout, 'an audit that fails after the time limit took its place: ' + string(R.ErrorMessage));
 end;
 
 var Host: THost;

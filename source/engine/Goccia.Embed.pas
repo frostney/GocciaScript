@@ -1330,13 +1330,14 @@ begin
 end;
 
 function ModuleRefused(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
-var Answer: TGocciaModuleProviderAnswer;
+var Answer: TGocciaModuleProviderAnswer; Name: UnicodeString;
 begin
   ARes := VUndefined;
+  Name := StrToUnicode(StrOf(SelfData));
   PushRoot(AArgs[1]);
   FailModuleAnswer(TempTop - 1, Answer);
   PopRoots(1);
-  Goccia.HostAPI.SupplyModule(StrToUnicode(StrOf(SelfData)), Answer);
+  Goccia.HostAPI.SupplyModule(Name, Answer);
   Result := True;
 end;
 
@@ -1715,13 +1716,13 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
-        if E is EGocciaHostStop then
+        { the first cause that ended the run stays its cause: a late audit while a stop's work is discarded does not
+          turn the stop into an audit failure }
+        if (E is EGocciaHostStop) and (LimitAbortKind = 0) then
         begin
           CarryHostException;
           Exit(False);
         end;
-        { the first cause that ended the run stays its cause: a late audit while a stop's work is discarded does not
-          turn the stop into an audit failure }
         if LimitAbortKind = 0 then FAuditDeliveryFailed := True;
         Exit(HostAbort('capability audit delivery failed: ' + E.Message));
       end;

@@ -106,7 +106,7 @@ uses
   Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
-  Goccia.FetchHandler, Goccia.ThreadState;
+  Goccia.FetchHandler, {$IFDEF GOCCIA_FAULT_INJECTION}Goccia.FaultInjection, {$ENDIF}Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -446,6 +446,9 @@ begin
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
+    {$IFDEF GOCCIA_FAULT_INJECTION}
+    InjectFaultAt('fetch-worker');
+    {$ENDIF}
     PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Owner.Connections,
       Cancellation, nil, Ok, Response, ErrorMessage, DeniedScope);
     O := Owner;

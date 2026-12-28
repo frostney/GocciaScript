@@ -377,6 +377,8 @@ begin
   Check('https://b.example/', 'GET', '8.8.8.8', False);
   Check('https://a.example/', '', '', False);
   Check('https://a.example/', 'TRACE', '', False);
+  Check('https://a.example/', 'PATCH', '', True);
+  Check('https://a.example/', 'patch', '', False);
   { the address }
   Check('https://a.example/', 'GET', '10.0.0.1', False);
   Check('https://a.example/', 'GET', '10.1.0.1', True);
@@ -386,7 +388,19 @@ begin
   Check('https://a.example/', 'GET', 'a.example', False);
   Check('http://10.1.0.1/', 'GET', '', True);
   Check('http://10.0.0.1/', 'GET', '', False);
+  { an address has no other }
+  Check('http://10.1.0.1/', 'GET', '10.1.0.1', True);
+  Check('http://10.1.0.1/', 'GET', '::ffff:10.1.0.1', True);
+  Check('http://10.1.0.1/', 'GET', '10.1.0.2', False);
+  Check('http://10.1.0.1/', 'GET', '8.8.8.8', False);
   { no request goes there }
+  Check('https://a.example:$1F90/', 'GET', '', False);
+  Check('https://a.example:8080/', 'GET', '', True);
+  Check('https://a|b.example/', 'GET', '', False);
+  Check('https://user@a.example/', 'GET', '', False);
+  { the backslash ends the host, as in fetch() }
+  Check('https://a.example\@c.example/', 'GET', '', True);
+  Check('https://c.example\@a.example/', 'GET', '', False);
   Check('ftp://a.example/', 'GET', '', False);
   Check('/x', 'GET', '', False);
   Check('', 'GET', '', False);

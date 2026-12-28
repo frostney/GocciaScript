@@ -176,7 +176,7 @@ The callback is an import setting: it is [in force from when it is set](embeddin
 
 ### A Function That Loads Modules
 
-`Engine.SetModuleLoader(Loader)` sets the callback to a function value, which a script or [the host](embedding.md#injecting-a-native-function) wrote. It is called with the specifier and the importing module's name, and returns source text, a bytecode file's bytes, `undefined` for a module that does not exist, or a promise of one of these. With a promise the module comes later, and what the promise is rejected with is the error the imports get. An unset handle takes the loader away.
+`Engine.SetModuleLoader(Loader)` sets the callback to a function value, which a script or [the host](embedding.md#injecting-a-native-function) wrote. It is called with the specifier and the importing module's name, and returns source text, a bytecode file's bytes, `undefined` for a module that does not exist, or a promise of one of these. With a promise the module comes later. When it is rejected, the imports get a new error with the text of what it was rejected with. The error is a `TypeError`, `RangeError`, `SyntaxError`, `ReferenceError`, `URIError` or `EvalError` when that was one, and an `Error` otherwise. An unset handle takes the loader away.
 
 ## A Program That Is Not in Files
 

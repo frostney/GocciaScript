@@ -15,11 +15,12 @@
    goccia_unref, goccia_wake and goccia_stop. The functions that take neither can be called on any thread; one config or
    error is for one thread at a time. Free an engine on its thread before that thread ends.
 
-   Your callbacks run on the engine's thread, inside the call that led to them. For an engine that is inside a call,
-   goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_pending_state and goccia_engine_free are GOCCIA_REFUSED,
-   and goccia_call works. The thread's other engines can be used as ever. Text and values that a callback is passed, and
-   values that it takes from its engine, are good until it returns: goccia_ref a value to keep it. When a function that
-   takes `data` or another pointer with a `clean_up` fails, the pointer stays yours.
+   Your callbacks run on the engine's thread, inside the call that led to them; only goccia_fault can come on another.
+   For an engine that is inside a call, goccia_run, goccia_run_bytecode, goccia_run_pending, goccia_pending_state and
+   goccia_engine_free are GOCCIA_REFUSED, and goccia_call works. The thread's other engines can be used as ever. Text and
+   values that a callback is passed, and values that it takes from its engine, are good until it returns: goccia_ref a
+   value to keep it. When a function that takes `data` or another pointer with a `clean_up` fails, the pointer stays
+   yours.
 
    A goccia_value names a value of the script and keeps it alive. Each one you are given is held once, by the innermost
    open scope or, without one, by you: call goccia_unref when you are done with it. Copying the struct is no second
@@ -194,7 +195,8 @@ typedef int32_t goccia_capability;
 #define GOCCIA_CAPABILITY_NET 2 /* the network through fetch. A scope is a host, "host:port", "*.domain", an address range or "private" */
 #define GOCCIA_CAPABILITY_FFI 3 /* native libraries. A scope is an absolute path */
 
-/* Lets the script reach what `scope` names. A scope that names nothing, such as "", is GOCCIA_INVALID_ARGUMENT. */
+/* Lets the script reach what `scope` names. A scope that names nothing, such as "", is GOCCIA_INVALID_ARGUMENT. One for
+   the network can begin with the methods that it is for, as in "GET+POST api.example.com". */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_config_allow(goccia_config *config, goccia_capability capability,
     const char *scope, size_t scope_length, goccia_error **error);
 
@@ -600,17 +602,20 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_audit(goccia_engine engine, gocci
 typedef goccia_status (GOCCIA_CALL *goccia_rejection)(goccia_engine engine, void *data,
     const goccia_value *reason, goccia_error **error);
 
-/* Without a callback nothing tells you of such a rejection. */
+/* Without a callback nothing tells you of such a rejection. One whose "unhandledrejection" event a listener of the
+   script's cancels is handled, and you are not told of it. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_unhandled_rejection(goccia_engine engine,
     goccia_rejection callback, void *data, goccia_clean_up clean_up, goccia_error **error);
 
-/* The engine found its own memory damaged. The process ends when this returns. Do not call the library. This is the one
-   callback that can come on any thread, also one of the library's own. */
+/* The engine found its own memory damaged. The process ends when this returns. Do not call the library, and do not wait
+   for another thread, which may itself wait in the library until this returns. This is the one callback that can come on
+   any thread, also one of the library's own. The standard error has what a check of the engine's found. */
 typedef void (GOCCIA_CALL *goccia_fault)(void *data, const char *message, size_t message_length);
 
-/* Told before the process ends for a defect of the engine's. The engines of a process share its memory, so the callback
-   of each engine is told of a defect in any of them. A segmentation fault or another signal of the processor's is not
-   among them: the library handles none, and it goes to your program as one of its own. */
+/* Told before the process ends for a defect of the engine's. The engines of a process share its memory, so the
+   callback of each engine is told of a defect in any of them. A segmentation fault, an access violation or another
+   fault of the processor's is not among them: the library handles none, and it goes to your program as one of its own.
+   A program that goes on after one that left a call must not use the library again. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, goccia_fault callback, void *data,
     goccia_clean_up clean_up, goccia_error **error);
 
@@ -629,19 +634,23 @@ GOCCIA_API goccia_status GOCCIA_CALL goccia_on_fault(goccia_engine engine, gocci
    connections itself has to ask goccia_net_allows about each redirect and each address, or a script can reach your
    private network through it. Ask before you put an answer into a value: a script can change the prototypes that your
    values inherit from, and so read an answer that the engine then refuses. The engine does not know which method a
-   redirect led to. For an answer from another url to a request that is neither GET nor HEAD, the config has to allow both
-   the request's method and GET there. */
+   redirect led to. For an answer from another url to a request that is neither GET nor HEAD, the config has to allow
+   both the request's method and GET there. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_set_fetch(goccia_engine engine, goccia_value handler,
     goccia_error **error);
 
 /* Whether the config allows a connection for a request, as the engine's own client asks it. It is for a handler of
-   goccia_set_fetch that opens connections itself. Ask twice for the request's url and for each redirect's, each time with
-   the method that you are about to send: with "" as the address before you look the name up, and with the IPv4 or IPv6
-   address before you connect to it. A yes without an address is about the name alone and allows no connection.
+   goccia_set_fetch that opens connections itself. Ask twice for the request's url and for each redirect's, each time
+   with the method that you are about to send: with "" as the address before you look the name up, and with the IPv4 or
+   IPv6 address before you connect to it. A yes without an address is about the name alone and allows no connection.
    Connect to the very address that you asked about: a client that looks the name up again can get another one. When a
-   name has several, ask about each one that you try. The answer is no for a url that is not a whole http or https one,
-   for an address that is none, and for a name that only "private" allows. A `method` that is not GET, HEAD, POST, PUT,
-   PATCH or DELETE is GOCCIA_INVALID_ARGUMENT, and so is "". */
+   name has several, ask about each one that you try. The url is read as the URL Standard has it, so your client has to
+   read it that way too, or it can reach another host than the one that was judged: "http://a.example\@b.example/" is a
+   url of a.example. A redirect to a relative url has to be made a whole one first, in the same way.
+
+   The answer is no for a url that fetch refuses, for an address that is none or that is not the one in the url, and for
+   a name that only "private" allows. A `method` that fetch does not have is GOCCIA_INVALID_ARGUMENT, and so is "". It
+   has GET, HEAD, POST, PUT and DELETE in any case, and PATCH in upper case. */
 GOCCIA_API goccia_status GOCCIA_CALL goccia_net_allows(goccia_engine engine, const char *url,
     size_t url_length, const char *method, size_t method_length, const char *address, size_t address_length,
     int32_t *allowed, goccia_error **error);

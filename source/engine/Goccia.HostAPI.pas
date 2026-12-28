@@ -209,10 +209,10 @@ type
   TPendingWork = record
     { whether something is left that a turn will run once its time or its answer comes }
     Any: Boolean;
-    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time, as in a run: a
-      fetch from outside the engine, the embedder's host work, a promise that the host settles (Goccia.Handles
-      NewPromise) or an Atomics.waitAsync wait with a timeout. A wait without one may be a timer's to notify, and an
-      import's module is the host's to supply }
+    { whether the clock of a deterministic engine's timers waits for some of it, which ends in real time: as in a run, a
+      fetch from outside the engine, the embedder's host work or an Atomics.waitAsync wait with a timeout, and a promise
+      that the host settles (Goccia.Handles NewPromise), for which a run does not wait. A wait without a timeout may be
+      a timer's to notify, and an import's module is the host's to supply }
     HoldsClock: Boolean;
     { the milliseconds until a turn has something to run by the clock: 0 now, -1 when nothing is timed. TimerMs is the
       timers', on their own clock, OutsideMs the rest's }

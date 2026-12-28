@@ -215,18 +215,16 @@ end;
 
 { RunFetchHandler, with the settle function in the root ASettle, because each call may move it }
 function RunQuestions(ASettle: Integer): Boolean;
-var I, Limit: Integer; Ids: array of Integer;
+var I, Limit, Id: Integer;
 begin
   Result := True;
-  if Length(Unwanted) > 0 then
+  { one at a time: a script that is stopped in a listener of one signal leaves the others for the next time }
+  while Length(Unwanted) > 0 do
   begin
-    Ids := Unwanted;
-    Unwanted := nil;
-    PushRoot(MkPtr(NewArray(0, Length(Ids))));
-    for I := 0 to High(Ids) do ArrayPush(ObjOf(RootAt(TempTop - 1)), MkInt(Ids[I]));
-    Result := CallSettle(RootAt(ASettle), [MkInt(-1), MkInt(5), RootAt(TempTop - 1)]);
-    PopRoots(1);
-    if not Result then Exit;
+    Id := Unwanted[0];
+    for I := 1 to High(Unwanted) do Unwanted[I - 1] := Unwanted[I];
+    SetLength(Unwanted, Length(Unwanted) - 1);
+    if not CallSettle(RootAt(ASettle), [MkInt(Id), MkInt(5)]) then Exit(False);
   end;
   { those that a call of the function brings wait for the next time }
   if Length(Questions) = 0 then Exit;
@@ -307,7 +305,6 @@ begin
   I := QuestionIndex(Trunc(NumOf(ArgOf(AArgs, AArgc, 1))));
   if I < 0 then Exit;
   Asked := Questions[I];
-  RemoveQuestion(I);
   Response := Default(THTTPResponse);
   Response.StatusCode := Trunc(NumOf(ArgOf(AArgs, AArgc, 2)));
   Response.StatusText := TextOf(ArgOf(AArgs, AArgc, 3));
@@ -318,11 +315,13 @@ begin
     try
       Response.FinalURL := NormalizeHTTPRequestURL(Response.FinalURL);
     except
-      { a host's IDNA polls the run's limits, whose error is pending }
+      { a host's IDNA polls the run's limits, whose error is pending. When the script can catch it, the prelude fails
+        the request with it, which is therefore still there }
       on ENativeWorkStopped do Exit(False);
       { the responder refuses it }
       on EHTTPError do ;
     end;
+  RemoveQuestion(I);
   Moved := (Response.FinalURL <> '') and (Response.FinalURL <> Asked.Request.URL);
   Response.Redirected := Moved;
   { an answer from where it was asked: the check before the call was for it. Elsewhere the function does not say with
