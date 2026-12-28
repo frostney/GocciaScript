@@ -265,7 +265,7 @@ The documented method set never reaches the ambient host filesystem. See
 for supported options, return types, error shapes, and method-level deviations.
 An embedder can mark parts of the virtual filesystem read-only; a script's
 writes there fail with `EROFS` (see
-[Embedding — Sandbox filesystem](docs/embedding.md#sandbox-filesystem)).
+[Running Programs over Files in Memory](docs/sandbox-host.md#the-files)).
 
 ## Runtime and toolchain features
 
@@ -643,6 +643,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [Provider Imports](docs/provider-imports.md) | `github:` import-map entries, `goccia.lock.json`, the `.goccia` cache, and verify on load |
 | [Virtual Module Configuration](docs/virtual-modules.md) | CLI, config-file, and embedding reference for host-supplied modules |
 | [Several Engines on One Thread](docs/several-engines.md) | Pascal hosts with more than one engine on a thread: calls between them, limits and what is refused |
+| [Running Programs over Files in Memory](docs/sandbox-host.md) | Pascal hosts that run untrusted or generated programs: the files, quotas, nested runs, limits and outcomes |
 | [Running an Engine in Steps](docs/running-in-steps.md) | Pascal hosts with a loop of their own: calls, pending work and timers in real time |
 | [Modules the Host Supplies Later](docs/late-modules.md) | Pascal hosts whose modules take time to arrive, or have names not known in advance |
 | [Host Environment](docs/host-environment.md) | Injecting JavaScript-visible clock, time-zone, and random providers |

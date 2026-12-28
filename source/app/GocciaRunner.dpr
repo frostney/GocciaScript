@@ -5,7 +5,7 @@ program GocciaRunner;
   `lwpt build runner` builds it as build/GocciaRunner.
 
   Sandbox mode runs each program on an engine over the virtual filesystem
-  (Goccia.CLI.SandboxHost).
+  (Goccia.Sandbox.Host).
 
   Install mode (--add, --remove, --install, --update) is the old runner's
   (Goccia.Packages.Install); provider imports resolve through the shared
@@ -38,7 +38,6 @@ uses
   Goccia.CLI.FileSettings,
   Goccia.CLI.FileEngine,
   Goccia.CLI.OptionTraits,
-  Goccia.CLI.SandboxHost,
   Goccia.CLI.Options,
   Goccia.CLI.Permissions,
   Goccia.CLI.SandboxMode,
@@ -76,6 +75,7 @@ uses
   Goccia.Embed,
   Goccia.HostAPI,
   Goccia.Sandbox,
+  Goccia.Sandbox.Host,
   Goccia.VM,
   Goccia.ThreadCleanupRegistry;
 
@@ -290,6 +290,64 @@ begin
   finally
     { this thread's engine state: FPC does not finalize managed threadvars }
     RunThreadvarCleanupsOrAbort(FFileName);
+  end;
+end;
+
+type
+  { A sandbox's root run, and the nested runs inside it, on a thread with a file thread's stack, so that native
+    recursion reaches as deep as it does there. }
+  TGocciaSandboxThread = class(TThread)
+  private
+    FHost: TGocciaSandboxHost;
+    FEntryPath: string;
+    FResult: TGocciaSandboxRunResult;
+    { what Run raised: the audit log could not take an event }
+    FAuditFailure: string;
+    FFailure: string;
+  protected
+    procedure Execute; override;
+  end;
+
+procedure TGocciaSandboxThread.Execute;
+begin
+  try
+    try
+      FResult := FHost.Run(FEntryPath);
+    except
+      on E: EGocciaCapabilityAuditDeliveryError do
+        FAuditFailure := E.Message;
+      on E: Exception do
+      begin
+        if IsEngineFault(E) then
+          AbortOnEngineFault(FEntryPath, E);
+        FFailure := E.Message;
+        if FFailure = '' then
+          FFailure := E.ClassName;
+      end;
+    end;
+  finally
+    { this thread's engine state: FPC does not finalize managed threadvars }
+    RunThreadvarCleanupsOrAbort(FEntryPath);
+  end;
+end;
+
+function RunSandboxHost(const AHost: TGocciaSandboxHost; const AEntryPath: string): TGocciaSandboxRunResult;
+var
+  Worker: TGocciaSandboxThread;
+begin
+  Worker := TGocciaSandboxThread.Create(True, FILE_THREAD_STACK);
+  try
+    Worker.FHost := AHost;
+    Worker.FEntryPath := AEntryPath;
+    LaunchThread(Worker);
+    JoinThread(Worker);
+    if Worker.FAuditFailure <> '' then
+      raise EGocciaCapabilityAuditDeliveryError.Create(Worker.FAuditFailure);
+    if Worker.FFailure <> '' then
+      raise Exception.Create(Worker.FFailure);
+    Result := Worker.FResult;
+  finally
+    Worker.Free;
   end;
 end;
 
@@ -2070,10 +2128,16 @@ begin
       Host.CopyIn(ARequest.Inputs[I].HostPath, ARequest.Inputs[I].SandboxPath,
         ARequest.Inputs[I].ReadWrite, ARequest.Inputs[I].Pin);
     EntryPath := ResolveSandboxEntry(Host, ARequest);
-    Host.SetWorkingDirectory(ARequest.Cwd);
+    try
+      Host.SetWorkingDirectory(ARequest.Cwd);
+    except
+      on E: ESandboxFsNotFound do
+        raise TCLIUsageError.CreateFmt('--cwd %s: the sandbox has no such ' +
+          'directory; copy one there with --copy <host>=%s', [ARequest.Cwd, ARequest.Cwd]);
+    end;
     Host.CaptureBaseline;
 
-    RunResult := Host.Run(EntryPath);
+    RunResult := RunSandboxHost(Host, EntryPath);
     if RunResult.Output <> '' then
       Write(RunResult.Output);
     if RunResult.ErrorOutput <> '' then
