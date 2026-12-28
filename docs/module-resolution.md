@@ -28,12 +28,16 @@ first that answers:
    `github:<owner>/<repo>@<ref>[/<path>]` names a lockfile-pinned provider
    package instead of a path; see [Provider Imports](provider-imports.md).
 3. **Relative and absolute paths** — `./`, `../`, and host-absolute
-   specifiers, resolved against the importing file's directory.
+   specifiers, resolved against the importing file's directory. In a virtual
+   module whose name is no file path, `./` and `../` resolve against that name
+   and mean only a module of step 1 or 5, never a file, an alias or an import
+   map's entry; see
+   [Resolution and Collisions](virtual-modules.md#resolution-and-collisions).
 4. **Bare specifiers** — a package name, resolved against `node_modules` only
    when the capability below has been granted.
 5. **The embedding host's callback** — a name none of these knows goes to
    `Engine.ModuleFallback`, when the host set one. Beside a module that is no
-   file it is asked before the resolver; see
+   file it is asked for the address before that import fails; see
    [A callback for every name](late-modules.md#a-callback-for-every-name).
 
 Steps 2–4 all end in the same extension probe: the exact path first, then the

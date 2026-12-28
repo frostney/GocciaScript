@@ -98,7 +98,7 @@ uses
   Goccia.Builtins,
   Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, Goccia.CriticalSections, Goccia.TextEncoding,
-  Goccia.ThreadState;
+  Goccia.TimingUtils, Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -243,10 +243,10 @@ type
     Redirect: THTTPRedirectMode;
     { the bytes of the entry charged against the memory limit (Charge), until it is removed }
     Bytes: Int64;
-    { GetTickCount64 at which the pump next has the signals observed for the request (0: none): its signal's deadline,
+    { GetTickMilliseconds at which the pump next has the signals observed for the request (0: none): its signal's deadline,
       then for a request still waiting a recheck shortly after }
     Deadline: QWord;
-    { GetTickCount64 at the request's signal deadline (0: none): the socket's timeout when it starts, and for a
+    { GetTickMilliseconds at the request's signal deadline (0: none): the socket's timeout when it starts, and for a
       waiting request the time past which it never starts }
     SignalDeadline: QWord;
     { the fetch() call, which the hop decisions are attributed to }
@@ -964,7 +964,7 @@ begin
   Timeout := RequestTimeLeft;
   if P.SignalDeadline <> 0 then
   begin
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if P.SignalDeadline <= Now_ + 1 then Exit;
     SignalMs := P.SignalDeadline - Now_ - 1;
     if (Timeout <= 0) or (SignalMs < Timeout) then Timeout := SignalMs;
@@ -986,7 +986,8 @@ end;
   aborts the signal, which rejects the request with the signal's reason (Fetch, "abort fetch"). A socket timeout at
   the same moment must not settle the request first: the pump observes a passed signal deadline before it takes a
   finished worker, but a worker that timed out just before the deadline passed would still be taken, so on a loaded
-  runner the script would catch a TypeError instead. The slack keeps each deadline first. Both are read when the
+  runner the script would catch a TypeError instead. The slack keeps each deadline first, unless the machine's time
+  is set forward on macOS, where the HTTP client reads the wall clock (frostney/lwpt#725). Both are read when the
   request starts: the time it waited for a slot is already off them }
 procedure StartWorker(var P: TPendingFetch);
 var W: TFetchWorker; Timeout, SignalMs: Int64; Now_: QWord; T: IGocciaFetchTransport;
@@ -1001,7 +1002,7 @@ begin
   if Timeout > 0 then Timeout := Timeout + FETCH_DEADLINE_SLACK_MS;
   if P.SignalDeadline <> 0 then
   begin
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if P.SignalDeadline > Now_ then SignalMs := P.SignalDeadline - Now_ else SignalMs := 0;
     if (Timeout = 0) or (SignalMs + FETCH_DEADLINE_SLACK_MS < Timeout) then
       Timeout := SignalMs + FETCH_DEADLINE_SLACK_MS;
@@ -1051,7 +1052,7 @@ begin
     { read for each request: handing one to a transport takes the time its Fetch takes. The run's deadline is read
       here too, not only from the timer thread's flag, which it sets once it is scheduled }
     if (Interrupt <> 0) or LimitDeadlinePassed then Exit;
-    Now_ := GetTickCount64;
+    Now_ := GetTickMilliseconds;
     if not Started(Pendings[I]) and ((Pendings[I].SignalDeadline = 0) or (Pendings[I].SignalDeadline > Now_)) then
     begin
       StartWorker(Pendings[I]);
@@ -1074,7 +1075,7 @@ var URL, Method, Checked: string; S, H, P, E, B: TValue; I, N, Id: Integer; Len,
 begin
   { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
     URL's normalization and the reservation take their time }
-  Entered := GetTickCount64;
+  Entered := GetTickMilliseconds;
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
   if not ToStringV(ArgOf(Args, Argc, 2), S) then Exit(False);
@@ -1583,7 +1584,7 @@ begin
   Result := AnswersThere;
   for I := 0 to High(Pendings) do
     if (Pendings[I].Deadline <> 0) and (Pendings[I].Deadline < Due) then Due := Pendings[I].Deadline;
-  if Due <= GetTickCount64 then Result := True;
+  if Due <= GetTickMilliseconds then Result := True;
   if not Result and (RunningCount < MAX_FETCH_WORKERS) then
     for I := 0 to High(Pendings) do
       if not Started(Pendings[I]) then Exit(True);
@@ -1595,7 +1596,7 @@ begin
   { a pump that observes a signal leaves the answers to the next one }
   for Passes := 0 to Length(Pendings) do
   begin
-    if not FetchPump(True, GetTickCount64) then Exit(False);
+    if not FetchPump(True, GetTickMilliseconds) then Exit(False);
     if not AnswersThere then Break;
   end;
   Result := True;
@@ -1632,7 +1633,7 @@ begin
       { the run's deadline passed (InterruptPending looks at it where no timer thread sets the interrupt): a call into
         script ends the run }
       if InterruptPending then Exit(Settle([MkInt(-1), MkInt(3)]));
-      Now_ := GetTickCount64;
+      Now_ := GetTickMilliseconds;
       Earliest := 0;
       for I := 0 to High(Pendings) do
         if (Pendings[I].Deadline <> 0) and ((Earliest = 0) or (Pendings[I].Deadline < Earliest)) then
@@ -1655,7 +1656,7 @@ begin
   { a signal whose deadline passed is observed before any answer is delivered: its abort rejects the request with the
     signal's reason and cancels it, so an answer that arrived late (a transport can answer at any moment) does not
     fulfil it first. The answers wait for the next pump }
-  Now_ := GetTickCount64;
+  Now_ := GetTickMilliseconds;
   if AnyDue(Now_) then
   begin
     ObserveDue(Now_);
@@ -1677,7 +1678,7 @@ begin
         where an abort finds them }
       if I > 0 then
       begin
-        Now_ := GetTickCount64;
+        Now_ := GetTickMilliseconds;
         if AnyDue(Now_) then
         begin
           ObserveDue(Now_);

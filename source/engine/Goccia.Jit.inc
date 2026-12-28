@@ -1921,13 +1921,18 @@ end;
   constructor whose prototype caches hold (as XFastNew) with this allocated, its field initializer run first (as
   Construct does) and its frame (Kind 1) run natively. 0 done (the object in R[A]), 1 the interpreter's (nothing
   changed), -1 a throw pending. Fr^.PC is past the instruction. }
-{ XJitNew's field initializer for constructor T (its closure in R[A], this in R[A + 1]): the initializer's compiled
-  code called in a frame of its own above the constructor's registers (XPushFieldInit's place). 1 done, -1 a
-  throw pending, 0 not taken (nothing changed: RunFieldInit's) }
-function XJitFieldInit(Fr: PFrame; A: Integer; T: PFuncTemplate): Integer;
-var C, V: TValue; O: PObj; FT: PFuncTemplate; CI, Base, Res: Integer; NF: PFrame;
+{ XJitNew's field initializer for constructor T (its closure in R[A], this in R[A + 1], Argc arguments from
+  R[A + 2]): the initializer's compiled code called in a frame of its own above the constructor's registers
+  (XPushFieldInit's place). 1 done, -1 a throw pending, 0 not taken (RunFieldInit's: only the constructor's
+  registers past its arguments were set undefined, as its frame would set them) }
+function XJitFieldInit(Fr: PFrame; A: Integer; T: PFuncTemplate; Argc: Integer): Integer;
+var C, V: TValue; O: PObj; FT: PFuncTemplate; CI, Base, Res, SavedTop: Integer; NF: PFrame;
 begin
   Result := 0;
+  { the constructor's registers past its arguments, which its frame sets undefined when it is pushed after the
+    fields (the interpreter pushes it first): what the caller's registers there held is dead, and the initializers,
+    run here or by RunFieldInit, can collect }
+  if T^.MaxRegs > Argc + 1 then FillUndef(@VStack[Fr^.Base + A + 2 + Argc], T^.MaxRegs - Argc - 1);
   C := VStack[Fr^.Base + A];
   O := ObjOf(C);
   if Pointer(O^.Shape) <> T^.FIShape then
@@ -1961,6 +1966,7 @@ begin
   { the slots between StackTop and the frame, which nothing wrote: no frame reached them, so a collection did not
     clear what a dead frame left there (ClearDeadPastStackTop) }
   if StackTop < Base then FillUndef(@VStack[StackTop], Base - StackTop);
+  SavedTop := StackTop;
   if StackTop < Base + FT^.MaxRegs then StackTop := Base + FT^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
   Inc(JitDepth);
   Res := TJitFn(FT^.Jit)(@VStack[Base], Pointer(PPtrUInt(FT^.JitTable)[0]), NF, 1);
@@ -1968,8 +1974,15 @@ begin
   if Res <> -2 then
   begin
     if Res = -1 then InjectThrow := True else NF^.PC := Res;
-    if not Execute(FrameTop - 1, V) then Exit(-1);
+    if not Execute(FrameTop - 1, V) then
+    begin
+      StackTop := SavedTop;
+      Exit(-1);
+    end;
   end;
+  { the initializer's registers are dead once it returned: the stack top back where it was, so they are not
+    roots while the constructor runs }
+  StackTop := SavedTop;
   Result := 1;
 end;
 
@@ -1995,7 +2008,7 @@ begin
       Exit(0);
     end;
     V := VUndefined;
-    if not Construct(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
+    if not ConstructInPlace(VA, @R[A + 2], Argc, VA, V) then Exit(-1);
     VStack[Base - 1] := V;
     StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
     Exit(0);
@@ -2011,7 +2024,7 @@ begin
     if InstrCounted or (FrameLimitBase <> FRAME_MAX) then Exit(1);
     V := O^.Shape^.Proto;
     if not IsConstructorV(V) then Exit(1);
-    if not Construct(V, @R[A + 2], Argc, VA, V) then
+    if not ConstructInPlace(V, @R[A + 2], Argc, VA, V) then
     begin
       StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
       Exit(-1);
@@ -2059,7 +2072,7 @@ begin
     begin
       { 10.2.2 step 6.b: the instance fields before the body (a compiled initializer called here) }
       R := @VStack[Fr^.Base];
-      Res := XJitFieldInit(Fr, A, T);
+      Res := XJitFieldInit(Fr, A, T, Argc);
       if Res = 0 then
         if not RunFieldInit(R[A], R[A + 1]) then Res := -1 else Res := 1;
       if Res < 0 then
@@ -2885,6 +2898,7 @@ begin
   if R[0] <> VHole then Exit(ThrowError('ReferenceError', 'Super constructor may only be called once'));
   R[0] := V;
   R[A] := V;
+  SuperCallDone(Fr, A);
   Result := RunFieldInit(Fr^.Closure, V);
 end;
 
@@ -3436,6 +3450,8 @@ begin
     if (TOp(Ins and $FF) = opYield) and (InstrLeft > 0) then
     begin
       Dec(InstrLeft);
+      { (the suspension allocates: the frame's PC past the yield, as every helper that can collect) }
+      GF^.PC := Res + 1;
       if JitGenSuspendFast(GF, T, Ins, Res) or
          JitGenSuspendHandlers(GF, T, Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40),
            VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)]) then
@@ -4678,6 +4694,7 @@ begin
     opArgCount:
       begin
         Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Argc));
+        AluRI(4, jAX, FRAME_ARGC, False);
         StoreInt(A);
       end;
     opTry:
@@ -5905,6 +5922,8 @@ begin
         if Op = opRet then MovRM(jSI, jBX, A * 8) else MovRI(jSI, VUndefined);
         if T^.IsDerived and T^.IsClassCtor then
         begin
+          { (its throw allocates the error: the frame's PC past the return, as every helper that can collect) }
+          Mov32MI(jR12, PtrInt(@PFrame(nil)^.PC), Cardinal(PC + 1));
           MovRR(jDI, jR12);
           CallAbs(@XJitRetCtor);
           JB($84); JB($C0);                     { test al, al }
@@ -7453,6 +7472,7 @@ begin
   MovRI(jAX, PTR_MASK);
   AluRR($21, jDX, jAX, True);
   MovRM(jDX, jDX, PtrInt(@PObj(nil)^.Native));
+  MovRR(jCX, jR14);
   CallAbs(@XJitFieldInit);
   AluRI(7, jAX, 1, False);
   L2 := JccFwd(ccE);

@@ -8,7 +8,8 @@ program LimitTimerOnTimeTest;
   run must end as a timeout within two seconds, however busy the machine is. An engine whose fire does not end the
   wait holds the run for the 20 s. A native that goes on waiting past the fire, in slices, still sleeps: its waits do
   not return at once, and a long wait it starts then is cut short. A deadline far off (2e13 ms, which macOS refuses
-  as a kqueue timer) leaves the timer thread asleep: a run of 300 ms under it takes little processor time.
+  as a kqueue timer) leaves the timer thread asleep: a run of 300 ms under it takes little processor time. On Linux
+  and macOS that deadline is counted on the monotonic clock, which setting the machine's time does not move (#3774).
 
   On macOS: the timer thread sleeps on a critical kqueue timer, which the system barely delays. The run holds one
   kqueue more than the process held before it, that kqueue closes on exec, and it is closed when the run ends. A
@@ -29,6 +30,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.NativeLimits,
+  Goccia.TimingUtils,
   Goccia.VM;
 
 const
@@ -126,6 +128,8 @@ var
   RunDeadlineMs: Int64 = DEADLINE_MS;
   { the processor time the process used while nativeIdle() slept }
   IdleCpuMs: Int64;
+  { what is left of the run's deadline when nativeIdle() starts, by the monotonic clock }
+  LeftAtIdleMs: Int64;
   { macOS: the run starts with no file descriptor left, so its timer makes no kqueue }
   NoFilesLeft: Boolean;
   { macOS: what nativeQueues() saw during the run: the kqueues open, and how many of them close on exec }
@@ -158,10 +162,11 @@ begin
 end;
 
 {$IFDEF UNIX}
-{ nativeIdle(): sleeps IDLE_MS, and measures the processor time the process used meanwhile }
+{ nativeIdle(): notes the deadline, sleeps IDLE_MS, and measures the processor time the process used meanwhile }
 function NativeIdle(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
 var Before: PtrUInt;
 begin
+  LeftAtIdleMs := Int64(LimitDeadline) - GetMilliseconds;
   Before := clock;
   Sleep(IDLE_MS);
   IdleCpuMs := Int64(clock - Before) * 1000 div CLOCKS_PER_SEC;
@@ -398,6 +403,10 @@ begin
     Check(IdleCpuMs <= IDLE_MOST_CPU_MS, 'the process used ' + IntToStr(IdleCpuMs) + ' ms of processor time in ' +
       IntToStr(IDLE_MS) + ' ms of a run under a deadline of ' + IntToStr(FAR_DEADLINE_MS) +
       ' ms, more than ' + IntToStr(IDLE_MOST_CPU_MS) + ': the timer thread did not sleep');
+    { a deadline on the wall clock, as macOS's was, is the time since 1970 further off than that }
+    Check((LeftAtIdleMs <= FAR_DEADLINE_MS) and (LeftAtIdleMs >= FAR_DEADLINE_MS - FAR_RUN_MOST_MS), 'a deadline of ' +
+      IntToStr(FAR_DEADLINE_MS) + ' ms was ' + IntToStr(LeftAtIdleMs) +
+      ' ms away by the monotonic clock: it follows another clock');
     {$ENDIF}
 
     {$IFDEF DARWIN}
