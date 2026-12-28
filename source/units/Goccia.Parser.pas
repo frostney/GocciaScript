@@ -23082,26 +23082,35 @@ var
         [rfReplaceAll]), '"', '\"', [rfReplaceAll]) + '"';
   end;
 
-  procedure AppendSkippedExpressionTokens(const AStart, AEnd: Integer);
-  var
-    J: Integer;
-    SkippedToken: TGocciaToken;
+  { The source text from AFirst to ALast as one backtick-quoted token with
+    every backslash and backtick escaped, which Goccia.Types.LocalType reads
+    as one token whatever the text holds. }
+  function QuotedTypeText(const AFirst, ALast: TGocciaToken): string;
   begin
-    for J := AStart to AEnd - 1 do
+    Result := '`' + StringReplace(StringReplace(LiteralTypeText(AFirst, ALast),
+      '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`';
+  end;
+
+  { A computed key or a parameter's default that StepTypeScannerToken
+    stepped over, from its `[` or `=` (AStart) up to AEnd. The `[`, the `]`
+    that closes it and the `=` stay type syntax; the expression between them
+    is one quoted token, as a template literal type is, so an operator in it
+    such as `<` or `>>` is never read as a bracket of the type. A computed
+    key is stepped over only when it holds something and closes with its
+    `]`; a default may be empty. }
+  procedure AppendSkippedExpression(const AStart, AEnd: Integer);
+  begin
+    AppendLexeme(FTokens[AStart].Lexeme);
+    { The `[` or `=` renders, so without AKeepsText the text is complete. }
+    if not AKeepsText then
+      Exit;
+    if FTokens[AStart].TokenType = gttLeftBracket then
     begin
-      if not AKeepsText and (Result <> '') then
-        Exit;
-      SkippedToken := FTokens[J];
-      if SkippedToken.TokenType = gttString then
-        AppendLexeme(LiteralTypeText(SkippedToken, SkippedToken))
-      else if SkippedToken.TokenType in [gttTemplate, gttTemplateHead,
-          gttTemplateMiddle, gttTemplateTail] then
-        AppendLexeme('`' + StringReplace(StringReplace(
-          LiteralTypeText(SkippedToken, SkippedToken),
-          '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`')
-      else
-        AppendLexeme(SkippedToken.Lexeme);
-    end;
+      AppendLexeme(QuotedTypeText(FTokens[AStart + 1], FTokens[AEnd - 2]));
+      AppendLexeme(FTokens[AEnd - 1].Lexeme);
+    end
+    else if AEnd - 1 > AStart then
+      AppendLexeme(QuotedTypeText(FTokens[AStart + 1], FTokens[AEnd - 1]));
   end;
   { Whether a '<' or '<<' after the type collected so far opens type arguments
     or a generic function type. As in TypeScript, a predefined type such as
@@ -23415,12 +23424,11 @@ begin
               FunctionTypeStage := ftsNone;
             if (FCurrent > SkippedStart) and
                (AKeepsText or (Result = '')) then
-              AppendLexeme('`' + StringReplace(StringReplace(
-                LiteralTypeText(FTokens[SkippedStart], FTokens[FCurrent - 1]),
-                '\', '\\', [rfReplaceAll]), '`', '\`', [rfReplaceAll]) + '`');
+              AppendLexeme(QuotedTypeText(FTokens[SkippedStart],
+                FTokens[FCurrent - 1]));
           end
           else
-            AppendSkippedExpressionTokens(SkippedStart, FCurrent);
+            AppendSkippedExpression(SkippedStart, FCurrent);
           InTypeQuery := False;
           Continue;
         end;
