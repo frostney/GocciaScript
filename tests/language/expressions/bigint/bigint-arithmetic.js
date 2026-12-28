@@ -28,6 +28,16 @@ test("modulo sign follows dividend", () => {
   expect(-7n % 3n).toBe(-1n);
 });
 
+test("division and remainder by a divisor of more than 64 bits", () => {
+  const a = 0xd2c663d797ff0f600ff0b3f951f9837dd32d6d7n;
+  const b = 0x439986571864522ae12d7b6fn;
+  expect(a / b).toBe(3594793514452865456n);
+  expect(a % b).toBe(6905273531386253776385399687n);
+  expect(-a / b).toBe(-3594793514452865456n);
+  expect(-a % b).toBe(-6905273531386253776385399687n);
+  expect((a / b) * b + (a % b)).toBe(a);
+});
+
 test("exponentiation", () => {
   expect(2n ** 10n).toBe(1024n);
   expect(2n ** 0n).toBe(1n);

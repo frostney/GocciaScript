@@ -308,8 +308,10 @@ begin
     Carry := 0;
     for I := 0 to N - 1 do
     begin
-      P := QHat * UInt64(V[I]);
-      T := Int64(U[I + J]) - Int64(Cardinal(P)) - Int64(Carry);
+      // The carry joins the product, which it cannot overflow, so that the
+      // subtraction borrows one from the next limb at most.
+      P := QHat * UInt64(V[I]) + Carry;
+      T := Int64(U[I + J]) - Int64(Cardinal(P));
       U[I + J] := Cardinal(T);
       Carry := (P shr LIMB_BITS);
       if T < 0 then
