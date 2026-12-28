@@ -21,20 +21,24 @@ uses
   Goccia.SourcePipeline;
 
 type
-  { Resolves ASpecifier as an import in AReferrer would; False (or an
+  { Resolves ASpecifier as an import in the test file would, to its address and
+    the real path of the file there ('' when there is none); False (or an
     exception) when it does not resolve. }
-  TGocciaMockResolveFunc = function(const ASpecifier, AReferrer: string;
-    out AAddress: string): Boolean of object;
+  TGocciaMockResolveFunc = function(const ASpecifier: string;
+    out AAddress, ARealPath: string): Boolean of object;
 
   TGocciaMockModule = record
     Address: string;
+    { the real path of the file at Address, '' when there is none }
+    RealPath: string;
     Source: string;
   end;
   TGocciaMockModules = array of TGocciaMockModule;
 
 { The mock modules a test file's `vi.mock` calls declare, in source order, the
-  last directive for an address winning; none when the source mentions no
-  directive or does not parse. }
+  last directive for a file winning, however each names it; none when the source
+  mentions no directive or does not parse. ASourcePath is the test file's name
+  in warnings. }
 function CollectModuleMocks(const ASourceLines: TStringList;
   const ASourcePath: string; const APreprocessors: TGocciaPreprocessors;
   const AResolve: TGocciaMockResolveFunc): TGocciaMockModules;
@@ -75,7 +79,7 @@ type
   TGocciaVitestMockDirective = record
     Kind: TGocciaVitestMockDirectiveKind;
     Address: string;
-    Specifier: string;
+    RealPath: string;
     ModuleSource: string;
   end;
 
@@ -97,15 +101,15 @@ type
     FLimitSteps: Integer;
 
     procedure AddDirective(const AKind: TGocciaVitestMockDirectiveKind;
-      const AAddress, ASpecifier, AModuleSource: string);
+      const AAddress, ARealPath, AModuleSource: string);
     function BuildMockModuleSource(const ASpecifier: string;
       const AFactory: TGocciaExpression): string;
-    function IsLastDirectiveForAddress(const AIndex: Integer): Boolean;
+    function IsLastDirectiveForFile(const AIndex: Integer): Boolean;
     procedure CollectCall(const ACall: TGocciaCallExpression;
       const AAtTopLevel: Boolean);
     procedure Place(var ALine, AColumn: Integer);
     function TryResolveSpecifier(const ASpecifier: string;
-      out AAddress: string): Boolean;
+      out AAddress, ARealPath: string): Boolean;
     procedure VisitClassDefinition(const ADefinition: TGocciaClassDefinition);
     procedure VisitExpressions(const AExpressions: TObjectList<TGocciaExpression>);
     procedure VisitNode(const ANode: TGocciaASTNode;
@@ -275,24 +279,26 @@ end;
 
 procedure TGocciaVitestMockHoister.AddDirective(
   const AKind: TGocciaVitestMockDirectiveKind;
-  const AAddress, ASpecifier, AModuleSource: string);
+  const AAddress, ARealPath, AModuleSource: string);
 begin
   if FDirectiveCount >= Length(FDirectives) then
     SetLength(FDirectives, Length(FDirectives) * 2 + 4);
   FDirectives[FDirectiveCount].Kind := AKind;
   FDirectives[FDirectiveCount].Address := AAddress;
-  FDirectives[FDirectiveCount].Specifier := ASpecifier;
+  FDirectives[FDirectiveCount].RealPath := ARealPath;
   FDirectives[FDirectiveCount].ModuleSource := AModuleSource;
   Inc(FDirectiveCount);
 end;
 
-function TGocciaVitestMockHoister.IsLastDirectiveForAddress(
+function TGocciaVitestMockHoister.IsLastDirectiveForFile(
   const AIndex: Integer): Boolean;
 var
   I: Integer;
 begin
   for I := AIndex + 1 to FDirectiveCount - 1 do
-    if FDirectives[I].Address = FDirectives[AIndex].Address then
+    if (FDirectives[I].Address = FDirectives[AIndex].Address) or
+       ((FDirectives[I].RealPath <> '') and
+        (FDirectives[I].RealPath = FDirectives[AIndex].RealPath)) then
       Exit(False);
   Result := True;
 end;
@@ -495,14 +501,15 @@ begin
 end;
 
 function TGocciaVitestMockHoister.TryResolveSpecifier(const ASpecifier: string;
-  out AAddress: string): Boolean;
+  out AAddress, ARealPath: string): Boolean;
 begin
   AAddress := '';
+  ARealPath := '';
   { Vitest lets a mock name a module that does not exist: nothing fails until
     something actually imports it. Resolution failures are therefore dropped
     here so the real import can fail on its own terms later. }
   try
-    if not FResolve(ASpecifier, FSourcePath, AAddress) then
+    if not FResolve(ASpecifier, AAddress, ARealPath) then
       Exit(False);
   except
     on E: Exception do
@@ -539,7 +546,7 @@ end;
 procedure TGocciaVitestMockHoister.CollectCall(
   const ACall: TGocciaCallExpression; const AAtTopLevel: Boolean);
 var
-  Address, MemberName, NamespaceName, Specifier: string;
+  Address, MemberName, NamespaceName, RealPath, Specifier: string;
   Callee: TGocciaMemberExpression;
   Literal: TGocciaLiteralExpression;
 begin
@@ -574,7 +581,7 @@ begin
     Exit;
   Specifier := Literal.StringValue;
 
-  if not TryResolveSpecifier(Specifier, Address) then
+  if not TryResolveSpecifier(Specifier, Address, RealPath) then
     Exit;
 
   if not AAtTopLevel then
@@ -582,7 +589,7 @@ begin
 
   if MemberName = UNMOCK_MEMBER_NAME then
   begin
-    AddDirective(vmdkUnmock, Address, Specifier, '');
+    AddDirective(vmdkUnmock, Address, RealPath, '');
     Exit;
   end;
 
@@ -591,7 +598,7 @@ begin
   Place(FCallLine, FCallColumn);
   if ACall.Arguments.Count < 2 then
   begin
-    AddDirective(vmdkMock, Address, Specifier,
+    AddDirective(vmdkMock, Address, RealPath,
       BuildThrowingModuleSource(Specifier, 'Error',
         '[vitest] vi.mock("' + Specifier + '") without a factory is not ' +
         'implemented by the GocciaScript vitest compatibility shim: ' +
@@ -602,7 +609,7 @@ begin
     Exit;
   end;
 
-  AddDirective(vmdkMock, Address, Specifier,
+  AddDirective(vmdkMock, Address, RealPath,
     BuildMockModuleSource(Specifier, ACall.Arguments[1]));
 end;
 
@@ -1032,18 +1039,19 @@ function TGocciaVitestMockHoister.MockModules: TGocciaMockModules;
 var
   I, Count: Integer;
 begin
-  { Mock and unmock apply in source order, last one wins — so an address whose
-    final directive is an unmock keeps its real file, and a repeated mock keeps
-    only the last factory. }
+  { Mock and unmock apply in source order, last one wins — so a file whose
+    final directive is an unmock stays real, and a repeated mock keeps only the
+    last factory. }
   SetLength(Result, FDirectiveCount);
   Count := 0;
   for I := 0 to FDirectiveCount - 1 do
   begin
     if FDirectives[I].Kind = vmdkUnmock then
       Continue;
-    if not IsLastDirectiveForAddress(I) then
+    if not IsLastDirectiveForFile(I) then
       Continue;
     Result[Count].Address := FDirectives[I].Address;
+    Result[Count].RealPath := FDirectives[I].RealPath;
     Result[Count].Source := FDirectives[I].ModuleSource;
     Inc(Count);
   end;
