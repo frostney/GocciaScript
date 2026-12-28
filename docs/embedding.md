@@ -55,7 +55,7 @@ flags = ["-O4", "-OoNOFASTMATH", "-dPRODUCTION", "-Ct-", "-Cr-", "-Sa-", "-Fibui
 prebuild = { snapshot = { command = "instantfpc", args = [".lwpt/modules/gocciascript/scripts/hooks/prelude-snapshot.pas", "build/recorders/hello", "build/snapshots/hello"] } }
 ```
 
-The engine is not written for the range, overflow and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
+The engine is not written for the range, stack and assertion checks of a development build, so the flags turn them off in both modes. The snapshot is optional: without `hello-recorder`, `depends`, `prebuild` and the `-Fi` flag, the program works and [compiles its preludes](#prelude-snapshot) each time it creates an engine.
 
 A program compiled without lwpt needs the same defines and flags, for WebAssembly also `-dHTTPCLIENT_NO_SOCKETS` ([defines](webassembly.md#what-the-host-lacks)), and these paths:
 
