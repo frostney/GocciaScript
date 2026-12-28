@@ -107,10 +107,11 @@ describe("whole expressions in a type's keys and defaults", () => {
   test("a class with an implements clause, a function as its superclass or a decorator", () => {
     let v1: { [class A implements D {}]: 1; [class extends function () {} {}]: 2; [@a class {}]: 3 } = null as any;
     let v2: (p = class implements D {}, q = class extends Object implements D, E<{ x: 1 }> {}, r?: number) => void = () => {};
+    let v4: (p = class extends function () {} implements D<A, B> {}, q?: number) => void = () => {};
     let v3 = null as { [class implements D {}]: 1; [@a.b(1) @a class B extends (class {}) {}]: 2 };
     type T1 = { [class A implements D {}]: 1; m(p = @a class {}, q: any): void };
     interface I1 { [class extends function () {} {}]: 1; m(p = class implements D {}): void }
-    expect([v1, typeof v2, v3]).toEqual([null, "function", null]);
+    expect([v1, typeof v2, v3, typeof v4]).toEqual([null, "function", null, "function"]);
     expect(f<{ [class A implements D {}]: 1 }>(1)).toBe(1);
     expect(f<{ [class extends function () {} {}]: 1; [@a class {}]: 2 }>(2)).toBe(2);
   });
@@ -143,6 +144,13 @@ describe("whole expressions in a type's keys and defaults", () => {
     type T1 = (q = a<(x: b) => void>/b/g, r = a<A<b.c, 1>>/x/g) => 1;
     expect([v1, typeof v2]).toEqual([null, "function"]);
     expect(f<{ [f<b> / b / c]: 1 }>(1)).toBe(1);
+  });
+
+  test("a division after a list that opens with '<<' and one after the next list, in brackets", () => {
+    let v1: { [(a<<T>(x: T) => c> / c<d> / 1)]: 1; [f(a<<T>() => T> / b, c<d> / 1)]: 2 } = null as any;
+    type T1 = { [(a<<T>(x: T) => c> / c<d> / 1)]: 1 };
+    expect(v1).toBeNull();
+    expect(f<{ [(a<<T>() => T> / c<d> / 1)]: 1 }>(1)).toBe(1);
   });
 
   test("an index signature with modifiers or a typed rest parameter", () => {

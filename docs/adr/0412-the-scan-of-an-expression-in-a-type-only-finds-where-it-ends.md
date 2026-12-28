@@ -4,9 +4,10 @@
 **Area:** `parser`, `types as comments`
 **Refines:** [ADR 0402](0402-a-type-reads-the-expression-in-a-key-or-a-default.md), whose type grammar reads the
 expression in a computed key or a default after a token-level check that refused some whole expressions, and whose
-consequences name nests that took more than linear time; and
+consequences name nests that took more than linear time;
 [ADR 0344](0344-a-committed-type-is-read-by-the-type-grammar.md), whose token-level check reads a type before the
-grammar does
+grammar does; and [ADR 0356](0356-a-skipped-type-declaration-is-read-by-the-type-grammar.md), where that check read the
+expressions of a declaration erased whole first
 **Related:** [#3763](https://github.com/frostney/GocciaScript/issues/3763),
 [#3773](https://github.com/frostney/GocciaScript/issues/3773),
 [Type annotations](../type-annotations.md#code-after-a-complete-type)
@@ -37,7 +38,7 @@ functions in conditionals, templates and asserted types, exponentially: 40 level
 - **A type argument list in the expression ends as TypeScript's parser ends it**
   (`canFollowTypeArgumentsInExpression`), so a `/` after the list divides. A JavaScript file is read the same way. That is
   this engine's own choice: TypeScript's parser reports no fault for `[a<b> /+/g]` in one, and here it is refused in both,
-  so that a type reads alike wherever it stands. The same scan finds the
+  so that an annotation reads alike in both kinds of file. The same scan finds the
   end of an arrow function's parameter default, which runs: there `a < b > /c/d` stays a comparison with a regular
   expression, and a list is what the parse takes for one.
 - **The grammar checks the brackets of what it does not read.** The token-level check no longer reads the expressions of a
@@ -57,7 +58,7 @@ functions in conditionals, templates and asserted types, exponentially: 40 level
 - **The type arguments in a class's `extends` and `implements` clauses are read once,** and the token after them says
   whether they are a call's or the clause's own.
 - **A `<<` that opens a generic function type is never read again as a shift.** The `=>` that made it a list leaves no other
-  reading, so the tokens after it are kept.
+  reading, so the list's own tokens are kept.
 
 Keeping the check in the scan and teaching it each missing form was the alternative. It is what the scan did before, and
 it means two readers of TypeScript's expressions that have to agree.

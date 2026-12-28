@@ -1333,14 +1333,14 @@ type
     procedure SkipKnownPatternKey(const ACloseOffset: Integer);
     function KeyIsBroken(const AStart: Integer): Boolean;
     procedure DropFailedListTokens(const ABefore: TGocciaLexerCheckpoint;
-      const AInClassHead: Boolean);
+      const AListEnd: Integer; const AInClassHead: Boolean);
     function GoalSensitiveTokenFrom(const AFrom: Integer): Integer;
     procedure DropGoalSensitiveTokens(const AFrom: Integer);
     function EndsOutermostList(const AError: TObject): Boolean;
     function SkipPatternKeyExpression(const ADepth: Integer): Boolean;
     function KeyExpressionHolds(const AOffset, AStart, AClose: Integer): Boolean;
-    function SkipTypeArgumentList(
-      const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
+    function SkipTypeArgumentList(const AStarts: TGocciaTypeArgumentStarts;
+      out AClosed: Boolean): TGocciaTypeArgumentUses;
     function CanFollowConstructorTypeArguments(const AGreater,
       AFollower: TGocciaToken): Boolean;
     function CanFollowInstantiationTypeArguments(const AGreater,
@@ -20741,7 +20741,8 @@ end;
 // (ARuns), the default of an arrow function's parameter, a list is what the
 // parse takes for one: `a < b > /[)]/g` compares there. In a class's head
 // (AInClassHead) the list can be the clause's own, `implements D<T> {`, which
-// read as none would be read again from every level of a nest. Never raises.
+// read as none would be read again from every level of a nest. Raises only
+// EGocciaUnpairedGroup, for a scan around it.
 function TGocciaParser.TrySkipTypeExpressionCallTypeArguments(
   var AIndex: Integer; const ALastIndex: Integer;
   const AUseLexer, ARuns, AInClassHead: Boolean;
@@ -21065,8 +21066,9 @@ var
 
   // Probes whether '<' immediately after `async` opens a generic arrow type
   // parameter list (`async <T = number>(y: T) => y`) rather than a relational
-  // comparison (`async < b`). Never raises; FailedAsyncGenericUntil bounds
-  // repeated failing probes over a run of `async <` to O(N) total work.
+  // comparison (`async < b`). Raises only EGocciaUnpairedGroup, for a scan
+  // around it; FailedAsyncGenericUntil bounds repeated failing probes over a
+  // run of `async <` to O(N) total work.
   function AsyncLessOpensTypeParameters(const ALessIndex: Integer): Boolean;
   var
     ScanIndex, AngleDepth, BracketDepth, SavedCurrent: Integer;
@@ -21198,7 +21200,8 @@ var
   // remaining top-level units of this expression, how many unmatched
   // conditional colons follow each candidate `): <return type> =>` colon.
   // Called lazily at most once per SkipTypeExpression invocation so nested or
-  // repeated conditionals stay O(N) overall. Never raises.
+  // repeated conditionals stay O(N) overall. Raises only EGocciaUnpairedGroup,
+  // for a scan around this one.
   procedure BuildConditionalReturnTypeTable(const AStartIndex: Integer);
   var
     Units: array of TConditionalScanUnit;
@@ -22265,7 +22268,10 @@ begin
               // it opens an object: `class extends {a: class {}}.a {}`. A '>'
               // in a head closes its type parameters or its type arguments,
               // and compares nothing: `class<T> {}`, `class extends A<T> {}`.
-              if (ClassHeads > 0) and not (WasNeedsOperand and
+              // The '{' of a function that a class extends opens the function's
+              // body: `class extends function () {} implements I<A, B> {}`.
+              if (ClassHeads > 0) and not InFunctionHeader and
+                 not (WasNeedsOperand and
                  Assigned(PreviousToken) and
                  not (PreviousToken.TokenType in [gttClass, gttGreater,
                    gttRightShift, gttUnsignedRightShift])) then
@@ -24965,10 +24971,14 @@ end;
 // That holds for a list too deep to read as well: the lists inside it are not
 // tried on their own.
 //
+// AClosed tells whether the list has its closing '>', which the cursor is then
+// after, whatever the list can belong to.
+//
 // It lexes under the probes' goal. It raises a lexer error, or the syntax error
 // of a template literal in a pattern's key that nests past the limit.
 function TGocciaParser.SkipTypeArgumentList(
-  const AStarts: TGocciaTypeArgumentStarts): TGocciaTypeArgumentUses;
+  const AStarts: TGocciaTypeArgumentStarts;
+  out AClosed: Boolean): TGocciaTypeArgumentUses;
 const
   CLOSING_WITH_ASSIGN: TGocciaTokenTypeSet = [gttGreaterEqual,
     gttRightShiftAssign, gttUnsignedRightShiftAssign];
@@ -26330,6 +26340,7 @@ var
   end;
 
 begin
+  AClosed := False;
   OwedGreater := 0;
   OwedAssign := False;
   OwedLess := False;
@@ -26337,7 +26348,7 @@ begin
   MemberRunFrom := -1;
   MemberRunEnd := -1;
   PrivateName := -1;
-  SkipList(0, Result);
+  AClosed := SkipList(0, Result);
   FListPrivateName := PrivateName;
 end;
 
@@ -26505,11 +26516,12 @@ var
   Starts: TGocciaTypeArgumentStarts;
   Known, Found: TGocciaTypeArgumentUses;
   Use: TGocciaTypeArgumentUse;
-  SavedDepth: Integer;
-  Raised: Boolean;
+  SavedDepth, ListEnd: Integer;
+  Closed, Raised: Boolean;
 begin
   Result := False;
   Raised := False;
+  Closed := False;
   ATypeArguments := nil;
   AUse := Low(TGocciaTypeArgumentUse);
   SavedCurrent := FCurrent;
@@ -26545,7 +26557,7 @@ begin
       if not (Starts.TryGetValue(FTokens[FCurrent].Span.StartOffset, Known) and
           (Known * AUses = [])) then
       begin
-        Found := SkipTypeArgumentList(Starts) * AUses;
+        Found := SkipTypeArgumentList(Starts, Closed) * AUses;
         for Use := Low(TGocciaTypeArgumentUse) to High(TGocciaTypeArgumentUse) do
           if Use in Found then
           begin
@@ -26573,12 +26585,16 @@ begin
     ATypeArguments := TypeRangesBetween(tsTypeArguments, SavedCurrent, FCurrent)
   else
   begin
+    if Closed then
+      ListEnd := FCurrent
+    else
+      ListEnd := -1;
     FCurrent := SavedCurrent;
     if Assigned(FLexer) then
       if Raised then
         FLexer.RestoreCheckpoint(SavedLexer)
       else
-        DropFailedListTokens(SavedLexer, tauHeritage in AUses);
+        DropFailedListTokens(SavedLexer, ListEnd, tauHeritage in AUses);
   end;
 end;
 
@@ -26591,16 +26607,24 @@ end;
 // square of its depth. So do those of a list in a class's head (AInClassHead),
 // where a '<' is no operator and the clause's own reader goes over them next.
 //
-// All of them stay after a '<<' that opens the head of a generic function type
-// (ReadsGenericFunctionTypeHead): the '=>' of that head makes any other reading
-// of the '<<' an error, and a nest of such lists around a key that is no whole
-// expression would be read twice from every level.
+// All of a list's own tokens stay after a '<<' that opens the head of a generic
+// function type (ReadsGenericFunctionTypeHead): the '=>' of that head makes any
+// other reading of the '<<' an error, and a nest of such lists around a key that
+// is no whole expression would be read twice from every level. What was lexed
+// from AListEnd on, the token after the list, or -1 for a list with no '>', is
+// no part of it: a '/' there can be a division to one reader and start a regular
+// expression to another.
 procedure TGocciaParser.DropFailedListTokens(
-  const ABefore: TGocciaLexerCheckpoint; const AInClassHead: Boolean);
+  const ABefore: TGocciaLexerCheckpoint; const AListEnd: Integer;
+  const AInClassHead: Boolean);
 begin
   if (ABefore.TokenCount < FTokens.Count) and
      IsGenericFunctionTypeLeftShift(FCurrent) then
+  begin
+    if AListEnd >= 0 then
+      DropGoalSensitiveTokens(AListEnd);
     Exit;
+  end;
   if (FKeysScanned = 0) and not AInClassHead then
   begin
     FLexer.RestoreCheckpoint(ABefore);

@@ -3514,9 +3514,8 @@ console.log("Code inside or after a skipped declaration...");
     }, 6250, { bound: 2.8, timeout: 180_000 });
 
     // A type nested 20,000 levels deep still parses in each place: past the
-    // reader's depth limit the run is left to the token-level check, as
-    // ADR 0344 has it for an annotation, so code after a type that deep is
-    // still erased (ADR 0356's consequences).
+    // reader's depth limit only its brackets and a ';' are checked (ADR 0412),
+    // so code after a type that deep is still erased (ADR 0356's consequences).
     const deep = 20_000;
     const nestedArray = "Array<".repeat(deep) + "number" + ">".repeat(deep);
     const nestedObject = "{ a: ".repeat(deep) + "number" + " }".repeat(deep);
@@ -18865,6 +18864,7 @@ const work = (text) => {
       ["asserted keys after divisions that nothing closes", 60, true, { ...inKey, open: "a / b as { [", inner: "a", close: "" }],
       ["asserted keys in type arguments that nothing closes", 60, true, { before: `${names}let v: `, open: "{ [a as b<", inner: "a", close: "", after: ";\n" }],
       ["keys in the bounds of generic arrow functions around a stray ')'", 60, true, { ...inKey, open: "(<T extends { [", inner: "a)", close: "]: 1 }>(x: T) => 1)" }],
+      ["keys in destructured parameters around a stray ')'", 60, true, { ...inKey, open: "({ [", inner: "a)", close: "]: x }) => 1" }],
       ["keys in the superclass's type arguments of classes around a stray ')'", 60, true, { ...inKey, open: "class extends f<{ [", inner: "a)", close: "]: 1 }> {}" }],
       ["keys in an optional call's type arguments that nothing closes", 60, true, { ...inKey, open: "f?.<{ [", inner: "a", close: "" }],
       ["classes with type arguments in their superclass in templates", 30, false, { ...inKey, open: "`${class extends f<{ [", inner: "1", close: "]: 1 }> {}}`" }],
