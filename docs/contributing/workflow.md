@@ -154,6 +154,45 @@ the branch's current head SHA rather than the newest run. The Engine workflow
 (`engine.yml`) can be dispatched the same way; the engine guide's
 [Gate](../engine/README.md#gate) says what it runs and which runs cancel which.
 
+### Adding an engine test
+
+The Engine workflow's tests stand in `scripts/engine/ci`, not in
+`.github/workflows/engine.yml`. The nightly can publish only a commit whose
+workflow files are `main`'s, so a test added to the workflow would rule out
+every commit before it
+([#3824](https://github.com/frostney/GocciaScript/issues/3824)). Change
+`engine.yml` only for the jobs themselves, such as their runners, toolchain or
+artifacts.
+
+| Script | Job | Runs on |
+|---|---|---|
+| `suite.sh` | `suite` | Linux x86-64, with GocciaTestRunner |
+| `engine.sh` | `engine` | Linux x86-64, with the engine's programs built; most tests belong here |
+| `platform-build.sh` | `platform-build` | The runner that builds for one of the other five targets |
+| `platform-library.sh` | `platform-test` | That target's own runner, for C programs that use the shared library |
+| `platform-test.sh` | `platform-test` | That target's own runner |
+
+A test is one block, at the place where it has to run:
+
+```bash
+step "What holds when it passes" <<'STEP'
+scripts/engine/unit-fpc.sh engine \
+  -obuild/some-test scripts/engine/some-test.pas
+timeout 60 build/some-test
+STEP
+```
+
+Its commands run in a bash of their own and stop at the first that fails. The
+error names the test, and the tests after it are left out, except those with
+`--always`. `scripts/engine/ci/step.sh` describes the options.
+
+To run a test on the other targets too, build it in `platform-build.sh` as
+`build/<name>-test` and run it in `platform-test.sh`: the job hands over every
+`build/*-test*`. `$ENGINE_TARGET` names the target. List the files the new
+commands of `suite.sh` and the platform scripts read in
+[`.github/job-plan.yml`](../build-system.md#which-jobs-a-pull-request-runs);
+`engine` already reads all of `scripts/engine`.
+
 ### Bun in the workflows
 
 Workflows install the latest Bun release: use `setup-bun` without a
