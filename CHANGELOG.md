@@ -10,7 +10,7 @@ All notable changes to GocciaScript are documented in this file.
 
 - A Free Pascal project can now depend on the engine's source by version, with [lwpt](https://github.com/frostney/lwpt) 1.0 or later. Its `lwpt.toml` names `gocciascript`, and `lwpt install` and `lwpt build` do the rest. The [embedding guide](https://www.gocciascript.dev/docs/embedding) has a complete `lwpt.toml` to copy (#3671).
 - lwpt also builds, tests and formats GocciaScript itself, in place of `build.pas` and `format.pas`. Its packages replace GocciaScript's own copies of the version, command-line, testing and HTTP client code (#3671).
-- The programs are smaller, because unused code is left out: `GocciaRunner` for macOS arm64 is 16.2 MB, where it was 23.9 MB (#3671).
+- On Linux and macOS the programs are a quarter to a third smaller, because unused code is left out: `GocciaRunner` for macOS arm64 is 16.3 MB, where it was 23.9 MB (#3671).
 
 #### Several engines on one thread
 
