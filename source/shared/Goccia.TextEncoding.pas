@@ -23,6 +23,13 @@ const
 { Raises ETextTooLong for a text of ALength code units past MAX_TEXT_LENGTH:
   the passes over a source count in 32 bits. }
 procedure CheckTextLength(const ALength: Int64);
+{ Whether AChar ends a line of source text: LF, CR, U+2028 or U+2029, the
+  LineTerminator code points of ES2026 12.3 (a CR before an LF ends the same
+  line). Positions (Goccia.SourceSpan), a file's lines as an error shows
+  them (Goccia.TextSemantics) and the lines a multifile input is split at
+  (Goccia.ScriptLoader.Input) all ask this, so they count the same lines
+  (#2949). }
+function IsSourceLineTerminator(const AChar: Char): Boolean; {$IFDEF FPC}inline;{$ENDIF}
 
 function TryDecodeUTF8(const ABytes: TBytes; out AText: string;
   out AErrorOffset: Integer): Boolean;
@@ -92,6 +99,12 @@ const
   UTF8_SIX_BIT_SHIFT = 6;
   UTF8_TWELVE_BIT_SHIFT = 12;
   UTF8_EIGHTEEN_BIT_SHIFT = 18;
+
+function IsSourceLineTerminator(const AChar: Char): Boolean;
+begin
+  Result := (AChar = #10) or (AChar = #13) or (AChar = Char($2028)) or
+    (AChar = Char($2029));
+end;
 
 procedure CheckTextLength(const ALength: Int64);
 begin

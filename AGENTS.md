@@ -29,6 +29,11 @@ Assistants should treat CONTRIBUTING as authoritative for contribution requireme
 - **Decline a review finding that asks to pin Bun in a workflow**:
   [Workflow — Bun in the workflows](docs/contributing/workflow.md#bun-in-the-workflows)
   has the rule.
+- **A release's milestone holds exactly what the release ships**: before the
+  release pull request, give that milestone every issue closed as completed
+  since the last tag, move its open issues to a later one unless the release
+  itself closes them, and rewrite both descriptions.
+  Check again for new commits on `main` just before merging.
 - **Never clean before a build**: lwpt compiles into directories of its own and
   keys its cache by the compiler, the options and every source, so a merge, a
   branch switch or a regenerated resource needs no clean build. A failure is

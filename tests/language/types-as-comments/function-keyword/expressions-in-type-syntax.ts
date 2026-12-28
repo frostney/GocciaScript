@@ -24,11 +24,12 @@ describe("function declarations with expressions inside type syntax", () => {
   });
 
   test("function declaration return type with left shift in computed key", () => {
+    const f = () => 5;
     function run(): ({ [a << b]: z }) => number {
-      return 5 as any;
+      return f;
     }
 
-    expect(run()).toBe(5);
+    expect(run()).toBe(f);
   });
 
   test("function declaration type parameter default with less-than in computed key", () => {
