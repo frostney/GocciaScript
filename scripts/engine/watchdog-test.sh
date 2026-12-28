@@ -65,9 +65,10 @@ count();' "watchdog: 2 frames" $'\n  count line ' $'\n  <script> line 5'
 fi
 
 # the development sampler (GOCCIA_SAMPLE=1) reads the same frames: a run spent in one function attributes its samples
-# to it (#3713)
-printf '%s\n' 'function busy() {' '  let n = 0;' '  for (let i = 0; i < 40000000; i++) n = (n + i) | 0;' '  return n;' '}' \
-  'console.log(busy() !== 1);' > "$D/sample.js"
+# to it (#3713). It runs for a second, not for a number of steps: on a busy machine a run of 50 ms can end before the
+# sampler's thread is given a processor
+printf '%s\n' 'function busy() {' '  let n = 0;' '  const end = Date.now() + 1000;' '  while (Date.now() < end)' \
+  '    for (let i = 0; i < 1000000; i++) n = (n + i) | 0;' '  return n;' '}' 'console.log(busy() !== 1.5);' > "$D/sample.js"
 got=$(GOCCIA_SAMPLE=1 timeout 120 "$ENGINE" "$D/sample.js" 2>&1); rc=$?
 if [ $rc -ne 0 ] || ! grep -Eq '^ +[0-9]+  busy line [0-9]+$' <<<"$got" || ! grep -Eq '^samples [0-9]+, [1-9][0-9]* in a function$' <<<"$got"; then
   fail "GOCCIA_SAMPLE=1: exit $rc, no samples in busy; output: $got"
