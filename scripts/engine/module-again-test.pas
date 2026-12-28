@@ -247,6 +247,13 @@ begin
   StartMain('wake(); "new";');
   Gives('new', 'the entry that ends the earlier one');
   Finish('the entry that was ended');
+  { the same, when the earlier one ran before there was a file of that name }
+  R := Engine.Start(Dir + 'born.mjs', 'await new Promise((done) => { globalThis.wake = done; }); "old";');
+  Check(R.Waiting, 'an entry without a file that waits: ' + R.ErrorMessage);
+  WriteFile('born.mjs', '');
+  R := Engine.Start(Dir + 'born.mjs', 'wake(); "new";');
+  Gives('new', 'the entry that has a file now');
+  Finish('the entry that had none');
   { an import() that chose the earlier module and has not settled when the later one runs }
   StartMain('export const v = "one"; setTimeout(() => { globalThis.chosen = import("./main.mjs"); ' +
     'queueMicrotask(() => { throw new Error("pause"); }); }, 0);');
@@ -324,14 +331,45 @@ begin
   R := Engine.RunPending(-1);
   Fails('the old error', 'the import of an entry that had failed');
   Asks('seen;', 'old', 'the entry that imported one that had failed');
+  { an import() that found an entry that waits }
+  StartWaiting('main.mjs', 'import "host:late-5"; export const v = "found by import()";');
+  StartBeside('waits.mjs', 'globalThis.chosen = import("./main.mjs");');
+  StartBeside('main.mjs', 'export const v = "later";');
+  Supply('host:late-5');
+  Finish('the import() that waited for an entry');
+  Asks('(await chosen).v;', 'found by import()', 'what an import() that waited had found');
   Engine.ModuleFallback := nil;
+end;
+
+{ a limit ends an earlier entry that waits: a module of a cycle with it loads again }
+procedure CheckLimit;
+begin
+  StartMain('import "./member.mjs"; await new Promise(() => {});');
+  Check(R.Waiting, 'an entry in a cycle that waits: ' + R.ErrorMessage);
+  Asks('(globalThis.members ?? 0);', '1', 'the module of the cycle');
+  RunMain('"meanwhile";');
+  Gives('meanwhile', 'the entry after one in a cycle');
+  Engine.MaxInstructions := 100000;
+  R := Engine.Run(Dir + 'other.mjs', 'while (true) {}');
+  Engine.MaxInstructions := 0;
+  Check(R.Aborted = gaInstructionLimit, 'a run that a limit stops: ' + R.ErrorMessage);
+  Asks('(await import("./member.mjs")).member;', '2', 'the module of the cycle after the limit');
 end;
 
 { a virtual module at the address of the entry is another module }
 procedure CheckVirtual;
 var
   Err: UnicodeString;
+  Bytes: TBytes;
+  Code: RawByteString;
 begin
+  Check(Engine.DefineInlineVirtualModule('./covered.mjs=export const v = "covered";', UnicodeString(Dir), Err),
+    'a virtual module at the path of bytecode: ' + Err);
+  Check(Engine.CompileArtifact(Dir + 'covered.mjs', 'import { v } from "./covered.mjs"; v;', Bytes, R),
+    'compiling: ' + R.ErrorMessage);
+  SetString(Code, PAnsiChar(Bytes), Length(Bytes));
+  R := Engine.RunArtifact(Dir + 'covered.gbc', Code);
+  Gives('covered', 'bytecode that imports the virtual module of its name');
   Check(Engine.DefineInlineVirtualModule('./shadowed.mjs="virtual"; export const v = "virtual";', UnicodeString(Dir), Err),
     'a virtual module: ' + Err);
   R := Engine.Run(Dir + 'shadowed.mjs', 'globalThis.shadow = import("./shadowed.mjs"); "own";');
@@ -390,6 +428,9 @@ begin
     WriteFile('cycle.mjs', '');
     WriteFile('waits.mjs', '');
     WriteFile('shadowed.mjs', '');
+    WriteFile('covered.mjs', '');
+    WriteFile('member.mjs', 'import "./main.mjs"; globalThis.members = (globalThis.members ?? 0) + 1; ' +
+      'export const member = members;');
     WriteFile('through.mjs', 'import "./cycle.mjs";');
     WriteFile('data.json', '{ "from": "the file" }');
     WriteFile('back.mjs', 'import { v } from "./main.mjs"; export const seen = () => v;');
@@ -399,6 +440,7 @@ begin
       Engine.OnConsole := Host.Console;
       Profile := Engine.Profile;
       Profile.ShadowRealm := True;
+      Profile.WhileLoop := True;
       Engine.Profile := Profile;
       Engine.ProjectRoot := Dir;
       Engine.SourceKind := gskModule;
@@ -411,6 +453,7 @@ begin
       CheckWhatStays;
       CheckSteps;
       CheckLateModules;
+      CheckLimit;
       CheckVirtual;
       CheckOtherRealm;
       CheckArtifacts;

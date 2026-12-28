@@ -959,8 +959,8 @@ threadvar
   SiteLine, SiteColumn: Integer;
 
   CompletionWanted: Boolean;
-  { the realm that the entry runs in }
-  CompletionRealm: Integer;
+  { the id of the provided entry's record once it is loaded (RunModuleFile), else -1 }
+  CompletionModule: Integer;
   Completion: TValue;
   CompletionRootedGen: Integer;
 
@@ -1056,7 +1056,7 @@ begin
   if FirstInEngine(CompletionRootedGen) then AddRoot(@Completion);
   Completion := VUndefined;
   CompletionWanted := Wanted;
-  CompletionRealm := CurRealm;
+  CompletionModule := -1;
 end;
 
 function EntryCompletion: TValue;
@@ -1064,15 +1064,17 @@ begin
   if SameEngine(CompletionRootedGen) then Result := Completion else Result := VUndefined;
 end;
 
-{ M is the provided entry, compiled to keep its completion value: not an earlier run's under the same path, which may
-  still be evaluating, nor the record a ShadowRealm made of that path, nor a virtual module or a data module there }
+{ M is the provided entry, compiled to keep its completion value: its record once it is loaded, and until then, while
+  nothing evaluates, the one made for its path, which is no virtual or data module's }
 function IsCompletionEntry(M: TModRec): Boolean;
-var P: UnicodeString; Realm: Integer;
+var P: UnicodeString; Id: Integer;
 begin
+  if not CompletionWanted then Exit(False);
+  Id := CompletionModule;
+  if Id >= 0 then Exit(M.Id = Id);
   P := ProvidedPath;
-  Realm := CompletionRealm;
-  Result := CompletionWanted and (P <> '') and (M.Address.Path = P) and not M.Superseded and (M.Realm = Realm) and
-    not M.Address.VirtualKey and (M.Address.ModuleType = '') and (M.Address.ScriptOrigin = '');
+  Result := (P <> '') and (M.Address.Path = P) and not M.Address.VirtualKey and (M.Address.ModuleType = '') and
+    (M.Address.ScriptOrigin = '');
 end;
 
 function ProvidedEntryName(const Path, RunName: UnicodeString): UnicodeString;
@@ -2141,7 +2143,7 @@ begin
   if (M = nil) and not GivenSource and not Address.VirtualKey and (Address.ModuleType = '') and
      SameText(ExtractFileExt(string(Path)), '.gbc') then
     Exit(LoadArtifactModule(Address, M));
-  if (M = nil) and (Address.ScriptOrigin = '') and (Address.ModuleType = '') and
+  if (M = nil) and (Address.ScriptOrigin = '') and (Address.ModuleType = '') and not Address.VirtualKey and
     (ProvidedArtifactPath <> '') and (Path = ProvidedArtifactPath) then
     Exit(LoadArtifactRecord(Address, Path, ProvidedArtifactBytes, M));
   { a settled record whose file changed since it was read loads again (ADR 0139: a newer version, or a retry of
@@ -3539,6 +3541,7 @@ begin
     ClearParsedEntryModule;
   end;
   M.OfRun := Given;
+  if Given then CompletionModule := M.Id;
   Phase := 1;
   if not IsObject(P) then P := EvaluateModule(M);
   PushRoot(P);
@@ -3743,7 +3746,8 @@ const
   IMPORT_FLAGS = 3;
   IMPORT_STACK = 4;        { the frames of the call (StackFramesNow): its failure, found in a job, is located there }
   IMPORT_NUMBER = 5;       { which import() of the engine it is (ImportsMade) }
-  IMPORT_MODULE = 6;       { the module's id, once it is linked; an entry's, from the start }
+  IMPORT_MODULE = 6;       { the module's id, once it is linked or an import() that waits found it; an entry's, from the
+                             start }
   IMPORT_DEPS_LEFT = 7;    { import.defer(): the asynchronous dependencies still evaluating }
   IMPORT_FIELDS = 8;
   { IMPORT_FLAGS }
@@ -3881,12 +3885,11 @@ begin
   if Result = '' then Result := ReferrerFilePath(SourceName);
 end;
 
-{ the module at Address and every module it imports loaded, none of them linked }
-function LoadGraph(const Address: TModuleAddress; var M: TModRec): Boolean;
+{ every module that M imports loaded, none of them linked }
+function LoadGraphOf(M: TModRec): Boolean;
 var L: TList<TModRec>;
 begin
-  Result := LoadModule(Address, M);
-  if not Result or (M.Status <> msNew) then Exit;
+  if M.Status <> msNew then Exit(True);
   L := TList<TModRec>.Create;
   try
     Result := LoadWholeGraph(M, L);
@@ -3894,6 +3897,12 @@ begin
   finally
     L.Free;
   end;
+end;
+
+{ the module at Address and every module it imports loaded, none of them linked }
+function LoadGraph(const Address: TModuleAddress; var M: TModRec): Boolean;
+begin
+  Result := LoadModule(Address, M) and LoadGraphOf(M);
 end;
 
 { An attempt that waits has loaded what its walk reached, and that walk stops at a module that is loaded already. One of
@@ -4000,11 +4009,21 @@ begin
   end;
 end;
 
+{ the earlier run's entry that an import() found before it waited, which it goes on with (EarlierEntry), or nil }
+function FoundEarlierEntry(Rec: Integer): TModRec;
+var V: TValue;
+begin
+  V := ImportField(Rec, IMPORT_MODULE);
+  if not IsInt(V) then Exit(nil);
+  Result := Mods[IntOf(V)];
+  if not Result.EarlierEntry then Result := nil;
+end;
+
 { loads and links a dynamic import's module, then evaluates it (ContinueDynamicImport), or only loads it and what it
   imports (a PreloadModule); its record is rooted at Rec }
 procedure ContinueImport(Rec: Integer);
 var J: Integer; M: TModRec; Ref, Spec, Text, LinkSource, CallFrames: UnicodeString; G: TRecordSet; R, St: TValue;
-  Loaded, ForHost, Waits, FromSource, Preloads: Boolean; A: TLoadAttempt;
+  Loaded, ForHost, Waits, FromSource, Preloads, Found: Boolean; A: TLoadAttempt;
   Address: TModuleAddress; LinkLine, LinkColumn: Integer; Rules: TLoadRules;
 begin
   if ImportHas(Rec, IMPORT_ENTRY) then
@@ -4041,14 +4060,22 @@ begin
   BeginAttempt(A, ForHost, Rules);
   try
     ImportComputed := ImportHas(Rec, IMPORT_COMPUTED);
+    M := FoundEarlierEntry(Rec);
+    Found := M <> nil;
     { the source phase (Source Phase Imports, ContinueDynamicImport): the module loaded, not linked or evaluated }
     SourcePhaseRequest := FromSource;
     try
-      Address := ResolveRequest(Spec, Ref);
+      if not Found then Address := ResolveRequest(Spec, Ref);
     finally
       SourcePhaseRequest := False;
     end;
-    if Preloads then Loaded := LoadGraph(Address, M)
+    if Found then
+    begin
+      if Preloads or FromSource then
+        Loaded := (not RequestsUnloaded(M) or LinkRequests(M)) and (FromSource or LoadGraphOf(M))
+      else Loaded := LoadRest(M);
+    end
+    else if Preloads then Loaded := LoadGraph(Address, M)
     else if FromSource then
     begin
       if NativeModuleHasNoSource(Address) then
@@ -4062,6 +4089,7 @@ begin
   end;
   if not Loaded and Waits then
   begin
+    if M <> nil then SetImportField(Rec, IMPORT_MODULE, MkInt(M.Id));
     WaitForSource(Rec);
     Exit;
   end;
@@ -4617,9 +4645,9 @@ begin
   if not NestedMayReadImportMeta(M.Tpl) then SetRoot(M, rMeta, VUndefined);
 end;
 
-{ the entries of earlier runs that have ended let go of what they held when nothing but their own run ever asked for them.
-  One that was imported stays as it is: what linked with it, or waits to, reads its cells. One that still waited when a
-  later run took its address is looked at again at each run after it }
+{ the entries of earlier runs that have ended let go of what they held when nothing but their own run ever asked for
+  them. One that was imported stays as it is: what linked with it, or waits to, reads its cells. One that still waited
+  when a later run took its address is looked at again at each run after it }
 procedure ReleaseEarlierEntries;
 var M: TModRec;
 begin
@@ -4687,10 +4715,12 @@ begin
   end;
 end;
 
-{ M goes, as an abort cut it short; an earlier run's entry that had gone already is not what its importers keep }
-procedure SupersedeCut(M: TModRec);
+{ M goes, as an abort cut it short. An earlier run's entry had gone already, but goes only now for its importers, which
+  kept it, and for SupersedeWithThem }
+procedure SupersedeCut(M: TModRec; var WasSuperseded: TArray<Boolean>);
 begin
   M.EarlierEntry := False;
+  WasSuperseded[M.Id] := False;
   Supersede(M);
 end;
 
@@ -4710,14 +4740,14 @@ begin
     if I >= RecordMark then
     begin
       if M.Errored or not (M.Status in [msNew, msLinked, msEvaluated]) or ((M.Status = msNew) and (M.RequestsState = 1))
-      then SupersedeCut(M);
+      then SupersedeCut(M, WasSuperseded);
     end
     { an earlier run's record: a link the aborted work left halfway (no finished operation leaves these states), or an
       evaluation it started (a deferred namespace's, a record an earlier run linked) that did not finish, which the
       abort ended with its error or left waiting. One an earlier run left waiting is not this abort's. }
     else if (M.Status = msLinking) or ((M.Status = msNew) and (M.RequestsState = 1)) or ((M.EvalStart > EvalMark) and
       ((M.Status in [msEvaluating, msEvaluatingAsync]) or (M.Errored and (M.Status = msEvaluated)))) then
-      SupersedeCut(M);
+      SupersedeCut(M, WasSuperseded);
   end;
   SupersedeWithThem(WasSuperseded);
 end;
@@ -4741,7 +4771,7 @@ begin
     M := Mods[I];
     if not M.CutShort or (M.Superseded and not M.EarlierEntry) then Continue;
     SetRoot(M, rError, RootAt(TempTop - 1));
-    SupersedeCut(M);
+    SupersedeCut(M, WasSuperseded);
   end;
   PopRoots(1);
   SupersedeWithThem(WasSuperseded);
