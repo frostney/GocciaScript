@@ -19,7 +19,12 @@ describe("a division after a match expression", () => {
     expect(h()).toBe(2);
   });
 
-  test("after a call and in a method named match (guard)", () => {
+  test("after an operator in an object literal", () => {
+    const f = (p = { a: 2 * match (4) { 4: 6; default: 2; } / 2 }) => p.a;
+    expect(f()).toBe(6);
+  });
+
+  test("in a method named match", () => {
     const f = (g = { match(x) { if (1) /[}"]/.test(x); return 7; } }) => g;
     expect(f().match("}")).toBe(7);
   });

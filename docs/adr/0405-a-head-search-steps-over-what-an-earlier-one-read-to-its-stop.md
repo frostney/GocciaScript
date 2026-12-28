@@ -19,7 +19,7 @@ its kind open. In a nest whose levels each lack one closing bracket, that is a b
 there it still has brackets open: a closing bracket is paired with the last opening one, whatever their kinds. ADR 0388
 keeps only the last group open there. The groups around it end past the stop, so the next search read them again,
 token by token, and part of every level was read once for each head around it. With 2,000 elements a level, one parse
-of 200 levels took 2.4 to 3.9 times as long as one of 100.
+of 200 levels took 2.9 to 3.5 times as long as one of 100.
 
 Three designs were compared:
 
@@ -46,12 +46,13 @@ Three designs were compared:
   stop. A group kept from the same bracket goes first. The search takes the span's brackets and state at its own
   depths. The state of the depths below needs no comparison: the reader keeps one state per bracket depth, and inside
   a bracket it reads what is around it only through the context.
-- **An answer that needs a token inside a span is read again.** Where a type is still open at the stop, the reader
+- **An answer that needs a token stepped over is read again.** Where a type is still open at the stop, the reader
   goes on in it without the tokens before the stop. A type ends or goes on by its last tokens, and a closing bracket
-  is one of them, so only three questions can look back past the stop: whether a `):` is a signature's, before an `is`;
-  whether a `>` closes a generic function type's parameters, before a line break and a `(`; and whether a name takes
-  an `extends` on the next line. A search that asks one of them there keeps nothing more and runs once more, stepping
-  over no span.
+  is one of them, so only four questions can look back past the stop: whether a `):` is a signature's, before an `is`;
+  whether a `>` closes a generic function type's parameters, before a line break and a `(`; whether a name takes an
+  `extends` on the next line; and whether the group before a `=>` in a return type held a function type's parameters
+  (ADR 0401). The last also needs the tokens of a group stepped over whole. A search that asks one of them there keeps
+  nothing more and runs once more, stepping over nothing an earlier search kept.
 - **The B.3.5 search steps over no span, and ends at any closing bracket at its own depth.** It does not stop at an
   unmatched bracket inside another, so each bracket an earlier one passed is a whole group to it, or one that reaches
   the end; past a span it would read the closing brackets after the stop again. At its own depth it ended at a `)`
@@ -73,8 +74,9 @@ Three designs were compared:
   of the levels inside, so the copies are at most of the order of D² small records. The parse's nesting limit of
   1,024 brackets bounds D, which makes them at most a fixed multiple of the number of heads. The bound rests on that
   limit and on the reader keeping its state per depth.
-- A nest is still read in part again by each search where each level asks one of the three questions above right after
-  a stop inside a type. That takes a malformed type in every level.
+- A nest is still read again by each search where each level asks one of the four questions above of tokens stepped
+  over. The first three take a malformed type in every level, the last an arrow function whose return type ends in a
+  group that an inner search read.
 - The two binary searches of the lexed `/` tokens (`SlashRun`) stay one pair for each bracket that has a group or a
   span, as in ADR 0388. Their number falls with the brackets the searches read, and this change adds no structure
   for them.

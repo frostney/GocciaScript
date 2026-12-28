@@ -56,12 +56,20 @@ Four designs were compared:
 - **The reader follows heads to their bodies.** It follows a `function` or method head (its `*`, name, type parameters,
   parameters and return type), a class head (its name, type parameters and heritage), an interface's (its name, type
   parameters and `extends` list) and a `match` head to the `{` of the body, and tells an expression from a declaration
-  by the token before the head. The `}` of a declaration's body ends no operand; the `}` of an expression's does.
+  by whether an operand is still to come where the head, its `async` or its first decorator starts. The `}` of a declaration's body ends no operand; the `}` of an expression's does.
 - **What it follows is kept per bracket depth.** Each depth has its own head, its own declaration (the binding, its type
   and its initializer), its own count of open conditionals and its own body. So a bracket inside a head, such as a
   parameter's default, changes nothing for the head around it; a comma inside type arguments, or a `{` inside a return
   type, ends nothing; and a `:` after a `)` starts a return type only where no conditional is waiting for its `:`. A
-  line break that ends a statement ends its declaration as a `;` does.
+  line break that ends a statement ends its declaration as a `;` does. The class heads and the arrow functions with a
+  concise body that are still open are two stacks beside the depths.
+- **A type ends an operand where the parse ends the type.** The reader follows the type of an `as` or `satisfies`, of a
+  declaration and of a return type to its last token, so a `/` after `as const`, `as void` or `): (A | B) => x` reads as
+  after any other operand, and a `>=`, `>>=` or `>>>=` closes type arguments as the parse splits it.
+- **A `:` after a group in a conditional is read both ways until one is certain.** `c ? (x): Map<A, B> => x : 0` and
+  `c ? (x) : a < b, y` differ only at a `=>`. Where the reader would end the expression, at a `,` after a `<` or at a
+  line break after a word that may be a type operator, it keeps what that ends, and puts it back when a `=>` shows that it
+  read a return type.
 - **The reader follows the kind of function.** A scan starts with the parse's own (`FInAsyncFunction`,
   `FInGeneratorFunction`, `FFunctionDepth`) and keeps its own copy, which the bracket stack puts back at each closing
   bracket. A function or method body takes its head's kind, async after `async` and a generator after `*`. An arrow
@@ -84,7 +92,8 @@ Four designs were compared:
 - **A type operator at a line end in a return type (#3608).** In the scan for an arrow's body, a line break after
   `keyof`, `unique`, `readonly`, `infer` or `is` that follows a `):` ends nothing when a return type read from that `:`
   reaches a `=>`, as the parse reads it. Where it does not, the word is a name, as `keyof` is in JavaScript, and the
-  line break may end the expression. The return type is read once for each such `:`, not once for each line.
+  line break may end the expression. The return type is read once for each such `:`, not once for each line, and
+  only up to a token no return type goes past (`=`, `,` or `;` outside its brackets).
 - **An assertion on a `for` head's target** is read token by token, so that the reader finds the `of` after its type.
 
 ## Consequences
@@ -101,5 +110,10 @@ Four designs were compared:
   division and the parse a regular expression, is gone.
 - `asserts` at the end of a line begins no assertion in TypeScript, so a nested return type ending a line with it is
   still refused, as TypeScript refuses it.
-- The reader does a constant amount of work per token, and what it keeps is bounded by the scans' bracket stack and the
-  arrow functions whose concise bodies are open.
+- **One form is still read otherwise than the parse reads it.** In a `case`'s conditional whose first arrow function has a
+  function type as its return type, `case c ? (x): (y: T) => U => z : class {} / 2:`, only the second `:` shows that
+  `(y: T) => U` was a type. The reader takes it for the conditional's second branch, so the `/` starts a regular
+  expression there. `main` ran such a program; parentheses around `(y: T) => U` make it run.
+- The reader does a constant amount of work per token, but for two reads: a return type once per `:` before it (#3608),
+  and the group before a `=>` that may be a function type's, once. What it keeps is bounded by the scans' bracket stack,
+  the class heads and the arrow functions whose concise bodies are open.
