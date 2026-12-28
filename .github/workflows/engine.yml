@@ -153,7 +153,7 @@ jobs:
         run: |
           scripts/library/program-as-library.sh testrunner source/app/GocciaTestRunner.dpr
           build/library/GocciaTestRunner -P tests --timeout=0 --silent --output=engine-library-test-results.json
-          for test in jit-thread-test jit-limits-test several-engines-test sandbox-host-jit-test jit-permissions-test; do
+          for test in jit-thread-test jit-limits-test several-engines-test sandbox-host-jit-test jit-permissions-test lazy-bytecode-bodies-test; do
             scripts/library/program-as-library.sh testrunner "scripts/engine/$test.pas"
           done
           export GOCCIA_JIT=1
@@ -161,6 +161,7 @@ jobs:
           GOCCIA_JIT_HOT=1 timeout 120 build/library/jit-thread-test
           GOCCIA_JIT_HOT=1 timeout 300 build/library/several-engines-test
           timeout 60 build/library/sandbox-host-jit-test
+          timeout 120 build/library/lazy-bytecode-bodies-test
           timeout 20 build/library/jit-permissions-test
           timeout 900 python3 scripts/engine/jit-limits-test.py build/library/jit-limits-test scripts/engine/jit-limits
 
@@ -832,6 +833,8 @@ jobs:
           scripts/engine/unit-fpc.sh engine \
             -obuild/lazy-bytecode-bodies-test scripts/engine/lazy-bytecode-bodies-test.pas
           timeout 60 build/lazy-bytecode-bodies-test
+          GOCCIA_JIT_HOT=1 timeout 60 build/lazy-bytecode-bodies-test
+          GOCCIA_JIT=0 timeout 60 build/lazy-bytecode-bodies-test
 
       - name: Embedders can opt in to Vitest with module-only tests
         run: |
