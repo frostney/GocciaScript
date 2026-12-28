@@ -928,7 +928,7 @@ Every application in `source/app` embeds the engine through `TGocciaEngine`, exc
 
 ## Application Base Class
 
-`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without a CLI dependency: `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
+`TGocciaApplication` (`Goccia.Application`) gives a host application the standard lifecycle without the command-line layer of `source/app` (it takes `TCLIUsageError` and its exit code from lwpt's `cli` package, so it needs [`-dCLI_UNICODE_STRINGS`](#building-an-embedding)): `RunApplication` creates it, calls `Execute`, routes an exception to the virtual `HandleError`, and returns the exit code (0 success, 1 error, 2 for a `TCLIUsageError`).
 
 ```pascal
 type

@@ -78,7 +78,7 @@ A body that does not decode (malformed, cut short, a wrong checksum, or more tha
 
 HTTPS uses SecureTransport on macOS, SChannel on Windows, and OpenSSL on Linux. On Linux the first HTTPS request loads OpenSSL once for the whole process, so concurrent first requests share that load. If OpenSSL is missing, every HTTPS request rejects with a `TypeError` saying that HTTPS requires OpenSSL.
 
-With OpenSSL each new connection reads the trust store, so a changed `SSL_CERT_FILE` or `SSL_CERT_DIR`, or a CA file replaced at the same path, holds from the next connection on ([ADR 0396](adr/0396-each-https-connection-reads-the-trust-store.md)). No TLS session is kept for a later connection.
+With OpenSSL the process reads the trust store once, and again for the next connection after `SSL_CERT_FILE` or `SSL_CERT_DIR` changes, the CA file is changed or replaced, or a certificate is added to or removed from a directory that `SSL_CERT_DIR` names ([ADR 0414](adr/0414-an-https-connection-reads-the-trust-store-again-only-after-a-change.md)). A certificate overwritten in place inside such a directory can keep its old content until the next such change or a restart: replace the file by renaming a new one over it. No TLS session is kept for a later connection.
 
 ### Network capability
 

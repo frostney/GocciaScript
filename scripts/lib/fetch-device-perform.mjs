@@ -172,9 +172,10 @@ async function allowedAddresses(net, url, method, signal) {
     throw new DeviceError(CLIENT_MESSAGES.destinationRefused, scope);
   }
   let candidates;
+  const name = host.replace(/\.$/, '');
   if (parseIPAddress(host)) candidates = [host];
-  else if (host === 'localhost' || host.endsWith('.localhost')) candidates = LOCALHOST_ADDRESSES;
-  else if (host === 'invalid' || host.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
+  else if (name === 'localhost' || name.endsWith('.localhost')) candidates = LOCALHOST_ADDRESSES;
+  else if (name === 'invalid' || name.endsWith('.invalid')) throw new DeviceError(CLIENT_MESSAGES.invalidName(host));
   else {
     try {
       const entries = await beforeAbort(dns.lookup(host, { all: true, verbatim: true }), signal);
