@@ -364,9 +364,10 @@ type
     function Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
   end;
 
-  { a vi.mock module: the address its call names, which its record is kept under, and its source }
+  { a vi.mock module: the address its call names, which its record is kept under, the real path of the file there
+    ('' without one) and its source }
   TMockModule = record
-    Address, Source: UnicodeString;
+    Address, RealPath, Source: UnicodeString;
   end;
 
 function TMockResolver.Resolve(const ASpecifier: string; out AAddress, ARealPath: string): Boolean;
@@ -379,8 +380,8 @@ begin
 end;
 
 threadvar
-  { the vi.mock modules, each by MockKey of its address and of the real path of the file there (FindMock) }
-  MockModules: TDictionary<UnicodeString, TMockModule>;
+  { the vi.mock modules by MockKey of their address, and by the real path of their file (FindMock) }
+  MockModules, MockFiles: TDictionary<UnicodeString, TMockModule>;
   { the name the test file the mocks were hoisted from was compiled under, which each mock module is compiled under
     too: its factory stands at the line and column it was written at there (Goccia.Vitest.MockHoist) }
   MockSourceName: UnicodeString;
@@ -2371,14 +2372,16 @@ begin
 end;
 
 { the vi.mock module of the file at Key, however Key names it: through a symbolic link or a Windows short name too
-  (docs/testing-api.md) }
+  (docs/testing-api.md). Two files whose names differ only in case stay apart, as Goccia.Modules's FindModule keeps
+  their records }
 function FindMock(const Key: UnicodeString; out Mock: TMockModule): Boolean;
 var RealPath: UnicodeString;
 begin
   if MockModules = nil then Exit(False);
-  if MockModules.TryGetValue(MockKey(Key), Mock) then Exit(True);
   RealPath := HostRealFilePath(Key);
-  Result := (RealPath <> '') and MockModules.TryGetValue(MockKey(RealPath), Mock);
+  if (RealPath <> '') and MockFiles.TryGetValue(RealPath, Mock) then Exit(True);
+  Result := MockModules.TryGetValue(MockKey(Key), Mock) and ((RealPath = '') or (Mock.RealPath = '') or
+    SameHostFileIdentity(string(RealPath), string(Mock.RealPath)));
 end;
 
 { the module Key as its Provider, or without one the fallback, answers for it }
@@ -5780,15 +5783,6 @@ end;
 function RunHoistedMocks(const FileName: string): Boolean;
 var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Path: string; Source: UnicodeString;
   Mock: TMockModule; SavedResolver: TModuleResolver;
-
-  { an address the list holds twice keeps its first entry, as the list's lookup did }
-  procedure AddMock(const Address: string);
-  var Key: UnicodeString;
-  begin
-    Key := MockKey(UnicodeString(Address));
-    if not MockModules.ContainsKey(Key) then MockModules.Add(Key, Mock);
-  end;
-
 begin
   Result := True;
   if (HoistFile = '') or (HoistFile <> FileName) then Exit;
@@ -5821,13 +5815,18 @@ begin
   if Length(Mocks) = 0 then Exit;
   MockSourceName := UnicodeString(FileName);
   if not Assigned(MockModules) then
+  begin
     MockModules := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
+    MockFiles := TDictionary<UnicodeString, TMockModule>.Create(TSeededUnicodeStringComparer.Create);
+  end;
+  { an address the list holds twice keeps its first entry, as the list's lookup did }
   for I := 0 to High(Mocks) do
   begin
     Mock.Address := UnicodeString(Mocks[I].Address);
+    Mock.RealPath := UnicodeString(Mocks[I].RealPath);
     Mock.Source := UnicodeString(Mocks[I].Source);
-    AddMock(Mocks[I].Address);
-    if Mocks[I].RealPath <> '' then AddMock(Mocks[I].RealPath);
+    if not MockModules.ContainsKey(MockKey(Mock.Address)) then MockModules.Add(MockKey(Mock.Address), Mock);
+    if Mock.RealPath <> '' then MockFiles.AddOrSetValue(Mock.RealPath, Mock);
   end;
 end;
 
@@ -6654,6 +6653,8 @@ begin
   ReadPolicy := nil;
   MockModules.Free;
   MockModules := nil;
+  MockFiles.Free;
+  MockFiles := nil;
   HoistFile := '';
   MockSourceName := '';
   HoistSource := '';

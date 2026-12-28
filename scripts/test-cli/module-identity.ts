@@ -174,6 +174,34 @@ export function verifyModuleIdentity() {
       'vi.mock("./real/mocked.mjs", () => ({ v: 2 }));', 'vi.unmock("./linked/mocked.mjs");');
     for (const name of ["mock-by-link", "mock-of-link", "unmock-by-link"])
       run(TESTRUNNER, "-P", "--no-progress", `${name}.test.js`);
+    // every name reaches one record, whose factory runs once
+    write("mock-once.test.js", [
+      'import { vi } from "vitest";',
+      'import * as direct from "./real/mocked.mjs";',
+      'import * as linked from "./linked/mocked.mjs";',
+      'vi.mock("./linked/mocked.mjs", () => ({ v: (globalThis.factoryRuns = (globalThis.factoryRuns ?? 0) + 1) }));',
+      'test("mock", async () => {',
+      "  expect(direct === linked && direct === (await import(\"./linked/mocked.mjs\"))).toBe(true);",
+      "  expect([direct.v, globalThis.factoryRuns]).toEqual([1, 1]);",
+      "});",
+    ]);
+    run(TESTRUNNER, "-P", "--no-progress", "mock-once.test.js");
+    // two files whose names differ only in case are two modules, where the volume keeps such names apart
+    write("real/twin.mjs", ["export const v = 1;"]);
+    if (!existsSync(join(real, "TWIN.mjs"))) {
+      write("real/TWIN.mjs", ["export const v = 1;"]);
+      for (const mocked of ["./real/twin.mjs", "./linked/twin.mjs"]) {
+        write("mock-twin.test.js", [
+          'import { vi } from "vitest";',
+          'import { v as lower } from "./real/twin.mjs";',
+          'import { v as upper } from "./real/TWIN.mjs";',
+          'import { v as upperLinked } from "./linked/TWIN.mjs";',
+          `vi.mock("${mocked}", () => ({ v: 2 }));`,
+          'test("mock", () => { expect([lower, upper, upperLinked]).toEqual([2, 1, 1]); });',
+        ]);
+        run(TESTRUNNER, "-P", "--no-progress", "mock-twin.test.js");
+      }
+    }
     write("real/mock-throws.test.js", [
       'import { vi } from "vitest";',
       'import { v } from "./mocked.mjs";',
