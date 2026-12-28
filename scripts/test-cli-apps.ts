@@ -29134,23 +29134,29 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
         throw new Error(`${label} --max-stack=100: expected the RangeError at ${file}, got exit ${exitCode}:\n${out}`);
     }
 
-    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file
+    // a data file the host parses: a refusal no script can catch ends the step as the spent memory limit, at the file.
+    // One long array is refused before it grows; many short ones take the live heap past the limit
     const dataDir = join(tmp, "data");
     mkdirSync(dataDir);
     for (const [name, source] of Object.entries(common)) writeFileSync(join(dataDir, name), source);
     const big = `{"big": [${Array(3_000_000).fill("0").join(",")}]}`;
     writeFileSync(join(dataDir, "big.json"), big);
     writeFileSync(join(dataDir, "bigman.json"), `{"host:big": {"type": "json", "content": ${big}}}`);
-    for (const [label, args, file] of [
-      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json"],
-      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json"],
-      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json"],
-      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json"],
+    writeFileSync(join(dataDir, "arrays.json"), `{"many": [${Array(300_000).fill("[0]").join(",")}]}`);
+    const grown = /Fatal error: An allocation of (\d+) bytes does not fit under the memory limit of 16777216 bytes\n/;
+    const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/;
+    for (const [label, args, file, ending] of [
+      ["Runner --globals data", [RUNNER, "--max-memory=16777216", "--globals=big.json", "main.js"], "big.json", grown],
+      ["Runner --globals many arrays", [RUNNER, "--max-memory=16777216", "--globals=arrays.json", "main.js"], "arrays.json", live],
+      ["Runner --modules data", [RUNNER, "--max-memory=16777216", "--modules=bigman.json", "main.js"], "bigman.json", grown],
+      ["TestRunner --globals data", [TESTRUNNER, "--no-progress", "--max-memory=16777216", "--globals=big.json", "main.test.js"], "big.json", grown],
+      ["BenchmarkRunner --modules data", [BENCHRUNNER, "--no-progress", "--max-memory=16777216", "--modules=bigman.json", "main.bench.js"], "bigman.json", grown],
     ] as const) {
       const { exitCode, stdout, stderr } = run([...args], dataDir);
       const out = stdout + stderr;
-      const live = /Fatal error: Live heap of (\d+) bytes exceeds the memory limit of 16777216 bytes\n/.exec(out);
-      if (exitCode !== 1 || !live || Number(live[1]) <= 16777216 ||
+      const bytes = Number(ending.exec(out)?.[1]);
+      // a refused growth is smaller than the limit it does not fit under; a live heap past it is larger
+      if (exitCode !== 1 || !(ending === live ? bytes > 16777216 : bytes > 0 && bytes < 16777216) ||
           !out.includes(`  --> ${join(dataDir, file)}\n`) || out.includes("ENTRY RAN"))
         throw new Error(`${label} --max-memory: expected the spent memory limit at ${file}, got exit ${exitCode}:\n${out}`);
     }
@@ -29214,7 +29220,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     writeFileSync(join(configDataDir, "goccia.json"), JSON.stringify({ modules: "./bigman.json" }));
     const configData = run([RUNNER, "--max-memory=16777216", "main.js"], configDataDir);
     if (configData.exitCode !== 1 || !configData.stdout.includes(`  --> ${join(configDataDir, "bigman.json")}\n`) ||
-        !configData.stdout.includes("Fatal error: Live heap of "))
+        !grown.test(configData.stdout))
       throw new Error(`Runner, a config's data manifest under --max-memory: expected the spent limit at bigman.json, got exit ${configData.exitCode}:\n${configData.stdout}${configData.stderr}`);
     // a config that a config extends, whose own parse spends the limit, is named, not the config that extends it
     const extendsDir = join(dataDir, "extends");
@@ -29224,7 +29230,7 @@ await section("Runner, TestRunner and BenchmarkRunner: what a file loads before 
     writeFileSync(join(extendsDir, "goccia.json"), JSON.stringify({ extends: "./base.json" }));
     const extended = run([RUNNER, "--max-memory=16777216", "main.js"], extendsDir);
     if (extended.exitCode !== 1 || !extended.stdout.includes(`  --> ${join(extendsDir, "base.json")}\n`) ||
-        !extended.stdout.includes("Fatal error: Live heap of "))
+        !grown.test(extended.stdout))
       throw new Error(`Runner, an extended config under --max-memory: expected the spent limit at base.json, got exit ${extended.exitCode}:\n${extended.stdout}${extended.stderr}`);
 
     // a small set-up that fits under a small limit still runs: what it keeps stays counted, and leaves room
