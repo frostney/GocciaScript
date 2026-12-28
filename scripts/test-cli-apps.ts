@@ -23259,6 +23259,22 @@ await section("Loader: a virtual module's bytes keep an unpaired surrogate as EF
     const virtOut = virt.stdout.toString();
     if (virt.exitCode !== 0 || !containsLine(virtOut, "KEPT") || !virtOut.includes("REFUSED Module not found"))
       throw new Error(`A virtual module's import with a surrogate and .. should name no other module: ${virtOut}${virt.stderr.toString()}`);
+    // nor does a well-formed import in a module whose own address has the
+    // surrogate reach the working directory's file of that name
+    const virtFrom = join(tmp, "config-module-virtual-malformed-referrer");
+    mkdirSync(join(virtFrom, "sub"), { recursive: true });
+    writeFileSync(join(virtFrom, "y.js"), 'export default "HOST";\n');
+    writeFileSync(
+      join(virtFrom, "sub", "goccia.json"),
+      '{"module": ["mem:/dir\\ud800/a.js=export const r = import.meta.resolve(\'../y.js\'); ' +
+        "export const p = import('../y.js').then(m => 'LOADED ' + m.default, e => 'REFUSED ' + e.message);\", " +
+        '"mem:/y.js=export default \'Y\';"]}\n',
+    );
+    writeFileSync(join(virtFrom, "sub", "app.mjs"), 'import { r, p } from "mem:/dir\\uD800/a.js";\nconsole.log(r === "mem:/dir\\uD800/../y.js" ? "KEPT" : "RESOLVED " + r);\nconsole.log(await p);\n');
+    const from = spawnSync([resolve(RUNNER), "app.mjs", "--allow-read=.."], { cwd: join(virtFrom, "sub"), stdout: "pipe", stderr: "pipe" });
+    const fromOut = from.stdout.toString();
+    if (from.exitCode !== 0 || !containsLine(fromOut, "KEPT") || !fromOut.includes('REFUSED Module not found: "../y.js"'))
+      throw new Error(`An import in a virtual module whose address has a surrogate should load no host file: ${fromOut}${from.stderr.toString()}`);
     // in sandbox mode import.meta.resolve keeps the surrogate's place as
     // %EF%BF%BD and the `..` after it, as outside the sandbox (ADR 0372)
     const sbxDir = join(tmp, "sandbox-resolve-surrogate");

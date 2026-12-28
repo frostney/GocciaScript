@@ -3704,7 +3704,9 @@ begin
     end;
     { the module beside one the host supplied is the host's as well, never a file of the working directory }
     if FallbackMaySupply(Candidate) then Exit(ResolvedByFallback(Candidate, Spec, Referrer, Resolved));
-    if IsFallbackName(Referrer) then
+    { an address with a malformed name in it, the referrer's own included, names no module but one registered as it is;
+      the specifier alone would name a file of the working directory (ADR 0372) }
+    if IsFallbackName(Referrer) or HostPathIsMalformed(Candidate) then
     begin
       Resolved := 'Module not found: "' + ShownSpecifier(Spec) + '"';
       Exit(-1);
