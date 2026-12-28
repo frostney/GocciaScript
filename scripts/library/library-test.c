@@ -5,7 +5,8 @@
    builds, except the one that unloads the library. A failed check ends the program at once with status 1 and a message
    that names the case and says what was expected and what came instead.
 
-   To add a case: write a `static void name(void)` that uses `lib` and the helpers below, and put it in CASES. */
+   To add a case: write a `static void name(void)` that uses `lib` and the helpers below, and put it in CASES. `library-test-loaded
+   <library> --case <n>` runs the one at place n of it, from 0 on, and ends with status 2 when there is none. */
 
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -1010,7 +1011,7 @@ static void values_made_and_read(void) {
   WORKS(goccia_set, engine, object, SIZED("name"), items[3]);
   WORKS(goccia_define_global, engine, SIZED("host"), object);
   expect(engine, GOCCIA_OK, "host.name", "x");
-  expect(engine, GOCCIA_THROWN, "host = 1", "TypeError: Assignment to constant variable.");
+  expect(engine, GOCCIA_THROWN, "host = 1", "TypeError: Assignment to constant variable 'host'");
   /* new */
   WORKS(goccia_construct, engine, evaluate(engine, "(class { constructor(...a) { this.sum = a.join('+') } })"), items, 4, &value);
   expect_property(engine, value, "sum", "++true+x");
@@ -2294,6 +2295,16 @@ int main(int argc, char **argv) {
   );
 #endif
   report_jit();
+  if (bytecode_path && strcmp(bytecode_path, "--case") == 0) {
+    i = argc > 3 ? strtoul(argv[3], NULL, 10) : 0;
+    if (i >= sizeof CASES / sizeof CASES[0]) return 2;
+    atomic_store(&current_case, CASES[i].name);
+    bytecode_path = NULL;
+    CASES[i].run();
+    expect_settings("the case", host);
+    printf("case %d, %s, passed\n", (int)i, CASES[i].name);
+    return 0;
+  }
   for (i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
     atomic_store(&current_case, CASES[i].name);
     printf("%s\n", CASES[i].name);
