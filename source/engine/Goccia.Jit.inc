@@ -1786,7 +1786,8 @@ end;
   changed), -1 a throw pending. Fr^.PC is past the instruction. }
 { XJitNew's field initializer for constructor T (its closure in R[A], this in R[A + 1], Argc arguments from
   R[A + 2]): the initializer's compiled code called in a frame of its own above the constructor's registers
-  (XPushFieldInit's place). 1 done, -1 a throw pending, 0 not taken (nothing changed: RunFieldInit's) }
+  (XPushFieldInit's place). 1 done, -1 a throw pending, 0 not taken (RunFieldInit's: only the constructor's
+  registers past its arguments were set undefined, as its frame would set them) }
 function XJitFieldInit(Fr: PFrame; A: Integer; T: PFuncTemplate; Argc: Integer): Integer;
 var C, V: TValue; O: PObj; FT: PFuncTemplate; CI, Base, Res, SavedTop: Integer; NF: PFrame;
 begin

@@ -92,8 +92,8 @@ it included. A frame's `this`, its parameters, the registers of its `arguments` 
 count as read. While an instruction calls, the registers from its A register on belong to the call, past the callee's
 last register too: a native the callee calls puts its own call's arguments there once the callee has lowered the top to
 its end. A template whose liveness would be too large to
-compute in a collection (past 16 MiB of rows, or `try` blocks times code length past `GCLIVE_MAX_COVER`) keeps every
-register. Every tier stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop
+compute in a collection (past 16 MiB of rows, `try` blocks times code length past `GCLIVE_MAX_COVER`, or a fixpoint
+past `GCLIVE_MAX_WORK` row words) keeps every register. Every tier stores the frame's PC before anything that can collect: the interpreter at each dispatch, FastLoop
 and the baseline JIT before each helper that allocates, a generator's suspension before it saves the frame. The frame
 of a function into which the optimizing tier inlined a callee keeps every register while that callee runs.
 `GOCCIA_GC_LIVENESS=0` turns the clearing off
@@ -207,8 +207,10 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 - **Store the frame's PC before anything that can collect.** A collection clears the registers a frame will not
   read again, judged from the frame's PC ([Collections](#collections)), so a helper that allocates from FastLoop or
   compiled code is called with the PC past its instruction stored in the frame, or a register it still reads can be
-  cleared. A new opcode is described in `GCInsRegs` (`Goccia.GCLive.inc`), with every register it reads and writes;
-  one that is not counts as reading every register.
+  cleared. A new opcode is described in `GCInsRegs` (`Goccia.GCLive.inc`), with every register it reads and writes,
+  and in `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts
+  as reading every register. Compiled code that reads a register where its instruction does not (the optimizing
+  tier's element receiver) asks `GCKeepsReg` whether a collection keeps it there.
 - **Stress covers compiled code too.** Under `--gc-stress` the baseline JIT builds array literals through its helper
   and the optimizing tier does not allocate objects inline, so those allocations go through `AllocCell` and its
   collection as well.

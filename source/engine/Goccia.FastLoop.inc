@@ -293,7 +293,7 @@ LGetProp:
       opNewObj:
         begin
           { an object literal's object, as Execute (a collection here is safe: no local holds a cell across
-            instructions, the registers are roots up to StackTop) }
+            instructions, and the PC stored first tells the collection which registers the frame still reads) }
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           XFastNewObj(R, A, PCardinal(PByte(IP) - 4)^ shr 8);
         end;

@@ -64,8 +64,10 @@ liveness 0385 rejected and keeps 0385's clears.
   step (`opIterNext`, `opIterCallNext`, `opIterUnpack`) writes its item register on the edge into the loop's body
   only, so the write ends the previous item there and nowhere else. An instruction the table does not describe counts
   as reading every register. The liveness is computed inside a collection, so its size is bounded: a template whose
-  rows would take more than 16 MiB, or whose `try` blocks times its code length pass 2 Mi (`GCLIVE_MAX_COVER`; 4,000
-  one-line `for…of` loops in one function took 3.1 s per first collection without it), keeps every register.
+  rows would take more than 16 MiB, whose `try` blocks times its code length pass 2 Mi (`GCLIVE_MAX_COVER`; 4,000
+  one-line `for…of` loops in one function took 3.1 s per first collection without it), or whose fixpoint visits
+  more than 64 Mi row words, handlers' included (`GCLIVE_MAX_WORK`: its passes grow with loop nesting), keeps
+  every register. A local a closure captures lives in its frame's register until the frame ends, past its block.
 - **While an instruction calls, the call's registers are the callee's.** For a call, `new`, `super()` and their
   spread forms the frame's clearing stops at the instruction's A register, at the next frame's base and at the stack
   top. The caller's registers past the last one the callee reaches are not cleared either: once the callee has
@@ -76,6 +78,12 @@ liveness 0385 rejected and keeps 0385's clears.
   earlier call while the stack top stays above them, and a native constructor lowers the stack top to its last
   argument before it allocates. A spread call reads its callee, `this` and the arguments array, not every register
   from A on.
+- **Compiled code reads a register only where its bytecode does, or where a collection keeps it.** The optimizing
+  tier reads an element's receiver from the register it was moved from, which its entry checked, rather than from
+  the move's target. Where the bytecode no longer reads that register, a collection while the index is computed set
+  it to `undefined`, and the read faulted (`table[f()]` after a loop over `table`). It now takes that register only
+  where a collection keeps it until the element instruction has run (`GCKeepsReg`), as in a loop that moves it
+  again, or where it is an inlined callee's.
 - **`super()` leaves nothing past its register for the field initializers.** The field initializers run inside the
   `super()` instruction, after the parent has constructed `this`. The registers past the call's are the call's own
   temporaries and the parent's frame, which nothing reads again (a call's register is the top one in use), so they are
@@ -141,8 +149,9 @@ in the interpreter column of the object literal, so a difference that small ther
 
 Compared in one tier: in the interpreter this change costs at most 1.2%, while leaving 0385's clears out saves up to
 4.3% on the statements they touch (the `new P(i);` rows); under the JIT this change costs at most 0.3%, and leaving
-the clears out saves up to 3.5% (the array literal) where the optimizing tier does not need them. Clears at the new sites would add to each loop condition, initializer and return what
-0385's add to a statement, and would still miss a value an allocation that is no call meets after a call returned. So
+the clears out saves up to 3.5% (the array literal) where the optimizing tier does not need them. Clears at the new
+sites would add to each loop condition, initializer and return what 0385's add to a statement, and would still miss
+a value an allocation that is no call meets after a call returned. So
 the collector's liveness was chosen, and 0385's clears were kept for the optimizing tier.
 
 ## Consequences
@@ -151,13 +160,15 @@ the collector's liveness was chosen, and 0385's clears were kept for the optimiz
   and for code loaded from a bytecode file. The programs of #3692, #3695, #3697 and #3704 have none of their
   allocations refused, and a program that keeps its values is still refused.
 - An instruction that can collect must have its frame's PC stored first, in every tier. A new helper that
-  allocates without it can have a live register cleared. A new instruction is described in `GCInsRegs`; one that is
-  not counts as reading every register. The regression script `live-registers-across-collections.js` runs the
+  allocates without it can have a live register cleared. A new instruction is described in `GCInsRegs`, and in
+  `GCJumps` and `GCFallsThrough` where it branches or does not go on; one `GCInsRegs` does not describe counts as
+  reading every register. Compiled code that reads a register where its bytecode does not asks `GCKeepsReg` first.
+  The regression script `live-registers-across-collections.js` runs the
   shapes that depend on this under `--gc-stress`.
 - These values still outlive their use:
   - A register keeps its old value while the instruction that writes it runs, as the row of an instruction
     includes its writes ([#3733](https://github.com/frostney/GocciaScript/issues/3733)).
-  - A parameter, `this`, and the registers listed as always read.
+  - A parameter, `this`, and the registers listed as always read, a local a closure captures among them.
   - A suspended generator or async function's registers, which live in its object rather than on the stack, and
     which a bytecode file's suspension keeps in full (`RECLAIM` in `scripts/engine/artifact-roundtrip-tests.py`).
   - The registers of a callee the optimizing tier inlined, and its caller's while the callee runs.

@@ -1,9 +1,10 @@
-// goccia-flags: --gc-stress
 // A collection sets each frame's dead registers undefined (Goccia.GCLive.inc): those no instruction reads again from
 // the frame's PC. Here each value lives only along a path that liveness must follow (a handler, a finally, a loop's
 // back edge, a resumption, an iterator's close, an inner try's handler, a call's receiver while its arguments
-// allocate), and every allocation collects (--gc-stress), so a register taken for dead turns into undefined and a
-// check below fails.
+// allocate, an element's receiver the optimizing tier reads from the register it was moved from), so a register taken
+// for dead turns into undefined and a check below fails. engine.yml runs it with --gc-stress, a collection at every
+// allocation, in each tier. The stress sweep verifies the heap at each collection of a small nursery instead: both
+// together take over ten minutes a size.
 // Each function runs 1,100 times, past the optimizing tier's threshold (OPT_HOT, 1,000 calls) as well as the JIT's,
 // so each tier it reaches runs it under collection. Prints ok.
 const fresh = (n) => ({ n, list: [n, n + 1] });
@@ -146,6 +147,16 @@ function viaCapturedGenerator(i) {
   for (const x of genCaptured({ inner: fresh(i) })) sum += x;
   return sum;
 }
+// an element read after the loop, from a local the bytecode last reads in the move before the index: the optimizing
+// tier reads the element through the register the receiver was moved from only where a collection keeps it
+function viaElementAfterLoop(i, p) {
+  const table = p.table;
+  let s = 0;
+  for (let k = 0; k < 4; k++) s += table[k];
+  return s + table[(fresh(i), 2)];
+}
+const plainTable = { table: [10, 20, 30, 40] };
+const typedTable = { table: new Int32Array([10, 20, 30, 40]) };
 
 let asyncSum = 0;
 const TURNS = 1100;
@@ -168,6 +179,8 @@ for (let i = 0; i < TURNS; i++) {
   check(viaDeopt(i, i < TURNS - 5 ? 1 : 1.5), 406 + (i < TURNS - 5 ? 1 : 1.5) + 29 + i, "deopt");
   check(viaConstruct(i), 2 * i, "construct");
   check(viaCapturedGenerator(i), 2 * i + 1, "generator with a captured local");
+  check(viaElementAfterLoop(i, plainTable), 130, "an array's element after a loop");
+  check(viaElementAfterLoop(i, typedTable), 130, "a typed array's element after a loop");
 }
 Promise.resolve().then(() => Promise.resolve()).then(() => {
   check(asyncSum, (TURNS * (TURNS - 1)) / 2, "await");

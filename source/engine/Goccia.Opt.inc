@@ -2850,6 +2850,15 @@ begin
   end;
 end;
 
+{ whether element instruction PC may read its receiver from register S, the register it was moved from, which the
+  bytecode reads no more: only where a collection keeps S until the instruction has run (S read after it, as in a
+  loop that moves it again), or S is an inlined callee's, which no collection clears (ADR 0394) }
+function OElemSrcKept(PC, S: Integer): Boolean;
+begin
+  if (PC >= OT^.CodeLen) or (OVFrame[PC] >= 0) then Result := S >= OT^.MaxRegs
+  else Result := GCKeepsReg(OT, PC + 1, S);
+end;
+
 { OElemChecked: the registers an element instruction of the region takes as its receiver (speculated: an
   elements store or a typed array) that are live at the entry, not captured, and that no instruction of the
   region writes (its own writes, an embedded instruction's, a call's from its register up; any other
@@ -2906,7 +2915,7 @@ begin
       if not OEmbed[PC] and (OElemSpec[PC] >= 0) and (Op in [opGetElem, opSetElem]) then
       begin
         if Op = opGetElem then R := OB_(I) else R := OA(I);
-        if MovSrc[R] >= 0 then R := MovSrc[R];
+        if (MovSrc[R] >= 0) and OElemSrcKept(PC, MovSrc[R]) then R := MovSrc[R];
         OElemFrom[PC] := R;
         Recv[R] := True;
         if Op = opSetElem then OElemTAW[R] := True;

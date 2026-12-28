@@ -19,6 +19,10 @@ const
     asks every handler at every instruction): past it, as a script of thousands of for-of loops, the template
     keeps every register rather than make a collection's first meeting with it take seconds }
   GCLIVE_MAX_COVER = 1 shl 21;
+  { the most row words its fixpoint may visit, handler words included (the passes grow with loop nesting): past it,
+    as a generated function of a hundred nested loops in try blocks with thousands of locals, the template keeps
+    every register }
+  GCLIVE_MAX_WORK = Int64(1) shl 26;
   GCLIVE_NONE = Pointer(1);
 
 type
@@ -223,8 +227,8 @@ end;
 
 { template T's liveness block (GCLIVE_NONE: every register kept) }
 function GCLiveCompute(T: PFuncTemplate): Pointer;
-var N, MR, Wd, PC, K, J, R, Tg: Integer; I: QWord; Op: TOp; G: TGCIns; Changed: Boolean;
-  Gen, Kill, Wr, LiveIn, Always, Cur, HCur, Rows: array of QWord; All, Fall: array of Boolean;
+var N, MR, Wd, PC, K, J, R, Tg: Integer; I: QWord; Op: TOp; G: TGCIns; Changed: Boolean; Work: Int64;
+  Gen, Kill, Wr, LiveIn, Always, Cur, HCur: array of QWord; All, Fall: array of Boolean;
   Jmp, FK: array of Integer;
   HT, HA, TryPC: array of Integer; Cov: TGCBoolArr; L: Pointer; Stops: PInteger; RowP: PQWord;
   procedure SetB(var Bits: array of QWord; Row, Lo, Hi: Integer);
@@ -244,9 +248,11 @@ var N, MR, Wd, PC, K, J, R, Tg: Integer; I: QWord; Op: TOp; G: TGCIns; Changed: 
   procedure Handlers(P: Integer; var Dst: array of QWord);
   var Hh, X, Tg2, E: Integer; M: QWord;
   begin
+    Inc(Work, Length(HT));
     for Hh := 0 to High(HT) do
       if Cov[Hh * (N + 1) + P] then
       begin
+        Inc(Work, Wd);
         Tg2 := HT[Hh]; E := HA[Hh];
         if (Tg2 < 0) or (Tg2 > N) then begin for X := 0 to Wd - 1 do Dst[X] := not QWord(0); Continue; end;
         for X := 0 to Wd - 1 do
@@ -337,10 +343,13 @@ begin
   if Length(TryPC) > 0 then Cov := GCTryCover(T, TryPC, True) else Cov := nil;
   SetLength(Cur, Wd);
   SetLength(HCur, Wd);
+  Work := 0;
   repeat
     Changed := False;
     for PC := N - 1 downto 0 do
     begin
+      Inc(Work, 3 * Wd);
+      if Work > GCLIVE_MAX_WORK then Exit;
       for K := 0 to Wd - 1 do begin Cur[K] := 0; HCur[K] := 0; end;
       if Fall[PC] then
       begin
@@ -439,4 +448,25 @@ begin
       if ((Row[R shr 6] shr (R and 63)) and 1) = 0 then
         if IsPtr(VStack[Lo + R]) then VStack[Lo + R] := VUndefined;
   end;
+end;
+
+{ whether a collection keeps register R of a frame of T whose PC is P: compiled code that reads a register where its
+  instruction does not (the optimizing tier's element receiver taken from the register it was moved from) asks first }
+function GCKeepsReg(T: PFuncTemplate; P, R: Integer): Boolean;
+var L: Pointer; Row: PQWord;
+begin
+  if GCLiveOn < 0 then
+  begin
+    if GetEnvironmentVariable('GOCCIA_GC_LIVENESS') = '0' then GCLiveOn := 0 else GCLiveOn := 1;
+  end;
+  if (GCLiveOn = 0) or (T^.Lazy <> nil) or (P < 0) or (P > T^.CodeLen) or (R < 0) then Exit(True);
+  L := T^.GCLive;
+  if L = nil then
+  begin
+    L := GCLiveCompute(T);
+    T^.GCLive := L;
+  end;
+  if (L = GCLIVE_NONE) or (R >= GCLiveStops(L)[P]) then Exit(True);
+  Row := GCLiveRows(L, PInteger(L)[1]) + P * GCLiveW(L);
+  Result := ((Row[R shr 6] shr (R and 63)) and 1) <> 0;
 end;
