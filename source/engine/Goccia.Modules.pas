@@ -156,6 +156,11 @@ function DataParseFailed(const What: UnicodeString): Boolean;
 { the host's tasks a module it evaluates before its entry may wait on, which need no event loop turn (a data: URL's
   fetch task, ADR 0284): runs the next one, Ran telling whether one ran; False when script failed. nil: none }
 var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
+threadvar
+  { the name a host module hook's answer of source (2) is compiled and located under, when it is not the module's
+    key: a vitest mock module's is the test file its factory was written in (Goccia.HostAPI HostModule), so a location
+    in it is the test file's. The loader takes it as the hook returns }
+  HostSourceDiagPath: UnicodeString;
 { this thread's host resolution hook (nil: none) }
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
@@ -554,7 +559,7 @@ var Age: LongInt;
 begin
   Modified := 0;
   if Assigned(FileTime) then Exit(CallFileTime(Path, Modified));
-  if HostPathHasNul(Path) then Exit(False);
+  if HostPathIsMalformed(Path) then Exit(False);
   Age := FileAge(string(Path));
   Result := Age <> -1;
   if Result then Modified := FileDateToDateTime(Age);
@@ -1459,7 +1464,7 @@ end;
   'json' (ParseJSONModule), 'text' (the import text proposal: the source decoded as UTF-8) and 'bytes' (the
   import bytes proposal: a Uint8Array over an immutable ArrayBuffer) }
 function LoadTypedModule(const Address: TModuleAddress; var M: TModRec): Boolean;
-var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue;
+var K: Integer; AType, Src: UnicodeString; B: RawByteString; V, Tbl: TValue; Encoded: TBytes;
 begin
   AType := Address.ModuleType;
   if (AType <> 'json') and (AType <> 'text') and (AType <> 'bytes') then
@@ -1469,6 +1474,8 @@ begin
   begin
     if not Assigned(HostModules) then Exit(ModuleReadFailed(Address.Path));
     K := CallHostModules(Address.Path, '', True, V);
+    { (the name a mock module's source is located under: a typed module locates nothing) }
+    HostSourceDiagPath := '';
     if K = -1 then Exit(False);
     if K = HOST_MODULE_LATER then Exit(SourceComesLater(Address.Path));
     if K <> 2 then Exit(ModuleReadFailed(Address.Path));
@@ -1476,7 +1483,13 @@ begin
   end;
   if AType = 'bytes' then
   begin
-    if Address.VirtualKey then B := UTF8Encode(Src)
+    if Address.VirtualKey then
+    begin
+      { a virtual module's text as TextEncoder encodes it: an unpaired surrogate is EF BF BD, not dropped }
+      Encoded := EncodeUTF8WithReplacement(Src);
+      SetLength(B, Length(Encoded));
+      if Length(Encoded) > 0 then Move(Encoded[0], B[1], Length(Encoded));
+    end
     else if not ReadModuleBytes(Address.Path, Address.FilePath, B) then Exit(ModuleReadFailed(Address.Path));
     if not BytesHook(B, V) then Exit(False);
   end
@@ -1968,7 +1981,7 @@ var
   { the SHA-256 of the bytecode files this process handed to a compiled module cache's store (SetModuleCache), for
     every thread's engines, the most recent STORED_ARTIFACT_LIMIT of them: a lookup's answer is used only when it is
     one of them, so its bytes are intact and its code keeps the compiler's liveness at each suspension (LoadArtifact's
-    KeepSuspensionLiveness) }
+    aloKeepSuspensionLiveness) }
   StoredArtifacts: TDictionary<RawByteString, Byte>;
   { the same digests, oldest first }
   StoredArtifactOrder: TQueue<RawByteString>;
@@ -2068,7 +2081,7 @@ begin
   end;
   Mark := TemplateMark;
   A := Default(TGocciaArtifact);
-  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, True) and (A.Info <> nil) then
+  if LoadArtifact(PByte(B), Length(B), M.DiagPath, M.Id + 1, A, Err, [aloKeepSuspensionLiveness]) and (A.Info <> nil) then
   begin
     M.Tpl := A.Top;
     M.Info := A.Info;
@@ -2120,11 +2133,12 @@ end;
 
 function LoadModule(const Address: TModuleAddress; var M: TModRec;
   const CompanionSource: UnicodeString): Boolean;
-var Path, Src, Err, ErrName, Prov, Refusal: UnicodeString; I: Integer; V: TValue; Compiled, FromFile, Cacheable: Boolean;
-  Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup; Store: TModuleCacheStore;
-  Coverage, Completion, GivenSource: Boolean;
+var Path, Src, Err, ErrName, Prov, Refusal, SrcDiagPath: UnicodeString; I: Integer; V: TValue;
+  Compiled, FromFile, Cacheable: Boolean; Modified: TDateTime; Bytes: RawByteString; Lookup: TModuleCacheLookup;
+  Store: TModuleCacheStore; Coverage, CoverageWas, Completion, GivenSource: Boolean;
 begin
   Path := Address.Path;
+  SrcDiagPath := '';
   if (Length(Path) >= 2) and (Path[1] = #0) and (Path[2] = #1) then
   begin
     { a resolution the host refused with an error of its own }
@@ -2189,9 +2203,12 @@ begin
   begin
     Src := '';
     I := 0;
+    HostSourceDiagPath := '';
     if Assigned(HostModules) and not GivenSource then
       if Address.VirtualKey then I := CallHostModules(Path, '', False, V)
       else I := CallHostModules(Path, Address.FilePath, False, V);
+    SrcDiagPath := HostSourceDiagPath;
+    HostSourceDiagPath := '';
     case I of
       1: Exit(MakeHostModule(Address, V, M));
       2: Src := StrToUnicode(StrOf(V));
@@ -2225,9 +2242,14 @@ begin
   if FromFile then M.Modified := Modified;
   M.Hash := SourceHashOf(Src);
   M.DiagPath := DiagnosticPathOf(Address);
+  if SrcDiagPath <> '' then M.DiagPath := SrcDiagPath;
   AddRecord(M);
   SetRoot(M, rError, VUndefined);
   ModuleReturnLast := IsCompletionEntry(M);
+  { a host's source compiled under another module's name (a vi.mock module, under its test file's) is code the host
+    wrote: it carries no coverage counter, so a coverage report counts none of it as that file's }
+  CoverageWas := CompileCoverage;
+  if SrcDiagPath <> '' then CompileCoverage := False;
   try
     Completion := ModuleReturnLast;
     if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion, Lookup) then
@@ -2247,6 +2269,7 @@ begin
     end;
   finally
     ModuleReturnLast := False;
+    CompileCoverage := CoverageWas;
   end;
   if not Compiled then
   begin
@@ -4886,6 +4909,7 @@ begin
   SitePath := '';
   ProvidedArtifactPath := '';
   ProvidedArtifactRealPath := '';
+  HostSourceDiagPath := '';
 end;
 
 initialization

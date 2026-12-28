@@ -46,6 +46,12 @@ A specifier containing a NUL character (`U+0000`), or one whose alias,
 to a registered module: it fails with `Module not found` naming the specifier as
 written before any file is probed or opened
 ([ADR 0296](adr/0296-a-path-with-an-embedded-nul-opens-nothing.md)).
+An alias, `imports` entry or package target that gives an unpaired surrogate
+fails the same way, as a specifier with one does (below), in every locale and
+on every platform
+([ADR 0372](adr/0372-a-path-with-an-unpaired-surrogate-names-no-file.md)).
+`import.meta.resolve` of a specifier that holds either opens nothing: its `file:` URL writes a NUL as
+`%00` and an unpaired surrogate as U+FFFD's bytes, `%EF%BF%BD`, as Node's does.
 
 Every other character of a specifier is part of the name it is resolved as:
 U+0001 and the other control characters, U+007F and U+2028 included, so

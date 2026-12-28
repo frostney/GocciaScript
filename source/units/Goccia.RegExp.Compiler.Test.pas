@@ -20,6 +20,7 @@ type
     procedure TestWorkspaceLimitCountsNamedGroupStorage;
     procedure TestWorkspaceLimitCountsNestedClassStorage;
     procedure TestWorkspaceLimitCountsBackwardTerms;
+    procedure TestQuantifierLimitIsItsOwnKind;
   public
     procedure SetupTests; override;
   end;
@@ -65,6 +66,8 @@ begin
     TestWorkspaceLimitCountsNestedClassStorage);
   Test('the workspace limit includes copied lookbehind terms',
     TestWorkspaceLimitCountsBackwardTerms);
+  Test('a repetition count past the limit is its own kind, whatever the pattern says',
+    TestQuantifierLimitIsItsOwnKind);
 end;
 
 procedure TRegExpCompilerTests.TestWorkspaceLimitCountsBackwardTerms;
@@ -165,6 +168,42 @@ begin
   // Without it, past the number of groups it is an Annex B escape
   // (B.1.2), not a back reference, so nothing wraps either.
   Expect<Boolean>(CompileRaisesConvertError('(a)\4294967297', '')).ToBe(False);
+end;
+
+{ 'limit' for ERegExpQuantifierLimit, 'syntax' for another EConvertError,
+  'none' when the pattern compiles }
+function CompileErrorKind(const APattern, AFlags: string): string;
+begin
+  Result := 'none';
+  try
+    CompileRegExp(APattern, AFlags);
+  except
+    on ERegExpQuantifierLimit do
+      Result := 'limit';
+    on EConvertError do
+      Result := 'syntax';
+  end;
+end;
+
+procedure TRegExpCompilerTests.TestQuantifierLimitIsItsOwnKind;
+begin
+  Expect<string>(CompileErrorKind('a{99999999}', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('(?:ab){2,99999999}', 'u')).ToBe('limit');
+  // #3122: a pattern that holds the limit's words is an ordinary SyntaxError
+  Expect<string>(CompileErrorKind('(quantifier bound too large', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('quantifier bound too large{2,1}', 'u')).ToBe('syntax');
+  { a syntax error after the limit is still a syntax error }
+  Expect<string>(CompileErrorKind('a{99999999}(', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{99999999})', 'u')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{99999999}b{2,99999999}', '')).ToBe('limit');
+  { a repetition after the limit is not copied, so it meets no other size limit }
+  Expect<string>(CompileErrorKind('a{99999999}b{16777215}', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('(?:(?:(?:a{99999999}){1000}){1000}){1000}', '')).ToBe('limit');
+  { a program too large from code before the count is the limit's too; without the count it is not }
+  Expect<string>(CompileErrorKind('a{9000000}b{99999999}(?=c)', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('(?=a{9000000}b{99999999})', '')).ToBe('limit');
+  Expect<string>(CompileErrorKind('a{9000000}(?=c)', '')).ToBe('syntax');
+  Expect<string>(CompileErrorKind('a{2}', '')).ToBe('none');
 end;
 
 begin

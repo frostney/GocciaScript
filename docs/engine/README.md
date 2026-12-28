@@ -560,7 +560,7 @@ Host work is attributed as the old library does: a rejection or a throwing job a
 that unit (`Goccia.Promise` rejection marks, recorded job errors), and so does a timer it started that throws. A failed
 hook gives up the timers and jobs it left, and work left after the last suite still runs: an exception it throws or a
 rejection it leaves fails the file. `--describe-timeout` bounds each describe callback through the same native, called
-where `describe` is, since a describe callback registers its tests before `describe` returns. The console report's
+as the suites are collected once the file's code has run ([ADR 0392](../adr/0392-describe-callbacks-run-after-the-file-and-an-async-one-is-awaited.md)). The console report's
 per-test lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
 frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a test's `import()` resolves through its file's resolver.
 Globals and virtual modules apply as in GocciaRunner (`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
@@ -757,7 +757,7 @@ holds the expected lines.
 ([which jobs a pull request runs](../build-system.md#which-jobs-a-pull-request-runs)), and in full on pushes to `main` and `feat/g2-**`,
 with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
-compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the `run262.py` gate test, the
+compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the early-errors test, the command-line options test, the `run262.py` gate test, the
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner;
 on `x86_64-darwin` both switch Spotlight indexing off right after their checkout ([Build system](../build-system.md#ciyml--push-to-main--tags)).
@@ -794,9 +794,9 @@ its Pascal unit tests:
   - `Goccia.ClassMask` replaces chains of `is` tests with one cached bit mask per class.
 - `Goccia.Lexer`: `#` must be followed directly by an identifier name (`# x` is a SyntaxError).
 
-Goccia's RegExp compiler rejects a repetition count too large to copy; the engine treats that as a limit of the
-implementation rather than an early error, so such a literal throws when it is evaluated instead of when the
-script is parsed.
+Goccia's RegExp compiler rejects a repetition count too large to copy as `ERegExpQuantifierLimit`, an implementation
+limit told apart by that class, not an early error: such a literal throws when it is evaluated, not when the script is
+parsed. `scripts/engine/lazy-early-errors-test.sh` checks early errors in functions that are never called.
 
 ## Working rules
 
