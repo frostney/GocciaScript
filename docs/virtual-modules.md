@@ -168,8 +168,8 @@ virtual JavaScript module resolve from that module's address: `./x.js` in
 `mem:/a.js` is `mem:/x.js`, and in a module named `addr` it is `x.js`. When no
 module has that address, the import fails with `Module not found`. It never means
 a file, nor an alias or import map's entry for one. `import.meta.url` returns the
-canonical address, and `import.meta.resolve()` uses the same loader resolution
-seam.
+canonical address, `addr` in that module, and `import.meta.resolve()` uses the
+same loader resolution seam.
 
 A virtual module named by a host file path imports the files beside it. The
 loader resolves its parent directory through aliases such as symlinks, junctions

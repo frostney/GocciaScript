@@ -4636,11 +4636,11 @@ begin
   Res := MkNumber(I);
 end;
 
-{ fileURL(path): the file: URL of a module's path }
+{ fileURL(key): a module's import.meta.url: the file: URL of its path, and a virtual module's address, which is its URL
+  already, a bare name too }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  { a virtual module's address is its URL already }
-  if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
+  if IsVirtualKey(ArgStr(Args, Argc, 1)) then Result := StrFromUnicodeChecked(ArgStr(Args, Argc, 1), Res)
   else Result := StrFromUnicodeChecked(ModuleFileURL(ArgStr(Args, Argc, 1)), Res);
 end;
 

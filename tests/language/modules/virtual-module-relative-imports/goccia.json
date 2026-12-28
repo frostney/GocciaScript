@@ -2,7 +2,7 @@
   "source-type": "module",
   "modules": {
     "mem:/dir/imports.js": {
-      "content": "export const load = [() => import('./README.md', { with: { type: 'text' } }), () => import('../README.md', { with: { type: 'text' } })]; export const names = ['./README.md', '../README.md'].map((name) => import.meta.resolve(name));"
+      "content": "export const load = [() => import('./README.md', { with: { type: 'text' } }), () => import('../README.md', { with: { type: 'text' } })]; export const url = import.meta.url; export const names = ['./README.md', '../README.md'].map((name) => import.meta.resolve(name));"
     },
     "mem:/dir/static.js": {
       "content": "import text from './README.md' with { type: 'text' }; export default text;"
@@ -11,7 +11,13 @@
       "content": "export { default } from './README.md' with { type: 'text' };"
     },
     "bare-name": {
-      "content": "export const load = () => import('./README.md', { with: { type: 'text' } }); export const name = import.meta.resolve('./README.md');"
+      "content": "export const load = () => import('./README.md', { with: { type: 'text' } }); export const name = import.meta.resolve('./README.md'); export const url = import.meta.url;"
+    },
+    "bare-name/deep": {
+      "content": "export const url = import.meta.url; export const name = import.meta.resolve('./README.md');"
+    },
+    "./by-path.js": {
+      "content": "export const url = import.meta.url;"
     },
     "mem:/dir/neighbour.js": {
       "content": "export { default } from './registered.js';"
