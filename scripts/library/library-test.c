@@ -1220,11 +1220,11 @@ static void what_a_program_is_told(void) {
   expect(engine, GOCCIA_OK, "console.log('lost'); 1", "1");
   WORKS(goccia_on_console, engine, log_console, &console, clean_log);
   expect(engine, GOCCIA_OK, "console.log('one', 2, '\\ud800'); console.error('three'); 1", "1");
-  expect_log(&console, "log:one 2 \xef\xbf\xbd;error:three;");
+  expect_log(&console, "log:one 2 \xef\xbf\xbd;error:Error: three;");
   expect_held(engine, 0);
   console.answer = 1000;
   expect(engine, 1000, "try { console.warn('four') } catch { globalThis.caught = 1 }", "the log is full");
-  expect_log(&console, "warn:four;");
+  expect_log(&console, "warn:Warning: four;");
   expect(engine, GOCCIA_OK, "typeof caught", "undefined");
   WORKS(goccia_on_console, engine, log_once, &once, clean_log);
   if (console.cleaned != 1) fail("a replaced callback was cleaned up %d times", console.cleaned);

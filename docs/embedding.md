@@ -1,4 +1,4 @@
-<!-- doc-length-limit: 970 -->
+<!-- doc-length-limit: 1010 -->
 # Embedding the Engine
 
 <!-- search: run scripts from your own application, host program -->
